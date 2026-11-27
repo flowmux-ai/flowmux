@@ -41,6 +41,12 @@ impl ChatPane {
         self.ui.context.usage()
     }
 
+    /// The notice the chat shows, such as why it went offline.
+    pub(crate) fn notice(&self) -> Option<String> {
+        let notice = &self.ui.notice;
+        notice.is_visible().then(|| notice.label().into())
+    }
+
     pub(crate) fn queued(&self) -> usize {
         self.ui.queue.borrow().len()
     }
