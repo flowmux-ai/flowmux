@@ -209,7 +209,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     assert!(controller.sidebar.activity_panel_is_visible());
     println!("MACOS_CHAT_NEW_CONVERSATION_LISTED");
 
-    // The button reads Send for the first message and while a turn runs.
+    // Send starts a turn; an empty composer then offers Stop, and typed text
+    // reads Send again and joins the queue.
     let chat = controller.pane_registry.borrow().chats[&second].clone();
     let composer = find(chat.root.upcast_ref(), &|widget| {
         widget.widget_name() == "flowmux-chat-composer"
@@ -240,12 +241,45 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         working.is_mapped() && working.is_spinning()
     })
     .await;
+    wait_until("Stop with an empty composer", || {
+        send.icon_name().as_deref() == Some("media-playback-stop-symbolic")
+    })
+    .await;
     composer.buffer().set_text("Second message");
     wait_until("Send while the turn runs", || {
         send.label().as_deref() == Some("Send") && send.is_sensitive()
     })
     .await;
+    send.emit_clicked();
+    wait_until("second message queued", || {
+        composer.buffer().char_count() == 0
+            && find(chat.root.upcast_ref(), &|widget| {
+                widget.is_mapped()
+                    && widget
+                        .downcast_ref::<gtk::Label>()
+                        .is_some_and(|label| label.label().contains("Second message"))
+            })
+            .is_some()
+    })
+    .await;
     println!("MACOS_CHAT_SEND_LABEL_OK");
+
+    // End the session so neither the agent nor the Agent Host outlives the smoke;
+    // closing a tab alone keeps its chat running in the Host.
+    find_button(chat.root.upcast_ref(), "End session")
+        .expect("End session button")
+        .emit_clicked();
+    wait_for_agents(controller, "ended chat removed", |agents| agents.is_empty()).await;
+    let agent_path = agent.to_string_lossy().into_owned();
+    wait_until("fake agent exited", || {
+        !std::process::Command::new("pgrep")
+            .args(["-f", &agent_path])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    })
+    .await;
 
     let (ack, rx) = oneshot::channel();
     controller

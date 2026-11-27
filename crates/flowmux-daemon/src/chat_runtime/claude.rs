@@ -199,6 +199,7 @@ pub(super) async fn frame(
             let event = &frame["event"];
             match str_at(event, "type") {
                 "message_start" => turn.message_id = str_at(&event["message"], "id").into(),
+                "content_block_start" => turn.block_index = event["index"].as_u64().unwrap_or(0),
                 "content_block_delta" if event["delta"]["type"] == "text_delta" => {
                     emit(
                         events,
@@ -216,7 +217,16 @@ pub(super) async fn frame(
         }
         "assistant" => {
             let message = &frame["message"];
+            // Claude Code repeats each streamed block alone; its stream index
+            // counts thinking blocks, so a text block after thinking is index 1.
+            let blocks = values(&message["content"]).count();
+            let first = if blocks == 1 && str_at(message, "id") == turn.message_id {
+                turn.block_index as usize
+            } else {
+                0
+            };
             for (index, block) in values(&message["content"]).enumerate() {
+                let index = first + index;
                 match str_at(block, "type") {
                     "text" => {
                         emit(
@@ -331,4 +341,48 @@ pub(super) async fn frame(
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Claude Code streams a thinking block at index 0 before the text at
+    /// index 1, then repeats each block alone in an `assistant` frame.
+    #[tokio::test]
+    async fn streamed_and_final_text_after_thinking_share_one_id() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1"}}}),
+            json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}}),
+            json!({"type":"assistant","message":{"id":"msg_1","content":[{"type":"thinking","thinking":"..."}]}}),
+            json!({"type":"stream_event","event":{"type":"content_block_stop","index":0}}),
+            json!({"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text"}}}),
+            json!({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"391"}}}),
+            json!({"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"391"}]}}),
+            json!({"type":"stream_event","event":{"type":"content_block_stop","index":1}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut ids = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Text { id, .. } = event {
+                ids.push(id);
+            }
+        }
+        assert_eq!(ids, ["msg_1:1", "msg_1:1"]);
+    }
 }
