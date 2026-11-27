@@ -53,6 +53,9 @@ pub enum Response {
         events: Vec<Event>,
         ended: bool,
     },
+    /// The reader fell behind the retained events; attach again to reload the
+    /// saved history.
+    Behind,
     Accepted,
 }
 
@@ -170,15 +173,14 @@ impl Chats {
                 anyhow::ensure!(chat.owner == Some(connection), "Chat attachment has ended");
                 let snapshot = chat.snapshot.lock().unwrap();
                 let first = snapshot.sequence - snapshot.events.len() as u64;
-                anyhow::ensure!(
-                    (first..=snapshot.sequence).contains(&after),
-                    "Chat has newer saved output; reconnect to catch up"
-                );
+                if !(first..=snapshot.sequence).contains(&after) {
+                    return Ok(Response::Behind);
+                }
                 let events: Vec<_> = snapshot
                     .events
                     .iter()
                     .skip((after - first) as usize)
-                    .take(8)
+                    .take(64)
                     .cloned()
                     .collect();
                 let sequence = after + events.len() as u64;
@@ -394,5 +396,36 @@ mod tests {
         ));
         chats.stop();
         assert!(receiver.is_closed());
+    }
+
+    #[tokio::test]
+    async fn a_reader_behind_the_retained_events_is_told_to_reattach() {
+        let chats = Chats::default();
+        let id = SurfaceId::new();
+        let (input, _receiver) = async_channel::bounded(1);
+        let mut snapshot = Snapshot::default();
+        for index in 0..300 {
+            snapshot.push(Event::Notice(index.to_string()));
+        }
+        chats.0.lock().unwrap().insert(
+            id,
+            Chat {
+                owner: Some(1),
+                input,
+                snapshot: Arc::new(Mutex::new(snapshot)),
+            },
+        );
+        let read = |after| Request::Read { id, after };
+        assert!(matches!(
+            chats.request(1, read(10)).await.unwrap(),
+            Response::Behind
+        ));
+        let Response::Events {
+            sequence, events, ..
+        } = chats.request(1, read(44)).await.unwrap()
+        else {
+            panic!("expected events");
+        };
+        assert_eq!((sequence, events.len()), (108, 64));
     }
 }

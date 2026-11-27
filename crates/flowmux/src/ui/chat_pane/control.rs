@@ -70,6 +70,7 @@ impl ChatPane {
                 ..Message::default()
             },
             settings,
+            true,
         )
     }
 

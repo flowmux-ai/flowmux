@@ -146,7 +146,34 @@ pub(super) fn hosted(
         async move {
             let socket = flowmux_config::paths::agent_host_socket();
             let client = if start {
-                flowmux_cli::agent_host::connect_for_launch(&socket).await?
+                match flowmux_cli::agent_host::connect_for_launch(&socket).await {
+                    Ok(client) => client,
+                    // macOS checks a newly installed Host before it first runs, which can
+                    // outlast the wait a terminal launch allows before it falls back to a
+                    // tab. A chat has no fallback: keep waiting for the Host it started.
+                    Err(error)
+                        if error
+                            .downcast_ref::<flowmux_cli::agent_host::LaunchNotStarted>()
+                            .is_some() =>
+                    {
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+                        loop {
+                            if let Ok(Ok(client)) = tokio::time::timeout(
+                                Duration::from_secs(1),
+                                HostClient::connect(&socket, ClientRole::Relay),
+                            )
+                            .await
+                            {
+                                break client;
+                            }
+                            if tokio::time::Instant::now() >= deadline {
+                                return Err(error);
+                            }
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             } else {
                 if !socket.exists() {
                     output.send(Event::Detached).await?;
@@ -154,7 +181,7 @@ pub(super) fn hosted(
                 }
                 HostClient::connect(&socket, ClientRole::Relay).await?
             };
-            let launch = start.then(|| Launch {
+            let mut launch = start.then(|| Launch {
                 provider,
                 program: executable(provider).unwrap_or_default(),
                 cwd,
@@ -166,66 +193,79 @@ pub(super) fn hosted(
                     .chain([("FLOWMUX_CHAT_ID".into(), id.to_string())])
                     .collect(),
             });
-            let Response::Attached {
-                mut sequence,
-                through,
-                busy,
-                catalog,
-                settings,
-                usage,
-            } = request(&client, Request::Attach { id, launch }).await?
-            else {
-                output.send(Event::Detached).await?;
-                return Ok(());
-            };
-            let history = tokio::task::spawn_blocking(move || {
-                flowmux_state::chat_history::Store::existing()?
-                    .map_or(Ok(Default::default()), |store| {
-                        store.load_prefix(id, Some(through))
-                    })
-            })
-            .await??;
-            output
-                .send(Event::Attached {
-                    records: history.records,
+            // A reader that falls behind the Host's retained events attaches
+            // again: the saved history up to the Host's mark replaces the transcript.
+            'attach: loop {
+                let Response::Attached {
+                    mut sequence,
+                    through,
                     busy,
-                    native_id: history.native_id,
+                    catalog,
                     settings,
+                    usage,
+                } = request(
+                    &client,
+                    Request::Attach {
+                        id,
+                        launch: launch.take(),
+                    },
+                )
+                .await?
+                else {
+                    output.send(Event::Detached).await?;
+                    return Ok(());
+                };
+                let history = tokio::task::spawn_blocking(move || {
+                    flowmux_state::chat_history::Store::existing()?
+                        .map_or(Ok(Default::default()), |store| {
+                            store.load_prefix(id, Some(through))
+                        })
                 })
-                .await?;
-            if let Some(catalog) = catalog {
-                output.send(Event::Ready(*catalog)).await?;
-            }
-            if let Some((used, window)) = usage {
-                output.send(Event::Usage { used, window }).await?;
-            }
-            let mut tick = tokio::time::interval(Duration::from_millis(80));
-            loop {
-                tokio::select! {
-                    next = input.recv() => {
-                        let Ok(next) = next else { return Ok(()) };
-                        let send = matches!(next, Input::Send { .. });
-                        let stop = matches!(next, Input::Stop);
-                        let steer = matches!(next, Input::Steer { .. });
-                        if let Err(error) = request(&client, Request::Input { id, input: next }).await {
-                            if error.downcast_ref::<flowmux_ipc::agent_host::HostRpcError>().is_none() {
-                                return Err(error.context("Could not confirm the chat command; check the saved conversation"));
+                .await??;
+                output
+                    .send(Event::Attached {
+                        records: history.records,
+                        busy,
+                        native_id: history.native_id,
+                        settings,
+                    })
+                    .await?;
+                if let Some(catalog) = catalog {
+                    output.send(Event::Ready(*catalog)).await?;
+                }
+                if let Some((used, window)) = usage {
+                    output.send(Event::Usage { used, window }).await?;
+                }
+                let mut tick = tokio::time::interval(Duration::from_millis(80));
+                loop {
+                    tokio::select! {
+                        next = input.recv() => {
+                            let Ok(next) = next else { return Ok(()) };
+                            let send = matches!(next, Input::Send { .. });
+                            let stop = matches!(next, Input::Stop);
+                            let steer = matches!(next, Input::Steer { .. });
+                            if let Err(error) = request(&client, Request::Input { id, input: next }).await {
+                                if error.downcast_ref::<flowmux_ipc::agent_host::HostRpcError>().is_none() {
+                                    return Err(error.context("Could not confirm the chat command; check the saved conversation"));
+                                }
+                                let detail = format!("{error:#}");
+                                output.send(if send { Event::Rejected(detail) }
+                                    else if stop { Event::StopFailed(detail) }
+                                    else if steer { Event::SteerRejected(detail) } else { Event::Notice(detail) }).await?;
                             }
-                            let detail = format!("{error:#}");
-                            output.send(if send { Event::Rejected(detail) }
-                                else if stop { Event::StopFailed(detail) }
-                                else if steer { Event::SteerRejected(detail) } else { Event::Notice(detail) }).await?;
                         }
-                    }
-                    _ = tick.tick() => {
-                        let Response::Events { sequence: next, events, ended } =
-                            request(&client, Request::Read { id, after: sequence }).await?
-                        else { anyhow::bail!("Chat session has ended") };
-                        sequence = next;
-                        for event in events { output.send(event).await?; }
-                        if ended {
-                            output.send(Event::Detached).await?;
-                            return Ok(())
+                        _ = tick.tick() => {
+                            let (next, events, ended) = match request(&client, Request::Read { id, after: sequence }).await? {
+                                Response::Events { sequence, events, ended } => (sequence, events, ended),
+                                Response::Behind => continue 'attach,
+                                _ => anyhow::bail!("Chat session has ended"),
+                            };
+                            sequence = next;
+                            for event in events { output.send(event).await?; }
+                            if ended {
+                                output.send(Event::Detached).await?;
+                                return Ok(())
+                            }
                         }
                     }
                 }

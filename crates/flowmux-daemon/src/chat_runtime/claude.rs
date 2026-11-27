@@ -413,6 +413,7 @@ mod tests {
             Path::new("/"),
             None,
             &[],
+            Default::default(),
         )
         .unwrap();
         let mut session = Session::new();
@@ -451,6 +452,7 @@ mod tests {
             Path::new("/"),
             None,
             &[],
+            Default::default(),
         )
         .unwrap();
         let mut session = Session::new();

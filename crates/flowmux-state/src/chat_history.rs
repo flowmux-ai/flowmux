@@ -149,7 +149,13 @@ impl Store {
             .mode(0o600)
             .open(path)?;
         let db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_millis(150))?;
+        // Every running chat appends each streamed piece of text; one waits for another.
+        db.busy_timeout(Duration::from_secs(2))?;
+        // Readers of a long history then never hold off those appends. Switching
+        // needs the database to itself, so an older Flowmux still holding it
+        // leaves the journal as it is until next time.
+        let _ = db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
+        db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS chats (
                 id TEXT PRIMARY KEY, agent TEXT NOT NULL, cwd BLOB NOT NULL,
@@ -409,6 +415,45 @@ mod tests {
         let steered: Record =
             serde_json::from_str(&serde_json::to_string(&begin(true)).unwrap()).unwrap();
         assert!(matches!(steered, Record::Begin { steer: true, .. }));
+    }
+
+    #[test]
+    fn readers_do_not_wait_for_an_open_append() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.sqlite3");
+        let id = SurfaceId::new();
+        let begin = Record::Begin {
+            prompt: "q".into(),
+            images: Vec::new(),
+            steer: false,
+        };
+        let mut store = Store::open_at(&path).unwrap();
+        store
+            .append(id, "Codex", directory.path(), std::slice::from_ref(&begin))
+            .unwrap();
+        let mode: String = store
+            .0
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let read_only = || {
+            let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+            db.busy_timeout(Duration::from_millis(150)).unwrap();
+            Store(db)
+        };
+        let writing = store.0.transaction().unwrap();
+        writing
+            .execute(
+                "INSERT INTO chat_records (chat_id, payload) VALUES (?1, ?2)",
+                [id.to_string(), serde_json::to_string(&begin).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(read_only().load(id).unwrap().records.len(), 1);
+        writing.commit().unwrap();
+        // With every writer closed, a read-only open still reads the history.
+        drop(store);
+        assert_eq!(read_only().load(id).unwrap().records.len(), 2);
     }
 
     #[test]
