@@ -284,6 +284,7 @@ impl Store {
             let payload: String = row.get(1)?;
             history.records.push(serde_json::from_str(&payload)?);
         }
+        drop_repeated_final_text(&mut history.records);
         Ok(history)
     }
 
@@ -323,9 +324,76 @@ impl Store {
     }
 }
 
+/// Claude chats saved before its streamed and final text shared one ID hold
+/// each answer after thinking twice: streamed as `message:1`, then final as
+/// `message:0` with the same text. Keep the streamed copy.
+fn drop_repeated_final_text(records: &mut Vec<Record>) {
+    let mut streamed: Vec<(String, String)> = Vec::new();
+    records.retain(|record| {
+        let Record::Text {
+            id, text, append, ..
+        } = record
+        else {
+            if matches!(record, Record::Begin { steer: false, .. }) {
+                streamed.clear();
+            }
+            return true;
+        };
+        if *append {
+            match streamed.iter_mut().find(|(known, _)| known == id) {
+                Some((_, existing)) => existing.push_str(text),
+                None => streamed.push((id.clone(), text.clone())),
+            }
+            return true;
+        }
+        let message = |id: &str| id.rsplit_once(':').map(|(message, _)| message.to_owned());
+        let repeated = message(id).is_some_and(|own| {
+            streamed.iter().any(|(other, existing)| {
+                other != id && existing == text && message(other).as_ref() == Some(&own)
+            })
+        });
+        if !repeated {
+            streamed.retain(|(known, _)| known != id);
+            streamed.push((id.clone(), text.clone()));
+        }
+        !repeated
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_text_repeating_its_streamed_copy_loads_once() {
+        let text = |id: &str, text: &str, append| Record::Text {
+            id: id.into(),
+            kind: TextKind::Answer,
+            text: text.into(),
+            append,
+        };
+        let mut records = vec![
+            Record::Begin {
+                prompt: "q".into(),
+                images: Vec::new(),
+                steer: false,
+            },
+            text("m:1", "Hel", true),
+            text("m:1", "lo", true),
+            text("m:0", "Hello", false),
+            text("n:0", "Hello", false),
+            text("m:1", "Hello", false),
+        ];
+        drop_repeated_final_text(&mut records);
+        let texts: Vec<_> = records
+            .iter()
+            .filter_map(|record| match record {
+                Record::Text { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["m:1", "m:1", "n:0", "m:1"]);
+    }
 
     #[test]
     fn ordinary_prompts_keep_the_format_older_readers_parse() {

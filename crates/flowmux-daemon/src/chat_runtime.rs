@@ -412,6 +412,8 @@ struct Turn {
     work: HashMap<String, Work>,
     settings: Settings,
     message_id: String,
+    /// Index of the Claude content block streaming now.
+    block_index: u64,
     acp_text: Option<(TextKind, u64)>,
     acp_next_text: u64,
     steer: Option<(u64, Message)>,

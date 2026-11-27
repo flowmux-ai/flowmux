@@ -129,9 +129,11 @@ impl WindowController {
         dialog.present(Some(&window));
         let response = answers.recv();
         tokio::pin!(response);
+        // A closed dialog wins over a probe that finishes at the same moment.
         let providers = tokio::select! {
-            providers = runtime.spawn(chat_runtime::available()) => providers.unwrap_or_default(),
+            biased;
             _ = &mut response => return,
+            providers = runtime.spawn(chat_runtime::available()) => providers.unwrap_or_default(),
         };
         if !self.pane_in_visible_workspace(pane)
             || self.pane_registry.borrow().workspace_of_pane(pane) != Some(workspace)
