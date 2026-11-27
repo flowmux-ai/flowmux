@@ -263,20 +263,41 @@ impl Transcript {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.set_vexpand(true);
         let history = gtk::Box::new(gtk::Orientation::Vertical, 16);
-        history.set_margin_start(12);
-        history.set_margin_end(8);
+        history.set_margin_start(24);
+        history.set_margin_end(24);
         history.set_margin_top(12);
         history.set_margin_bottom(12);
+        // A narrower chat scrolls the conversation instead of reflowing it. The
+        // composer's clamp follows text scaling, so the minimum follows it too.
+        let fit_minimum = {
+            let history = history.downgrade();
+            move || {
+                if let Some(history) = history.upgrade() {
+                    history.set_width_request(
+                        super::conversation_min_width_px()
+                            - history.margin_start()
+                            - history.margin_end(),
+                    );
+                }
+            }
+        };
+        fit_minimum();
+        if let Some(settings) = gtk::Settings::default() {
+            let handler = settings.connect_gtk_xft_dpi_notify(move |_| fit_minimum());
+            let handler = std::cell::Cell::new(Some(handler));
+            history.connect_destroy(move |_| {
+                if let Some(handler) = handler.take() {
+                    settings.disconnect(handler);
+                }
+            });
+        }
         let older = gtk::Button::with_label("Show earlier messages");
         older.set_halign(gtk::Align::Center);
         older.set_visible(false);
         history.append(&older);
-        let clamp = adw::Clamp::new();
-        clamp.set_maximum_size(840);
-        clamp.set_child(Some(&history));
-
+        // Wider panes widen the conversation; only the composer is clamped.
         let scroller = gtk::ScrolledWindow::builder()
-            .child(&clamp)
+            .child(&history)
             .hexpand(true)
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Automatic)

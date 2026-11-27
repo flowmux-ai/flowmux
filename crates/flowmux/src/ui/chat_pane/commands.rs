@@ -137,7 +137,7 @@ impl Menu {
         card.append(&header);
         card.append(&scroller);
         let clamp = adw::Clamp::new();
-        clamp.set_maximum_size(840);
+        clamp.set_maximum_size(super::COMPOSER_MAX_WIDTH);
         clamp.set_child(Some(&card));
         let root = gtk::Revealer::builder()
             .child(&clamp)
