@@ -105,7 +105,9 @@ pub(super) fn start(
 fn environment() -> Vec<(String, String)> {
     let mut environment: Vec<_> = std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-        .filter(|(key, _)| !key.starts_with("FLOWMUX_"))
+        // Pane and window context would be stale for an agent that outlives its tab; the
+        // runtime directory still locates this Flowmux's sockets for the chat's CLI calls.
+        .filter(|(key, _)| !key.starts_with("FLOWMUX_") || key == "FLOWMUX_RUNTIME_DIR")
         .collect();
     if let Some(path) = chat_path().and_then(|path| path.into_string().ok()) {
         environment.retain(|(key, _)| key != "PATH");
@@ -157,7 +159,12 @@ pub(super) fn hosted(
                 program: executable(provider).unwrap_or_default(),
                 cwd,
                 native_id,
-                environment: environment(),
+                // The chat's own id is its only Flowmux context: `flowmux identify`
+                // resolves it to the tab that shows the chat now.
+                environment: environment()
+                    .into_iter()
+                    .chain([("FLOWMUX_CHAT_ID".into(), id.to_string())])
+                    .collect(),
             });
             let Response::Attached {
                 mut sequence,

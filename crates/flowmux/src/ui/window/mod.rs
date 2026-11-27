@@ -1320,6 +1320,7 @@ mod agent_bar;
 mod agent_office;
 mod browser_commands;
 mod browser_feedback;
+mod chat_control;
 mod command_palette;
 mod file_browser;
 #[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
@@ -3453,6 +3454,9 @@ impl WindowController {
             GtkCommand::ShowSshDialog => self.show_ssh_dialog(),
             GtkCommand::Ssh { request, ack } => {
                 let _ = ack.send(self.dispatch_ssh(request).await);
+            }
+            GtkCommand::Chat { request, ack } => {
+                let _ = ack.send(self.dispatch_chat(request).await);
             }
             GtkCommand::SshRefresh {
                 workspace,

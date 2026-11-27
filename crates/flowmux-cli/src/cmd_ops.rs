@@ -75,6 +75,8 @@ pub(crate) async fn run_identify(
 ) -> anyhow::Result<()> {
     let id = if let Some(identity) = managed_identity(session, socket.clone()).await? {
         identity
+    } else if let Some(identity) = chat_identity(socket.clone()).await? {
+        identity
     } else {
         let source = if let Some(agent) = agent {
             Some(hooks::resolve_direct_agent_source(agent, socket).await?)
@@ -151,6 +153,42 @@ pub(crate) async fn run_identify(
         println!("socket:    {}", show(&id.socket));
     }
     Ok(())
+}
+
+/// A chat agent runs in the Agent Host, outside any pane's process tree, and
+/// gets only its chat's history id. Ask the window which tab shows that chat.
+async fn chat_identity(socket: Option<PathBuf>) -> anyhow::Result<Option<Identity>> {
+    let Some(history) = std::env::var_os("FLOWMUX_CHAT_ID") else {
+        return Ok(None);
+    };
+    let history: SurfaceId = history
+        .to_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("FLOWMUX_CHAT_ID is not a chat id"))?;
+    let socket = socket
+        .or_else(|| std::env::var_os("FLOWMUX_SOCKET").map(PathBuf::from))
+        .unwrap_or_else(paths::runtime_socket);
+    let client = Client::connect(&socket).await?;
+    let request = Request::Chat {
+        request: flowmux_ipc::protocol::ChatRequest::Resolve { history },
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(3), client.call(request)).await?? {
+        Response::Chat { value } => {
+            let text = |key: &str| value[key].as_str().map(str::to_owned);
+            Ok(Some(Identity {
+                pane: text("pane"),
+                surface: text("surface"),
+                workspace: text("workspace"),
+                socket: text("socket"),
+            }))
+        }
+        Response::Error(error) => anyhow::bail!(
+            "This chat ({history}) is not shown in the Flowmux window at {}: {error:?}. \
+             Pass --socket for the window that shows it.",
+            socket.display()
+        ),
+        other => anyhow::bail!("unexpected response: {other:?}"),
+    }
 }
 
 pub(super) struct ManagedContext {

@@ -610,6 +610,15 @@ impl Handler for GuiHandler {
                         Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
                     }
                 }
+                Request::Chat { request } => {
+                    let (ack, rx) = oneshot::channel();
+                    let _ = self.bridge.send(GtkCommand::Chat { request, ack }).await;
+                    match rx.await {
+                        Ok(Ok(value)) => Response::Chat { value },
+                        Ok(Err(error)) => Response::Error(RpcError::InvalidArgument(error)),
+                        Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
+                    }
+                }
                 Request::WorkspaceCreate { .. }
                 | Request::WorkspaceFocus { .. }
                 | Request::AgentViewOpen { .. }

@@ -227,6 +227,22 @@ tab rather than switching workspaces. A tab opened while its workspace was
 hidden has no viewport until shown once, so `check` and `--viewport`
 snapshots do not work there yet.
 
+Chat tabs (an agent's native conversation view) do not accept `send-keys` or
+`read-screen`; drive them with `chat`:
+
+```bash
+flowmux --json chat list                         # chat tabs: surface, pane, agent, state, queued
+flowmux --json chat new --pane pane:$P --agent codex --cwd /p  # open a chat with the agent's defaults
+flowmux chat send --surface $CHAT 'text'         # shown in the chat; queued while a turn runs
+flowmux chat wait --surface $CHAT --timeout 600  # 0 done, 2 waiting for the user, 124 timeout
+flowmux --json chat read --surface $CHAT --turns 2  # prompt, answer text and outcome per turn
+flowmux chat stop|end --surface $CHAT            # stop the turn / end the agent session
+```
+
+`chat send` never confirms elevated access for the user and never touches the
+draft. A chat agent has no pane variables; `identify` resolves its
+`FLOWMUX_CHAT_ID` to the tab that shows it.
+
 The `send-keys` + `read-screen` pair is the core terminal loop: launch
 or feed a command in another pane, then read its output to decide what
 to do next. `close-pane` and `close-tab` refuse to remove a workspace's final

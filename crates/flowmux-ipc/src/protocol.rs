@@ -446,6 +446,49 @@ fn default_permission_wait_reason() -> flowmux_core::AgentWaitReason {
     flowmux_core::AgentWaitReason::Approval
 }
 
+/// A chat tab, by tab surface or by its pane's active chat tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatTarget {
+    pub pane: Option<PaneId>,
+    pub surface: Option<SurfaceId>,
+}
+
+/// `flowmux chat …`: operate the window's chat tabs. Messages go through the
+/// visible chat, so the user sees them; reads come from the saved history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ChatRequest {
+    List {
+        workspace: Option<WorkspaceId>,
+    },
+    New {
+        pane: PaneId,
+        agent: String,
+        cwd: Option<PathBuf>,
+    },
+    Send {
+        target: ChatTarget,
+        text: String,
+    },
+    Status {
+        target: ChatTarget,
+    },
+    Read {
+        target: ChatTarget,
+        turns: usize,
+    },
+    Stop {
+        target: ChatTarget,
+    },
+    End {
+        target: ChatTarget,
+    },
+    /// Locate the tab showing a chat history, for a chat agent's identity.
+    Resolve {
+        history: SurfaceId,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SshRequest {
@@ -500,6 +543,9 @@ pub enum Request {
     },
     Ssh {
         request: SshRequest,
+    },
+    Chat {
+        request: ChatRequest,
     },
     /// Daemon health probe.
     Ping,
@@ -1406,6 +1452,9 @@ pub enum Response {
     Ssh {
         value: serde_json::Value,
     },
+    Chat {
+        value: serde_json::Value,
+    },
     Ok,
     Pong,
     WorkspaceCreated {
@@ -2194,6 +2243,36 @@ mod tests {
                 other => panic!("wrong variant: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn chat_requests_roundtrip() {
+        let surface = SurfaceId::new();
+        let request = roundtrip_request(Request::Chat {
+            request: ChatRequest::Send {
+                target: ChatTarget {
+                    pane: None,
+                    surface: Some(surface),
+                },
+                text: "Review the parser".into(),
+            },
+        });
+        let Request::Chat {
+            request: ChatRequest::Send { target, text },
+        } = request
+        else {
+            panic!("expected a chat send");
+        };
+        assert_eq!(target.surface, Some(surface));
+        assert_eq!(text, "Review the parser");
+        assert!(matches!(
+            roundtrip_request(Request::Chat {
+                request: ChatRequest::Resolve { history: surface }
+            }),
+            Request::Chat {
+                request: ChatRequest::Resolve { history }
+            } if history == surface
+        ));
     }
 
     #[test]

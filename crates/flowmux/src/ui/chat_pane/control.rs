@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Chat operations for the `flowmux chat` CLI. They act on the visible chat,
+//! so the user sees every message and state change, and never touch the
+//! user's draft or confirm elevated access on the user's behalf.
+
+use super::*;
+
+impl ChatPane {
+    /// The chat's connection and turn state.
+    pub(crate) fn control_state(&self) -> &'static str {
+        let ui = &self.ui;
+        if ui.loading_history.get() {
+            "loading"
+        } else if ui.connecting.get() {
+            "connecting"
+        } else if ui.commands.borrow().is_none() {
+            "offline"
+        } else if !ui.busy.get() {
+            if ui.ready.get() {
+                "ready"
+            } else {
+                "connecting"
+            }
+        } else if ui.stopping.get() {
+            "stopping"
+        } else if ui.transcript.has_pending_input() {
+            "waiting_input"
+        } else {
+            "working"
+        }
+    }
+
+    /// Feeds an agent event as if the runtime sent it; native smoke checks only.
+    #[cfg(test)]
+    pub(crate) fn handle_for_test(&self, event: runtime::Event) {
+        self.ui.handle(event);
+    }
+
+    pub(crate) fn queued(&self) -> usize {
+        self.ui.queue.borrow().len()
+    }
+
+    /// Sends `text` with the chat's current settings, or queues it behind a
+    /// running turn.
+    pub(crate) fn control_send(&self, text: String) -> Result<Submitted, String> {
+        let ui = &self.ui;
+        if text.trim().is_empty() {
+            return Err("The message is empty.".into());
+        }
+        if text.len() > 128 * 1024 {
+            return Err("The message is too long. Limit messages to 128 KiB.".into());
+        }
+        if !ui.ready.get() {
+            return Err(format!("The chat is {}, not ready.", self.control_state()));
+        }
+        let mut settings = ui.draft_settings();
+        settings.confirmed_access |= settings.access.is_some()
+            && ui.confirmed_access.borrow().as_ref() == settings.access.as_ref();
+        if ui.needs_confirmation(&settings) {
+            return Err("The selected access needs confirmation in the chat first.".into());
+        }
+        ui.submit(
+            Message {
+                text,
+                ..Message::default()
+            },
+            settings,
+        )
+    }
+
+    pub(crate) fn control_stop(&self) -> Result<(), String> {
+        if !self.ui.busy.get() {
+            return Err("No turn is running.".into());
+        }
+        if self.ui.stop(false) {
+            Ok(())
+        } else {
+            Err("The agent did not accept Stop.".into())
+        }
+    }
+
+    /// Ends the agent session; the conversation stays in Agent sessions.
+    pub(crate) fn control_end(&self) -> Result<(), String> {
+        let ui = &self.ui;
+        if ui.commands.borrow().is_none() {
+            return Err("The chat is not connected.".into());
+        }
+        ui.queue_paused.set(true);
+        if !ui.try_input(Input::End) {
+            return Err("The agent did not accept End session.".into());
+        }
+        ui.refresh_queue();
+        Ok(())
+    }
+}
