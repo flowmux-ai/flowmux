@@ -249,6 +249,9 @@ pub enum Input {
 }
 
 const MAX_FRAME: u64 = 8 * 1024 * 1024;
+
+/// The agent's last stderr lines: why it exited, when it exits.
+type StderrTail = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>;
 const MAX_DETAIL: usize = 32 * 1024;
 
 struct Wire {
@@ -268,6 +271,7 @@ impl Wire {
         cwd: &Path,
         native_id: Option<&str>,
         environment: &[(String, String)],
+        stderr: StderrTail,
     ) -> Result<Self> {
         let mut command = Command::new(program);
         command.args(provider.args());
@@ -293,13 +297,30 @@ impl Wire {
             .env_remove("FLOWMUX_AGENT_HOST_EPOCH")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true)
             .spawn()
             .with_context(|| format!("Could not start {}", provider.name()))?;
         let stdout = BufReader::new(child.stdout.take().context("Missing agent stdout")?);
         let stdin = child.stdin.take().context("Missing agent stdin")?;
+        if let Some(output) = child.stderr.take() {
+            // Reading continuously also keeps a chatty agent from blocking on a full pipe.
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(output).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let mut tail = stderr.lock().unwrap();
+                    if tail.len() == 12 {
+                        tail.pop_front();
+                    }
+                    tail.push_back(clip(line, 300));
+                }
+            });
+        }
         Ok(Self {
             child,
             stdout,
@@ -499,25 +520,34 @@ pub fn start(
     let (tx, input) = async_channel::bounded(16);
     let (output, rx) = async_channel::bounded(128);
     let task = runtime.spawn(async move {
+        let stderr = StderrTail::default();
         let result = tokio::select! {
-            result = run(provider, &program, &cwd, native_id.as_deref(), &environment, &input, &output) => result,
+            result = run(provider, &program, &cwd, native_id.as_deref(), &environment, stderr.clone(), &input, &output) => result,
             () = output.closed() => Ok(()),
         };
         if let Err(error) = result {
-            let _ = output
-                .send(Event::Offline(clip(&format!("{error:#}"), 2048)))
-                .await;
+            // Let the reader take the lines an exiting agent wrote last.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut detail = format!("{error:#}");
+            let tail = Vec::from(stderr.lock().unwrap().clone());
+            if !tail.is_empty() {
+                detail.push_str("\n\nAgent output:\n");
+                detail.push_str(&tail.join("\n"));
+            }
+            let _ = output.send(Event::Offline(clip(&detail, 4096))).await;
         }
     });
     (tx, rx, task)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     provider: Provider,
     program: &Path,
     cwd: &Path,
     native_id: Option<&str>,
     environment: &[(String, String)],
+    stderr: StderrTail,
     input: &Receiver<Input>,
     events: &Sender<Event>,
 ) -> Result<()> {
@@ -527,7 +557,7 @@ async fn run(
     if cwd.to_str().is_none() {
         bail!("Chat requires a UTF-8 working directory.");
     }
-    let mut wire = Wire::start(provider, program, cwd, native_id, environment)?;
+    let mut wire = Wire::start(provider, program, cwd, native_id, environment, stderr)?;
     let mut session = Session::new();
     match provider {
         Provider::Codex => codex::boot(&mut wire, &mut session, cwd, native_id).await?,
@@ -605,7 +635,15 @@ async fn run(
                             match provider {
                                 Provider::Codex => codex::interrupt(&mut wire, &session.key, turn).await?,
                                 Provider::Claude => claude::interrupt(&mut wire).await?,
-                                _ => wire.notify("session/cancel", json!({"sessionId":session.key})).await?,
+                                _ => {
+                                    wire.notify("session/cancel", json!({"sessionId":session.key})).await?;
+                                    // ACP agents wait for every open permission request to be
+                                    // answered `cancelled` before they end the turn.
+                                    for (id, pending) in std::mem::take(&mut turn.pending) {
+                                        wire.write(json!({"jsonrpc":"2.0","id":pending.wire_id,"result":{"outcome":{"outcome":"cancelled"}}})).await?;
+                                        emit(events, Event::PromptResolved { id, label: "Cancelled".into(), answers: Vec::new() }).await?;
+                                    }
+                                }
                             }
                         }
                     }
@@ -787,4 +825,42 @@ async fn register_prompt(
         },
     );
     emit(events, Event::Prompt(prompt)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn an_agent_that_exits_reports_its_last_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("agent");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\necho 'starting' >&2\necho 'Please run: agent login' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (_input, events, task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Gemini,
+            program,
+            directory.path().into(),
+            Vec::new(),
+            None,
+        );
+        task.await.unwrap();
+        let mut offline = None;
+        while let Ok(event) = events.try_recv() {
+            if let Event::Offline(detail) = event {
+                offline = Some(detail);
+            }
+        }
+        let offline = offline.expect("offline event");
+        assert!(
+            offline.ends_with("Agent output:\nstarting\nPlease run: agent login"),
+            "{offline}"
+        );
+    }
 }

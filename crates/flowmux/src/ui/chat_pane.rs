@@ -52,6 +52,8 @@ struct QueuedPrompt {
     id: u64,
     message: Message,
     settings: Settings,
+    /// Sent from `flowmux chat send`: a failure never moves it into the user's draft.
+    external: bool,
 }
 
 struct QueueEdit {
@@ -113,6 +115,7 @@ struct ChatUi {
     access: Choices,
     effort: Choices,
     plan: gtk::ToggleButton,
+    end: gtk::Button,
     details: gtk::MenuButton,
     settings_summary: gtk::Label,
     composer: gtk::TextView,
@@ -351,6 +354,7 @@ impl ChatPane {
             access,
             effort,
             plan,
+            end: end.clone(),
             details,
             settings_summary,
             composer,
@@ -1244,7 +1248,22 @@ impl ChatUi {
     fn refresh_controls(&self) {
         let ready = self.ready.get();
         let editing = self.queue_edit.borrow().is_some();
-        self.details.set_sensitive(ready && !editing);
+        // An offline chat still offers New conversation, so a chat that cannot
+        // resume is never a dead end; its settings wait for the agent.
+        let offline = !ready && !self.connecting.get() && !self.loading_history.get();
+        self.details.set_sensitive((ready || offline) && !editing);
+        if offline {
+            self.details.set_visible(true);
+        }
+        for section in [
+            &self.model.section,
+            &self.effort.section,
+            &self.access.section,
+        ] {
+            section.set_sensitive(ready);
+        }
+        self.plan.set_sensitive(ready);
+        self.end.set_sensitive(self.commands.borrow().is_some());
         self.status
             .set_visible(self.connecting.get() || self.busy.get());
         let stop = self.stop_mode();
@@ -1415,13 +1434,18 @@ impl ChatUi {
     }
 
     fn submit_draft(self: &Rc<Self>, message: Message, settings: Settings) {
-        if self.submit(message, settings).is_ok() {
+        if self.submit(message, settings, false).is_ok() {
             self.set_draft("");
         }
     }
 
     /// Sends the message, or queues it behind a running turn.
-    fn submit(self: &Rc<Self>, message: Message, settings: Settings) -> Result<Submitted, String> {
+    fn submit(
+        self: &Rc<Self>,
+        message: Message,
+        settings: Settings,
+        external: bool,
+    ) -> Result<Submitted, String> {
         let submitted = if self.busy.get() {
             let mut queue = self.queue.borrow_mut();
             if queue.len() >= MAX_QUEUED {
@@ -1434,6 +1458,7 @@ impl ChatUi {
                 id,
                 message,
                 settings,
+                external,
             });
             if self.stopping.get() {
                 self.queue_paused.set(false);
@@ -1442,6 +1467,9 @@ impl ChatUi {
         } else {
             if !self.send_message(message, settings) {
                 return Err("The agent did not accept the message.".into());
+            }
+            if external {
+                self.last_message.borrow_mut().take();
             }
             if self.queue.borrow().is_empty() {
                 self.queue_paused.set(false);
@@ -1645,14 +1673,17 @@ impl ChatUi {
             if ui.editing_id() == Some(id) {
                 return;
             }
-            let message = ui
+            let queued = ui
                 .queue
                 .borrow()
                 .iter()
                 .find(|entry| entry.id == id)
-                .map(|entry| entry.message.clone());
-            if let Some(message) = message {
+                .map(|entry| (entry.message.clone(), entry.external));
+            if let Some((message, external)) = queued {
                 if ui.send_message(message, settings) {
+                    if external {
+                        ui.last_message.borrow_mut().take();
+                    }
                     ui.queue.borrow_mut().retain(|entry| entry.id != id);
                     ui.refresh_queue();
                 } else {
