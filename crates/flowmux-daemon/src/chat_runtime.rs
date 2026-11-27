@@ -220,6 +220,11 @@ pub enum Event {
     Notice(String),
     StopFailed(String),
     Offline(String),
+    /// Tokens in the agent's context and the model's context window.
+    Usage {
+        used: u64,
+        window: u64,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -436,6 +441,9 @@ struct Session {
     effort_option: Option<String>,
     /// A steer whose turn ended before Codex answered; the answer still decides its fate.
     late_steer: Option<(u64, Message)>,
+    /// Claude reports its context window only with a turn's result.
+    context_used: u64,
+    context_window: Option<u64>,
 }
 
 impl Session {
@@ -448,6 +456,8 @@ impl Session {
             access_option: None,
             effort_option: None,
             late_steer: None,
+            context_used: 0,
+            context_window: None,
         }
     }
 

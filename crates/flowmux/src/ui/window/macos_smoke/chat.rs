@@ -97,6 +97,45 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     assert!(gtk::IconTheme::for_display(&icon.display()).has_icon(name));
     println!("MACOS_CHAT_AGENT_ICON_OK");
 
+    // Context use shows right of the settings button once the agent reports it.
+    let gauge = settings.next_sibling().expect("context gauge");
+    assert!(!gauge.is_visible());
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Usage {
+        used: 40_642,
+        window: 1_000_000,
+    });
+    wait_until("settings button shown", || settings.is_mapped()).await;
+    wait_for_paint(&gauge).await;
+    let percent = find(&gauge, &|widget| widget.is::<gtk::Label>())
+        .and_downcast::<gtk::Label>()
+        .expect("context percentage");
+    assert_eq!(percent.label(), "4%");
+    assert_eq!(
+        gauge.tooltip_text().as_deref(),
+        Some("Context: 41k of 1M tokens")
+    );
+    let button = settings.compute_bounds(&chat.root).unwrap();
+    let bounds = gauge.compute_bounds(&chat.root).unwrap();
+    let gap = bounds.x() - (button.x() + button.width());
+    assert!((6.0..=16.0).contains(&gap), "gap {gap}");
+    if let Some(path) = std::env::var_os("FLOWMUX_CHAT_SMOKE_SNAPSHOT") {
+        let row = settings.parent().unwrap();
+        let paintable = gtk::WidgetPaintable::new(Some(&row));
+        let snapshot = gtk::Snapshot::new();
+        snapshot.append_color(
+            &gtk::gdk::RGBA::new(0.12, 0.12, 0.14, 1.0),
+            &gtk::graphene::Rect::new(0.0, 0.0, row.width() as f32, row.height() as f32),
+        );
+        paintable.snapshot(&snapshot, row.width() as f64, row.height() as f64);
+        let node = snapshot.to_node().unwrap();
+        let renderer = row.native().unwrap().renderer().unwrap();
+        renderer
+            .render_texture(node, None)
+            .save_to_png(path)
+            .unwrap();
+    }
+    println!("MACOS_CHAT_CONTEXT_GAUGE_OK");
+
     // A wide window widens the conversation; the composer keeps its reading width.
     let (width, height) = controller.window.default_size();
     controller.window.set_default_size(1800, 900);

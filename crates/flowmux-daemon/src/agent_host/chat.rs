@@ -44,6 +44,9 @@ pub enum Response {
         busy: bool,
         catalog: Option<Box<Catalog>>,
         settings: Settings,
+        /// The last context use (used, window), so a reattached window shows it.
+        #[serde(default)]
+        usage: Option<(u64, u64)>,
     },
     Events {
         sequence: u64,
@@ -69,6 +72,7 @@ struct Snapshot {
     catalog: Option<Catalog>,
     settings: Settings,
     started: Option<Instant>,
+    usage: Option<(u64, u64)>,
     events: VecDeque<Event>,
     ended: bool,
 }
@@ -155,6 +159,7 @@ impl Chats {
                     busy: snapshot.started.is_some(),
                     catalog: snapshot.catalog.clone().map(Box::new),
                     settings: snapshot.settings.clone(),
+                    usage: snapshot.usage,
                 })
             }
             Request::Read { id, after } => {
@@ -278,6 +283,7 @@ async fn run(
                 };
                 let record = match &event {
                     Event::Ready(catalog) => {state.catalog = Some(catalog.clone()); None}
+                    Event::Usage { used, window } => {state.usage = Some((*used, *window)); None}
                     Event::Session(native_id) => Some(Record::Session { native_id: native_id.clone() }),
                     Event::Text { id, kind, text, append } => Some(Record::Text {
                         id: id.clone(), kind: *kind, text: text.clone(), append: *append,
@@ -352,6 +358,7 @@ mod tests {
         let (input, receiver) = async_channel::bounded(1);
         let mut snapshot = Snapshot {
             started: Some(Instant::now()),
+            usage: Some((40_642, 1_000_000)),
             ..Snapshot::default()
         };
         snapshot.push(Event::Notice("Retained".into()));
@@ -381,6 +388,7 @@ mod tests {
             Response::Attached {
                 sequence: 1,
                 busy: true,
+                usage: Some((40_642, 1_000_000)),
                 ..
             }
         ));
