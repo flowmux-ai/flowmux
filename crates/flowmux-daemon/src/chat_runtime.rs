@@ -284,6 +284,8 @@ impl Wire {
             .env_remove("FLOWMUX_TAB_ID")
             .env_remove("FLOWMUX_SOCKET_PATH")
             .env_remove("FLOWMUX_TEAM_JOB")
+            .env_remove("FLOWMUX_AGENT_INSTANCE_ID")
+            .env_remove("FLOWMUX_AGENT_HOST_EPOCH")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

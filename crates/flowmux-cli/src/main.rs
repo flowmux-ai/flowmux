@@ -23,6 +23,7 @@ use flowmux_cli::{agent, doctor, hook_install};
 mod agent_relay;
 mod agent_run;
 mod batch;
+mod chat;
 mod cmd_hooks;
 mod cmd_ops;
 mod hooks;
@@ -148,6 +149,13 @@ enum Cmd {
     Ssh {
         #[command(subcommand)]
         op: SshOp,
+    },
+
+    /// Drive chat tabs: list, open, send, read, wait, stop and end. Messages
+    /// appear in the visible chat; reads come from its saved history.
+    Chat {
+        #[command(subcommand)]
+        op: chat::ChatOp,
     },
 
     /// Send a desktop notification attached to a pane.
@@ -1477,6 +1485,18 @@ async fn run_cli(mut cli: Cli) -> anyhow::Result<()> {
             return run_identify(cli.json, session.as_deref(), agent.as_deref(), socket).await;
         }
         Cmd::Capabilities => return run_capabilities(cli.json),
+        Cmd::Chat { op } => {
+            let pane = match op {
+                chat::ChatOp::New { pane, .. } => pane.or_else(pane_from_env),
+                _ => None,
+            };
+            let socket = cli
+                .socket
+                .clone()
+                .or_else(|| std::env::var_os("FLOWMUX_SOCKET").map(PathBuf::from))
+                .unwrap_or_else(paths::runtime_socket);
+            return chat::run(op.clone(), pane, &socket, cli.json).await;
+        }
         // Hook runtime handlers connect to the daemon themselves. Setup and
         // uninstall only edit configuration; hooks doctor also probes the socket.
         Cmd::Hooks { op } => return run_hooks_op(op, cli.socket.clone()).await,

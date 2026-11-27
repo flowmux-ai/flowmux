@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod commands;
+mod control;
 mod pastes;
 mod transcript;
 
@@ -21,6 +22,13 @@ use super::pane_terminal::PaneCallbacks;
 use transcript::{label, Transcript};
 
 const MAX_QUEUED: usize = 32;
+
+/// Whether a submitted message started a turn or waits in the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Submitted {
+    Sent,
+    Queued,
+}
 /// The composer's maximum width in `adw::Clamp` units (sp).
 pub(crate) const COMPOSER_MAX_WIDTH: i32 = 1092;
 
@@ -1402,11 +1410,18 @@ impl ChatUi {
     }
 
     fn submit_draft(self: &Rc<Self>, message: Message, settings: Settings) {
-        if self.busy.get() {
+        if self.submit(message, settings).is_ok() {
+            self.set_draft("");
+        }
+    }
+
+    /// Sends the message, or queues it behind a running turn.
+    fn submit(self: &Rc<Self>, message: Message, settings: Settings) -> Result<Submitted, String> {
+        let submitted = if self.busy.get() {
             let mut queue = self.queue.borrow_mut();
             if queue.len() >= MAX_QUEUED {
                 self.show_notice("The message queue is full.");
-                return;
+                return Err("The message queue is full.".into());
             }
             let id = self.next_queue_id.get();
             self.next_queue_id.set(id + 1);
@@ -1418,17 +1433,19 @@ impl ChatUi {
             if self.stopping.get() {
                 self.queue_paused.set(false);
             }
+            Submitted::Queued
         } else {
             if !self.send_message(message, settings) {
-                return;
+                return Err("The agent did not accept the message.".into());
             }
             if self.queue.borrow().is_empty() {
                 self.queue_paused.set(false);
             }
-        }
-        self.set_draft("");
+            Submitted::Sent
+        };
         self.refresh_queue();
         self.refresh_controls();
+        Ok(submitted)
     }
 
     fn draft_settings(&self) -> Settings {

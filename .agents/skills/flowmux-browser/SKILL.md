@@ -12,6 +12,7 @@ it does not install development tools or prescribe a software development proces
 |---|---|
 | [Context](#context) | Connect to the intended window; identify panes and tabs |
 | [Workspaces and terminals](#workspaces-and-terminals) | Split, focus, resize, send input and read output |
+| [Chat tabs](#chat-tabs) | Open agent chats, send messages, wait for and read replies |
 | [Browser](#browser) | Inspect pages, interact, verify forms/results, transfer files and capture |
 | [SSH](#ssh) | Connect, reconnect, forward ports and preview |
 | [Agents and notifications](#agents-and-notifications) | Inspect live agents and report task completion |
@@ -114,6 +115,41 @@ Only close the user's intended target:
 
 The final workspace pane/tab is protected. Unsaved editor documents can prompt
 for confirmation; a pending request is not a completed close. Do not bypass it.
+
+## Chat tabs
+
+A chat tab runs an agent (Codex, Claude, OpenCode, Gemini, Cline or
+Antigravity) in a native conversation view. `send-keys` and `read-screen` do not
+reach it; use `chat`:
+
+```bash
+"$FLOWMUX_CLI" chat list
+"$FLOWMUX_CLI" --json chat new --pane "pane:$PANE" --agent codex --cwd /path/to/project
+"$FLOWMUX_CLI" chat send --surface "$CHAT" 'Review src/parser.rs and list the risks'
+"$FLOWMUX_CLI" chat wait --surface "$CHAT" --timeout 600
+"$FLOWMUX_CLI" chat read --surface "$CHAT" --turns 2
+"$FLOWMUX_CLI" chat stop --surface "$CHAT"
+"$FLOWMUX_CLI" chat end --surface "$CHAT"
+```
+
+`$CHAT` is the chat tab's surface ID from `chat list` or `chat new`; `--pane`
+selects that pane's active chat tab instead. A message appears in the visible
+chat as if typed, without touching the user's draft; during a running turn it
+is queued (`queued`). `chat new` uses the agent's default settings. When the
+chat's access mode needs confirmation, `send` fails until the user confirms it
+in the chat; never work around that.
+
+`wait` returns when no turn runs and nothing is queued, then prints the last
+turn. It exits 2 while the chat waits for the user's input (an approval or a
+question in the chat) and 124 on timeout; neither cancels the turn. `read` and
+`status` report the prompt, answer text and outcome (`Completed`, `Stopped`,
+`Failed`, `Interrupted`; null while running). `end` stops the agent; the
+conversation stays in Agent sessions. Closing the tab alone keeps the agent
+running.
+
+An agent inside a chat finds its own tab with `"$FLOWMUX_CLI" --json identify`
+(`FLOWMUX_CHAT_ID` names its chat). Chats in a workspace can instruct each
+other this way: send a request, `wait`, then `read` the reply.
 
 ## Browser
 

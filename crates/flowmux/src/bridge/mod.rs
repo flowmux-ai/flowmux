@@ -732,6 +732,11 @@ pub enum GtkCommand {
         request: flowmux_ipc::protocol::SshRequest,
         ack: oneshot::Sender<Result<serde_json::Value, String>>,
     },
+    /// `flowmux chat …` on this window's chat tabs.
+    Chat {
+        request: flowmux_ipc::protocol::ChatRequest,
+        ack: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
     SshCwd {
         workspace: WorkspaceId,
         generation: u64,
@@ -1133,6 +1138,14 @@ impl Bridge {
             | GtkCommand::SetNotificationDesktopId { .. }
             | GtkCommand::Ssh {
                 request: flowmux_ipc::protocol::SshRequest::Status { .. },
+                ..
+            }
+            | GtkCommand::Chat {
+                request:
+                    flowmux_ipc::protocol::ChatRequest::List { .. }
+                    | flowmux_ipc::protocol::ChatRequest::Status { .. }
+                    | flowmux_ipc::protocol::ChatRequest::Read { .. }
+                    | flowmux_ipc::protocol::ChatRequest::Resolve { .. },
                 ..
             } => true,
             GtkCommand::BrowserAction { op, .. } => op.is_query(),

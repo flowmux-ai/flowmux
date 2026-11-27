@@ -663,6 +663,7 @@ pub(crate) fn build_request_with_context(
         Cmd::Fix => unreachable!("handled before request build"),
         Cmd::PtyTee { .. } => unreachable!("handled before request build"),
         Cmd::Identify { .. } => unreachable!("handled before request build"),
+        Cmd::Chat { .. } => unreachable!("handled before request build"),
         Cmd::Capabilities | Cmd::AgentRelay(_) => unreachable!("handled before request build"),
     })
 }
