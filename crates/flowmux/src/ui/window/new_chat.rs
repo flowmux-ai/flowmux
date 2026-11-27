@@ -36,27 +36,6 @@ impl WindowController {
                 .show_with_message("Chat runtime unavailable.");
             return;
         };
-        let providers = runtime
-            .spawn(chat_runtime::available())
-            .await
-            .unwrap_or_default();
-        if window.visible_dialog().is_some()
-            || !self.pane_in_visible_workspace(pane)
-            || self.pane_registry.borrow().workspace_of_pane(pane) != Some(workspace)
-        {
-            return;
-        }
-        if providers.is_empty() {
-            glib::spawn_future_local(async move {
-                show_error_dialog(
-                    &window,
-                    "No chat agents available",
-                    "Install or update a supported agent CLI on this machine to start a chat.",
-                )
-                .await;
-            });
-            return;
-        }
         let dialog = adw::Dialog::new();
         dialog.set_title("Add Chat");
         dialog.set_follows_content_size(true);
@@ -74,10 +53,6 @@ impl WindowController {
             .max_width_chars(32)
             .build();
         fields.append(&status);
-        let names: Vec<_> = providers.iter().map(|provider| provider.name()).collect();
-        let agent = gtk::DropDown::from_strings(&names);
-        agent.update_property(&[gtk::accessible::Property::Label("AI agent")]);
-        fields.append(&agent);
         let path = gtk::Entry::new();
         path.set_width_chars(1);
         path.set_widget_name("flowmux-chat-directory");
@@ -138,21 +113,47 @@ impl WindowController {
                 let _ = changed.try_send(());
             }
         };
-        agent.connect_selected_notify({
-            let changed = changed.clone();
-            move |_| changed()
-        });
         path.connect_changed({
             let changed = changed.clone();
             move |_| changed()
         });
-        retry.connect_clicked(move |_| changed());
+        retry.connect_clicked({
+            let changed = changed.clone();
+            move |_| changed()
+        });
 
         let _native_browser_suspend =
             crate::ui::browser_pane::suspend_native_browser_views_for_window(window.upcast_ref());
+        // Present before probing: each agent CLI's `--help` can take seconds.
+        status.set_label("Finding chat agents…");
         dialog.present(Some(&window));
         let response = answers.recv();
         tokio::pin!(response);
+        let providers = tokio::select! {
+            providers = runtime.spawn(chat_runtime::available()) => providers.unwrap_or_default(),
+            _ = &mut response => return,
+        };
+        if !self.pane_in_visible_workspace(pane)
+            || self.pane_registry.borrow().workspace_of_pane(pane) != Some(workspace)
+        {
+            dialog.close();
+            return;
+        }
+        if providers.is_empty() {
+            dialog.close();
+            show_error_dialog(
+                &window,
+                "No chat agents available",
+                "Install or update a supported agent CLI on this machine to start a chat.",
+            )
+            .await;
+            return;
+        }
+        let names: Vec<_> = providers.iter().map(|provider| provider.name()).collect();
+        let agent = gtk::DropDown::from_strings(&names);
+        agent.update_property(&[gtk::accessible::Property::Label("AI agent")]);
+        fields.insert_child_after(&agent, Some(&status));
+        agent.connect_selected_notify(move |_| changed());
         'reload: loop {
             clear_options(&options);
             start.set_sensitive(false);

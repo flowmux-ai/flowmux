@@ -225,6 +225,10 @@ if in_group native; then
     FLOWMUX_SKILLS_SMOKE_ONLY=1 run_phase skills 180 cargo test -p flowmux --test macos_native --features native-smoke --locked \
         2>&1 | tee "$report_dir/skills-smoke.log"
     grep -q '^MACOS_NATIVE_SKILLS_INSTALL_UPDATE_OK$' "$report_dir/skills-smoke.log"
+    # Chat tab checks with a fake ACP agent.
+    FLOWMUX_CHAT_SMOKE_ONLY=1 run_phase chat 180 cargo test -p flowmux --test macos_native --features native-smoke --locked \
+        2>&1 | tee "$report_dir/chat-smoke.log"
+    grep -q '^MACOS_CHAT_NEW_CONVERSATION_OK$' "$report_dir/chat-smoke.log"
     # The same CLI/PTY/VTE hook matrix used by the Linux SSH GUI gate.
     FLOWMUX_AGENT_SMOKE_ONLY=1 run_phase agent-hooks 300 cargo test -p flowmux --test macos_native --features native-smoke --locked \
         2>&1 | tee "$report_dir/agent-hooks.log"

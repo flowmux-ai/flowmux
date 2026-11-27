@@ -19,6 +19,30 @@ impl WindowController {
                 items.push(item);
             }
         }
+        // Chat tabs keep their status in the chat, not in the store.
+        let chats: Vec<_> = {
+            let registry = self.pane_registry.borrow();
+            registry
+                .chats
+                .iter()
+                .filter_map(|(&surface, chat)| {
+                    let workspace = *registry.surface_workspace.get(&surface)?;
+                    let pane = registry.pane_for_surface(surface)?;
+                    Some((workspace, pane, surface, chat.activity_presence()?))
+                })
+                .collect()
+        };
+        for (workspace, pane, surface, presence) in chats {
+            let label = self.store.surface_title(pane, surface).await;
+            items.extend(flowmux_core::AgentBarItem::from_presence(
+                workspace,
+                pane,
+                surface,
+                label.as_deref().unwrap_or_default(),
+                &presence,
+                self.sidebar.workspace_color(workspace).as_deref(),
+            ));
+        }
         model.items = items;
         model.visible = !model.items.is_empty();
         model

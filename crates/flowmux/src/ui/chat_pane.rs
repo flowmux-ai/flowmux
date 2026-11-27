@@ -233,15 +233,12 @@ impl ChatPane {
         let popover = gtk::Popover::new();
         popover.set_child(Some(&options));
         // The current settings are the button, so the summary also opens them.
-        let settings_summary = label("");
+        let settings_summary = label("Settings");
         settings_summary.set_wrap(false);
         settings_summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
         settings_summary.add_css_class("dim-label");
-        let details_content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        details_content.append(&gtk::Image::from_icon_name("view-more-symbolic"));
-        details_content.append(&settings_summary);
         let details = gtk::MenuButton::builder()
-            .child(&details_content)
+            .child(&settings_summary)
             .tooltip_text("Chat settings")
             .popover(&popover)
             .build();
@@ -380,10 +377,24 @@ impl ChatPane {
         });
         let weak = Rc::downgrade(&ui);
         fresh.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.details.popdown();
-                ui.new_conversation();
-            }
+            let Some(ui) = weak.upgrade() else { return };
+            ui.details.popdown();
+            let Some(root) = ui.root.upgrade() else { return };
+            let dialog = adw::AlertDialog::new(
+                Some("Start a new conversation?"),
+                Some("This ends the current conversation and clears this chat. It stays in Agent sessions."),
+            );
+            dialog.add_response("cancel", "Cancel");
+            dialog.add_response("clear", "Clear");
+            dialog.set_response_appearance("clear", adw::ResponseAppearance::Destructive);
+            dialog.set_close_response("cancel");
+            let weak = Rc::downgrade(&ui);
+            dialog.connect_response(None, move |_, response| {
+                if let Some(ui) = weak.upgrade().filter(|_| response == "clear") {
+                    ui.new_conversation();
+                }
+            });
+            dialog.present(Some(&root));
         });
         let weak = Rc::downgrade(&ui);
         ui.composer.connect_paste_clipboard(move |composer| {
@@ -613,7 +624,7 @@ impl ChatPane {
         let status = match activity {
             AgentActivity::Running => "Working",
             AgentActivity::NeedsInput => "Waiting for input",
-            AgentActivity::Idle => return None,
+            AgentActivity::Idle => "Ready",
         };
         let mut presence = AgentPresence::new(self.agent_name()?, activity, None);
         presence.custom_status = Some(status.into());
@@ -1149,7 +1160,9 @@ impl ChatUi {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        self.settings_summary.set_label(&text);
+        // Without the summary the button would be blank and its menu unreachable.
+        self.settings_summary
+            .set_label(if text.is_empty() { "Settings" } else { &text });
         self.settings_summary
             .set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
     }
@@ -1170,8 +1183,11 @@ impl ChatUi {
     }
 
     fn publish_activity(&self) {
-        let activity = if !self.busy.get() || self.commands.borrow().is_none() {
+        // A connected chat is an agent even between turns, like a terminal agent.
+        let activity = if self.commands.borrow().is_none() {
             None
+        } else if !self.busy.get() {
+            self.ready.get().then_some(AgentActivity::Idle)
         } else if !self.stopping.get() && self.transcript.has_pending_input() {
             Some(AgentActivity::NeedsInput)
         } else {
@@ -1956,8 +1972,12 @@ mod tests {
             status: "Completed".into(),
             detail: None,
         });
-        assert!(chat.activity_presence().is_none());
+        let idle = chat.activity_presence().unwrap();
+        assert_eq!(idle.activity, AgentActivity::Idle);
+        assert_eq!(idle.custom_status.as_deref(), Some("Ready"));
         assert_eq!(changed.get(), 4);
+        chat.ui.handle(Event::Detached);
+        assert!(chat.activity_presence().is_none());
     }
 
     #[gtk::test]
