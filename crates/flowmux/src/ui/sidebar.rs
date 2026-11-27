@@ -1041,6 +1041,15 @@ impl Sidebar {
     }
 
     #[cfg(test)]
+    pub(crate) fn activity_row_statuses(&self) -> Vec<(SurfaceId, String)> {
+        self.activity_rows
+            .borrow()
+            .iter()
+            .map(|(surface, row)| (*surface, row.entry.status_text.clone()))
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn activity_panel_is_visible(&self) -> bool {
         self.activity_panel.is_visible()
     }

@@ -3554,7 +3554,8 @@ impl WindowController {
             GtkCommand::ChatActivityChanged { pane } => {
                 let workspace = self.pane_registry.borrow().workspace_of_pane(pane);
                 if let Some(workspace) = workspace {
-                    self.update_workspace_label(workspace).await;
+                    // Refreshes the workspace row and the Agents list.
+                    self.schedule_agent_display_refresh(workspace);
                 }
             }
             GtkCommand::NewAgent => self.show_new_agent_dialog(),
