@@ -17,6 +17,28 @@ pub(super) async fn boot(
     )
     .await?;
     wire.notify("initialized", json!({})).await?;
+    session.catalog.commands = COMMANDS
+        .iter()
+        .map(|(name, description, hint)| SlashCommand::new(name, description, hint))
+        .collect();
+    // Older Codex releases have no skill listing; chat still works without skills.
+    if let Ok(list) = wire.rpc("skills/list", json!({"cwds":[cwd]})).await {
+        let skills = values(&list["data"])
+            .flat_map(|entry| values(&entry["skills"]))
+            .filter(|skill| skill["enabled"] != false)
+            .filter_map(|skill| {
+                let name = skill["name"].as_str()?;
+                let description = skill["shortDescription"]
+                    .as_str()
+                    .unwrap_or(str_at(skill, "description"));
+                let mut command = SlashCommand::new(name, description, "");
+                command.skill = true;
+                command.path = Some(skill["path"].as_str()?.into());
+                Some(command)
+            });
+        let budget = MAX_COMMANDS.saturating_sub(session.catalog.commands.len());
+        session.catalog.commands.extend(skills.take(budget));
+    }
 
     let mut cursor: Option<String> = None;
     for _ in 0..8 {
@@ -111,6 +133,22 @@ fn turn_settings(settings: &Settings, cwd: &Path) -> (Value, &'static str) {
     )
 }
 
+/// Commands Codex runs through its own requests; typed as text, the model would only read them.
+const COMMANDS: [(&str, &str, &str); 2] = [
+    ("compact", "Summarize the conversation to free context", ""),
+    (
+        "review",
+        "Review uncommitted changes, or follow your instructions",
+        "[instructions]",
+    ),
+];
+
+/// The arguments of `/name args`, when `text` is that command.
+pub(super) fn command<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let rest = text.trim_start().strip_prefix('/')?.strip_prefix(name)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
 pub(super) async fn send(
     wire: &mut Wire,
     session: &Session,
@@ -118,16 +156,52 @@ pub(super) async fn send(
     text: &str,
     settings: &Settings,
 ) -> Result<u64> {
+    if command(text, "compact").is_some() {
+        return wire
+            .request("thread/compact/start", json!({"threadId":session.key}))
+            .await;
+    }
+    if let Some(instructions) = command(text, "review") {
+        let target = if instructions.is_empty() {
+            json!({"type":"uncommittedChanges"})
+        } else {
+            json!({"type":"custom","instructions":instructions})
+        };
+        return wire
+            .request(
+                "review/start",
+                json!({"threadId":session.key,"target":target,"delivery":"inline"}),
+            )
+            .await;
+    }
     let (sandbox, approval) = turn_settings(settings, cwd);
+    // Codex names a skill as `$name` and attaches the skill file as an input item.
+    let skill = text.strip_prefix('/').and_then(|rest| {
+        let name = rest.split(char::is_whitespace).next()?;
+        session
+            .catalog
+            .commands
+            .iter()
+            .find(|command| command.skill && command.name == name)
+            .and_then(|command| Some((command.name.clone(), command.path.clone()?)))
+    });
+    let text = match &skill {
+        Some(_) => format!("${}", &text[1..]),
+        None => text.to_owned(),
+    };
     let prompt = if settings.plan {
         format!("Plan only. Investigate the request and present a concrete plan. Do not change files.\n\n{text}")
     } else {
-        text.to_owned()
+        text
     };
+    let mut input = vec![json!({"type":"text","text":prompt,"text_elements":[]})];
+    if let Some((name, path)) = skill {
+        input.push(json!({"type":"skill","name":name,"path":path}));
+    }
     wire.request(
         "turn/start",
         json!({
-            "threadId":session.key, "input":[{"type":"text","text":prompt,"text_elements":[]}],
+            "threadId":session.key, "input":input,
             "clientUserMessageId":uuid::Uuid::new_v4().to_string(),
             "model":settings.model, "effort":settings.effort, "summary":"auto",
             "sandboxPolicy":sandbox, "approvalPolicy":approval, "approvalsReviewer":"user",
@@ -184,9 +258,14 @@ pub(super) async fn frame(
 ) -> Result<()> {
     let method = str_at(frame, "method");
     let params = &frame["params"];
-    let relevant = params["threadId"]
-        .as_str()
-        .is_none_or(|thread| thread == session.key);
+    let relevant = params["threadId"].as_str().is_none_or(|thread| {
+        thread == session.key
+            || session
+                .active
+                .as_ref()
+                .and_then(|turn| turn.review_thread.as_deref())
+                == Some(thread)
+    });
     let Some(turn) = session.active.as_mut().filter(|_| relevant) else {
         if !method.is_empty() && frame.get("id").is_some() {
             wire.unsupported(&frame["id"]).await?;
@@ -206,6 +285,10 @@ pub(super) async fn frame(
                 .as_str()
                 .map(str::to_owned)
                 .or(turn.remote_id.take());
+            turn.review_thread = result["reviewThreadId"]
+                .as_str()
+                .filter(|thread| *thread != session.key)
+                .map(str::to_owned);
             emit(events, Event::SettingsApplied(turn.settings.clone())).await?;
             if turn.stop {
                 interrupt(wire, &session.key, turn).await?;
@@ -302,6 +385,18 @@ pub(super) async fn frame(
                         .await?;
                     }
                 }
+                "exitedReviewMode" if !running => {
+                    emit(
+                        events,
+                        Event::Text {
+                            id: id.into(),
+                            kind: TextKind::Answer,
+                            text: clip(str_at(item, "review"), MAX_DETAIL),
+                            append: false,
+                        },
+                    )
+                    .await?;
+                }
                 "reasoning" if !running => {
                     for (i, summary) in values(&item["summary"])
                         .filter_map(Value::as_str)
@@ -354,7 +449,22 @@ pub(super) async fn frame(
             )
             .await?;
         }
+        // Some releases end a compaction with this notification alone.
+        "thread/compacted" if turn.compact => {
+            emit(
+                events,
+                Event::Text {
+                    id: "compact".into(),
+                    kind: TextKind::Answer,
+                    text: "Conversation compacted.".into(),
+                    append: false,
+                },
+            )
+            .await?;
+            settle(session, events, "Completed", None).await?;
+        }
         "turn/completed" => {
+            let compact = turn.compact;
             let result = &params["turn"];
             let detail = result["error"]["message"].as_str().map(|s| clip(s, 2048));
             let status = match str_at(result, "status") {
@@ -362,6 +472,18 @@ pub(super) async fn frame(
                 "interrupted" => "Stopped",
                 _ => "Failed",
             };
+            if compact && status == "Completed" {
+                emit(
+                    events,
+                    Event::Text {
+                        id: "compact".into(),
+                        kind: TextKind::Answer,
+                        text: "Conversation compacted.".into(),
+                        append: false,
+                    },
+                )
+                .await?;
+            }
             settle(session, events, status, detail).await?;
         }
         _ => {}
@@ -571,6 +693,17 @@ async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_need_their_exact_name() {
+        assert_eq!(command("/compact", "compact"), Some(""));
+        assert_eq!(
+            command("/review focus on tests", "review"),
+            Some("focus on tests")
+        );
+        assert_eq!(command("/compaction", "compact"), None);
+        assert_eq!(command("please /compact", "compact"), None);
+    }
 
     #[test]
     fn plan_and_read_only_do_not_inherit_full_access() {
