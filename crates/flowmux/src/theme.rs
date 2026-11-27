@@ -321,9 +321,16 @@ impl ResolvedTheme {
             .replace("$accent", &focus_full_css);
         // The chat's `view` style would otherwise paint libadwaita's darker view color.
         let chat_css = format!(
-            "#flowmux-chat {{ background-color: {}; }}\n{}",
+            "#flowmux-chat {{ background-color: {}; }}\n{}{}",
             rgba_css(&self.chat_bg),
-            include_str!("ui/chat_pane/chat.css")
+            include_str!("ui/chat_pane/chat.css"),
+            // macOS GTK's 12pt system font at 72 DPI renders 0.9em at 10.8px;
+            // 1.1em matches Linux's 13.2px chat text.
+            if cfg!(target_os = "macos") {
+                "#flowmux-chat { font-size: 1.1em; }\n"
+            } else {
+                ""
+            }
         );
         // GTK uses 72 DPI on macOS and 96 DPI on Linux for point-sized sidebar text.
         let sidebar_font_scale = if cfg!(target_os = "macos") {

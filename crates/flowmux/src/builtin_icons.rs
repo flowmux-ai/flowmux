@@ -321,6 +321,27 @@ const SYMBOLIC_ICONS: &[SymbolicIcon] = &[
         name: "zoom-out-symbolic",
         path: "M6.5 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM6.5 3.5a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM4.3 5.8h4.4v1.4H4.3zM9.9 8.9 13.9 12.9 12.8 14 8.8 10z",
     },
+    // Chat icons that GTK and libadwaita do not bundle on macOS.
+    SymbolicIcon {
+        name: "document-edit-symbolic",
+        path: "M2 14l.7-3.1 8.1-8.1 2.4 2.4-8.1 8.1zM11.6 2l1-1L15 3.4l-1 1z",
+    },
+    SymbolicIcon {
+        name: "mail-send-symbolic",
+        path: "M1.5 2.5 14.5 8 1.5 13.5 3 8.8 9 8 3 7.2z",
+    },
+    SymbolicIcon {
+        name: "content-loading-symbolic",
+        path: "M3 6.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z",
+    },
+    SymbolicIcon {
+        name: "go-bottom-symbolic",
+        path: "M8.8 1.5v6.6l2.6-2.6 1.1 1.1L8 11.1 3.5 6.6l1.1-1.1 2.6 2.6V1.5zM3 12.5h10V14H3z",
+    },
+    SymbolicIcon {
+        name: "network-transmit-receive-symbolic",
+        path: "M5 1.5 8.5 5 7.4 6.1 5.8 4.5v10H4.2v-10L2.6 6.1 1.5 5zM11 14.5 7.5 11l1.1-1.1 1.6 1.6v-10h1.6v10l1.6-1.6 1.1 1.1z",
+    },
 ];
 
 const ADD_PATH: &str = "M7 2h2v5h5v2H9v5H7V9H2V7h5z";
