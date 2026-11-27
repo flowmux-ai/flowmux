@@ -169,6 +169,9 @@ impl Store {
         if db.prepare("SELECT settings FROM chats LIMIT 0").is_err() {
             db.execute_batch("ALTER TABLE chats ADD COLUMN settings TEXT")?;
         }
+        if db.prepare("SELECT usage FROM chats LIMIT 0").is_err() {
+            db.execute_batch("ALTER TABLE chats ADD COLUMN usage TEXT")?;
+        }
         Ok(Self(db))
     }
 
@@ -179,6 +182,30 @@ impl Store {
             params![id.to_string(), serde_json::to_string(settings)?],
         )?;
         Ok(())
+    }
+
+    /// Remembers the agent's last context use (used, window) for the next attach.
+    pub fn save_usage(&self, id: SurfaceId, usage: (u64, u64)) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE chats SET usage = ?2 WHERE id = ?1",
+            params![id.to_string(), serde_json::to_string(&usage)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn usage(&self, id: SurfaceId) -> Result<Option<(u64, u64)>, Error> {
+        let saved: Option<Option<String>> = self
+            .0
+            .query_row(
+                "SELECT usage FROM chats WHERE id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(saved
+            .flatten()
+            .map(|json| serde_json::from_str(&json))
+            .transpose()?)
     }
 
     pub fn settings<T: serde::de::DeserializeOwned>(
@@ -550,10 +577,13 @@ mod tests {
         assert_eq!(store.settings::<serde_json::Value>(id).unwrap(), None);
         let saved = serde_json::json!({"model": "opus", "access": "bypassPermissions"});
         store.save_settings(id, &saved).unwrap();
+        assert_eq!(store.usage(id).unwrap(), None);
+        store.save_usage(id, (43_050, 1_000_000)).unwrap();
         drop(store);
 
         let store = Store::open_at(&path).unwrap();
         assert_eq!(store.settings(id).unwrap(), Some(saved));
+        assert_eq!(store.usage(id).unwrap(), Some((43_050, 1_000_000)));
         assert_eq!(store.load(id).unwrap().records.len(), 0);
     }
 }

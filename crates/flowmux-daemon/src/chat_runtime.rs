@@ -568,6 +568,10 @@ async fn run(
         _ => acp::boot(&mut wire, &mut session, cwd, native_id).await?,
     }
     emit(events, Event::Ready(session.catalog.clone())).await?;
+    if let Some(window) = session.context_window {
+        let used = session.context_used;
+        emit(events, Event::Usage { used, window }).await?;
+    }
     let mut has_sent = false;
     let mut reported_id = String::new();
     loop {

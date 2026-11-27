@@ -119,7 +119,7 @@ impl Chats {
                 }
                 anyhow::ensure!(
                     chats.contains_key(&id) || launch.is_none() || chats.len() < 32,
-                    "Agent Host chat limit reached"
+                    "32 chats are already running; a closed chat tab keeps running until ended. Open one you no longer need from Agent sessions, end it, then try again."
                 );
                 if let std::collections::hash_map::Entry::Vacant(slot) = chats.entry(id) {
                     let Some(launch) = launch else {
@@ -139,6 +139,7 @@ impl Chats {
                     };
                     let snapshot = Arc::new(Mutex::new(Snapshot {
                         through: store.last_record(id)?,
+                        usage: store.usage(id).ok().flatten(),
                         settings,
                         ..Snapshot::default()
                     }));
@@ -285,7 +286,13 @@ async fn run(
                 };
                 let record = match &event {
                     Event::Ready(catalog) => {state.catalog = Some(catalog.clone()); None}
-                    Event::Usage { used, window } => {state.usage = Some((*used, *window)); None}
+                    Event::Usage { used, window } => {
+                        state.usage = Some((*used, *window));
+                        if let Err(error) = store.save_usage(id, (*used, *window)) {
+                            tracing::warn!(%error, "unable to save chat context use");
+                        }
+                        None
+                    }
                     Event::Session(native_id) => Some(Record::Session { native_id: native_id.clone() }),
                     Event::Text { id, kind, text, append } => Some(Record::Text {
                         id: id.clone(), kind: *kind, text: text.clone(), append: *append,

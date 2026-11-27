@@ -99,7 +99,28 @@ pub(super) async fn boot(wire: &mut Wire, session: &mut Session) -> Result<()> {
             ),
         ],
     };
+    // The context so far and the model's window, before the first turn. A Claude Code
+    // without this request answers an error, or nothing.
+    if let Ok(Ok(usage)) = tokio::time::timeout(
+        Duration::from_secs(3),
+        control(wire, json!({"subtype":"get_context_usage"})),
+    )
+    .await
+    {
+        context_usage(session, &usage);
+    }
     Ok(())
+}
+
+/// Request ID of the context use asked for after each turn.
+const CONTEXT_REQUEST: &str = "flowmux-context";
+
+fn context_usage(session: &mut Session, usage: &Value) {
+    if let (Some(used), Some(window)) = (usage["totalTokens"].as_u64(), usage["maxTokens"].as_u64())
+    {
+        session.context_used = used;
+        session.context_window = Some(window);
+    }
 }
 
 pub(super) async fn send(
@@ -169,16 +190,26 @@ pub(super) async fn frame(
             "message_delta" => context_used(session, events, &event["usage"]).await?,
             _ => {}
         }
+    } else if kind == "control_response" && frame["response"]["request_id"] == CONTEXT_REQUEST {
+        if frame["response"]["subtype"] == "success" {
+            context_usage(session, &frame["response"]["response"]);
+            context_changed(session, events).await?;
+        }
+        return Ok(());
     } else if kind == "result" {
-        // ponytail: the largest window stands for the main model; a subagent on a larger
-        // model than the conversation's would overstate it.
+        // The window of the model now in use, which a model change may have changed.
+        // Best effort: a closed agent shows when its output ends.
+        let _ = wire.write(json!({"type":"control_request","request_id":CONTEXT_REQUEST,"request":{"subtype":"get_context_usage"}}))
+            .await;
+        // ponytail: without that answer, the largest window stands for the main model; a
+        // subagent on a larger model than the conversation's would overstate it.
         let window = frame["modelUsage"]
             .as_object()
             .into_iter()
             .flat_map(|models| models.values())
             .filter_map(|model| model["contextWindow"].as_u64())
             .max();
-        if window.is_some() && window != session.context_window {
+        if session.context_window.is_none() && window.is_some() {
             session.context_window = window;
             context_changed(session, events).await?;
         }
@@ -477,5 +508,39 @@ mod tests {
             }
         }
         assert_eq!(usage, [(40537, 1_000_000), (40644, 1_000_000)]);
+    }
+
+    /// Claude Code's own count wins over the window guessed from a turn's models.
+    #[tokio::test]
+    async fn the_context_use_claude_reports_sets_the_gauge() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"type":"control_response","response":{"subtype":"success","request_id":CONTEXT_REQUEST,
+                "response":{"totalTokens":21457,"maxTokens":200000}}}),
+            json!({"type":"result","modelUsage":{"claude-opus":{"contextWindow":1000000}}}),
+            json!({"type":"stream_event","event":{"type":"message_delta","usage":{"cache_read_input_tokens":30000}}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut usage = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Usage { used, window } = event {
+                usage.push((used, window));
+            }
+        }
+        assert_eq!(usage, [(21457, 200_000), (30000, 200_000)]);
     }
 }
