@@ -102,6 +102,7 @@ impl WindowController {
             "cwd": chat.cwd(),
             "state": chat.control_state(),
             "queued": chat.queued(),
+            "notice": chat.notice(),
             "context": chat.context_usage().map(|(used, window)| json!({ "used": used, "window": window })),
         })
     }

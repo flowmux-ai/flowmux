@@ -118,8 +118,19 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     let bounds = gauge.compute_bounds(&chat.root).unwrap();
     let gap = bounds.x() - (button.x() + button.width());
     assert!((6.0..=16.0).contains(&gap), "gap {gap}");
+    // The settings button and Send keep clear of the composer's rounded border.
+    let input = settings.parent().and_then(|row| row.parent()).unwrap();
+    let frame = input.compute_bounds(&chat.root).unwrap();
+    let send = find(chat.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-send"
+    })
+    .expect("Send button");
+    let sent = send.compute_bounds(&chat.root).unwrap();
+    let start = button.x() - frame.x();
+    let end = frame.x() + frame.width() - (sent.x() + sent.width());
+    assert!(start >= 10.0 && end >= 10.0, "insets {start} {end}");
     if let Some(path) = std::env::var_os("FLOWMUX_CHAT_SMOKE_SNAPSHOT") {
-        let row = settings.parent().unwrap();
+        let row = input;
         let paintable = gtk::WidgetPaintable::new(Some(&row));
         let snapshot = gtk::Snapshot::new();
         snapshot.append_color(

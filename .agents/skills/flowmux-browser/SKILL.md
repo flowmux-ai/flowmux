@@ -143,7 +143,10 @@ in the chat; never work around that.
 turn. It exits 2 while the chat waits for the user's input (an approval or a
 question in the chat) and 124 on timeout; neither cancels the turn. `read` and
 `status` report the prompt, answer text and outcome (`Completed`, `Stopped`,
-`Failed`, `Interrupted`; null while running). `end` stops the agent; the
+`Failed`, `Interrupted`; null while running). `status` and `list` also give
+`context` (tokens in the agent's context and its window, once the agent reports
+them) and `notice`, the message the chat shows, such as why it went `offline`.
+`end` stops the agent; the
 conversation stays in Agent sessions. Closing the tab alone keeps the agent
 running.
 
