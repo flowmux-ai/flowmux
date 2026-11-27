@@ -37,6 +37,52 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .await
         .expect("chat tab");
     chat.connect_started(Catalog::default(), Settings::default());
+    wait_for_paint(&chat.root).await;
+    // GTK's 72 DPI would otherwise make chat text smaller than on Linux.
+    let composer = find(chat.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-composer"
+    })
+    .expect("composer");
+    let font = composer
+        .pango_context()
+        .font_description()
+        .expect("composer font");
+    let system = gtk::Settings::default()
+        .and_then(|settings| settings.gtk_font_name())
+        .map(|name| gtk::pango::FontDescription::from_string(&name))
+        .expect("system font");
+    assert!(font.is_size_absolute());
+    let expected = system.size() as f64 / gtk::pango::SCALE as f64 * 1.1;
+    assert!(
+        (font.size() as f64 / gtk::pango::SCALE as f64 - expected).abs() < 0.05,
+        "{font}"
+    );
+    println!("MACOS_CHAT_TEXT_SIZE_OK");
+    // Every icon the chat uses must resolve without a desktop icon theme.
+    {
+        let theme = gtk::IconTheme::for_display(&chat.root.display());
+        for name in [
+            "content-loading-symbolic",
+            "document-edit-symbolic",
+            "document-open-symbolic",
+            "edit-copy-symbolic",
+            "go-bottom-symbolic",
+            "go-up-symbolic",
+            "mail-send-symbolic",
+            "media-playback-stop-symbolic",
+            "network-transmit-receive-symbolic",
+            "object-select-symbolic",
+            "user-trash-symbolic",
+            "view-fullscreen-symbolic",
+            "view-list-symbolic",
+            "window-close-symbolic",
+            "zoom-in-symbolic",
+            "zoom-out-symbolic",
+        ] {
+            assert!(theme.has_icon(name), "missing chat icon {name}");
+        }
+    }
+    println!("MACOS_CHAT_ICONS_OK");
 
     let first = only_chat(controller);
     wait_for_agents(controller, "connected chat listed as Ready", |agents| {
@@ -159,3 +205,16 @@ async fn wait_for_agents(
     .await;
 }
 
+fn find(widget: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<gtk::Widget> {
+    if matches(widget) {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        if let Some(found) = find(&next, matches) {
+            return Some(found);
+        }
+        child = next.next_sibling();
+    }
+    None
+}
