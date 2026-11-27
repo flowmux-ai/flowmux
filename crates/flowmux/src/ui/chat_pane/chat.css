@@ -36,6 +36,21 @@
     min-height: 22px;
 }
 
+.flowmux-chat-table {
+    border-top: 1px solid alpha(currentColor, 0.14);
+    border-left: 1px solid alpha(currentColor, 0.14);
+}
+
+.flowmux-chat-table-cell {
+    padding: 4px 8px;
+    border-right: 1px solid alpha(currentColor, 0.14);
+    border-bottom: 1px solid alpha(currentColor, 0.14);
+}
+
+.flowmux-chat-table-cell.heading {
+    background: alpha(currentColor, 0.06);
+}
+
 .flowmux-chat-input {
     border: 1px solid alpha(currentColor, 0.17);
     border-radius: 16px;
@@ -125,4 +140,23 @@
 
 .flowmux-chat-rail .failed .flowmux-chat-rail-mark {
     background: @error_color;
+}
+
+#flowmux-chat .flowmux-chat-h1 {
+    font-size: 1.29em;
+    margin-top: 4px;
+}
+
+#flowmux-chat .flowmux-chat-h2 {
+    font-size: 1.14em;
+    margin-top: 2px;
+}
+
+#flowmux-chat .flowmux-chat-h3 {
+    font-size: 1.07em;
+}
+
+.flowmux-chat-quote {
+    padding-left: 10px;
+    border-left: 3px solid alpha(currentColor, 0.25);
 }
