@@ -262,6 +262,13 @@ pub(super) async fn frame(
             session.catalog.access.current = update["currentModeId"].as_str().map(str::to_owned);
             emit(events, Event::Ready(session.catalog.clone())).await?;
         }
+        "usage_update" => {
+            if let (Some(used), Some(window)) = (update["used"].as_u64(), update["size"].as_u64()) {
+                if window > 0 {
+                    emit(events, Event::Usage { used, window }).await?;
+                }
+            }
+        }
         _ => {}
     }
     let Some(turn) = session.active.as_mut() else {
