@@ -172,6 +172,7 @@ pub(super) fn hosted(
                 busy,
                 catalog,
                 settings,
+                usage,
             } = request(&client, Request::Attach { id, launch }).await?
             else {
                 output.send(Event::Detached).await?;
@@ -194,6 +195,9 @@ pub(super) fn hosted(
                 .await?;
             if let Some(catalog) = catalog {
                 output.send(Event::Ready(*catalog)).await?;
+            }
+            if let Some((used, window)) = usage {
+                output.send(Event::Usage { used, window }).await?;
             }
             let mut tick = tokio::time::interval(Duration::from_millis(80));
             loop {

@@ -36,6 +36,11 @@ impl ChatPane {
         self.ui.handle(event);
     }
 
+    /// The context use the chat shows: (used, window) tokens.
+    pub(crate) fn context_usage(&self) -> Option<(u64, u64)> {
+        self.ui.context.usage()
+    }
+
     pub(crate) fn queued(&self) -> usize {
         self.ui.queue.borrow().len()
     }

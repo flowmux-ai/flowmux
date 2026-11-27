@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod commands;
+mod context;
 mod control;
 mod pastes;
 mod transcript;
@@ -120,6 +121,7 @@ struct ChatUi {
     recall: RefCell<Option<PromptRecall>>,
     send: gtk::Button,
     working: gtk::Spinner,
+    context: context::ContextGauge,
     transcript: Transcript,
     menu: commands::Menu,
     /// The draft the command menu was closed for; typing reopens it.
@@ -281,6 +283,8 @@ impl ChatPane {
         send.add_css_class("pill");
         send.set_valign(gtk::Align::Center);
         controls.append(&details);
+        let context = context::ContextGauge::new();
+        controls.append(&context.root);
         controls.append(&spacer);
         let working = gtk::Spinner::new();
         working.set_tooltip_text(Some("Working"));
@@ -355,6 +359,7 @@ impl ChatPane {
             recall: RefCell::new(None),
             send,
             working,
+            context,
             transcript,
             menu,
             menu_dismissed: RefCell::new(None),
@@ -1890,6 +1895,7 @@ impl ChatUi {
                 self.refresh_controls();
                 self.refresh_queue();
             }
+            Event::Usage { used, window } => self.context.set(used, window),
             Event::Offline(error) => {
                 self.steering.set(None);
                 self.queue_paused.set(true);

@@ -161,6 +161,28 @@ pub(super) async fn frame(
     if let Some(id) = frame["session_id"].as_str() {
         session.key = id.into();
     }
+    // Context use of the main conversation; subagents run in their own context.
+    if kind == "stream_event" && frame["parent_tool_use_id"].is_null() {
+        let event = &frame["event"];
+        match str_at(event, "type") {
+            "message_start" => context_used(session, events, &event["message"]["usage"]).await?,
+            "message_delta" => context_used(session, events, &event["usage"]).await?,
+            _ => {}
+        }
+    } else if kind == "result" {
+        // ponytail: the largest window stands for the main model; a subagent on a larger
+        // model than the conversation's would overstate it.
+        let window = frame["modelUsage"]
+            .as_object()
+            .into_iter()
+            .flat_map(|models| models.values())
+            .filter_map(|model| model["contextWindow"].as_u64())
+            .max();
+        if window.is_some() && window != session.context_window {
+            session.context_window = window;
+            context_changed(session, events).await?;
+        }
+    }
     let Some(turn) = session.active.as_mut() else {
         if kind == "control_request" {
             reject(wire, &frame["request_id"]).await?;
@@ -343,6 +365,40 @@ pub(super) async fn frame(
     Ok(())
 }
 
+/// The latest request's prompt plus its output fill the context.
+async fn context_used(session: &mut Session, events: &Sender<Event>, usage: &Value) -> Result<()> {
+    let tokens = [
+        "input_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+        "output_tokens",
+    ]
+    .iter()
+    .filter_map(|key| usage[*key].as_u64())
+    .sum::<u64>();
+    if tokens == 0 {
+        return Ok(());
+    }
+    session.context_used = tokens;
+    context_changed(session, events).await
+}
+
+async fn context_changed(session: &Session, events: &Sender<Event>) -> Result<()> {
+    match session.context_window {
+        Some(window) if window > 0 => {
+            emit(
+                events,
+                Event::Usage {
+                    used: session.context_used,
+                    window,
+                },
+            )
+            .await
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,5 +440,40 @@ mod tests {
             }
         }
         assert_eq!(ids, ["msg_1:1", "msg_1:1"]);
+    }
+
+    /// The window arrives with the first result; later messages update the use.
+    #[tokio::test]
+    async fn context_use_follows_main_messages_once_the_window_is_known() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        let usage = json!({"input_tokens":2,"cache_creation_input_tokens":28804,"cache_read_input_tokens":11723,"output_tokens":8});
+        for input in [
+            json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":usage}}}),
+            json!({"type":"result","modelUsage":{"claude-opus":{"contextWindow":1000000},"claude-haiku":{"contextWindow":200000}}}),
+            json!({"type":"stream_event","parent_tool_use_id":"tool","event":{"type":"message_start","message":{"id":"sub","usage":{"input_tokens":900000}}}}),
+            json!({"type":"stream_event","event":{"type":"message_delta","usage":{"input_tokens":2,"cache_read_input_tokens":40529,"output_tokens":113}}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut usage = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Usage { used, window } = event {
+                usage.push((used, window));
+            }
+        }
+        assert_eq!(usage, [(40537, 1_000_000), (40644, 1_000_000)]);
     }
 }

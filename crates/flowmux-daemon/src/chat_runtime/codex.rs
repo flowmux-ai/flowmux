@@ -284,6 +284,19 @@ pub(super) async fn frame(
         )
         .await;
     }
+    if method == "thread/tokenUsage/updated" {
+        let usage = &params["tokenUsage"];
+        if let (Some(used), Some(window), true) = (
+            usage["last"]["totalTokens"].as_u64(),
+            usage["modelContextWindow"]
+                .as_u64()
+                .filter(|window| *window > 0),
+            params["threadId"].as_str() == Some(session.key.as_str()),
+        ) {
+            emit(events, Event::Usage { used, window }).await?;
+        }
+        return Ok(());
+    }
     let Some(turn) = session.active.as_mut().filter(|_| relevant) else {
         if !method.is_empty() && frame.get("id").is_some() {
             wire.unsupported(&frame["id"]).await?;
@@ -724,6 +737,40 @@ async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the conversation's own thread reports context use, with or without a turn.
+    #[tokio::test]
+    async fn token_usage_of_the_conversation_reports_context_use() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "thread-1".into();
+        let (events, received) = async_channel::unbounded();
+        let usage = |thread: &str, total: u64| {
+            json!({"method":"thread/tokenUsage/updated","params":{"threadId":thread,"turnId":"t",
+                "tokenUsage":{"last":{"totalTokens":total},"total":{"totalTokens":total * 3},
+                "modelContextWindow":272000}}})
+        };
+        for input in [usage("thread-1", 54400), usage("review-thread", 1000)] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut reported = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Usage { used, window } = event {
+                reported.push((used, window));
+            }
+        }
+        assert_eq!(reported, [(54400, 272000)]);
+    }
 
     #[test]
     fn plan_and_read_only_do_not_inherit_full_access() {
