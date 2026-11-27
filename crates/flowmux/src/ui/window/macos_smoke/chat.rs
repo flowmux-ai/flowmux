@@ -3,12 +3,12 @@
 use super::*;
 use crate::ui::chat_runtime::{Catalog, Provider, Settings};
 
-/// A minimal ACP agent: it starts a session and supports nothing else.
+/// A minimal ACP agent: it starts a session, and a prompt keeps its turn running.
 const FAKE_ACP_AGENT: &str = r#"#!/usr/bin/env python3
 import json, sys
 for line in sys.stdin:
     message = json.loads(line)
-    if "id" not in message or "method" not in message:
+    if "id" not in message or "method" not in message or message["method"] == "session/prompt":
         continue
     result = {"initialize": {"protocolVersion": 1}, "session/new": {"sessionId": "smoke"}}.get(message["method"])
     reply = {"jsonrpc": "2.0", "id": message["id"]}
@@ -84,6 +84,84 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     }
     println!("MACOS_CHAT_ICONS_OK");
 
+    // The settings button starts with this chat's agent icon.
+    let settings = find(chat.root.upcast_ref(), &|widget| {
+        widget.is::<gtk::MenuButton>() && widget.tooltip_text().as_deref() == Some("Chat settings")
+    })
+    .expect("chat settings button");
+    let icon = find(&settings, &|widget| widget.is::<gtk::Image>())
+        .and_downcast::<gtk::Image>()
+        .expect("agent icon");
+    let name = crate::builtin_icons::agent_icon_name(Provider::Gemini.name());
+    assert_eq!(icon.icon_name().as_deref(), Some(name));
+    assert!(gtk::IconTheme::for_display(&icon.display()).has_icon(name));
+    println!("MACOS_CHAT_AGENT_ICON_OK");
+
+    // A wide window widens the conversation; the composer keeps its reading width.
+    let (width, height) = controller.window.default_size();
+    controller.window.set_default_size(1800, 900);
+    wait_until("wide chat", || chat.root.width() > 1400).await;
+    // The conversation column holds the "Show earlier messages" button.
+    let history = find_button(chat.root.upcast_ref(), "Show earlier messages")
+        .and_then(|button| button.parent())
+        .expect("conversation column");
+    wait_until("conversation follows the chat width", || {
+        history.width() > 1200
+    })
+    .await;
+    // 1.3 times the former 840sp composer.
+    let max = crate::ui::chat_pane::composer_max_width_px();
+    let former = adw::LengthUnit::Sp.to_px(840.0, gtk::Settings::default().as_ref()) as i32;
+    assert!(
+        composer.width() > former && composer.width() <= max,
+        "composer {}",
+        composer.width()
+    );
+    println!("MACOS_CHAT_WIDE_CONVERSATION_OK");
+
+    // Narrower than 0.7 of the composer's maximum width, the conversation scrolls sideways.
+    let min = (max as f64 * 0.7).round() as i32;
+    assert_eq!(crate::ui::chat_pane::conversation_min_width_px(), min);
+    controller.window.set_default_size(600, 900);
+    wait_until("narrow chat", || chat.root.width() < min).await;
+    let scroller = history
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+        .expect("conversation scroller");
+    wait_until("conversation keeps its minimum width", || {
+        history.width() + history.margin_start() + history.margin_end() == min
+            && scroller.hadjustment().upper() > scroller.hadjustment().page_size()
+    })
+    .await;
+    // Text scaling widens the composer, and an open chat's minimum follows it.
+    let settings = gtk::Settings::default().unwrap();
+    let dpi = settings.gtk_xft_dpi();
+    settings.set_gtk_xft_dpi(dpi * 4 / 3);
+    let scaled = crate::ui::chat_pane::conversation_min_width_px();
+    assert!(scaled > min, "{scaled} <= {min}");
+    wait_until("minimum follows text scaling", || {
+        history.width() + history.margin_start() + history.margin_end() == scaled
+    })
+    .await;
+    settings.set_gtk_xft_dpi(dpi);
+    wait_until("minimum restored", || {
+        history.width() + history.margin_start() + history.margin_end() == min
+    })
+    .await;
+    // Between that and the composer's maximum width it still reflows.
+    let chrome = 600 - chat.root.width();
+    let between = (min + max) / 2;
+    controller.window.set_default_size(between + chrome, 900);
+    wait_until("chat between the limits", || {
+        (min + 20..max - 20).contains(&chat.root.width())
+    })
+    .await;
+    wait_until("conversation reflows without scrolling", || {
+        scroller.hadjustment().upper() <= scroller.hadjustment().page_size()
+    })
+    .await;
+    controller.window.set_default_size(width, height);
+    println!("MACOS_CHAT_NARROW_SCROLL_OK");
     let first = only_chat(controller);
     wait_for_agents(controller, "connected chat listed as Ready", |agents| {
         agents == [(first, "Ready".to_string())]
@@ -130,6 +208,44 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     .await;
     assert!(controller.sidebar.activity_panel_is_visible());
     println!("MACOS_CHAT_NEW_CONVERSATION_LISTED");
+
+    // The button reads Send for the first message and while a turn runs.
+    let chat = controller.pane_registry.borrow().chats[&second].clone();
+    let composer = find(chat.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-composer"
+    })
+    .and_downcast::<gtk::TextView>()
+    .expect("composer");
+    let send = find(chat.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-send"
+    })
+    .and_downcast::<gtk::Button>()
+    .expect("send button");
+    let working = send
+        .prev_sibling()
+        .and_downcast::<gtk::Spinner>()
+        .expect("spinner left of Send");
+    assert!(!working.is_visible());
+    composer.buffer().set_text("First message");
+    wait_until("first Send", || {
+        send.label().as_deref() == Some("Send") && send.is_sensitive()
+    })
+    .await;
+    send.emit_clicked();
+    wait_for_agents(controller, "running turn listed", |agents| {
+        agents == [(second, "Working".to_string())]
+    })
+    .await;
+    wait_until("spinner while the turn runs", || {
+        working.is_mapped() && working.is_spinning()
+    })
+    .await;
+    composer.buffer().set_text("Second message");
+    wait_until("Send while the turn runs", || {
+        send.label().as_deref() == Some("Send") && send.is_sensitive()
+    })
+    .await;
+    println!("MACOS_CHAT_SEND_LABEL_OK");
 
     let (ack, rx) = oneshot::channel();
     controller

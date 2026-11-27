@@ -21,6 +21,23 @@ use super::pane_terminal::PaneCallbacks;
 use transcript::{label, Transcript};
 
 const MAX_QUEUED: usize = 32;
+/// The composer's maximum width in `adw::Clamp` units (sp).
+pub(crate) const COMPOSER_MAX_WIDTH: i32 = 1092;
+
+/// Below this share of the composer's maximum width the conversation scrolls sideways.
+const CONVERSATION_SCROLL_RATIO: f64 = 0.7;
+
+/// The narrowest conversation, in pixels, before it scrolls sideways.
+pub(crate) fn conversation_min_width_px() -> i32 {
+    (composer_max_width_px() as f64 * CONVERSATION_SCROLL_RATIO).round() as i32
+}
+
+/// [`COMPOSER_MAX_WIDTH`] in pixels: sp follow the font DPI, 72 on macOS.
+pub(crate) fn composer_max_width_px() -> i32 {
+    adw::LengthUnit::Sp
+        .to_px(COMPOSER_MAX_WIDTH as f64, gtk::Settings::default().as_ref())
+        .round() as i32
+}
 
 struct QueuedPrompt {
     id: u64,
@@ -94,6 +111,7 @@ struct ChatUi {
     pasting_image: Cell<bool>,
     recall: RefCell<Option<PromptRecall>>,
     send: gtk::Button,
+    working: gtk::Spinner,
     transcript: Transcript,
     menu: commands::Menu,
     /// The draft the command menu was closed for; typing reopens it.
@@ -161,7 +179,7 @@ impl ChatPane {
                 .build(),
         );
         let queue_clamp = adw::Clamp::new();
-        queue_clamp.set_maximum_size(840);
+        queue_clamp.set_maximum_size(COMPOSER_MAX_WIDTH);
         queue_clamp.set_child(Some(&queue_panel));
 
         let transcript = Transcript::new(cwd.clone());
@@ -237,8 +255,11 @@ impl ChatPane {
         settings_summary.set_wrap(false);
         settings_summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
         settings_summary.add_css_class("dim-label");
+        let details_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        details_content.append(&super::agent_icon(agent));
+        details_content.append(&settings_summary);
         let details = gtk::MenuButton::builder()
-            .child(&settings_summary)
+            .child(&details_content)
             .tooltip_text("Chat settings")
             .popover(&popover)
             .build();
@@ -253,6 +274,11 @@ impl ChatPane {
         send.set_valign(gtk::Align::Center);
         controls.append(&details);
         controls.append(&spacer);
+        let working = gtk::Spinner::new();
+        working.set_tooltip_text(Some("Working"));
+        working.set_valign(gtk::Align::Center);
+        working.set_visible(false);
+        controls.append(&working);
         controls.append(&send);
 
         let input = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -270,7 +296,7 @@ impl ChatPane {
         footer.append(&notice);
         footer.append(&input);
         let clamp = adw::Clamp::new();
-        clamp.set_maximum_size(840);
+        clamp.set_maximum_size(COMPOSER_MAX_WIDTH);
         clamp.set_child(Some(&footer));
         layout.append(&clamp);
 
@@ -320,6 +346,7 @@ impl ChatPane {
             pasting_image: Cell::new(false),
             recall: RefCell::new(None),
             send,
+            working,
             transcript,
             menu,
             menu_dismissed: RefCell::new(None),
@@ -1193,6 +1220,9 @@ impl ChatUi {
         } else {
             Some(AgentActivity::Running)
         };
+        let running = activity == Some(AgentActivity::Running);
+        self.working.set_visible(running);
+        self.working.set_spinning(running);
         if self.activity.replace(activity) != activity {
             (self.activity_changed.borrow_mut())(self.pane.get());
         }
@@ -1225,22 +1255,13 @@ impl ChatUi {
                 self.has_draft(),
             )
         } else if ready {
-            let enabled = self.has_draft();
-            if self.busy.get() {
-                (
-                    "Queue message",
-                    Some("go-up-symbolic"),
-                    "Enter to queue · Shift+Enter for a new line",
-                    enabled,
-                )
+            // A running turn queues the message; the button still reads Send.
+            let tooltip = if self.busy.get() {
+                "Enter to queue · Shift+Enter for a new line"
             } else {
-                (
-                    "Send",
-                    None,
-                    "Enter to send · Shift+Enter for a new line",
-                    enabled,
-                )
-            }
+                "Enter to send · Shift+Enter for a new line"
+            };
+            ("Send", None, tooltip, self.has_draft())
         } else {
             (
                 "Connect",
@@ -1945,6 +1966,7 @@ mod tests {
             chat.activity_presence().unwrap().activity,
             AgentActivity::Running
         );
+        assert!(chat.ui.working.is_visible() && chat.ui.working.is_spinning());
 
         chat.ui.handle(Event::Prompt(runtime::Prompt {
             id: "prompt".into(),
@@ -1957,6 +1979,7 @@ mod tests {
             chat.activity_presence().unwrap().activity,
             AgentActivity::NeedsInput
         );
+        assert!(!chat.ui.working.is_visible());
         chat.ui.handle(Event::Notice("Still waiting".into()));
         assert_eq!(changed.get(), 2);
         chat.ui.handle(Event::PromptResolved {
@@ -1975,6 +1998,7 @@ mod tests {
         let idle = chat.activity_presence().unwrap();
         assert_eq!(idle.activity, AgentActivity::Idle);
         assert_eq!(idle.custom_status.as_deref(), Some("Ready"));
+        assert!(!chat.ui.working.is_visible() && !chat.ui.working.is_spinning());
         assert_eq!(changed.get(), 4);
         chat.ui.handle(Event::Detached);
         assert!(chat.activity_presence().is_none());
