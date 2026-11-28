@@ -43,6 +43,13 @@ impl ChatPane {
         self.ui.transcript.flush_text();
     }
 
+    /// Steps the chat's text size as Primary+Plus and Primary+Minus do; native smoke checks
+    /// only.
+    #[cfg(test)]
+    pub(crate) fn zoom_for_test(&self, step: isize) {
+        self.ui.zoom(step);
+    }
+
     /// Opens the find bar as Primary+F does; native smoke checks only.
     #[cfg(test)]
     pub(crate) fn find_for_test(&self) -> bool {

@@ -22,6 +22,9 @@ use flowmux_core::AGENT_BAR_ITEM_MIN_WIDTH_PX;
 use gtk::gdk;
 use gtk::pango;
 
+/// The text sizes a chat steps through, in percent of its usual size.
+pub(crate) const CHAT_ZOOM_STEPS: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+
 pub struct ResolvedTheme {
     pub font: pango::FontDescription,
     pub bg: gdk::RGBA,
@@ -320,12 +323,23 @@ impl ResolvedTheme {
             .replace("$hover", &control_hover_css)
             .replace("$accent", &focus_full_css);
         // The chat's `view` style would otherwise paint libadwaita's darker view color.
+        // macOS GTK's 12pt system font at 72 DPI renders 0.9em at 10.8px;
+        // 1.1em matches Linux's 13.2px chat text.
+        let chat_text = if cfg!(target_os = "macos") { 1.1 } else { 1.0 };
+        // A chat's own text size, from Primary+Plus and Primary+Minus.
+        let chat_zoom: String = CHAT_ZOOM_STEPS
+            .iter()
+            .map(|percent| {
+                format!(
+                    "#flowmux-chat.flowmux-chat-zoom-{percent} {{ font-size: {:.3}em; }}\n",
+                    chat_text * f64::from(*percent) / 100.0
+                )
+            })
+            .collect();
         let chat_css = format!(
-            "#flowmux-chat {{ background-color: {}; }}\n{}{}",
+            "#flowmux-chat {{ background-color: {}; }}\n{}{}{chat_zoom}",
             rgba_css(&self.chat_bg),
             include_str!("ui/chat_pane/chat.css"),
-            // macOS GTK's 12pt system font at 72 DPI renders 0.9em at 10.8px;
-            // 1.1em matches Linux's 13.2px chat text.
             if cfg!(target_os = "macos") {
                 "#flowmux-chat { font-size: 1.1em; }\n"
             } else {

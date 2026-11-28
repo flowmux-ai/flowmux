@@ -376,6 +376,11 @@ pub(super) fn code(language: &str, code: &str) -> gtk::Box {
     if language.eq_ignore_ascii_case("mermaid") {
         toolbar.append(&diagram_button(code));
     }
+    // Long lines scroll sideways by default; Wrap fits them to the chat's width.
+    let wrap = gtk::ToggleButton::with_label("Wrap");
+    wrap.add_css_class("flat");
+    wrap.set_tooltip_text(Some("Wrap long lines"));
+    toolbar.append(&wrap);
     toolbar.append(&copy);
     root.append(&toolbar);
     let view = gtk::TextView::builder()
@@ -394,6 +399,21 @@ pub(super) fn code(language: &str, code: &str) -> gtk::Box {
         .propagate_natural_height(true)
         .max_content_height(340)
         .build();
+    let text = view.clone();
+    let sideways = scroller.clone();
+    wrap.connect_toggled(move |wrap| {
+        let wrapped = wrap.is_active();
+        text.set_wrap_mode(if wrapped {
+            gtk::WrapMode::WordChar
+        } else {
+            gtk::WrapMode::None
+        });
+        sideways.set_hscrollbar_policy(if wrapped {
+            gtk::PolicyType::Never
+        } else {
+            gtk::PolicyType::Automatic
+        });
+    });
     root.append(&scroller);
     root
 }

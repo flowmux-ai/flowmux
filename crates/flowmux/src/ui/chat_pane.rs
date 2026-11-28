@@ -800,6 +800,25 @@ impl ChatPane {
             })),
         ));
         root.add_controller(find);
+        // Primary+Plus and Primary+Minus size this chat's text; Primary+0 restores it.
+        let zoom = gtk::ShortcutController::new();
+        for (keys, step) in [
+            ("<Primary>equal|<Primary>plus|<Primary>KP_Add", 1),
+            ("<Primary>minus|<Primary>KP_Subtract", -1),
+            ("<Primary>0|<Primary>KP_0", 0),
+        ] {
+            let weak = Rc::downgrade(&ui);
+            zoom.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string(keys),
+                Some(gtk::CallbackAction::new(move |_, _| {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.zoom(step);
+                    }
+                    glib::Propagation::Stop
+                })),
+            ));
+        }
+        root.add_controller(zoom);
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let preedit = Rc::new(Cell::new(false));
@@ -2793,6 +2812,31 @@ impl ChatUi {
         self.refresh_dock();
         self.context
             .set_session(self.transcript.session_spent_text());
+    }
+
+    /// Steps this chat's text size up or down, or with zero back to its usual size.
+    fn zoom(&self, step: isize) {
+        let Some(root) = self.root.upgrade() else {
+            return;
+        };
+        let current = crate::theme::CHAT_ZOOM_STEPS
+            .iter()
+            .position(|percent| root.has_css_class(&format!("flowmux-chat-zoom-{percent}")))
+            .unwrap_or(2);
+        let next = if step == 0 {
+            2
+        } else {
+            (current as isize + step).clamp(0, crate::theme::CHAT_ZOOM_STEPS.len() as isize - 1)
+                as usize
+        };
+        root.remove_css_class(&format!(
+            "flowmux-chat-zoom-{}",
+            crate::theme::CHAT_ZOOM_STEPS[current]
+        ));
+        root.add_css_class(&format!(
+            "flowmux-chat-zoom-{}",
+            crate::theme::CHAT_ZOOM_STEPS[next]
+        ));
     }
 
     /// Shows above the composer what the running turn waits on and its plan.

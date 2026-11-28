@@ -63,6 +63,24 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         "{font}"
     );
     println!("MACOS_CHAT_TEXT_SIZE_OK");
+    // Primary+Plus enlarges this chat's text a step, and Primary+0 restores it.
+    let size = |widget: &gtk::Widget| {
+        widget
+            .pango_context()
+            .font_description()
+            .map_or(0.0, |font| font.size() as f64 / gtk::pango::SCALE as f64)
+    };
+    chat.zoom_for_test(1);
+    wait_until("chat text enlarged", || {
+        (size(&composer) - expected * 1.1).abs() < 0.05
+    })
+    .await;
+    chat.zoom_for_test(0);
+    wait_until("chat text restored", || {
+        (size(&composer) - expected).abs() < 0.05
+    })
+    .await;
+    println!("MACOS_CHAT_ZOOM_OK");
     // Every icon the chat uses must resolve without a desktop icon theme.
     {
         let theme = gtk::IconTheme::for_display(&chat.root.display());
@@ -855,6 +873,115 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         "{detail}"
     );
     println!("MACOS_CHAT_SESSION_TOTALS_OK");
+
+    // A code block's long lines can wrap to the chat's width.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: "Show code".into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Text {
+                id: "answer".into(),
+                kind: flowmux_state::chat_history::TextKind::Answer,
+                text: format!("```rust\nlet line = \"{}\";\n```", "x".repeat(400)),
+                append: false,
+                parent: None,
+            },
+        ],
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let wrap = find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Wrap long lines")
+    })
+    .and_downcast::<gtk::ToggleButton>()
+    .expect("Wrap toggle");
+    let code = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::TextView>()
+            .is_some_and(|view| view.is_monospace() && !view.is_editable())
+    })
+    .and_downcast::<gtk::TextView>()
+    .expect("code block");
+    assert_eq!(code.wrap_mode(), gtk::WrapMode::None);
+    wrap.set_active(true);
+    assert_eq!(code.wrap_mode(), gtk::WrapMode::WordChar);
+    println!("MACOS_CHAT_CODE_WRAP_OK");
+
+    // The image viewer steps to the chat's other images.
+    for name in ["first.png", "second.png"] {
+        gtk::gdk::MemoryTexture::new(
+            2,
+            2,
+            gtk::gdk::MemoryFormat::R8g8b8a8,
+            &gtk::glib::Bytes::from(&[200u8; 16]),
+            8,
+        )
+        .save_to_png(root.join(name))
+        .unwrap();
+    }
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: "Two pictures".into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Text {
+                id: "answer".into(),
+                kind: flowmux_state::chat_history::TextKind::Answer,
+                text: "![first](first.png)\n\n![second](second.png)".into(),
+                append: false,
+                parent: None,
+            },
+        ],
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let previews = || {
+        let mut found = Vec::new();
+        fn walk(widget: &gtk::Widget, found: &mut Vec<gtk::Button>) {
+            if widget.has_css_class("flowmux-chat-media-open") && widget.is_visible() {
+                found.push(widget.clone().downcast().unwrap());
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                walk(&next, found);
+                child = next.next_sibling();
+            }
+        }
+        walk(chat.root.upcast_ref(), &mut found);
+        found
+    };
+    wait_until("both previews decoded", || previews().len() == 2).await;
+    let window = controller.window.clone();
+    previews()[0].emit_clicked();
+    wait_until("viewer opens", || window.visible_dialog().is_some()).await;
+    let viewer = window.visible_dialog().unwrap();
+    assert_eq!(viewer.title(), "first");
+    assert!(find_button(viewer.upcast_ref(), "‹").is_none());
+    find_button(viewer.upcast_ref(), "›")
+        .expect("Next image")
+        .emit_clicked();
+    wait_until("next image shown", || {
+        window
+            .visible_dialog()
+            .is_some_and(|dialog| dialog.title() == "second")
+    })
+    .await;
+    window.visible_dialog().unwrap().close();
+    wait_until("viewer closes", || window.visible_dialog().is_none()).await;
+    println!("MACOS_CHAT_IMAGE_GALLERY_OK");
 
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
