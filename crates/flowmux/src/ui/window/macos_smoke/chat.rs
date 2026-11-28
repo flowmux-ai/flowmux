@@ -766,6 +766,50 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     assert!(!stop.is_visible(), "an ended command offers no Stop");
     println!("MACOS_CHAT_BACKGROUND_COMMAND_OK");
 
+    // While a turn runs, its plan's progress shows above the composer too.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: "Do the plan".into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Work(flowmux_state::chat_history::Work {
+                id: "turn-plan".into(),
+                title: "Plan".into(),
+                detail: "✓ Read the parser\n→ Fix the bug\n○ Run the tests".into(),
+                running: false,
+                failed: false,
+                read: false,
+                changes: Vec::new(),
+                check: None,
+                parent: None,
+                agent: None,
+            }),
+        ],
+        busy: true,
+        elapsed: Some(1),
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let dock = find(chat.root.upcast_ref(), &|widget| {
+        widget.has_css_class("flowmux-chat-dock")
+    })
+    .expect("dock above the composer");
+    let plan = find(dock.upcast_ref(), &|widget| widget.is::<gtk::Expander>())
+        .and_downcast::<gtk::Expander>()
+        .expect("plan in the dock");
+    assert!(dock.is_visible() && plan.is_visible());
+    assert_eq!(plan.label().as_deref(), Some("Plan · 1 of 3 done"));
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Finished {
+        status: "Completed".into(),
+        detail: None,
+    });
+    assert!(!dock.is_visible(), "a finished turn leaves the dock");
+    println!("MACOS_CHAT_DOCK_OK");
+
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: vec![
@@ -1292,6 +1336,15 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         plan.is_some(),
         "the plan's list item reads without its Markdown"
     );
+    // A waiting request also shows above the composer until it is answered.
+    let dock = find(chat.root.upcast_ref(), &|widget| {
+        widget.has_css_class("flowmux-chat-dock")
+    })
+    .expect("dock above the composer");
+    assert!(
+        dock.is_visible(),
+        "the waiting request shows above the composer"
+    );
     assert!(find(chat.root.upcast_ref(), &|widget| {
         widget
             .downcast_ref::<gtk::Label>()
@@ -1303,6 +1356,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         label: "Approve plan".into(),
         answers: Vec::new(),
     });
+    assert!(!dock.is_visible(), "an answered request leaves the dock");
     println!("MACOS_CHAT_PLAN_MARKDOWN_OK");
 
     // A question with several answers takes each chosen option, and shows what they mean.
