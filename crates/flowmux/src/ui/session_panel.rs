@@ -34,6 +34,13 @@ pub enum SessionPanelAction {
         chat: ChatSummary,
         generation: u64,
     },
+    /// Goes on with a chat's agent session in a terminal tab of its pane.
+    ContinueChat {
+        pane: flowmux_core::PaneId,
+        agent: String,
+        cwd: std::path::PathBuf,
+        id: String,
+    },
 }
 
 #[derive(Clone)]

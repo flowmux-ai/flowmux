@@ -230,6 +230,22 @@ impl PaneCallbackRouter {
                     );
                 }))
             },
+            on_chat_continue_in_terminal: {
+                let bridge = bridge.clone();
+                Rc::new(RefCell::new(move |pane, agent, cwd, id| {
+                    dispatch_detached(
+                        &bridge,
+                        GtkCommand::SessionPanel(
+                            crate::ui::session_panel::SessionPanelAction::ContinueChat {
+                                pane,
+                                agent,
+                                cwd,
+                                id,
+                            },
+                        ),
+                    );
+                }))
+            },
             on_new_browser_surface: {
                 let bridge = bridge.clone();
                 Rc::new(RefCell::new(move |pane| {
@@ -459,6 +475,19 @@ impl PaneCallbackRouter {
                         GtkCommand::BrowserTitleChanged {
                             pane,
                             surface,
+                            title,
+                        },
+                    );
+                }))
+            },
+            on_chat_titled: {
+                let bridge = bridge.clone();
+                Rc::new(RefCell::new(move |pane, history, title| {
+                    dispatch_detached(
+                        &bridge,
+                        GtkCommand::ChatTitled {
+                            pane,
+                            history,
                             title,
                         },
                     );

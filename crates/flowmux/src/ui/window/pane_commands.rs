@@ -920,6 +920,34 @@ impl WindowController {
             GtkCommand::BrowserUriChanged { pane, surface, url } => {
                 let _ = self.store.update_browser_url(pane, surface, url).await;
             }
+            GtkCommand::ChatTitled {
+                pane,
+                history,
+                title,
+            } => {
+                let surface = self
+                    .pane_registry
+                    .borrow()
+                    .chats
+                    .iter()
+                    .find(|(_, chat)| chat.history_id() == history)
+                    .map(|(surface, _)| *surface);
+                let Some(surface) = surface else { return };
+                // A tab the user named keeps its name.
+                if let Some(ws_id) = self
+                    .store
+                    .update_surface_auto_title(pane, surface, title)
+                    .await
+                {
+                    if let Some(latest) = self.store.surface_title(pane, surface).await {
+                        self.pane_registry
+                            .borrow()
+                            .set_surface_title(surface, &latest);
+                    }
+                    self.refresh_window_title().await;
+                    self.sync_workspace_label(ws_id).await;
+                }
+            }
             GtkCommand::BrowserTitleChanged {
                 pane,
                 surface,

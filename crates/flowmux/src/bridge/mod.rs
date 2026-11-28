@@ -687,6 +687,13 @@ pub enum GtkCommand {
         surface: SurfaceId,
         url: String,
     },
+    /// A chat's first message names its tab, unless the user named the tab. The chat is
+    /// known by its history, since a chat can move to another tab.
+    ChatTitled {
+        pane: PaneId,
+        history: SurfaceId,
+        title: String,
+    },
     /// WebKit reported a page title change. Update the tab label and
     /// window title only when the surface is not title-locked.
     BrowserTitleChanged {
