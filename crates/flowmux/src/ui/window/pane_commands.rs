@@ -921,6 +921,24 @@ impl WindowController {
                 let _ = self.store.update_browser_url(pane, surface, url).await;
             }
             GtkCommand::AddToChat { pane, text } => self.add_to_chat(pane, &text).await,
+            GtkCommand::HandOffChat {
+                pane,
+                agent,
+                cwd,
+                draft,
+            } => {
+                // The new chat connects with its agent's defaults; the draft waits for review.
+                if let Some(chat) = self.add_chat_surface(pane, agent, cwd, None).await {
+                    chat.resume();
+                    chat.carry_over(crate::ui::pane_terminal::Carried {
+                        queue: Vec::new(),
+                        draft: flowmux_daemon::chat_runtime::Message {
+                            text: draft,
+                            images: Vec::new(),
+                        },
+                    });
+                }
+            }
             GtkCommand::ChatTitled {
                 pane,
                 history,

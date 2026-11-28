@@ -126,6 +126,9 @@ pub struct PaneCallbacks {
     pub on_chat_restart: Rc<RefCell<dyn FnMut(ChatRestart)>>,
     /// Opens a file a chat links to, at its zero-based line when the link names one.
     pub on_chat_open_file: Rc<RefCell<dyn FnMut(PaneId, std::path::PathBuf, Option<u32>)>>,
+    /// Opens a chat of another agent beside this one with a draft carrying the conversation:
+    /// agent, folder and draft.
+    pub on_chat_hand_off: Rc<RefCell<dyn FnMut(PaneId, String, std::path::PathBuf, String)>>,
     /// Goes on with a chat's agent session in a terminal tab: agent, folder and session ID.
     pub on_chat_continue_in_terminal:
         Rc<RefCell<dyn FnMut(PaneId, String, std::path::PathBuf, String)>>,
@@ -269,6 +272,7 @@ impl PaneCallbacks {
             on_chat_restart: Rc::new(RefCell::new(|_| {})),
             on_chat_open_file: Rc::new(RefCell::new(|_, _, _| {})),
             on_chat_continue_in_terminal: Rc::new(RefCell::new(|_, _, _, _| {})),
+            on_chat_hand_off: Rc::new(RefCell::new(|_, _, _, _| {})),
             on_new_browser_surface: Rc::new(RefCell::new(|_| {})),
             on_close_surface: Rc::new(RefCell::new(|_, _| {})),
             on_rename_surface: Rc::new(RefCell::new(|_, _| {})),

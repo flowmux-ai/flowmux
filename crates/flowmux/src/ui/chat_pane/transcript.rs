@@ -72,6 +72,10 @@ struct View {
     rewind: RefCell<Rc<Rewind>>,
     fork: RefCell<Rc<Rewind>>,
     retry: RefCell<Rc<Retry>>,
+    /// Sends the continue message once the usage limit resets, at this Unix time.
+    continue_at: RefCell<Rc<dyn Fn(i64)>>,
+    /// When the usage limit resets, once the agent says it is reached.
+    limit_reset: Cell<Option<i64>>,
     quote: selection::Quote,
     /// Whether the prompts offer Rewind to here now.
     rewindable: Cell<bool>,
@@ -578,6 +582,8 @@ impl Transcript {
             rewind: RefCell::new(Rc::new(|_| {})),
             fork: RefCell::new(Rc::new(|_| {})),
             retry: RefCell::new(Rc::new(|_| {})),
+            continue_at: RefCell::new(Rc::new(|_| {})),
+            limit_reset: Cell::new(None),
             quote,
             rewindable: Cell::new(false),
             agent_clock: Cell::new(false),
@@ -803,6 +809,15 @@ impl Transcript {
     /// Receives the transcript's selected text when the user quotes it in a reply.
     pub fn set_quote(&self, callback: impl Fn(&str) + 'static) {
         *self.view.quote.borrow_mut() = Rc::new(callback);
+    }
+
+    pub fn set_continue_at(&self, callback: impl Fn(i64) + 'static) {
+        *self.view.continue_at.borrow_mut() = Rc::new(callback);
+    }
+
+    /// The usage limit is reached until `at`, a Unix time; a turn it ends can continue then.
+    pub fn limit_reached(&self, at: Option<i64>) {
+        self.view.limit_reset.set(at);
     }
 
     pub fn set_retry(&self, callback: impl Fn(Message) + 'static) {
@@ -1751,9 +1766,52 @@ impl Transcript {
             retry.connect_clicked(move |_| (callback.borrow())(prompt.clone()));
             turn.result.append(&retry);
         }
+        // A turn that ended early can pick up where it stopped, now or once the limit resets.
+        if !turn.own
+            && matches!(
+                status,
+                "Failed" | "Disconnected" | "Interrupted" | "Stopped"
+            )
+        {
+            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let go_on = gtk::Button::with_label("Continue");
+            go_on.set_tooltip_text(Some("Ask the agent to go on from where it stopped"));
+            let callback = self.view.retry.clone();
+            go_on.connect_clicked(move |_| (callback.borrow())(continue_message()));
+            actions.append(&go_on);
+            let now = chrono::Utc::now().timestamp();
+            let reset = self
+                .view
+                .limit_reset
+                .get()
+                .filter(|at| status == "Failed" && *at > now);
+            if let Some(at) = reset {
+                let shown = chrono::DateTime::from_timestamp(at, 0)
+                    .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                    .unwrap_or_default();
+                let later = gtk::Button::with_label(&format!("Continue at {shown}"));
+                later.set_tooltip_text(Some("Go on by itself once the usage limit resets"));
+                let callback = self.view.continue_at.clone();
+                later.connect_clicked(move |button| {
+                    (callback.borrow())(at);
+                    button.set_sensitive(false);
+                    button.set_label(&format!("Continuing at {shown}"));
+                });
+                actions.append(&later);
+            }
+            turn.result.append(&actions);
+        }
         drop(turns);
         self.view.build_rail();
         self.view.schedule_adjustment();
+    }
+}
+
+/// What a turn that ended early sends to go on.
+pub(super) fn continue_message() -> Message {
+    Message {
+        text: "Continue from where you stopped.".into(),
+        images: Vec::new(),
     }
 }
 

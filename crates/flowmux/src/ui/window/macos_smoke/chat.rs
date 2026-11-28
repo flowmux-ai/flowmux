@@ -983,6 +983,45 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     wait_until("viewer closes", || window.visible_dialog().is_none()).await;
     println!("MACOS_CHAT_IMAGE_GALLERY_OK");
 
+    // A turn the usage limit ended can go on now, or by itself once the limit resets.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![flowmux_state::chat_history::Record::Begin {
+            prompt: "Long task".into(),
+            images: Vec::new(),
+            steer: false,
+            at: None,
+            own: false,
+        }],
+        busy: true,
+        elapsed: Some(1),
+        native_id: None,
+        settings: Settings::default(),
+    });
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Limit {
+        reached: true,
+        used_percent: Some(100),
+        resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+    });
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Finished {
+        status: "Failed".into(),
+        detail: Some("Usage limit reached".into()),
+    });
+    assert!(find_button(chat.root.upcast_ref(), "Continue").is_some());
+    let later = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Button>()
+            .and_then(|button| button.label())
+            .is_some_and(|label| label.starts_with("Continue at "))
+    })
+    .and_downcast::<gtk::Button>()
+    .expect("Continue at the reset");
+    later.emit_clicked();
+    assert!(later
+        .label()
+        .is_some_and(|label| label.starts_with("Continuing at ")));
+    assert!(!later.is_sensitive());
+    println!("MACOS_CHAT_CONTINUE_OK");
+
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: vec![
@@ -2076,6 +2115,54 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         "Only Claude and Codex sessions open as a chat."
     );
     println!("MACOS_CHAT_OPEN_AS_CHAT_OK");
+
+    // A handed-off conversation opens in another agent's chat, in its message for review.
+    let before: Vec<_> = controller
+        .pane_registry
+        .borrow()
+        .chats
+        .keys()
+        .copied()
+        .collect();
+    controller
+        .dispatch(GtkCommand::HandOffChat {
+            pane,
+            agent: Provider::Gemini.name().into(),
+            cwd: root.to_path_buf(),
+            draft: "Continue this conversation, which I had with Claude.".into(),
+        })
+        .await;
+    let handed = controller
+        .pane_registry
+        .borrow()
+        .chats
+        .iter()
+        .find(|(surface, _)| !before.contains(surface))
+        .map(|(_, chat)| chat.clone())
+        .expect("the handed-off chat");
+    let composer = find(handed.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-composer"
+    })
+    .and_downcast::<gtk::TextView>()
+    .expect("composer");
+    let buffer = composer.buffer();
+    assert_eq!(
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+        "Continue this conversation, which I had with Claude."
+    );
+    // End it, so neither its agent nor the Agent Host outlives the smoke.
+    wait_until("handed-off chat connected", || {
+        find_button(handed.root.upcast_ref(), "End session").is_some_and(|end| end.is_sensitive())
+    })
+    .await;
+    find_button(handed.root.upcast_ref(), "End session")
+        .unwrap()
+        .emit_clicked();
+    wait_for_agents(controller, "handed-off chat ended", |agents| {
+        agents.is_empty()
+    })
+    .await;
+    println!("MACOS_CHAT_HAND_OFF_OK");
 }
 
 /// A native drag from the first to the last line of a prompt selects every line.

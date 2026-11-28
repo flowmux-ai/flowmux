@@ -687,6 +687,13 @@ pub enum GtkCommand {
         surface: SurfaceId,
         url: String,
     },
+    /// Opens a chat of `agent` in `pane` with `draft`, a conversation handed off to it.
+    HandOffChat {
+        pane: PaneId,
+        agent: String,
+        cwd: std::path::PathBuf,
+        draft: String,
+    },
     /// Adds text selected in `pane`, such as terminal output, to a chat of its workspace.
     AddToChat {
         pane: PaneId,

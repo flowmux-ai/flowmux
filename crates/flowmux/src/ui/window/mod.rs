@@ -3546,6 +3546,7 @@ impl WindowController {
             | GtkCommand::BrowserTitleChanged { .. }
             | GtkCommand::ChatTitled { .. }
             | GtkCommand::AddToChat { .. }
+            | GtkCommand::HandOffChat { .. }
             | GtkCommand::TerminalTitleChanged { .. }
             | GtkCommand::TerminalContentsChanged { .. }
             | GtkCommand::TerminalOutputObserved { .. }

@@ -90,6 +90,66 @@ mod limit_tests {
     }
 }
 
+/// A message that hands this conversation to another agent: what the user asked and what
+/// `from` answered, the latest kept when it is long.
+fn hand_off_text(records: &[chat_history::Record], from: &str) -> Option<String> {
+    const LIMIT: usize = 48 * 1024;
+    let mut blocks: Vec<String> = Vec::new();
+    let mut answers = std::collections::HashMap::new();
+    for record in records {
+        match record {
+            chat_history::Record::Begin { prompt, .. } if !prompt.trim().is_empty() => {
+                answers.clear();
+                blocks.push(format!("**You:** {}", prompt.trim()));
+            }
+            chat_history::Record::Text {
+                id,
+                kind: chat_history::TextKind::Answer,
+                text,
+                append,
+                parent: None,
+            } => {
+                let index = *answers.entry(id.clone()).or_insert_with(|| {
+                    blocks.push(format!("**{from}:** "));
+                    blocks.len() - 1
+                });
+                if !append {
+                    blocks[index] = format!("**{from}:** ");
+                }
+                blocks[index].push_str(text);
+            }
+            _ => {}
+        }
+    }
+    if blocks.is_empty() {
+        return None;
+    }
+    // The latest exchanges matter most; earlier ones give way.
+    let mut kept = Vec::new();
+    let mut size = 0;
+    for block in blocks.iter().rev() {
+        size += block.len() + 2;
+        if size > LIMIT && !kept.is_empty() {
+            break;
+        }
+        kept.push(block.as_str());
+    }
+    kept.reverse();
+    Some(format!(
+        "Continue this conversation, which I had with {from}. Here is what was said:\n\n{}\n\nContinue from where it stopped.",
+        kept.join("\n\n")
+    ))
+}
+
+/// The question of a `/side` or `/btw` message, asked beside the conversation.
+fn side_question(message: &Message) -> Option<Message> {
+    let (name, question) = commands::parse(&message.text)?;
+    (matches!(name, "side" | "btw") && !question.trim().is_empty()).then(|| Message {
+        text: question.trim().to_owned(),
+        images: message.images.clone(),
+    })
+}
+
 fn is_clear(message: &Message) -> bool {
     message.images.is_empty() && commands::parse(&message.text) == Some(("clear", ""))
 }
@@ -348,6 +408,11 @@ impl ChatPane {
             "Continue this conversation in a new tab; this one stays as it is",
         ));
         options.append(&fork);
+        let hand_off = gtk::Button::with_label("Hand off to another agent");
+        hand_off.set_tooltip_text(Some(
+            "Open another agent's chat with this conversation in its message",
+        ));
+        options.append(&hand_off);
         let copy_id = gtk::Button::with_label("Copy session ID");
         copy_id.set_tooltip_text(Some("Copy the agent's ID for this conversation"));
         options.append(&copy_id);
@@ -579,6 +644,21 @@ impl ChatPane {
             }
         });
         let weak = Rc::downgrade(&ui);
+        ui.transcript.set_continue_at(move |at| {
+            let wait = (at - chrono::Utc::now().timestamp()).max(0) as u32;
+            let weak = weak.clone();
+            // A few seconds past the reset, so the agent counts it as passed.
+            glib::timeout_add_seconds_local_once(wait + 5, move || {
+                let Some(ui) = weak.upgrade() else { return };
+                if ui.ready.get() && !ui.busy.get() {
+                    let settings = ui.draft_settings();
+                    let _ = ui.submit(transcript::continue_message(), settings, false);
+                } else {
+                    ui.show_notice("The usage limit has reset. Continue when the chat is free.");
+                }
+            });
+        });
+        let weak = Rc::downgrade(&ui);
         ui.transcript.set_fork(move |turn| {
             if let Some(ui) = weak.upgrade() {
                 ui.fork_from(turn);
@@ -651,6 +731,48 @@ impl ChatPane {
             if let Some(ui) = weak.upgrade() {
                 ui.transcript.show_pending();
             }
+        });
+        let weak = Rc::downgrade(&ui);
+        let handed = callbacks.on_chat_hand_off.clone();
+        hand_off.connect_clicked(move |_| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.details.popdown();
+            let Some(root) = ui.root.upgrade() else { return };
+            let others: Vec<_> = [Provider::Claude, Provider::Codex, Provider::Gemini, Provider::OpenCode]
+                .into_iter()
+                .filter(|provider| Some(*provider) != ui.provider)
+                .collect();
+            let dialog = adw::AlertDialog::new(
+                Some("Hand off to which agent?"),
+                Some("A chat of that agent opens beside this one, with this conversation in its message for you to review and send. This chat stays as it is."),
+            );
+            dialog.add_response("cancel", "Cancel");
+            for provider in &others {
+                dialog.add_response(provider.name(), provider.name());
+            }
+            dialog.set_close_response("cancel");
+            let weak = Rc::downgrade(&ui);
+            let handed = handed.clone();
+            dialog.connect_response(None, move |_, response| {
+                let Some(ui) = weak.upgrade() else { return };
+                let Some(provider) = others.iter().find(|provider| provider.name() == response) else {
+                    return;
+                };
+                let records = match ui.saved_records() {
+                    Ok(records) => records,
+                    Err(error) => {
+                        ui.show_notice(&format!("Could not read the conversation: {error}"));
+                        return;
+                    }
+                };
+                let from = ui.provider.map_or("another agent", Provider::name);
+                let Some(draft) = hand_off_text(&records, from) else {
+                    ui.show_notice("This conversation has nothing to hand off yet.");
+                    return;
+                };
+                (handed.borrow_mut())(ui.pane.get(), provider.name().into(), ui.cwd.clone(), draft);
+            });
+            dialog.present(Some(&root));
         });
         let weak = Rc::downgrade(&ui);
         copy_id.connect_clicked(move |button| {
@@ -1492,7 +1614,10 @@ impl ChatUi {
             return;
         }
         if let Some(query) = commands::typed(&draft) {
-            let entries = commands::entries(&self.catalog.borrow().commands);
+            let mut entries = commands::entries(&self.catalog.borrow().commands);
+            if matches!(self.provider, Some(Provider::Claude | Provider::Codex)) {
+                entries.push(commands::side_entry());
+            }
             self.menu.show(commands::filter(&entries, query), query);
             return;
         }
@@ -1880,7 +2005,33 @@ impl ChatUi {
                 return;
             }
         };
-        self.open_copy(records, None, Message::default(), true);
+        self.open_copy(records, None, Message::default(), true, Vec::new());
+    }
+
+    /// Asks `question` in a new tab holding a copy of this conversation; this chat stays as
+    /// it is.
+    fn ask_aside(&self, question: Message, settings: Settings) -> bool {
+        if !matches!(self.provider, Some(Provider::Claude | Provider::Codex))
+            || self.native_id.borrow().is_none()
+        {
+            self.show_notice("A side question needs a Claude or Codex conversation to copy.");
+            return false;
+        }
+        let records = match self.saved_records() {
+            Ok(records) => records,
+            Err(error) => {
+                self.show_notice(&format!("Could not copy the conversation: {error}"));
+                return false;
+            }
+        };
+        self.open_copy(
+            records,
+            None,
+            Message::default(),
+            true,
+            vec![(question, settings, false)],
+        );
+        true
     }
 
     fn saved_records(&self) -> Result<Vec<chat_history::Record>, chat_history::Error> {
@@ -1895,6 +2046,7 @@ impl ChatUi {
         at: Option<String>,
         draft: Message,
         keep: bool,
+        queue: Vec<(Message, Settings, bool)>,
     ) {
         let (Some(provider), Some(from)) = (self.provider, self.native_id.borrow().clone()) else {
             return;
@@ -1933,10 +2085,7 @@ impl ChatUi {
             cwd: self.cwd.clone(),
             catalog: self.catalog.borrow().clone(),
             settings: self.draft_settings(),
-            carried: super::pane_terminal::Carried {
-                queue: Vec::new(),
-                draft,
-            },
+            carried: super::pane_terminal::Carried { queue, draft },
             copy: Some(id),
             keep,
         });
@@ -1963,7 +2112,7 @@ impl ChatUi {
             );
             return;
         }
-        self.open_copy(plan.records, plan.at, plan.prompt, true);
+        self.open_copy(plan.records, plan.at, plan.prompt, true, Vec::new());
     }
 
     fn rewind_plan(&self, turn: usize) -> Option<rewind::Plan> {
@@ -2006,7 +2155,7 @@ impl ChatUi {
             self.set_message(&plan.prompt);
             return self.new_conversation();
         }
-        self.open_copy(plan.records, plan.at, plan.prompt, false);
+        self.open_copy(plan.records, plan.at, plan.prompt, false, Vec::new());
     }
 
     /// Replaces this chat with a new conversation; its history stays in Agent sessions.
@@ -2433,6 +2582,10 @@ impl ChatUi {
         if is_clear(&message) {
             self.new_conversation();
             return true;
+        }
+        // `/side` asks in a copy of the conversation, beside this one.
+        if let Some(question) = side_question(&message) {
+            return self.ask_aside(question, settings);
         }
         if !message.images.is_empty() && !self.catalog.borrow().images {
             self.show_notice("This agent does not accept image input.");
@@ -3022,6 +3175,7 @@ impl ChatUi {
                 if let Some(notice) = limit_notice(reached, used_percent, resets_at) {
                     self.show_notice(&notice);
                 }
+                self.transcript.limit_reached(resets_at.filter(|_| reached));
             }
             Event::Spent {
                 input,
@@ -3418,7 +3572,59 @@ mod tests {
 
 #[cfg(test)]
 mod title_tests {
-    use super::chat_title;
+    use super::{chat_title, side_question, Message};
+
+    #[test]
+    fn a_handed_off_conversation_keeps_who_said_what() {
+        use flowmux_state::chat_history::{Record, TextKind};
+        let begin = |prompt: &str| Record::Begin {
+            prompt: prompt.into(),
+            images: Vec::new(),
+            steer: false,
+            at: None,
+            own: false,
+        };
+        let said = |id: &str, text: &str, append: bool, parent: Option<&str>| Record::Text {
+            id: id.into(),
+            kind: TextKind::Answer,
+            text: text.into(),
+            append,
+            parent: parent.map(Into::into),
+        };
+        let records = [
+            begin("Find the bug"),
+            said("a", "It is in ", false, None),
+            said("a", "parse.rs.", true, None),
+            said("s", "subagent words", false, Some("agent")),
+            begin("Fix it"),
+        ];
+        let text = super::hand_off_text(&records, "Claude").unwrap();
+        assert!(text.starts_with("Continue this conversation, which I had with Claude."));
+        assert!(text.contains(
+            "**You:** Find the bug\n\n**Claude:** It is in parse.rs.\n\n**You:** Fix it"
+        ));
+        assert!(!text.contains("subagent words"));
+        assert!(super::hand_off_text(&[], "Claude").is_none());
+    }
+
+    #[test]
+    fn a_side_question_keeps_its_words() {
+        let message = |text: &str| Message {
+            text: text.into(),
+            ..Message::default()
+        };
+        assert_eq!(
+            side_question(&message("/side why does it panic?")).map(|question| question.text),
+            Some("why does it panic?".into())
+        );
+        assert_eq!(
+            side_question(&message("/btw  check the tests ")).map(|question| question.text),
+            Some("check the tests".into())
+        );
+        assert!(side_question(&message("/side")).is_none());
+        assert!(side_question(&message("/compact")).is_none());
+        assert!(side_question(&message("side note")).is_none());
+    }
 
     #[test]
     fn the_first_message_names_the_tab() {
