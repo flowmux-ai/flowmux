@@ -3,6 +3,7 @@
 mod commands;
 mod context;
 mod control;
+mod drafts;
 mod pastes;
 mod transcript;
 
@@ -110,6 +111,8 @@ struct ChatUi {
     composer: gtk::TextView,
     pastes: pastes::Pastes,
     pasting_image: Cell<bool>,
+    /// Saves the draft shortly after typing stops.
+    draft_save: Cell<Option<glib::SourceId>>,
     recall: RefCell<Option<PromptRecall>>,
     send: gtk::Button,
     working: gtk::Spinner,
@@ -360,6 +363,7 @@ impl ChatPane {
             composer,
             pastes,
             pasting_image: Cell::new(false),
+            draft_save: Cell::new(None),
             recall: RefCell::new(None),
             send,
             working,
@@ -677,6 +681,19 @@ impl ChatPane {
                 ui.recall.borrow_mut().take();
                 ui.refresh_controls();
                 ui.update_menu();
+                let weak = Rc::downgrade(&ui);
+                let save = glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(500),
+                    move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.draft_save.take();
+                            ui.save_draft();
+                        }
+                    },
+                );
+                if let Some(previous) = ui.draft_save.replace(Some(save)) {
+                    previous.remove();
+                }
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -932,6 +949,9 @@ impl ChatUi {
                 return;
             };
             ui.status.set_label("Ready to connect");
+            if let Some(draft) = drafts::load(id) {
+                ui.set_message(&draft);
+            }
             let loaded = match history {
                 Ok(Ok(History { records, native_id })) => {
                     *ui.native_id.borrow_mut() = native_id;
@@ -1282,11 +1302,21 @@ impl ChatUi {
                 ui.composer.grab_focus();
             }
         });
+        self.save_draft();
     }
     fn remove_paste(&self, mark: &gtk::TextMark) {
         if self.pastes.remove(&self.composer.buffer(), mark) {
             self.refresh_controls();
             self.update_menu();
+            self.save_draft();
+        }
+    }
+
+    /// Keeps the unsent draft across restarts. A queued message being edited, or a recalled
+    /// prompt, holds the composer in place of the draft and is not saved.
+    fn save_draft(&self) {
+        if self.queue_edit.borrow().is_none() && self.recall.borrow().is_none() {
+            drafts::save(self.history_id, &self.message());
         }
     }
 
