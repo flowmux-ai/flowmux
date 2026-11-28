@@ -6,7 +6,7 @@ mod codex;
 mod commands;
 mod images;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -211,6 +211,11 @@ pub enum Event {
         detail: Option<String>,
     },
     Rejected(String),
+    /// The agent started a turn of its own, such as to report a background agent.
+    Began {
+        #[serde(flatten)]
+        message: Message,
+    },
     /// A queued message joined the running turn.
     Steered {
         #[serde(flatten)]
@@ -451,6 +456,10 @@ struct Turn {
     review_thread: Option<String>,
     /// Tool images shown so far.
     images: usize,
+    /// The agent began this turn itself, such as to report a background agent.
+    own: bool,
+    /// Only a background agent's approvals; it ends once they are answered.
+    approvals: bool,
 }
 
 struct Session {
@@ -465,6 +474,16 @@ struct Session {
     /// Claude reports its context window only with a turn's result.
     context_used: u64,
     context_window: Option<u64>,
+    /// Claude agent calls and the tool calls they ran, while the agents run.
+    subagents: HashMap<String, Work>,
+    /// Claude agents running in the background, by their Agent call.
+    background: HashSet<String>,
+    /// Background agents that finished while no turn ran; Claude reports them next.
+    notified: Vec<String>,
+    /// A message went out with a finished agent unreported, so Claude may answer twice.
+    expect_more: bool,
+    /// A message waits in the input queue; the agent must not begin a turn of its own.
+    input_pending: bool,
 }
 
 impl Session {
@@ -479,6 +498,11 @@ impl Session {
             late_steer: None,
             context_used: 0,
             context_window: None,
+            subagents: HashMap::new(),
+            background: HashSet::new(),
+            notified: Vec::new(),
+            expect_more: false,
+            input_pending: false,
         }
     }
 
@@ -577,20 +601,13 @@ async fn run(
     loop {
         let stop_deadline = session.active.as_ref().and_then(|turn| turn.stop_deadline);
         tokio::select! {
+            biased;
             () = async {
                 match stop_deadline {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
                     None => std::future::pending().await,
                 }
             } => bail!("The agent did not stop in time. Its chat connection was closed."),
-            frame = wire.read() => {
-                let Some(frame) = frame? else { bail!("The agent session ended."); };
-                match provider {
-                    Provider::Codex => codex::frame(&mut wire, &mut session, events, &frame).await?,
-                    Provider::Claude => claude::frame(&mut wire, &mut session, events, &frame).await?,
-                    _ => acp::frame(&mut wire, &mut session, events, &frame).await?,
-                }
-            }
             next = input.recv() => {
                 match next {
                     Err(_) | Ok(Input::End) => return Ok(()),
@@ -631,7 +648,21 @@ async fn run(
                             }
                         }
                     }
+                    // ponytail: only a message sent in the instant the agent began its own turn
+                    // gets here; the chat restores it for sending again.
+                    Ok(Input::Send { .. }) if session.active.as_ref().is_some_and(|turn| turn.own) => {
+                        emit(events, Event::Rejected("The agent began a turn of its own. Send the message again when it ends.".into())).await?;
+                    }
                     Ok(Input::Send { .. }) => {}
+                    // No request runs in an approvals turn; declining its requests ends it.
+                    Ok(Input::Stop) if session.active.as_ref().is_some_and(|turn| turn.approvals) => {
+                        if let Some(turn) = session.active.as_mut() {
+                            for id in turn.pending.keys().cloned().collect::<Vec<_>>() {
+                                respond(&mut wire, turn, events, id, 1, Vec::new()).await?;
+                            }
+                        }
+                        settle(&mut session, events, "Stopped", None).await?;
+                    }
                     Ok(Input::Stop) => {
                         if let Some(turn) = session.active.as_mut().filter(|turn| !turn.stop) {
                             turn.stop = true;
@@ -670,8 +701,20 @@ async fn run(
                     Ok(Input::Respond { id, selected, answers }) => {
                         if let Some(turn) = session.active.as_mut().filter(|turn| !turn.stop) {
                             respond(&mut wire, turn, events, id, selected, answers).await?;
+                            if turn.approvals && turn.pending.is_empty() {
+                                settle(&mut session, events, "Completed", None).await?;
+                            }
                         }
                     }
+                }
+            }
+            frame = wire.read() => {
+                let Some(frame) = frame? else { bail!("The agent session ended."); };
+                session.input_pending = !input.is_empty();
+                match provider {
+                    Provider::Codex => codex::frame(&mut wire, &mut session, events, &frame).await?,
+                    Provider::Claude => claude::frame(&mut wire, &mut session, events, &frame).await?,
+                    _ => acp::frame(&mut wire, &mut session, events, &frame).await?,
                 }
             }
         }

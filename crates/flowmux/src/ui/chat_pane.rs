@@ -1498,6 +1498,11 @@ impl ChatUi {
         if !self.ready.get() || self.busy.get() {
             return false;
         }
+        // The agent's own `/clear` would leave this transcript in place; start over instead.
+        if message.images.is_empty() && commands::parse(&message.text) == Some(("clear", "")) {
+            self.new_conversation();
+            return true;
+        }
         if !message.images.is_empty() && !self.catalog.borrow().images {
             self.show_notice("This agent does not accept image input.");
             return false;
@@ -1872,6 +1877,14 @@ impl ChatUi {
                 append,
             } => self.transcript.text(id, kind, text, append),
             Event::Work(work) => self.transcript.work(work),
+            Event::Began { message } if !self.busy.get() => {
+                self.busy.set(true);
+                self.transcript.begin(message);
+                self.status.set_label("Working…");
+                self.refresh_controls();
+                self.publish_activity();
+            }
+            Event::Began { .. } => {}
             Event::Prompt(prompt) => {
                 self.status.set_label("Waiting for input");
                 self.transcript.prompt(prompt);
