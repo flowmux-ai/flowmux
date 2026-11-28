@@ -295,6 +295,12 @@ impl PaneCallbackRouter {
                     })
                 })
             },
+            on_add_to_chat: {
+                let bridge = bridge.clone();
+                Rc::new(RefCell::new(move |pane, text| {
+                    dispatch_detached(&bridge, GtkCommand::AddToChat { pane, text });
+                }))
+            },
             on_view_session_flow: {
                 let bridge = bridge.clone();
                 Rc::new(RefCell::new(move |pane| {
@@ -368,6 +374,17 @@ impl PaneCallbackRouter {
                     pane_registry
                         .upgrade()
                         .is_some_and(|registry| registry.borrow().is_ssh_pane(pane))
+                })
+            },
+            attach_file_to_chat: {
+                let pane_registry = Rc::downgrade(&pane_registry);
+                Rc::new(move |pane, path| {
+                    let chat = pane_registry.upgrade().and_then(|registry| {
+                        let registry = registry.borrow();
+                        let surface = registry.active_surface(pane)?;
+                        registry.chats.get(&surface).cloned()
+                    });
+                    chat.is_some_and(|chat| chat.attach_path(path))
                 })
             },
             on_split_surface_into_pane: {

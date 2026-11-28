@@ -1052,6 +1052,26 @@ impl ChatPane {
     pub fn grab_focus(&self) {
         self.ui.composer.grab_focus();
     }
+
+    /// Adds `text` from elsewhere, such as terminal output, to the message being written as
+    /// a code block.
+    pub fn add_snippet(&self, text: &str) {
+        let composer = &self.ui.composer;
+        let buffer = composer.buffer();
+        let mut caret = buffer.iter_at_mark(&buffer.get_insert());
+        let mut block = format!("```\n{}\n```\n", text.trim_end_matches('\n'));
+        if !caret.starts_line() {
+            block.insert(0, '\n');
+        }
+        buffer.insert(&mut caret, &block);
+        buffer.place_cursor(&caret);
+        composer.grab_focus();
+    }
+
+    /// Adds `path` to the message being written, as a dropped file is.
+    pub fn attach_path(&self, path: &Path) -> bool {
+        self.ui.attach_files(vec![gtk::gio::File::for_path(path)])
+    }
 }
 
 /// A tab name from a conversation's first message: its first line, shortened. A command

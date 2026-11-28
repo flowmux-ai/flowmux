@@ -144,6 +144,8 @@ pub struct PaneCallbacks {
     /// right-click menus.
     pub on_copy_surface_text: Rc<RefCell<dyn FnMut(PaneId, SurfaceId)>>,
     pub on_view_session_flow: Rc<RefCell<dyn FnMut(PaneId)>>,
+    /// Adds text selected in a pane to a chat of the same workspace.
+    pub on_add_to_chat: Rc<RefCell<dyn FnMut(PaneId, String)>>,
     pub on_fork_session:
         Rc<RefCell<dyn FnMut(PaneId, SurfaceId, flowmux_core::session_flow::SessionKey)>>,
     pub fork_session_key: Rc<dyn Fn(SurfaceId) -> Option<flowmux_core::session_flow::SessionKey>>,
@@ -173,6 +175,9 @@ pub struct PaneCallbacks {
     pub workspace_of_pane: Rc<dyn Fn(PaneId) -> Option<WorkspaceId>>,
     /// Query the pane's workspace location before handling local file actions.
     pub is_ssh_pane: Rc<dyn Fn(PaneId) -> bool>,
+    /// Adds a file dropped on a pane showing a chat to that chat's message; false when the
+    /// pane shows no chat.
+    pub attach_file_to_chat: Rc<dyn Fn(PaneId, &std::path::Path) -> bool>,
     /// Shared across all surface tabs in one window for the duration of a drag.
     /// The source tab uses this to distinguish a true no-target drag from a
     /// rejected drop on a known tab (self/cross-pane/invalid payload).
@@ -270,6 +275,7 @@ impl PaneCallbacks {
             on_show_surface_folder: Rc::new(RefCell::new(|_, _| {})),
             on_copy_surface_text: Rc::new(RefCell::new(|_, _| {})),
             on_view_session_flow: Rc::new(RefCell::new(|_| {})),
+            on_add_to_chat: Rc::new(RefCell::new(|_, _| {})),
             on_fork_session: Rc::new(RefCell::new(|_, _, _| {})),
             fork_session_key: Rc::new(|_| None),
             on_copy_surface_session_id: Rc::new(RefCell::new(|_, _| {})),
@@ -281,6 +287,7 @@ impl PaneCallbacks {
             list_workspaces: Rc::new(Vec::new),
             workspace_of_pane: Rc::new(|_| None),
             is_ssh_pane: Rc::new(|_| false),
+            attach_file_to_chat: Rc::new(|_, _| false),
             tab_drag_drop_seen: Rc::new(Cell::new(false)),
             tab_drag_drop_committed: Rc::new(Cell::new(false)),
             tab_drag_split_candidate: Rc::new(RefCell::new(None)),

@@ -920,6 +920,7 @@ impl WindowController {
             GtkCommand::BrowserUriChanged { pane, surface, url } => {
                 let _ = self.store.update_browser_url(pane, surface, url).await;
             }
+            GtkCommand::AddToChat { pane, text } => self.add_to_chat(pane, &text).await,
             GtkCommand::ChatTitled {
                 pane,
                 history,
