@@ -8,6 +8,7 @@ pub(super) async fn boot(
     session: &mut Session,
     cwd: &Path,
     native_id: Option<&str>,
+    fork_from: Option<&str>,
 ) -> Result<()> {
     wire.rpc(
         "initialize",
@@ -106,7 +107,11 @@ pub(super) async fn boot(
     let mut request = json!({
         "cwd":cwd, "sandbox":"workspace-write", "approvalPolicy":"on-request", "approvalsReviewer":"user",
     });
-    let method = if let Some(id) = native_id {
+    let method = if let Some(id) = fork_from {
+        // Codex copies the thread into a new one, whose ID the chat then records.
+        request["threadId"] = json!(id);
+        "thread/fork"
+    } else if let Some(id) = native_id {
         request["threadId"] = json!(id);
         request["excludeTurns"] = json!(true);
         "thread/resume"

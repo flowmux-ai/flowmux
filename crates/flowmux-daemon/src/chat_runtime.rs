@@ -281,6 +281,7 @@ struct Wire {
 }
 
 impl Wire {
+    #[cfg(test)]
     fn start(
         provider: Provider,
         program: &Path,
@@ -289,11 +290,37 @@ impl Wire {
         environment: &[(String, String)],
         stderr: StderrTail,
     ) -> Result<Self> {
+        Self::launch(provider, program, cwd, native_id, None, environment, stderr)
+    }
+
+    /// Starts the agent. With `fork_from`, Claude copies that session into `native_id`.
+    fn launch(
+        provider: Provider,
+        program: &Path,
+        cwd: &Path,
+        native_id: Option<&str>,
+        fork_from: Option<&str>,
+        environment: &[(String, String)],
+        stderr: StderrTail,
+    ) -> Result<Self> {
         let mut command = Command::new(program);
         command.args(provider.args());
+        let session = |id: &str| {
+            uuid::Uuid::parse_str(id)
+                .map(|id| id.to_string())
+                .context("Invalid Claude session ID")
+        };
         if let Some(id) = native_id.filter(|_| provider == Provider::Claude) {
-            let id = uuid::Uuid::parse_str(id).context("Invalid Claude session ID")?;
-            command.args(["--resume", &id.to_string()]);
+            match fork_from {
+                Some(from) => command.args([
+                    "--resume",
+                    &session(from)?,
+                    "--fork-session",
+                    "--session-id",
+                    &session(id)?,
+                ]),
+                None => command.args(["--resume", &session(id)?]),
+            };
         }
         let mut child = command
             .current_dir(cwd)
@@ -562,13 +589,14 @@ pub fn start(
     cwd: PathBuf,
     environment: Vec<(String, String)>,
     native_id: Option<String>,
+    fork_from: Option<String>,
 ) -> (Sender<Input>, Receiver<Event>, tokio::task::JoinHandle<()>) {
     let (tx, input) = async_channel::bounded(16);
     let (output, rx) = async_channel::bounded(128);
     let task = runtime.spawn(async move {
         let stderr = StderrTail::default();
         let result = tokio::select! {
-            result = run(provider, &program, &cwd, native_id.as_deref(), &environment, stderr.clone(), &input, &output) => result,
+            result = run(provider, &program, &cwd, native_id.as_deref(), fork_from.as_deref(), &environment, stderr.clone(), &input, &output) => result,
             () = output.closed() => Ok(()),
         };
         if let Err(error) = result {
@@ -592,6 +620,7 @@ async fn run(
     program: &Path,
     cwd: &Path,
     native_id: Option<&str>,
+    fork_from: Option<&str>,
     environment: &[(String, String)],
     stderr: StderrTail,
     input: &Receiver<Input>,
@@ -603,15 +632,27 @@ async fn run(
     if cwd.to_str().is_none() {
         bail!("Chat requires a UTF-8 working directory.");
     }
-    let mut wire = Wire::start(provider, program, cwd, native_id, environment, stderr)?;
+    let mut wire = Wire::launch(
+        provider,
+        program,
+        cwd,
+        native_id,
+        fork_from,
+        environment,
+        stderr,
+    )?;
     let mut session = Session::new();
     match provider {
-        Provider::Codex => codex::boot(&mut wire, &mut session, cwd, native_id).await?,
+        Provider::Codex => codex::boot(&mut wire, &mut session, cwd, native_id, fork_from).await?,
         Provider::Claude => {
             claude::boot(&mut wire, &mut session).await?;
             session.key = native_id.unwrap_or("").into();
         }
         _ => acp::boot(&mut wire, &mut session, cwd, native_id).await?,
+    }
+    // A fork's new conversation is recorded at once, so it is resumed, not forked again.
+    if fork_from.is_some() && !session.key.is_empty() {
+        emit(events, Event::Session(session.key.clone())).await?;
     }
     emit(events, Event::Ready(session.catalog.clone())).await?;
     if let Some(window) = session.context_window {
@@ -922,6 +963,81 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    fn script(directory: &Path, body: &str) -> PathBuf {
+        let program = directory.join("agent");
+        std::fs::write(&program, body).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    /// Claude copies the forked session into the ID the chat chose for it.
+    #[tokio::test]
+    async fn a_claude_fork_resumes_into_a_new_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let args = directory.path().join("args");
+        let program = script(
+            directory.path(),
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", args.display()),
+        );
+        let (from, into) = (
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002",
+        );
+        let mut wire = Wire::launch(
+            Provider::Claude,
+            &program,
+            directory.path(),
+            Some(into),
+            Some(from),
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        while wire.read().await.ok().flatten().is_some() {}
+        let args = std::fs::read_to_string(args).unwrap();
+        assert!(args.ends_with(&format!(
+            "--resume\n{from}\n--fork-session\n--session-id\n{into}\n"
+        )));
+    }
+
+    /// Codex forks the thread at start, and the chat goes on in the new thread.
+    #[tokio::test]
+    async fn a_codex_fork_starts_in_the_forked_thread() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = script(
+            directory.path(),
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    result = {"thread": {"id": "forked-" + message["params"]["threadId"]}} if message["method"] == "thread/fork" else {}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"#,
+        );
+        let mut wire = Wire::start(
+            Provider::Codex,
+            &program,
+            directory.path(),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        codex::boot(
+            &mut wire,
+            &mut session,
+            directory.path(),
+            Some("resumed"),
+            Some("original"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(session.key, "forked-original");
+    }
+
     #[tokio::test]
     async fn an_agent_that_exits_reports_its_last_output() {
         let directory = tempfile::tempdir().unwrap();
@@ -938,6 +1054,7 @@ mod tests {
             program,
             directory.path().into(),
             Vec::new(),
+            None,
             None,
         );
         task.await.unwrap();

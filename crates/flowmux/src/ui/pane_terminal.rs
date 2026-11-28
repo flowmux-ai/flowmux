@@ -77,6 +77,8 @@ pub struct ChatRestart {
     pub settings: flowmux_daemon::chat_runtime::Settings,
     /// Messages still queued and the unsent draft, which carry over to the new conversation.
     pub carried: Carried,
+    /// `history` is a copy of this chat to open beside it, which keeps its tab.
+    pub fork: bool,
 }
 
 /// What a chat replaced by a new conversation hands on: its queued messages, with their
