@@ -219,6 +219,8 @@ fn block<'a>(
                         }
                         _ => label("•"),
                     };
+                // A tight row would otherwise give the marker one character's width: "1" over ".".
+                marker.set_wrap(false);
                 marker.set_valign(gtk::Align::Start);
                 row.append(&marker);
                 let text = gtk::Box::new(gtk::Orientation::Vertical, 4);

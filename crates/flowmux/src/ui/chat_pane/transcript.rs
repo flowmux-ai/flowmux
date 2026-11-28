@@ -106,6 +106,11 @@ struct WorkRow {
     detail: gtk::Label,
     work: Work,
     run: Option<usize>,
+    /// Rows a subagent ran, shown inside this row above its detail.
+    children: gtk::Box,
+    nested: Vec<String>,
+    /// Shown inside a subagent row, which already hides it when collapsed.
+    inside: bool,
 }
 
 pub(super) fn label(text: &str) -> gtk::Label {
@@ -821,6 +826,13 @@ impl Transcript {
             return;
         };
         let key = format!("work:{}", work.id);
+        // A subagent's row is missing when its call came from an older chat; then the
+        // child stands alone.
+        let parent = work
+            .parent
+            .as_ref()
+            .map(|id| format!("work:{id}"))
+            .filter(|parent| matches!(turn.rows.get(parent), Some(Row::Work(_))));
         if !turn.rows.contains_key(&key) {
             let root = expander("");
             let detail = text_label("");
@@ -832,9 +844,20 @@ impl Transcript {
                 .propagate_natural_height(true)
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .build();
-            root.set_child(Some(&scroller));
+            let children = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            children.set_margin_start(12);
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            body.append(&children);
+            body.append(&scroller);
+            root.set_child(Some(&body));
+            let run = if let Some(Some(Row::Work(row))) =
+                parent.as_ref().map(|parent| turn.rows.get_mut(parent))
+            {
+                row.children.append(&root);
+                row.nested.push(key.clone());
+                None
             // The plan updates in place, so it stays outside tool runs.
-            let run = if work.id == "turn-plan" {
+            } else if work.id == "turn-plan" {
                 turn.open_run = None;
                 turn.entries.append(&root);
                 None
@@ -848,6 +871,9 @@ impl Transcript {
                     detail,
                     work: work.clone(),
                     run,
+                    children,
+                    nested: Vec::new(),
+                    inside: parent.is_some(),
                 }),
             );
         }
@@ -861,6 +887,11 @@ impl Transcript {
         row.update(open, group.as_ref());
         if let (Some(index), Some(group)) = (run, group) {
             set_title(&group, &turn.run_title(index));
+        }
+        for key in [Some(key), parent].into_iter().flatten() {
+            if let Some(Row::Work(row)) = turn.rows.get(&key) {
+                turn.refresh_title(row);
+            }
         }
     }
 
@@ -1005,6 +1036,11 @@ impl Transcript {
                     work.update(false, group);
                 }
                 _ => {}
+            }
+        }
+        for row in turn.rows.values() {
+            if let Row::Work(row) = row {
+                turn.refresh_title(row);
             }
         }
         for index in 0..turn.runs.len() {
@@ -1210,16 +1246,44 @@ impl Turn {
         run_title(&works)
     }
 
+    /// A subagent row's title adds a summary of the tools it ran.
+    fn refresh_title(&self, row: &WorkRow) {
+        let works: Vec<_> = row
+            .nested
+            .iter()
+            .filter_map(|key| match self.rows.get(key) {
+                Some(Row::Work(row)) => Some(&row.work),
+                _ => None,
+            })
+            .collect();
+        if !works.is_empty() {
+            set_title(
+                &row.root,
+                &format!("{} · {}", row.title(), run_title(&works)),
+            );
+        }
+    }
+
     fn show_process(&self) {
         for group in self.runs.iter().filter_map(|run| run.group.as_ref()) {
             group.set_visible(self.open.get() || group.has_css_class("error"));
         }
-        for row in self.rows.values() {
+        let last = self.final_answer().map(|(key, _)| key.to_owned());
+        for (key, row) in &self.rows {
             match row {
                 Row::Text(row) if row.kind == TextKind::Reasoning => {
                     row.root.set_visible(self.open.get())
                 }
-                Row::Work(row) => row.root.set_visible(self.open.get() || row.work.failed),
+                // Text between tool calls is part of the work; the last answer stays in view.
+                Row::Text(row)
+                    if row.kind == TextKind::Answer && !key.starts_with("text:image:") =>
+                {
+                    row.root
+                        .set_visible(self.open.get() || last.as_deref() == Some(key.as_str()))
+                }
+                Row::Work(row) => row
+                    .root
+                    .set_visible(self.open.get() || row.work.failed || row.inside),
                 _ => {}
             }
         }
@@ -1244,17 +1308,21 @@ impl Turn {
 }
 
 impl WorkRow {
-    fn update(&self, visible: bool, group: Option<&gtk::Expander>) {
-        let title = if self.work.failed {
+    fn title(&self) -> String {
+        if self.work.failed {
             format!("Failed · {}", self.work.title)
         } else if self.work.running {
             format!("Running · {}", self.work.title)
         } else {
             self.work.title.clone()
-        };
-        set_title(&self.root, &title);
+        }
+    }
+
+    fn update(&self, visible: bool, group: Option<&gtk::Expander>) {
+        set_title(&self.root, &self.title());
         self.detail.set_label(&self.work.detail);
-        self.root.set_visible(visible || self.work.failed);
+        self.root
+            .set_visible(visible || self.work.failed || self.inside);
         if self.work.failed {
             self.root.add_css_class("error");
             if let Some(group) = group {
@@ -1269,10 +1337,11 @@ impl WorkRow {
 }
 
 fn run_title(works: &[&Work]) -> String {
-    const KINDS: [(&str, &str); 4] = [
+    const KINDS: [(&str, &str); 5] = [
         ("read", "reads"),
         ("command", "commands"),
         ("file change", "file changes"),
+        ("agent", "agents"),
         ("tool call", "tool calls"),
     ];
     let mut counts = [0usize; KINDS.len()];
@@ -1283,8 +1352,10 @@ fn run_title(works: &[&Work]) -> String {
             1
         } else if !work.changes.is_empty() || work.title == "File changes" {
             2
-        } else {
+        } else if work.title == "Agent" || work.title.starts_with("Agent · ") {
             3
+        } else {
+            4
         };
         counts[kind] += 1;
     }
@@ -1693,6 +1764,7 @@ mod tests {
             read,
             changes: Vec::new(),
             check: None,
+            parent: None,
         }
     }
 
@@ -1747,6 +1819,80 @@ mod tests {
             .count();
         assert_eq!(groups, 1);
         assert_eq!(turns[0].run_title(0), "1 read · 1 command");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn finished_turn_folds_text_between_tool_calls_into_the_work() {
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        transcript.begin(Message::default());
+        transcript.text("first".into(), TextKind::Answer, "Checking.".into(), false);
+        transcript.work(work("a", "Command · ls", false));
+        transcript.text("last".into(), TextKind::Answer, "Done.".into(), false);
+        transcript.finish("Completed", None, 1);
+        let visible = |key: &str| {
+            let turns = transcript.view.turns.borrow();
+            let Some(Row::Text(row)) = turns[0].rows.get(key) else {
+                panic!("missing {key}");
+            };
+            row.root.is_visible()
+        };
+        assert!(!visible("text:first"));
+        assert!(visible("text:last"));
+        transcript.view.turns.borrow()[0].activity.set_active(true);
+        assert!(visible("text:first"));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn subagent_rows_nest_under_their_agent_call() {
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        transcript.begin(Message::default());
+        let mut agent = work("agent", "Agent · Find callers", false);
+        agent.running = true;
+        transcript.work(agent);
+        let mut read = work("read", "Tool · Grep", true);
+        read.parent = Some("agent".into());
+        transcript.work(read);
+        transcript.work(work("after", "Command · ls", false));
+        {
+            let turns = transcript.view.turns.borrow();
+            let Some(Row::Work(row)) = turns[0].rows.get("work:agent") else {
+                panic!("missing agent row");
+            };
+            assert_eq!(row.nested, ["work:read"]);
+            assert_eq!(
+                row.root
+                    .label_widget()
+                    .and_downcast::<gtk::Label>()
+                    .unwrap()
+                    .label()
+                    .as_str(),
+                "Running · Agent · Find callers · 1 read"
+            );
+            // The child stays out of the turn's tool runs.
+            assert_eq!(turns[0].runs[0].keys, ["work:agent", "work:after"]);
+            assert_eq!(
+                turns[0].run_title(0),
+                "1 command · 1 agent · Running · Agent · Find callers"
+            );
+        }
+        transcript.finish("Completed", None, 1);
+        let turns = transcript.view.turns.borrow();
+        let Some(Row::Work(row)) = turns[0].rows.get("work:agent") else {
+            panic!("missing agent row");
+        };
+        assert_eq!(
+            row.root
+                .label_widget()
+                .and_downcast::<gtk::Label>()
+                .unwrap()
+                .label()
+                .as_str(),
+            "Agent · Find callers · 1 read"
+        );
     }
 
     #[test]

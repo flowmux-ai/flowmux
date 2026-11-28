@@ -244,7 +244,14 @@ pub(super) async fn frame(
         )
         .await;
     }
-    if !frame["parent_tool_use_id"].is_null() && kind != "result" {
+    // A subagent's tool calls nest under its Agent call. Its text and images stay out of the
+    // main answer; the Agent call's result carries its report.
+    let parent = frame["parent_tool_use_id"].as_str().map(str::to_owned);
+    if parent
+        .as_ref()
+        .is_some_and(|id| kind == "stream_event" || !turn.work.contains_key(id))
+        && kind != "result"
+    {
         return Ok(());
     }
     match kind {
@@ -281,7 +288,7 @@ pub(super) async fn frame(
             for (index, block) in values(&message["content"]).enumerate() {
                 let index = first + index;
                 match str_at(block, "type") {
-                    "text" => {
+                    "text" if parent.is_none() => {
                         emit(
                             events,
                             Event::Text {
@@ -297,10 +304,21 @@ pub(super) async fn frame(
                         let id = str_at(block, "id");
                         let input = &block["input"];
                         let tool = str_at(block, "name");
+                        let (title, detail) = match tool {
+                            "Agent" | "Task" => (
+                                format!("Agent · {}", clip(str_at(input, "description"), 150)),
+                                format!(
+                                    "{}\n{}",
+                                    str_at(input, "subagent_type"),
+                                    str_at(input, "prompt")
+                                ),
+                            ),
+                            _ => (format!("Tool · {tool}"), input.to_string()),
+                        };
                         let work = Work {
                             id: id.into(),
-                            title: format!("Tool · {tool}"),
-                            detail: clip(&input.to_string(), MAX_DETAIL),
+                            title,
+                            detail: clip(detail.trim(), detail_limit(&parent)),
                             running: true,
                             failed: false,
                             read: matches!(tool, "Read" | "Grep" | "Glob"),
@@ -315,6 +333,7 @@ pub(super) async fn frame(
                                 })
                                 .unwrap_or_default(),
                             check: None,
+                            parent: parent.clone(),
                         };
                         turn.work.insert(id.into(), work.clone());
                         emit(events, Event::Work(work)).await?;
@@ -340,11 +359,15 @@ pub(super) async fn frame(
                         .collect::<Vec<_>>()
                         .join("\n")
                 });
-                work.detail = clip(&format!("{}\n{detail}", work.detail), MAX_DETAIL);
+                work.detail = clip(
+                    &format!("{}\n{detail}", work.detail),
+                    detail_limit(&work.parent),
+                );
                 let title = work.title.clone();
                 emit(events, Event::Work(work.clone())).await?;
                 // A read image or a screenshot comes back as base64 image blocks.
                 for (index, image) in values(content)
+                    .filter(|_| parent.is_none())
                     .filter(|item| item["type"] == "image" && item["source"]["type"] == "base64")
                     .enumerate()
                 {
@@ -394,6 +417,15 @@ pub(super) async fn frame(
         _ => {}
     }
     Ok(())
+}
+
+/// Subagents can run many tools; their rows keep less detail so the history stays small.
+fn detail_limit(parent: &Option<String>) -> usize {
+    if parent.is_some() {
+        4096
+    } else {
+        MAX_DETAIL
+    }
 }
 
 /// The latest request's prompt plus its output fill the context.
@@ -542,5 +574,56 @@ mod tests {
             }
         }
         assert_eq!(usage, [(21457, 200_000), (30000, 200_000)]);
+    }
+
+    /// A subagent's tools nest under its Agent call; its text stays out of the answer.
+    #[tokio::test]
+    async fn subagent_tools_nest_under_the_agent_call() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"agent","name":"Agent",
+                "input":{"description":"Find callers","subagent_type":"Explore","prompt":"Find callers of frame"}}]}}),
+            json!({"type":"stream_event","parent_tool_use_id":"agent","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Looking"}}}),
+            json!({"type":"assistant","parent_tool_use_id":"agent","message":{"id":"s1","content":[
+                {"type":"text","text":"Looking"},{"type":"tool_use","id":"read","name":"Grep","input":{"pattern":"frame"}}]}}),
+            json!({"type":"user","parent_tool_use_id":"agent","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"claude.rs"}]}}),
+            json!({"type":"assistant","parent_tool_use_id":"unknown","message":{"id":"s2","content":[
+                {"type":"tool_use","id":"stray","name":"Bash","input":{}}]}}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"agent","content":"One caller."}]}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut works = Vec::new();
+        while let Ok(event) = received.recv().await {
+            match event {
+                Event::Work(work) => works.push((work.id, work.title, work.running, work.parent)),
+                Event::Text { text, .. } => panic!("subagent text reached the answer: {text}"),
+                _ => {}
+            }
+        }
+        let agent = Some("agent".to_owned());
+        assert_eq!(
+            works,
+            [
+                ("agent".into(), "Agent · Find callers".into(), true, None),
+                ("read".into(), "Tool · Grep".into(), true, agent.clone()),
+                ("read".into(), "Tool · Grep".into(), false, agent),
+                ("agent".into(), "Agent · Find callers".into(), false, None),
+            ]
+        );
     }
 }

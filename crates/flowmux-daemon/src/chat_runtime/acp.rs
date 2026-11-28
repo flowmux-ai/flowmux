@@ -399,6 +399,7 @@ pub(super) async fn frame(
                     read: false,
                     changes: Vec::new(),
                     check: None,
+                    parent: None,
                 });
                 work.read |= matches!(str_at(update, "kind"), "read" | "search" | "list");
                 if let Some(title) = update["title"].as_str() {
@@ -498,6 +499,7 @@ pub(super) async fn frame(
                         read: false,
                         changes: Vec::new(),
                         check: None,
+                        parent: None,
                     }),
                 )
                 .await?;

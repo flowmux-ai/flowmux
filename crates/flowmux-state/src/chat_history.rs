@@ -31,6 +31,9 @@ pub struct Work {
     pub read: bool,
     pub changes: Vec<Change>,
     pub check: Option<String>,
+    /// The subagent call that ran this one. Optional so older readers still load the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -515,6 +518,7 @@ mod tests {
                             diff: "+saved".into(),
                         }],
                         check: None,
+                        parent: None,
                     }),
                 ],
             )
