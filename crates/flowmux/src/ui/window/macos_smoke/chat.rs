@@ -384,6 +384,23 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     buffer.set_text("");
     println!("MACOS_CHAT_QUOTE_OK");
 
+    // Dictate sends macOS Dictation to the focused composer; a responder takes it there.
+    let dictate = find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Dictate")
+    })
+    .expect("Dictate button");
+    assert!(dictate.is_visible());
+    composer.grab_focus();
+    let app =
+        objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
+    // SAFETY: only asks which responder would take the action; nothing is sent.
+    let target = unsafe { app.targetForAction_to_from(objc2::sel!(startDictation:), None, None) };
+    assert!(
+        target.is_some(),
+        "nothing takes startDictation: from the composer"
+    );
+    println!("MACOS_CHAT_DICTATION_OK");
+
     // `@` lists the chat folder's files; choosing one puts its path in the draft.
     std::fs::write(root.join("mention-probe.md"), "").unwrap();
     composer.buffer().set_text("Read @mention-pro");
@@ -455,6 +472,18 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         remove.downcast::<gtk::Button>().unwrap().emit_clicked();
     }
     println!("MACOS_CHAT_IMAGE_ATTACH_OK");
+    // A file dragged from Finder reaches the chat through AppKit's dragging calls on the window.
+    native_file_drop(controller, &input, &png).await;
+    wait_until("Finder file drop attaches", || chips() == 1).await;
+    while let Some(remove) = find(chat.root.upcast_ref(), &|widget| {
+        widget.is::<gtk::Button>()
+            && widget
+                .parent()
+                .is_some_and(|parent| parent.has_css_class("flowmux-chat-paste"))
+    }) {
+        remove.downcast::<gtk::Button>().unwrap().emit_clicked();
+    }
+    println!("MACOS_CHAT_FINDER_DROP_OK");
     multiline_drag(
         controller,
         &chat,
@@ -1115,6 +1144,109 @@ fn find_button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
 }
 
 /// The rows the Agents list shows, with their status text.
+/// The dragging information AppKit gives a window for a file dragged from Finder.
+struct FinderDragIvars {
+    pasteboard: objc2::rc::Retained<objc2_app_kit::NSPasteboard>,
+    location: objc2_foundation::NSPoint,
+}
+
+objc2::define_class!(
+    // SAFETY: NSObject has no subclassing requirements; AppKit calls these on the main thread.
+    #[unsafe(super(objc2::runtime::NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[ivars = FinderDragIvars]
+    struct FinderDrag;
+
+    impl FinderDrag {
+        #[unsafe(method(draggingPasteboard))]
+        fn dragging_pasteboard(&self) -> *mut objc2_app_kit::NSPasteboard {
+            objc2::rc::Retained::as_ptr(&objc2::DefinedClass::ivars(self).pasteboard).cast_mut()
+        }
+
+        #[unsafe(method(draggingLocation))]
+        fn dragging_location(&self) -> objc2_foundation::NSPoint {
+            objc2::DefinedClass::ivars(self).location
+        }
+
+        /// Finder offers every operation to another application.
+        #[unsafe(method(draggingSourceOperationMask))]
+        fn dragging_source_operation_mask(&self) -> usize {
+            usize::MAX
+        }
+
+        #[unsafe(method(draggingSequenceNumber))]
+        fn dragging_sequence_number(&self) -> isize {
+            4242
+        }
+
+        #[unsafe(method(draggingSource))]
+        fn dragging_source(&self) -> *mut objc2::runtime::AnyObject {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+/// Drops `file` onto `target` as Finder would: the window's dragging calls, with the
+/// pasteboard types Finder writes for a file.
+async fn native_file_drop(
+    controller: &WindowController,
+    target: &gtk::Widget,
+    file: &std::path::Path,
+) {
+    use gtk::glib::translate::ToGlibPtr;
+    use objc2::{msg_send, MainThreadOnly};
+    use objc2_foundation::{NSArray, NSPoint, NSString};
+    unsafe extern "C" {
+        fn gdk_macos_surface_get_native_window(
+            surface: *mut gtk::gdk::ffi::GdkSurface,
+        ) -> *mut std::ffi::c_void;
+    }
+    let main = objc2::MainThreadMarker::new().unwrap();
+    let pasteboard = objc2_app_kit::NSPasteboard::pasteboardWithUniqueName();
+    let path = NSString::from_str(&file.to_string_lossy());
+    let url = NSString::from_str(&format!("file://{}", file.display()));
+    let file_url = NSString::from_str("public.file-url");
+    let filenames = NSString::from_str("NSFilenamesPboardType");
+    let types = NSArray::from_retained_slice(&[file_url.clone(), filenames.clone()]);
+    unsafe {
+        let _: isize = msg_send![&pasteboard, declareTypes: &*types, owner: std::ptr::null::<objc2::runtime::AnyObject>()];
+        let _: bool = msg_send![&pasteboard, setString: &*url, forType: &*file_url];
+        let paths = NSArray::from_retained_slice(&[path]);
+        let _: bool = msg_send![&pasteboard, setPropertyList: &*paths, forType: &*filenames];
+    }
+    // The target's centre in the window's AppKit coordinates, which count up from the bottom.
+    let native = target.native().unwrap();
+    let surface = native.surface().unwrap();
+    let centre = target
+        .compute_point(
+            &native,
+            &gtk::graphene::Point::new(target.width() as f32 / 2.0, target.height() as f32 / 2.0),
+        )
+        .unwrap();
+    let (dx, dy) = native.surface_transform();
+    let location = NSPoint::new(
+        f64::from(centre.x()) + dx,
+        f64::from(surface.height()) - (f64::from(centre.y()) + dy),
+    );
+    let _ = controller;
+    let info = FinderDrag::alloc(main).set_ivars(FinderDragIvars {
+        pasteboard,
+        location,
+    });
+    let info: objc2::rc::Retained<FinderDrag> = unsafe { msg_send![super(info), init] };
+    let window = unsafe {
+        &*(gdk_macos_surface_get_native_window(surface.to_glib_none().0)
+            as *const objc2_app_kit::NSWindow)
+    };
+    let entered: usize = unsafe { msg_send![window, draggingEntered: &*info] };
+    glib::timeout_future(Duration::from_millis(100)).await;
+    let updated: usize = unsafe { msg_send![window, draggingUpdated: &*info] };
+    glib::timeout_future(Duration::from_millis(100)).await;
+    let performed: bool = unsafe { msg_send![window, performDragOperation: &*info] };
+    let _: () = unsafe { msg_send![window, draggingEnded: &*info] };
+    println!("MACOS_CHAT_FINDER_DROP entered={entered} updated={updated} performed={performed}");
+}
+
 async fn wait_for_agents(
     controller: &WindowController,
     description: &str,
