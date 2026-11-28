@@ -692,9 +692,13 @@ impl Transcript {
         drop(turns);
         self.view.build_rail();
         self.view.schedule_adjustment();
-        if self.view.replaying.get() {
-            return;
+        if !self.view.replaying.get() {
+            self.tick(index);
         }
+    }
+
+    /// Updates the running turn's time each second until it ends.
+    fn tick(&self, index: usize) {
         let weak = Rc::downgrade(&self.view);
         glib::timeout_add_local(Duration::from_secs(1), move || {
             let Some(view) = weak.upgrade() else {
@@ -713,7 +717,9 @@ impl Transcript {
         });
     }
 
-    pub fn replay(&self, records: Vec<Record>, running: bool) {
+    /// Rebuilds the transcript from saved records. `running` holds the seconds the last turn
+    /// has run, when it is still running.
+    pub fn replay(&self, records: Vec<Record>, running: Option<u64>) {
         for turn in self.view.turns.borrow_mut().drain(..) {
             self.view.history.remove(&turn.root);
         }
@@ -765,10 +771,24 @@ impl Transcript {
                 _ => {}
             }
         }
-        if active && !running {
+        if active && running.is_none() {
             self.finish("Interrupted", None, 0);
         }
         self.view.replaying.set(false);
+        match running {
+            Some(elapsed) if active => {
+                let mut turns = self.view.turns.borrow_mut();
+                let index = turns.len() - 1;
+                let turn = &mut turns[index];
+                turn.started = Instant::now()
+                    .checked_sub(Duration::from_secs(elapsed))
+                    .unwrap_or(turn.started);
+                turn.update_status();
+                drop(turns);
+                self.tick(index);
+            }
+            _ => {}
+        }
         self.view.build_rail();
         self.view.schedule_adjustment();
     }

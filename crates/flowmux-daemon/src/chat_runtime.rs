@@ -186,6 +186,8 @@ pub enum Event {
     Attached {
         records: Vec<flowmux_state::chat_history::Record>,
         busy: bool,
+        /// Seconds the running turn has taken.
+        elapsed: Option<u64>,
         native_id: Option<String>,
         settings: Settings,
     },

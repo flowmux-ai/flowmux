@@ -47,6 +47,9 @@ pub enum Response {
         /// The last context use (used, window), so a reattached window shows it.
         #[serde(default)]
         usage: Option<(u64, u64)>,
+        /// Seconds the running turn has taken, so its timer continues where it was.
+        #[serde(default)]
+        elapsed: Option<u64>,
     },
     Events {
         sequence: u64,
@@ -164,6 +167,7 @@ impl Chats {
                     catalog: snapshot.catalog.clone().map(Box::new),
                     settings: snapshot.settings.clone(),
                     usage: snapshot.usage,
+                    elapsed: snapshot.started.map(|started| started.elapsed().as_secs()),
                 })
             }
             Request::Read { id, after } => {

@@ -261,6 +261,7 @@ pub(super) fn hosted(
                     catalog,
                     settings,
                     usage,
+                    elapsed,
                 } = request(
                     &client,
                     Request::Attach {
@@ -284,6 +285,7 @@ pub(super) fn hosted(
                     .send(Event::Attached {
                         records: history.records,
                         busy,
+                        elapsed,
                         native_id: history.native_id,
                         settings,
                     })
