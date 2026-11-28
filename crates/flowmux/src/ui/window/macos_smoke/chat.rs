@@ -604,6 +604,76 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     }
     println!("MACOS_CHAT_MATH_OK");
 
+    // A file named in code, and the file a step reads, open from the chat.
+    std::fs::write(root.join("linked.rs"), "fn main() {}\n").unwrap();
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: "Where is main?".into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Work(flowmux_state::chat_history::Work {
+                id: "read".into(),
+                title: "Tool · Read".into(),
+                detail: "{\"file_path\":\"linked.rs\"}\nfn main() {}".into(),
+                running: false,
+                failed: false,
+                read: true,
+                changes: Vec::new(),
+                check: None,
+                parent: None,
+                agent: None,
+            }),
+            flowmux_state::chat_history::Record::Text {
+                id: "answer".into(),
+                kind: flowmux_state::chat_history::TextKind::Answer,
+                text: "It is in `linked.rs:1`; run `cargo run`.".into(),
+                append: false,
+                parent: None,
+            },
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+                checkpoint: None,
+                start: None,
+            },
+        ],
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let answer = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.text().contains("It is in"))
+    })
+    .and_downcast::<gtk::Label>()
+    .expect("answer with a file in code");
+    assert!(
+        answer.label().contains("href=\"flowmux-file:linked.rs:1\"")
+            && !answer.label().contains("flowmux-file:cargo"),
+        "{}",
+        answer.label()
+    );
+    let step = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Expander>()
+            .and_then(|row| row.child())
+            .is_some_and(|body| {
+                find(&body, &|widget| {
+                    widget.tooltip_text().as_deref() == Some("Open linked.rs")
+                })
+                .is_some()
+            })
+    });
+    assert!(step.is_some(), "the Read step offers its file");
+    println!("MACOS_CHAT_FILE_REFERENCES_OK");
+
     // A command that runs on after its turn can be stopped, and shows its output as it comes.
     let shell = |running: bool, detail: &str| flowmux_state::chat_history::Work {
         id: "shell".into(),

@@ -544,6 +544,8 @@ pub enum GtkCommand {
     OpenFileInEditor {
         path: PathBuf,
         source_pane: Option<PaneId>,
+        /// The zero-based line to show, when the request names one.
+        line: Option<u32>,
     },
     /// Open a Ctrl-clicked terminal URL in a browser tab to the right,
     /// reusing an existing browser pane or splitting vertically. `pane` is the

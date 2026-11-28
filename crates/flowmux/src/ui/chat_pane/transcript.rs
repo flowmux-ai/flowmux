@@ -201,7 +201,7 @@ fn text_label(text: &str) -> gtk::Label {
     label.set_selectable(true);
     label.connect_activate_link(|label, uri| match uri.strip_prefix(FILE_LINK) {
         Some(path) => {
-            let _ = label.activate_action("chat.open-file", Some(&linked_file(path).to_variant()));
+            let _ = label.activate_action("chat.open-file", Some(&path.to_variant()));
             glib::Propagation::Stop
         }
         None => glib::Propagation::Proceed,
@@ -209,17 +209,72 @@ fn text_label(text: &str) -> gtk::Label {
     label
 }
 
-/// Drops the `#L12` or `:12:3` position agents append to file links.
-fn linked_file(target: &str) -> &str {
-    let mut path = target.split('#').next().unwrap_or(target);
+/// Splits the `#L12` or `:12:3` position agents append to file links into the path and its
+/// line, counted from one.
+pub(super) fn file_line(target: &str) -> (&str, Option<u32>) {
+    let (mut path, anchor) = target.split_once('#').unwrap_or((target, ""));
+    let mut line = anchor
+        .strip_prefix('L')
+        .and_then(|anchor| anchor.split(['-', 'C']).next())
+        .and_then(|line| line.parse().ok());
+    // `path:line:column` keeps the line; a lone trailing number is the line.
+    let mut numbers = Vec::new();
     for _ in 0..2 {
         if let Some((head, tail)) = path.rsplit_once(':') {
             if !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()) {
+                numbers.push(tail);
                 path = head;
             }
         }
     }
-    path
+    if let Some(found) = numbers.last().and_then(|number| number.parse().ok()) {
+        line = line.or(Some(found));
+    }
+    (path, line.filter(|line| *line > 0))
+}
+
+/// The file a tool call names in its input, such as Read's or Edit's `file_path`, when it
+/// exists.
+fn tool_file(detail: &str, base: &std::path::Path) -> Option<String> {
+    let input: serde_json::Value = serde_json::from_str(detail.lines().next()?).ok()?;
+    let path = ["file_path", "notebook_path", "path"]
+        .iter()
+        .find_map(|key| input[*key].as_str())?;
+    base.join(path).is_file().then(|| path.to_owned())
+}
+
+#[cfg(test)]
+mod file_line_tests {
+    use super::{file_line, tool_file};
+
+    #[test]
+    fn a_step_names_the_file_it_reads() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("a.rs"), "").unwrap();
+        let base = folder.path();
+        assert_eq!(
+            tool_file("{\"file_path\":\"a.rs\"}\nfn main", base).as_deref(),
+            Some("a.rs")
+        );
+        let absolute = format!("{{\"file_path\":\"{}\"}}", base.join("a.rs").display());
+        assert!(tool_file(&absolute, base).is_some());
+        // A folder, a missing file, or a command names no file to open.
+        assert_eq!(tool_file("{\"path\":\".\"}", base), None);
+        assert_eq!(tool_file("{\"file_path\":\"b.rs\"}", base), None);
+        assert_eq!(tool_file("{\"command\":\"ls\"}", base), None);
+        assert_eq!(tool_file("ls -la", base), None);
+    }
+
+    #[test]
+    fn a_link_keeps_its_line() {
+        assert_eq!(file_line("/a/b.rs:12:3"), ("/a/b.rs", Some(12)));
+        assert_eq!(file_line("a.rs#L3"), ("a.rs", Some(3)));
+        assert_eq!(file_line("a.rs#L3-L9"), ("a.rs", Some(3)));
+        assert_eq!(file_line("a.rs#L3C2"), ("a.rs", Some(3)));
+        assert_eq!(file_line("src/main.rs:7"), ("src/main.rs", Some(7)));
+        assert_eq!(file_line("README.md"), ("README.md", None));
+        assert_eq!(file_line("a.rs:0"), ("a.rs", None));
+    }
 }
 
 const COPY_ICON: &str = "edit-copy-symbolic";
@@ -1232,6 +1287,21 @@ impl Transcript {
                 button.set_label("Stopping…");
             });
             if agent.is_none() {
+                // The file a step reads or edits opens from its row.
+                if let Some(path) = tool_file(&work.detail, &self.view.base) {
+                    let name = gtk::Label::new(Some(&path));
+                    name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                    name.set_xalign(0.0);
+                    let open = gtk::Button::builder()
+                        .child(&name)
+                        .tooltip_text(format!("Open {path}"))
+                        .halign(gtk::Align::Start)
+                        .build();
+                    open.add_css_class("flat");
+                    open.set_action_name(Some("chat.open-file"));
+                    open.set_action_target_value(Some(&path.to_variant()));
+                    body.append(&open);
+                }
                 body.append(&stop);
                 body.append(&children);
                 body.append(&scroller);

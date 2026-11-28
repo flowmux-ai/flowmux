@@ -76,6 +76,10 @@ impl EditorPane {
         Err("the embedded editor is unavailable on this platform".into())
     }
 
+    pub async fn open_file_at(&self, _path: &Path, _line: Option<u32>) -> Result<(), String> {
+        Err("the embedded editor is unavailable on this platform".into())
+    }
+
     pub fn dirty_document_paths(&self) -> Vec<PathBuf> {
         Vec::new()
     }

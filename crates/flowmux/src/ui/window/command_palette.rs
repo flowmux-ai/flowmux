@@ -653,7 +653,11 @@ impl WindowController {
                             glib::MainContext::default().spawn_local(async move {
                                 let _ = bridge
                                     .tx
-                                    .send(GtkCommand::OpenFileInEditor { path, source_pane })
+                                    .send(GtkCommand::OpenFileInEditor {
+                                        path,
+                                        source_pane,
+                                        line: None,
+                                    })
                                     .await;
                             });
                         });

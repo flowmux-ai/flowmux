@@ -219,12 +219,13 @@ impl PaneCallbackRouter {
             },
             on_chat_open_file: {
                 let bridge = bridge.clone();
-                Rc::new(RefCell::new(move |pane, path| {
+                Rc::new(RefCell::new(move |pane, path, line| {
                     dispatch_detached(
                         &bridge,
                         GtkCommand::OpenFileInEditor {
                             path,
                             source_pane: Some(pane),
+                            line,
                         },
                     );
                 }))
@@ -575,6 +576,7 @@ impl PaneCallbackRouter {
                         GtkCommand::OpenFileInEditor {
                             path,
                             source_pane: Some(pane),
+                            line: None,
                         },
                     );
                 }))

@@ -124,7 +124,8 @@ pub struct PaneCallbacks {
     pub on_new_chat_surface: Rc<RefCell<dyn FnMut(PaneId)>>,
     pub on_chat_activity_changed: Rc<RefCell<dyn FnMut(PaneId)>>,
     pub on_chat_restart: Rc<RefCell<dyn FnMut(ChatRestart)>>,
-    pub on_chat_open_file: Rc<RefCell<dyn FnMut(PaneId, std::path::PathBuf)>>,
+    /// Opens a file a chat links to, at its zero-based line when the link names one.
+    pub on_chat_open_file: Rc<RefCell<dyn FnMut(PaneId, std::path::PathBuf, Option<u32>)>>,
     pub on_new_browser_surface: Rc<RefCell<dyn FnMut(PaneId)>>,
     /// Pane-local close tab.
     pub on_close_surface: Rc<RefCell<dyn FnMut(PaneId, SurfaceId)>>,
@@ -256,7 +257,7 @@ impl PaneCallbacks {
             on_new_chat_surface: Rc::new(RefCell::new(|_| {})),
             on_chat_activity_changed: Rc::new(RefCell::new(|_| {})),
             on_chat_restart: Rc::new(RefCell::new(|_| {})),
-            on_chat_open_file: Rc::new(RefCell::new(|_, _| {})),
+            on_chat_open_file: Rc::new(RefCell::new(|_, _, _| {})),
             on_new_browser_surface: Rc::new(RefCell::new(|_| {})),
             on_close_surface: Rc::new(RefCell::new(|_, _| {})),
             on_rename_surface: Rc::new(RefCell::new(|_, _| {})),

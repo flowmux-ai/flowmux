@@ -535,12 +535,23 @@ impl EditorHostState {
     }
 
     pub(super) async fn open_document(&self, path: &Path) -> Result<Vec<HostMessage>, String> {
+        self.open_document_at(path, None).await
+    }
+
+    /// Opens `path`; with a zero-based `line`, the editor also shows that line.
+    pub(super) async fn open_document_at(
+        &self,
+        path: &Path,
+        line: Option<u32>,
+    ) -> Result<Vec<HostMessage>, String> {
         let path = path.to_path_buf();
         let result = self
             .with_session(move |session| match session {
-                Ok(session) => session
-                    .open_document(path)
-                    .map_err(|error| error.to_string()),
+                Ok(session) => match line {
+                    Some(line) => session.open_search_result(path, line, 0, 0),
+                    None => session.open_document(path),
+                }
+                .map_err(|error| error.to_string()),
                 Err(error) => Err(error.clone()),
             })
             .await?;

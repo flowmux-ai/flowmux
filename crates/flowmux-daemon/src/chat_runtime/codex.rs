@@ -433,7 +433,27 @@ pub(super) async fn frame(
     if frame.get("id").is_some() {
         return request(wire, turn, events, frame).await;
     }
+    if method != "error" {
+        retried(turn, events).await?;
+    }
     match method {
+        // Codex retries a failed request on its own; the turn is not stuck meanwhile.
+        "error" if params["willRetry"] == true => {
+            let mut title = "Retrying the request".to_owned();
+            if let Some(error) = params["error"]["message"]
+                .as_str()
+                .filter(|error| !error.is_empty())
+            {
+                title.push_str(&format!(" · {}", clip(error, 120)));
+            }
+            let id = turn
+                .retry
+                .as_ref()
+                .map_or_else(|| format!("retry:{}", wire.id()), |row| row.id.clone());
+            let row = status_row(id, title, true);
+            turn.retry = Some(row.clone());
+            emit(events, Event::Work(row)).await?;
+        }
         "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" | "item/plan/delta" => {
             let id = str_at(params, "itemId");
             let delta = str_at(params, "delta");
@@ -643,6 +663,15 @@ pub(super) async fn frame(
                 }),
             )
             .await?;
+        }
+        // Codex compacts a long conversation on its own during a turn.
+        "thread/compacted" if !turn.compact => {
+            let row = status_row(
+                format!("compact:{}", wire.id()),
+                "Compacted context · automatic".into(),
+                false,
+            );
+            emit(events, Event::Work(row)).await?;
         }
         // Some releases end a compaction with this notification alone.
         "thread/compacted" if turn.compact => {
@@ -1090,6 +1119,59 @@ mod tests {
             "receiverThreadIds":["child"],"agentsStates":{}});
         let work = item_work(&wait, false).unwrap();
         assert_eq!((work.title.as_str(), work.failed), ("Agent · Wait", true));
+    }
+
+    /// A request Codex retries shows until Codex goes on, and a compaction of its own shows.
+    #[tokio::test]
+    async fn a_retried_request_and_an_automatic_compaction_show_in_the_turn() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"method":"error","params":{"threadId":"main","turnId":"t1","willRetry":true,
+                "error":{"message":"stream disconnected before completion"}}}),
+            json!({"method":"error","params":{"threadId":"main","turnId":"t1","willRetry":true,
+                "error":{"message":"stream disconnected before completion"}}}),
+            json!({"method":"thread/compacted","params":{"threadId":"main","turnId":"t1"}}),
+            json!({"method":"item/agentMessage/delta","params":{"threadId":"main","turnId":"t1",
+                "itemId":"m1","delta":"Done."}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut rows = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Work(work) = event {
+                rows.push((work.id, work.title, work.running));
+            }
+        }
+        // One retry row, updated in place, then ended when Codex went on.
+        let retries: Vec<_> = rows
+            .iter()
+            .filter(|row| row.0.starts_with("retry:"))
+            .collect();
+        assert_eq!(retries.len(), 3, "{rows:?}");
+        assert!(retries.iter().all(|row| row.0 == retries[0].0));
+        assert!(retries[0].2 && retries[0].1.starts_with("Retrying the request · stream"));
+        assert!(!retries[2].2 && retries[2].1.starts_with("Retried the request"));
+        assert!(rows
+            .iter()
+            .any(|row| row.1 == "Compacted context · automatic" && !row.2));
     }
 
     /// The frame order Codex 0.172 sends for one subagent: its start and end on the parent's

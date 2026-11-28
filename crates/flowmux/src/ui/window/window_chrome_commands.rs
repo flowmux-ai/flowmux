@@ -134,8 +134,12 @@ impl WindowController {
             GtkCommand::FileBrowserCloseAndRestoreFocus => {
                 self.close_file_browser_and_restore_focus();
             }
-            GtkCommand::OpenFileInEditor { path, source_pane } => {
-                self.open_file_in_editor(path, source_pane).await;
+            GtkCommand::OpenFileInEditor {
+                path,
+                source_pane,
+                line,
+            } => {
+                self.open_file_in_editor_at(path, source_pane, line).await;
             }
             GtkCommand::ToggleWorktreePanel { pane } => {
                 if self.worktrees.panel.widget().is_visible() {
