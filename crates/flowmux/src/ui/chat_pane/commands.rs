@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `/` menu: the agent's own slash commands and skills.
+//! The `/` menu: the agent's own slash commands and skills. It also lists `@` mentions.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,6 +14,8 @@ use super::runtime::SlashCommand;
 pub(super) enum Owner {
     Agent,
     Skill,
+    File,
+    Folder,
 }
 
 #[derive(Clone, Debug)]
@@ -28,6 +30,11 @@ impl Entry {
     /// Agent commands with arguments are completed so the arguments can follow.
     pub fn takes_input(&self) -> bool {
         !self.hint.is_empty()
+    }
+
+    /// A mentioned file or folder; its name is the path.
+    pub fn is_path(&self) -> bool {
+        matches!(self.owner, Owner::File | Owner::Folder)
     }
 }
 
@@ -99,6 +106,7 @@ pub(super) struct Menu {
     shown: Rc<RefCell<Vec<Entry>>>,
     activate: Rc<RefCell<Option<Box<dyn Fn(Entry)>>>>,
     agent: String,
+    title: gtk::Label,
 }
 
 impl Menu {
@@ -152,6 +160,7 @@ impl Menu {
             shown: Rc::new(RefCell::new(Vec::new())),
             activate: Rc::new(RefCell::new(None)),
             agent: agent.into(),
+            title,
         };
         let activate = menu.activate.clone();
         let shown = menu.shown.clone();
@@ -177,6 +186,12 @@ impl Menu {
     }
 
     pub fn show(&self, entries: Vec<Entry>, query: &str) {
+        self.title
+            .set_label(&if entries.first().is_some_and(Entry::is_path) {
+                "Files".to_owned()
+            } else {
+                format!("{} commands", self.agent)
+            });
         self.list.remove_all();
         for entry in &entries {
             self.list.append(&row(entry, query, &self.agent));
@@ -215,10 +230,15 @@ impl Menu {
 }
 
 fn row(entry: &Entry, query: &str, agent: &str) -> gtk::ListBoxRow {
-    let typed = entry.name.len().min(query.len());
+    // A path may match anywhere, so only a command's typed prefix is bold.
+    let (sign, typed) = if entry.is_path() {
+        ("@", 0)
+    } else {
+        ("/", entry.name.len().min(query.len()))
+    };
     let name = gtk::Label::new(None);
     name.set_markup(&format!(
-        "/<b>{}</b>{}",
+        "{sign}<b>{}</b>{}",
         glib::markup_escape_text(&entry.name[..typed]),
         glib::markup_escape_text(&entry.name[typed..])
     ));
@@ -226,7 +246,10 @@ fn row(entry: &Entry, query: &str, agent: &str) -> gtk::ListBoxRow {
     name.set_ellipsize(gtk::pango::EllipsizeMode::End);
     // A narrow menu keeps the names readable and shortens descriptions first.
     name.set_width_chars(entry.name.chars().count().min(9) as i32 + 1);
-    name.set_max_width_chars(28);
+    name.set_max_width_chars(if entry.is_path() { 60 } else { 28 });
+    if entry.is_path() {
+        name.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+    }
     name.set_xalign(0.0);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     line.append(&name);
@@ -243,30 +266,31 @@ fn row(entry: &Entry, query: &str, agent: &str) -> gtk::ListBoxRow {
     description.set_hexpand(true);
     description.set_xalign(0.0);
     line.append(&description);
-    let (badge, class) = match entry.owner {
-        Owner::Agent => (agent, "agent"),
-        Owner::Skill => ("Skill", "skill"),
-    };
-    let badge = gtk::Label::new(Some(badge));
-    badge.add_css_class("flowmux-chat-command-badge");
-    badge.add_css_class(class);
-    badge.set_valign(gtk::Align::Center);
-    line.append(&badge);
+    let (owner, class) = badge(entry, agent);
+    let badge_label = gtk::Label::new(Some(owner));
+    badge_label.add_css_class("flowmux-chat-command-badge");
+    badge_label.add_css_class(class);
+    badge_label.set_valign(gtk::Align::Center);
+    line.append(&badge_label);
     let row = gtk::ListBoxRow::builder()
         .child(&line)
         .focusable(false)
-        .tooltip_text(format!("/{} {}", entry.name, entry.description).trim_end())
+        .tooltip_text(format!("{sign}{} {}", entry.name, entry.description).trim_end())
         .build();
     row.update_property(&[gtk::accessible::Property::Label(&format!(
-        "/{} · {} · {}",
-        entry.name,
-        entry.description,
-        match entry.owner {
-            Owner::Agent => agent,
-            Owner::Skill => "Skill",
-        }
+        "{sign}{} · {} · {}",
+        entry.name, entry.description, owner
     ))]);
     row
+}
+
+fn badge<'a>(entry: &Entry, agent: &'a str) -> (&'a str, &'static str) {
+    match entry.owner {
+        Owner::Agent => (agent, "agent"),
+        Owner::Skill => ("Skill", "skill"),
+        Owner::File => ("File", "file"),
+        Owner::Folder => ("Folder", "folder"),
+    }
 }
 
 #[cfg(test)]

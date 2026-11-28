@@ -355,6 +355,29 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         set_pasteboard_text(&text);
     }
     println!("MACOS_CHAT_CLIPBOARD_KEYS_OK");
+
+    // `@` lists the chat folder's files; choosing one puts its path in the draft.
+    std::fs::write(root.join("mention-probe.md"), "").unwrap();
+    composer.buffer().set_text("Read @mention-pro");
+    let mention = || {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget.is_mapped()
+                && widget
+                    .downcast_ref::<gtk::ListBoxRow>()
+                    .and_then(|row| row.tooltip_text())
+                    .is_some_and(|tip| tip == "@mention-probe.md")
+        })
+        .and_downcast::<gtk::ListBoxRow>()
+    };
+    wait_until("file mention listed", || mention().is_some()).await;
+    mention().unwrap().emit_activate();
+    wait_until("mention completed", || {
+        let buffer = composer.buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == "Read @mention-probe.md "
+    })
+    .await;
+    composer.buffer().set_text("");
+    println!("MACOS_CHAT_FILE_MENTION_OK");
     // A copied or dropped image file attaches as an image, not as its path or icon.
     let png = root.join("chat-attach.png");
     image::RgbaImage::from_pixel(8, 6, image::Rgba([10, 20, 30, 255]))
