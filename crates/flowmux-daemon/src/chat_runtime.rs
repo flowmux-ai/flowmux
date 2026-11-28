@@ -232,7 +232,8 @@ pub enum Event {
         used: u64,
         window: u64,
     },
-    /// Claude's last message of the turn ending now, where a later rewind resumes.
+    /// Where the turn ending now ends, for a later rewind: Claude's last message of the turn,
+    /// or Codex's turn.
     Checkpoint(String),
     /// Tokens the turn ending now read, cached input included, and wrote.
     Spent {
@@ -301,23 +302,30 @@ impl Wire {
             cwd,
             native_id,
             &fork,
+            false,
             environment,
             stderr,
         )
     }
 
-    /// Starts the agent. A Claude fork copies its session into `native_id`.
+    /// Starts the agent. A Claude fork copies its session into `native_id`; `summaries` asks
+    /// Claude for summaries of its thinking, which it otherwise leaves out.
+    #[allow(clippy::too_many_arguments)]
     fn launch(
         provider: Provider,
         program: &Path,
         cwd: &Path,
         native_id: Option<&str>,
         fork: &Fork,
+        summaries: bool,
         environment: &[(String, String)],
         stderr: StderrTail,
     ) -> Result<Self> {
         let mut command = Command::new(program);
         command.args(provider.args());
+        if summaries && provider == Provider::Claude {
+            command.args(claude::THINKING);
+        }
         let session = |id: &str| {
             uuid::Uuid::parse_str(id)
                 .map(|id| id.to_string())
@@ -616,10 +624,8 @@ pub const OWN_TURN_REFUSAL: &str =
 pub struct Fork {
     /// The conversation copied; none for a chat that is not a fork.
     pub from: Option<String>,
-    /// Claude's message where the copy ends.
+    /// Where the copy ends: Claude's message, or Codex's turn, through which it is kept.
     pub at: Option<String>,
-    /// Codex's turns dropped from the end of the copy.
-    pub rollback: u32,
 }
 
 pub fn start(
@@ -672,12 +678,40 @@ async fn run(
     if cwd.to_str().is_none() {
         bail!("Chat requires a UTF-8 working directory.");
     }
-    let mut wire = Wire::launch(provider, program, cwd, native_id, fork, environment, stderr)?;
+    let launch = |summaries| {
+        Wire::launch(
+            provider,
+            program,
+            cwd,
+            native_id,
+            fork,
+            summaries,
+            environment,
+            stderr.clone(),
+        )
+    };
+    let mut wire = launch(true)?;
     let mut session = Session::new();
     match provider {
         Provider::Codex => codex::boot(&mut wire, &mut session, cwd, native_id, fork).await?,
         Provider::Claude => {
-            claude::boot(&mut wire, &mut session).await?;
+            if let Err(error) = claude::boot(&mut wire, &mut session).await {
+                // Let the reader take what the exiting agent wrote.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let refused = stderr
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|line| line.contains(claude::THINKING[0]));
+                if !refused {
+                    return Err(error);
+                }
+                // Claude Code before thinking summaries refuses the option; start it without.
+                stderr.lock().unwrap().clear();
+                wire = launch(false)?;
+                session = Session::new();
+                claude::boot(&mut wire, &mut session).await?;
+            }
             session.key = native_id.unwrap_or("").into();
         }
         _ => acp::boot(&mut wire, &mut session, cwd, native_id).await?,
@@ -1005,11 +1039,357 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    /// The answer, checkpoint and session of one turn of a live agent.
+    async fn live_turn(
+        input: &Sender<Input>,
+        events: &Receiver<Event>,
+        text: &str,
+        settings: &Settings,
+    ) -> (String, Option<String>, Option<String>) {
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: text.into(),
+                    images: Vec::new(),
+                },
+                settings: settings.clone(),
+            })
+            .await
+            .unwrap();
+        let (mut answer, mut checkpoint, mut session) = (String::new(), None, None);
+        loop {
+            match tokio::time::timeout(Duration::from_secs(180), events.recv())
+                .await
+                .expect("the agent answers in time")
+                .unwrap()
+            {
+                Event::Text {
+                    kind: TextKind::Answer,
+                    text,
+                    append,
+                    ..
+                } => {
+                    if !append {
+                        answer.clear();
+                    }
+                    answer.push_str(&text);
+                }
+                Event::Checkpoint(id) => checkpoint = Some(id),
+                Event::Session(id) => session = Some(id),
+                Event::Finished { status, detail } => {
+                    assert_eq!(status, "Completed", "{detail:?}");
+                    return (answer, checkpoint, session);
+                }
+                Event::Rejected(error) | Event::Offline(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Rewinding a live agent's chat to its first turn leaves out what came later.
+    async fn live_rewind(provider: Provider, program: &str) {
+        let program = PathBuf::from(
+            String::from_utf8(
+                std::process::Command::new("sh")
+                    .args(["-c", &format!("command -v {program}")])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim(),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let environment: Vec<_> = std::env::vars().collect();
+        let handle = tokio::runtime::Handle::current();
+        let start = |native_id, fork| {
+            start(
+                &handle,
+                provider,
+                program.clone(),
+                directory.path().into(),
+                environment.clone(),
+                native_id,
+                fork,
+            )
+        };
+        let ready = |events: Receiver<Event>| async move {
+            loop {
+                match events.recv().await.unwrap() {
+                    Event::Ready(catalog) => return (events, catalog),
+                    Event::Offline(error) => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+        let (input, events, _task) = start(None, Fork::default());
+        let (events, catalog) = ready(events).await;
+        // The cheapest model the agent offers keeps the check short.
+        let settings = Settings {
+            model: catalog
+                .models
+                .choices
+                .iter()
+                .find(|choice| choice.id.contains("haiku") || choice.id.contains("mini"))
+                .map(|choice| choice.id.clone()),
+            ..Settings::default()
+        };
+        let (_, first, session) = live_turn(
+            &input,
+            &events,
+            "Remember the word APPLE. Reply with only OK.",
+            &settings,
+        )
+        .await;
+        let (_, _, later) = live_turn(
+            &input,
+            &events,
+            "Also remember the word BANANA. Reply with only OK.",
+            &settings,
+        )
+        .await;
+        let _ = input.send(Input::End).await;
+        let from = session
+            .or(later)
+            .expect("the agent reports its conversation");
+        let at = first.expect("the first turn reports where it ended");
+        let native_id = (provider == Provider::Claude).then(|| uuid::Uuid::new_v4().to_string());
+        let (input, events, _task) = start(
+            native_id,
+            Fork {
+                from: Some(from),
+                at: Some(at),
+            },
+        );
+        let (events, _) = ready(events).await;
+        let (answer, _, _) = live_turn(
+            &input,
+            &events,
+            "Which words did I ask you to remember? Reply with only those words.",
+            &settings,
+        )
+        .await;
+        let _ = input.send(Input::End).await;
+        let answer = answer.to_uppercase();
+        assert!(
+            answer.contains("APPLE") && !answer.contains("BANANA"),
+            "{answer}"
+        );
+    }
+
+    /// Claude's thinking reaches the chat as reasoning text, and its turn reports a cost.
+    #[tokio::test]
+    #[ignore = "runs the installed Claude CLI and its account"]
+    async fn live_claude_shows_thinking_and_cost() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = PathBuf::from(
+            String::from_utf8(
+                std::process::Command::new("sh")
+                    .args(["-c", "command -v claude"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim(),
+        );
+        let (input, events, _task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Claude,
+            program,
+            directory.path().into(),
+            std::env::vars().collect(),
+            None,
+            Fork::default(),
+        );
+        input
+            .send(Input::Send {
+                message: Message {
+                    text:
+                        "Think carefully, then answer: what is 17*23? Reply with only the number."
+                            .into(),
+                    images: Vec::new(),
+                },
+                settings: Settings::default(),
+            })
+            .await
+            .unwrap();
+        let (mut reasoning, mut cost) = (String::new(), None);
+        loop {
+            match tokio::time::timeout(Duration::from_secs(180), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Event::Text {
+                    kind: TextKind::Reasoning,
+                    text,
+                    ..
+                } => reasoning.push_str(&text),
+                Event::Spent { cost: spent, .. } => cost = spent,
+                Event::Finished { .. } => break,
+                Event::Offline(error) | Event::Rejected(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        let _ = input.send(Input::End).await;
+        assert!(!reasoning.trim().is_empty(), "no thinking shown");
+        assert!(cost.is_some_and(|cost| cost > 0.0), "{cost:?}");
+    }
+
+    /// A message steered into a running Claude turn is answered in that turn.
+    #[tokio::test]
+    #[ignore = "runs the installed Claude CLI and its account"]
+    async fn live_claude_takes_a_steered_message_in_its_turn() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("notes.txt"), "The colour is teal.\n").unwrap();
+        let program = PathBuf::from(
+            String::from_utf8(
+                std::process::Command::new("sh")
+                    .args(["-c", "command -v claude"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim(),
+        );
+        let (input, events, _task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Claude,
+            program,
+            directory.path().into(),
+            std::env::vars().collect(),
+            None,
+            Fork::default(),
+        );
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: "Use the Read tool on notes.txt, then reply with the colour it names."
+                        .into(),
+                    images: Vec::new(),
+                },
+                settings: Settings::default(),
+            })
+            .await
+            .unwrap();
+        let (mut answer, mut steered, mut finished) = (String::new(), false, 0);
+        loop {
+            match tokio::time::timeout(Duration::from_secs(180), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Event::Work(_) if !steered => {
+                    steered = true;
+                    input
+                        .send(Input::Steer {
+                            message: Message {
+                                text: "Also end your reply with the word STEERED.".into(),
+                                images: Vec::new(),
+                            },
+                        })
+                        .await
+                        .unwrap();
+                }
+                Event::Text {
+                    kind: TextKind::Answer,
+                    text,
+                    append,
+                    ..
+                } => {
+                    if !append {
+                        answer.clear();
+                    }
+                    answer.push_str(&text);
+                }
+                Event::SteerRejected(error) => panic!("{error}"),
+                Event::Finished { .. } => {
+                    finished += 1;
+                    break;
+                }
+                Event::Prompt(prompt) => panic!("unexpected prompt {}", prompt.title),
+                Event::Offline(error) | Event::Rejected(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        let _ = input.send(Input::End).await;
+        assert!(steered && finished == 1);
+        let answer = answer.to_lowercase();
+        assert!(
+            answer.contains("teal") && answer.contains("steered"),
+            "{answer}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "runs the installed Claude CLI and its account"]
+    async fn live_claude_rewind_keeps_only_earlier_turns() {
+        live_rewind(Provider::Claude, "claude").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "runs the installed Codex CLI and its account"]
+    async fn live_codex_rewind_keeps_only_earlier_turns() {
+        live_rewind(Provider::Codex, "codex").await;
+    }
+
     fn script(directory: &Path, body: &str) -> PathBuf {
         let program = directory.join("agent");
         std::fs::write(&program, body).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         program
+    }
+
+    /// Claude Code before thinking summaries refuses their option; the chat starts without it.
+    #[tokio::test]
+    async fn an_older_claude_starts_without_thinking_summaries() {
+        let directory = tempfile::tempdir().unwrap();
+        let args = directory.path().join("args");
+        let program = script(
+            directory.path(),
+            &format!(
+                r#"#!/bin/sh
+echo "$*" >> '{}'
+case "$*" in *--thinking-display*) echo "error: unknown option '--thinking-display'" >&2; exit 1;; esac
+exec python3 -c '
+import json, sys
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame.get("type") == "control_request":
+        reply = {{"subtype": "success", "request_id": frame["request_id"], "response": {{}}}}
+        print(json.dumps({{"type": "control_response", "response": reply}}), flush=True)
+'
+"#,
+                args.display()
+            ),
+        );
+        let (_input, events, _task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Claude,
+            program,
+            directory.path().into(),
+            Vec::new(),
+            None,
+            Fork::default(),
+        );
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Event::Ready(_) => break,
+                Event::Offline(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        let launches = std::fs::read_to_string(args).unwrap();
+        let launches: Vec<_> = launches.lines().collect();
+        assert_eq!(launches.len(), 2);
+        assert!(launches[0].contains("--thinking-display summarized"));
+        assert!(!launches[1].contains("--thinking-display"));
     }
 
     /// Claude copies the forked session into the ID the chat chose for it.
@@ -1034,8 +1414,8 @@ mod tests {
             &Fork {
                 from: Some(from.into()),
                 at: Some(at.into()),
-                rollback: 0,
             },
+            false,
             &[],
             Default::default(),
         )
@@ -1047,7 +1427,8 @@ mod tests {
         )));
     }
 
-    /// Codex forks the thread at start, and the chat goes on in the new thread.
+    /// Codex forks the thread through the rewind's turn at start, and the chat goes on in the
+    /// new thread.
     #[tokio::test]
     async fn a_codex_fork_starts_in_the_forked_thread() {
         let directory = tempfile::tempdir().unwrap();
@@ -1059,9 +1440,8 @@ for line in sys.stdin:
     message = json.loads(line)
     if "id" not in message:
         continue
-    if message["method"] == "thread/rollback":
-        assert message["params"] == {"threadId": "forked-original", "numTurns": 2}, message
-        print("rolled back", file=sys.stderr, flush=True)
+    if message["method"] == "thread/fork":
+        assert message["params"]["lastTurnId"] == "turn-1", message
     result = {"thread": {"id": "forked-" + message["params"]["threadId"]}} if message["method"] == "thread/fork" else {}
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
 "#,
@@ -1083,8 +1463,7 @@ for line in sys.stdin:
             Some("resumed"),
             &Fork {
                 from: Some("original".into()),
-                at: None,
-                rollback: 2,
+                at: Some("turn-1".into()),
             },
         )
         .await

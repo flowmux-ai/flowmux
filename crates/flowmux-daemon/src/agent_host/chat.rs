@@ -20,12 +20,9 @@ pub struct Launch {
     /// The conversation this new chat forks; Claude copies it into `native_id`.
     #[serde(default)]
     pub fork_from: Option<String>,
-    /// Claude's message where the fork ends; later messages are left out.
+    /// Where the fork ends: Claude's message or Codex's turn; later ones are left out.
     #[serde(default)]
     pub fork_at: Option<String>,
-    /// Codex's turns to drop from the end of the fork.
-    #[serde(default)]
-    pub rollback: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -244,7 +241,6 @@ async fn run(
         native_id,
         fork_from,
         fork_at,
-        rollback,
     } = launch;
     let (commands, events, provider_task) = chat_runtime::start(
         &tokio::runtime::Handle::current(),
@@ -256,7 +252,6 @@ async fn run(
         chat_runtime::Fork {
             from: fork_from,
             at: fork_at,
-            rollback,
         },
     );
     let save = |store: &mut Store, state: &mut Snapshot, record| -> Result<(), String> {
