@@ -109,6 +109,9 @@ pub struct Catalog {
     pub access: Menu,
     pub efforts: Menu,
     pub model_efforts: HashMap<String, Menu>,
+    /// Each model's speeds, such as Codex's service tiers; a model without any has none.
+    #[serde(default)]
+    pub model_speeds: HashMap<String, Menu>,
     pub plan: bool,
     #[serde(default)]
     pub images: bool,
@@ -160,6 +163,14 @@ impl Catalog {
             .and_then(|model| self.model_efforts.get(model))
             .unwrap_or(&self.efforts)
     }
+
+    /// The speeds the model offers; empty when it offers none.
+    pub fn speeds_for(&self, model: Option<&str>) -> Menu {
+        model
+            .and_then(|model| self.model_speeds.get(model))
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -167,6 +178,9 @@ pub struct Settings {
     pub model: Option<String>,
     pub access: Option<String>,
     pub effort: Option<String>,
+    /// The model's speed, such as Codex's service tier.
+    #[serde(default)]
+    pub speed: Option<String>,
     pub plan: bool,
     pub confirmed_access: bool,
 }
@@ -231,6 +245,13 @@ pub enum Event {
     Usage {
         used: u64,
         window: u64,
+    },
+    /// The account's usage limit: whether it is reached, how much of it is used, and when it
+    /// resets, in Unix seconds.
+    Limit {
+        reached: bool,
+        used_percent: Option<u8>,
+        resets_at: Option<i64>,
     },
     /// Where the turn ending now ends, for a later rewind: Claude's last message of the turn,
     /// or Codex's turn.
@@ -596,6 +617,10 @@ impl Session {
         model
             && access
             && valid_choice(efforts, settings.effort.as_deref())
+            && valid_choice(
+                &self.catalog.speeds_for(settings.model.as_deref()),
+                settings.speed.as_deref(),
+            )
             && (!settings.plan || self.catalog.plan)
             && (settings.confirmed_access
                 || !settings.access.as_ref().is_some_and(|id| {
@@ -999,6 +1024,14 @@ fn response(frame: &Value) -> Result<Value> {
         .context("Missing agent response")
 }
 
+/// A reset time in Unix seconds, from seconds or milliseconds.
+fn reset_seconds(value: &Value) -> Option<i64> {
+    let at = value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|at| at as i64))?;
+    Some(if at > 100_000_000_000 { at / 1000 } else { at })
+}
+
 fn values(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
@@ -1377,6 +1410,68 @@ mod tests {
         std::fs::write(&program, body).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         program
+    }
+
+    /// Codex's service tiers are a model's speeds, and the chosen one goes with the turn.
+    #[tokio::test]
+    async fn a_codex_turn_takes_the_chosen_speed() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = script(
+            directory.path(),
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method = message["method"]
+    result = {}
+    if method == "model/list":
+        result = {"data": [{"model": "gpt", "displayName": "GPT", "description": "", "isDefault": True,
+            "supportedReasoningEfforts": [], "serviceTiers": [{"id": "fast", "name": "Fast",
+            "description": "Faster"}], "defaultServiceTier": None}], "nextCursor": None}
+    elif method == "thread/start":
+        result = {"thread": {"id": "thread-1"}}
+    elif method == "turn/start":
+        if message["params"].get("serviceTier") != "fast":
+            sys.exit(1)
+        result = {"turn": {"id": "turn-1"}}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"#,
+        );
+        let mut wire = Wire::start(
+            Provider::Codex,
+            &program,
+            directory.path(),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        codex::boot(
+            &mut wire,
+            &mut session,
+            directory.path(),
+            None,
+            &Fork::default(),
+        )
+        .await
+        .unwrap();
+        let speeds = session.catalog.speeds_for(Some("gpt"));
+        assert_eq!(speeds.choices[0].label, "Fast");
+        let settings = Settings {
+            model: Some("gpt".into()),
+            speed: Some("fast".into()),
+            ..Settings::default()
+        };
+        assert!(session.accepts_settings(&settings));
+        codex::send(&mut wire, &session, directory.path(), "Go", &settings, &[])
+            .await
+            .unwrap();
+        // Codex answers the turn only when it carried the speed.
+        let reply = wire.read().await.unwrap().unwrap();
+        assert_eq!(reply["result"]["turn"]["id"], "turn-1");
     }
 
     /// Claude Code before thinking summaries refuses their option; the chat starts without it.

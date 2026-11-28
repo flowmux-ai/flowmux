@@ -554,6 +554,9 @@ impl Transcript {
                         view.jump_target.set(None);
                         view.follow.set(distance_to_end(adjustment) < 8.0);
                         view.latest.set_visible(!view.follow.get());
+                        if view.follow.get() {
+                            view.mark_read();
+                        }
                         view.wake_rail();
                     }
                     view.highlight_rail();
@@ -633,6 +636,7 @@ impl Transcript {
             if let Some(view) = weak.upgrade() {
                 view.jump_target.set(None);
                 view.follow.set(true);
+                view.mark_read();
                 view.collapse();
                 view.schedule_adjustment();
             }
@@ -875,6 +879,7 @@ impl Transcript {
         drop(turns);
         self.view.build_rail();
         self.view.schedule_adjustment();
+        self.view.mark_unread();
         if !self.view.replaying.get() {
             self.tick(index);
         }
@@ -1035,6 +1040,7 @@ impl Transcript {
         if text.is_empty() {
             return;
         }
+        self.view.mark_unread();
         let mut turns = self.view.turns.borrow_mut();
         let Some(turn) = turns.last_mut() else {
             return;
@@ -2112,6 +2118,32 @@ impl View {
                 glib::ControlFlow::Break
             }
         });
+    }
+
+    /// Tells a reader scrolled up that something new arrived below.
+    fn mark_unread(&self) {
+        if self.follow.get() || self.replaying.get() || self.latest.has_css_class("unread") {
+            return;
+        }
+        self.latest.add_css_class("unread");
+        self.latest.remove_css_class("circular");
+        self.latest.add_css_class("pill");
+        self.latest.set_child(Some(
+            &adw::ButtonContent::builder()
+                .icon_name("go-bottom-symbolic")
+                .label("New messages")
+                .build(),
+        ));
+    }
+
+    fn mark_read(&self) {
+        if !self.latest.has_css_class("unread") {
+            return;
+        }
+        self.latest.remove_css_class("unread");
+        self.latest.remove_css_class("pill");
+        self.latest.add_css_class("circular");
+        self.latest.set_icon_name("go-bottom-symbolic");
     }
 
     /// Hides the turns before the last page again and lets go of their drawn text, so a

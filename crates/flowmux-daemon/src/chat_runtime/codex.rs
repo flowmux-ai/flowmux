@@ -75,6 +75,24 @@ pub(super) async fn boot(
                     current: model["defaultReasoningEffort"].as_str().map(str::to_owned),
                 },
             );
+            let speeds: Vec<_> = values(&model["serviceTiers"])
+                .map(|tier| {
+                    Choice::new(
+                        str_at(tier, "id"),
+                        str_at(tier, "name"),
+                        str_at(tier, "description"),
+                    )
+                })
+                .collect();
+            if !speeds.is_empty() {
+                session.catalog.model_speeds.insert(
+                    id.into(),
+                    Menu {
+                        choices: speeds,
+                        current: model["defaultServiceTier"].as_str().map(str::to_owned),
+                    },
+                );
+            }
         }
         let next = page["nextCursor"].as_str().map(str::to_owned);
         if next.is_none() || next == cursor {
@@ -200,16 +218,16 @@ pub(super) async fn send(
     if let Some((name, path)) = skill {
         input.push(json!({"type":"skill","name":name,"path":path}));
     }
-    wire.request(
-        "turn/start",
-        json!({
-            "threadId":session.key, "input":input,
-            "clientUserMessageId":uuid::Uuid::new_v4().to_string(),
-            "model":settings.model, "effort":settings.effort, "summary":"auto",
-            "sandboxPolicy":sandbox, "approvalPolicy":approval, "approvalsReviewer":"user",
-        }),
-    )
-    .await
+    let mut request = json!({
+        "threadId":session.key, "input":input,
+        "clientUserMessageId":uuid::Uuid::new_v4().to_string(),
+        "model":settings.model, "effort":settings.effort, "summary":"auto",
+        "sandboxPolicy":sandbox, "approvalPolicy":approval, "approvalsReviewer":"user",
+    });
+    if let Some(speed) = &settings.speed {
+        request["serviceTier"] = json!(speed);
+    }
+    wire.request("turn/start", request).await
 }
 
 fn input_items(text: &str, images: &[PathBuf]) -> Vec<Value> {
@@ -295,6 +313,19 @@ pub(super) async fn frame(
             },
         )
         .await;
+    }
+    if method == "account/rateLimits/updated" {
+        let limits = &params["rateLimits"];
+        let primary = &limits["primary"];
+        let used_percent = primary["usedPercent"]
+            .as_u64()
+            .map(|used| used.min(100) as u8);
+        let limit = Event::Limit {
+            reached: !limits["rateLimitReachedType"].is_null() || used_percent == Some(100),
+            used_percent,
+            resets_at: reset_seconds(&primary["resetsAt"]),
+        };
+        return emit(events, limit).await;
     }
     if method == "thread/tokenUsage/updated" {
         let usage = &params["tokenUsage"];
@@ -912,6 +943,37 @@ mod tests {
             }
         }
         assert_eq!(spent, [(6000, 400)]);
+    }
+
+    #[tokio::test]
+    async fn codex_rate_limits_report_the_limit() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        let (events, received) = async_channel::unbounded();
+        let update = json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+            "primary":{"usedPercent":92,"resetsAt":1_800_000_000_000_i64},"rateLimitReachedType":null}}});
+        frame(&mut wire, &mut session, &events, &update)
+            .await
+            .unwrap();
+        let Event::Limit {
+            reached,
+            used_percent,
+            resets_at,
+        } = received.try_recv().unwrap()
+        else {
+            panic!("no limit");
+        };
+        assert!(!reached);
+        // Milliseconds read as seconds.
+        assert_eq!((used_percent, resets_at), (Some(92), Some(1_800_000_000)));
     }
 
     /// A secret answer reaches Codex, but the chat shows and saves it hidden.
