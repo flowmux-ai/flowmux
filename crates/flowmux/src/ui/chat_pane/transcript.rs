@@ -82,6 +82,22 @@ struct Turn {
     explicit_open: Cell<Option<bool>>,
 }
 
+impl Turn {
+    /// The prompts and the agent's text, lowercased for search.
+    fn searched(&self) -> String {
+        let mut text: Vec<&str> = self
+            .prompts
+            .iter()
+            .map(|prompt| prompt.text.as_str())
+            .collect();
+        text.extend(self.rows.values().filter_map(|row| match row {
+            Row::Text(row) => Some(row.text.as_str()),
+            Row::Work(_) => None,
+        }));
+        text.join("\n").to_lowercase()
+    }
+}
+
 pub(super) type PromptPosition = (usize, usize);
 
 /// Consecutive tool calls; a second call moves both rows into one summary row.
@@ -346,8 +362,9 @@ impl Transcript {
         root.append(&track);
 
         let outline_search = gtk::SearchEntry::new();
-        outline_search.set_placeholder_text(Some("Search messages"));
-        outline_search.update_property(&[gtk::accessible::Property::Label("Search messages")]);
+        outline_search.set_placeholder_text(Some("Search the conversation"));
+        outline_search
+            .update_property(&[gtk::accessible::Property::Label("Search the conversation")]);
         let outline_list = gtk::ListBox::new();
         outline_list.set_selection_mode(gtk::SelectionMode::None);
         outline_list.update_property(&[gtk::accessible::Property::Label("Conversation outline")]);
@@ -449,14 +466,17 @@ impl Transcript {
                     view.highlight_rail();
                 }
             });
+        // Each turn's prompts and replies, lowercased, so a search finds words in either.
+        let searched: Rc<RefCell<Vec<String>>> = Rc::default();
         let filter = outline_search.clone();
+        let texts = searched.clone();
         outline_list.set_filter_func(move |row| {
             let query = filter.text().to_lowercase();
             query.is_empty()
-                || row
-                    .child()
-                    .and_downcast::<gtk::Label>()
-                    .is_some_and(|text| text.label().to_lowercase().contains(&query))
+                || texts
+                    .borrow()
+                    .get(row.index() as usize)
+                    .is_some_and(|text| text.contains(&query))
         });
         let list = outline_list.clone();
         outline_search.connect_search_changed(move |_| list.invalidate_filter());
@@ -494,6 +514,7 @@ impl Transcript {
             };
             outline_search.set_text("");
             outline_list.remove_all();
+            *searched.borrow_mut() = view.turns.borrow().iter().map(Turn::searched).collect();
             for (index, turn) in view.turns.borrow().iter().enumerate() {
                 let text = label(&format!(
                     "{}. {}",
@@ -1067,6 +1088,15 @@ impl Transcript {
         turn.update_status();
         drop(turns);
         self.view.build_rail();
+    }
+
+    /// Opens the conversation outline with its search, once there is a conversation.
+    pub fn find(&self) -> bool {
+        let outline = &self.view.outline;
+        if outline.is_visible() {
+            outline.popup();
+        }
+        outline.is_visible()
     }
 
     pub fn has_pending_input(&self) -> bool {
