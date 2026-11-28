@@ -120,6 +120,9 @@ if name == 'cargo' and 'macos_native' in args:
     if os.environ.get('FLOWMUX_SKILLS_SMOKE_ONLY'):
         print('MACOS_NATIVE_SKILLS_INSTALL_UPDATE_OK')
         sys.exit(int(os.environ.get('SKILLS_TEST_EXIT', '0')))
+    if os.environ.get('FLOWMUX_CHAT_SMOKE_ONLY'):
+        print('MACOS_CHAT_NEW_CONVERSATION_OK')
+        sys.exit(int(os.environ.get('CHAT_TEST_EXIT', '0')))
     if os.environ.get('MANAGED_AGENT_DRAG_MARKER', '1') == '1':
         print('MACOS_MANAGED_AGENT_DRAG_OK')
     print('MACOS_NATIVE_SMOKE_OK')
@@ -450,7 +453,7 @@ time.sleep(60)
                     OPTIONS_ZOOM_EXIT=str(exit_code), OPTIONS_ZOOM_MARKER=marker)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 native = [c for c in calls if 'macos_native' in c['args']]
-                self.assertEqual(len(native), 15 if expected == 0 else 2)
+                self.assertEqual(len(native), 16 if expected == 0 else 2)
                 self.assertEqual(native[1]['options_zoom'], '1')
                 self.assertIsNone(native[1]['socket'])
 
@@ -461,7 +464,7 @@ time.sleep(60)
                                                 SKILLS_TEST_EXIT=str(exit_code))
                 self.assertEqual(result.returncode, exit_code, result.stdout + result.stderr)
                 native = [c for c in calls if 'macos_native' in c['args']]
-                self.assertEqual(len(native), 16 if exit_code == 0 else 6)
+                self.assertEqual(len(native), 17 if exit_code == 0 else 6)
                 self.assertIsNone(native[0]['skills'])
                 self.assertEqual(native[5]['skills'], '1')
 
@@ -473,7 +476,7 @@ time.sleep(60)
                     KEYBOARD_TEST_EXIT=str(exit_code), KEYBOARD_MARKER=marker)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 native = [c for c in calls if 'macos_native' in c['args']]
-                self.assertEqual(len(native), 16 if expected == 0 else 5)
+                self.assertEqual(len(native), 17 if expected == 0 else 5)
                 self.assertEqual(native[4]['keyboard'], '1')
                 self.assertIsNone(native[4]['socket'])
 
@@ -484,7 +487,7 @@ time.sleep(60)
                                                 GSK_RENDERER=renderer)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 native = [c for c in calls if 'macos_native' in c['args']]
-                self.assertEqual(len(native), 16)
+                self.assertEqual(len(native), 17)
                 self.assertTrue(all(c['renderer'] == 'cairo' for c in native))
                 preview = next(c for c in native if c['ssh_preview'] == '1')
                 self.assertTrue(preview['tmp'].endswith('/macos-native-long-temporary-directory'))
@@ -834,7 +837,7 @@ time.sleep(60)
         result, calls = self.run_script('test-ci.sh', 'macos', TEST_OS='Darwin')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         native = [c for c in calls if 'macos_native' in c['args']]
-        self.assertEqual(len(native), 15)
+        self.assertEqual(len(native), 16)
         self.assertNotIn('office-stability.log', result.stdout)
         self.assertIn('MACOS_BROWSER_SCRIPT_DEADLINE_OK', result.stdout)
 

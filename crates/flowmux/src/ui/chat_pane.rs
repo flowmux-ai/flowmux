@@ -1614,7 +1614,7 @@ impl ChatUi {
                 return;
             }
         };
-        self.open_copy(records, None, 0, Message::default(), true);
+        self.open_copy(records, None, Message::default(), true);
     }
 
     fn saved_records(&self) -> Result<Vec<chat_history::Record>, chat_history::Error> {
@@ -1622,12 +1622,11 @@ impl ChatUi {
     }
 
     /// Opens `records` in a new chat that continues this conversation's copy, ending at Claude's
-    /// message `at` or with Codex's last `rollback` turns dropped, with `draft` in its composer.
+    /// message or Codex's turn `at`, with `draft` in its composer.
     fn open_copy(
         &self,
         mut records: Vec<chat_history::Record>,
         at: Option<String>,
-        rollback: u32,
         draft: Message,
         keep: bool,
     ) {
@@ -1659,7 +1658,6 @@ impl ChatUi {
         let fork = runtime::Fork {
             from: Some(from),
             at,
-            rollback,
         };
         FORKS.with(|forks| forks.borrow_mut().insert(id, fork));
         (self.restart_cb.borrow_mut())(super::pane_terminal::ChatRestart {
@@ -1693,13 +1691,13 @@ impl ChatUi {
             self.set_message(&plan.prompt);
             return self.new_conversation();
         }
-        if self.provider == Some(Provider::Claude) && plan.at.is_none() {
+        if plan.at.is_none() {
             self.show_notice(
                 "This chat cannot rewind to a turn that ran before rewinding was available.",
             );
             return;
         }
-        self.open_copy(plan.records, plan.at, plan.rollback, plan.prompt, false);
+        self.open_copy(plan.records, plan.at, plan.prompt, false);
     }
 
     /// Replaces this chat with a new conversation; its history stays in Agent sessions.

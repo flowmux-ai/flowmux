@@ -10,10 +10,8 @@ use super::runtime::Message;
 pub(super) struct Plan {
     /// The records before the turn, which the new chat shows.
     pub records: Vec<Record>,
-    /// Claude's last message before the turn.
+    /// Where the agent's copy ends: Claude's last message, or Codex's turn, before the turn.
     pub at: Option<String>,
-    /// The turns Codex drops, the chosen one included; a turn that was not sent has none.
-    pub rollback: u32,
     /// The turn's prompt, which goes back into the composer.
     pub prompt: Message,
 }
@@ -44,16 +42,11 @@ pub(super) fn plan(records: Vec<Record>, turn: usize) -> Option<Plan> {
         Record::Finished { checkpoint, .. } => Some(checkpoint.clone()),
         _ => None,
     });
-    let rollback = records[cut..]
-        .iter()
-        .filter(|record| matches!(record, Record::Finished { status, .. } if status != "Not sent"))
-        .count() as u32;
     let mut records = records;
     records.truncate(cut);
     Some(Plan {
         records,
         at: at.flatten(),
-        rollback,
         prompt,
     })
 }
@@ -97,12 +90,9 @@ mod tests {
         assert_eq!(plan.records.len(), 2);
         assert_eq!(plan.prompt.text, "Second");
         assert_eq!(plan.at.as_deref(), Some("m1"));
-        // Second and Third ran; the refused message never reached the agent.
-        assert_eq!(plan.rollback, 2);
 
         let first = super::plan(records.clone(), 0).unwrap();
         assert!(first.records.is_empty() && first.at.is_none());
-        assert_eq!(first.rollback, 3);
         assert!(super::plan(records, 4).is_none());
     }
 }

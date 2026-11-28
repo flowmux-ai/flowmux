@@ -108,8 +108,13 @@ pub(super) async fn boot(
         "cwd":cwd, "sandbox":"workspace-write", "approvalPolicy":"on-request", "approvalsReviewer":"user",
     });
     let method = if let Some(id) = &fork.from {
-        // Codex copies the thread into a new one, whose ID the chat then records.
+        // Codex copies the thread into a new one, whose ID the chat then records; a rewind
+        // keeps the turns through the one before the rewound message.
         request["threadId"] = json!(id);
+        request["excludeTurns"] = json!(true);
+        if let Some(turn) = &fork.at {
+            request["lastTurnId"] = json!(turn);
+        }
         "thread/fork"
     } else if let Some(id) = native_id {
         request["threadId"] = json!(id);
@@ -125,13 +130,6 @@ pub(super) async fn boot(
         .as_str()
         .context("Missing Codex thread ID")?
         .into();
-    if fork.from.is_some() && fork.rollback > 0 {
-        wire.rpc(
-            "thread/rollback",
-            json!({"threadId":session.key,"numTurns":fork.rollback}),
-        )
-        .await?;
-    }
     Ok(())
 }
 
@@ -536,6 +534,9 @@ pub(super) async fn frame(
             settle(session, events, "Completed", None).await?;
         }
         "turn/completed" => {
+            if let Some(id) = params["turn"]["id"].as_str() {
+                emit(events, Event::Checkpoint(id.into())).await?;
+            }
             if let (Some((input, output)), Some((from_input, from_output))) =
                 (session.usage_total, turn.usage_from)
             {

@@ -248,7 +248,6 @@ pub(super) fn hosted(
                 native_id,
                 fork_from: fork.from,
                 fork_at: fork.at,
-                rollback: fork.rollback,
                 // The chat's own id is its only Flowmux context: `flowmux identify`
                 // resolves it to the tab that shows the chat now.
                 environment: environment()

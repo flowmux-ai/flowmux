@@ -17,6 +17,9 @@ pub(super) const ARGS: &[&str] = &[
     "--allow-dangerously-skip-permissions",
 ];
 
+/// Asks for summaries of Claude's thinking, which Claude Code otherwise sends empty.
+pub(super) const THINKING: &[&str] = &["--thinking-display", "summarized"];
+
 async fn control(wire: &mut Wire, request: Value) -> Result<Value> {
     let id = wire.id().to_string();
     wire.write(json!({"type":"control_request","request_id":id,"request":request}))

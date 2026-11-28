@@ -295,15 +295,15 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         native_id: None,
         settings: Settings::default(),
     });
-    let saved = pasteboard_text();
+    let saved = read_pasteboard().await;
     let copy = find(chat.root.upcast_ref(), &|widget| {
         widget.tooltip_text().as_deref() == Some("Copy message")
     })
     .and_downcast::<gtk::Button>()
     .expect("Copy message button");
     copy.emit_clicked();
-    wait_until("copied message on the pasteboard", || {
-        pasteboard_text().as_deref() == Some("Copied prompt")
+    wait_for_pasteboard("copied message on the pasteboard", |text| {
+        text == Some("Copied prompt")
     })
     .await;
     // Another app reads it while this one keeps running its main loop.
@@ -335,8 +335,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     answer.grab_focus();
     answer.select_region(0, -1);
     gtk::gio::prelude::ActionGroupExt::activate_action(window, "copy", None);
-    wait_until("selected answer on the pasteboard", || {
-        pasteboard_text().as_deref() == Some("Answer text")
+    wait_for_pasteboard("selected answer on the pasteboard", |text| {
+        text == Some("Answer text")
     })
     .await;
     let composer = find(chat.root.upcast_ref(), &|widget| {
@@ -1094,13 +1094,11 @@ async fn multiline_drag(
         );
     }
     let scroller = first.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
-    let saved = pasteboard_text();
+    let saved = read_pasteboard().await;
     set_pasteboard_text("");
     let _ = scroller.activate_action("transcript.copy", None);
-    let mut copied = None;
-    wait_until("dragged lines on the pasteboard", || {
-        copied = pasteboard_text().filter(|text| !text.is_empty());
-        copied.is_some()
+    let copied = wait_for_pasteboard("dragged lines on the pasteboard", |text| {
+        text.is_some_and(|text| !text.is_empty())
     })
     .await;
     if let Some(text) = saved {
@@ -1301,6 +1299,36 @@ fn find(widget: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<
 }
 
 /// The general pasteboard's text, as another app would paste it.
+/// Reads the pasteboard from the main loop rather than from inside a polled future: GTK
+/// provides its copied data lazily and runs the main loop while AppKit waits for it, which
+/// would poll futures again from within this one.
+async fn read_pasteboard() -> Option<String> {
+    let (sender, receiver) = async_channel::bounded(1);
+    glib::idle_add_local_once(move || {
+        let _ = sender.try_send(pasteboard_text());
+    });
+    receiver.recv().await.ok().flatten()
+}
+
+/// Waits until the pasteboard's text satisfies `ready`, and returns it.
+async fn wait_for_pasteboard(
+    description: &str,
+    ready: impl Fn(Option<&str>) -> bool,
+) -> Option<String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let text = read_pasteboard().await;
+        if ready(text.as_deref()) {
+            return text;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "native UI timed out: {description}"
+        );
+        glib::timeout_future(Duration::from_millis(20)).await;
+    }
+}
+
 fn pasteboard_text() -> Option<String> {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     let pasteboard = NSPasteboard::generalPasteboard();
