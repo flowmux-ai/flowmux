@@ -110,6 +110,7 @@ pub(super) async fn show(
             kind: TextKind::Answer,
             text,
             append: false,
+            parent: None,
         },
     )
     .await

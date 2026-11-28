@@ -14,12 +14,20 @@ pub(super) struct Plan {
     pub at: Option<String>,
     /// The turn's prompt, which goes back into the composer.
     pub prompt: Message,
+    /// Claude's ID of the turn's first message, since which its file changes can be rewound.
+    pub files_from: Option<String>,
 }
 
 /// Plans a rewind to the `turn`th turn, counting turns from zero. `None` when there is no such
 /// turn.
 pub(super) fn plan(records: Vec<Record>, turn: usize, prompt: &str) -> Option<Plan> {
-    let cut = start(&records, turn, prompt)?.0;
+    let (cut, next) = start(&records, turn, prompt)?;
+    let files_from = records[cut..next.unwrap_or(records.len())]
+        .iter()
+        .find_map(|record| match record {
+            Record::Finished { start, .. } => start.clone(),
+            _ => None,
+        });
     let Record::Begin { prompt, images, .. } = &records[cut] else {
         unreachable!("the cut is at a turn's start");
     };
@@ -37,6 +45,7 @@ pub(super) fn plan(records: Vec<Record>, turn: usize, prompt: &str) -> Option<Pl
         records,
         at: at.flatten(),
         prompt,
+        files_from,
     })
 }
 
@@ -58,6 +67,7 @@ pub(super) fn fork_plan(records: Vec<Record>, turn: usize, prompt: &str) -> Opti
         records,
         at,
         prompt: Message::default(),
+        files_from: None,
     })
 }
 
@@ -97,6 +107,7 @@ mod tests {
             detail: None,
             elapsed: 1,
             checkpoint: checkpoint.map(Into::into),
+            start: checkpoint.map(|checkpoint| format!("{checkpoint}-start")),
         }
     }
 
@@ -129,6 +140,8 @@ mod tests {
         assert_eq!(plan.records.len(), 2);
         assert_eq!(plan.prompt.text, "Second");
         assert_eq!(plan.at.as_deref(), Some("m1"));
+        // Files are rewound from the cut turn's first message.
+        assert_eq!(plan.files_from.as_deref(), Some("m2-start"));
 
         let first = super::plan(records.clone(), 0, "First").unwrap();
         assert!(first.records.is_empty() && first.at.is_none());
@@ -137,6 +150,7 @@ mod tests {
         let shifted = super::plan(records, 3, "Refused").unwrap();
         assert_eq!(shifted.prompt.text, "Refused");
         assert_eq!(shifted.records.len(), 5);
+        assert!(shifted.files_from.is_none());
 
         let fork = fork_plan(records_for_fork(), 1, "Second").unwrap();
         // Through the second turn, ending where it did.

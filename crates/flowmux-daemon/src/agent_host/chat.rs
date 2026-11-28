@@ -87,6 +87,8 @@ struct Snapshot {
     usage: Option<(u64, u64)>,
     /// Claude's last message of the running turn, saved with the turn's end.
     checkpoint: Option<String>,
+    /// Claude's ID of the message that began the running turn, saved with the turn's end.
+    first_message: Option<String>,
     /// A message was refused for a turn the agent began itself; its refusal is already shown.
     refused: bool,
     events: VecDeque<Event>,
@@ -271,13 +273,15 @@ async fn run(
                 let mut state = shared.lock().unwrap();
                 let finish = |state: &mut Snapshot, status: &str, detail| {
                     let checkpoint = state.checkpoint.take();
+                    let first = state.first_message.take();
                     state.started.take().map(|start| Record::Finished {
                         status: status.to_owned(), detail, elapsed: start.elapsed().as_secs(),
-                        checkpoint,
+                        checkpoint, start: first,
                     })
                 };
                 let record = match &event {
                     Event::Checkpoint(checkpoint) => {state.checkpoint = Some(checkpoint.clone()); None}
+                    Event::Started(id) => {state.first_message.get_or_insert_with(|| id.clone()); None}
                     Event::Ready(catalog) => {state.catalog = Some(catalog.clone()); None}
                     Event::Usage { used, window } => {
                         state.usage = Some((*used, *window));
@@ -287,8 +291,9 @@ async fn run(
                         None
                     }
                     Event::Session(native_id) => Some(Record::Session { native_id: native_id.clone() }),
-                    Event::Text { id, kind, text, append } => Some(Record::Text {
+                    Event::Text { id, kind, text, append, parent } => Some(Record::Text {
                         id: id.clone(), kind: *kind, text: text.clone(), append: *append,
+                        parent: parent.clone(),
                     }),
                     Event::Work(work) => Some(Record::Work(work.clone())),
                     // A message accepted in the instant before this arrived holds the turn; the
@@ -358,6 +363,7 @@ async fn run(
                             own: false,
                         })?;
                         state.started = Some(Instant::now());
+                        state.first_message = None;
                         state.settings = settings.clone();
                         // A plan turn's read-only access is not the chat's selection.
                         if !settings.plan {
@@ -384,6 +390,7 @@ async fn run(
             detail: None,
             elapsed: started.elapsed().as_secs(),
             checkpoint: state.checkpoint.take(),
+            start: state.first_message.take(),
         };
         if let Err(error) = save(&mut store, &mut state, record) {
             state.push(Event::Offline(format!(

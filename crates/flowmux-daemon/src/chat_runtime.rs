@@ -214,6 +214,8 @@ pub enum Event {
         kind: TextKind,
         text: String,
         append: bool,
+        /// The subagent call whose agent said this; such text stays out of the answer.
+        parent: Option<String>,
     },
     Work(Work),
     Prompt(Prompt),
@@ -256,6 +258,13 @@ pub enum Event {
     /// Where the turn ending now ends, for a later rewind: Claude's last message of the turn,
     /// or Codex's turn.
     Checkpoint(String),
+    /// Claude's ID of a message the user sent in the running turn; the first one marks where
+    /// the turn's file changes begin.
+    Started(String),
+    /// The file changes since a message were rewound, or could not be.
+    FilesRewound {
+        error: Option<String>,
+    },
     /// Tokens the turn ending now read, cached input included, and wrote.
     Spent {
         input: u64,
@@ -283,6 +292,10 @@ pub enum Input {
         id: String,
         selected: usize,
         answers: Vec<String>,
+    },
+    /// Rewinds the files Claude changed since one of the user's messages.
+    RewindFiles {
+        message: String,
     },
     /// Stops a background subagent, named by the tool call that started it.
     StopAgent {
@@ -376,6 +389,8 @@ impl Wire {
             .env_clear()
             .envs(environment.iter().map(|(key, value)| (key, value)))
             .env("FLOWMUX_CHAT_SESSION", "1")
+            // Claude keeps copies of the files it edits, so a rewind can restore them.
+            .env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true")
             .env_remove("CLAUDECODE")
             .env_remove("CODEX_THREAD_ID")
             .env_remove("CODEX_SESSION_ID")
@@ -579,6 +594,10 @@ struct Session {
     background: HashSet<String>,
     /// Claude's task IDs of running agents, by their Agent call, to stop one.
     agent_tasks: HashMap<String, String>,
+    /// Codex subagent threads, each with the row of the call that started it.
+    agent_threads: HashMap<String, String>,
+    /// The running turn of each Codex subagent, by its row, to stop it: thread and turn IDs.
+    agent_turns: HashMap<String, (String, String)>,
     /// Background agents that finished while no turn ran; Claude reports them next.
     notified: Vec<String>,
     /// A message went out with a finished agent unreported, so Claude may answer twice.
@@ -604,6 +623,8 @@ impl Session {
             subagents: HashMap::new(),
             background: HashSet::new(),
             agent_tasks: HashMap::new(),
+            agent_threads: HashMap::new(),
+            agent_turns: HashMap::new(),
             notified: Vec::new(),
             expect_more: false,
             input_pending: false,
@@ -863,8 +884,23 @@ async fn run(
                             emit(events, Event::SteerRejected("The running turn cannot take another message now.".into())).await?;
                         }
                     }
+                    Ok(Input::RewindFiles { message }) => {
+                        let error = if provider != Provider::Claude {
+                            Some("Only Claude can rewind its file changes.".to_owned())
+                        } else if session.active.is_some() {
+                            Some("Wait for the turn to end before rewinding files.".to_owned())
+                        } else {
+                            claude::rewind_files(&mut wire, &message).await.err().map(|error| format!("{error:#}"))
+                        };
+                        emit(events, Event::FilesRewound { error }).await?;
+                    }
                     Ok(Input::StopAgent { id }) => {
-                        if provider != Provider::Claude || !claude::stop_agent(&mut wire, &session, &id).await? {
+                        let stopped = match provider {
+                            Provider::Claude => claude::stop_agent(&mut wire, &session, &id).await?,
+                            Provider::Codex => codex::stop_agent(&mut wire, &session, &id).await?,
+                            _ => false,
+                        };
+                        if !stopped {
                             emit(events, Event::Notice("This agent has already ended.".into())).await?;
                         }
                     }
@@ -1403,6 +1439,94 @@ mod tests {
     #[ignore = "runs the installed Codex CLI and its account"]
     async fn live_codex_rewind_keeps_only_earlier_turns() {
         live_rewind(Provider::Codex, "codex").await;
+    }
+
+    /// Claude undoes the file changes of a turn from the turn's first message.
+    #[tokio::test]
+    #[ignore = "runs the installed Claude CLI and its account"]
+    async fn live_claude_rewinds_its_file_changes() {
+        let program = PathBuf::from(
+            String::from_utf8(
+                std::process::Command::new("sh")
+                    .args(["-c", "command -v claude"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim(),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let note = directory.path().join("note.txt");
+        std::fs::write(&note, "v1\n").unwrap();
+        let environment: Vec<_> = std::env::vars().collect();
+        let (input, events, _task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Claude,
+            program,
+            directory.path().into(),
+            environment,
+            None,
+            Fork::default(),
+        );
+        let next = || async {
+            tokio::time::timeout(Duration::from_secs(180), events.recv())
+                .await
+                .expect("the agent answers in time")
+                .unwrap()
+        };
+        let catalog = loop {
+            match next().await {
+                Event::Ready(catalog) => break catalog,
+                Event::Offline(error) => panic!("{error}"),
+                _ => {}
+            }
+        };
+        let settings = Settings {
+            model: catalog
+                .models
+                .choices
+                .iter()
+                .find(|choice| choice.id.contains("haiku"))
+                .map(|choice| choice.id.clone()),
+            access: Some("acceptEdits".into()),
+            ..Settings::default()
+        };
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: "Replace the contents of note.txt with the single line v2 using the Edit or Write tool. Reply with only OK.".into(),
+                    images: Vec::new(),
+                },
+                settings,
+            })
+            .await
+            .unwrap();
+        let mut first = None;
+        loop {
+            match next().await {
+                Event::Started(id) => {
+                    first.get_or_insert(id);
+                }
+                Event::Finished { status, detail } => {
+                    assert_eq!(status, "Completed", "{detail:?}");
+                    break;
+                }
+                Event::Rejected(error) | Event::Offline(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&note).unwrap().trim(), "v2");
+        let message = first.expect("Claude echoes the message that began the turn");
+        input.send(Input::RewindFiles { message }).await.unwrap();
+        loop {
+            if let Event::FilesRewound { error } = next().await {
+                assert_eq!(error, None);
+                break;
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&note).unwrap().trim(), "v1");
+        let _ = input.send(Input::End).await;
     }
 
     fn script(directory: &Path, body: &str) -> PathBuf {

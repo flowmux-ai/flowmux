@@ -20,11 +20,13 @@ fn chat_history_preview(chat: &ChatSummary) -> Result<String, String> {
                 answers.clear();
                 blocks.push(format!("You\n{prompt}"));
             }
+            // A subagent's words are not the conversation's answer.
             Record::Text {
                 id,
                 kind: chat_history::TextKind::Answer,
                 text,
                 append,
+                parent: None,
             } if !text.is_empty() => {
                 let index = *answers.entry(id).or_insert_with(|| {
                     blocks.push(String::new());

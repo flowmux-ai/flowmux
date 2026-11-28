@@ -209,12 +209,14 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 kind: flowmux_state::chat_history::TextKind::Answer,
                 text: format!("{line} {line}\n\n- {line}\n\n| 항목 | 설명 |\n| --- | --- |\n| 빌드 | {line} |"),
                 append: false,
+                parent: None,
             },
             flowmux_state::chat_history::Record::Finished {
                 status: "Completed".into(),
                 detail: None,
                 elapsed: 1,
                 checkpoint: None,
+                start: None,
             },
         ],
         busy: false,
@@ -269,6 +271,167 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     controller.window.set_default_size(width, height);
     println!("MACOS_CHAT_NARROW_WRAP_OK");
 
+    // A subagent's row sums it up; its full view shows what it said and the steps it ran.
+    {
+        use flowmux_state::chat_history::{Record, Subagent, TextKind, Work};
+        let agent = |running: bool| Work {
+            id: "agent".into(),
+            title: "Agent · Read a.txt".into(),
+            detail: String::new(),
+            running,
+            failed: false,
+            read: false,
+            changes: Vec::new(),
+            check: None,
+            parent: None,
+            agent: Some(Box::new(Subagent {
+                kind: "general-purpose".into(),
+                prompt: "Read a.txt".into(),
+                report: if running {
+                    String::new()
+                } else {
+                    "a.txt contains hello.".into()
+                },
+                model: "claude-haiku-5-5".into(),
+                tokens: 34_558,
+                tool_uses: 1,
+                duration_ms: 4_188,
+                ..Subagent::default()
+            })),
+        };
+        let said = |id: &str, text: &str| Record::Text {
+            id: id.into(),
+            kind: TextKind::Answer,
+            text: text.into(),
+            append: false,
+            parent: Some("agent".into()),
+        };
+        chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+            records: vec![
+                Record::Begin {
+                    prompt: "Use an agent".into(),
+                    images: Vec::new(),
+                    steer: false,
+                    at: None,
+                    own: false,
+                },
+                Record::Work(agent(true)),
+                said("agent:s1:0", "I will read a.txt."),
+                Record::Work(Work {
+                    id: "read".into(),
+                    title: "Tool · Read".into(),
+                    detail: "hello".into(),
+                    read: true,
+                    parent: Some("agent".into()),
+                    agent: None,
+                    ..agent(false)
+                }),
+                // An agent it started, with a step of its own.
+                Record::Work(Work {
+                    id: "inner".into(),
+                    title: "Agent · Check spelling".into(),
+                    parent: Some("agent".into()),
+                    ..agent(false)
+                }),
+                Record::Work(Work {
+                    id: "inner-read".into(),
+                    title: "Tool · Grep".into(),
+                    detail: "no typos".into(),
+                    read: true,
+                    parent: Some("inner".into()),
+                    agent: None,
+                    ..agent(false)
+                }),
+                said("agent:s2:0", "a.txt contains hello."),
+                Record::Work(agent(false)),
+                Record::Finished {
+                    status: "Completed".into(),
+                    detail: None,
+                    elapsed: 5,
+                    checkpoint: None,
+                    start: None,
+                },
+            ],
+            busy: false,
+            elapsed: None,
+            native_id: None,
+            settings: Settings::default(),
+        });
+        let row = find(chat.root.upcast_ref(), &|widget| {
+            widget.is::<gtk::Label>()
+                && widget.downcast_ref::<gtk::Label>().unwrap().label()
+                    == "Agent · Read a.txt · Completed · 4s · 34.6k tokens"
+        });
+        // A collapsed expander keeps its contents out of the widget tree.
+        row.and_then(|title| title.ancestor(gtk::Expander::static_type()))
+            .and_downcast::<gtk::Expander>()
+            .expect("agent row")
+            .set_expanded(true);
+        // The subagent's words stay out of the answer.
+        assert!(find(chat.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.text().contains("I will read a.txt."))
+        })
+        .is_none());
+        find_button(chat.root.upcast_ref(), "Open agent")
+            .expect("open agent button")
+            .emit_clicked();
+        let window = controller.window.clone();
+        wait_until("agent view opens", || window.visible_dialog().is_some()).await;
+        let dialog = window.visible_dialog().unwrap();
+        let heading = find(dialog.upcast_ref(), &|widget| {
+            widget.is::<adw::WindowTitle>()
+        })
+        .and_downcast::<adw::WindowTitle>()
+        .expect("agent view heading");
+        assert_eq!(heading.title(), "Read a.txt");
+        assert_eq!(heading.subtitle(), "Completed · 4s · 34.6k tokens");
+        let shows = |text: &str| {
+            find(dialog.upcast_ref(), &|widget| {
+                widget
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.text() == text)
+            })
+            .is_some()
+        };
+        for text in [
+            "General purpose · Haiku 5.5 · 1 tool use",
+            "Prompt",
+            "I will read a.txt.",
+            "Tool · Read",
+            "a.txt contains hello.",
+        ] {
+            assert!(shows(text), "agent view shows {text}");
+        }
+        // Its last words are its reply, so no separate result repeats them.
+        assert!(!shows("Result"));
+        // The agent it started opens in its place, and Back returns to it.
+        find_button(dialog.upcast_ref(), "Open agent")
+            .expect("nested agent's open button")
+            .emit_clicked();
+        wait_until("nested agent shown", || heading.title() == "Check spelling").await;
+        assert!(shows("Tool · Grep"));
+        let back = find(dialog.upcast_ref(), &|widget| {
+            widget.tooltip_text().as_deref() == Some("Back to Read a.txt")
+        })
+        .and_downcast::<gtk::Button>()
+        .expect("back button");
+        assert!(back.is_visible());
+        back.emit_clicked();
+        wait_until("parent agent shown again", || {
+            heading.title() == "Read a.txt"
+        })
+        .await;
+        assert!(!back.is_visible() && shows("I will read a.txt."));
+        dialog.close();
+        wait_until("agent view closes", || window.visible_dialog().is_none()).await;
+        // Reading the pasteboard next runs a nested main loop, which must not find the
+        // replayed chat's tasks still due.
+        glib::timeout_future(std::time::Duration::from_millis(500)).await;
+    }
+    println!("MACOS_CHAT_AGENT_VIEW_OK");
+
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: vec![
@@ -284,12 +447,14 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 kind: flowmux_state::chat_history::TextKind::Answer,
                 text: "Answer text".into(),
                 append: false,
+                parent: None,
             },
             flowmux_state::chat_history::Record::Finished {
                 status: "Completed".into(),
                 detail: None,
                 elapsed: 1,
                 checkpoint: None,
+                start: None,
             },
         ],
         busy: false,
@@ -675,12 +840,14 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             kind: flowmux_state::chat_history::TextKind::Answer,
             text: format!("Earlier answer {n}"),
             append: false,
+            parent: None,
         });
         records.push(flowmux_state::chat_history::Record::Finished {
             status: "Completed".into(),
             detail: None,
             elapsed: 1,
             checkpoint: None,
+            start: None,
         });
     }
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
@@ -829,6 +996,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 detail: None,
                 elapsed: 1,
                 checkpoint: None,
+                start: None,
             },
         ],
         busy: false,
@@ -949,6 +1117,37 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             .is_some()
     })
     .await;
+    // An ACP agent takes a message when its turn ends: Send next puts it first and leaves
+    // the running turn alone.
+    find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref()
+            == Some("Send next · Goes first when the running turn ends")
+    })
+    .and_downcast::<gtk::Button>()
+    .expect("Send next button")
+    .emit_clicked();
+    wait_until("send next explained", || {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget.is_mapped()
+                && widget.downcast_ref::<gtk::Label>().is_some_and(|label| {
+                    label.label()
+                        == "This agent takes a message when its turn ends; this one goes first."
+                })
+        })
+        .is_some()
+    })
+    .await;
+    glib::timeout_future(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        controller.sidebar.activity_row_statuses(),
+        [(second, "Working".to_string())],
+        "Send next stopped the running turn"
+    );
+    assert_eq!(
+        send.icon_name().as_deref(),
+        Some("media-playback-stop-symbolic")
+    );
+    println!("MACOS_CHAT_SEND_NEXT_KEEPS_TURN_OK");
     println!("MACOS_CHAT_SEND_LABEL_OK");
     // A queued message can move ahead of an earlier one.
     composer.buffer().set_text("Third message");
@@ -1225,6 +1424,7 @@ async fn multiline_drag(
                 detail: None,
                 elapsed: 1,
                 checkpoint: None,
+                start: None,
             },
         ],
         busy: false,

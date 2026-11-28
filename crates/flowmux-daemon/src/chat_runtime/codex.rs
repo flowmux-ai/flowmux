@@ -292,6 +292,13 @@ pub(super) async fn frame(
 ) -> Result<()> {
     let method = str_at(frame, "method");
     let params = &frame["params"];
+    if let Some(row) = params["threadId"]
+        .as_str()
+        .and_then(|thread| session.agent_threads.get(thread))
+        .cloned()
+    {
+        return child(wire, session, events, frame, &row).await;
+    }
     let relevant = params["threadId"].as_str().is_none_or(|thread| {
         thread == session.key
             || session
@@ -447,6 +454,7 @@ pub(super) async fn frame(
                     kind,
                     text: clip(delta, MAX_DETAIL),
                     append: true,
+                    parent: None,
                 },
             )
             .await?;
@@ -466,6 +474,7 @@ pub(super) async fn frame(
                                 kind: TextKind::Answer,
                                 text: clip(text, MAX_DETAIL),
                                 append: false,
+                                parent: None,
                             },
                         )
                         .await?;
@@ -479,6 +488,7 @@ pub(super) async fn frame(
                             kind: TextKind::Answer,
                             text: clip(str_at(item, "review"), MAX_DETAIL),
                             append: false,
+                            parent: None,
                         },
                     )
                     .await?;
@@ -508,13 +518,97 @@ pub(super) async fn frame(
                                 kind: TextKind::Reasoning,
                                 text: clip(summary, MAX_DETAIL),
                                 append: false,
+                                parent: None,
                             },
                         )
                         .await?;
                     }
                 }
+                // Newer releases report a subagent's start and end as activity of its own.
+                "subAgentActivity" => {
+                    let thread = str_at(item, "agentThreadId");
+                    let kind = str_at(item, "kind");
+                    if kind == "started" {
+                        if thread.is_empty() || session.agent_threads.contains_key(thread) {
+                            return Ok(());
+                        }
+                        let name = str_at(item, "agentPath")
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or_default()
+                            .replace('_', " ");
+                        let work = Work {
+                            id: id.into(),
+                            title: match name.trim() {
+                                "" => "Agent".into(),
+                                name => format!("Agent · {}", clip(name, 150)),
+                            },
+                            detail: String::new(),
+                            running: true,
+                            failed: false,
+                            read: false,
+                            changes: Vec::new(),
+                            check: None,
+                            parent: None,
+                            agent: Some(Box::new(Subagent {
+                                model: clip(str_at(item, "model"), 200),
+                                stoppable: true,
+                                ..Subagent::default()
+                            })),
+                        };
+                        session.agent_threads.insert(thread.into(), work.id.clone());
+                        session.subagents.insert(work.id.clone(), work.clone());
+                        turn.work.insert(work.id.clone(), work.clone());
+                        emit(events, Event::Work(work)).await?;
+                    // The parent sending the agent more input starts another of its turns.
+                    } else if running && kind != "interacted" {
+                        let Some(work) = session
+                            .agent_threads
+                            .get(thread)
+                            .and_then(|row| session.subagents.get_mut(row))
+                        else {
+                            return Ok(());
+                        };
+                        work.running = false;
+                        if let Some(agent) = work.agent.as_mut() {
+                            agent.activity.clear();
+                            agent.stopped |=
+                                matches!(kind, "interrupted" | "cancelled" | "canceled" | "killed");
+                        }
+                        work.failed |= matches!(kind, "failed" | "errored");
+                        emit(events, Event::Work(work.clone())).await?;
+                    }
+                }
                 _ => {
-                    if let Some(work) = item_work(item, running) {
+                    if let Some(mut work) = item_work(item, running) {
+                        // An older release's spawn call names the threads its agents run on.
+                        if str_at(item, "type") == "collabAgentToolCall"
+                            && str_at(item, "tool") == "spawnAgent"
+                        {
+                            let threads: Vec<_> = values(&item["receiverThreadIds"])
+                                .filter_map(Value::as_str)
+                                .collect();
+                            for thread in &threads {
+                                session
+                                    .agent_threads
+                                    .insert((*thread).into(), work.id.clone());
+                            }
+                            let known = session.subagents.get(&work.id);
+                            // The call returns once the agent starts; its thread ends it.
+                            work.running = !work.failed
+                                && (running || !threads.is_empty())
+                                && known.is_none_or(|known| known.running);
+                            work.agent = Some(match known.and_then(|known| known.agent.clone()) {
+                                Some(agent) => agent,
+                                None => Box::new(Subagent {
+                                    prompt: clip(str_at(item, "prompt").trim(), 8192),
+                                    model: clip(str_at(item, "model"), 200),
+                                    stoppable: true,
+                                    ..Subagent::default()
+                                }),
+                            });
+                            session.subagents.insert(work.id.clone(), work.clone());
+                        }
                         turn.work.insert(work.id.clone(), work.clone());
                         emit(events, Event::Work(work)).await?;
                     }
@@ -559,6 +653,7 @@ pub(super) async fn frame(
                     kind: TextKind::Answer,
                     text: "Conversation compacted.".into(),
                     append: false,
+                    parent: None,
                 },
             )
             .await?;
@@ -601,6 +696,7 @@ pub(super) async fn frame(
                         kind: TextKind::Answer,
                         text: "Conversation compacted.".into(),
                         append: false,
+                        parent: None,
                     },
                 )
                 .await?;
@@ -610,6 +706,139 @@ pub(super) async fn frame(
         _ => {}
     }
     Ok(())
+}
+
+/// Interrupts the running turn of the agent that row `id` shows; false when none runs.
+/// Its parent then decides, as Codex does, whether to give it more work.
+pub(super) async fn stop_agent(wire: &mut Wire, session: &Session, id: &str) -> Result<bool> {
+    let Some((thread, turn)) = session.agent_turns.get(id) else {
+        return Ok(false);
+    };
+    wire.request("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
+        .await?;
+    Ok(true)
+}
+
+/// A subagent's own thread: its steps, words and totals go to the row of the call that
+/// started it, and its approval requests to the user.
+async fn child(
+    wire: &mut Wire,
+    session: &mut Session,
+    events: &Sender<Event>,
+    frame: &Value,
+    row: &str,
+) -> Result<()> {
+    let method = str_at(frame, "method");
+    let params = &frame["params"];
+    if frame.get("id").is_some() && !method.is_empty() {
+        return match session.active.as_mut() {
+            Some(turn) => request(wire, turn, events, frame).await,
+            None => wire.unsupported(&frame["id"]).await,
+        };
+    }
+    let Some(work) = session.subagents.get_mut(row) else {
+        return Ok(());
+    };
+    let Some(agent) = work.agent.as_mut() else {
+        return Ok(());
+    };
+    match method {
+        "thread/tokenUsage/updated" => {
+            let Some(tokens) = params["tokenUsage"]["total"]["totalTokens"].as_u64() else {
+                return Ok(());
+            };
+            agent.tokens = tokens;
+        }
+        // A new turn, such as more work from its parent, clears how the last one ended.
+        "turn/started" => {
+            work.running = true;
+            work.failed = false;
+            agent.stopped = false;
+            let turn = str_at(&params["turn"], "id");
+            if let (Some(thread), false) = (params["threadId"].as_str(), turn.is_empty()) {
+                session
+                    .agent_turns
+                    .insert(row.to_owned(), (thread.to_owned(), turn.to_owned()));
+            }
+        }
+        "turn/completed" => {
+            session.agent_turns.remove(row);
+            let result = &params["turn"];
+            agent.duration_ms += result["durationMs"].as_u64().unwrap_or(0);
+            agent.activity.clear();
+            match str_at(result, "status") {
+                "completed" => {}
+                "interrupted" => agent.stopped = true,
+                _ => {
+                    work.failed = true;
+                    if let Some(error) = result["error"]["message"].as_str() {
+                        agent.report = clip(error, MAX_DETAIL);
+                    }
+                }
+            }
+            work.running = false;
+        }
+        "item/started" | "item/completed" => {
+            let item = &params["item"];
+            let running = method == "item/started";
+            match str_at(item, "type") {
+                "agentMessage" if !running => {
+                    let text = str_at(item, "text");
+                    if text.trim().is_empty() {
+                        return Ok(());
+                    }
+                    if str_at(item, "phase") == "final_answer" {
+                        agent.report = clip(text.trim(), MAX_DETAIL);
+                    }
+                    if let Some(line) = text
+                        .lines()
+                        .map(str::trim)
+                        .rfind(|line| !line.is_empty() && !line.starts_with('<'))
+                    {
+                        agent.activity = clip(line, 300);
+                    }
+                    let update = work.clone();
+                    emit(
+                        events,
+                        Event::Text {
+                            id: format!("{row}:{}", str_at(item, "id")),
+                            kind: TextKind::Answer,
+                            text: clip(text, MAX_DETAIL),
+                            append: false,
+                            parent: Some(row.to_owned()),
+                        },
+                    )
+                    .await?;
+                    return emit(events, Event::Work(update)).await;
+                }
+                "userMessage" if !running && agent.prompt.is_empty() => {
+                    let prompt = values(&item["content"])
+                        .filter_map(|part| part["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    agent.prompt = clip(prompt.trim(), 8192);
+                }
+                "agentMessage" | "userMessage" | "reasoning" | "plan" => return Ok(()),
+                _ => {
+                    let Some(mut step) = item_work(item, running) else {
+                        return Ok(());
+                    };
+                    step.parent = Some(row.to_owned());
+                    if running {
+                        agent.activity = clip(&step.title, 300);
+                    } else {
+                        agent.tool_uses += 1;
+                    }
+                    let update = work.clone();
+                    emit(events, Event::Work(step)).await?;
+                    return emit(events, Event::Work(update)).await;
+                }
+            }
+        }
+        _ => return Ok(()),
+    }
+    let update = work.clone();
+    emit(events, Event::Work(update)).await
 }
 
 fn item_work(item: &Value, running: bool) -> Option<Work> {
@@ -685,8 +914,7 @@ fn item_work(item: &Value, running: bool) -> Option<Work> {
                 .map(Value::to_string)
                 .unwrap_or_default();
         }
-        // ponytail: the subagent's own items arrive on its thread, which the chat does not
-        // follow; this row shows the call and each agent's reported state.
+        // The subagent's own items arrive on its thread, which `child` follows.
         "collabAgentToolCall" => {
             let prompt = str_at(item, "prompt");
             let line = prompt.lines().find(|line| !line.trim().is_empty());
@@ -862,6 +1090,239 @@ mod tests {
             "receiverThreadIds":["child"],"agentsStates":{}});
         let work = item_work(&wait, false).unwrap();
         assert_eq!((work.title.as_str(), work.failed), ("Agent · Wait", true));
+    }
+
+    /// The frame order Codex 0.172 sends for one subagent: its start and end on the parent's
+    /// thread, its own work on a thread of its own.
+    #[tokio::test]
+    async fn a_subagent_thread_reports_into_the_row_that_started_it() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        let on = |thread: &str, method: &str, params: Value| {
+            let mut params = params;
+            params["threadId"] = json!(thread);
+            json!({"method":method,"params":params})
+        };
+        for input in [
+            on(
+                "main",
+                "item/started",
+                json!({"turnId":"t1","item":{"type":"subAgentActivity","id":"call_1",
+                "kind":"started","agentThreadId":"child","agentPath":"/root/read_file","model":"gpt-6.2-sol"}}),
+            ),
+            on(
+                "main",
+                "item/completed",
+                json!({"turnId":"t1","item":{"type":"subAgentActivity","id":"call_1",
+                "kind":"started","agentThreadId":"child","agentPath":"/root/read_file"}}),
+            ),
+            on(
+                "child",
+                "turn/started",
+                json!({"turn":{"id":"c1","rootTurnId":"t1"}}),
+            ),
+            on(
+                "child",
+                "item/completed",
+                json!({"turnId":"c1","item":{"type":"agentMessage","id":"m1",
+                "text":"I'll read a.txt.","phase":"commentary"}}),
+            ),
+            on(
+                "child",
+                "item/started",
+                json!({"turnId":"c1","item":{"type":"commandExecution","id":"exec",
+                "command":"cat a.txt","status":"inProgress"}}),
+            ),
+            json!({"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"child",
+                "turnId":"c1","itemId":"exec","command":"cat a.txt","cwd":"/w"}}),
+            on(
+                "child",
+                "item/completed",
+                json!({"turnId":"c1","item":{"type":"commandExecution","id":"exec",
+                "command":"cat a.txt","status":"completed","exitCode":0,"aggregatedOutput":"hello\n"}}),
+            ),
+            on(
+                "child",
+                "thread/tokenUsage/updated",
+                json!({"turnId":"c1","tokenUsage":{"total":{"totalTokens":71590},
+                "last":{"totalTokens":35833},"modelContextWindow":272000}}),
+            ),
+            on(
+                "child",
+                "item/completed",
+                json!({"turnId":"c1","item":{"type":"agentMessage","id":"m2",
+                "text":"a.txt contains hello.","phase":"final_answer"}}),
+            ),
+            on(
+                "main",
+                "item/started",
+                json!({"turnId":"t1","item":{"type":"subAgentActivity","id":"done_1",
+                "kind":"completed","agentThreadId":"child","agentPath":"/root/read_file"}}),
+            ),
+            on(
+                "child",
+                "turn/completed",
+                json!({"turn":{"id":"c1","status":"completed","durationMs":5371}}),
+            ),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let (mut latest, mut said, mut asked, mut usage) =
+            (HashMap::new(), Vec::new(), Vec::new(), 0);
+        while let Ok(event) = received.recv().await {
+            match event {
+                Event::Work(work) => {
+                    latest.insert(work.id.clone(), work);
+                }
+                Event::Text { text, parent, .. } => said.push((text, parent)),
+                Event::Prompt(prompt) => asked.push(prompt.title),
+                Event::Usage { .. } => usage += 1,
+                _ => {}
+            }
+        }
+        let row = &latest["call_1"];
+        let agent = row.agent.as_ref().unwrap();
+        assert_eq!(row.title, "Agent · read file");
+        assert!(!row.running && !row.failed && !agent.stopped);
+        assert_eq!(agent.report, "a.txt contains hello.");
+        assert_eq!(
+            (agent.tokens, agent.tool_uses, agent.duration_ms),
+            (71590, 1, 5371)
+        );
+        assert_eq!(agent.model, "gpt-6.2-sol");
+        assert_eq!(latest["exec"].parent.as_deref(), Some("call_1"));
+        assert!(!latest["exec"].running);
+        let parent = Some("call_1".to_owned());
+        assert_eq!(
+            said,
+            [
+                ("I'll read a.txt.".to_owned(), parent.clone()),
+                ("a.txt contains hello.".to_owned(), parent)
+            ]
+        );
+        // The agent's approval reaches the user; its context use is not the chat's.
+        assert_eq!(asked, ["Allow command"]);
+        assert_eq!(usage, 0);
+        assert!(!latest.contains_key("done_1"));
+    }
+
+    /// A subagent stops through its own turn; more input from its parent does not end it.
+    #[tokio::test]
+    async fn a_subagent_stops_through_its_own_turn() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        let on = |thread: &str, method: &str, params: Value| {
+            let mut params = params;
+            params["threadId"] = json!(thread);
+            json!({"method":method,"params":params})
+        };
+        let activity = |kind: &str| {
+            on(
+                "main",
+                "item/started",
+                json!({"turnId":"t1","item":{"type":"subAgentActivity",
+                "id":format!("{kind}_1"),"kind":kind,"agentThreadId":"child","agentPath":"/root/sleeper"}}),
+            )
+        };
+        for input in [
+            on(
+                "main",
+                "item/started",
+                json!({"turnId":"t1","item":{"type":"subAgentActivity","id":"call_1",
+                "kind":"started","agentThreadId":"child","agentPath":"/root/sleeper"}}),
+            ),
+            on("child", "turn/started", json!({"turn":{"id":"c1"}})),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            session.agent_turns.get("call_1"),
+            Some(&("child".to_owned(), "c1".to_owned()))
+        );
+        for input in [
+            on(
+                "child",
+                "turn/completed",
+                json!({"turn":{"id":"c1","status":"interrupted","durationMs":2000}}),
+            ),
+            activity("interacted"),
+            on("child", "turn/started", json!({"turn":{"id":"c2"}})),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            session.agent_turns.get("call_1"),
+            Some(&("child".to_owned(), "c2".to_owned()))
+        );
+        for input in [
+            on(
+                "child",
+                "turn/completed",
+                json!({"turn":{"id":"c2","status":"completed","durationMs":1000}}),
+            ),
+            activity("completed"),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        assert!(session.agent_turns.is_empty());
+        assert!(!stop_agent(&mut wire, &session, "call_1").await.unwrap());
+        drop(events);
+        let mut states = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Work(work) = event {
+                let agent = work.agent.unwrap();
+                states.push((work.running, agent.stopped, agent.stoppable));
+            }
+        }
+        // Started, its first turn stopped, a second turn, then done.
+        assert_eq!(
+            states,
+            [
+                (true, false, true),
+                (true, false, true),
+                (false, true, true),
+                (true, false, true),
+                (false, false, true),
+                (false, false, true),
+            ]
+        );
     }
 
     /// Only the conversation's own thread reports context use, with or without a turn.

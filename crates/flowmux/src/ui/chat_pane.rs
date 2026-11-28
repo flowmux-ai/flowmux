@@ -26,6 +26,7 @@ use super::pane_terminal::PaneCallbacks;
 use transcript::{label, Transcript};
 
 const MAX_QUEUED: usize = 32;
+const STEER_PENDING: &str = "Another message is joining the turn; this one follows it.";
 
 thread_local! {
     /// Forked and rewound chats waiting to connect, by chat, with what each copies.
@@ -153,6 +154,8 @@ struct ChatUi {
     queue_paused: Cell<bool>,
     queue_edit: RefCell<Option<QueueEdit>>,
     steering: Cell<Option<u64>>,
+    /// Asked to send now while another steer awaited its answer; it steers after that one.
+    steer_next: Cell<Option<u64>>,
     /// The settings the running turn started with.
     turn_settings: RefCell<Option<Settings>>,
     queue_panel: gtk::Box,
@@ -194,6 +197,8 @@ struct ChatUi {
     menu: commands::Menu,
     /// The draft the command menu was closed for; typing reopens it.
     menu_dismissed: RefCell<Option<String>>,
+    /// The rewind that waits for Claude to rewind its file changes.
+    rewinding: RefCell<Option<(usize, rewind::Plan)>>,
 }
 
 impl ChatPane {
@@ -436,6 +441,7 @@ impl ChatPane {
             queue_paused: Cell::new(false),
             queue_edit: RefCell::new(None),
             steering: Cell::new(None),
+            steer_next: Cell::new(None),
             turn_settings: RefCell::new(None),
             queue_panel,
             queue_title,
@@ -471,6 +477,7 @@ impl ChatPane {
             transcript,
             menu,
             menu_dismissed: RefCell::new(None),
+            rewinding: RefCell::new(None),
         });
         *ui.this.borrow_mut() = Rc::downgrade(&ui);
         let focus = gtk::EventControllerFocus::new();
@@ -563,19 +570,33 @@ impl ChatPane {
         ui.transcript.set_rewind(move |turn| {
             let Some(ui) = weak.upgrade() else { return };
             let Some(root) = ui.root.upgrade() else { return };
+            // Claude saves copies of the files it edits, so it can also put them back.
+            let files = ui.rewind_plan(turn).is_some_and(|plan| plan.files_from.is_some());
             let dialog = adw::AlertDialog::new(
                 Some("Rewind to this message?"),
-                Some("Later messages leave this chat and this message returns to the composer. Files on disk stay as they are. The whole conversation stays in Agent sessions."),
+                Some(if files {
+                    "Later messages leave this chat and this message returns to the composer. Rewinding files also undoes the agent's file changes since this message. The whole conversation stays in Agent sessions."
+                } else {
+                    "Later messages leave this chat and this message returns to the composer. Files on disk stay as they are. The whole conversation stays in Agent sessions."
+                }),
             );
             dialog.add_response("cancel", "Cancel");
-            dialog.add_response("rewind", "Rewind");
+            dialog.add_response("rewind", if files { "Rewind Messages" } else { "Rewind" });
             dialog.set_response_appearance("rewind", adw::ResponseAppearance::Destructive);
+            if files {
+                dialog.add_response("files", "Rewind Messages and Files");
+                dialog.set_response_appearance("files", adw::ResponseAppearance::Destructive);
+            }
             dialog.set_default_response(Some("cancel"));
             dialog.set_close_response("cancel");
             let weak = Rc::downgrade(&ui);
             dialog.connect_response(None, move |_, response| {
-                if let Some(ui) = weak.upgrade().filter(|_| response == "rewind") {
-                    ui.rewind(turn);
+                if let Some(ui) = weak.upgrade() {
+                    match response {
+                        "rewind" => ui.rewind(turn, false),
+                        "files" => ui.rewind(turn, true),
+                        _ => {}
+                    }
                 }
             });
             dialog.present(Some(&root));
@@ -591,7 +612,7 @@ impl ChatPane {
             if let Some(ui) = weak.upgrade() {
                 if ui.stop_mode() {
                     if !ui.stopping.get() {
-                        ui.stop(false);
+                        ui.stop();
                     }
                 } else {
                     ui.activate_send();
@@ -1781,29 +1802,45 @@ impl ChatUi {
         self.open_copy(plan.records, plan.at, plan.prompt, true);
     }
 
-    /// Goes back to the `turn`th turn: later turns leave the chat and its prompt returns to the
-    /// composer. Files on disk stay as they are; the whole conversation stays in Agent sessions.
-    fn rewind(self: &Rc<Self>, turn: usize) {
-        let plan = match self.saved_records() {
+    fn rewind_plan(&self, turn: usize) -> Option<rewind::Plan> {
+        match self.saved_records() {
             Ok(records) => self
                 .transcript
                 .prompt_of(turn)
                 .and_then(|prompt| rewind::plan(records, turn, &prompt.text)),
             Err(error) => {
                 self.show_notice(&format!("Could not rewind the conversation: {error}"));
-                return;
+                None
             }
-        };
-        let Some(plan) = plan else { return };
-        if turn == 0 {
-            self.set_message(&plan.prompt);
-            return self.new_conversation();
         }
-        if plan.at.is_none() {
+    }
+
+    /// Goes back to the `turn`th turn: later turns leave the chat and its prompt returns to the
+    /// composer. With `files`, Claude first undoes its file changes since that turn; otherwise
+    /// files on disk stay as they are. The whole conversation stays in Agent sessions.
+    fn rewind(self: &Rc<Self>, turn: usize, files: bool) {
+        let Some(plan) = self.rewind_plan(turn) else {
+            return;
+        };
+        if turn > 0 && plan.at.is_none() {
             self.show_notice(
                 "This chat cannot rewind to a turn that ran before rewinding was available.",
             );
             return;
+        }
+        if let Some(message) = plan.files_from.clone().filter(|_| files) {
+            if self.try_input(Input::RewindFiles { message }) {
+                *self.rewinding.borrow_mut() = Some((turn, plan));
+            }
+            return;
+        }
+        self.finish_rewind(turn, plan);
+    }
+
+    fn finish_rewind(self: &Rc<Self>, turn: usize, plan: rewind::Plan) {
+        if turn == 0 {
+            self.set_message(&plan.prompt);
+            return self.new_conversation();
         }
         self.open_copy(plan.records, plan.at, plan.prompt, false);
     }
@@ -2254,7 +2291,7 @@ impl ChatUi {
         true
     }
 
-    fn stop(self: &Rc<Self>, resume_queue: bool) -> bool {
+    fn stop(self: &Rc<Self>) -> bool {
         if !self.stopping.get() {
             if !self.try_input(Input::Stop) {
                 return false;
@@ -2263,11 +2300,9 @@ impl ChatUi {
             self.status.set_label("Stopping…");
             self.publish_activity();
         }
-        self.queue_paused.set(!resume_queue);
+        self.queue_paused.set(true);
         self.refresh_controls();
-        if !resume_queue {
-            self.refresh_queue();
-        }
+        self.refresh_queue();
         true
     }
 
@@ -2323,61 +2358,76 @@ impl ChatUi {
         let Some(index) = index.filter(|_| self.editing_id() != Some(id)) else {
             return;
         };
-        let steer = self.can_steer(&self.queue.borrow()[index]);
+        let blocked = self.steer_block(&self.queue.borrow()[index]);
         if !self.ready.get() {
             self.show_notice("Connect to the agent to send queued messages.");
-        } else if steer {
+        } else if !self.busy.get() {
+            self.queue_paused.set(false);
+            self.send_queued(id);
+        } else if let Some(reason) = blocked {
+            // Each agent's own rule decides; the running turn is never stopped for it. What
+            // cannot join the turn goes first once the turn ends.
+            let mut queue = self.queue.borrow_mut();
+            if let Some(prompt) = queue.remove(index) {
+                queue.push_front(prompt);
+            }
+            drop(queue);
+            self.queue_paused.set(false);
+            if reason == STEER_PENDING {
+                self.steer_next.set(Some(id));
+            }
+            self.show_notice(reason);
+            self.refresh_queue();
+        } else {
             let message = self.queue.borrow()[index].message.clone();
             if self.try_input(Input::Steer { message }) {
                 self.steering.set(Some(id));
                 self.refresh_queue();
             }
-        } else if self.busy.get() {
-            if self.stop(true) {
-                let mut queue = self.queue.borrow_mut();
-                if let Some(prompt) = queue.remove(index) {
-                    queue.push_front(prompt);
-                }
-                drop(queue);
-                self.refresh_queue();
-            }
-        } else {
-            self.queue_paused.set(false);
-            self.send_queued(id);
         }
     }
 
-    /// Claude and Codex accept more input in their running turn; other agents stop and send.
-    /// A message queued with other settings, such as Plan, must not run under the current
-    /// turn's.
     fn can_steer(&self, entry: &QueuedPrompt) -> bool {
+        self.busy.get() && self.steer_block(entry).is_none()
+    }
+
+    /// Why `entry` cannot join the running turn, as its agent decides. Claude and Codex add
+    /// a message to a running turn; ACP agents take the next one once the turn ends, as their
+    /// own CLIs do. A message queued with other settings, such as Plan, or a command, starts a
+    /// turn of its own.
+    fn steer_block(&self, entry: &QueuedPrompt) -> Option<&'static str> {
         let settings = &entry.settings;
-        // A queued command starts its own turn; images and text use normal input.
-        let input = if entry.message.images.is_empty() {
-            commands::parse(&entry.message.text).is_none()
+        let same_settings = self.turn_settings.borrow().as_ref().is_some_and(|turn| {
+            (
+                &turn.model,
+                &turn.access,
+                &turn.effort,
+                &turn.speed,
+                turn.plan,
+            ) == (
+                &settings.model,
+                &settings.access,
+                &settings.effort,
+                &settings.speed,
+                settings.plan,
+            )
+        });
+        if !matches!(self.provider, Some(Provider::Claude | Provider::Codex)) {
+            Some("This agent takes a message when its turn ends; this one goes first.")
+        } else if self.stopping.get() {
+            Some("The turn is stopping; this message goes first after it.")
+        } else if self.steering.get().is_some() {
+            Some(STEER_PENDING)
+        } else if entry.message.images.is_empty() && commands::parse(&entry.message.text).is_some()
+        {
+            Some("A command runs in a turn of its own; it goes first after this turn.")
+        } else if !entry.message.images.is_empty() && !self.catalog.borrow().images {
+            Some("This agent does not accept image input.")
+        } else if !same_settings {
+            Some("Its settings differ from the running turn's; it goes first after this turn.")
         } else {
-            self.catalog.borrow().images
-        };
-        matches!(self.provider, Some(Provider::Claude | Provider::Codex))
-            && self.busy.get()
-            && !self.stopping.get()
-            && self.steering.get().is_none()
-            && input
-            && self.turn_settings.borrow().as_ref().is_some_and(|turn| {
-                (
-                    &turn.model,
-                    &turn.access,
-                    &turn.effort,
-                    &turn.speed,
-                    turn.plan,
-                ) == (
-                    &settings.model,
-                    &settings.access,
-                    &settings.effort,
-                    &settings.speed,
-                    settings.plan,
-                )
-            })
+            None
+        }
     }
 
     fn send_next_queued(self: &Rc<Self>) {
@@ -2505,12 +2555,14 @@ impl ChatUi {
                     "Steer",
                     "Steer · Add this message to the running turn",
                 )
-            } else {
+            } else if self.busy.get() {
                 (
                     "go-up-symbolic",
-                    "Send now",
-                    "Send now · Stops the current turn if running",
+                    "Send next",
+                    "Send next · Goes first when the running turn ends",
                 )
+            } else {
+                ("go-up-symbolic", "Send now", "Send now")
             };
             let now = gtk::Button::from_icon_name(icon);
             now.add_css_class("flat");
@@ -2659,9 +2711,17 @@ impl ChatUi {
             }
             Event::Text {
                 id,
+                text,
+                append,
+                parent: Some(parent),
+                ..
+            } => self.transcript.agent_text(&parent, id, text, append),
+            Event::Text {
+                id,
                 kind,
                 text,
                 append,
+                parent: None,
             } => self.transcript.text(id, kind, text, append),
             Event::Work(work) => self.transcript.work(work),
             Event::Began { message } if !self.busy.get() => {
@@ -2686,12 +2746,18 @@ impl ChatUi {
                     self.queue.borrow_mut().retain(|entry| entry.id != id);
                 }
                 self.transcript.steer(message);
+                if let Some(next) = self.steer_next.take() {
+                    self.send_now(next);
+                }
                 self.send_next_queued();
                 self.refresh_queue();
             }
             Event::SteerRejected(error) => {
                 self.steering.set(None);
                 self.show_notice(&error);
+                if let Some(next) = self.steer_next.take() {
+                    self.send_now(next);
+                }
                 self.send_next_queued();
                 self.refresh_queue();
             }
@@ -2739,7 +2805,16 @@ impl ChatUi {
                 cost,
             } => self.transcript.spent(input, output, cost),
             // The Agent Host saves it with the turn's end for a later rewind.
-            Event::Checkpoint(_) => {}
+            Event::Checkpoint(_) | Event::Started(_) => {}
+            Event::FilesRewound { error } => {
+                let Some((turn, plan)) = self.rewinding.borrow_mut().take() else {
+                    return;
+                };
+                match error {
+                    Some(error) => self.show_notice(&format!("Could not rewind files: {error}")),
+                    None => self.finish_rewind(turn, plan),
+                }
+            }
             Event::Offline(error) => {
                 self.steering.set(None);
                 self.queue_paused.set(true);
@@ -2785,7 +2860,9 @@ impl ChatUi {
     }
 
     fn clear_turn(&self) {
-        // A pending steer outlives its turn: Codex may still accept it.
+        // A pending steer outlives its turn: Codex may still accept it. A message waiting
+        // to steer after it goes first in the next turn instead.
+        self.steer_next.set(None);
         self.turn_settings.borrow_mut().take();
         self.busy.set(false);
         self.stopping.set(false);
@@ -2894,6 +2971,7 @@ mod tests {
             detail: None,
             elapsed: 1,
             checkpoint: None,
+            start: None,
         };
         let ui = &chat.ui;
         ui.transcript.replay(
@@ -2992,6 +3070,86 @@ mod tests {
         );
         assert!(ui.draft().is_empty());
         assert!(!ui.pastes.root.is_visible());
+    }
+
+    /// "Send now" follows the agent: Codex steers a matching message into the running turn;
+    /// one it cannot take, and any ACP agent's, goes first after the turn. None stops it.
+    #[gtk::test]
+    fn send_now_steers_or_goes_first_and_never_stops_the_turn() {
+        adw::init().unwrap();
+        let queued = |agent: &str, texts: &[&str], plan: bool| {
+            let chat = ChatPane::new(
+                PaneId::new(),
+                SurfaceId::new(),
+                agent,
+                std::env::temp_dir(),
+                &PaneCallbacks::noop_for_test(),
+            );
+            let (input, sent) = async_channel::unbounded();
+            *chat.ui.commands.borrow_mut() = Some(input);
+            chat.ui.ready.set(true);
+            chat.ui.busy.set(true);
+            *chat.ui.turn_settings.borrow_mut() = Some(Settings::default());
+            for (id, text) in texts.iter().enumerate() {
+                chat.ui.queue.borrow_mut().push_back(QueuedPrompt {
+                    id: id as u64,
+                    message: Message {
+                        text: (*text).into(),
+                        ..Message::default()
+                    },
+                    settings: Settings {
+                        plan: plan && id == 1,
+                        ..Settings::default()
+                    },
+                    external: false,
+                });
+            }
+            (chat, sent)
+        };
+        let order = |chat: &ChatPane| -> Vec<u64> {
+            chat.ui
+                .queue
+                .borrow()
+                .iter()
+                .map(|entry| entry.id)
+                .collect()
+        };
+
+        let (codex, sent) = queued("Codex", &["first", "second"], true);
+        codex.ui.send_now(0);
+        assert!(matches!(sent.try_recv(), Ok(Input::Steer { message }) if message.text == "first"));
+        // The second waits for the first steer's answer, then it is queued with Plan anyway.
+        codex.ui.send_now(1);
+        assert!(sent.try_recv().is_err());
+        assert_eq!(order(&codex), [1, 0]);
+        codex.ui.handle(Event::Steered {
+            message: Message {
+                text: "first".into(),
+                ..Message::default()
+            },
+        });
+        assert!(
+            sent.try_recv().is_err(),
+            "a Plan message steered or stopped the turn"
+        );
+        assert_eq!(order(&codex), [1]);
+        assert!(!codex.ui.stopping.get());
+
+        let (gemini, sent) = queued("Gemini", &["first", "second"], false);
+        gemini.ui.send_now(1);
+        assert!(
+            sent.try_recv().is_err(),
+            "an ACP agent's turn was steered or stopped"
+        );
+        assert_eq!(order(&gemini), [1, 0]);
+        // When the turn ends the chosen message goes first.
+        gemini.ui.handle(Event::Finished {
+            status: "Completed".into(),
+            detail: None,
+        });
+        assert!(
+            matches!(sent.try_recv(), Ok(Input::Send { message, .. }) if message.text == "second")
+        );
     }
 
     #[gtk::test]
