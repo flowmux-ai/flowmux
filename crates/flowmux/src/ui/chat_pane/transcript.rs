@@ -1067,8 +1067,12 @@ impl Transcript {
                     status,
                     detail,
                     elapsed,
+                    spent,
                     ..
                 } if active => {
+                    if let Some(spent) = spent {
+                        self.spent(spent.input, spent.output, spent.cost);
+                    }
                     self.finish(&status, detail.as_deref(), elapsed);
                     active = false;
                 }
@@ -1548,6 +1552,30 @@ impl Transcript {
             turn.spent = Some((input, output, cost));
             turn.update_status();
         }
+    }
+
+    /// The conversation's totals as a line: tokens in and out, and the cost when known.
+    pub fn session_spent_text(&self) -> Option<String> {
+        let (input, output, cost) = self.session_spent()?;
+        let mut text = format!("This chat · {} in · {} out", tokens(input), tokens(output));
+        if let Some(cost) = cost {
+            text.push_str(&format!(" · {}", dollars(cost)));
+        }
+        Some(text)
+    }
+
+    /// What the conversation's turns read and wrote, and what they cost, as their agent
+    /// reported; the cost only when every reported turn has one.
+    pub fn session_spent(&self) -> Option<(u64, u64, Option<f64>)> {
+        let turns = self.view.turns.borrow();
+        let spent: Vec<_> = turns.iter().filter_map(|turn| turn.spent).collect();
+        if spent.is_empty() {
+            return None;
+        }
+        let input = spent.iter().map(|spent| spent.0).sum();
+        let output = spent.iter().map(|spent| spent.1).sum();
+        let cost = spent.iter().map(|spent| spent.2).sum::<Option<f64>>();
+        Some((input, output, cost))
     }
 
     /// How many requests of the last turn wait for the user.

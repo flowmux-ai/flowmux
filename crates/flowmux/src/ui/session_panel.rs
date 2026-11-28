@@ -34,6 +34,11 @@ pub enum SessionPanelAction {
         chat: ChatSummary,
         generation: u64,
     },
+    /// Opens a native Claude or Codex session in a chat tab, which resumes it.
+    OpenAsChat {
+        session: HistorySession,
+        generation: u64,
+    },
     /// Goes on with a chat's agent session in a terminal tab of its pane.
     ContinueChat {
         pane: flowmux_core::PaneId,
@@ -77,6 +82,8 @@ pub struct SessionPanel {
     pub status: gtk::Label,
     pub preview: gtk::TextView,
     pub resume: gtk::Button,
+    /// Opens the selected Claude or Codex session in a chat tab.
+    pub open_chat: gtk::Button,
     yolo: gtk::CheckButton,
     pub generation: Rc<Cell<u64>>,
     pub selection: Rc<RefCell<Option<String>>>,
@@ -220,8 +227,18 @@ impl SessionPanel {
             "Automatically approve agent actions for the resumed session.",
         ));
         yolo.set_active(true);
+        let open_chat = gtk::Button::with_label("Open as Chat");
+        open_chat.set_tooltip_text(Some(
+            "Continue the selected Claude or Codex session in a chat tab.",
+        ));
+        // Offered whenever a native session can be resumed.
+        resume
+            .bind_property("sensitive", &open_chat, "sensitive")
+            .sync_create()
+            .build();
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         actions.append(&resume);
+        actions.append(&open_chat);
         actions.append(&yolo);
         root.append(&actions);
         let generation = Rc::new(Cell::new(0));
@@ -269,6 +286,25 @@ impl SessionPanel {
                 send(&bridge_for_resume, action);
             }
         });
+        let rows_for_chat = rows.clone();
+        let list_for_chat = list.clone();
+        let generation_for_chat = generation.clone();
+        let bridge_for_chat = bridge.clone();
+        open_chat.connect_clicked(move |_| {
+            if let Some(SessionEntry::Native(session)) = list_for_chat
+                .selected_row()
+                .and_then(|row| rows_for_chat.borrow().get(row.index() as usize).cloned())
+            {
+                let generation = generation_for_chat.get();
+                send(
+                    &bridge_for_chat,
+                    SessionPanelAction::OpenAsChat {
+                        session,
+                        generation,
+                    },
+                );
+            }
+        });
         let search_list = list.clone();
         search.connect_search_changed(move |search| {
             let query = search.text().to_lowercase();
@@ -298,6 +334,7 @@ impl SessionPanel {
             status,
             preview,
             resume,
+            open_chat,
             yolo,
             list,
             search,
@@ -345,6 +382,7 @@ impl SessionPanel {
             "Open the selected session in its project directory in a new terminal tab."
         }));
         self.yolo.set_visible(!chat);
+        self.open_chat.set_visible(!chat);
     }
 
     pub(super) fn set_rows(&self, sessions: Vec<impl Into<SessionEntry>>, generation: u64) {

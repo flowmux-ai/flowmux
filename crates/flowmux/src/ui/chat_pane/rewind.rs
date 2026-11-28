@@ -108,6 +108,7 @@ mod tests {
             elapsed: 1,
             checkpoint: checkpoint.map(Into::into),
             start: checkpoint.map(|checkpoint| format!("{checkpoint}-start")),
+            spent: None,
         }
     }
 

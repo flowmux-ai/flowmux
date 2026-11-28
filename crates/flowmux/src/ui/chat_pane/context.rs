@@ -12,6 +12,8 @@ pub(super) struct ContextGauge {
     percent: gtk::Label,
     fraction: Rc<Cell<f64>>,
     usage: Cell<Option<(u64, u64)>>,
+    /// The chat's totals so far, shown below the context use.
+    session: std::cell::RefCell<Option<String>>,
 }
 
 impl ContextGauge {
@@ -68,6 +70,7 @@ impl ContextGauge {
             percent,
             fraction,
             usage: Cell::new(None),
+            session: std::cell::RefCell::new(None),
         }
     }
 
@@ -81,14 +84,34 @@ impl ContextGauge {
         self.fraction.set(fraction);
         let text = format!("{}%", (fraction * 100.0).round() as u32);
         self.percent.set_label(&text);
-        let detail = format!("Context: {} of {} tokens", tokens(used), tokens(window));
+        self.show_detail();
+        self.ring.queue_draw();
+        self.root.set_visible(true);
+    }
+
+    /// Shows the chat's totals, such as tokens and cost so far, below the context use.
+    pub(super) fn set_session(&self, session: Option<String>) {
+        if *self.session.borrow() != session {
+            *self.session.borrow_mut() = session;
+            self.show_detail();
+        }
+    }
+
+    fn show_detail(&self) {
+        let Some((used, window)) = self.usage.get() else {
+            return;
+        };
+        let mut detail = format!("Context: {} of {} tokens", tokens(used), tokens(window));
+        if let Some(session) = self.session.borrow().as_deref() {
+            detail.push('\n');
+            detail.push_str(session);
+        }
         self.root.set_tooltip_text(Some(&detail));
         self.root
             .update_property(&[gtk::accessible::Property::Label(&format!(
-                "{detail}, {text}"
+                "{detail}, {}",
+                self.percent.label()
             ))]);
-        self.ring.queue_draw();
-        self.root.set_visible(true);
     }
 }
 

@@ -2791,6 +2791,8 @@ impl ChatUi {
     fn handle(self: &Rc<Self>, event: Event) {
         self.handle_event(event);
         self.refresh_dock();
+        self.context
+            .set_session(self.transcript.session_spent_text());
     }
 
     /// Shows above the composer what the running turn waits on and its plan.
@@ -3150,6 +3152,7 @@ mod tests {
             elapsed: 1,
             checkpoint: None,
             start: None,
+            spent: None,
         };
         let ui = &chat.ui;
         ui.transcript.replay(
