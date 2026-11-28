@@ -7,6 +7,8 @@ use std::time::Duration;
 use tokio::process::Command;
 
 pub(super) async fn available() -> Vec<Provider> {
+    // Resolve the login shell's PATH off the async workers before any lookup uses it.
+    let _ = tokio::task::spawn_blocking(|| std::sync::LazyLock::force(&LOGIN_PATH)).await;
     let mut probes = tokio::task::JoinSet::new();
     for provider in Provider::ALL {
         if let Some(program) = executable(provider) {
@@ -62,8 +64,73 @@ fn executable(provider: Provider) -> Option<PathBuf> {
     )
 }
 
+/// Finder- and Dock-launched apps get launchd's minimal PATH, while version
+/// managers such as nvm add an agent, and the `node` it runs with, only in shell
+/// startup files. Terminal tabs run agents through `$SHELL -lic`; read the same PATH.
+static LOGIN_PATH: std::sync::LazyLock<Option<std::ffi::OsString>> =
+    std::sync::LazyLock::new(login_shell_path);
+
+const LOGIN_PATH_MARKER: &str = "__FLOWMUX_LOGIN_PATH__=";
+
+fn login_shell_path() -> Option<std::ffi::OsString> {
+    use std::io::{Read, Seek};
+    let shell = std::env::var_os("SHELL")?;
+    // Use a file so a verbose startup file cannot fill a pipe before wait.
+    let mut output = tempfile::tempfile().ok()?;
+    let mut command = std::process::Command::new(shell);
+    command
+        .args([
+            "-lic",
+            &format!("printf '\\n{LOGIN_PATH_MARKER}%s\\n' \"$PATH\""),
+        ])
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().ok()?)
+        .stderr(Stdio::null());
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("FLOWMUX_") {
+            command.env_remove(key);
+        }
+    }
+    let mut child = command.spawn().ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            _ => return None,
+        }
+    }
+    output.rewind().ok()?;
+    let mut text = String::new();
+    output.take(256 * 1024).read_to_string(&mut text).ok()?;
+    marked_path(&text).map(Into::into)
+}
+
+fn marked_path(output: &str) -> Option<&str> {
+    output
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(LOGIN_PATH_MARKER))
+        .filter(|path| !path.is_empty())
+}
+
 fn chat_path() -> Option<std::ffi::OsString> {
-    let existing = std::env::var_os("PATH").unwrap_or_default();
+    let process = std::env::var_os("PATH").unwrap_or_default();
+    let existing = match LOGIN_PATH.as_deref() {
+        Some(login) => std::env::join_paths(
+            std::env::split_paths(login).chain(std::env::split_paths(&process)),
+        )
+        .unwrap_or(process),
+        None => process,
+    };
     let extra = std::env::var_os("HOME").into_iter().flat_map(|home| {
         let home = PathBuf::from(home);
         [
@@ -282,4 +349,19 @@ pub(super) fn hosted(
         }
     });
     (tx, rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_path_ignores_startup_file_output() {
+        let output = format!(
+            "Last login: today\n{LOGIN_PATH_MARKER}fake\nwelcome\n\n{LOGIN_PATH_MARKER}/nvm/bin:/usr/bin\n"
+        );
+        assert_eq!(marked_path(&output), Some("/nvm/bin:/usr/bin"));
+        assert_eq!(marked_path("no marker\n"), None);
+        assert_eq!(marked_path(&format!("{LOGIN_PATH_MARKER}\n")), None);
+    }
 }
