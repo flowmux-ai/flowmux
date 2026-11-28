@@ -90,6 +90,8 @@ struct Snapshot {
     usage: Option<(u64, u64)>,
     /// Claude's last message of the running turn, saved with the turn's end.
     checkpoint: Option<String>,
+    /// A message was refused for a turn the agent began itself; its refusal is already shown.
+    refused: bool,
     events: VecDeque<Event>,
     ended: bool,
 }
@@ -295,14 +297,26 @@ async fn run(
                     }),
                     Event::Work(work) => Some(Record::Work(work.clone())),
                     // A message accepted in the instant before this arrived holds the turn; the
-                    // runtime rejects it and the chat restores it for sending again.
-                    Event::Began { message } if state.started.is_none() => {
+                    // runtime rejects it. End that message's turn now, so the agent's turn shows
+                    // as its own and the chat restores the message for sending again.
+                    Event::Began { message } => {
+                        if state.started.is_some() {
+                            let refusal = chat_runtime::OWN_TURN_REFUSAL.to_owned();
+                            if let Some(record) = finish(&mut state, "Not sent", Some(refusal.clone())) {
+                                if let Err(error) = save(&mut store, &mut state, record) {
+                                    state.push(Event::Offline(format!("Could not save chat history: {error}")));
+                                    break;
+                                }
+                            }
+                            state.push(Event::Rejected(refusal));
+                            state.refused = true;
+                        }
                         state.started = Some(Instant::now());
                         Some(Record::Begin {
                             prompt: message.text.clone(), images: Vec::new(), steer: false,
                         })
                     }
-                    Event::Began { .. } => continue,
+                    Event::Rejected(_) if std::mem::take(&mut state.refused) => continue,
                     Event::Steered { message } => Some(Record::Begin {
                         prompt: message.text.clone(), images: message.images.clone(), steer: true,
                     }),

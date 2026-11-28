@@ -358,13 +358,14 @@ pub(super) async fn frame(
             match str_at(event, "type") {
                 "message_start" => turn.message_id = str_at(&event["message"], "id").into(),
                 "content_block_start" => turn.block_index = event["index"].as_u64().unwrap_or(0),
-                "content_block_delta" if event["delta"]["type"] == "text_delta" => {
+                "content_block_delta" if spoken(&event["delta"]).is_some() => {
+                    let (kind, text) = spoken(&event["delta"]).unwrap();
                     emit(
                         events,
                         Event::Text {
                             id: format!("{}:{}", turn.message_id, event["index"]),
-                            kind: TextKind::Answer,
-                            text: clip(str_at(&event["delta"], "text"), MAX_DETAIL),
+                            kind,
+                            text: clip(text, MAX_DETAIL),
                             append: true,
                         },
                     )
@@ -392,13 +393,14 @@ pub(super) async fn frame(
             for (index, block) in values(&message["content"]).enumerate() {
                 let index = first + index;
                 match str_at(block, "type") {
-                    "text" => {
+                    "text" | "thinking" if spoken(block).is_some() => {
+                        let (kind, text) = spoken(block).unwrap();
                         emit(
                             events,
                             Event::Text {
                                 id: format!("{}:{index}", str_at(message, "id")),
-                                kind: TextKind::Answer,
-                                text: clip(str_at(block, "text"), MAX_DETAIL),
+                                kind,
+                                text: clip(text, MAX_DETAIL),
                                 append: false,
                             },
                         )
@@ -501,6 +503,18 @@ pub(super) async fn frame(
         _ => {}
     }
     Ok(())
+}
+
+/// A streamed delta's or a final block's words: the answer, or Claude's thinking shown as its
+/// reasoning. Thinking that Claude keeps hidden arrives empty and shows nothing.
+fn spoken(part: &Value) -> Option<(TextKind, &str)> {
+    let (kind, key) = match str_at(part, "type") {
+        "text" | "text_delta" => (TextKind::Answer, "text"),
+        "thinking" | "thinking_delta" => (TextKind::Reasoning, "thinking"),
+        _ => return None,
+    };
+    let text = str_at(part, key);
+    (kind == TextKind::Answer || !text.is_empty()).then_some((kind, text))
 }
 
 fn is_agent(block: &Value) -> bool {
@@ -900,7 +914,8 @@ mod tests {
     use super::*;
 
     /// Claude Code streams a thinking block at index 0 before the text at
-    /// index 1, then repeats each block alone in an `assistant` frame.
+    /// index 1, then repeats each block alone in an `assistant` frame. Hidden thinking, which
+    /// arrives empty, shows nothing.
     #[tokio::test]
     async fn streamed_and_final_text_after_thinking_share_one_id() {
         let mut wire = Wire::start(
@@ -924,6 +939,7 @@ mod tests {
             json!({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"391"}}}),
             json!({"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"391"}]}}),
             json!({"type":"stream_event","event":{"type":"content_block_stop","index":1}}),
+            json!({"type":"assistant","message":{"id":"msg_2","content":[{"type":"thinking","thinking":"","signature":"s"}]}}),
         ] {
             frame(&mut wire, &mut session, &events, &input)
                 .await
@@ -932,11 +948,20 @@ mod tests {
         drop(events);
         let mut ids = Vec::new();
         while let Ok(event) = received.recv().await {
-            if let Event::Text { id, .. } = event {
-                ids.push(id);
+            if let Event::Text { id, kind, .. } = event {
+                ids.push((id, kind));
             }
         }
-        assert_eq!(ids, ["msg_1:1", "msg_1:1"]);
+        // The thinking shows as reasoning in a row of its own.
+        let (thinking, answer) = (TextKind::Reasoning, TextKind::Answer);
+        assert_eq!(
+            ids,
+            [
+                ("msg_1:0".into(), thinking),
+                ("msg_1:1".into(), answer),
+                ("msg_1:1".into(), answer)
+            ]
+        );
     }
 
     /// The window arrives with the first result; later messages update the use.

@@ -602,6 +602,10 @@ pub fn starts_with_elevated_access(choice: &Choice) -> bool {
     choice.elevated()
 }
 
+/// Why a message sent as the agent began a turn of its own was not sent.
+pub const OWN_TURN_REFUSAL: &str =
+    "The agent began a turn of its own. Send the message again when it ends.";
+
 /// A new chat that continues a copy of another conversation.
 #[derive(Clone, Debug, Default)]
 pub struct Fork {
@@ -737,7 +741,7 @@ async fn run(
                     // ponytail: only a message sent in the instant the agent began its own turn
                     // gets here; the chat restores it for sending again.
                     Ok(Input::Send { .. }) if session.active.as_ref().is_some_and(|turn| turn.own) => {
-                        emit(events, Event::Rejected("The agent began a turn of its own. Send the message again when it ends.".into())).await?;
+                        emit(events, Event::Rejected(OWN_TURN_REFUSAL.into())).await?;
                     }
                     Ok(Input::Send { .. }) => {}
                     // No request runs in an approvals turn; declining its requests ends it.
