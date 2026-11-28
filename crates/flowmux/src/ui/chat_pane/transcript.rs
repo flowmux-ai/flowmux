@@ -588,6 +588,7 @@ impl Transcript {
             if let Some(view) = weak.upgrade() {
                 view.jump_target.set(None);
                 view.follow.set(true);
+                view.collapse();
                 view.schedule_adjustment();
             }
         });
@@ -783,8 +784,9 @@ impl Transcript {
             let previous = self.view.first.get();
             if first > previous {
                 self.view.first.set(first);
-                for turn in &turns[previous..first] {
+                for turn in &mut turns[previous..first] {
                     turn.root.set_visible(false);
+                    turn.unload();
                 }
                 self.view.older.set_visible(true);
             }
@@ -1605,6 +1607,21 @@ impl Turn {
         }
     }
 
+    /// Lets go of a finished turn's drawn text; it is drawn again when the turn is shown.
+    fn unload(&mut self) {
+        if self.deferred || self.elapsed.is_none() {
+            return;
+        }
+        for row in self.rows.values_mut() {
+            if let Row::Text(text) = row {
+                clear(&text.contents);
+                text.blocks = markdown::Blocks::default();
+                text.dirty = true;
+            }
+        }
+        self.deferred = true;
+    }
+
     fn flush(&mut self, finished: bool, base: &std::path::Path) {
         if self.deferred {
             return;
@@ -1964,6 +1981,23 @@ impl View {
                 glib::ControlFlow::Break
             }
         });
+    }
+
+    /// Hides the turns before the last page again and lets go of their drawn text, so a
+    /// long chat holds widgets for about one page however much of it was read.
+    fn collapse(&self) {
+        let mut turns = self.turns.borrow_mut();
+        let first = turns.len().saturating_sub(PAGE);
+        let previous = self.first.get();
+        if first <= previous {
+            return;
+        }
+        for turn in &mut turns[previous..first] {
+            turn.root.set_visible(false);
+            turn.unload();
+        }
+        self.first.set(first);
+        self.older.set_visible(true);
     }
 
     fn reveal(&self, index: usize) {
