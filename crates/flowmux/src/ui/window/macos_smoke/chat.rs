@@ -221,6 +221,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 elapsed: 1,
                 checkpoint: None,
                 start: None,
+                spent: None,
             },
         ],
         busy: false,
@@ -354,6 +355,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                     elapsed: 5,
                     checkpoint: None,
                     start: None,
+                    spent: None,
                 },
             ],
             busy: false,
@@ -459,6 +461,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 elapsed: 1,
                 checkpoint: None,
                 start: None,
+                spent: None,
             },
         ],
         busy: false,
@@ -543,6 +546,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 elapsed: 1,
                 checkpoint: None,
                 start: None,
+                spent: None,
             },
         ],
         busy: false,
@@ -587,6 +591,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 elapsed: 1,
                 checkpoint: None,
                 start: None,
+                spent: None,
             },
         ],
         busy: false,
@@ -640,6 +645,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 elapsed: 1,
                 checkpoint: None,
                 start: None,
+                spent: None,
             },
         ],
         busy: false,
@@ -722,6 +728,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 elapsed: 1,
                 checkpoint: None,
                 start: None,
+                spent: None,
             },
         ],
         busy: false,
@@ -810,6 +817,45 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     assert!(!dock.is_visible(), "a finished turn leaves the dock");
     println!("MACOS_CHAT_DOCK_OK");
 
+    // The context gauge also tells what the whole chat read, wrote and cost, saved per turn.
+    let turn = |prompt: &str, input: u64, output: u64, cost: f64| {
+        vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: prompt.into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+                checkpoint: None,
+                start: None,
+                spent: Some(flowmux_state::chat_history::Spent {
+                    input,
+                    output,
+                    cost: Some(cost),
+                }),
+            },
+        ]
+    };
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: [turn("One", 1_500, 200, 0.04), turn("Two", 500, 100, 0.02)].concat(),
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let detail = gauge.tooltip_text().unwrap_or_default();
+    assert!(
+        detail.starts_with("Context: ")
+            && detail.ends_with("\nThis chat · 2.0k in · 300 out · $0.06"),
+        "{detail}"
+    );
+    println!("MACOS_CHAT_SESSION_TOTALS_OK");
+
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: vec![
@@ -833,6 +879,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 elapsed: 1,
                 checkpoint: None,
                 start: None,
+                spent: None,
             },
         ],
         busy: false,
@@ -1248,6 +1295,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             elapsed: 1,
             checkpoint: None,
             start: None,
+            spent: None,
         });
     }
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
@@ -1441,6 +1489,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 elapsed: 1,
                 checkpoint: None,
                 start: None,
+                spent: None,
             },
         ],
         busy: false,
@@ -1874,6 +1923,32 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         "the terminal opens beside the chat"
     );
     println!("MACOS_CHAT_CONTINUE_IN_TERMINAL_OK");
+
+    // Agent sessions open a Claude or Codex session as a chat; other agents' stay in terminals.
+    let panel = &controller.sessions.panel;
+    assert_eq!(panel.open_chat.label().as_deref(), Some("Open as Chat"));
+    let generation = panel.generation.get();
+    controller
+        .dispatch(GtkCommand::SessionPanel(
+            crate::ui::session_panel::SessionPanelAction::OpenAsChat {
+                session: flowmux_state::session_history::HistorySession {
+                    agent: flowmux_state::session_history::SessionAgent::Gemini,
+                    id: "2f0c5c58-6f2e-4c8e-9a51-6f0f3b1d2a10".into(),
+                    title: String::new(),
+                    summary: String::new(),
+                    cwd: root.to_path_buf(),
+                    modified: std::time::SystemTime::now(),
+                    path: std::path::PathBuf::new(),
+                },
+                generation,
+            },
+        ))
+        .await;
+    assert_eq!(
+        panel.status.text(),
+        "Only Claude and Codex sessions open as a chat."
+    );
+    println!("MACOS_CHAT_OPEN_AS_CHAT_OK");
 }
 
 /// A native drag from the first to the last line of a prompt selects every line.
@@ -1945,6 +2020,7 @@ async fn multiline_drag(
                 elapsed: 1,
                 checkpoint: None,
                 start: None,
+                spent: None,
             },
         ],
         busy: false,

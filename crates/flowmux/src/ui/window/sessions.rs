@@ -762,6 +762,10 @@ impl WindowController {
                 cwd,
                 id,
             } => self.continue_chat_in_terminal(pane, &agent, cwd, id).await,
+            SessionPanelAction::OpenAsChat {
+                session,
+                generation,
+            } => self.open_session_as_chat(session, generation).await,
             SessionPanelAction::OpenChat { chat, generation } => {
                 self.open_chat_history(chat, generation).await;
             }
@@ -1057,6 +1061,74 @@ impl WindowController {
             Ok(())
         };
         Ok(started)
+    }
+
+    /// Opens a native session in a new chat tab of the focused pane, which resumes it. A
+    /// session running elsewhere stays there, so one process at a time writes it.
+    async fn open_session_as_chat(&self, session: HistorySession, generation: u64) {
+        let panel = &self.sessions.panel;
+        if panel.generation.get() != generation {
+            return;
+        }
+        let status = |text: &str| panel.status.set_text(text);
+        if !matches!(session.agent, SessionAgent::Claude | SessionAgent::Codex) {
+            return status("Only Claude and Codex sessions open as a chat.");
+        }
+        if !session.cwd.is_dir() {
+            return status("The session's project directory no longer exists.");
+        }
+        let Some(pane) = self.focused_pane.get().filter(|&pane| {
+            !self.pane_registry.borrow().is_ssh_pane(pane) && self.pane_in_visible_workspace(pane)
+        }) else {
+            return status("Focus a local pane to open this session as a chat.");
+        };
+        let target = SessionTarget {
+            agent: session.agent,
+            focused: None,
+        };
+        let home = match gtk::gio::spawn_blocking(move || session_home(&target)).await {
+            Ok(Ok(home)) => home,
+            _ => {
+                return status("The agent is no longer available. Refresh sessions and try again.")
+            }
+        };
+        match self
+            .running_session(session.agent, &session.id, &home.path)
+            .await
+        {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return status("This session is running in a tab. Use that tab, or end it first.")
+            }
+            Err(error) => return status(&error),
+        }
+        // The chat starts from the session's ID; its earlier messages stay in the session.
+        let history = SurfaceId::new();
+        let saved = (|| -> Result<(), flowmux_state::chat_history::Error> {
+            flowmux_state::chat_history::Store::open()?.append(
+                history,
+                session.agent.name(),
+                &session.cwd,
+                &[flowmux_state::chat_history::Record::Session {
+                    native_id: session.id.clone(),
+                }],
+            )
+        })();
+        if let Err(error) = saved {
+            return status(&format!("Could not start the chat: {error}"));
+        }
+        let opened = self
+            .add_chat_surface(
+                pane,
+                session.agent.name().into(),
+                session.cwd.clone(),
+                Some(history),
+            )
+            .await;
+        if let Some(chat) = opened {
+            chat.resume();
+            status("Opened the session as a chat. Its earlier messages stay in the session.");
+        }
     }
 
     /// Ends a chat's connection and goes on with its agent session in a terminal tab of the

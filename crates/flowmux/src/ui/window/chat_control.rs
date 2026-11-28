@@ -314,6 +314,7 @@ mod tests {
                 elapsed: 1,
                 checkpoint: None,
                 start: None,
+                spent: None,
             },
             begin("second"),
             text("o:0", "Work", true),

@@ -89,6 +89,15 @@ pub struct Prompt {
     pub markdown: bool,
 }
 
+/// The tokens a turn read and wrote, and what it cost, as its agent reported them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Spent {
+    pub input: u64,
+    pub output: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Record {
@@ -138,6 +147,9 @@ pub enum Record {
         /// rewound.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<String>,
+        /// What the turn read and wrote, and what it cost, when the agent reported it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spent: Option<Spent>,
     },
     Session {
         native_id: String,
@@ -454,6 +466,30 @@ fn drop_repeated_final_text(records: &mut Vec<Record>) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_turns_spending_is_saved_and_older_turns_still_load() {
+        let saved = serde_json::to_string(&Record::Finished {
+            status: "Completed".into(),
+            detail: None,
+            elapsed: 2,
+            checkpoint: None,
+            start: None,
+            spent: Some(Spent {
+                input: 10,
+                output: 2,
+                cost: Some(0.5),
+            }),
+        })
+        .unwrap();
+        assert!(saved.contains("\"spent\":{\"input\":10,\"output\":2,\"cost\":0.5}"));
+        let older: Record = serde_json::from_str(
+            r#"{"type":"finished","status":"Completed","detail":null,"elapsed":2}"#,
+        )
+        .unwrap();
+        assert!(matches!(older, Record::Finished { spent: None, .. }));
+    }
+
     use super::*;
 
     #[test]
@@ -606,6 +642,7 @@ mod tests {
                         elapsed: 3,
                         checkpoint: None,
                         start: None,
+                        spent: None,
                     },
                 ],
             )
