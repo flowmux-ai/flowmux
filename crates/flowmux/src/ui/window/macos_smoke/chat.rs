@@ -775,6 +775,55 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     });
     println!("MACOS_CHAT_OWN_TURN_OK");
 
+    // A long message shows its start until it is opened.
+    let long = (1..=20)
+        .map(|n| format!("Long prompt line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: long,
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+                checkpoint: None,
+            },
+        ],
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let shown = |text: &str| {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.label() == text)
+        })
+        .is_some()
+    };
+    assert!(!shown("Long prompt line 20"));
+    find_button(chat.root.upcast_ref(), "Show full message")
+        .expect("Show full message")
+        .emit_clicked();
+    assert!(shown("Long prompt line 20"));
+    assert!(find_button(chat.root.upcast_ref(), "Show less").is_some());
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: Vec::new(),
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    println!("MACOS_CHAT_LONG_PROMPT_FOLD_OK");
+
     // Cancel keeps the conversation and its agent.
     let dialog = open_new_conversation_prompt(controller, &chat.root).await;
     dialog.close();
@@ -866,6 +915,48 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_SEND_LABEL_OK");
+    // A queued message can move ahead of an earlier one.
+    composer.buffer().set_text("Third message");
+    send.emit_clicked();
+    let queued = || {
+        let order = std::cell::RefCell::new(Vec::new());
+        let _ = find(chat.root.upcast_ref(), &|widget| {
+            if let Some(label) = widget
+                .downcast_ref::<gtk::Label>()
+                .filter(|_| widget.is_mapped())
+            {
+                for text in ["Second message", "Third message"] {
+                    if label.label().trim() == text {
+                        order.borrow_mut().push(text);
+                    }
+                }
+            }
+            false
+        });
+        order.into_inner()
+    };
+    wait_until("third message queued", || {
+        queued() == ["Second message", "Third message"]
+    })
+    .await;
+    find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Move queued message up") && widget.is_sensitive()
+    })
+    .and_downcast::<gtk::Button>()
+    .expect("Move up")
+    .emit_clicked();
+    wait_until("third message moved up", || {
+        queued() == ["Third message", "Second message"]
+    })
+    .await;
+    find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Remove queued message")
+    })
+    .and_downcast::<gtk::Button>()
+    .expect("Remove")
+    .emit_clicked();
+    wait_until("third message removed", || queued() == ["Second message"]).await;
+    println!("MACOS_CHAT_QUEUE_ORDER_OK");
     // A sent message shows when it was sent.
     let now = chrono::Local::now().format("%H:%M").to_string();
     let earlier = (chrono::Local::now() - chrono::Duration::minutes(1))
@@ -878,6 +969,11 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .is_some());
     println!("MACOS_CHAT_SENT_TIME_OK");
+    // An ACP agent cannot copy a conversation, so its prompts offer no fork.
+    assert!(find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Fork from here")
+    })
+    .is_some_and(|fork| !fork.is_visible()));
 
     // The outline's search finds a turn by the agent's reply, not only by its prompt.
     let outline = find(chat.root.upcast_ref(), &|widget| {

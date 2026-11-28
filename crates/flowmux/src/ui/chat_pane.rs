@@ -511,6 +511,12 @@ impl ChatPane {
             }
         });
         let weak = Rc::downgrade(&ui);
+        ui.transcript.set_fork(move |turn| {
+            if let Some(ui) = weak.upgrade() {
+                ui.fork_from(turn);
+            }
+        });
+        let weak = Rc::downgrade(&ui);
         ui.transcript.set_rewind(move |turn| {
             let Some(ui) = weak.upgrade() else { return };
             let Some(root) = ui.root.upgrade() else { return };
@@ -1690,6 +1696,30 @@ impl ChatUi {
         });
     }
 
+    /// Opens a copy of the conversation through the `turn`th turn in a new tab; this chat
+    /// stays as it is.
+    fn fork_from(self: &Rc<Self>, turn: usize) {
+        let plan = match self.saved_records() {
+            Ok(records) => self
+                .transcript
+                .prompt_of(turn)
+                .and_then(|prompt| rewind::fork_plan(records, turn, &prompt.text)),
+            Err(error) => {
+                self.show_notice(&format!("Could not fork the conversation: {error}"));
+                return;
+            }
+        };
+        let Some(plan) = plan else { return };
+        // Through the last turn the whole conversation is copied, which needs no end point.
+        if plan.at.is_none() && turn + 1 < self.transcript.turn_count() {
+            self.show_notice(
+                "This chat cannot fork from a turn that ran before forking from a turn was available.",
+            );
+            return;
+        }
+        self.open_copy(plan.records, plan.at, plan.prompt, true);
+    }
+
     /// Goes back to the `turn`th turn: later turns leave the chat and its prompt returns to the
     /// composer. Files on disk stay as they are; the whole conversation stays in Agent sessions.
     fn rewind(self: &Rc<Self>, turn: usize) {
@@ -2333,6 +2363,20 @@ impl ChatUi {
         });
     }
 
+    /// Moves a queued message `step` places toward the front (negative) or the back.
+    fn move_queued(self: &Rc<Self>, id: u64, step: isize) {
+        let mut queue = self.queue.borrow_mut();
+        let Some(from) = queue.iter().position(|entry| entry.id == id) else {
+            return;
+        };
+        let Some(to) = from.checked_add_signed(step).filter(|to| *to < queue.len()) else {
+            return;
+        };
+        queue.swap(from, to);
+        drop(queue);
+        self.refresh_queue();
+    }
+
     fn refresh_queue(self: &Rc<Self>) {
         while let Some(row) = self.queue_rows.first_child() {
             self.queue_rows.remove(&row);
@@ -2349,7 +2393,7 @@ impl ChatUi {
             title.push_str(" · Editing queued message");
         }
         self.queue_title.set_label(&title);
-        for entry in queue.iter() {
+        for (position, entry) in queue.iter().enumerate() {
             let id = entry.id;
             let is_editing = editing == Some(id);
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -2431,6 +2475,29 @@ impl ChatUi {
                 }
             });
             row.append(&edit);
+            // Earlier messages send first; a message can move up or down the queue.
+            for (icon, label, step, allowed) in [
+                ("go-up-symbolic", "Move queued message up", -1, position > 0),
+                (
+                    "go-down-symbolic",
+                    "Move queued message down",
+                    1,
+                    position + 1 < count,
+                ),
+            ] {
+                let button = gtk::Button::from_icon_name(icon);
+                button.add_css_class("flat");
+                button.set_tooltip_text(Some(label));
+                button.update_property(&[gtk::accessible::Property::Label(label)]);
+                button.set_sensitive(allowed && editing.is_none() && !steering);
+                let weak = Rc::downgrade(self);
+                button.connect_clicked(move |_| {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.move_queued(id, step);
+                    }
+                });
+                row.append(&button);
+            }
             let remove = gtk::Button::from_icon_name("user-trash-symbolic");
             remove.add_css_class("flat");
             remove.set_tooltip_text(Some("Remove queued message"));
