@@ -435,6 +435,10 @@ pub(super) async fn frame(
                         )
                         .await?
                     }
+                    // Claude's to-do list is the turn's plan, updated in place.
+                    "tool_use" if str_at(block, "name") == "TodoWrite" => {
+                        emit(events, Event::Work(todo_plan(&block["input"]))).await?;
+                    }
                     "tool_use" => {
                         let work = tool_work(block, None);
                         if is_agent(block) {
@@ -563,6 +567,55 @@ fn is_agent(block: &Value) -> bool {
     matches!(str_at(block, "name"), "Agent" | "Task")
 }
 
+/// The turn's plan from TodoWrite's list, marked as Codex's plan is.
+fn todo_plan(input: &Value) -> Work {
+    let detail = values(&input["todos"])
+        .map(|todo| {
+            let mark = match str_at(todo, "status") {
+                "completed" => "✓",
+                "in_progress" => "→",
+                _ => "○",
+            };
+            format!("{mark} {}", str_at(todo, "content"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Work {
+        id: "turn-plan".into(),
+        title: "Plan".into(),
+        detail: clip(&detail, MAX_DETAIL),
+        running: false,
+        failed: false,
+        read: false,
+        changes: Vec::new(),
+        check: None,
+        parent: None,
+        agent: None,
+    }
+}
+
+/// The lines an Edit, MultiEdit or Write call takes out and puts in, as a diff.
+fn edit_diff(tool: &str, input: &Value) -> String {
+    let hunk = |old: &str, new: &str| {
+        let mut diff = String::from("@@\n");
+        for line in old.lines() {
+            diff.push_str(&format!("-{line}\n"));
+        }
+        for line in new.lines() {
+            diff.push_str(&format!("+{line}\n"));
+        }
+        diff
+    };
+    match tool {
+        "Edit" => hunk(str_at(input, "old_string"), str_at(input, "new_string")),
+        "MultiEdit" => values(&input["edits"])
+            .map(|edit| hunk(str_at(edit, "old_string"), str_at(edit, "new_string")))
+            .collect(),
+        "Write" => hunk("", str_at(input, "content")),
+        _ => String::new(),
+    }
+}
+
 fn tool_work(block: &Value, parent: Option<&str>) -> Work {
     let input = &block["input"];
     let tool = str_at(block, "name");
@@ -589,7 +642,7 @@ fn tool_work(block: &Value, parent: Option<&str>) -> Work {
             .map(|path| {
                 vec![Change {
                     path: path.into(),
-                    diff: String::new(),
+                    diff: clip(&edit_diff(tool, input), 8192),
                 }]
             })
             .unwrap_or_default(),
@@ -1074,6 +1127,30 @@ mod tests {
             }
         }
         assert_eq!(usage, [(21457, 200_000), (30000, 200_000)]);
+    }
+
+    #[test]
+    fn claude_todos_are_the_turns_plan() {
+        let input = json!({"todos":[{"content":"Read the code","status":"completed"},
+            {"content":"Fix the bug","status":"in_progress"},{"content":"Test it","status":"pending"}]});
+        let plan = todo_plan(&input);
+        assert_eq!(plan.id, "turn-plan");
+        assert_eq!(plan.detail, "✓ Read the code\n→ Fix the bug\n○ Test it");
+    }
+
+    #[test]
+    fn claude_edits_show_the_lines_they_change() {
+        let edit = json!({"old_string":"let a = 1;\nlet b = 2;","new_string":"let a = 3;"});
+        assert_eq!(
+            edit_diff("Edit", &edit),
+            "@@\n-let a = 1;\n-let b = 2;\n+let a = 3;\n"
+        );
+        let multi = json!({"edits":[{"old_string":"x","new_string":"y"},{"old_string":"","new_string":"z"}]});
+        assert_eq!(edit_diff("MultiEdit", &multi), "@@\n-x\n+y\n@@\n+z\n");
+        assert_eq!(
+            edit_diff("Write", &json!({"content":"one\ntwo"})),
+            "@@\n+one\n+two\n"
+        );
     }
 
     /// A turn's result reports what it read, cached input included, and wrote, and where it
