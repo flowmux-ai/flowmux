@@ -17,20 +17,18 @@ pub(super) struct Plan {
 }
 
 /// Plans a rewind to the `turn`th turn, counting turns from zero. `None` when there is no such
-/// turn.
-pub(super) fn plan(records: Vec<Record>, turn: usize) -> Option<Plan> {
-    let mut begun = 0;
-    let mut cut = None;
-    for (index, record) in records.iter().enumerate() {
-        if let Record::Begin { steer: false, .. } = record {
-            if begun == turn {
-                cut = Some(index);
-                break;
-            }
-            begun += 1;
-        }
-    }
-    let cut = cut?;
+/// turn. The chat can show a turn its history lacks, such as a message the Agent Host refused,
+/// so the turn is the saved one sent as `prompt` at or before that position.
+pub(super) fn plan(records: Vec<Record>, turn: usize, prompt: &str) -> Option<Plan> {
+    let starts: Vec<usize> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| matches!(record, Record::Begin { steer: false, .. }))
+        .map(|(index, _)| index)
+        .collect();
+    let cut = *starts[..starts.len().min(turn + 1)].iter().rev().find(
+        |index| matches!(&records[**index], Record::Begin { prompt: sent, .. } if sent == prompt),
+    )?;
     let Record::Begin { prompt, images, .. } = &records[cut] else {
         unreachable!("the cut is at a turn's start");
     };
@@ -61,6 +59,7 @@ mod tests {
             images: Vec::new(),
             steer,
             at: None,
+            own: false,
         }
     }
 
@@ -86,13 +85,17 @@ mod tests {
             begin("Third", false),
             finished("Interrupted", None),
         ];
-        let plan = plan(records.clone(), 1).unwrap();
+        let plan = plan(records.clone(), 1, "Second").unwrap();
         assert_eq!(plan.records.len(), 2);
         assert_eq!(plan.prompt.text, "Second");
         assert_eq!(plan.at.as_deref(), Some("m1"));
 
-        let first = super::plan(records.clone(), 0).unwrap();
+        let first = super::plan(records.clone(), 0, "First").unwrap();
         assert!(first.records.is_empty() && first.at.is_none());
-        assert!(super::plan(records, 4).is_none());
+        assert!(super::plan(records.clone(), 4, "Fifth").is_none());
+        // A refused message the history lacks shifts the chat's later turns by one.
+        let shifted = super::plan(records, 3, "Refused").unwrap();
+        assert_eq!(shifted.prompt.text, "Refused");
+        assert_eq!(shifted.records.len(), 5);
     }
 }

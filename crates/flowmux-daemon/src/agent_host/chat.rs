@@ -310,12 +310,14 @@ async fn run(
                         Some(Record::Begin {
                             prompt: message.text.clone(), images: Vec::new(), steer: false,
                             at: Some(chrono::Utc::now().timestamp_millis()),
+                            own: true,
                         })
                     }
                     Event::Rejected(_) if std::mem::take(&mut state.refused) => continue,
                     Event::Steered { message } => Some(Record::Begin {
                         prompt: message.text.clone(), images: message.images.clone(), steer: true,
                         at: Some(chrono::Utc::now().timestamp_millis()),
+                        own: false,
                     }),
                     Event::Prompt(prompt) => Some(Record::Prompt(prompt.clone())),
                     Event::PromptResolved { id, label, answers } => Some(Record::Resolved {
@@ -353,6 +355,7 @@ async fn run(
                         save(&mut store, &mut state, Record::Begin {
                             prompt: message.text.clone(), images: message.images.clone(), steer: false,
                             at: Some(chrono::Utc::now().timestamp_millis()),
+                            own: false,
                         })?;
                         state.started = Some(Instant::now());
                         state.settings = settings.clone();

@@ -64,6 +64,9 @@ pub struct Question {
     pub id: String,
     pub title: String,
     pub options: Vec<String>,
+    /// The answer is a secret, such as a password: typed hidden and never shown or saved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -90,6 +93,10 @@ pub enum Record {
         /// When the message was sent, in Unix milliseconds; absent in older histories.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<i64>,
+        /// The agent began this turn itself, such as to report a background agent; `prompt`
+        /// says why rather than holding a user's message.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        own: bool,
     },
     Text {
         id: String,
@@ -445,6 +452,7 @@ mod tests {
                 images: Vec::new(),
                 steer: false,
                 at: None,
+                own: false,
             },
             text("m:1", "Hel", true),
             text("m:1", "lo", true),
@@ -470,6 +478,7 @@ mod tests {
             images: Vec::new(),
             steer,
             at: None,
+            own: false,
         };
         assert_eq!(
             serde_json::to_string(&begin(false)).unwrap(),
@@ -490,6 +499,7 @@ mod tests {
             images: Vec::new(),
             steer: false,
             at: None,
+            own: false,
         };
         let mut store = Store::open_at(&path).unwrap();
         store
@@ -537,6 +547,7 @@ mod tests {
                         images: vec!["0123456789abcdef0123456789abcdef".into()],
                         steer: false,
                         at: None,
+                        own: false,
                     },
                     Record::Session {
                         native_id: "native-thread".into(),

@@ -297,6 +297,7 @@ mod tests {
             images: Vec::new(),
             steer: false,
             at: None,
+            own: false,
         };
         let turns = summarize(vec![
             begin("first"),

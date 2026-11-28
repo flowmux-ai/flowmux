@@ -202,6 +202,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 images: Vec::new(),
                 steer: false,
                 at: None,
+                own: false,
             },
             flowmux_state::chat_history::Record::Text {
                 id: "narrow".into(),
@@ -276,6 +277,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 images: Vec::new(),
                 steer: false,
                 at: None,
+                own: false,
             },
             flowmux_state::chat_history::Record::Text {
                 id: "answer".into(),
@@ -423,6 +425,21 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == "Read @mention-probe.md "
     })
     .await;
+    // A file written after the first listing shows once the list is older than a moment.
+    std::fs::write(root.join("mention-later.md"), "").unwrap();
+    glib::timeout_future(Duration::from_secs(11)).await;
+    composer.buffer().set_text("Read @mention-lat");
+    let later = || {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget.is_mapped()
+                && widget
+                    .downcast_ref::<gtk::ListBoxRow>()
+                    .and_then(|row| row.tooltip_text())
+                    .is_some_and(|tip| tip == "@mention-later.md")
+        })
+        .is_some()
+    };
+    wait_until("file written later listed", later).await;
     composer.buffer().set_text("");
     println!("MACOS_CHAT_FILE_MENTION_OK");
     // A copied or dropped image file attaches as an image, not as its path or icon.
@@ -532,6 +549,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             images: Vec::new(),
             steer: false,
             at: None,
+            own: false,
         }],
         busy: true,
         elapsed: Some(90),
@@ -627,6 +645,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             images: Vec::new(),
             steer: false,
             at: None,
+            own: false,
         });
         records.push(flowmux_state::chat_history::Record::Text {
             id: format!("t{n}"),
@@ -686,6 +705,34 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         settings: Settings::default(),
     });
     wait_for_paint(&chat.root).await;
+
+    // A turn Claude began itself shows its reason as a note, not as the user's message,
+    // and offers no Retry, which would send that note.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Began {
+        message: crate::ui::chat_runtime::Message {
+            text: "Claude continued".into(),
+            images: Vec::new(),
+        },
+    });
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Finished {
+        status: "Interrupted".into(),
+        detail: None,
+    });
+    assert!(find(chat.root.upcast_ref(), &|widget| {
+        widget.downcast_ref::<gtk::Label>().is_some_and(|label| {
+            label.label() == "Claude continued" && label.has_css_class("caption")
+        })
+    })
+    .is_some());
+    assert!(find_button(chat.root.upcast_ref(), "Retry").is_none());
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: Vec::new(),
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    println!("MACOS_CHAT_OWN_TURN_OK");
 
     // Cancel keeps the conversation and its agent.
     let dialog = open_new_conversation_prompt(controller, &chat.root).await;
@@ -857,6 +904,13 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     println!("MACOS_CHAT_NEW_CONVERSATION_CARRIES_QUEUE_OK");
 
     // A turn the agent could not finish offers Retry, which sends its message again.
+    // A message steered into the failed turn goes again with it.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Steered {
+        message: crate::ui::chat_runtime::Message {
+            text: "And this".into(),
+            images: Vec::new(),
+        },
+    });
     chat.handle_for_test(crate::ui::chat_runtime::Event::Finished {
         status: "Failed".into(),
         detail: Some("Smoke failure".into()),
@@ -867,7 +921,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         while let Some(widget) = stack.pop() {
             if widget
                 .downcast_ref::<gtk::Label>()
-                .is_some_and(|label| label.label() == "Second message")
+                .is_some_and(|label| label.label().starts_with("Second message"))
             {
                 count += 1;
             }
@@ -884,6 +938,18 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .expect("Retry on the failed turn")
         .emit_clicked();
     wait_until("message sent again", || prompts() > before).await;
+    // The steered message shows in the failed turn and again in the one sent anew.
+    let steered = std::cell::Cell::new(0);
+    let _ = find(chat.root.upcast_ref(), &|widget| {
+        if widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.label() == "And this")
+        {
+            steered.set(steered.get() + 1);
+        }
+        false
+    });
+    assert_eq!(steered.get(), 2);
     println!("MACOS_CHAT_RETRY_OK");
 
     // End the session so neither the agent nor the Agent Host outlives the smoke;
@@ -980,6 +1046,7 @@ async fn multiline_drag(
                 images: Vec::new(),
                 steer: false,
                 at: None,
+                own: false,
             },
             flowmux_state::chat_history::Record::Finished {
                 status: "Completed".into(),

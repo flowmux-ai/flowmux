@@ -489,7 +489,8 @@ impl Drop for Wire {
 
 enum Reply {
     Rpc(Vec<Value>),
-    CodexQuestions(Vec<String>),
+    /// Codex's question IDs, each with whether its answer is a secret.
+    CodexQuestions(Vec<(String, bool)>),
     Acp(Vec<String>),
     /// A tool's input, and the permission rules Claude suggests for allowing it from now on.
     Claude(Value, Option<Value>),
@@ -884,11 +885,12 @@ async fn respond(
         return Ok(());
     };
     let keys = match &pending.reply {
-        Reply::CodexQuestions(keys) | Reply::ClaudeQuestions(_, keys) => Some(keys),
+        Reply::CodexQuestions(keys) => Some(keys.len()),
+        Reply::ClaudeQuestions(_, keys) => Some(keys.len()),
         _ => None,
     };
     if keys.is_some_and(|keys| {
-        keys.len() != answers.len() || answers.iter().any(|value| value.trim().is_empty())
+        keys != answers.len() || answers.iter().any(|value| value.trim().is_empty())
     }) {
         emit(
             events,
@@ -901,12 +903,12 @@ async fn respond(
         Reply::Rpc(choices) => choices[selected].clone(),
         Reply::Acp(ids) => json!({"outcome":{"outcome":"selected","optionId":ids[selected]}}),
         Reply::CodexQuestions(ids) => {
-            let answers: serde_json::Map<_, _> = ids
+            let reply: serde_json::Map<_, _> = ids
                 .iter()
-                .cloned()
+                .map(|(id, _)| id.clone())
                 .zip(answers.iter().map(|answer| json!({"answers":[answer]})))
                 .collect();
-            json!({"answers":answers})
+            json!({"answers":reply})
         }
         Reply::Claude(..) | Reply::ClaudeQuestions(..) => {
             let response = match &pending.reply {
@@ -933,6 +935,21 @@ async fn respond(
     wire.write(json!({"jsonrpc":"2.0","id":pending.wire_id,"result":result}))
         .await?;
     let label = label.clone();
+    // A secret answer goes to the agent only; the chat shows and saves it hidden.
+    let answers = match &pending.reply {
+        Reply::CodexQuestions(ids) => answers
+            .into_iter()
+            .zip(ids)
+            .map(|(answer, (_, secret))| {
+                if *secret {
+                    "••••••".into()
+                } else {
+                    answer
+                }
+            })
+            .collect(),
+        _ => answers,
+    };
     turn.pending.remove(&id);
     emit(events, Event::PromptResolved { id, label, answers }).await
 }
