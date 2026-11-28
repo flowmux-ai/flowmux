@@ -553,6 +553,9 @@ pub enum GtkCommand {
     OpenUrlInBrowserTab {
         pane: PaneId,
         url: String,
+        /// Reuse a browser pane anywhere in the workspace, not only one to the right.
+        /// Chat links do; a terminal's keep the right-hand pane.
+        any_browser: bool,
     },
     /// Adopt a live engine-created popup retained by the GTK pane registry.
     OpenBrowserPopup {

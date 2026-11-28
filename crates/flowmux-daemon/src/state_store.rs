@@ -2020,6 +2020,15 @@ impl StateStore {
         None
     }
 
+    /// See [`Pane::find_browser_leaf_near`].
+    pub async fn find_browser_leaf_near(&self, from: PaneId) -> Option<PaneId> {
+        let s = self.inner.lock().await;
+        s.workspaces
+            .iter()
+            .flat_map(|ws| ws.surfaces.iter())
+            .find_map(|surface| surface.root_pane.find_browser_leaf_near(from))
+    }
+
     pub async fn add_browser_surface_to_pane(
         &self,
         pane: PaneId,
@@ -12043,6 +12052,32 @@ Do you want to continue?";
         let term = first_pane(&store.get_workspace(ws_id).await.unwrap());
 
         assert_eq!(store.find_right_sibling_browser_leaf(term).await, None);
+    }
+
+    /// A chat link reuses a browser pane anywhere in its workspace, not only one to its
+    /// right, and never the chat's own pane.
+    #[tokio::test]
+    async fn browser_near_a_pane_includes_one_to_its_left() {
+        let store = StateStore::new_lazy(State::default());
+        let ws_id = store
+            .create_workspace(Some("one".into()), std::path::PathBuf::from("/tmp/one"))
+            .await;
+        let first = first_pane(&store.get_workspace(ws_id).await.unwrap());
+        assert_eq!(store.find_browser_leaf_near(first).await, None);
+
+        // `browser | chat`: the browser sits left of the pane the link came from.
+        let (_, browser) = store
+            .split_pane_with_browser(first, SplitDirection::Vertical, "https://a".into())
+            .await
+            .unwrap();
+        let (_, chat) = store
+            .split_pane(browser, SplitDirection::Vertical)
+            .await
+            .unwrap();
+        assert_eq!(store.find_right_sibling_browser_leaf(chat).await, None);
+        assert_eq!(store.find_browser_leaf_near(chat).await, Some(browser));
+        // The browser pane's own link does not reuse itself.
+        assert_eq!(store.find_browser_leaf_near(browser).await, None);
     }
 
     /// After `flowmux browser open` once, the workspace looks like

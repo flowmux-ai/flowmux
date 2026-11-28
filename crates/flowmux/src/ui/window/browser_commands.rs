@@ -26,7 +26,20 @@ impl WindowController {
         // append a new tab there instead of creating a new
         // split. Falls back to a fresh vertical split when no
         // such right sibling exists.
-        if let Some(reuse_target) = self.store.find_right_sibling_browser_leaf(target).await {
+        let reuse = self.store.find_right_sibling_browser_leaf(target).await;
+        self.open_browser_in(target, reuse, url, direction).await
+    }
+
+    /// Opens `url` as a new tab of browser pane `reuse`, or in a split of `target` when
+    /// there is none or it has gone.
+    async fn open_browser_in(
+        &self,
+        target: PaneId,
+        reuse: Option<PaneId>,
+        url: String,
+        direction: SplitDirection,
+    ) -> Result<BrowserOpenOutcome, String> {
+        if let Some(reuse_target) = reuse {
             match self
                 .store
                 .add_browser_surface_to_pane(reuse_target, url.clone())
@@ -1002,11 +1015,20 @@ impl WindowController {
 
                 let _ = ack.send(self.open_browser_split(target, url, direction).await);
             }
-            GtkCommand::OpenUrlInBrowserTab { pane, url } => {
-                if let Err(error) = self
-                    .open_browser_split(pane, url, SplitDirection::Vertical)
-                    .await
-                {
+            GtkCommand::OpenUrlInBrowserTab {
+                pane,
+                url,
+                any_browser,
+            } => {
+                let opened = if any_browser {
+                    let reuse = self.store.find_browser_leaf_near(pane).await;
+                    self.open_browser_in(pane, reuse, url, SplitDirection::Vertical)
+                        .await
+                } else {
+                    self.open_browser_split(pane, url, SplitDirection::Vertical)
+                        .await
+                };
+                if let Err(error) = opened {
                     self.clipboard_toast.show_with_message(&error);
                 }
             }

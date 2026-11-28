@@ -456,6 +456,76 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     }
     println!("MACOS_CHAT_AGENT_VIEW_OK");
 
+    // A background agent outlives the turn that started it: its row stays in view when the
+    // turn folds, and the agents pill counts it until it ends.
+    {
+        use crate::ui::chat_runtime::Event;
+        use flowmux_state::chat_history::{Subagent, Work};
+        let background = |running: bool| Work {
+            id: "bg".into(),
+            title: "Agent · Slow research".into(),
+            detail: String::new(),
+            running,
+            failed: false,
+            read: false,
+            changes: Vec::new(),
+            check: None,
+            parent: None,
+            agent: Some(Box::new(Subagent {
+                kind: "general-purpose".into(),
+                background: true,
+                report: if running {
+                    String::new()
+                } else {
+                    "Done.".into()
+                },
+                ..Subagent::default()
+            })),
+        };
+        chat.handle_for_test(Event::Began {
+            message: crate::ui::chat_runtime::Message {
+                text: "Research in the background".into(),
+                ..Default::default()
+            },
+        });
+        chat.handle_for_test(Event::Work(background(true)));
+        chat.handle_for_test(Event::Finished {
+            status: "Completed".into(),
+            detail: None,
+        });
+        let row = || {
+            find(chat.root.upcast_ref(), &|widget| {
+                widget.downcast_ref::<gtk::Label>().is_some_and(|label| {
+                    label.label().starts_with("Agent · Slow research · Working")
+                })
+            })
+        };
+        wait_until("background agent row stays in view", || {
+            row().is_some_and(|row| row.is_mapped())
+        })
+        .await;
+        let pill = find(chat.root.upcast_ref(), &|widget| {
+            widget.tooltip_text().as_deref() == Some("Show running subagents")
+        })
+        .and_downcast::<gtk::MenuButton>()
+        .expect("agents pill");
+        wait_until("agents pill counts it", || {
+            pill.is_mapped() && pill.label().as_deref() == Some("1 subagent working")
+        })
+        .await;
+        pill.popup();
+        let popover = pill.popover().expect("agents list");
+        wait_until("agents list offers open and stop", || {
+            find_button(popover.upcast_ref(), "Open").is_some()
+                && find_button(popover.upcast_ref(), "Stop").is_some()
+        })
+        .await;
+        pill.popdown();
+        chat.handle_for_test(Event::Work(background(false)));
+        wait_until("agents pill leaves when it ends", || !pill.is_visible()).await;
+    }
+    println!("MACOS_CHAT_BACKGROUND_AGENT_VISIBLE_OK");
+
     // Find marks every match in the conversation and steps through them.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: vec![
@@ -1098,6 +1168,35 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_SESSION_ID_OK");
+
+    // A secondary click on the conversation offers a terminal's pane actions too.
+    let labels = chat.pane_menu_labels_for_test();
+    for label in [
+        "Paste",
+        "View session flow",
+        "Split Right",
+        "Split Down",
+        "Copy path",
+        "Copy session ID",
+        "Close Pane",
+    ] {
+        assert!(
+            labels.iter().any(|item| item == label),
+            "{label} in {labels:?}"
+        );
+    }
+    assert!(chat.root.activate_action("pane.copy-path", None).is_ok());
+    let cwd = root.to_string_lossy().into_owned();
+    wait_for_pasteboard("chat path on the pasteboard", |text| {
+        text == Some(cwd.as_str())
+    })
+    .await;
+    assert!(chat.root.activate_action("pane.copy-session", None).is_ok());
+    wait_for_pasteboard("chat session ID from the menu", |text| {
+        text == Some("0b6f1c9e-session")
+    })
+    .await;
+    println!("MACOS_CHAT_PANE_MENU_OK");
 
     // Cmd+C and Cmd+V run the window's Copy and Paste shortcuts before the chat
     // sees the keys; they must act on the chat, not on a hidden terminal.
@@ -2165,6 +2264,68 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_HAND_OFF_OK");
+
+    // A web link in an answer opens in Flowmux's browser: in a new split beside the chat
+    // first, then as another tab of that browser pane.
+    let records: serde_json::Value = serde_json::json!([
+        {"type":"begin","prompt":"Where are the docs?"},
+        {"type":"text","id":"links","kind":"answer","append":false,
+            "text":"See [the guide](https://example.com/guide) and [the API](https://example.com/api)."},
+        {"type":"finished","status":"Completed","detail":null,"elapsed":1}
+    ]);
+    handed.handle_for_test(
+        serde_json::from_value(serde_json::json!({"Attached":{"records":records,"busy":false,
+            "elapsed":null,"native_id":null,"settings":serde_json::to_value(Settings::default()).unwrap()}}))
+        .unwrap(),
+    );
+    let link = || {
+        find(handed.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.label().contains("https://example.com/guide"))
+        })
+        .and_downcast::<gtk::Label>()
+    };
+    wait_until("answer with links shown", || link().is_some()).await;
+    let browsers = || {
+        let registry = controller.pane_registry.borrow();
+        let tabs = registry.browsers.len();
+        let panes: std::collections::HashSet<_> = registry
+            .browsers
+            .keys()
+            .filter_map(|surface| registry.pane_for_surface(*surface))
+            .collect();
+        (tabs, panes)
+    };
+    let (tabs, panes) = browsers();
+    assert!(panes.is_empty(), "no browser pane before the first link");
+    assert!(link()
+        .unwrap()
+        .emit_by_name::<bool>("activate-link", &[&"https://example.com/guide"]));
+    wait_until("first link opens a browser split", || {
+        let (now, panes) = browsers();
+        now == tabs + 1 && panes.len() == 1
+    })
+    .await;
+    let (_, opened) = browsers();
+    let chat_pane = {
+        let registry = controller.pane_registry.borrow();
+        registry
+            .chats
+            .iter()
+            .find(|(_, chat)| chat.root == handed.root)
+            .and_then(|(surface, _)| registry.pane_for_surface(*surface))
+    };
+    assert!(chat_pane.is_some_and(|chat| !opened.contains(&chat)));
+    assert!(link()
+        .unwrap()
+        .emit_by_name::<bool>("activate-link", &[&"https://example.com/api"]));
+    wait_until("second link reuses that browser pane", || {
+        let (now, panes) = browsers();
+        now == tabs + 2 && panes == opened
+    })
+    .await;
+    println!("MACOS_CHAT_LINK_OPENS_IN_BROWSER_OK");
 }
 
 /// A native drag from the first to the last line of a prompt selects every line.

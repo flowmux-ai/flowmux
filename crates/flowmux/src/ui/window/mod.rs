@@ -10207,6 +10207,7 @@ mod tests {
                 .dispatch(GtkCommand::OpenUrlInBrowserTab {
                     pane,
                     url: url.into(),
+                    any_browser: false,
                 })
                 .await;
             let target = controller

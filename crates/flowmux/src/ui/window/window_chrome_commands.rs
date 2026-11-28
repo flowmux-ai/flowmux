@@ -244,13 +244,23 @@ impl WindowController {
                 }
             }
             GtkCommand::CopySurfaceSessionId { pane, surface } => {
-                let session_id = self
-                    .store
-                    .located_agent_presence(surface)
-                    .await
-                    .filter(|agent| agent.pane == pane)
-                    .and_then(|agent| agent.presence.session_id)
-                    .filter(|id| !id.trim().is_empty());
+                // A chat keeps its agent's session ID itself.
+                let chat = self
+                    .pane_registry
+                    .borrow()
+                    .chats
+                    .get(&surface)
+                    .map(|chat| chat.native_session_id());
+                let session_id = match chat {
+                    Some(id) => id,
+                    None => self
+                        .store
+                        .located_agent_presence(surface)
+                        .await
+                        .filter(|agent| agent.pane == pane)
+                        .and_then(|agent| agent.presence.session_id),
+                }
+                .filter(|id| !id.trim().is_empty());
                 match session_id {
                     Some(id) => {
                         self.window.clipboard().set_text(&id);

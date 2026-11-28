@@ -21,12 +21,15 @@ mod tex;
 mod viewer;
 
 type OpenFile = dyn Fn(&str);
+type OpenLink = dyn Fn(&str);
 type Respond = dyn Fn(String, usize, Vec<String>) -> bool;
 type StopAgent = dyn Fn(&str);
 type Rewind = dyn Fn(usize);
 type Retry = dyn Fn(Message);
 
 const PAGE: usize = 24;
+/// Marks a tool run holding a subagent, which stays visible when its turn folds.
+const AGENT_GROUP: &str = "flowmux-chat-agents";
 /// Rewind to here stays built but is not offered for now; Fork from here still is.
 const OFFER_REWIND: bool = false;
 const RAIL_LIMIT: usize = 20;
@@ -37,6 +40,8 @@ const TEXT_LIMIT: usize = 192 * 1024;
 pub(super) struct Transcript {
     pub root: gtk::Box,
     pub outline: gtk::MenuButton,
+    /// What a secondary click on the conversation offers for its pane, below Copy.
+    pub pane_menu: gtk::gio::Menu,
     view: Rc<View>,
     find: Rc<find::Find>,
 }
@@ -50,6 +55,10 @@ struct View {
     scroller: gtk::ScrolledWindow,
     older: gtk::Button,
     latest: gtk::Button,
+    /// Lists the subagents that run, wherever their rows are; background ones outlive
+    /// the turn that folded them away.
+    agents: gtk::MenuButton,
+    agents_list: gtk::Box,
     rail: gtk::Box,
     rail_preview: gtk::Label,
     rail_fade: RefCell<Option<glib::SourceId>>,
@@ -67,6 +76,7 @@ struct View {
     defer_below: Cell<usize>,
     rail_buttons: RefCell<Vec<(usize, gtk::Button)>>,
     open_file: RefCell<Rc<OpenFile>>,
+    open_link: RefCell<Rc<OpenLink>>,
     respond: RefCell<Rc<Respond>>,
     stop_agent: RefCell<Rc<StopAgent>>,
     rewind: RefCell<Rc<Rewind>>,
@@ -203,12 +213,38 @@ const FILE_LINK: &str = "flowmux-file:";
 fn text_label(text: &str) -> gtk::Label {
     let label = label(text);
     label.set_selectable(true);
-    label.connect_activate_link(|label, uri| match uri.strip_prefix(FILE_LINK) {
-        Some(path) => {
+    // Whether the press that activates a link held Ctrl, or Cmd on macOS.
+    let system_browser = Rc::new(Cell::new(false));
+    let press = gtk::GestureClick::new();
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let held = system_browser.clone();
+    press.connect_pressed(move |press, _, _, _| {
+        held.set(
+            press.current_event_state().intersects(
+                gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::META_MASK,
+            ),
+        );
+    });
+    label.add_controller(press);
+    label.connect_activate_link(move |label, uri| {
+        let system = system_browser.replace(false);
+        if let Some(path) = uri.strip_prefix(FILE_LINK) {
             let _ = label.activate_action("chat.open-file", Some(&path.to_variant()));
-            glib::Propagation::Stop
+            return glib::Propagation::Stop;
         }
-        None => glib::Propagation::Proceed,
+        // A web link opens in Flowmux's browser; Ctrl+click, or Cmd+click on macOS, opens it
+        // in the system browser. Outside the conversation, such as in an agent's full view,
+        // the system browser opens it.
+        let web = uri.starts_with("https://") || uri.starts_with("http://");
+        if web
+            && !system
+            && label
+                .activate_action("chat.open-link", Some(&uri.to_variant()))
+                .is_ok()
+        {
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
     });
     label
 }
@@ -486,7 +522,8 @@ impl Transcript {
             .overlay_scrolling(false)
             .build();
         let quote: selection::Quote = Rc::new(RefCell::new(Rc::new(|_: &str| {})));
-        selection::attach(&scroller, &history, quote.clone());
+        let pane_menu = gtk::gio::Menu::new();
+        selection::attach(&scroller, &history, quote.clone(), &pane_menu);
         let latest = gtk::Button::from_icon_name("go-bottom-symbolic");
         latest.add_css_class("circular");
         latest.set_tooltip_text(Some("Jump to latest"));
@@ -496,9 +533,28 @@ impl Transcript {
         latest.set_margin_end(10);
         latest.set_margin_bottom(8);
         latest.set_visible(false);
+        let agents_list = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        agents_list.set_margin_start(6);
+        agents_list.set_margin_end(6);
+        agents_list.set_margin_top(6);
+        agents_list.set_margin_bottom(6);
+        let agents_popover = gtk::Popover::new();
+        agents_popover.set_child(Some(&agents_list));
+        let agents = gtk::MenuButton::builder()
+            .popover(&agents_popover)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::End)
+            .margin_start(10)
+            .margin_bottom(8)
+            .visible(false)
+            .build();
+        agents.add_css_class("pill");
+        agents.add_css_class("osd");
+        agents.set_tooltip_text(Some("Show running subagents"));
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&scroller));
         overlay.add_overlay(&latest);
+        overlay.add_overlay(&agents);
         let rail_preview = label("");
         rail_preview.add_css_class("flowmux-chat-rail-preview");
         rail_preview.set_halign(gtk::Align::End);
@@ -561,6 +617,8 @@ impl Transcript {
             scroller,
             older,
             latest,
+            agents,
+            agents_list,
             rail,
             rail_preview,
             rail_fade: RefCell::new(None),
@@ -577,6 +635,7 @@ impl Transcript {
             defer_below: Cell::new(0),
             rail_buttons: RefCell::new(Vec::new()),
             open_file: RefCell::new(Rc::new(|_| {})),
+            open_link: RefCell::new(Rc::new(|_| {})),
             respond: RefCell::new(Rc::new(|_, _, _| false)),
             stop_agent: RefCell::new(Rc::new(|_| {})),
             rewind: RefCell::new(Rc::new(|_| {})),
@@ -595,6 +654,18 @@ impl Transcript {
                 view.schedule_adjustment();
             }
         });
+        // The running agents' list is drawn fresh each time it opens.
+        if let Some(popover) = view.agents.popover() {
+            let weak = Rc::downgrade(&view);
+            popover.connect_show(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    while let Some(child) = view.agents_list.first_child() {
+                        view.agents_list.remove(&child);
+                    }
+                    view.refresh_agents();
+                }
+            });
+        }
         // File links in answers open through the chat's own file handler.
         let actions = gtk::gio::SimpleActionGroup::new();
         let open = gtk::gio::SimpleAction::new("open-file", Some(glib::VariantTy::STRING));
@@ -607,6 +678,17 @@ impl Transcript {
             }
         });
         actions.add_action(&open);
+        let link = gtk::gio::SimpleAction::new("open-link", Some(glib::VariantTy::STRING));
+        let weak = Rc::downgrade(&view);
+        link.connect_activate(move |_, url| {
+            if let (Some(view), Some(url)) =
+                (weak.upgrade(), url.and_then(|url| url.get::<String>()))
+            {
+                let open_link = view.open_link.borrow().clone();
+                open_link(&url);
+            }
+        });
+        actions.add_action(&link);
         let stop = gtk::gio::SimpleAction::new("stop-agent", Some(glib::VariantTy::STRING));
         let weak = Rc::downgrade(&view);
         stop.connect_activate(move |_, id| {
@@ -793,6 +875,7 @@ impl Transcript {
         Self {
             root,
             outline,
+            pane_menu,
             view,
             find,
         }
@@ -800,6 +883,10 @@ impl Transcript {
 
     pub fn set_open_file(&self, callback: impl Fn(&str) + 'static) {
         *self.view.open_file.borrow_mut() = Rc::new(callback);
+    }
+
+    pub fn set_open_link(&self, callback: impl Fn(&str) + 'static) {
+        *self.view.open_link.borrow_mut() = Rc::new(callback);
     }
 
     pub fn set_respond(&self, callback: impl Fn(String, usize, Vec<String>) -> bool + 'static) {
@@ -1283,6 +1370,9 @@ impl Transcript {
                 .as_ref()
                 .map(|_| Box::new(agent_parts(&work.id, &children)));
             if let Some(parts) = &agent {
+                // A subagent shows what it does and said without a click, as Orca's roster
+                // rows do; its prompt and steps stay folded.
+                root.set_expanded(true);
                 body.set_margin_start(12);
                 for part in [
                     parts.activity.upcast_ref::<gtk::Widget>(),
@@ -1341,7 +1431,16 @@ impl Transcript {
                 turn.entries.append(&root);
                 None
             } else {
-                Some(turn.attach(&key, &root))
+                let index = turn.attach(&key, &root);
+                // Subagents stay in view when the turn folds its other steps away.
+                if let (true, Some(group)) = (work.agent.is_some(), &turn.runs[index].group) {
+                    if !group.has_css_class(AGENT_GROUP) {
+                        group.add_css_class(AGENT_GROUP);
+                        group.set_visible(true);
+                        group.set_expanded(true);
+                    }
+                }
+                Some(index)
             };
             turn.rows.insert(
                 key.clone(),
@@ -1400,6 +1499,7 @@ impl Transcript {
         drop(turns);
         let touched: Vec<_> = touched_keys.iter().flatten().map(String::as_str).collect();
         agent_view::changed(&self.view, &touched);
+        self.view.refresh_agents();
         if clock {
             self.view.start_agent_clock();
         }
@@ -1956,6 +2056,11 @@ impl Turn {
                     .insert_child_after(&group, first.root.prev_sibling().as_ref());
                 self.entries.remove(&first.root);
                 contents.append(&first.root);
+                if first.agent.is_some() {
+                    group.add_css_class(AGENT_GROUP);
+                    group.set_visible(true);
+                    group.set_expanded(true);
+                }
                 if first.work.failed {
                     group.add_css_class("error");
                     group.set_expanded(true);
@@ -2020,7 +2125,9 @@ impl Turn {
 
     fn show_process(&self) {
         for group in self.runs.iter().filter_map(|run| run.group.as_ref()) {
-            group.set_visible(self.open.get() || group.has_css_class("error"));
+            group.set_visible(
+                self.open.get() || group.has_css_class("error") || group.has_css_class(AGENT_GROUP),
+            );
         }
         let last = self.final_answer().map(|(key, _)| key.to_owned());
         for (key, row) in &self.rows {
@@ -2035,9 +2142,9 @@ impl Turn {
                     row.root
                         .set_visible(self.open.get() || last.as_deref() == Some(key.as_str()))
                 }
-                Row::Work(row) => row
-                    .root
-                    .set_visible(self.open.get() || row.work.failed || row.inside),
+                Row::Work(row) => row.root.set_visible(
+                    self.open.get() || row.work.failed || row.inside || row.agent.is_some(),
+                ),
                 _ => {}
             }
         }
@@ -2106,7 +2213,7 @@ impl WorkRow {
         // Tool output can hold NUL bytes, which GTK strings cannot.
         self.detail.set_label(&self.work.detail.replace('\0', ""));
         self.root
-            .set_visible(visible || self.work.failed || self.inside);
+            .set_visible(visible || self.work.failed || self.inside || self.agent.is_some());
         if self.work.failed {
             self.root.add_css_class("error");
             if let Some(group) = group {
@@ -2115,7 +2222,9 @@ impl WorkRow {
             }
         }
         if let Some(group) = group {
-            group.set_visible(visible || group.has_css_class("error"));
+            group.set_visible(
+                visible || group.has_css_class("error") || group.has_css_class(AGENT_GROUP),
+            );
         }
     }
 }
@@ -2139,6 +2248,7 @@ fn agent_parts(id: &str, children: &gtk::Box) -> AgentParts {
     facts.add_css_class("dim-label");
     facts.add_css_class("caption");
     let stop = gtk::Button::with_label("Stop agent");
+    stop.add_css_class("flat");
     stop.set_tooltip_text(Some("Stop this agent"));
     stop.set_action_name(Some("chat.stop-agent"));
     stop.set_action_target_value(Some(&id.to_variant()));
@@ -2147,6 +2257,7 @@ fn agent_parts(id: &str, children: &gtk::Box) -> AgentParts {
         button.set_label("Stopping…");
     });
     let open = gtk::Button::with_label("Open agent");
+    open.add_css_class("flat");
     open.set_tooltip_text(Some("Show everything this agent said and did"));
     open.set_action_name(Some("chat.open-agent"));
     open.set_action_target_value(Some(&format!("work:{id}").to_variant()));
@@ -2201,7 +2312,8 @@ impl AgentParts {
                 self.report.remove(&child);
             }
             if !report.is_empty() {
-                self.report.append(&markdown::message(&report, base));
+                self.report
+                    .append(&markdown::message(&row_summary(&report), base));
             }
             self.report.set_visible(!report.is_empty());
             *self.shown_report.borrow_mut() = Some(report);
@@ -2236,6 +2348,18 @@ impl AgentParts {
         self.prompt_text.set_label(&agent.prompt.replace('\0', ""));
         self.prompt.set_visible(!agent.prompt.trim().is_empty());
     }
+}
+
+/// The start of a reply, for its row; the agent's full view shows all of it.
+fn row_summary(report: &str) -> String {
+    const LINES: usize = 8;
+    let mut lines = report.lines();
+    let mut summary: Vec<_> = lines.by_ref().take(LINES).collect();
+    let more = lines.next().is_some();
+    if more {
+        summary.push("…");
+    }
+    summary.join("\n")
 }
 
 fn agent_state(work: &Work) -> &'static str {
@@ -2393,6 +2517,67 @@ fn run_title(works: &[&Work]) -> String {
 }
 
 impl View {
+    /// Shows how many subagents run, and lists them to open or stop.
+    fn refresh_agents(&self) {
+        let turns = self.turns.borrow();
+        let running: Vec<_> = turns
+            .iter()
+            .flat_map(|turn| turn.rows.iter())
+            .filter_map(|(key, row)| match row {
+                Row::Work(row) if row.agent.is_some() && row.work.running => Some((key, row)),
+                _ => None,
+            })
+            .collect();
+        let count = running.len();
+        self.agents.set_visible(count > 0);
+        // Room under the conversation so the pill does not cover its last rows.
+        self.history
+            .set_margin_bottom(if count > 0 { 56 } else { 12 });
+        if count == 0 {
+            self.agents.popdown();
+            return;
+        }
+        let noun = if count == 1 { "subagent" } else { "subagents" };
+        self.agents.set_label(&format!("{count} {noun} working"));
+        if !self.agents.is_active() && self.agents_list.first_child().is_some() {
+            return;
+        }
+        while let Some(child) = self.agents_list.first_child() {
+            self.agents_list.remove(&child);
+        }
+        for (key, row) in running {
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let title = label(&row.title());
+            title.set_hexpand(true);
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            title.set_max_width_chars(48);
+            if row.work.parent.is_some() {
+                title.set_margin_start(16);
+            }
+            line.append(&title);
+            let open = gtk::Button::with_label("Open");
+            open.add_css_class("flat");
+            open.set_tooltip_text(Some("Show everything this agent said and did"));
+            open.set_action_name(Some("chat.open-agent"));
+            open.set_action_target_value(Some(&key.to_variant()));
+            line.append(&open);
+            if row
+                .work
+                .agent
+                .as_ref()
+                .is_some_and(|agent| agent.background || agent.stoppable)
+            {
+                let stop = gtk::Button::with_label("Stop");
+                stop.add_css_class("flat");
+                stop.set_tooltip_text(Some("Stop this agent"));
+                stop.set_action_name(Some("chat.stop-agent"));
+                stop.set_action_target_value(Some(&row.work.id.to_variant()));
+                line.append(&stop);
+            }
+            self.agents_list.append(&line);
+        }
+    }
+
     /// Counts running subagents' elapsed time up until none runs.
     fn start_agent_clock(self: &Rc<Self>) {
         if self.agent_clock.replace(true) {
@@ -2420,6 +2605,7 @@ impl View {
                 }
             }
             agent_view::tick(&view);
+            view.refresh_agents();
             view.agent_clock.set(running);
             if running {
                 glib::ControlFlow::Continue

@@ -1880,6 +1880,15 @@ impl Pane {
             _ => None,
         }
     }
+
+    /// The browser pane a link from `from` opens in: the one to its right, else any other
+    /// pane of this tree holding a browser. `None` when `from` is elsewhere or no other pane
+    /// holds one; `from`'s own browser tab is never chosen, since it would hide `from`.
+    pub fn find_browser_leaf_near(&self, from: PaneId) -> Option<PaneId> {
+        self.find_leaf_content(from)?;
+        self.find_right_sibling_browser_leaf(from)
+            .or_else(|| other_browser_leaf_in(self, from))
+    }
 }
 
 fn add_surface_to_leaf_descend(
@@ -1989,6 +1998,17 @@ fn first_browser_leaf_in(node: &Pane) -> Option<PaneId> {
         }
         Pane::Split { first, second, .. } => {
             first_browser_leaf_in(first).or_else(|| first_browser_leaf_in(second))
+        }
+    }
+}
+
+fn other_browser_leaf_in(node: &Pane, except: PaneId) -> Option<PaneId> {
+    match node {
+        Pane::Leaf { id, content } => {
+            (*id != except && content_has_browser(content)).then_some(*id)
+        }
+        Pane::Split { first, second, .. } => {
+            other_browser_leaf_in(first, except).or_else(|| other_browser_leaf_in(second, except))
         }
     }
 }

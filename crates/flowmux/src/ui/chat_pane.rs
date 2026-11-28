@@ -192,6 +192,8 @@ pub(crate) struct ChatPane {
 
 struct ChatUi {
     pane: Cell<PaneId>,
+    /// The tab showing this chat, which can differ from its history when it moves.
+    surface: Cell<SurfaceId>,
     history_id: SurfaceId,
     loading_history: Cell<bool>,
     resume_pending: Cell<bool>,
@@ -498,6 +500,7 @@ impl ChatPane {
 
         let ui = Rc::new(ChatUi {
             pane: Cell::new(pane),
+            surface: Cell::new(history_id),
             history_id,
             loading_history: Cell::new(true),
             resume_pending: Cell::new(false),
@@ -569,6 +572,13 @@ impl ChatPane {
             }
         });
         root.add_controller(focus);
+        let link = callbacks.on_chat_open_link.clone();
+        let weak = Rc::downgrade(&ui);
+        ui.transcript.set_open_link(move |url| {
+            if let Some(ui) = weak.upgrade() {
+                (link.borrow_mut())(ui.pane.get(), url.to_owned());
+            }
+        });
         let file = callbacks.on_chat_open_file.clone();
         let weak = Rc::downgrade(&ui);
         ui.transcript.set_open_file(move |target| {
@@ -726,6 +736,85 @@ impl ChatPane {
                 ui.refresh_queue();
             }
         });
+        // A secondary click on the conversation offers what a terminal's menu offers.
+        {
+            let actions = gtk::gio::SimpleActionGroup::new();
+            let pane_action = |name: &str, run: Box<dyn Fn(&ChatUi)>| {
+                let action = gtk::gio::SimpleAction::new(name, None);
+                let weak = Rc::downgrade(&ui);
+                action.connect_activate(move |_, _| {
+                    if let Some(ui) = weak.upgrade() {
+                        run(&ui);
+                    }
+                });
+                actions.add_action(&action);
+            };
+            let menu = &ui.transcript.pane_menu;
+            pane_action(
+                "paste",
+                Box::new(|ui| {
+                    ui.composer.grab_focus();
+                    let _ = ui.composer.activate_action("clipboard.paste", None);
+                }),
+            );
+            menu.append(Some("Paste"), Some("pane.paste"));
+            if matches!(ui.provider, Some(Provider::Claude | Provider::Codex)) {
+                pane_action(
+                    "fork",
+                    Box::new(|ui| {
+                        if ui.fork.is_sensitive() {
+                            ui.fork_conversation();
+                        } else {
+                            ui.show_notice("This chat can fork once it has a conversation.");
+                        }
+                    }),
+                );
+                menu.append(Some("Fork conversation"), Some("pane.fork"));
+            }
+            let flow = callbacks.on_view_session_flow.clone();
+            pane_action(
+                "flow",
+                Box::new(move |ui| (flow.borrow_mut())(ui.pane.get())),
+            );
+            menu.append(Some("View session flow"), Some("pane.flow"));
+            let splits = gtk::gio::Menu::new();
+            let right = callbacks.on_split_right.clone();
+            pane_action(
+                "split-right",
+                Box::new(move |ui| (right.borrow_mut())(ui.pane.get())),
+            );
+            splits.append(Some("Split Right"), Some("pane.split-right"));
+            let down = callbacks.on_split_down.clone();
+            pane_action(
+                "split-down",
+                Box::new(move |ui| (down.borrow_mut())(ui.pane.get())),
+            );
+            splits.append(Some("Split Down"), Some("pane.split-down"));
+            menu.append_section(None, &splits);
+            let copies = gtk::gio::Menu::new();
+            let path = callbacks.on_copy_surface_text.clone();
+            pane_action(
+                "copy-path",
+                Box::new(move |ui| (path.borrow_mut())(ui.pane.get(), ui.surface.get())),
+            );
+            copies.append(Some("Copy path"), Some("pane.copy-path"));
+            let session = callbacks.on_copy_surface_session_id.clone();
+            pane_action(
+                "copy-session",
+                Box::new(move |ui| (session.borrow_mut())(ui.pane.get(), ui.surface.get())),
+            );
+            copies.append(Some("Copy session ID"), Some("pane.copy-session"));
+            menu.append_section(None, &copies);
+            let closing = gtk::gio::Menu::new();
+            let close = callbacks.on_close_pane.clone();
+            pane_action(
+                "close",
+                Box::new(move |ui| (close.borrow_mut())(ui.pane.get())),
+            );
+            closing.append(Some("Close Pane"), Some("pane.close"));
+            menu.append_section(None, &closing);
+            root.insert_action_group("pane", Some(&actions));
+        }
         let weak = Rc::downgrade(&ui);
         ui.dock.show.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
@@ -1164,6 +1253,15 @@ impl ChatPane {
 
     pub fn set_pane_id(&self, pane: PaneId) {
         self.ui.pane.set(pane);
+    }
+
+    pub fn set_surface_id(&self, surface: SurfaceId) {
+        self.ui.surface.set(surface);
+    }
+
+    /// The agent's ID for this conversation, once it has one.
+    pub fn native_session_id(&self) -> Option<String> {
+        self.ui.native_id.borrow().clone()
     }
     pub fn cwd(&self) -> &Path {
         &self.ui.cwd
@@ -3298,6 +3396,7 @@ mod tests {
             title: "Approve?".into(),
             detail: String::new(),
             choices: vec!["Approve".into()],
+            markdown: false,
             questions: Vec::new(),
         }));
         assert_eq!(
