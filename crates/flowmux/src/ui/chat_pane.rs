@@ -2723,7 +2723,7 @@ impl ChatUi {
                 append,
                 parent: None,
             } => self.transcript.text(id, kind, text, append),
-            Event::Work(work) => self.transcript.work(work),
+            Event::Work(work) | Event::Output(work) => self.transcript.work(work),
             Event::Began { message } if !self.busy.get() => {
                 self.busy.set(true);
                 self.transcript.begin_own(message);

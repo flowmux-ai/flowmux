@@ -218,6 +218,8 @@ pub enum Event {
         parent: Option<String>,
     },
     Work(Work),
+    /// A running row's latest output, shown as it comes; its start and end are saved as Work.
+    Output(Work),
     Prompt(Prompt),
     PromptResolved {
         id: String,
@@ -594,6 +596,8 @@ struct Session {
     background: HashSet<String>,
     /// Claude's task IDs of running agents, by their Agent call, to stop one.
     agent_tasks: HashMap<String, String>,
+    /// Claude's shells running in the background, by their Bash call.
+    shells: HashMap<String, claude::Shell>,
     /// Codex subagent threads, each with the row of the call that started it.
     agent_threads: HashMap<String, String>,
     /// The running turn of each Codex subagent, by its row, to stop it: thread and turn IDs.
@@ -623,6 +627,7 @@ impl Session {
             subagents: HashMap::new(),
             background: HashSet::new(),
             agent_tasks: HashMap::new(),
+            shells: HashMap::new(),
             agent_threads: HashMap::new(),
             agent_turns: HashMap::new(),
             notified: Vec::new(),
@@ -774,6 +779,10 @@ async fn run(
     }
     let mut has_sent = false;
     let mut reported_id = String::new();
+    // ponytail: each change of a shell's output is saved with its row; a longer interval
+    // keeps a long build's history small.
+    let mut shell_output = tokio::time::interval(Duration::from_secs(5));
+    shell_output.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let stop_deadline = session.active.as_ref().and_then(|turn| turn.stop_deadline);
         tokio::select! {
@@ -784,9 +793,15 @@ async fn run(
                     None => std::future::pending().await,
                 }
             } => bail!("The agent did not stop in time. Its chat connection was closed."),
+            _ = shell_output.tick(), if !session.shells.is_empty() => {
+                claude::shell_output(&mut session, events).await?;
+            }
             next = input.recv() => {
                 match next {
-                    Err(_) | Ok(Input::End) => return Ok(()),
+                    Err(_) | Ok(Input::End) => {
+                        let _ = claude::end_shells(&mut session, events, "Ended with the chat.").await;
+                        return Ok(());
+                    }
                     Ok(Input::Send { message, settings }) if session.active.is_none() => {
                         if !session.accepts_settings(&settings) {
                             emit(events, Event::Rejected("The selected chat settings are unavailable. Review them and try again.".into())).await?;
@@ -915,7 +930,10 @@ async fn run(
                 }
             }
             frame = wire.read() => {
-                let Some(frame) = frame? else { bail!("The agent session ended."); };
+                let Some(frame) = frame? else {
+                    let _ = claude::end_shells(&mut session, events, "Ended with the agent session.").await;
+                    bail!("The agent session ended.");
+                };
                 session.input_pending = !input.is_empty();
                 match provider {
                     Provider::Codex => codex::frame(&mut wire, &mut session, events, &frame).await?,
@@ -1103,6 +1121,9 @@ async fn settle(
             },
         )
         .await?;
+        for work in claude::shell_rows(session) {
+            emit(events, Event::Work(work)).await?;
+        }
     }
     Ok(())
 }
@@ -1526,6 +1547,95 @@ mod tests {
             }
         }
         assert_eq!(std::fs::read_to_string(&note).unwrap().trim(), "v1");
+        let _ = input.send(Input::End).await;
+    }
+
+    /// A background shell's row runs past its turn, shows its output, and ends with it.
+    #[tokio::test]
+    #[ignore = "runs the installed Claude CLI and its account"]
+    async fn live_claude_shows_a_background_shell_until_it_ends() {
+        let program = PathBuf::from(
+            String::from_utf8(
+                std::process::Command::new("sh")
+                    .args(["-c", "command -v claude"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim(),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let (input, events, _task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Claude,
+            program,
+            directory.path().into(),
+            std::env::vars().collect(),
+            None,
+            Fork::default(),
+        );
+        let next = || async {
+            tokio::time::timeout(Duration::from_secs(180), events.recv())
+                .await
+                .expect("the agent answers in time")
+                .unwrap()
+        };
+        let catalog = loop {
+            match next().await {
+                Event::Ready(catalog) => break catalog,
+                Event::Offline(error) => panic!("{error}"),
+                _ => {}
+            }
+        };
+        let settings = Settings {
+            model: catalog
+                .models
+                .choices
+                .iter()
+                .find(|choice| choice.id.contains("haiku"))
+                .map(|choice| choice.id.clone()),
+            access: Some("bypassPermissions".into()),
+            confirmed_access: true,
+            ..Settings::default()
+        };
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: "Use the Bash tool with run_in_background set to true to run exactly: for i in 1 2 3 4; do echo step $i; sleep 3; done. Then reply only OK and do not wait for it.".into(),
+                    images: Vec::new(),
+                },
+                settings,
+            })
+            .await
+            .unwrap();
+        let (mut finished, mut running_after, mut progress) = (false, false, false);
+        let row = loop {
+            match next().await {
+                Event::Finished { .. } => finished = true,
+                Event::Work(work) | Event::Output(work) if work.title == "Tool · Bash" => {
+                    if finished && work.running {
+                        running_after = true;
+                        progress |= work.detail.contains("step 1");
+                    }
+                    if finished && !work.running {
+                        break work;
+                    }
+                }
+                Event::Offline(error) => panic!("{error}"),
+                _ => {}
+            }
+        };
+        assert!(running_after, "the end of the turn ended the shell's row");
+        assert!(
+            progress,
+            "the row did not show the shell's output while it ran"
+        );
+        assert!(
+            !row.failed && row.detail.contains("step 4"),
+            "{}",
+            row.detail
+        );
         let _ = input.send(Input::End).await;
     }
 

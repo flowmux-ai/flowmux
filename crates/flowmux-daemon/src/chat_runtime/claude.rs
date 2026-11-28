@@ -217,7 +217,13 @@ pub(super) async fn rewind_files(wire: &mut Wire, message: &str) -> Result<()> {
 }
 
 pub(super) async fn stop_agent(wire: &mut Wire, session: &Session, id: &str) -> Result<bool> {
-    let Some(task) = session.agent_tasks.get(id) else {
+    let shell = session.shells.get(id).map(|shell| &shell.task);
+    let Some(task) = session
+        .agent_tasks
+        .get(id)
+        .or(shell)
+        .filter(|task| !task.is_empty())
+    else {
         return Ok(false);
     };
     let request = wire.id().to_string();
@@ -500,6 +506,18 @@ pub(super) async fn frame(
                 let id = str_at(block, "tool_use_id");
                 // A background agent's result only says it launched; its notification ends it.
                 if session.background.contains(id) {
+                    continue;
+                }
+                // A background shell's result says where its output goes; the row runs on
+                // until the shell ends.
+                if let (Some(shell), Some(work)) =
+                    (session.shells.get_mut(id), turn.work.get_mut(id))
+                {
+                    tool_result(work, block);
+                    work.running = true;
+                    shell.output = output_file(&work.detail);
+                    shell.work = work.clone();
+                    emit(events, Event::Work(work.clone())).await?;
                     continue;
                 }
                 let Some(work) = turn.work.get_mut(id) else {
@@ -903,11 +921,139 @@ async fn subagent(
     Ok(())
 }
 
+/// A shell Claude runs in the background: its row, and the file its output goes to.
+pub(super) struct Shell {
+    task: String,
+    work: Work,
+    output: Option<std::path::PathBuf>,
+    shown: String,
+}
+
+/// The last part of a shell's output, as much as a row shows.
+fn tail(path: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const SHOWN: u64 = 2048;
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(SHOWN)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // A cut at the start can split a character or a line; show whole lines.
+    let text = match (length > SHOWN, text.find('\n')) {
+        (true, Some(line)) => &text[line + 1..],
+        _ => &text,
+    };
+    Some(text.trim_end().to_owned())
+}
+
+/// Where Claude says a background shell writes its output.
+fn output_file(result: &str) -> Option<std::path::PathBuf> {
+    let (_, rest) = result.split_once("Output is being written to: ")?;
+    let path = rest.split_whitespace().next()?.trim_end_matches('.');
+    Some(path.into())
+}
+
+impl Shell {
+    /// The shell's row with the output shown last.
+    fn row(&self) -> Work {
+        let mut work = self.work.clone();
+        if !self.shown.is_empty() {
+            work.detail = clip(&format!("{}\n{}", work.detail, self.shown), MAX_DETAIL);
+        }
+        work
+    }
+}
+
+/// Shows what each background shell wrote since it was last shown.
+pub(super) async fn shell_output(session: &mut Session, events: &Sender<Event>) -> Result<()> {
+    for shell in session.shells.values_mut() {
+        let Some(output) = shell.output.as_deref().and_then(tail) else {
+            continue;
+        };
+        if output.is_empty() || output == shell.shown {
+            continue;
+        }
+        shell.shown = output;
+        // Only the start and the end of a shell are saved, so a long one keeps history small.
+        emit(events, Event::Output(shell.row())).await?;
+    }
+    Ok(())
+}
+
+/// Marks the shells still running as ended by `reason`, when Claude goes away before them.
+pub(super) async fn end_shells(
+    session: &mut Session,
+    events: &Sender<Event>,
+    reason: &str,
+) -> Result<()> {
+    for (_, shell) in session.shells.drain() {
+        let mut work = shell.row();
+        work.running = false;
+        work.detail = clip(&format!("{}\n{reason}", work.detail), MAX_DETAIL);
+        emit(events, Event::Work(work)).await?;
+    }
+    Ok(())
+}
+
+/// The rows of shells still running, which the end of a turn must not mark done.
+pub(super) fn shell_rows(session: &Session) -> Vec<Work> {
+    session.shells.values().map(Shell::row).collect()
+}
+
+/// A background shell starts with its Bash call and ends with its notification.
+async fn shell(
+    session: &mut Session,
+    events: &Sender<Event>,
+    frame: &Value,
+    id: &str,
+) -> Result<()> {
+    match str_at(frame, "subtype") {
+        "task_started" if frame["is_backgrounded"] == true => {
+            if let Some(work) = session.active.as_ref().and_then(|turn| turn.work.get(id)) {
+                let shell = Shell {
+                    task: str_at(frame, "task_id").into(),
+                    work: work.clone(),
+                    output: None,
+                    shown: String::new(),
+                };
+                session.shells.insert(id.into(), shell);
+            }
+        }
+        "task_notification" => {
+            let Some(shell) = session.shells.remove(id) else {
+                return Ok(());
+            };
+            let mut work = shell.work;
+            let status = str_at(frame, "status");
+            work.running = false;
+            work.failed = !matches!(status, "completed" | "stopped" | "killed");
+            let output = frame["output_file"]
+                .as_str()
+                .map(std::path::PathBuf::from)
+                .or(shell.output)
+                .and_then(|path| tail(&path))
+                .unwrap_or_default();
+            work.detail = clip(
+                &format!("{}\n{}\n{output}", work.detail, str_at(frame, "summary")),
+                MAX_DETAIL,
+            );
+            emit(events, Event::Work(work)).await?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Claude reports each agent's lifecycle; a background agent ends with its notification,
 /// after which Claude answers in a turn of its own.
 async fn task(session: &mut Session, events: &Sender<Event>, frame: &Value) -> Result<()> {
     let id = str_at(frame, "tool_use_id");
-    // Background shells report as tasks too; their tool call keeps its own row.
+    // A shell's notification does not say it is a shell; its call does.
+    if str_at(frame, "task_type") == "local_bash" || session.shells.contains_key(id) {
+        return shell(session, events, frame, id).await;
+    }
     if !matches!(
         str_at(frame, "task_type"),
         "" | "local_agent" | "local_workflow"
@@ -1414,7 +1560,8 @@ mod tests {
             session.agent_tasks.keys().collect::<Vec<_>>(),
             [&"bg".to_owned()]
         );
-        assert!(!stop_agent(&mut wire, &session, "sh").await.unwrap());
+        // A background shell is stopped through its task, like an agent.
+        assert!(stop_agent(&mut wire, &session, "sh").await.unwrap());
         for input in [
             json!({"type":"system","subtype":"task_updated","task_id":"t","patch":{"status":"killed"}}),
             json!({"type":"system","subtype":"task_notification","task_id":"t","tool_use_id":"bg","status":"stopped","summary":"Slow sleeper"}),
@@ -1434,11 +1581,103 @@ mod tests {
         let agent = bg.agent.as_ref().unwrap();
         assert!(!bg.running && !bg.failed && agent.stopped && agent.background);
         assert!(agent.report.is_empty());
+        // The shell runs on past its turn until its own notification.
         let shell = &latest["sh"];
-        assert!(!shell.running && shell.agent.is_none());
+        assert!(shell.running && shell.agent.is_none());
         assert!(shell.detail.contains("Command running in background"));
         assert!(session.background.is_empty() && session.agent_tasks.is_empty());
         assert!(!stop_agent(&mut wire, &session, "bg").await.unwrap());
+    }
+
+    /// The frame order Claude Code sends for a background shell: its call returns at once
+    /// with the file its output goes to, and a notification ends it after the turn.
+    #[tokio::test]
+    async fn a_background_shell_shows_its_output_until_it_ends() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("s.output");
+        std::fs::write(&output, "").unwrap();
+        let mut wire = Wire::start(
+            Provider::Claude,
+            &echo_agent(directory.path()),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        let launched = format!(
+            "Command running in background with ID: s. Output is being written to: {}. You will be notified when it completes.",
+            output.display()
+        );
+        for input in [
+            json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"sh","name":"Bash",
+                "input":{"command":"make","run_in_background":true}}]}}),
+            json!({"type":"system","subtype":"task_started","task_id":"s","tool_use_id":"sh","is_backgrounded":true,"task_type":"local_bash"}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"sh","content":launched}]}}),
+            json!({"type":"result","subtype":"success","result":"started"}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        let latest = |received: &Receiver<Event>| {
+            let mut latest = None;
+            while let Ok(event) = received.try_recv() {
+                if let Event::Work(work) | Event::Output(work) = event {
+                    latest = Some(work);
+                }
+            }
+            latest.expect("the shell's row")
+        };
+        let row = latest(&received);
+        assert!(row.running, "the end of the turn left the shell running");
+        std::fs::write(&output, "step 1\nstep 2\n").unwrap();
+        shell_output(&mut session, &events).await.unwrap();
+        // Output as it comes is shown, not saved.
+        assert!(matches!(received.try_recv(), Ok(Event::Output(_))));
+        shell_output(&mut session, &events).await.unwrap();
+        assert!(received.try_recv().is_err());
+        std::fs::write(&output, "step 1\nstep 2\nstep 3\n").unwrap();
+        shell_output(&mut session, &events).await.unwrap();
+        let row = latest(&received);
+        assert!(row.running && row.detail.ends_with("step 2\nstep 3"));
+        // Unchanged output is not shown again.
+        shell_output(&mut session, &events).await.unwrap();
+        assert!(received.try_recv().is_err());
+        std::fs::write(&output, "step 1\nstep 2\nfailed\n").unwrap();
+        let ended = json!({"type":"system","subtype":"task_notification","task_id":"s","tool_use_id":"sh",
+            "status":"failed","output_file":output,"summary":"Background command failed (exit code 2)"});
+        frame(&mut wire, &mut session, &events, &ended)
+            .await
+            .unwrap();
+        let row = latest(&received);
+        assert!(!row.running && row.failed);
+        assert!(row.detail.contains("exit code 2") && row.detail.ends_with("failed"));
+        assert!(session.shells.is_empty());
+
+        // A shell is stopped through its task, and one left when the chat ends is ended.
+        session.active = Some(Turn::default());
+        frame(&mut wire, &mut session, &events, &json!({"type":"assistant","message":{"id":"m2","content":[
+            {"type":"tool_use","id":"sh2","name":"Bash","input":{"command":"sleep 60","run_in_background":true}}]}})).await.unwrap();
+        frame(
+            &mut wire,
+            &mut session,
+            &events,
+            &json!({"type":"system","subtype":"task_started","task_id":"s2",
+            "tool_use_id":"sh2","is_backgrounded":true,"task_type":"local_bash"}),
+        )
+        .await
+        .unwrap();
+        assert!(stop_agent(&mut wire, &session, "sh2").await.unwrap());
+        end_shells(&mut session, &events, "Ended with the chat.")
+            .await
+            .unwrap();
+        let row = latest(&received);
+        assert!(!row.running && row.detail.ends_with("Ended with the chat."));
+        assert!(session.shells.is_empty());
     }
 
     /// The frame order Claude Code 2.1.332 sends for a background agent: the turn ends at

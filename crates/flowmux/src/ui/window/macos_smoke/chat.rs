@@ -549,6 +549,119 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     std::env::remove_var("FLOWMUX_MD_VIEWER");
     println!("MACOS_CHAT_DIAGRAM_OK");
 
+    // Math in an answer reads as Unicode; prices stay text.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: "Some math".into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Text {
+                id: "answer".into(),
+                kind: flowmux_state::chat_history::TextKind::Answer,
+                text: "Energy is $E = mc^2$, at $5 or $10.\n\n$$\\frac{1}{2}$$\n\n```math\n\\alpha \\to \\beta\n```".into(),
+                append: false,
+                parent: None,
+            },
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+                checkpoint: None,
+                start: None,
+            },
+        ],
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    for shown in ["Energy is E = mc², at $5 or $10.", "1/2", "α → β"] {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.text().trim() == shown)
+        })
+        .unwrap_or_else(|| panic!("math shown as {shown}"));
+    }
+    println!("MACOS_CHAT_MATH_OK");
+
+    // A command that runs on after its turn can be stopped, and shows its output as it comes.
+    let shell = |running: bool, detail: &str| flowmux_state::chat_history::Work {
+        id: "shell".into(),
+        title: "Tool · Bash".into(),
+        detail: detail.into(),
+        running,
+        failed: false,
+        read: false,
+        changes: Vec::new(),
+        check: None,
+        parent: None,
+        agent: None,
+    };
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: "Build in the background".into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Work(shell(true, "make")),
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+                checkpoint: None,
+                start: None,
+            },
+        ],
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    // The runtime reports the command still running after its turn.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Work(shell(true, "make")));
+    let row = find(chat.root.upcast_ref(), &|widget| {
+        widget.downcast_ref::<gtk::Expander>().is_some_and(|row| {
+            row.label_widget()
+                .and_downcast::<gtk::Label>()
+                .is_some_and(|title| title.text().contains("Bash"))
+        })
+    })
+    .and_downcast::<gtk::Expander>()
+    .expect("the command's row");
+    // The turn's steps fold away when it ends; the running command stays in sight.
+    assert!(row.is_visible(), "a background command stays in sight");
+    row.set_expanded(true);
+    let stop = find(row.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Stop this background command")
+    })
+    .and_downcast::<gtk::Button>()
+    .expect("Stop button");
+    assert!(stop.is_visible(), "a background command offers Stop");
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Output(shell(
+        true,
+        "make\nstep 2",
+    )));
+    find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.text() == "make\nstep 2")
+    })
+    .expect("the command's output so far");
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Work(shell(
+        false,
+        "make\ndone",
+    )));
+    assert!(!stop.is_visible(), "an ended command offers no Stop");
+    println!("MACOS_CHAT_BACKGROUND_COMMAND_OK");
+
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: vec![
