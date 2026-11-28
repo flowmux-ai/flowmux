@@ -142,6 +142,8 @@ struct ChatUi {
     /// The working folder's paths for `@` mentions, listed when the first mention is typed.
     files: RefCell<Option<Rc<Vec<String>>>>,
     listing_files: Cell<bool>,
+    /// When the folder was last listed; an older list is listed again as the user types.
+    files_listed: Cell<Option<std::time::Instant>>,
     /// Lets `&self` methods start work that outlives the call.
     this: RefCell<std::rc::Weak<ChatUi>>,
     recall: RefCell<Option<PromptRecall>>,
@@ -417,6 +419,7 @@ impl ChatPane {
             draft_save: Cell::new(None),
             files: RefCell::new(None),
             listing_files: Cell::new(false),
+            files_listed: Cell::new(None),
             this: RefCell::new(std::rc::Weak::new()),
             recall: RefCell::new(None),
             send,
@@ -1251,7 +1254,17 @@ impl ChatUi {
         };
         let files = self.files.borrow().clone();
         match files {
-            Some(files) => self.menu.show(mentions::filter(&files, query), query),
+            Some(files) => {
+                // Files the agent wrote since show up once the folder is listed again.
+                if self
+                    .files_listed
+                    .get()
+                    .is_none_or(|listed| listed.elapsed() > std::time::Duration::from_secs(10))
+                {
+                    self.list_files();
+                }
+                self.menu.show(mentions::filter(&files, query), query)
+            }
             None => self.list_files(),
         }
     }
@@ -1275,7 +1288,8 @@ impl ChatUi {
                 .await
                 .unwrap_or_default();
             if let Some(ui) = weak.upgrade() {
-                // ponytail: listed once per chat; files created later need a reopened tab.
+                ui.listing_files.set(false);
+                ui.files_listed.set(Some(std::time::Instant::now()));
                 *ui.files.borrow_mut() = Some(Rc::new(files));
                 ui.update_menu();
             }
@@ -1680,7 +1694,10 @@ impl ChatUi {
     /// composer. Files on disk stay as they are; the whole conversation stays in Agent sessions.
     fn rewind(self: &Rc<Self>, turn: usize) {
         let plan = match self.saved_records() {
-            Ok(records) => rewind::plan(records, turn),
+            Ok(records) => self
+                .transcript
+                .prompt_of(turn)
+                .and_then(|prompt| rewind::plan(records, turn, &prompt.text)),
             Err(error) => {
                 self.show_notice(&format!("Could not rewind the conversation: {error}"));
                 return;
@@ -2507,7 +2524,7 @@ impl ChatUi {
             Event::Work(work) => self.transcript.work(work),
             Event::Began { message } if !self.busy.get() => {
                 self.busy.set(true);
-                self.transcript.begin(message);
+                self.transcript.begin_own(message);
                 self.status.set_label("Working…");
                 self.refresh_controls();
                 self.publish_activity();
@@ -2719,6 +2736,7 @@ mod tests {
             images: Vec::new(),
             steer,
             at: None,
+            own: false,
         };
         let finish = |status: &str| Record::Finished {
             status: status.into(),

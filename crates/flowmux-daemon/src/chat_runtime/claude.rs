@@ -319,6 +319,7 @@ pub(super) async fn frame(
                     options: values(&question["options"])
                         .map(|option| str_at(option, "label").to_owned())
                         .collect(),
+                    secret: false,
                 })
                 .collect();
             if !questions.is_empty() {

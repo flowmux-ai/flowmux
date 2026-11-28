@@ -92,6 +92,8 @@ struct Turn {
     runs: Vec<Run>,
     open_run: Option<usize>,
     explicit_open: Cell<Option<bool>>,
+    /// The agent began this turn itself; its prompt is the reason, not the user's words.
+    own: bool,
     /// Replayed out of sight: its text is drawn once the turn is shown.
     deferred: bool,
 }
@@ -692,11 +694,17 @@ impl Transcript {
     }
 
     pub fn begin(&self, prompt: Message) {
-        self.begin_at(prompt, Some(chrono::Local::now()));
+        self.begin_at(prompt, Some(chrono::Local::now()), false);
+    }
+
+    /// Starts a turn the agent began itself; `reason` says why, such as a background agent's
+    /// report, and is no message of the user's.
+    pub fn begin_own(&self, reason: Message) {
+        self.begin_at(reason, Some(chrono::Local::now()), true);
     }
 
     /// Starts a turn for `prompt`, sent at `at` when that is known.
-    fn begin_at(&self, prompt: Message, at: Option<chrono::DateTime<chrono::Local>>) {
+    fn begin_at(&self, prompt: Message, at: Option<chrono::DateTime<chrono::Local>>, own: bool) {
         let mut turns = self.view.turns.borrow_mut();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 7);
         let weak = Rc::downgrade(&self.view);
@@ -729,8 +737,18 @@ impl Transcript {
             sent.set_tooltip_text(Some(&at.format("%Y-%m-%d %H:%M:%S").to_string()));
             line.append(&sent);
         }
-        line.append(&rewind);
-        line.append(&prompt_widget(&prompt, &self.view.base));
+        if own {
+            // The agent's own turn: a note, not something the user said.
+            let note = label(&prompt.text);
+            note.add_css_class("dim-label");
+            note.add_css_class("caption");
+            note.set_halign(gtk::Align::Start);
+            line.set_halign(gtk::Align::Start);
+            line.append(&note);
+        } else {
+            line.append(&rewind);
+            line.append(&prompt_widget(&prompt, &self.view.base));
+        }
         root.append(&line);
         let activity = gtk::ToggleButton::with_label("Working…");
         activity.set_active(true);
@@ -761,6 +779,7 @@ impl Transcript {
         turns.push(Turn {
             root: root.clone(),
             prompts: vec![prompt],
+            own,
             activity,
             entries,
             result,
@@ -849,7 +868,11 @@ impl Transcript {
                     images,
                 }),
                 Record::Begin {
-                    prompt, images, at, ..
+                    prompt,
+                    images,
+                    at,
+                    own,
+                    ..
                 } => {
                     if active {
                         self.finish("Interrupted", None, 0);
@@ -863,6 +886,7 @@ impl Transcript {
                             images,
                         },
                         at,
+                        own,
                     );
                     active = true;
                 }
@@ -913,6 +937,11 @@ impl Transcript {
         self.view.schedule_adjustment();
     }
 
+    /// The message that began the `index`th turn.
+    pub fn prompt_of(&self, index: usize) -> Option<Message> {
+        Some(self.view.turns.borrow().get(index)?.prompts[0].clone())
+    }
+
     pub fn adjacent_prompt(
         &self,
         current: Option<PromptPosition>,
@@ -922,7 +951,7 @@ impl Transcript {
         let mut prompts = turns
             .iter()
             .enumerate()
-            .filter(|(_, turn)| turn.status != "Not sent")
+            .filter(|(_, turn)| turn.status != "Not sent" && !turn.own)
             .flat_map(|(turn, row)| {
                 row.prompts
                     .iter()
@@ -1172,6 +1201,8 @@ impl Transcript {
             card.append(&markdown::message(&question.title, &self.view.base));
             let input = gtk::Entry::new();
             input.set_placeholder_text(Some("Your answer"));
+            // A secret is typed hidden.
+            input.set_visibility(!question.secret);
             if !question.options.is_empty() {
                 let mut labels = vec!["Choose an answer…"];
                 labels.extend(question.options.iter().map(String::as_str));
@@ -1364,11 +1395,25 @@ impl Transcript {
             turn.result.append(&text_label(detail));
         }
         // A turn the agent could not finish can be sent again; one the user stopped cannot.
-        if matches!(status, "Failed" | "Disconnected" | "Interrupted") {
+        if !turn.own && matches!(status, "Failed" | "Disconnected" | "Interrupted") {
             let retry = gtk::Button::with_label("Retry");
             retry.set_tooltip_text(Some("Send this message again"));
             retry.set_halign(gtk::Align::Start);
-            let prompt = turn.prompts[0].clone();
+            // Messages steered into the turn go again with the one that began it.
+            let prompt = Message {
+                text: turn
+                    .prompts
+                    .iter()
+                    .map(|prompt| prompt.text.trim())
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+                images: turn
+                    .prompts
+                    .iter()
+                    .flat_map(|prompt| prompt.images.iter().cloned())
+                    .collect(),
+            };
             let callback = self.view.retry.clone();
             retry.connect_clicked(move |_| (callback.borrow())(prompt.clone()));
             turn.result.append(&retry);

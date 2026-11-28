@@ -702,11 +702,12 @@ async fn request(
                 options: values(&question["options"])
                     .map(|option| str_at(option, "label").to_owned())
                     .collect(),
+                secret: question["isSecret"] == true,
             })
             .collect();
         let ids = questions
             .iter()
-            .map(|question| question.id.clone())
+            .map(|question| (question.id.clone(), question.secret))
             .collect();
         return register_prompt(
             turn,
@@ -907,6 +908,54 @@ mod tests {
             }
         }
         assert_eq!(spent, [(6000, 400)]);
+    }
+
+    /// A secret answer reaches Codex, but the chat shows and saves it hidden.
+    #[tokio::test]
+    async fn a_secret_answer_goes_to_codex_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let echo = directory.path().join("codex");
+        std::fs::write(&echo, "#!/bin/sh\nexec cat\n").unwrap();
+        std::fs::set_permissions(&echo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut wire = Wire::start(
+            Provider::Codex,
+            &echo,
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "thread-1".into();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        let ask = json!({"id":7,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1",
+            "questions":[{"id":"token","question":"API token?","isSecret":true,"options":[]},
+            {"id":"name","question":"Name?","options":[]}]}});
+        frame(&mut wire, &mut session, &events, &ask).await.unwrap();
+        let Event::Prompt(prompt) = received.try_recv().unwrap() else {
+            panic!("no prompt");
+        };
+        assert!(prompt.questions[0].secret && !prompt.questions[1].secret);
+        let turn = session.active.as_mut().unwrap();
+        respond(
+            &mut wire,
+            turn,
+            &events,
+            prompt.id,
+            0,
+            vec!["s3cret".into(), "Ann".into()],
+        )
+        .await
+        .unwrap();
+        let reply = wire.read().await.unwrap().unwrap();
+        assert_eq!(reply["result"]["answers"]["token"]["answers"][0], "s3cret");
+        let Event::PromptResolved { answers, .. } = received.try_recv().unwrap() else {
+            panic!("no resolution");
+        };
+        assert_eq!(answers, ["••••••", "Ann"]);
     }
 
     #[test]
