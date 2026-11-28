@@ -20,6 +20,7 @@ mod viewer;
 type OpenFile = dyn Fn(&str);
 type Respond = dyn Fn(String, usize, Vec<String>) -> bool;
 type StopAgent = dyn Fn(&str);
+type Rewind = dyn Fn(usize);
 
 const PAGE: usize = 24;
 const RAIL_LIMIT: usize = 20;
@@ -59,6 +60,9 @@ struct View {
     open_file: RefCell<Rc<OpenFile>>,
     respond: RefCell<Rc<Respond>>,
     stop_agent: RefCell<Rc<StopAgent>>,
+    rewind: RefCell<Rc<Rewind>>,
+    /// Whether the prompts offer Rewind to here now.
+    rewindable: Cell<bool>,
     /// A running subagent's elapsed time counts up every second.
     agent_clock: Cell<bool>,
 }
@@ -74,6 +78,7 @@ struct Turn {
     started: Instant,
     elapsed: Option<u64>,
     status: String,
+    rewind: gtk::Button,
     /// Tokens the turn read and wrote, when the agent reports them.
     spent: Option<(u64, u64)>,
     rows: HashMap<String, Row>,
@@ -427,6 +432,8 @@ impl Transcript {
             open_file: RefCell::new(Rc::new(|_| {})),
             respond: RefCell::new(Rc::new(|_, _, _| false)),
             stop_agent: RefCell::new(Rc::new(|_| {})),
+            rewind: RefCell::new(Rc::new(|_| {})),
+            rewindable: Cell::new(false),
             agent_clock: Cell::new(false),
         });
         let weak = Rc::downgrade(&view);
@@ -628,6 +635,19 @@ impl Transcript {
         *self.view.respond.borrow_mut() = Rc::new(callback);
     }
 
+    pub fn set_rewind(&self, callback: impl Fn(usize) + 'static) {
+        *self.view.rewind.borrow_mut() = Rc::new(callback);
+    }
+
+    /// Shows or hides Rewind to here on every prompt.
+    pub fn set_rewindable(&self, rewindable: bool) {
+        if self.view.rewindable.replace(rewindable) != rewindable {
+            for turn in self.view.turns.borrow().iter() {
+                turn.rewind.set_visible(rewindable);
+            }
+        }
+    }
+
     pub fn set_stop_agent(&self, callback: impl Fn(&str) + 'static) {
         *self.view.stop_agent.borrow_mut() = Rc::new(callback);
     }
@@ -644,7 +664,20 @@ impl Transcript {
                 }
             }
         });
-        root.append(&prompt_widget(&prompt, &self.view.base));
+        let index = turns.len();
+        let rewind = gtk::Button::from_icon_name("edit-undo-symbolic");
+        rewind.set_tooltip_text(Some("Rewind to here"));
+        rewind.update_property(&[gtk::accessible::Property::Label("Rewind to here")]);
+        rewind.add_css_class("flat");
+        rewind.set_valign(gtk::Align::Start);
+        rewind.set_visible(self.view.rewindable.get());
+        let callback = self.view.rewind.clone();
+        rewind.connect_clicked(move |_| (callback.borrow())(index));
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        line.set_halign(gtk::Align::End);
+        line.append(&rewind);
+        line.append(&prompt_widget(&prompt, &self.view.base));
+        root.append(&line);
         let activity = gtk::ToggleButton::with_label("Working…");
         activity.set_active(true);
         activity.set_halign(gtk::Align::Start);
@@ -659,7 +692,6 @@ impl Transcript {
         let summary = gtk::Box::new(gtk::Orientation::Vertical, 5);
         result.append(&summary);
         root.append(&result);
-        let index = turns.len();
         let weak = Rc::downgrade(&self.view);
         activity.connect_toggled(move |button| {
             if let Some(view) = weak.upgrade() {
@@ -682,6 +714,7 @@ impl Transcript {
             started: Instant::now(),
             elapsed: None,
             status: "Working".into(),
+            rewind,
             spent: None,
             rows: HashMap::new(),
             open: Cell::new(true),
@@ -777,6 +810,7 @@ impl Transcript {
                     status,
                     detail,
                     elapsed,
+                    ..
                 } if active => {
                     self.finish(&status, detail.as_deref(), elapsed);
                     active = false;

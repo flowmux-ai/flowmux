@@ -696,17 +696,11 @@ impl WindowController {
                 catalog,
                 settings,
                 carried,
-                fork,
+                copy,
+                keep,
             } => {
                 let controller = self.clone();
                 glib::spawn_future_local(async move {
-                    // A fork's copied history loads and connects like a reopened chat.
-                    if fork {
-                        controller
-                            .add_chat_surface(pane, agent, cwd, Some(history))
-                            .await;
-                        return;
-                    }
                     let previous = controller
                         .pane_registry
                         .borrow()
@@ -714,6 +708,23 @@ impl WindowController {
                         .iter()
                         .find(|(_, chat)| chat.history_id() == history)
                         .map(|(surface, _)| *surface);
+                    // A copied history loads and connects like a reopened chat.
+                    if let Some(copy) = copy {
+                        let Some(chat) = controller
+                            .add_chat_surface(pane, agent, cwd, Some(copy))
+                            .await
+                        else {
+                            return;
+                        };
+                        chat.carry_over(*carried);
+                        if let Some(surface) = previous.filter(|_| !keep) {
+                            let (ack, _) = tokio::sync::oneshot::channel();
+                            controller
+                                .dispatch(GtkCommand::CloseSurface { pane, surface, ack })
+                                .await;
+                        }
+                        return;
+                    }
                     // The previous conversation stays in its history and in Agent sessions.
                     if let Some(chat) = controller.add_chat_surface(pane, agent, cwd, None).await {
                         chat.connect_started(*catalog, settings);

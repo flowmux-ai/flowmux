@@ -232,6 +232,8 @@ pub enum Event {
         used: u64,
         window: u64,
     },
+    /// Claude's last message of the turn ending now, where a later rewind resumes.
+    Checkpoint(String),
     /// Tokens the turn ending now read, cached input included, and wrote.
     Spent {
         input: u64,
@@ -290,16 +292,25 @@ impl Wire {
         environment: &[(String, String)],
         stderr: StderrTail,
     ) -> Result<Self> {
-        Self::launch(provider, program, cwd, native_id, None, environment, stderr)
+        let fork = Fork::default();
+        Self::launch(
+            provider,
+            program,
+            cwd,
+            native_id,
+            &fork,
+            environment,
+            stderr,
+        )
     }
 
-    /// Starts the agent. With `fork_from`, Claude copies that session into `native_id`.
+    /// Starts the agent. A Claude fork copies its session into `native_id`.
     fn launch(
         provider: Provider,
         program: &Path,
         cwd: &Path,
         native_id: Option<&str>,
-        fork_from: Option<&str>,
+        fork: &Fork,
         environment: &[(String, String)],
         stderr: StderrTail,
     ) -> Result<Self> {
@@ -311,16 +322,23 @@ impl Wire {
                 .context("Invalid Claude session ID")
         };
         if let Some(id) = native_id.filter(|_| provider == Provider::Claude) {
-            match fork_from {
-                Some(from) => command.args([
-                    "--resume",
-                    &session(from)?,
-                    "--fork-session",
-                    "--session-id",
-                    &session(id)?,
-                ]),
-                None => command.args(["--resume", &session(id)?]),
-            };
+            match &fork.from {
+                Some(from) => {
+                    command.args([
+                        "--resume",
+                        &session(from)?,
+                        "--fork-session",
+                        "--session-id",
+                        &session(id)?,
+                    ]);
+                    if let Some(at) = &fork.at {
+                        command.args(["--resume-session-at", &session(at)?]);
+                    }
+                }
+                None => {
+                    command.args(["--resume", &session(id)?]);
+                }
+            }
         }
         let mut child = command
             .current_dir(cwd)
@@ -501,6 +519,8 @@ struct Turn {
     own: bool,
     /// Codex's conversation totals (input, output) before this turn's first request.
     usage_from: Option<(u64, u64)>,
+    /// Claude's latest message of the main conversation in this turn.
+    checkpoint: Option<String>,
     /// Only a background agent's approvals; it ends once they are answered.
     approvals: bool,
 }
@@ -582,6 +602,17 @@ pub fn starts_with_elevated_access(choice: &Choice) -> bool {
     choice.elevated()
 }
 
+/// A new chat that continues a copy of another conversation.
+#[derive(Clone, Debug, Default)]
+pub struct Fork {
+    /// The conversation copied; none for a chat that is not a fork.
+    pub from: Option<String>,
+    /// Claude's message where the copy ends.
+    pub at: Option<String>,
+    /// Codex's turns dropped from the end of the copy.
+    pub rollback: u32,
+}
+
 pub fn start(
     runtime: &tokio::runtime::Handle,
     provider: Provider,
@@ -589,14 +620,14 @@ pub fn start(
     cwd: PathBuf,
     environment: Vec<(String, String)>,
     native_id: Option<String>,
-    fork_from: Option<String>,
+    fork: Fork,
 ) -> (Sender<Input>, Receiver<Event>, tokio::task::JoinHandle<()>) {
     let (tx, input) = async_channel::bounded(16);
     let (output, rx) = async_channel::bounded(128);
     let task = runtime.spawn(async move {
         let stderr = StderrTail::default();
         let result = tokio::select! {
-            result = run(provider, &program, &cwd, native_id.as_deref(), fork_from.as_deref(), &environment, stderr.clone(), &input, &output) => result,
+            result = run(provider, &program, &cwd, native_id.as_deref(), &fork, &environment, stderr.clone(), &input, &output) => result,
             () = output.closed() => Ok(()),
         };
         if let Err(error) = result {
@@ -620,7 +651,7 @@ async fn run(
     program: &Path,
     cwd: &Path,
     native_id: Option<&str>,
-    fork_from: Option<&str>,
+    fork: &Fork,
     environment: &[(String, String)],
     stderr: StderrTail,
     input: &Receiver<Input>,
@@ -632,18 +663,10 @@ async fn run(
     if cwd.to_str().is_none() {
         bail!("Chat requires a UTF-8 working directory.");
     }
-    let mut wire = Wire::launch(
-        provider,
-        program,
-        cwd,
-        native_id,
-        fork_from,
-        environment,
-        stderr,
-    )?;
+    let mut wire = Wire::launch(provider, program, cwd, native_id, fork, environment, stderr)?;
     let mut session = Session::new();
     match provider {
-        Provider::Codex => codex::boot(&mut wire, &mut session, cwd, native_id, fork_from).await?,
+        Provider::Codex => codex::boot(&mut wire, &mut session, cwd, native_id, fork).await?,
         Provider::Claude => {
             claude::boot(&mut wire, &mut session).await?;
             session.key = native_id.unwrap_or("").into();
@@ -651,7 +674,7 @@ async fn run(
         _ => acp::boot(&mut wire, &mut session, cwd, native_id).await?,
     }
     // A fork's new conversation is recorded at once, so it is resumed, not forked again.
-    if fork_from.is_some() && !session.key.is_empty() {
+    if fork.from.is_some() && !session.key.is_empty() {
         emit(events, Event::Session(session.key.clone())).await?;
     }
     emit(events, Event::Ready(session.catalog.clone())).await?;
@@ -979,16 +1002,21 @@ mod tests {
             directory.path(),
             &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", args.display()),
         );
-        let (from, into) = (
+        let (from, into, at) = (
             "00000000-0000-4000-8000-000000000001",
             "00000000-0000-4000-8000-000000000002",
+            "00000000-0000-4000-8000-000000000003",
         );
         let mut wire = Wire::launch(
             Provider::Claude,
             &program,
             directory.path(),
             Some(into),
-            Some(from),
+            &Fork {
+                from: Some(from.into()),
+                at: Some(at.into()),
+                rollback: 0,
+            },
             &[],
             Default::default(),
         )
@@ -996,7 +1024,7 @@ mod tests {
         while wire.read().await.ok().flatten().is_some() {}
         let args = std::fs::read_to_string(args).unwrap();
         assert!(args.ends_with(&format!(
-            "--resume\n{from}\n--fork-session\n--session-id\n{into}\n"
+            "--resume\n{from}\n--fork-session\n--session-id\n{into}\n--resume-session-at\n{at}\n"
         )));
     }
 
@@ -1012,6 +1040,9 @@ for line in sys.stdin:
     message = json.loads(line)
     if "id" not in message:
         continue
+    if message["method"] == "thread/rollback":
+        assert message["params"] == {"threadId": "forked-original", "numTurns": 2}, message
+        print("rolled back", file=sys.stderr, flush=True)
     result = {"thread": {"id": "forked-" + message["params"]["threadId"]}} if message["method"] == "thread/fork" else {}
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
 "#,
@@ -1031,7 +1062,11 @@ for line in sys.stdin:
             &mut session,
             directory.path(),
             Some("resumed"),
-            Some("original"),
+            &Fork {
+                from: Some("original".into()),
+                at: None,
+                rollback: 2,
+            },
         )
         .await
         .unwrap();
@@ -1055,7 +1090,7 @@ for line in sys.stdin:
             directory.path().into(),
             Vec::new(),
             None,
-            None,
+            Fork::default(),
         );
         task.await.unwrap();
         let mut offline = None;

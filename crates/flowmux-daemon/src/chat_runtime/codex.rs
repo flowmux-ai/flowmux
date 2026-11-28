@@ -8,7 +8,7 @@ pub(super) async fn boot(
     session: &mut Session,
     cwd: &Path,
     native_id: Option<&str>,
-    fork_from: Option<&str>,
+    fork: &Fork,
 ) -> Result<()> {
     wire.rpc(
         "initialize",
@@ -107,7 +107,7 @@ pub(super) async fn boot(
     let mut request = json!({
         "cwd":cwd, "sandbox":"workspace-write", "approvalPolicy":"on-request", "approvalsReviewer":"user",
     });
-    let method = if let Some(id) = fork_from {
+    let method = if let Some(id) = &fork.from {
         // Codex copies the thread into a new one, whose ID the chat then records.
         request["threadId"] = json!(id);
         "thread/fork"
@@ -125,6 +125,13 @@ pub(super) async fn boot(
         .as_str()
         .context("Missing Codex thread ID")?
         .into();
+    if fork.from.is_some() && fork.rollback > 0 {
+        wire.rpc(
+            "thread/rollback",
+            json!({"threadId":session.key,"numTurns":fork.rollback}),
+        )
+        .await?;
+    }
     Ok(())
 }
 

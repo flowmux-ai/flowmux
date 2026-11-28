@@ -165,7 +165,7 @@ pub(super) fn start(
         cwd,
         environment(),
         native_id,
-        None,
+        Default::default(),
     );
     (input, events)
 }
@@ -190,7 +190,7 @@ pub(super) fn hosted(
     provider: Provider,
     cwd: PathBuf,
     native_id: Option<String>,
-    fork_from: Option<String>,
+    fork: flowmux_daemon::chat_runtime::Fork,
 ) -> (async_channel::Sender<Input>, async_channel::Receiver<Event>) {
     use flowmux_daemon::agent_host::chat::{Launch, Request, Response};
     use flowmux_ipc::agent_host::{ClientRole, HostClient, HostRequest, HostResponse};
@@ -246,7 +246,9 @@ pub(super) fn hosted(
                 program: executable(provider).unwrap_or_default(),
                 cwd,
                 native_id,
-                fork_from,
+                fork_from: fork.from,
+                fork_at: fork.at,
+                rollback: fork.rollback,
                 // The chat's own id is its only Flowmux context: `flowmux identify`
                 // resolves it to the tab that shows the chat now.
                 environment: environment()

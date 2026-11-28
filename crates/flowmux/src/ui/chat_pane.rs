@@ -6,6 +6,7 @@ mod control;
 mod drafts;
 mod mentions;
 mod pastes;
+mod rewind;
 mod transcript;
 
 use std::cell::{Cell, RefCell};
@@ -27,9 +28,10 @@ use transcript::{label, Transcript};
 const MAX_QUEUED: usize = 32;
 
 thread_local! {
-    /// Forked chats waiting to connect, by chat, with the conversation each copies.
+    /// Forked and rewound chats waiting to connect, by chat, with what each copies.
     // ponytail: in memory only; a fork closed before it first connects starts afresh.
-    static FORKS: RefCell<std::collections::HashMap<SurfaceId, String>> = RefCell::default();
+    static FORKS: RefCell<std::collections::HashMap<SurfaceId, runtime::Fork>> =
+        RefCell::default();
 }
 
 fn is_clear(message: &Message) -> bool {
@@ -424,6 +426,27 @@ impl ChatPane {
                 selected,
                 answers,
             })
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.transcript.set_rewind(move |turn| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(root) = ui.root.upgrade() else { return };
+            let dialog = adw::AlertDialog::new(
+                Some("Rewind to this message?"),
+                Some("Later messages leave this chat and this message returns to the composer. Files on disk stay as they are. The whole conversation stays in Agent sessions."),
+            );
+            dialog.add_response("cancel", "Cancel");
+            dialog.add_response("rewind", "Rewind");
+            dialog.set_response_appearance("rewind", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            let weak = Rc::downgrade(&ui);
+            dialog.connect_response(None, move |_, response| {
+                if let Some(ui) = weak.upgrade().filter(|_| response == "rewind") {
+                    ui.rewind(turn);
+                }
+            });
+            dialog.present(Some(&root));
         });
         let weak = Rc::downgrade(&ui);
         ui.transcript.set_stop_agent(move |id| {
@@ -1032,14 +1055,16 @@ impl ChatUi {
         self.connecting.set(true);
         self.status.set_label("Connecting…");
         self.notice.set_visible(false);
-        let fork_from = FORKS.with(|forks| forks.borrow_mut().remove(&self.history_id));
+        let fork = FORKS
+            .with(|forks| forks.borrow_mut().remove(&self.history_id))
+            .unwrap_or_default();
         let (tx, events) = runtime::hosted(
             runtime,
             self.history_id,
             provider,
             self.cwd.clone(),
             self.native_id.borrow().clone(),
-            fork_from,
+            fork,
         );
         self.listen(tx, events);
     }
@@ -1451,13 +1476,36 @@ impl ChatUi {
     /// Opens a copy of this conversation in a new tab beside this one. The agent continues
     /// the copy in a conversation of its own, so neither chat changes the other.
     fn fork_conversation(&self) {
+        let records = match self.saved_records() {
+            Ok(records) => records,
+            Err(error) => {
+                self.show_notice(&format!("Could not fork the conversation: {error}"));
+                return;
+            }
+        };
+        self.open_copy(records, None, 0, Message::default(), true);
+    }
+
+    fn saved_records(&self) -> Result<Vec<chat_history::Record>, chat_history::Error> {
+        Ok(chat_history::Store::open()?.load(self.history_id)?.records)
+    }
+
+    /// Opens `records` in a new chat that continues this conversation's copy, ending at Claude's
+    /// message `at` or with Codex's last `rollback` turns dropped, with `draft` in its composer.
+    fn open_copy(
+        &self,
+        mut records: Vec<chat_history::Record>,
+        at: Option<String>,
+        rollback: u32,
+        draft: Message,
+        keep: bool,
+    ) {
         let (Some(provider), Some(from)) = (self.provider, self.native_id.borrow().clone()) else {
             return;
         };
         let id = SurfaceId::new();
         let copied = (|| -> Result<(), chat_history::Error> {
             let mut store = chat_history::Store::open()?;
-            let mut records = store.load(self.history_id)?.records;
             // Claude copies into a session ID chosen here; Codex reports the new thread's.
             if provider == Provider::Claude {
                 records.push(chat_history::Record::Session {
@@ -1474,20 +1522,53 @@ impl ChatUi {
             )
         })();
         if let Err(error) = copied {
-            self.show_notice(&format!("Could not fork the conversation: {error}"));
+            self.show_notice(&format!("Could not copy the conversation: {error}"));
             return;
         }
-        FORKS.with(|forks| forks.borrow_mut().insert(id, from));
+        let fork = runtime::Fork {
+            from: Some(from),
+            at,
+            rollback,
+        };
+        FORKS.with(|forks| forks.borrow_mut().insert(id, fork));
         (self.restart_cb.borrow_mut())(super::pane_terminal::ChatRestart {
             pane: self.pane.get(),
-            history: id,
+            history: self.history_id,
             agent: provider.name().into(),
             cwd: self.cwd.clone(),
             catalog: self.catalog.borrow().clone(),
             settings: self.draft_settings(),
-            carried: Default::default(),
-            fork: true,
+            carried: super::pane_terminal::Carried {
+                queue: Vec::new(),
+                draft,
+            },
+            copy: Some(id),
+            keep,
         });
+    }
+
+    /// Goes back to the `turn`th turn: later turns leave the chat and its prompt returns to the
+    /// composer. Files on disk stay as they are; the whole conversation stays in Agent sessions.
+    fn rewind(self: &Rc<Self>, turn: usize) {
+        let plan = match self.saved_records() {
+            Ok(records) => rewind::plan(records, turn),
+            Err(error) => {
+                self.show_notice(&format!("Could not rewind the conversation: {error}"));
+                return;
+            }
+        };
+        let Some(plan) = plan else { return };
+        if turn == 0 {
+            self.set_message(&plan.prompt);
+            return self.new_conversation();
+        }
+        if self.provider == Some(Provider::Claude) && plan.at.is_none() {
+            self.show_notice(
+                "This chat cannot rewind to a turn that ran before rewinding was available.",
+            );
+            return;
+        }
+        self.open_copy(plan.records, plan.at, plan.rollback, plan.prompt, false);
     }
 
     /// Replaces this chat with a new conversation; its history stays in Agent sessions.
@@ -1522,7 +1603,8 @@ impl ChatUi {
                 ..self.draft_settings()
             },
             carried: super::pane_terminal::Carried { queue, draft },
-            fork: false,
+            copy: None,
+            keep: false,
         };
         (self.restart_cb.borrow_mut())(restart);
     }
@@ -1606,8 +1688,9 @@ impl ChatUi {
         // Claude and Codex copy a conversation natively; it needs a turn and no turn running.
         let forks = matches!(self.provider, Some(Provider::Claude | Provider::Codex));
         self.fork.set_visible(forks);
-        self.fork
-            .set_sensitive(forks && ready && !self.busy.get() && self.native_id.borrow().is_some());
+        let copyable = forks && ready && !self.busy.get() && self.native_id.borrow().is_some();
+        self.fork.set_sensitive(copyable);
+        self.transcript.set_rewindable(copyable && !editing);
         self.status
             .set_visible(self.connecting.get() || self.busy.get());
         let stop = self.stop_mode();
@@ -2289,6 +2372,8 @@ impl ChatUi {
             }
             Event::Usage { used, window } => self.context.set(used, window),
             Event::Spent { input, output } => self.transcript.spent(input, output),
+            // The Agent Host saves it with the turn's end for a later rewind.
+            Event::Checkpoint(_) => {}
             Event::Offline(error) => {
                 self.steering.set(None);
                 self.queue_paused.set(true);
@@ -2440,6 +2525,7 @@ mod tests {
             status: status.into(),
             detail: None,
             elapsed: 1,
+            checkpoint: None,
         };
         let ui = &chat.ui;
         ui.transcript.replay(

@@ -20,6 +20,12 @@ pub struct Launch {
     /// The conversation this new chat forks; Claude copies it into `native_id`.
     #[serde(default)]
     pub fork_from: Option<String>,
+    /// Claude's message where the fork ends; later messages are left out.
+    #[serde(default)]
+    pub fork_at: Option<String>,
+    /// Codex's turns to drop from the end of the fork.
+    #[serde(default)]
+    pub rollback: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +88,8 @@ struct Snapshot {
     settings: Settings,
     started: Option<Instant>,
     usage: Option<(u64, u64)>,
+    /// Claude's last message of the running turn, saved with the turn's end.
+    checkpoint: Option<String>,
     events: VecDeque<Event>,
     ended: bool,
 }
@@ -233,6 +241,8 @@ async fn run(
         environment,
         native_id,
         fork_from,
+        fork_at,
+        rollback,
     } = launch;
     let (commands, events, provider_task) = chat_runtime::start(
         &tokio::runtime::Handle::current(),
@@ -241,7 +251,11 @@ async fn run(
         cwd.clone(),
         environment,
         native_id,
-        fork_from,
+        chat_runtime::Fork {
+            from: fork_from,
+            at: fork_at,
+            rollback,
+        },
     );
     let save = |store: &mut Store, state: &mut Snapshot, record| -> Result<(), String> {
         store
@@ -259,11 +273,14 @@ async fn run(
                 let is_offline = matches!(event, Event::Offline(_));
                 let mut state = shared.lock().unwrap();
                 let finish = |state: &mut Snapshot, status: &str, detail| {
+                    let checkpoint = state.checkpoint.take();
                     state.started.take().map(|start| Record::Finished {
                         status: status.to_owned(), detail, elapsed: start.elapsed().as_secs(),
+                        checkpoint,
                     })
                 };
                 let record = match &event {
+                    Event::Checkpoint(checkpoint) => {state.checkpoint = Some(checkpoint.clone()); None}
                     Event::Ready(catalog) => {state.catalog = Some(catalog.clone()); None}
                     Event::Usage { used, window } => {
                         state.usage = Some((*used, *window));
@@ -351,6 +368,7 @@ async fn run(
             status: status.clone(),
             detail: None,
             elapsed: started.elapsed().as_secs(),
+            checkpoint: state.checkpoint.take(),
         };
         if let Err(error) = save(&mut store, &mut state, record) {
             state.push(Event::Offline(format!(
