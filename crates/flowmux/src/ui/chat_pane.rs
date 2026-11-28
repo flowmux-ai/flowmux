@@ -428,6 +428,12 @@ impl ChatPane {
             })
         });
         let weak = Rc::downgrade(&ui);
+        ui.transcript.set_quote(move |text| {
+            if let Some(ui) = weak.upgrade() {
+                ui.quote(text);
+            }
+        });
+        let weak = Rc::downgrade(&ui);
         ui.transcript.set_retry(move |prompt| {
             let Some(ui) = weak.upgrade() else { return };
             if ui.ready.get() {
@@ -576,10 +582,9 @@ impl ChatPane {
                 return false;
             };
             if let Ok(texture) = value.get::<gtk::gdk::Texture>() {
-                ui.attach_images(1, move |budget| async move {
+                return ui.attach_images(1, move |budget| async move {
                     vec![pastes::save_texture(texture, budget).await]
                 });
-                return true;
             }
             let Ok(list) = value.get::<gtk::gdk::FileList>() else {
                 return false;
@@ -593,8 +598,7 @@ impl ChatPane {
                 ui.show_notice("Only PNG, JPEG, GIF, WebP and BMP images can be attached.");
                 return false;
             }
-            ui.attach_image_files(images);
-            true
+            ui.attach_image_files(images)
         });
         input.add_controller(drop);
         // Primary+F searches the conversation from anywhere in the chat.
@@ -1371,7 +1375,7 @@ impl ChatUi {
         });
     }
 
-    fn attach_image_files(self: &Rc<Self>, files: Vec<gtk::gio::File>) {
+    fn attach_image_files(self: &Rc<Self>, files: Vec<gtk::gio::File>) -> bool {
         let count = files.len();
         self.attach_images(count, move |budget| async move {
             let mut results = Vec::with_capacity(count);
@@ -1379,7 +1383,7 @@ impl ChatUi {
                 results.push(pastes::read_image_file(file, budget).await);
             }
             results
-        });
+        })
     }
 
     /// Attaches `count` images that `read` saves within a per-image byte budget, at the cursor
@@ -1388,24 +1392,24 @@ impl ChatUi {
         self: &Rc<Self>,
         count: usize,
         read: impl FnOnce(u64) -> F,
-    ) {
+    ) -> bool {
         if self.pasting_image.get() || !self.composer.is_editable() {
-            return;
+            return false;
         }
         if self.ready.get() && !self.catalog.borrow().images {
             self.show_notice("This agent does not accept image input.");
-            return;
+            return false;
         }
         if self.pastes.images().len() + count > runtime::MAX_PASTED_IMAGES {
             self.show_notice("Attach at most four images.");
-            return;
+            return false;
         }
         let left = runtime::MAX_PASTED_BYTES.saturating_sub(self.pastes.image_bytes());
         let budget = left / count as u64;
         // Below this even a small screenshot no longer fits.
         if budget < 64 * 1024 {
             self.show_notice("Attached images must total at most 5 MiB.");
-            return;
+            return false;
         }
         let read = read(budget);
         self.pasting_image.set(true);
@@ -1418,7 +1422,8 @@ impl ChatUi {
             let Some(ui) = weak.upgrade() else { return };
             ui.pasting_image.set(false);
             if ui.pastes.revision.get() == revision && ui.composer.is_editable() {
-                let mut notice = String::new();
+                // Every distinct reason an image was left out, not only the last.
+                let mut notices: Vec<String> = Vec::new();
                 for result in results {
                     match result {
                         Ok(id) => {
@@ -1427,15 +1432,21 @@ impl ChatUi {
                             let cursor = buffer.iter_at_mark(&buffer.get_insert());
                             ui.add_paste(&buffer, &cursor, pastes::Content::Image(id));
                         }
-                        Err(error) => notice = error.to_string(),
+                        Err(error) => {
+                            let error = error.to_string();
+                            if !notices.contains(&error) {
+                                notices.push(error);
+                            }
+                        }
                     }
                 }
-                ui.show_notice(&notice);
+                ui.show_notice(&notices.join(" "));
                 ui.composer.grab_focus();
             }
             ui.refresh_controls();
             ui.update_menu();
         });
+        true
     }
 
     fn add_paste(
@@ -1467,6 +1478,24 @@ impl ChatUi {
         if self.queue_edit.borrow().is_none() && self.recall.borrow().is_none() {
             drafts::save(self.history_id, &self.message());
         }
+    }
+
+    /// Adds `text` to the draft as a Markdown quote, on lines of its own at the caret.
+    fn quote(&self, text: &str) {
+        let buffer = self.composer.buffer();
+        let mut caret = buffer.iter_at_mark(&buffer.get_insert());
+        let mut quoted: String = text
+            .trim_end()
+            .lines()
+            .map(|line| format!("> {line}\n"))
+            .collect();
+        quoted.push('\n');
+        if !caret.starts_line() {
+            quoted.insert(0, '\n');
+        }
+        buffer.insert(&mut caret, &quoted);
+        buffer.place_cursor(&caret);
+        self.composer.grab_focus();
     }
 
     fn complete_command(&self, entry: &commands::Entry) {
