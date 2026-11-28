@@ -489,6 +489,7 @@ pub(super) async fn frame(
                     read: false,
                     changes: Vec::new(),
                     check: None,
+                    parent: None,
                 }),
             )
             .await?;
@@ -548,6 +549,7 @@ fn item_work(item: &Value, running: bool) -> Option<Work> {
         read: false,
         changes: Vec::new(),
         check: None,
+        parent: None,
     };
     match name {
         "commandExecution" => {
@@ -605,6 +607,30 @@ fn item_work(item: &Value, running: bool) -> Option<Work> {
                 .filter(|value| !value.is_null())
                 .map(Value::to_string)
                 .unwrap_or_default();
+        }
+        // ponytail: the subagent's own items arrive on its thread, which the chat does not
+        // follow; this row shows the call and each agent's reported state.
+        "collabAgentToolCall" => {
+            let prompt = str_at(item, "prompt");
+            let line = prompt.lines().find(|line| !line.trim().is_empty());
+            work.title = match (str_at(item, "tool"), line) {
+                ("spawnAgent", Some(line)) => format!("Agent · {}", clip(line.trim(), 150)),
+                ("spawnAgent", None) => "Agent".into(),
+                ("wait", _) => "Agent · Wait".into(),
+                ("closeAgent", _) => "Agent · Close".into(),
+                (tool, _) => format!("Agent · {tool}"),
+            };
+            let mut detail = vec![prompt.to_owned()];
+            if let Some(states) = item["agentsStates"].as_object() {
+                for (thread, state) in states {
+                    let status = str_at(state, "status");
+                    detail.push(match state["message"].as_str() {
+                        Some(message) => format!("{thread} · {status}\n{message}"),
+                        None => format!("{thread} · {status}"),
+                    });
+                }
+            }
+            work.detail = detail.join("\n\n");
         }
         _ => return None,
     }
@@ -737,6 +763,24 @@ async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagent_calls_show_the_task_and_each_agent_state() {
+        let item = json!({"type":"collabAgentToolCall","id":"c1","tool":"spawnAgent","status":"completed",
+            "senderThreadId":"main","receiverThreadIds":["child"],"prompt":"\nAudit the parser\nin detail",
+            "agentsStates":{"child":{"status":"completed","message":"No issues."}}});
+        let work = item_work(&item, false).unwrap();
+        assert_eq!(work.title, "Agent · Audit the parser");
+        assert_eq!(
+            work.detail,
+            "Audit the parser\nin detail\n\nchild · completed\nNo issues."
+        );
+        assert!(!work.failed);
+        let wait = json!({"type":"collabAgentToolCall","id":"c2","tool":"wait","status":"failed",
+            "receiverThreadIds":["child"],"agentsStates":{}});
+        let work = item_work(&wait, false).unwrap();
+        assert_eq!((work.title.as_str(), work.failed), ("Agent · Wait", true));
+    }
 
     /// Only the conversation's own thread reports context use, with or without a turn.
     #[tokio::test]
