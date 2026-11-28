@@ -215,6 +215,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             },
         ],
         busy: false,
+        elapsed: None,
         native_id: None,
         settings: Settings::default(),
     });
@@ -286,6 +287,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             },
         ],
         busy: false,
+        elapsed: None,
         native_id: None,
         settings: Settings::default(),
     });
@@ -457,6 +459,44 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_LISTED_READY");
+
+    // A turn still running when the window attaches again keeps counting from its start.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![flowmux_state::chat_history::Record::Begin {
+            prompt: "Long task".into(),
+            images: Vec::new(),
+            steer: false,
+        }],
+        busy: true,
+        elapsed: Some(90),
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let timer = || {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::ToggleButton>()
+                .and_then(|button| button.label())
+                .is_some_and(|label| label.starts_with("Working · "))
+        })
+        .and_downcast::<gtk::ToggleButton>()
+        .and_then(|button| button.label())
+        .map(|label| label.to_string())
+    };
+    assert_eq!(timer().as_deref(), Some("Working · 90s"));
+    wait_until("reattached turn's time advances", || {
+        timer().is_some_and(|label| label != "Working · 90s")
+    })
+    .await;
+    println!("MACOS_CHAT_REATTACHED_TIMER_OK");
+    // Back to the idle chat the rest of the checks expect.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: Vec::new(),
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
 
     // Cancel keeps the conversation and its agent.
     let dialog = open_new_conversation_prompt(controller, &chat.root).await;
@@ -716,6 +756,7 @@ async fn multiline_drag(
             },
         ],
         busy: false,
+        elapsed: None,
         native_id: None,
         settings: Settings::default(),
     });

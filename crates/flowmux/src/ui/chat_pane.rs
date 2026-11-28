@@ -979,7 +979,7 @@ impl ChatUi {
             let loaded = match history {
                 Ok(Ok(History { records, native_id })) => {
                     *ui.native_id.borrow_mut() = native_id;
-                    ui.transcript.replay(records, false);
+                    ui.transcript.replay(records, None);
                     true
                 }
                 _ => false,
@@ -2093,6 +2093,7 @@ impl ChatUi {
             Event::Attached {
                 records,
                 busy,
+                elapsed,
                 native_id,
                 settings,
             } => {
@@ -2101,7 +2102,8 @@ impl ChatUi {
                 self.startup_settings.borrow_mut().get_or_insert(settings);
                 self.resume_pending.set(false);
                 self.busy.set(busy);
-                self.transcript.replay(records, busy);
+                self.transcript
+                    .replay(records, busy.then(|| elapsed.unwrap_or(0)));
                 self.status
                     .set_label(if self.transcript.has_pending_input() {
                         "Waiting for input"
@@ -2377,7 +2379,7 @@ mod tests {
                 begin("Rejected prompt", false),
                 finish("Not sent"),
             ],
-            false,
+            None,
         );
 
         ui.set_draft("draft");
