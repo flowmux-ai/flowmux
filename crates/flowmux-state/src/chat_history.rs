@@ -84,6 +84,9 @@ pub struct Prompt {
     pub detail: String,
     pub choices: Vec<String>,
     pub questions: Vec<Question>,
+    /// The detail is Markdown, such as a plan, rather than a command or input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markdown: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
