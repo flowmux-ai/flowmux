@@ -130,16 +130,7 @@ pub(super) async fn send(
     settings: &Settings,
     paths: &[PathBuf],
 ) -> Result<()> {
-    let mut content = Vec::new();
-    if !text.trim().is_empty() || paths.is_empty() {
-        content.push(json!({"type":"text","text":text}));
-    }
-    for path in paths {
-        let data = images::encode_input(path).await?;
-        content.push(
-            json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}),
-        );
-    }
+    let content = content(text, paths).await?;
     if let Some(model) = settings
         .model
         .as_ref()
@@ -158,6 +149,36 @@ pub(super) async fn send(
     // Claude reads finished background agents along with this message and may answer
     // them in a turn of their own.
     session.expect_more = !std::mem::take(&mut session.notified).is_empty();
+    write_user(wire, session, content).await
+}
+
+/// Adds a message to the running turn. Claude reads it at its next step and answers it in
+/// the same turn.
+pub(super) async fn steer(
+    wire: &mut Wire,
+    session: &Session,
+    text: &str,
+    paths: &[PathBuf],
+) -> Result<()> {
+    let content = content(text, paths).await?;
+    write_user(wire, session, content).await
+}
+
+async fn content(text: &str, paths: &[PathBuf]) -> Result<Vec<Value>> {
+    let mut content = Vec::new();
+    if !text.trim().is_empty() || paths.is_empty() {
+        content.push(json!({"type":"text","text":text}));
+    }
+    for path in paths {
+        let data = images::encode_input(path).await?;
+        content.push(
+            json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}),
+        );
+    }
+    Ok(content)
+}
+
+async fn write_user(wire: &mut Wire, session: &Session, content: Vec<Value>) -> Result<()> {
     wire.write(
         json!({"type":"user","message":{"role":"user","content":content},
         "parent_tool_use_id":null,"session_id":session.key}),
@@ -1371,6 +1392,38 @@ mod tests {
                 "finished Completed",
                 "began Claude continued",
             ]
+        );
+    }
+
+    /// A message for the running turn goes to Claude as user input, which Claude reads at its
+    /// next step.
+    #[tokio::test]
+    async fn a_steered_message_is_written_as_user_input() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let echo = directory.path().join("claude");
+        std::fs::write(&echo, "#!/bin/sh\nexec cat\n").unwrap();
+        std::fs::set_permissions(&echo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut wire = Wire::start(
+            Provider::Claude,
+            &echo,
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "s1".into();
+        steer(&mut wire, &session, "Also check the tests", &[])
+            .await
+            .unwrap();
+        let frame = wire.read().await.unwrap().unwrap();
+        assert_eq!(frame["type"], "user");
+        assert_eq!(frame["session_id"], "s1");
+        assert_eq!(
+            frame["message"]["content"],
+            json!([{"type":"text","text":"Also check the tests"}])
         );
     }
 

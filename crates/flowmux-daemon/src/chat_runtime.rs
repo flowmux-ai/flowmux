@@ -772,6 +772,16 @@ async fn run(
                             }
                         }
                     }
+                    Ok(Input::Steer { message }) if provider == Provider::Claude && session.active.as_ref().is_some_and(|turn| !turn.stop) => {
+                        let result = match images::input_paths(&message.images, session.catalog.images) {
+                            Ok(paths) => claude::steer(&mut wire, &session, &message.text, &paths).await.map_err(|error| format!("{error:#}")),
+                            Err(error) => Err(error.to_string()),
+                        };
+                        emit(events, match result {
+                            Ok(()) => Event::Steered { message },
+                            Err(error) => Event::SteerRejected(error),
+                        }).await?;
+                    }
                     Ok(Input::Steer { message }) => {
                         let turn = session.active.as_mut().filter(|turn| {
                             provider == Provider::Codex

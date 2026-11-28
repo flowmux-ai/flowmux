@@ -2047,8 +2047,9 @@ impl ChatUi {
         }
     }
 
-    /// Codex accepts more input in its running turn; other agents stop and send. A message
-    /// queued with other settings, such as Plan, must not run under the current turn's.
+    /// Claude and Codex accept more input in their running turn; other agents stop and send.
+    /// A message queued with other settings, such as Plan, must not run under the current
+    /// turn's.
     fn can_steer(&self, entry: &QueuedPrompt) -> bool {
         let settings = &entry.settings;
         // A queued command starts its own turn; images and text use normal input.
@@ -2057,7 +2058,7 @@ impl ChatUi {
         } else {
             self.catalog.borrow().images
         };
-        self.provider == Some(Provider::Codex)
+        matches!(self.provider, Some(Provider::Claude | Provider::Codex))
             && self.busy.get()
             && !self.stopping.get()
             && self.steering.get().is_none()
@@ -2252,7 +2253,11 @@ impl ChatUi {
             } => {
                 *self.native_id.borrow_mut() = native_id;
                 *self.turn_settings.borrow_mut() = busy.then(|| settings.clone());
-                self.startup_settings.borrow_mut().get_or_insert(settings);
+                // Attaching again keeps what the user chose since; a new connection restores
+                // the chat's last settings.
+                if !self.ready.get() {
+                    self.startup_settings.borrow_mut().get_or_insert(settings);
+                }
                 self.resume_pending.set(false);
                 self.busy.set(busy);
                 self.transcript

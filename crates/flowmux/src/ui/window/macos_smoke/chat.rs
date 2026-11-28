@@ -510,6 +510,49 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         settings: Settings::default(),
     });
 
+    // Attaching again keeps a model chosen since; only a new connection restores the saved one.
+    let model = |id: &str| crate::ui::chat_runtime::Choice {
+        id: id.into(),
+        label: format!("Model {id}"),
+        description: String::new(),
+    };
+    let catalog = Catalog {
+        models: crate::ui::chat_runtime::Menu {
+            choices: vec![model("a"), model("b")],
+            current: Some("a".into()),
+        },
+        ..Catalog::default()
+    };
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Ready(catalog.clone()));
+    let row = find(chat.root.upcast_ref(), &|widget| {
+        widget.downcast_ref::<gtk::ListBoxRow>().is_some_and(|row| {
+            row.child()
+                .and_downcast::<gtk::Label>()
+                .is_some_and(|label| label.label() == "Model b")
+        })
+    })
+    .and_downcast::<gtk::ListBoxRow>()
+    .expect("model choice");
+    let models = row.parent().and_downcast::<gtk::ListBox>().unwrap();
+    models.select_row(Some(&row));
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: Vec::new(),
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings {
+            model: Some("a".into()),
+            ..Settings::default()
+        },
+    });
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Ready(catalog));
+    let chosen = models
+        .selected_row()
+        .and_then(|row| row.child().and_downcast::<gtk::Label>())
+        .map(|label| label.label().to_string());
+    assert_eq!(chosen.as_deref(), Some("Model b"), "the chosen model was replaced");
+    println!("MACOS_CHAT_REATTACH_KEEPS_CHOICE_OK");
+
     // Cancel keeps the conversation and its agent.
     let dialog = open_new_conversation_prompt(controller, &chat.root).await;
     dialog.close();
