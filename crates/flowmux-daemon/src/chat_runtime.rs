@@ -238,6 +238,8 @@ pub enum Event {
     Spent {
         input: u64,
         output: u64,
+        /// What the turn cost in US dollars, when the agent reports it.
+        cost: Option<f64>,
     },
 }
 
@@ -536,6 +538,8 @@ struct Session {
     late_steer: Option<(u64, Message)>,
     /// Codex's conversation token totals (input, output); unknown until it reports them.
     usage_total: Option<(u64, u64)>,
+    /// What Claude's session has cost so far; each result reports the running total.
+    cost_total: f64,
     /// Claude reports its context window only with a turn's result.
     context_used: u64,
     context_window: Option<u64>,
@@ -563,6 +567,7 @@ impl Session {
             access_option: None,
             effort_option: None,
             late_steer: None,
+            cost_total: 0.0,
             usage_total: None,
             context_used: 0,
             context_window: None,

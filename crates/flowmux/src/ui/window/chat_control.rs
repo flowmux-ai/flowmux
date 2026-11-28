@@ -296,6 +296,7 @@ mod tests {
             prompt: prompt.into(),
             images: Vec::new(),
             steer: false,
+            at: None,
         };
         let turns = summarize(vec![
             begin("first"),

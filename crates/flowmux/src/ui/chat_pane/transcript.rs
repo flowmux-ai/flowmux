@@ -84,8 +84,8 @@ struct Turn {
     elapsed: Option<u64>,
     status: String,
     rewind: gtk::Button,
-    /// Tokens the turn read and wrote, when the agent reports them.
-    spent: Option<(u64, u64)>,
+    /// Tokens the turn read and wrote, and what it cost, when the agent reports them.
+    spent: Option<(u64, u64, Option<f64>)>,
     rows: HashMap<String, Row>,
     open: Cell<bool>,
     pending: HashMap<String, gtk::Box>,
@@ -264,6 +264,24 @@ fn prompt_widget(message: &Message, base: &std::path::Path) -> gtk::Box {
         }
     }
     row
+}
+
+/// When a message was sent: its time today, otherwise its date as well.
+fn sent_label(at: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>) -> String {
+    if at.date_naive() == now.date_naive() {
+        at.format("%H:%M").to_string()
+    } else {
+        at.format("%b %-d, %H:%M").to_string()
+    }
+}
+
+/// A cost in the form of $0.0042 or $1.25.
+fn dollars(cost: f64) -> String {
+    if cost < 0.01 {
+        format!("${cost:.4}")
+    } else {
+        format!("${cost:.2}")
+    }
 }
 
 /// A token count in the form of 850, 43k or 1.2M.
@@ -673,6 +691,11 @@ impl Transcript {
     }
 
     pub fn begin(&self, prompt: Message) {
+        self.begin_at(prompt, Some(chrono::Local::now()));
+    }
+
+    /// Starts a turn for `prompt`, sent at `at` when that is known.
+    fn begin_at(&self, prompt: Message, at: Option<chrono::DateTime<chrono::Local>>) {
         let mut turns = self.view.turns.borrow_mut();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 7);
         let weak = Rc::downgrade(&self.view);
@@ -695,6 +718,16 @@ impl Transcript {
         rewind.connect_clicked(move |_| (callback.borrow())(index));
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         line.set_halign(gtk::Align::End);
+        if let Some(at) = at {
+            let sent = gtk::Label::new(Some(&sent_label(at, chrono::Local::now())));
+            sent.add_css_class("dim-label");
+            sent.add_css_class("caption");
+            sent.set_valign(gtk::Align::Start);
+            sent.set_margin_top(10);
+            sent.set_margin_end(4);
+            sent.set_tooltip_text(Some(&at.format("%Y-%m-%d %H:%M:%S").to_string()));
+            line.append(&sent);
+        }
         line.append(&rewind);
         line.append(&prompt_widget(&prompt, &self.view.base));
         root.append(&line);
@@ -808,18 +841,27 @@ impl Transcript {
                     prompt,
                     images,
                     steer: true,
+                    ..
                 } => self.steer(Message {
                     text: prompt,
                     images,
                 }),
-                Record::Begin { prompt, images, .. } => {
+                Record::Begin {
+                    prompt, images, at, ..
+                } => {
                     if active {
                         self.finish("Interrupted", None, 0);
                     }
-                    self.begin(Message {
-                        text: prompt,
-                        images,
-                    });
+                    let at = at
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|at| at.with_timezone(&chrono::Local));
+                    self.begin_at(
+                        Message {
+                            text: prompt,
+                            images,
+                        },
+                        at,
+                    );
                     active = true;
                 }
                 Record::Text {
@@ -1196,9 +1238,9 @@ impl Transcript {
     }
 
     /// Shows what the running turn read and wrote, beside its time.
-    pub fn spent(&self, input: u64, output: u64) {
+    pub fn spent(&self, input: u64, output: u64, cost: Option<f64>) {
         if let Some(turn) = self.view.turns.borrow_mut().last_mut() {
-            turn.spent = Some((input, output));
+            turn.spent = Some((input, output, cost));
             turn.update_status();
         }
     }
@@ -1440,8 +1482,11 @@ impl Turn {
             .elapsed
             .unwrap_or_else(|| self.started.elapsed().as_secs());
         let mut label = format!("{} · {elapsed}s", self.status);
-        if let Some((input, output)) = self.spent {
+        if let Some((input, output, cost)) = self.spent {
             label.push_str(&format!(" · {} in · {} out", tokens(input), tokens(output)));
+            if let Some(cost) = cost {
+                label.push_str(&format!(" · {}", dollars(cost)));
+            }
         }
         self.activity.set_label(&label);
     }
@@ -2311,6 +2356,20 @@ mod tests {
     fn token_counts_stay_short() {
         let shown: Vec<_> = [850, 4_321, 43_012, 1_250_000].map(tokens).into();
         assert_eq!(shown, ["850", "4.3k", "43k", "1.2M"]);
+        assert_eq!(dollars(0.00562), "$0.0056");
+        use chrono::TimeZone;
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 11, 28, 18, 0, 0)
+            .unwrap();
+        let today = chrono::Local
+            .with_ymd_and_hms(2026, 11, 28, 9, 5, 0)
+            .unwrap();
+        let earlier = chrono::Local
+            .with_ymd_and_hms(2026, 11, 27, 23, 59, 0)
+            .unwrap();
+        assert_eq!(sent_label(today, now), "09:05");
+        assert_eq!(sent_label(earlier, now), "Nov 27, 23:59");
+        assert_eq!(dollars(1.254), "$1.25");
     }
 
     fn work(id: &str, title: &str, read: bool) -> Work {

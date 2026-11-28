@@ -504,8 +504,21 @@ pub(super) async fn frame(
                 + count("cache_creation_input_tokens")
                 + count("cache_read_input_tokens");
             let output = count("output_tokens");
+            let cost = frame["total_cost_usd"].as_f64().map(|total| {
+                let turn = (total - session.cost_total).max(0.0);
+                session.cost_total = total;
+                turn
+            });
             if input + output > 0 {
-                emit(events, Event::Spent { input, output }).await?;
+                emit(
+                    events,
+                    Event::Spent {
+                        input,
+                        output,
+                        cost,
+                    },
+                )
+                .await?;
             }
             if let Some(checkpoint) = turn.checkpoint.take() {
                 emit(events, Event::Checkpoint(checkpoint)).await?;
@@ -1071,7 +1084,9 @@ mod tests {
         let mut session = Session::new();
         session.active = Some(Turn::default());
         let (events, received) = async_channel::unbounded();
-        let result = json!({"type":"result","subtype":"success","usage":{"input_tokens":12,
+        // Claude reports the session's running cost; the turn's is what this one added.
+        session.cost_total = 0.25;
+        let result = json!({"type":"result","subtype":"success","total_cost_usd":0.75,"usage":{"input_tokens":12,
             "cache_creation_input_tokens":3000,"cache_read_input_tokens":40000,"output_tokens":850}});
         // The turn's last message of the main conversation is where a rewind resumes.
         for input in [
@@ -1087,13 +1102,20 @@ mod tests {
         let mut seen = Vec::new();
         while let Ok(event) = received.recv().await {
             match event {
-                Event::Spent { input, output } => seen.push(format!("spent {input} {output}")),
+                Event::Spent {
+                    input,
+                    output,
+                    cost,
+                } => seen.push(format!("spent {input} {output} {cost:?}")),
                 Event::Checkpoint(id) => seen.push(format!("checkpoint {id}")),
                 Event::Finished { status, .. } => seen.push(status),
                 _ => {}
             }
         }
-        assert_eq!(seen, ["spent 43012 850", "checkpoint m1", "Completed"]);
+        assert_eq!(
+            seen,
+            ["spent 43012 850 Some(0.5)", "checkpoint m1", "Completed"]
+        );
     }
 
     /// The frames Claude Code 2.1.332 sends for two foreground agents run in parallel.
