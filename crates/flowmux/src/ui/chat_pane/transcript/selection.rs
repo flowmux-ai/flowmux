@@ -17,7 +17,13 @@ struct Selection {
     colors: (gdk::RGBA, gdk::RGBA),
 }
 
-pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box, quote: Quote) {
+/// `pane` lists what a secondary click offers besides the selection's Copy and Quote.
+pub(super) fn attach(
+    scroller: &gtk::ScrolledWindow,
+    history: &gtk::Box,
+    quote: Quote,
+    pane: &gio::Menu,
+) {
     let selection = Rc::new(RefCell::new(None::<Selection>));
     let pending = Rc::new(RefCell::new(None::<Selection>));
     // A press inside the selection may drag its text elsewhere instead of selecting again.
@@ -305,6 +311,7 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box, quote: 
     let quoted = selection.clone();
     let actions = gio::SimpleActionGroup::new();
     let action = gio::SimpleAction::new("copy", None);
+    let copy_action = action.clone();
     let target = scroller.downgrade();
     action.connect_activate(move |_, _| {
         let Some(scroller) = target.upgrade() else {
@@ -319,6 +326,7 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box, quote: 
     });
     actions.add_action(&action);
     let action = gio::SimpleAction::new("quote", None);
+    let quote_action = action.clone();
     let quoting = quoted.clone();
     let target = scroller.downgrade();
     action.connect_activate(move |_, _| {
@@ -341,10 +349,14 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box, quote: 
     });
     actions.add_action(&action);
     scroller.insert_action_group("transcript", Some(&actions));
-    // A secondary click on selected text offers Copy and Quote in reply.
+    // A secondary click offers Copy and Quote in reply for selected text, and what a
+    // terminal's menu offers for the pane: forking, splitting, copying its path.
     let menu = gio::Menu::new();
-    menu.append(Some("Copy"), Some("transcript.copy"));
-    menu.append(Some("Quote in Reply"), Some("transcript.quote"));
+    let editing = gio::Menu::new();
+    editing.append(Some("Copy"), Some("transcript.copy"));
+    editing.append(Some("Quote in Reply"), Some("transcript.quote"));
+    menu.append_section(None, &editing);
+    menu.append_section(None, pane);
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
     popover.set_parent(scroller);
     popover.set_has_arrow(false);
@@ -354,12 +366,15 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box, quote: 
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_SECONDARY);
     let held = quoted;
+    let copying = copy_action.clone();
+    let quoting = quote_action.clone();
     click.connect_pressed(move |click, _, x, y| {
-        if selected_text(&held).is_some() {
-            click.set_state(gtk::EventSequenceState::Claimed);
-            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-            popover.popup();
-        }
+        let selected = selected_text(&held).is_some();
+        copying.set_enabled(selected);
+        quoting.set_enabled(selected);
+        click.set_state(gtk::EventSequenceState::Claimed);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.popup();
     });
     scroller.add_controller(click);
 }

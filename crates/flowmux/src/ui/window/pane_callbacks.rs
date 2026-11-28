@@ -217,6 +217,19 @@ impl PaneCallbackRouter {
                     },
                 ))
             },
+            on_chat_open_link: {
+                let bridge = bridge.clone();
+                Rc::new(RefCell::new(move |pane, url| {
+                    dispatch_detached(
+                        &bridge,
+                        GtkCommand::OpenUrlInBrowserTab {
+                            pane,
+                            url,
+                            any_browser: true,
+                        },
+                    );
+                }))
+            },
             on_chat_open_file: {
                 let bridge = bridge.clone();
                 Rc::new(RefCell::new(move |pane, path, line| {
@@ -602,7 +615,14 @@ impl PaneCallbackRouter {
             on_open_url: {
                 let bridge = bridge.clone();
                 Rc::new(RefCell::new(move |pane, url| {
-                    dispatch_detached(&bridge, GtkCommand::OpenUrlInBrowserTab { pane, url });
+                    dispatch_detached(
+                        &bridge,
+                        GtkCommand::OpenUrlInBrowserTab {
+                            pane,
+                            url,
+                            any_browser: false,
+                        },
+                    );
                 }))
             },
             on_open_browser_popup: {

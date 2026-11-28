@@ -4824,6 +4824,7 @@ fn build_panel(
                 )
             });
             chat.set_pane_id(pane_id);
+            chat.set_surface_id(surface.id);
             let widget = chat.root.clone().upcast::<gtk::Widget>();
             let mut registry = registry.borrow_mut();
             registry.chats.insert(surface.id, chat);

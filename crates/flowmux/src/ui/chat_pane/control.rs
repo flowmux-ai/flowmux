@@ -50,6 +50,32 @@ impl ChatPane {
         self.ui.zoom(step);
     }
 
+    /// What a secondary click on the conversation offers for the pane; native smoke checks
+    /// only.
+    #[cfg(test)]
+    pub(crate) fn pane_menu_labels_for_test(&self) -> Vec<String> {
+        use gtk::prelude::*;
+        let menu = &self.ui.transcript.pane_menu;
+        let mut labels = Vec::new();
+        let mut add = |model: &gtk::gio::MenuModel| {
+            for index in 0..model.n_items() {
+                if let Some(label) = model
+                    .item_attribute_value(index, "label", None)
+                    .and_then(|value| value.get::<String>())
+                {
+                    labels.push(label);
+                }
+            }
+        };
+        add(menu.upcast_ref());
+        for index in 0..menu.n_items() {
+            if let Some(section) = menu.item_link(index, "section") {
+                add(&section);
+            }
+        }
+        labels
+    }
+
     /// Opens the find bar as Primary+F does; native smoke checks only.
     #[cfg(test)]
     pub(crate) fn find_for_test(&self) -> bool {
