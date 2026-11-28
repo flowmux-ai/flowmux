@@ -489,6 +489,13 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_REATTACHED_TIMER_OK");
+    // The tokens a turn read and wrote follow its time.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Spent {
+        input: 43_012,
+        output: 850,
+    });
+    assert!(timer().is_some_and(|label| label.ends_with("s · 43k in · 850 out")));
+    println!("MACOS_CHAT_TURN_TOKENS_OK");
     // Back to the idle chat the rest of the checks expect.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: Vec::new(),

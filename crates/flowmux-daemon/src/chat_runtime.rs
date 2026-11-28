@@ -232,6 +232,11 @@ pub enum Event {
         used: u64,
         window: u64,
     },
+    /// Tokens the turn ending now read, cached input included, and wrote.
+    Spent {
+        input: u64,
+        output: u64,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -467,6 +472,8 @@ struct Turn {
     images: usize,
     /// The agent began this turn itself, such as to report a background agent.
     own: bool,
+    /// Codex's conversation totals (input, output) before this turn's first request.
+    usage_from: Option<(u64, u64)>,
     /// Only a background agent's approvals; it ends once they are answered.
     approvals: bool,
 }
@@ -480,6 +487,8 @@ struct Session {
     effort_option: Option<String>,
     /// A steer whose turn ended before Codex answered; the answer still decides its fate.
     late_steer: Option<(u64, Message)>,
+    /// Codex's conversation token totals (input, output); unknown until it reports them.
+    usage_total: Option<(u64, u64)>,
     /// Claude reports its context window only with a turn's result.
     context_used: u64,
     context_window: Option<u64>,
@@ -507,6 +516,7 @@ impl Session {
             access_option: None,
             effort_option: None,
             late_steer: None,
+            usage_total: None,
             context_used: 0,
             context_window: None,
             subagents: HashMap::new(),

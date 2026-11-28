@@ -2218,6 +2218,7 @@ impl ChatUi {
                 self.refresh_queue();
             }
             Event::Usage { used, window } => self.context.set(used, window),
+            Event::Spent { input, output } => self.transcript.spent(input, output),
             Event::Offline(error) => {
                 self.steering.set(None);
                 self.queue_paused.set(true);
