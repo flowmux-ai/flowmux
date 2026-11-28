@@ -49,6 +49,37 @@ pub(super) fn show(origin: &gtk::Widget, title: &str, content: Content) {
         });
         header.pack_end(&open);
     }
+    // The chat's other images are a step away.
+    if matches!(content, Content::Image(_)) {
+        let images = chat_images(origin);
+        if let Some(index) = images.iter().position(|image| image == origin) {
+            for (label, tip, step) in [("‹", "Previous image", -1), ("›", "Next image", 1)] {
+                let target = index as isize + step;
+                let Some(next) = usize::try_from(target)
+                    .ok()
+                    .and_then(|target| images.get(target))
+                    .cloned()
+                else {
+                    continue;
+                };
+                let go = gtk::Button::with_label(label);
+                go.set_tooltip_text(Some(tip));
+                go.update_property(&[gtk::accessible::Property::Label(tip)]);
+                let shown = dialog.downgrade();
+                go.connect_clicked(move |_| {
+                    if let Some(dialog) = shown.upgrade() {
+                        dialog.close();
+                    }
+                    next.emit_by_name::<()>("clicked", &[]);
+                });
+                if step < 0 {
+                    header.pack_start(&go);
+                } else {
+                    header.pack_end(&go);
+                }
+            }
+        }
+    }
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&match content {
@@ -57,6 +88,32 @@ pub(super) fn show(origin: &gtk::Widget, title: &str, content: Content) {
     }));
     dialog.set_child(Some(&toolbar));
     dialog.present(Some(origin));
+}
+
+/// The chat's image previews in reading order, `origin` among them.
+fn chat_images(origin: &gtk::Widget) -> Vec<gtk::Widget> {
+    fn collect(widget: &gtk::Widget, images: &mut Vec<gtk::Widget>) {
+        if widget.has_css_class("flowmux-chat-media-open") && widget.is_visible() {
+            images.push(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            collect(&next, images);
+            child = next.next_sibling();
+        }
+    }
+    let mut chat = origin.parent();
+    while let Some(widget) = chat.clone() {
+        if widget.widget_name() == "flowmux-chat" {
+            break;
+        }
+        chat = widget.parent();
+    }
+    let mut images = Vec::new();
+    if let Some(chat) = chat {
+        collect(&chat, &mut images);
+    }
+    images
 }
 
 fn button(icon: &str, label: &str) -> gtk::Button {
