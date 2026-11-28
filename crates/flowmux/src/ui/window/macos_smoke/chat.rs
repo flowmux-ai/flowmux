@@ -432,6 +432,123 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     }
     println!("MACOS_CHAT_AGENT_VIEW_OK");
 
+    // Find marks every match in the conversation and steps through them.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: "Find the apple".into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Text {
+                id: "answer".into(),
+                kind: flowmux_state::chat_history::TextKind::Answer,
+                text: "An apple a day; one more Apple.".into(),
+                append: false,
+                parent: None,
+            },
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+                checkpoint: None,
+                start: None,
+            },
+        ],
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    assert!(chat.find_for_test(), "find bar opens");
+    let entry = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::SearchEntry>()
+            .is_some_and(|entry| {
+                entry.placeholder_text().as_deref() == Some("Find in conversation")
+            })
+    })
+    .and_downcast::<gtk::SearchEntry>()
+    .expect("find entry");
+    assert!(entry.is_mapped(), "find bar shown");
+    entry.set_text("APPLE");
+    let count = entry
+        .next_sibling()
+        .and_downcast::<gtk::Label>()
+        .expect("match count");
+    wait_until("three matches counted", || count.label().ends_with(" of 3")).await;
+    let first: usize = count.label().split(' ').next().unwrap().parse().unwrap();
+    entry.emit_by_name::<()>("next-match", &[]);
+    assert_eq!(count.label(), format!("{} of 3", first % 3 + 1));
+    let answer = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.text().contains("An apple a day"))
+    })
+    .and_downcast::<gtk::Label>()
+    .expect("answer text");
+    assert!(answer.attributes().is_some(), "matches are marked");
+    entry.emit_by_name::<()>("stop-search", &[]);
+    assert!(!entry.is_mapped(), "find bar closes");
+    assert!(answer.attributes().is_none(), "marks are cleared");
+    println!("MACOS_CHAT_FIND_OK");
+
+    // A Mermaid block opens in the Markdown viewer, which draws it.
+    let viewer = tempfile::tempdir().unwrap();
+    let opened = viewer.path().join("opened.md");
+    let stub = viewer.path().join("viewer");
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\ncp \"$1\" '{}'\n", opened.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::env::set_var("FLOWMUX_MD_VIEWER", &stub);
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: "Draw it".into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Text {
+                id: "answer".into(),
+                kind: flowmux_state::chat_history::TextKind::Answer,
+                text: "```mermaid\ngraph TD\n  A --> B\n```".into(),
+                append: false,
+                parent: None,
+            },
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+                checkpoint: None,
+                start: None,
+            },
+        ],
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Open diagram")
+    })
+    .and_downcast::<gtk::Button>()
+    .expect("Open diagram button")
+    .emit_clicked();
+    wait_until("diagram opened in the viewer", || {
+        std::fs::read_to_string(&opened)
+            .is_ok_and(|text| text == "```mermaid\ngraph TD\n  A --> B\n```\n")
+    })
+    .await;
+    std::env::remove_var("FLOWMUX_MD_VIEWER");
+    println!("MACOS_CHAT_DIAGRAM_OK");
+
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: vec![
