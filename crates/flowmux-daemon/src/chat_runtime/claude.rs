@@ -320,6 +320,10 @@ pub(super) async fn frame(
                         .map(|option| str_at(option, "label").to_owned())
                         .collect(),
                     secret: false,
+                    descriptions: values(&question["options"])
+                        .map(|option| str_at(option, "description").to_owned())
+                        .collect(),
+                    multiple: question["multiSelect"] == true,
                 })
                 .collect();
             if !questions.is_empty() {
@@ -333,7 +337,7 @@ pub(super) async fn frame(
                     frame["request_id"].clone(),
                     &format!("Question from Claude{from}"),
                     "",
-                    vec!["Answer".into()],
+                    vec!["Answer".into(), SKIP.into()],
                     questions,
                     Reply::ClaudeQuestions(input, keys),
                 )
@@ -1204,9 +1208,12 @@ mod tests {
     /// A stopped background agent ends stopped, and a background shell is no agent.
     #[tokio::test]
     async fn a_stopped_background_agent_and_a_background_shell() {
+        // Stopping writes to the agent; `cat` given Claude's arguments may already have exited.
+        let directory = tempfile::tempdir().unwrap();
+        let echo = echo_agent(directory.path());
         let mut wire = Wire::start(
             Provider::Claude,
-            Path::new("/bin/cat"),
+            &echo,
             Path::new("/"),
             None,
             &[],
@@ -1453,6 +1460,15 @@ mod tests {
         );
     }
 
+    /// A stand-in for Claude that echoes what it is sent, whatever its arguments.
+    fn echo_agent(directory: &Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let echo = directory.join("claude");
+        std::fs::write(&echo, "#!/bin/sh\nexec cat\n").unwrap();
+        std::fs::set_permissions(&echo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        echo
+    }
+
     /// Claude asks through AskUserQuestion and ExitPlanMode; answers come back as their input.
     /// A request with suggested rules can be allowed from now on.
     #[tokio::test]
@@ -1478,26 +1494,31 @@ mod tests {
         for input in [
             json!({"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool",
                 "tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which color?",
-                "header":"Color","multiSelect":false,"options":[{"label":"Red"},{"label":"Blue"}]}]}}}),
+                "header":"Color","multiSelect":true,"options":[{"label":"Red","description":"Warm"},{"label":"Blue"}]}]}}}),
             json!({"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool",
                 "tool_name":"ExitPlanMode","input":{"plan":"1. Paint it blue"}}}),
             json!({"type":"control_request","request_id":"b1","request":{"subtype":"can_use_tool",
                 "tool_name":"Bash","input":{"command":"ls"},"permission_suggestions":[{"type":"addRules",
                 "rules":[{"toolName":"Bash","ruleContent":"ls"}],"behavior":"allow","destination":"localSettings"}]}}),
+            json!({"type":"control_request","request_id":"q2","request":{"subtype":"can_use_tool",
+                "tool_name":"AskUserQuestion","input":{"questions":[{"question":"Proceed?",
+                "options":[{"label":"Yes"}]}]}}}),
         ] {
             frame(&mut wire, &mut session, &events, &input)
                 .await
                 .unwrap();
         }
-        let prompts: Vec<_> = (0..3)
+        let prompts: Vec<_> = (0..4)
             .map(|_| match received.try_recv().unwrap() {
                 Event::Prompt(prompt) => prompt,
                 event => panic!("unexpected {event:?}"),
             })
             .collect();
         assert_eq!(prompts[0].title, "Question from Claude");
-        assert_eq!(prompts[0].choices, ["Answer"]);
+        assert_eq!(prompts[0].choices, ["Answer", "Skip"]);
         assert_eq!(prompts[0].questions[0].options, ["Red", "Blue"]);
+        assert_eq!(prompts[0].questions[0].descriptions, ["Warm", ""]);
+        assert!(prompts[0].questions[0].multiple);
         assert_eq!(prompts[1].title, "Approve Claude's plan?");
         assert_eq!(prompts[1].detail, "1. Paint it blue");
         assert_eq!(prompts[1].choices, ["Approve plan", "Keep planning"]);
@@ -1521,8 +1542,19 @@ mod tests {
         )
         .await
         .unwrap();
+        // Skip declines a question without answers.
+        respond(
+            &mut wire,
+            turn,
+            &events,
+            prompts[3].id.clone(),
+            1,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
         let mut replies = Vec::new();
-        while replies.len() < 3 {
+        while replies.len() < 4 {
             let reply = wire.read().await.unwrap().unwrap();
             if reply["type"] == "control_response" {
                 replies.push(reply["response"]["response"].clone());
@@ -1539,6 +1571,7 @@ mod tests {
             replies[2]["updatedPermissions"][0]["rules"][0]["ruleContent"],
             "ls"
         );
+        assert_eq!(replies[3]["behavior"], "deny");
     }
 
     /// A subagent's tools nest under its Agent call; its text stays out of the answer.

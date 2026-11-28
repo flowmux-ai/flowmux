@@ -714,6 +714,47 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             images: Vec::new(),
         },
     });
+    // A question with several answers takes each chosen option, and shows what they mean.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Prompt(
+        crate::ui::chat_runtime::Prompt {
+            id: "colours".into(),
+            title: "Question from Claude".into(),
+            detail: String::new(),
+            choices: vec!["Answer".into(), "Skip".into()],
+            questions: vec![crate::ui::chat_runtime::Question {
+                id: "Which colours?".into(),
+                title: "Which colours?".into(),
+                options: vec!["Red".into(), "Blue".into()],
+                secret: false,
+                descriptions: vec!["Warm".into(), String::new()],
+                multiple: true,
+            }],
+        },
+    ));
+    for option in ["Red", "Blue"] {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::CheckButton>()
+                .is_some_and(|toggle| toggle.label().as_deref() == Some(option))
+        })
+        .and_downcast::<gtk::CheckButton>()
+        .expect("option")
+        .set_active(true);
+    }
+    assert!(find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Entry>()
+            .is_some_and(|entry| entry.text() == "Red, Blue")
+    })
+    .is_some());
+    assert!(find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.label() == "Warm")
+    })
+    .is_some());
+    assert!(find_button(chat.root.upcast_ref(), "Skip").is_some());
+    println!("MACOS_CHAT_QUESTION_CARD_OK");
     chat.handle_for_test(crate::ui::chat_runtime::Event::Finished {
         status: "Interrupted".into(),
         detail: None,
