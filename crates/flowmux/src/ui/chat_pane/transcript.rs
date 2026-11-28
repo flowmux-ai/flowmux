@@ -21,6 +21,7 @@ type OpenFile = dyn Fn(&str);
 type Respond = dyn Fn(String, usize, Vec<String>) -> bool;
 type StopAgent = dyn Fn(&str);
 type Rewind = dyn Fn(usize);
+type Retry = dyn Fn(Message);
 
 const PAGE: usize = 24;
 const RAIL_LIMIT: usize = 20;
@@ -61,6 +62,7 @@ struct View {
     respond: RefCell<Rc<Respond>>,
     stop_agent: RefCell<Rc<StopAgent>>,
     rewind: RefCell<Rc<Rewind>>,
+    retry: RefCell<Rc<Retry>>,
     /// Whether the prompts offer Rewind to here now.
     rewindable: Cell<bool>,
     /// A running subagent's elapsed time counts up every second.
@@ -433,6 +435,7 @@ impl Transcript {
             respond: RefCell::new(Rc::new(|_, _, _| false)),
             stop_agent: RefCell::new(Rc::new(|_| {})),
             rewind: RefCell::new(Rc::new(|_| {})),
+            retry: RefCell::new(Rc::new(|_| {})),
             rewindable: Cell::new(false),
             agent_clock: Cell::new(false),
         });
@@ -633,6 +636,10 @@ impl Transcript {
 
     pub fn set_respond(&self, callback: impl Fn(String, usize, Vec<String>) -> bool + 'static) {
         *self.view.respond.borrow_mut() = Rc::new(callback);
+    }
+
+    pub fn set_retry(&self, callback: impl Fn(Message) + 'static) {
+        *self.view.retry.borrow_mut() = Rc::new(callback);
     }
 
     pub fn set_rewind(&self, callback: impl Fn(usize) + 'static) {
@@ -1289,6 +1296,16 @@ impl Transcript {
         turn.summarize(&self.view.open_file.borrow());
         if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
             turn.result.append(&text_label(detail));
+        }
+        // A turn the agent could not finish can be sent again; one the user stopped cannot.
+        if matches!(status, "Failed" | "Disconnected" | "Interrupted") {
+            let retry = gtk::Button::with_label("Retry");
+            retry.set_tooltip_text(Some("Send this message again"));
+            retry.set_halign(gtk::Align::Start);
+            let prompt = turn.prompts[0].clone();
+            let callback = self.view.retry.clone();
+            retry.connect_clicked(move |_| (callback.borrow())(prompt.clone()));
+            turn.result.append(&retry);
         }
         drop(turns);
         self.view.build_rail();

@@ -714,6 +714,36 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     .await;
     println!("MACOS_CHAT_NEW_CONVERSATION_CARRIES_QUEUE_OK");
 
+    // A turn the agent could not finish offers Retry, which sends its message again.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Finished {
+        status: "Failed".into(),
+        detail: Some("Smoke failure".into()),
+    });
+    let prompts = || {
+        let mut count = 0;
+        let mut stack = vec![chat.root.clone().upcast::<gtk::Widget>()];
+        while let Some(widget) = stack.pop() {
+            if widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.label() == "Second message")
+            {
+                count += 1;
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                stack.push(next);
+            }
+        }
+        count
+    };
+    let before = prompts();
+    find_button(chat.root.upcast_ref(), "Retry")
+        .expect("Retry on the failed turn")
+        .emit_clicked();
+    wait_until("message sent again", || prompts() > before).await;
+    println!("MACOS_CHAT_RETRY_OK");
+
     // End the session so neither the agent nor the Agent Host outlives the smoke;
     // closing a tab alone keeps its chat running in the Host.
     find_button(chat.root.upcast_ref(), "End session")
