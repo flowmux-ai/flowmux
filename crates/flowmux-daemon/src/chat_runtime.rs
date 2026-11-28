@@ -1593,6 +1593,112 @@ mod tests {
         let _ = input.send(Input::End).await;
     }
 
+    /// A Claude conversation forks while its turn still runs.
+    #[tokio::test]
+    #[ignore = "runs the installed Claude CLI and its account"]
+    async fn live_claude_forks_while_a_turn_runs() {
+        let program = PathBuf::from(
+            String::from_utf8(
+                std::process::Command::new("sh")
+                    .args(["-c", "command -v claude"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim(),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let handle = tokio::runtime::Handle::current();
+        let launch = |native_id, fork| {
+            start(
+                &handle,
+                Provider::Claude,
+                program.clone(),
+                directory.path().into(),
+                std::env::vars().collect(),
+                native_id,
+                fork,
+            )
+        };
+        let next = |events: &Receiver<Event>| {
+            let events = events.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(180), events.recv())
+                    .await
+                    .expect("the agent answers in time")
+                    .unwrap()
+            }
+        };
+        let (input, events, _task) = launch(None, Fork::default());
+        let catalog = loop {
+            match next(&events).await {
+                Event::Ready(catalog) => break catalog,
+                Event::Offline(error) => panic!("{error}"),
+                _ => {}
+            }
+        };
+        let settings = Settings {
+            model: catalog
+                .models
+                .choices
+                .iter()
+                .find(|choice| choice.id.contains("haiku"))
+                .map(|choice| choice.id.clone()),
+            access: Some("bypassPermissions".into()),
+            confirmed_access: true,
+            ..Settings::default()
+        };
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: "Remember the word APPLE. Then run the Bash command sleep 20 and reply DONE.".into(),
+                    images: Vec::new(),
+                },
+                settings: settings.clone(),
+            })
+            .await
+            .unwrap();
+        // Fork once the turn is running its command.
+        let session = loop {
+            if let Event::Session(id) = next(&events).await {
+                break id;
+            }
+        };
+        loop {
+            if let Event::Work(work) = next(&events).await {
+                if work.title == "Tool · Bash" && work.running {
+                    break;
+                }
+            }
+        }
+        let (copy, copied, _copy_task) = launch(
+            Some(uuid::Uuid::new_v4().to_string()),
+            Fork {
+                from: Some(session),
+                at: None,
+            },
+        );
+        loop {
+            match next(&copied).await {
+                Event::Ready(_) => break,
+                Event::Offline(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        let (answer, _, _) = live_turn(
+            &copy,
+            &copied,
+            "Which word did I ask you to remember? Reply with only the word.",
+            &settings,
+        )
+        .await;
+        assert!(answer.to_uppercase().contains("APPLE"), "{answer}");
+        let _ = copy.send(Input::End).await;
+        let _ = input.send(Input::Stop).await;
+        let _ = input.send(Input::End).await;
+    }
+
     /// A background shell's row runs past its turn, shows its output, and ends with it.
     #[tokio::test]
     #[ignore = "runs the installed Claude CLI and its account"]

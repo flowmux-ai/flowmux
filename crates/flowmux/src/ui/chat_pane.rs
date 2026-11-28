@@ -2334,11 +2334,14 @@ impl ChatUi {
         }
         self.plan.set_sensitive(ready);
         self.end.set_sensitive(self.commands.borrow().is_some());
-        // Claude and Codex copy a conversation natively; it needs a turn and no turn running.
+        // Claude and Codex copy a conversation natively; it needs a turn and no turn running,
+        // except that Claude also copies one whose turn still runs.
         let forks = matches!(self.provider, Some(Provider::Claude | Provider::Codex));
         self.fork.set_visible(forks);
-        let copyable = forks && ready && !self.busy.get() && self.native_id.borrow().is_some();
-        self.fork.set_sensitive(copyable);
+        let started = forks && ready && self.native_id.borrow().is_some();
+        let copyable = started && !self.busy.get();
+        self.fork
+            .set_sensitive(copyable || (started && self.provider == Some(Provider::Claude)));
         self.transcript.set_rewindable(copyable && !editing);
         self.status
             .set_visible(self.connecting.get() || self.busy.get());
