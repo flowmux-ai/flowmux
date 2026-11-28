@@ -65,6 +65,8 @@ struct Turn {
     activity: gtk::ToggleButton,
     entries: gtk::Box,
     result: gtk::Box,
+    /// Changed files and checks; a background agent can add to them after the turn ends.
+    summary: gtk::Box,
     started: Instant,
     elapsed: Option<u64>,
     status: String,
@@ -586,6 +588,8 @@ impl Transcript {
         let entries = gtk::Box::new(gtk::Orientation::Vertical, 6);
         root.append(&entries);
         let result = gtk::Box::new(gtk::Orientation::Vertical, 5);
+        let summary = gtk::Box::new(gtk::Orientation::Vertical, 5);
+        result.append(&summary);
         root.append(&result);
         let index = turns.len();
         let weak = Rc::downgrade(&self.view);
@@ -606,6 +610,7 @@ impl Transcript {
             activity,
             entries,
             result,
+            summary,
             started: Instant::now(),
             elapsed: None,
             status: "Working".into(),
@@ -687,7 +692,8 @@ impl Transcript {
                     text,
                     append,
                 } if active => self.text(id, kind, text, append),
-                Record::Work(work) if active => self.work(work),
+                // A background agent's rows follow the end of its turn.
+                Record::Work(work) => self.work(work),
                 Record::Prompt(prompt) if active => self.prompt(prompt),
                 Record::Resolved { id, label, answers } if active => {
                     self.resolve(&id, &label, &answers);
@@ -824,11 +830,23 @@ impl Transcript {
     }
 
     pub fn work(&self, work: Work) {
+        let summarized = !work.changes.is_empty() || work.check.is_some();
         let mut turns = self.view.turns.borrow_mut();
-        let Some(turn) = turns.last_mut() else {
+        let key = format!("work:{}", work.id);
+        // A background agent reports into the turn that started it, which may have ended.
+        let owner = work.parent.as_ref().map(|id| format!("work:{id}"));
+        let index = turns
+            .iter()
+            .rposition(|turn| {
+                turn.rows.contains_key(&key)
+                    || owner
+                        .as_ref()
+                        .is_some_and(|owner| turn.rows.contains_key(owner))
+            })
+            .or(turns.len().checked_sub(1));
+        let Some(turn) = index.map(|index| &mut turns[index]) else {
             return;
         };
-        let key = format!("work:{}", work.id);
         // A subagent's row is missing when its call came from an older chat; then the
         // child stands alone.
         let parent = work
@@ -895,6 +913,9 @@ impl Transcript {
             if let Some(Row::Work(row)) = turn.rows.get(&key) {
                 turn.refresh_title(row);
             }
+        }
+        if turn.elapsed.is_some() && summarized {
+            turn.summarize(&self.view.open_file.borrow());
         }
     }
 
@@ -1083,11 +1104,25 @@ impl Transcript {
             });
             answer.root.append(&copy);
         }
+        turn.summarize(&self.view.open_file.borrow());
+        if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
+            turn.result.append(&text_label(detail));
+        }
+        drop(turns);
+        self.view.build_rail();
+        self.view.schedule_adjustment();
+    }
+}
+
+impl Turn {
+    fn summarize(&self, open_file: &Rc<OpenFile>) {
+        clear(&self.summary);
         let mut changes = BTreeMap::<&str, Vec<&Change>>::new();
         let mut checks = Vec::new();
-        for row in turn.rows.values() {
+        for row in self.rows.values() {
             if let Row::Work(row) = row {
-                if !row.work.failed {
+                // A background agent's edit counts once it is done.
+                if !row.work.failed && !row.work.running {
                     for change in &row.work.changes {
                         changes.entry(&change.path).or_default().push(change);
                     }
@@ -1117,7 +1152,6 @@ impl Transcript {
             };
             let heading = expander(&title);
             let list = gtk::Box::new(gtk::Orientation::Vertical, 5);
-            let open_file = self.view.open_file.borrow().clone();
             for (path, edits) in changes {
                 let item = gtk::Box::new(gtk::Orientation::Vertical, 3);
                 let name = gtk::Label::new(Some(path));
@@ -1141,7 +1175,7 @@ impl Transcript {
                 list.append(&item);
             }
             heading.set_child(Some(&list));
-            turn.result.append(&heading);
+            self.summary.append(&heading);
         }
         if !checks.is_empty() {
             checks.sort_unstable();
@@ -1159,18 +1193,10 @@ impl Transcript {
                 list.append(&check);
             }
             heading.set_child(Some(&list));
-            turn.result.append(&heading);
+            self.summary.append(&heading);
         }
-        if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
-            turn.result.append(&text_label(detail));
-        }
-        drop(turns);
-        self.view.build_rail();
-        self.view.schedule_adjustment();
     }
-}
 
-impl Turn {
     fn final_answer(&self) -> Option<(&str, &TextRow)> {
         self.rows
             .iter()
@@ -1897,6 +1923,31 @@ mod tests {
                 .as_str(),
             "Agent · Find callers · 1 read"
         );
+        drop(turns);
+        // A background agent keeps reporting into its own turn after the next one begins.
+        transcript.begin(Message::default());
+        let mut late = work("late", "Tool · Read", true);
+        late.parent = Some("agent".into());
+        transcript.work(late);
+        // Its edit, done after the turn ended, joins that turn's changed files.
+        let mut edit = work("edit", "Tool · Edit", false);
+        edit.parent = Some("agent".into());
+        edit.changes.push(Change {
+            path: "main.rs".into(),
+            diff: String::new(),
+        });
+        transcript.work(edit);
+        let turns = transcript.view.turns.borrow();
+        assert!(turns[0].rows.contains_key("work:late"));
+        assert!(turns[1].rows.is_empty());
+        let heading = turns[0]
+            .summary
+            .first_child()
+            .and_downcast::<gtk::Expander>()
+            .and_then(|summary| summary.label_widget())
+            .and_downcast::<gtk::Label>()
+            .unwrap();
+        assert_eq!(heading.label(), "Changed files · 1");
     }
 
     #[test]

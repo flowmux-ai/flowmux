@@ -243,6 +243,61 @@ async fn run(
     };
     loop {
         tokio::select! {
+            // A turn the agent began itself is recorded before the next message is accepted.
+            biased;
+            event = events.recv() => {
+                let Ok(event) = event else { break };
+                let is_offline = matches!(event, Event::Offline(_));
+                let mut state = shared.lock().unwrap();
+                let finish = |state: &mut Snapshot, status: &str, detail| {
+                    state.started.take().map(|start| Record::Finished {
+                        status: status.to_owned(), detail, elapsed: start.elapsed().as_secs(),
+                    })
+                };
+                let record = match &event {
+                    Event::Ready(catalog) => {state.catalog = Some(catalog.clone()); None}
+                    Event::Usage { used, window } => {
+                        state.usage = Some((*used, *window));
+                        if let Err(error) = store.save_usage(id, (*used, *window)) {
+                            tracing::warn!(%error, "unable to save chat context use");
+                        }
+                        None
+                    }
+                    Event::Session(native_id) => Some(Record::Session { native_id: native_id.clone() }),
+                    Event::Text { id, kind, text, append } => Some(Record::Text {
+                        id: id.clone(), kind: *kind, text: text.clone(), append: *append,
+                    }),
+                    Event::Work(work) => Some(Record::Work(work.clone())),
+                    // A message accepted in the instant before this arrived holds the turn; the
+                    // runtime rejects it and the chat restores it for sending again.
+                    Event::Began { message } if state.started.is_none() => {
+                        state.started = Some(Instant::now());
+                        Some(Record::Begin {
+                            prompt: message.text.clone(), images: Vec::new(), steer: false,
+                        })
+                    }
+                    Event::Began { .. } => continue,
+                    Event::Steered { message } => Some(Record::Begin {
+                        prompt: message.text.clone(), images: message.images.clone(), steer: true,
+                    }),
+                    Event::Prompt(prompt) => Some(Record::Prompt(prompt.clone())),
+                    Event::PromptResolved { id, label, answers } => Some(Record::Resolved {
+                        id: id.clone(), label: label.clone(), answers: answers.clone(),
+                    }),
+                    Event::Finished { status, detail } => finish(&mut state, status, detail.clone()),
+                    Event::Rejected(error) => finish(&mut state, "Not sent", Some(error.clone())),
+                    Event::Offline(error) => finish(&mut state, "Disconnected", Some(error.clone())),
+                    _ => None,
+                };
+                if let Some(record) = record {
+                    if let Err(error) = save(&mut store, &mut state, record) {
+                        state.push(Event::Offline(format!("Could not save chat history: {error}")));
+                        break;
+                    }
+                }
+                state.push(event);
+                if is_offline { break; }
+            }
             next = input.recv() => {
                 let Ok((next, reply)) = next else { break };
                 if matches!(next, Input::End) {
@@ -274,50 +329,6 @@ async fn run(
                     commands.try_send(next).map_err(|_| "Agent is unavailable or busy".into())
                 })();
                 let _ = reply.send(accepted);
-            }
-            event = events.recv() => {
-                let Ok(event) = event else { break };
-                let is_offline = matches!(event, Event::Offline(_));
-                let mut state = shared.lock().unwrap();
-                let finish = |state: &mut Snapshot, status: &str, detail| {
-                    state.started.take().map(|start| Record::Finished {
-                        status: status.to_owned(), detail, elapsed: start.elapsed().as_secs(),
-                    })
-                };
-                let record = match &event {
-                    Event::Ready(catalog) => {state.catalog = Some(catalog.clone()); None}
-                    Event::Usage { used, window } => {
-                        state.usage = Some((*used, *window));
-                        if let Err(error) = store.save_usage(id, (*used, *window)) {
-                            tracing::warn!(%error, "unable to save chat context use");
-                        }
-                        None
-                    }
-                    Event::Session(native_id) => Some(Record::Session { native_id: native_id.clone() }),
-                    Event::Text { id, kind, text, append } => Some(Record::Text {
-                        id: id.clone(), kind: *kind, text: text.clone(), append: *append,
-                    }),
-                    Event::Work(work) => Some(Record::Work(work.clone())),
-                    Event::Steered { message } => Some(Record::Begin {
-                        prompt: message.text.clone(), images: message.images.clone(), steer: true,
-                    }),
-                    Event::Prompt(prompt) => Some(Record::Prompt(prompt.clone())),
-                    Event::PromptResolved { id, label, answers } => Some(Record::Resolved {
-                        id: id.clone(), label: label.clone(), answers: answers.clone(),
-                    }),
-                    Event::Finished { status, detail } => finish(&mut state, status, detail.clone()),
-                    Event::Rejected(error) => finish(&mut state, "Not sent", Some(error.clone())),
-                    Event::Offline(error) => finish(&mut state, "Disconnected", Some(error.clone())),
-                    _ => None,
-                };
-                if let Some(record) = record {
-                    if let Err(error) = save(&mut store, &mut state, record) {
-                        state.push(Event::Offline(format!("Could not save chat history: {error}")));
-                        break;
-                    }
-                }
-                state.push(event);
-                if is_offline { break; }
             }
         }
     }

@@ -155,6 +155,9 @@ pub(super) async fn send(
         bail!("Claude did not apply the selected permission mode.");
     }
     session.catalog.access.current = Some(mode.into());
+    // Claude reads finished background agents along with this message and may answer
+    // them in a turn of their own.
+    session.expect_more = !std::mem::take(&mut session.notified).is_empty();
     wire.write(
         json!({"type":"user","message":{"role":"user","content":content},
         "parent_tool_use_id":null,"session_id":session.key}),
@@ -214,6 +217,42 @@ pub(super) async fn frame(
             context_changed(session, events).await?;
         }
     }
+    // Background subagents keep running after the turn that started them ends.
+    if kind == "system" {
+        return task(session, events, frame).await;
+    }
+    if let Some(parent) = frame["parent_tool_use_id"].as_str() {
+        if kind != "result" {
+            return subagent(session, events, parent, kind, frame).await;
+        }
+    }
+    // A subagent asks with the ID of its own tool call.
+    let asking = (kind == "control_request")
+        .then(|| frame["request"]["tool_use_id"].as_str())
+        .flatten()
+        .and_then(|id| session.subagents.get(id)?.parent.as_ref())
+        .and_then(|agent| session.subagents.get(agent))
+        .map(|agent| agent.title.clone());
+    if session.active.is_none() && frame["request"]["subtype"] == "can_use_tool" {
+        // A background agent asks after the turn that started it ended.
+        if let Some(agent) = &asking {
+            session.active = Some(Turn {
+                own: true,
+                approvals: true,
+                ..Turn::default()
+            });
+            emit(
+                events,
+                Event::Began {
+                    message: Message {
+                        text: format!("Background agent needs approval · {}", agent_name(agent)),
+                        images: Vec::new(),
+                    },
+                },
+            )
+            .await?;
+        }
+    }
     let Some(turn) = session.active.as_mut() else {
         if kind == "control_request" {
             reject(wire, &frame["request_id"]).await?;
@@ -231,7 +270,10 @@ pub(super) async fn frame(
         if name.is_empty() || description.len() > MAX_DETAIL {
             return reject(wire, &frame["request_id"]).await;
         }
-        let title = format!("Allow {name}");
+        let title = match &asking {
+            Some(agent) => format!("Allow {name} · {agent}"),
+            None => format!("Allow {name}"),
+        };
         return register_prompt(
             turn,
             events,
@@ -243,16 +285,6 @@ pub(super) async fn frame(
             Reply::Claude(input),
         )
         .await;
-    }
-    // A subagent's tool calls nest under its Agent call. Its text and images stay out of the
-    // main answer; the Agent call's result carries its report.
-    let parent = frame["parent_tool_use_id"].as_str().map(str::to_owned);
-    if parent
-        .as_ref()
-        .is_some_and(|id| kind == "stream_event" || !turn.work.contains_key(id))
-        && kind != "result"
-    {
-        return Ok(());
     }
     match kind {
         "stream_event" => {
@@ -288,7 +320,7 @@ pub(super) async fn frame(
             for (index, block) in values(&message["content"]).enumerate() {
                 let index = first + index;
                 match str_at(block, "type") {
-                    "text" if parent.is_none() => {
+                    "text" => {
                         emit(
                             events,
                             Event::Text {
@@ -301,41 +333,11 @@ pub(super) async fn frame(
                         .await?
                     }
                     "tool_use" => {
-                        let id = str_at(block, "id");
-                        let input = &block["input"];
-                        let tool = str_at(block, "name");
-                        let (title, detail) = match tool {
-                            "Agent" | "Task" => (
-                                format!("Agent · {}", clip(str_at(input, "description"), 150)),
-                                format!(
-                                    "{}\n{}",
-                                    str_at(input, "subagent_type"),
-                                    str_at(input, "prompt")
-                                ),
-                            ),
-                            _ => (format!("Tool · {tool}"), input.to_string()),
-                        };
-                        let work = Work {
-                            id: id.into(),
-                            title,
-                            detail: clip(detail.trim(), detail_limit(&parent)),
-                            running: true,
-                            failed: false,
-                            read: matches!(tool, "Read" | "Grep" | "Glob"),
-                            changes: input["file_path"]
-                                .as_str()
-                                .filter(|_| matches!(tool, "Edit" | "Write" | "MultiEdit"))
-                                .map(|path| {
-                                    vec![Change {
-                                        path: path.into(),
-                                        diff: String::new(),
-                                    }]
-                                })
-                                .unwrap_or_default(),
-                            check: None,
-                            parent: parent.clone(),
-                        };
-                        turn.work.insert(id.into(), work.clone());
+                        let work = tool_work(block, None);
+                        if is_agent(block) {
+                            session.subagents.insert(work.id.clone(), work.clone());
+                        }
+                        turn.work.insert(work.id.clone(), work.clone());
                         emit(events, Event::Work(work)).await?;
                     }
                     _ => {}
@@ -347,27 +349,20 @@ pub(super) async fn frame(
                 values(&frame["message"]["content"]).filter(|block| block["type"] == "tool_result")
             {
                 let id = str_at(block, "tool_use_id");
+                // A background agent's result only says it launched; its notification ends it.
+                if session.background.contains(id) {
+                    continue;
+                }
                 let Some(work) = turn.work.get_mut(id) else {
                     continue;
                 };
-                work.running = false;
-                work.failed = block["is_error"] == true;
-                let content = &block["content"];
-                let detail = content.as_str().map(str::to_owned).unwrap_or_else(|| {
-                    values(content)
-                        .filter_map(|item| item["text"].as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                });
-                work.detail = clip(
-                    &format!("{}\n{detail}", work.detail),
-                    detail_limit(&work.parent),
-                );
+                tool_result(work, block);
                 let title = work.title.clone();
                 emit(events, Event::Work(work.clone())).await?;
+                forget(&mut session.subagents, id);
+                let content = &block["content"];
                 // A read image or a screenshot comes back as base64 image blocks.
                 for (index, image) in values(content)
-                    .filter(|_| parent.is_none())
                     .filter(|item| item["type"] == "image" && item["source"]["type"] == "base64")
                     .enumerate()
                 {
@@ -419,13 +414,187 @@ pub(super) async fn frame(
     Ok(())
 }
 
+fn is_agent(block: &Value) -> bool {
+    matches!(str_at(block, "name"), "Agent" | "Task")
+}
+
+fn tool_work(block: &Value, parent: Option<&str>) -> Work {
+    let input = &block["input"];
+    let tool = str_at(block, "name");
+    let detail = if is_agent(block) {
+        format!(
+            "{}\n{}",
+            str_at(input, "subagent_type"),
+            str_at(input, "prompt")
+        )
+    } else {
+        input.to_string()
+    };
+    Work {
+        id: str_at(block, "id").into(),
+        title: if is_agent(block) {
+            format!("Agent · {}", clip(str_at(input, "description"), 150))
+        } else {
+            format!("Tool · {tool}")
+        },
+        detail: clip(detail.trim(), detail_limit(parent)),
+        running: true,
+        failed: false,
+        read: matches!(tool, "Read" | "Grep" | "Glob"),
+        changes: input["file_path"]
+            .as_str()
+            .filter(|_| matches!(tool, "Edit" | "Write" | "MultiEdit"))
+            .map(|path| {
+                vec![Change {
+                    path: path.into(),
+                    diff: String::new(),
+                }]
+            })
+            .unwrap_or_default(),
+        check: None,
+        parent: parent.map(str::to_owned),
+    }
+}
+
+fn tool_result(work: &mut Work, block: &Value) {
+    work.running = false;
+    work.failed = block["is_error"] == true;
+    let content = &block["content"];
+    let detail = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+        values(content)
+            .filter_map(|item| item["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    work.detail = clip(
+        &format!("{}\n{detail}", work.detail),
+        detail_limit(work.parent.as_deref()),
+    );
+}
+
 /// Subagents can run many tools; their rows keep less detail so the history stays small.
-fn detail_limit(parent: &Option<String>) -> usize {
+fn detail_limit(parent: Option<&str>) -> usize {
     if parent.is_some() {
         4096
     } else {
         MAX_DETAIL
     }
+}
+
+fn agent_name(title: &str) -> &str {
+    title.strip_prefix("Agent · ").unwrap_or(title)
+}
+
+/// Drops a finished agent and the rows it ran.
+fn forget(subagents: &mut HashMap<String, Work>, id: &str) {
+    subagents.retain(|key, work| key != id && work.parent.as_deref() != Some(id));
+}
+
+/// A subagent's tool calls nest under its Agent call. Its text and images stay out of the
+/// main answer; the Agent call's result carries its report.
+async fn subagent(
+    session: &mut Session,
+    events: &Sender<Event>,
+    parent: &str,
+    kind: &str,
+    frame: &Value,
+) -> Result<()> {
+    if !session.subagents.contains_key(parent) {
+        return Ok(());
+    }
+    let blocks = values(&frame["message"]["content"]);
+    match kind {
+        "assistant" => {
+            for block in blocks.filter(|block| block["type"] == "tool_use") {
+                let work = tool_work(block, Some(parent));
+                session.subagents.insert(work.id.clone(), work.clone());
+                emit(events, Event::Work(work)).await?;
+            }
+        }
+        "user" => {
+            for block in blocks.filter(|block| block["type"] == "tool_result") {
+                if let Some(work) = session.subagents.get_mut(str_at(block, "tool_use_id")) {
+                    tool_result(work, block);
+                    emit(events, Event::Work(work.clone())).await?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Claude reports each agent's lifecycle; a background agent ends with its notification,
+/// after which Claude answers in a turn of its own.
+async fn task(session: &mut Session, events: &Sender<Event>, frame: &Value) -> Result<()> {
+    let id = str_at(frame, "tool_use_id");
+    match str_at(frame, "subtype") {
+        "task_started" if frame["is_backgrounded"] == true => {
+            session.background.insert(id.into());
+        }
+        "task_progress" if session.background.contains(id) => {
+            // The turn that started the agent may have ended and marked its row done.
+            if let Some(work) = session.subagents.get_mut(id) {
+                work.running = true;
+                emit(events, Event::Work(work.clone())).await?;
+            }
+        }
+        "task_notification" if session.background.remove(id) => {
+            if let Some(mut work) = session.subagents.remove(id) {
+                work.running = false;
+                work.failed = str_at(frame, "status") != "completed";
+                work.detail = clip(
+                    &format!("{}\n{}", work.detail, str_at(frame, "summary")),
+                    MAX_DETAIL,
+                );
+                if session.active.as_ref().is_none_or(|turn| turn.approvals) {
+                    session.notified.push(agent_name(&work.title).to_owned());
+                }
+                emit(events, Event::Work(work)).await?;
+            }
+            forget(&mut session.subagents, id);
+        }
+        "status" if frame["status"] == "requesting" => {
+            match session.active.as_mut() {
+                // Claude answers in the approvals turn, which now ends with its result.
+                Some(turn) if turn.approvals => {
+                    turn.approvals = false;
+                    session.notified.clear();
+                }
+                Some(_) => {}
+                // A waiting message becomes the turn Claude answers.
+                None if session.input_pending => {}
+                None if !session.notified.is_empty() || session.expect_more => {
+                    let text = if session.notified.is_empty() {
+                        "Claude continued".to_owned()
+                    } else {
+                        format!(
+                            "Background agent finished · {}",
+                            std::mem::take(&mut session.notified).join(", ")
+                        )
+                    };
+                    session.expect_more = false;
+                    session.active = Some(Turn {
+                        own: true,
+                        ..Turn::default()
+                    });
+                    emit(
+                        events,
+                        Event::Began {
+                            message: Message {
+                                text,
+                                images: Vec::new(),
+                            },
+                        },
+                    )
+                    .await?;
+                }
+                None => {}
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// The latest request's prompt plus its output fill the context.
@@ -574,6 +743,169 @@ mod tests {
             }
         }
         assert_eq!(usage, [(21457, 200_000), (30000, 200_000)]);
+    }
+
+    /// The frame order Claude Code 2.1.332 sends for a background agent: the turn ends at
+    /// launch, the agent works on, and Claude answers its notification in a turn of its own.
+    #[tokio::test]
+    async fn a_background_agent_reports_after_its_turn_and_starts_the_next() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"bg","name":"Agent",
+                "input":{"description":"Find callers","subagent_type":"Explore","prompt":"Find","run_in_background":true}}]}}),
+            json!({"type":"system","subtype":"task_started","task_id":"t","tool_use_id":"bg","is_backgrounded":true}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"bg","content":[{"type":"text","text":"Async agent launched successfully. agentId: secret"}]}]}}),
+            json!({"type":"result","subtype":"success","result":"started"}),
+            json!({"type":"assistant","parent_tool_use_id":"bg","message":{"id":"s1","content":[{"type":"tool_use","id":"read","name":"Read","input":{"file_path":"main.rs"}}]}}),
+            json!({"type":"system","subtype":"task_progress","task_id":"t","tool_use_id":"bg","description":"Reading main.rs"}),
+            json!({"type":"user","parent_tool_use_id":"bg","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"fn main"}]}}),
+            json!({"type":"system","subtype":"task_notification","task_id":"t","tool_use_id":"bg","status":"completed","summary":"Two calls."}),
+            json!({"type":"system","subtype":"status","status":"requesting"}),
+            json!({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"helper has two callers."}]}}),
+            json!({"type":"result","subtype":"success","result":"helper has two callers."}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut seen = Vec::new();
+        while let Ok(event) = received.recv().await {
+            match event {
+                Event::Work(work) => {
+                    assert!(!work.detail.contains("secret"), "{}", work.detail);
+                    seen.push(format!(
+                        "work {} {}{}",
+                        work.id,
+                        if work.running { "running" } else { "done" },
+                        if work.detail.ends_with("Two calls.") {
+                            " reported"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                Event::Began { message } => seen.push(format!("began {}", message.text)),
+                Event::Text { text, .. } => seen.push(format!("text {text}")),
+                Event::Finished { status, .. } => seen.push(format!("finished {status}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "work bg running",
+                "finished Completed",
+                "work read running",
+                "work bg running",
+                "work read done",
+                "work bg done reported",
+                "began Background agent finished · Find callers",
+                "text helper has two callers.",
+                "finished Completed",
+            ]
+        );
+        assert!(session.subagents.is_empty() && session.background.is_empty());
+    }
+
+    /// A background agent that asks after its turn ended gets a turn for the approval, and
+    /// a waiting message wins over a turn Claude would begin itself.
+    #[tokio::test]
+    async fn background_approvals_and_continuations_get_their_own_turns() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"bg","name":"Agent",
+                "input":{"description":"Touch file","subagent_type":"general-purpose","prompt":"touch"}}]}}),
+            json!({"type":"system","subtype":"task_started","tool_use_id":"bg","is_backgrounded":true}),
+            json!({"type":"result","subtype":"success"}),
+            json!({"type":"assistant","parent_tool_use_id":"bg","message":{"id":"s1","content":[{"type":"tool_use","id":"bash","name":"Bash","input":{"command":"touch x"}}]}}),
+            json!({"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash",
+                "input":{"command":"touch x"},"tool_use_id":"bash","agent_id":"a1"}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        assert!(session
+            .active
+            .as_ref()
+            .is_some_and(|turn| turn.approvals && turn.own));
+        // Claude answering in the approvals turn turns it into an ordinary turn.
+        frame(
+            &mut wire,
+            &mut session,
+            &events,
+            &json!({"type":"system","subtype":"status","status":"requesting"}),
+        )
+        .await
+        .unwrap();
+        assert!(session.active.as_ref().is_some_and(|turn| !turn.approvals));
+        frame(
+            &mut wire,
+            &mut session,
+            &events,
+            &json!({"type":"result","subtype":"success"}),
+        )
+        .await
+        .unwrap();
+        // A message waiting in the queue takes the next turn.
+        session.notified.push("Touch file".into());
+        session.input_pending = true;
+        let requesting = json!({"type":"system","subtype":"status","status":"requesting"});
+        frame(&mut wire, &mut session, &events, &requesting)
+            .await
+            .unwrap();
+        assert!(session.active.is_none());
+        // A message sent with a report pending may draw a second answer.
+        session.input_pending = false;
+        session.notified.clear();
+        session.expect_more = true;
+        frame(&mut wire, &mut session, &events, &requesting)
+            .await
+            .unwrap();
+        assert!(session.active.as_ref().is_some_and(|turn| turn.own));
+        drop(events);
+        let mut seen = Vec::new();
+        while let Ok(event) = received.recv().await {
+            match event {
+                Event::Began { message } => seen.push(format!("began {}", message.text)),
+                Event::Prompt(prompt) => seen.push(format!("prompt {}", prompt.title)),
+                Event::Finished { status, .. } => seen.push(format!("finished {status}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "finished Completed",
+                "began Background agent needs approval · Touch file",
+                "prompt Allow Bash · Agent · Touch file",
+                "finished Completed",
+                "began Claude continued",
+            ]
+        );
     }
 
     /// A subagent's tools nest under its Agent call; its text stays out of the answer.
