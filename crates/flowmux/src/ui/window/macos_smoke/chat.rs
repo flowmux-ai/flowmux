@@ -160,58 +160,88 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     // 1.3 times the former 840sp composer.
-    let max = crate::ui::chat_pane::composer_max_width_px();
-    let former = adw::LengthUnit::Sp.to_px(840.0, gtk::Settings::default().as_ref()) as i32;
+    let sp =
+        |value: f64| adw::LengthUnit::Sp.to_px(value, gtk::Settings::default().as_ref()) as i32;
+    let max = sp(crate::ui::chat_pane::COMPOSER_MAX_WIDTH as f64);
     assert!(
-        composer.width() > former && composer.width() <= max,
+        composer.width() > sp(840.0) && composer.width() <= max + 1,
         "composer {}",
         composer.width()
     );
     println!("MACOS_CHAT_WIDE_CONVERSATION_OK");
 
-    // Narrower than 0.7 of the composer's maximum width, the conversation scrolls sideways.
-    let min = (max as f64 * 0.7).round() as i32;
-    assert_eq!(crate::ui::chat_pane::conversation_min_width_px(), min);
-    controller.window.set_default_size(600, 900);
-    wait_until("narrow chat", || chat.root.width() < min).await;
+    // A narrow chat wraps every answer inside what is visible instead of
+    // scrolling the conversation sideways and cutting its lines off.
+    let line = "**부모 행**: `Agent` tool_use를 만날 때 제목을 `Agent · {description}` 으로 하고 **`subagent_type`** 을 붙입니다. 테스트 추가: **Claude** 프레임 처리, `Codex` 행 변환.";
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: line.into(),
+                images: Vec::new(),
+                steer: false,
+            },
+            flowmux_state::chat_history::Record::Text {
+                id: "narrow".into(),
+                kind: flowmux_state::chat_history::TextKind::Answer,
+                text: format!("{line} {line}\n\n- {line}\n\n| 항목 | 설명 |\n| --- | --- |\n| 빌드 | {line} |"),
+                append: false,
+            },
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+            },
+        ],
+        busy: false,
+        native_id: None,
+        settings: Settings::default(),
+    });
     let scroller = history
         .ancestor(gtk::ScrolledWindow::static_type())
         .and_downcast::<gtk::ScrolledWindow>()
         .expect("conversation scroller");
-    wait_until("conversation keeps its minimum width", || {
-        history.width() + history.margin_start() + history.margin_end() == min
-            && scroller.hadjustment().upper() > scroller.hadjustment().page_size()
-    })
-    .await;
-    // Text scaling widens the composer, and an open chat's minimum follows it.
-    let settings = gtk::Settings::default().unwrap();
-    let dpi = settings.gtk_xft_dpi();
-    settings.set_gtk_xft_dpi(dpi * 4 / 3);
-    let scaled = crate::ui::chat_pane::conversation_min_width_px();
-    assert!(scaled > min, "{scaled} <= {min}");
-    wait_until("minimum follows text scaling", || {
-        history.width() + history.margin_start() + history.margin_end() == scaled
-    })
-    .await;
-    settings.set_gtk_xft_dpi(dpi);
-    wait_until("minimum restored", || {
-        history.width() + history.margin_start() + history.margin_end() == min
-    })
-    .await;
-    // Between that and the composer's maximum width it still reflows.
-    let chrome = 600 - chat.root.width();
-    let between = (min + max) / 2;
-    controller.window.set_default_size(between + chrome, 900);
-    wait_until("chat between the limits", || {
-        (min + 20..max - 20).contains(&chat.root.width())
-    })
-    .await;
-    wait_until("conversation reflows without scrolling", || {
-        scroller.hadjustment().upper() <= scroller.hadjustment().page_size()
-    })
-    .await;
+    // Labels past the visible width; tables and code scroll inside their own frame.
+    let cut_off = || {
+        let mut cut = Vec::new();
+        let mut stack = vec![history.clone()];
+        while let Some(widget) = stack.pop() {
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                stack.push(next);
+            }
+            if !widget.is::<gtk::Label>()
+                || !widget.is_mapped()
+                || widget.ancestor(gtk::ScrolledWindow::static_type()).as_ref()
+                    != Some(scroller.upcast_ref())
+            {
+                continue;
+            }
+            if let Some(bounds) = widget.compute_bounds(&scroller) {
+                if bounds.x() + bounds.width() > scroller.width() as f32 + 1.0 {
+                    cut.push(widget.downcast_ref::<gtk::Label>().unwrap().text());
+                }
+            }
+        }
+        cut
+    };
+    for size in [600, 1300, 700, 1000] {
+        controller.window.set_default_size(size, 900);
+        let _ = glib::future_with_timeout(Duration::from_secs(5), async {
+            while (chat.root.width() - (size - 318)).abs() > 40 {
+                glib::timeout_future(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        wait_for_paint(&chat.root).await;
+        wait_until("answers wrap inside the visible chat", || {
+            cut_off().is_empty()
+                && scroller.hadjustment().upper() <= scroller.hadjustment().page_size()
+        })
+        .await;
+    }
     controller.window.set_default_size(width, height);
-    println!("MACOS_CHAT_NARROW_SCROLL_OK");
+    println!("MACOS_CHAT_NARROW_WRAP_OK");
 
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
@@ -308,6 +338,21 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         set_pasteboard_text(&text);
     }
     println!("MACOS_CHAT_CLIPBOARD_KEYS_OK");
+    multiline_drag(
+        controller,
+        &chat,
+        "Alpha line one\nBravo line two\nCharlie line three",
+        "Alpha line one\nBravo line two\nCharlie line three",
+    )
+    .await;
+    multiline_drag(
+        controller,
+        &chat,
+        "Alpha line one\n\nBravo line two\n\nCharlie line three",
+        "Alpha line one\nBravo line two\nCharlie line three",
+    )
+    .await;
+    println!("MACOS_CHAT_MULTILINE_DRAG_OK");
     let first = only_chat(controller);
     wait_for_agents(controller, "connected chat listed as Ready", |agents| {
         agents == [(first, "Ready".to_string())]
@@ -441,6 +486,224 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_NEW_CONVERSATION_OK");
+}
+
+/// A native drag from the first to the last line of a prompt selects every line.
+async fn multiline_drag(
+    controller: &WindowController,
+    chat: &crate::ui::chat_pane::ChatPane,
+    prompt: &str,
+    expected: &str,
+) {
+    use gtk::glib::translate::ToGlibPtr;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
+    use objc2_foundation::{NSPoint, NSRect};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn gdk_macos_surface_get_native_window(
+            surface: *mut gtk::gdk::ffi::GdkSurface,
+        ) -> *mut std::ffi::c_void;
+        fn CGEventCreate(source: *const std::ffi::c_void) -> *const std::ffi::c_void;
+        fn CGEventGetLocation(event: *const std::ffi::c_void) -> NSPoint;
+        fn CGWarpMouseCursorPosition(point: NSPoint) -> i32;
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> NSRect;
+        fn CFRelease(value: *const std::ffi::c_void);
+    }
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+        fn sel_registerName(name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+        fn class_getClassMethod(
+            class: *mut std::ffi::c_void,
+            selector: *mut std::ffi::c_void,
+        ) -> *mut std::ffi::c_void;
+        fn method_setImplementation(
+            method: *mut std::ffi::c_void,
+            imp: *const std::ffi::c_void,
+        ) -> *const std::ffi::c_void;
+    }
+    // GDK reads held buttons from +[NSEvent pressedMouseButtons], which posted events
+    // leave untouched; report the left button while this drag holds it.
+    static PRESSED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn pressed_buttons(_: *mut std::ffi::c_void, _: *mut std::ffi::c_void) -> usize {
+        PRESSED.load(Ordering::Relaxed)
+    }
+    struct Restore(NSPoint, *mut std::ffi::c_void, *const std::ffi::c_void);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRESSED.store(0, Ordering::Relaxed);
+            unsafe {
+                method_setImplementation(self.1, self.2);
+                CGWarpMouseCursorPosition(self.0);
+            }
+        }
+    }
+
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: prompt.into(),
+                images: Vec::new(),
+                steer: false,
+            },
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+            },
+        ],
+        busy: false,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let mut labels = Vec::new();
+    wait_until("multi-line prompt shown", || {
+        labels = find(chat.root.upcast_ref(), &|widget| {
+            widget.is_mapped()
+                && widget.widget_name() == "flowmux-chat-user"
+                && prompt_labels(widget)
+                    .iter()
+                    .map(|label| label.text())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    == expected
+        })
+        .map(|bubble| prompt_labels(&bubble))
+        .unwrap_or_default();
+        !labels.is_empty()
+    })
+    .await;
+    let window = &controller.window;
+    // The previous check restored the window size; the resize lands asynchronously.
+    let (width, height) = window.default_size();
+    wait_until("window size settled", || {
+        window.width() == width && window.height() == height
+    })
+    .await;
+    let (first, last) = (&labels[0], labels.last().unwrap());
+    wait_for_paint(first).await;
+
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let native = unsafe {
+        &*gdk_macos_surface_get_native_window(window.surface().unwrap().to_glib_none().0)
+            .cast::<NSWindow>()
+    };
+    app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
+    app.finishLaunching();
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    native.makeKeyAndOrderFront(None);
+    wait_until("drag window active", || native.isKeyWindow()).await;
+    let _restore = unsafe {
+        let event = CGEventCreate(std::ptr::null());
+        let pointer = CGEventGetLocation(event);
+        CFRelease(event);
+        let method = class_getClassMethod(
+            objc_getClass(c"NSEvent".as_ptr()),
+            sel_registerName(c"pressedMouseButtons".as_ptr()),
+        );
+        assert!(!method.is_null());
+        let original = method_setImplementation(method, pressed_buttons as *const _);
+        Restore(pointer, method, original)
+    };
+
+    let bounds = first.compute_bounds(window).unwrap();
+    let (x, y) = first.layout_offsets();
+    let start = (
+        f64::from(bounds.x()) + f64::from(x) + 1.0,
+        f64::from(bounds.y()) + f64::from(y) + 4.0,
+    );
+    let bounds = last.compute_bounds(window).unwrap();
+    let end = (
+        f64::from(bounds.x() + bounds.width()) - 1.0,
+        f64::from(bounds.y() + bounds.height()) - 4.0,
+    );
+    let content = native.contentView().unwrap().frame().size.height;
+    // GTK also reads the real pointer, so it follows each posted event.
+    let post = |kind: NSEventType, (x, y): (f64, f64)| {
+        let location = NSPoint::new(x, content - y);
+        let screen = native.convertPointToScreen(location);
+        unsafe {
+            let top = CGDisplayBounds(CGMainDisplayID()).size.height;
+            CGWarpMouseCursorPosition(NSPoint::new(screen.x, top - screen.y));
+        }
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind, location, NSEventModifierFlags::empty(),
+            glib::monotonic_time() as f64 / 1_000_000.0, native.windowNumber(), None, 0, 1, 1.0,
+        ).unwrap();
+        app.postEvent_atStart(&event, false);
+    };
+    // GTK sends a press to the widget the last motion entered.
+    let hover = gtk::EventControllerMotion::new();
+    first.add_controller(hover.clone());
+    post(NSEventType::MouseMoved, (start.0, start.1 - 40.0));
+    glib::timeout_future(Duration::from_millis(50)).await;
+    post(NSEventType::MouseMoved, start);
+    wait_until("pointer over the prompt", || hover.contains_pointer()).await;
+    first.remove_controller(&hover);
+
+    PRESSED.store(1, Ordering::Relaxed);
+    post(NSEventType::LeftMouseDown, start);
+    glib::timeout_future(Duration::from_millis(50)).await;
+    for step in 1..=10 {
+        let t = f64::from(step) / 10.0;
+        post(
+            NSEventType::LeftMouseDragged,
+            (
+                start.0 + (end.0 - start.0) * t,
+                start.1 + (end.1 - start.1) * t,
+            ),
+        );
+        glib::timeout_future(Duration::from_millis(30)).await;
+    }
+    post(NSEventType::LeftMouseUp, end);
+    glib::timeout_future(Duration::from_millis(50)).await;
+    PRESSED.store(0, Ordering::Relaxed);
+    glib::timeout_future(Duration::from_millis(150)).await;
+    // Every line shows as selected, whether the label or the transcript selected it.
+    for label in &labels {
+        assert!(
+            label.selection_bounds() == Some((0, label.text().chars().count() as i32))
+                || label
+                    .attributes()
+                    .is_some_and(|list| !list.attributes().is_empty()),
+            "unselected line {:?}",
+            label.text()
+        );
+    }
+    let scroller = first.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
+    let saved = pasteboard_text();
+    set_pasteboard_text("");
+    let _ = scroller.activate_action("transcript.copy", None);
+    let mut copied = None;
+    wait_until("dragged lines on the pasteboard", || {
+        copied = pasteboard_text().filter(|text| !text.is_empty());
+        copied.is_some()
+    })
+    .await;
+    if let Some(text) = saved {
+        set_pasteboard_text(&text);
+    }
+    assert_eq!(copied.as_deref(), Some(expected), "dragged selection");
+}
+
+fn prompt_labels(bubble: &gtk::Widget) -> Vec<gtk::Label> {
+    let mut found = Vec::new();
+    let mut stack = vec![bubble.clone()];
+    while let Some(widget) = stack.pop() {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            found.push(label.clone());
+        }
+        let mut child = widget.last_child();
+        while let Some(next) = child {
+            child = next.prev_sibling();
+            stack.push(next);
+        }
+    }
+    found
 }
 
 fn only_chat(controller: &WindowController) -> SurfaceId {

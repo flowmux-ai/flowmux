@@ -183,28 +183,35 @@ impl WindowController {
                     loaded = load => loaded,
                 };
                 match loaded {
-                    Ok((_commands, events, mut catalog)) => loop {
+                    Ok((_commands, events, mut catalog)) => 'catalog: loop {
                         clear_options(&options);
                         let fields = ChatSetupOptions::new(&start, &status, &options, catalog);
-                        tokio::select! {
-                            biased;
-                            _ = changes.recv() => continue 'reload,
-                            answer = &mut response => {
-                                if answer == Ok(true) && self.pane_in_visible_workspace(pane) {
-                                    if let Some(chat) = self.add_chat_surface(
-                                        pane, provider.name().into(), directory, None,
-                                    ).await {
-                                        chat.connect_started(fields.catalog.clone(), fields.settings());
+                        loop {
+                            tokio::select! {
+                                biased;
+                                _ = changes.recv() => continue 'reload,
+                                answer = &mut response => {
+                                    if answer == Ok(true) && self.pane_in_visible_workspace(pane) {
+                                        if let Some(chat) = self.add_chat_surface(
+                                            pane, provider.name().into(), directory, None,
+                                        ).await {
+                                            chat.connect_started(fields.catalog.clone(), fields.settings());
+                                        }
                                     }
-                                }
-                                return;
-                            },
-                            event = events.recv() => match event {
-                                Ok(Event::Ready(updated)) => catalog = updated,
-                                event => {
-                                    status.set_label(&setup_error(event.ok()));
-                                    status.set_visible(true);
-                                    break;
+                                    return;
+                                },
+                                event = events.recv() => match event {
+                                    Ok(Event::Ready(updated)) => {
+                                        catalog = updated;
+                                        continue 'catalog;
+                                    }
+                                    event @ (Err(_) | Ok(Event::Offline(_) | Event::Notice(_))) => {
+                                        status.set_label(&setup_error(event.ok()));
+                                        status.set_visible(true);
+                                        break 'catalog;
+                                    }
+                                    // Reports such as an ACP agent's context use do not end setup.
+                                    Ok(_) => {}
                                 }
                             }
                         }

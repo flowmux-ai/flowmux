@@ -19,6 +19,11 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
     let pending = Rc::new(RefCell::new(None::<Selection>));
     // A press inside the selection may drag its text elsewhere instead of selecting again.
     let carry = Rc::new(Cell::new(Carry::None));
+    // A selectable label claims every press on its text, which denies this drag; the
+    // anchor is kept so moving the held pointer onto other text still selects across it.
+    let held = Rc::new(RefCell::new(None::<Selection>));
+    let following = Rc::new(Cell::new(false));
+    let kept = pending.clone();
     let drag = gtk::GestureDrag::new();
     drag.set_button(gdk::BUTTON_PRIMARY);
     drag.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -27,8 +32,11 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
     let start = pending.clone();
     let carrying = carry.clone();
     let history = history.downgrade();
+    let (anchored, follows) = (held.clone(), following.clone());
     drag.connect_drag_begin(move |drag, x, y| {
         start.borrow_mut().take();
+        anchored.borrow_mut().take();
+        follows.set(false);
         carrying.set(Carry::None);
         let touch = drag
             .current_event_device()
@@ -130,9 +138,18 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
 
     let selected = selection.clone();
     let weak_drag = drag.downgrade();
-    // This runs only during a claimed drag so holding the pointer at an edge keeps selecting.
+    // A denied press keeps its anchor for `follow`; a claimed drag keeps selecting at the edges.
     let carrying = carry.clone();
+    let start = kept;
+    let anchored = held.clone();
+    let edge_point = scroll_point.clone();
     drag.connect_sequence_state_changed(move |drag, _, state| {
+        if state == gtk::EventSequenceState::Denied {
+            if let Some(start) = start.borrow_mut().take() {
+                *anchored.borrow_mut() = Some(start);
+            }
+            return;
+        }
         // A press that may carry the selection away never extends it at the edges.
         if state != gtk::EventSequenceState::Claimed || carrying.get() != Carry::None {
             return;
@@ -140,26 +157,72 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
         let Some(scroller) = drag.widget().and_downcast::<gtk::ScrolledWindow>() else {
             return;
         };
-        let selected = selected.clone();
-        let scroll_point = scroll_point.clone();
         let weak_drag = weak_drag.clone();
-        scroller.add_tick_callback(move |scroller, _| {
-            if !weak_drag.upgrade().is_some_and(|drag| drag.is_active()) {
-                return glib::ControlFlow::Break;
-            }
-            let point = scroll_point.get();
-            let adjustment = scroller.vadjustment();
-            let height = f64::from(scroller.height());
-            let step = (point.1 - 18.0).min(0.0) + (point.1 - height + 18.0).max(0.0);
-            if step != 0.0 {
-                adjustment.set_value(adjustment.value() + step.clamp(-32.0, 32.0));
-                if let Some(selection) = selected.borrow_mut().as_mut() {
-                    selection.update(scroller.upcast_ref(), (point.0, point.1.clamp(0.0, height)));
-                }
-            }
-            glib::ControlFlow::Continue
+        edge_scroll(&scroller, selected.clone(), edge_point.clone(), move || {
+            weak_drag.upgrade().is_some_and(|drag| drag.is_active())
         });
     });
+
+    // Follows the held pointer after a label took the press.
+    let follow = gtk::EventControllerLegacy::new();
+    follow.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let selected = selection.clone();
+    follow.connect_event(move |follow, event| {
+        let released = match event.event_type() {
+            gdk::EventType::ButtonRelease => true,
+            gdk::EventType::MotionNotify => !event
+                .modifier_state()
+                .contains(gdk::ModifierType::BUTTON1_MASK),
+            _ => return glib::Propagation::Proceed,
+        };
+        if released {
+            held.borrow_mut().take();
+            following.set(false);
+            return glib::Propagation::Proceed;
+        }
+        let Some(scroller) = follow.widget().and_downcast::<gtk::ScrolledWindow>() else {
+            return glib::Propagation::Proceed;
+        };
+        let Some(point) = widget_point(scroller.upcast_ref(), event) else {
+            return glib::Propagation::Proceed;
+        };
+        if !following.get() {
+            let Some(start) = held.borrow_mut().take() else {
+                return glib::Propagation::Proceed;
+            };
+            // The pressed label keeps its own selection until the pointer leaves it.
+            if position(&start.leaves, scroller.upcast_ref(), point)
+                .is_none_or(|(index, _)| index == start.anchor.0)
+            {
+                *held.borrow_mut() = Some(start);
+                return glib::Propagation::Proceed;
+            }
+            // Stop the label from selecting or dragging its own text any further.
+            let controllers = start.leaves[start.anchor.0].observe_controllers();
+            for index in 0..controllers.n_items() {
+                if let Some(gesture) = controllers.item(index).and_downcast::<gtk::Gesture>() {
+                    gesture.reset();
+                }
+            }
+            clear_native(&start.leaves);
+            scroller.grab_focus();
+            *selected.borrow_mut() = Some(start);
+            following.set(true);
+            let following = following.clone();
+            edge_scroll(
+                &scroller,
+                selected.clone(),
+                scroll_point.clone(),
+                move || following.get(),
+            );
+        }
+        scroll_point.set(point);
+        if let Some(selection) = selected.borrow_mut().as_mut() {
+            selection.update(scroller.upcast_ref(), point);
+        }
+        glib::Propagation::Proceed
+    });
+    scroller.add_controller(follow);
     scroller.add_controller(drag.clone());
 
     // Dragging the selection offers its text, so a terminal or editor can take a copy.
@@ -240,6 +303,43 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
     });
     actions.add_action(&action);
     scroller.insert_action_group("transcript", Some(&actions));
+}
+
+/// Keeps selecting while the held pointer rests at the top or bottom edge.
+fn edge_scroll(
+    scroller: &gtk::ScrolledWindow,
+    selected: Rc<RefCell<Option<Selection>>>,
+    point: Rc<Cell<(f64, f64)>>,
+    active: impl Fn() -> bool + 'static,
+) {
+    scroller.add_tick_callback(move |scroller, _| {
+        if !active() {
+            return glib::ControlFlow::Break;
+        }
+        let point = point.get();
+        let adjustment = scroller.vadjustment();
+        let height = f64::from(scroller.height());
+        let step = (point.1 - 18.0).min(0.0) + (point.1 - height + 18.0).max(0.0);
+        if step != 0.0 {
+            adjustment.set_value(adjustment.value() + step.clamp(-32.0, 32.0));
+            if let Some(selection) = selected.borrow_mut().as_mut() {
+                selection.update(scroller.upcast_ref(), (point.0, point.1.clamp(0.0, height)));
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+/// An event's position in `widget` coordinates.
+fn widget_point(widget: &gtk::Widget, event: &gdk::Event) -> Option<(f64, f64)> {
+    let (x, y) = event.position()?;
+    let native = widget.native()?;
+    let (dx, dy) = native.surface_transform();
+    let point = native.compute_point(
+        widget,
+        &graphene::Point::new((x - dx) as f32, (y - dy) as f32),
+    )?;
+    Some((f64::from(point.x()), f64::from(point.y())))
 }
 
 /// Copies the selection across the transcript, unless an editable field has focus.

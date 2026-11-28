@@ -33,21 +33,6 @@ pub(crate) enum Submitted {
 /// The composer's maximum width in `adw::Clamp` units (sp).
 pub(crate) const COMPOSER_MAX_WIDTH: i32 = 1092;
 
-/// Below this share of the composer's maximum width the conversation scrolls sideways.
-const CONVERSATION_SCROLL_RATIO: f64 = 0.7;
-
-/// The narrowest conversation, in pixels, before it scrolls sideways.
-pub(crate) fn conversation_min_width_px() -> i32 {
-    (composer_max_width_px() as f64 * CONVERSATION_SCROLL_RATIO).round() as i32
-}
-
-/// [`COMPOSER_MAX_WIDTH`] in pixels: sp follow the font DPI, 72 on macOS.
-pub(crate) fn composer_max_width_px() -> i32 {
-    adw::LengthUnit::Sp
-        .to_px(COMPOSER_MAX_WIDTH as f64, gtk::Settings::default().as_ref())
-        .round() as i32
-}
-
 struct QueuedPrompt {
     id: u64,
     message: Message,
