@@ -129,15 +129,14 @@ impl ChatPane {
         root.add_css_class("view");
         let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
         // The composer and queue can overflow without raising the split's minimum width.
-        root.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&layout)
-                .vexpand(true)
-                .hscrollbar_policy(gtk::PolicyType::Automatic)
-                .vscrollbar_policy(gtk::PolicyType::Never)
-                .overlay_scrolling(false)
-                .build(),
-        );
+        let frame = gtk::ScrolledWindow::builder()
+            .child(&layout)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .overlay_scrolling(false)
+            .build();
+        root.append(&frame);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.add_css_class("flowmux-chat-header");
         header.set_margin_start(8);
@@ -209,6 +208,18 @@ impl ChatPane {
             .min_content_height(48)
             .max_content_height(144)
             .build();
+        // The composer grows upward with its text to a third of the chat's height, then scrolls.
+        frame.vadjustment().connect_changed({
+            let editor = editor.downgrade();
+            move |adjustment| {
+                if let Some(editor) = editor.upgrade() {
+                    let max = (adjustment.page_size() as i32 / 3).max(editor.min_content_height());
+                    if editor.max_content_height() != max {
+                        editor.set_max_content_height(max);
+                    }
+                }
+            }
+        });
         let compose = gtk::Overlay::new();
         compose.set_child(Some(&editor));
         let placeholder = label("Message…");
@@ -430,26 +441,70 @@ impl ChatPane {
             let Some(ui) = weak.upgrade() else { return };
             composer.stop_signal_emission_by_name("paste-clipboard");
             let clipboard = composer.clipboard();
-            if clipboard
-                .formats()
-                .contains_type(gtk::gdk::Texture::static_type())
-            {
-                ui.paste_image(clipboard);
+            let formats = clipboard.formats();
+            // A copied file also offers its icon as an image; attach the file itself.
+            if formats.contains_type(gtk::gdk::FileList::static_type()) {
+                let weak = weak.clone();
+                glib::spawn_future_local(async move {
+                    let files = clipboard
+                        .read_value_future(
+                            gtk::gdk::FileList::static_type(),
+                            glib::Priority::DEFAULT,
+                        )
+                        .await
+                        .ok()
+                        .and_then(|value| value.get::<gtk::gdk::FileList>().ok())
+                        .map(|list| list.files())
+                        .unwrap_or_default();
+                    let Some(ui) = weak.upgrade() else { return };
+                    let images: Vec<_> = files.into_iter().filter(pastes::is_image_file).collect();
+                    if images.is_empty() {
+                        ui.paste_text(&clipboard);
+                    } else {
+                        ui.attach_image_files(images);
+                    }
+                });
                 return;
             }
-            let revision = ui.pastes.revision.get();
-            let weak = weak.clone();
-            clipboard.read_text_async(None::<&gtk::gio::Cancellable>, move |result| {
-                if let (Some(ui), Ok(Some(text))) = (weak.upgrade(), result) {
-                    if ui.pastes.revision.get() == revision
-                        && ui.composer.is_editable()
-                        && !text.is_empty()
-                    {
-                        ui.insert_paste(&text);
-                    }
-                }
-            });
+            if formats.contains_type(gtk::gdk::Texture::static_type()) {
+                ui.attach_images(1, async move { vec![pastes::read_image(&clipboard).await] });
+                return;
+            }
+            ui.paste_text(&clipboard);
         });
+        let drop = gtk::DropTarget::new(glib::Type::INVALID, gtk::gdk::DragAction::COPY);
+        // Files first: a dragged file can also offer its icon as an image.
+        drop.set_types(&[
+            gtk::gdk::FileList::static_type(),
+            gtk::gdk::Texture::static_type(),
+        ]);
+        // Claim file and image drops before the composer's own text drop target.
+        drop.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&ui);
+        drop.connect_drop(move |_, value, _, _| {
+            let Some(ui) = weak.upgrade() else {
+                return false;
+            };
+            if let Ok(texture) = value.get::<gtk::gdk::Texture>() {
+                ui.attach_images(1, async move { vec![pastes::save_texture(texture).await] });
+                return true;
+            }
+            let Ok(list) = value.get::<gtk::gdk::FileList>() else {
+                return false;
+            };
+            let images: Vec<_> = list
+                .files()
+                .into_iter()
+                .filter(pastes::is_image_file)
+                .collect();
+            if images.is_empty() {
+                ui.show_notice("Only PNG, JPEG, GIF, WebP and BMP images can be attached.");
+                return false;
+            }
+            ui.attach_image_files(images);
+            true
+        });
+        input.add_controller(drop);
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let preedit = Rc::new(Cell::new(false));
@@ -619,7 +674,7 @@ impl ChatPane {
         self.ui.loading_history.set(false);
         self.ui.set_catalog(catalog, &settings);
         *self.ui.startup_settings.borrow_mut() = Some(settings);
-        self.ui.connect(true);
+        self.ui.connect();
     }
 
     pub(super) fn resume(&self) {
@@ -629,7 +684,7 @@ impl ChatPane {
         if self.ui.loading_history.get() || self.ui.connecting.get() {
             self.ui.resume_pending.set(true);
         } else {
-            self.ui.connect(true);
+            self.ui.connect();
         }
     }
 
@@ -847,7 +902,10 @@ impl ChatUi {
                 }
                 _ => ui.show_notice("Could not load saved chat history."),
             }
-            ui.connect(ui.resume_pending.replace(false));
+            // A restored chat starts its agent too, so its models and settings load
+            // before the first message.
+            ui.resume_pending.set(false);
+            ui.connect();
         });
     }
 
@@ -856,7 +914,7 @@ impl ChatUi {
         self.transcript.finish(status, detail, elapsed);
     }
 
-    fn connect(self: &Rc<Self>, start: bool) {
+    fn connect(self: &Rc<Self>) {
         if self.loading_history.get() {
             return;
         }
@@ -874,7 +932,6 @@ impl ChatUi {
             provider,
             self.cwd.clone(),
             self.native_id.borrow().clone(),
-            start,
         );
         self.listen(tx, events);
     }
@@ -1086,7 +1143,38 @@ impl ChatUi {
         self.composer.scroll_mark_onscreen(&buffer.get_insert());
     }
 
-    fn paste_image(self: &Rc<Self>, clipboard: gtk::gdk::Clipboard) {
+    fn paste_text(self: &Rc<Self>, clipboard: &gtk::gdk::Clipboard) {
+        let revision = self.pastes.revision.get();
+        let weak = Rc::downgrade(self);
+        clipboard.read_text_async(None::<&gtk::gio::Cancellable>, move |result| {
+            if let (Some(ui), Ok(Some(text))) = (weak.upgrade(), result) {
+                if ui.pastes.revision.get() == revision
+                    && ui.composer.is_editable()
+                    && !text.is_empty()
+                {
+                    ui.insert_paste(&text);
+                }
+            }
+        });
+    }
+
+    fn attach_image_files(self: &Rc<Self>, files: Vec<gtk::gio::File>) {
+        let count = files.len();
+        self.attach_images(count, async move {
+            let mut results = Vec::with_capacity(count);
+            for file in files {
+                results.push(pastes::read_image_file(file).await);
+            }
+            results
+        });
+    }
+
+    /// Attaches `count` images that `read` saves, at the cursor and in order.
+    fn attach_images(
+        self: &Rc<Self>,
+        count: usize,
+        read: impl std::future::Future<Output = Vec<anyhow::Result<String>>> + 'static,
+    ) {
         if self.pasting_image.get() || !self.composer.is_editable() {
             return;
         }
@@ -1094,7 +1182,7 @@ impl ChatUi {
             self.show_notice("This agent does not accept image input.");
             return;
         }
-        if self.pastes.images().len() >= runtime::MAX_PASTED_IMAGES {
+        if self.pastes.images().len() + count > runtime::MAX_PASTED_IMAGES {
             self.show_notice("Attach at most four images.");
             return;
         }
@@ -1104,20 +1192,24 @@ impl ChatUi {
         let revision = self.pastes.revision.get();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let result = pastes::read_image(&clipboard).await;
+            let results = read.await;
             let Some(ui) = weak.upgrade() else { return };
             ui.pasting_image.set(false);
             if ui.pastes.revision.get() == revision && ui.composer.is_editable() {
-                match result {
-                    Ok(id) => {
-                        ui.recall.borrow_mut().take();
-                        let buffer = ui.composer.buffer();
-                        let cursor = buffer.iter_at_mark(&buffer.get_insert());
-                        ui.add_paste(&buffer, &cursor, pastes::Content::Image(id));
-                        ui.show_notice("");
+                let mut notice = String::new();
+                for result in results {
+                    match result {
+                        Ok(id) => {
+                            ui.recall.borrow_mut().take();
+                            let buffer = ui.composer.buffer();
+                            let cursor = buffer.iter_at_mark(&buffer.get_insert());
+                            ui.add_paste(&buffer, &cursor, pastes::Content::Image(id));
+                        }
+                        Err(error) => notice = error.to_string(),
                     }
-                    Err(error) => ui.show_notice(&error.to_string()),
                 }
+                ui.show_notice(&notice);
+                ui.composer.grab_focus();
             }
             ui.refresh_controls();
             ui.update_menu();
@@ -1348,7 +1440,7 @@ impl ChatUi {
         let message = self.message();
         if !editing && !self.ready.get() {
             if !self.connecting.get() {
-                self.connect(true);
+                self.connect();
             }
             return;
         }
@@ -1839,7 +1931,7 @@ impl ChatUi {
                 self.commands.borrow_mut().take();
                 self.publish_activity();
                 if self.resume_pending.replace(false) {
-                    self.connect(true);
+                    self.connect();
                 } else {
                     self.refresh_controls();
                 }

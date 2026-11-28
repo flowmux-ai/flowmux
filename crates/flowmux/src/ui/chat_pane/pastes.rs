@@ -159,12 +159,121 @@ pub(super) async fn read_image(clipboard: &gdk::Clipboard) -> Result<String> {
         .await
         .context("Could not read the clipboard image.")?
         .context("The clipboard contains no image.")?;
+    save_texture(texture).await
+}
+
+/// Saves a pasted or dropped image as PNG.
+pub(super) async fn save_texture(texture: gdk::Texture) -> Result<String> {
     // Bound the PNG encoder and thumbnail decoder's working memory.
     ensure!(
         i64::from(texture.width()) * i64::from(texture.height()) <= 16_000_000,
         "A pasted image must be at most 16 megapixels."
     );
-    gio::spawn_blocking(move || super::runtime::save_pasted_image(&texture.save_to_png_bytes()))
-        .await
-        .map_err(|_| anyhow!("Could not save the clipboard image."))?
+    gio::spawn_blocking(move || {
+        let mut png = texture.save_to_png_bytes().to_vec();
+        if png.len() as u64 > super::runtime::MAX_PASTED_BYTES {
+            let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                .context("Could not read the image.")?;
+            png = encode_png(image)?;
+        }
+        super::runtime::save_pasted_image(&png)
+    })
+    .await
+    .map_err(|_| anyhow!("Could not save the image."))?
+}
+
+/// Whether `file` names a local image this build can decode, judged by its extension.
+pub(super) fn is_image_file(file: &gio::File) -> bool {
+    file.path()
+        .and_then(|path| image::ImageFormat::from_path(path).ok())
+        .is_some_and(|format| format.reading_enabled())
+}
+
+/// Decodes a dropped or copied image file and saves it as a pasted PNG.
+pub(super) async fn read_image_file(file: gio::File) -> Result<String> {
+    let path = file
+        .path()
+        .context("Only local image files can be attached.")?;
+    gio::spawn_blocking(move || {
+        let mut reader = image::ImageReader::open(&path)
+            .and_then(image::ImageReader::with_guessed_format)
+            .context("Could not read the image file.")?;
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(MAX_DECODE_BYTES);
+        reader.limits(limits);
+        let image = reader.decode().map_err(|error| match error {
+            image::ImageError::Limits(_) => anyhow!("This image is too large to attach."),
+            _ => anyhow!("Only PNG, JPEG, GIF, WebP and BMP images can be attached."),
+        })?;
+        super::runtime::save_pasted_image(&encode_png(image)?)
+    })
+    .await
+    .map_err(|_| anyhow!("Could not save the image file."))?
+}
+
+/// Bounds a dropped photo's decoded pixels; larger files are refused before encoding.
+const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+/// Matches the clipboard bound on the PNG encoder and thumbnail decoder's working memory.
+const MAX_PIXELS: u64 = 16_000_000;
+
+/// Encodes `image` as PNG, shrinking it until it fits the pasted image limits.
+fn encode_png(mut image: image::DynamicImage) -> Result<Vec<u8>> {
+    loop {
+        if u64::from(image.width()) * u64::from(image.height()) <= MAX_PIXELS {
+            let mut png = Vec::new();
+            image
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .context("Could not encode the image.")?;
+            if png.len() as u64 <= super::runtime::MAX_PASTED_BYTES {
+                return Ok(png);
+            }
+        }
+        ensure!(
+            image.width().min(image.height()) >= 64,
+            "This image is too large to attach."
+        );
+        // ponytail: re-encodes at each 3/4 step; estimate the final size first if photos feel slow.
+        image = image.resize(
+            image.width() * 3 / 4,
+            image.height() * 3 / 4,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_png_shrinks_images_over_the_size_limits() {
+        let noise = image::RgbImage::from_fn(1800, 1800, |x, y| {
+            let seed = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503);
+            image::Rgb([seed as u8, (seed >> 8) as u8, (seed >> 16) as u8])
+        });
+        let png = encode_png(image::DynamicImage::ImageRgb8(noise)).unwrap();
+        assert!(png.len() as u64 <= super::super::runtime::MAX_PASTED_BYTES);
+        let shrunk = image::load_from_memory(&png).unwrap();
+        assert!(shrunk.width() < 1800 && shrunk.width() == shrunk.height());
+
+        let small = image::RgbImage::from_pixel(40, 30, image::Rgb([1, 2, 3]));
+        let png = encode_png(image::DynamicImage::ImageRgb8(small)).unwrap();
+        assert_eq!(image::load_from_memory(&png).unwrap().width(), 40);
+
+        let tall = image::DynamicImage::new_rgb8(5_000, 4_000);
+        let png = encode_png(tall).unwrap();
+        let shrunk = image::load_from_memory(&png).unwrap();
+        assert!(u64::from(shrunk.width()) * u64::from(shrunk.height()) <= MAX_PIXELS);
+    }
+
+    #[test]
+    fn only_decodable_local_files_count_as_images() {
+        assert!(is_image_file(&gio::File::for_path("/tmp/shot.PNG")));
+        assert!(is_image_file(&gio::File::for_path("/tmp/photo.jpeg")));
+        assert!(!is_image_file(&gio::File::for_path("/tmp/notes.txt")));
+        assert!(!is_image_file(&gio::File::for_path("/tmp/photo.heic")));
+        assert!(!is_image_file(&gio::File::for_uri(
+            "https://example.com/a.png"
+        )));
+    }
 }

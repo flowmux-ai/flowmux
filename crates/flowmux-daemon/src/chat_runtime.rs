@@ -172,7 +172,7 @@ pub struct Settings {
 }
 
 pub use flowmux_state::chat_history::{Change, Prompt, Question, TextKind, Work};
-pub use images::{pasted_image_path, save_pasted_image, MAX_PASTED_IMAGES};
+pub use images::{pasted_image_path, save_pasted_image, MAX_PASTED_BYTES, MAX_PASTED_IMAGES};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
