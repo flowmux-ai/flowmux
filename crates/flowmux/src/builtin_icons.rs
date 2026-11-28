@@ -342,6 +342,23 @@ const SYMBOLIC_ICONS: &[SymbolicIcon] = &[
         name: "network-transmit-receive-symbolic",
         path: "M5 1.5 8.5 5 7.4 6.1 5.8 4.5v10H4.2v-10L2.6 6.1 1.5 5zM11 14.5 7.5 11l1.1-1.1 1.6 1.6v-10h1.6v10l1.6-1.6 1.1 1.1z",
     },
+    // Chat composer and transcript buttons; macOS has no desktop icon theme to supply them.
+    SymbolicIcon {
+        name: "mail-attachment-symbolic",
+        path: "M7.6 3.46A3.22 3.22 0 0 1 12.54 7.6L8.4 12.54A3.22 3.22 0 0 1 3.46 8.4zM8.66 4.35L4.52 9.28A1.84 1.84 0 0 0 7.34 11.65L11.48 6.72A1.84 1.84 0 0 0 8.66 4.35zM9.25 5.44L10.3 6.33L6.46 10.91L5.4 10.02z",
+    },
+    SymbolicIcon {
+        name: "audio-input-microphone-symbolic",
+        path: "M6 3a2 2 0 0 1 4 0v4a2 2 0 0 1-4 0zM3.5 7H5a3 3 0 0 0 6 0h1.5a4.5 4.5 0 0 1-3.75 4.44V13h2v1.5h-5.5V13h2v-1.56A4.5 4.5 0 0 1 3.5 7z",
+    },
+    SymbolicIcon {
+        name: "edit-undo-symbolic",
+        path: "M5 3 1 6.5 5 10V7.75h4.5a2.75 2.75 0 0 1 0 5.5H7v1.5h2.5a4.25 4.25 0 0 0 0-8.5H5z",
+    },
+    SymbolicIcon {
+        name: "image-x-generic-symbolic",
+        path: "M1 2h14v12H1zM2.5 3.5v9h11v-9zM3.5 11.5l3-4 2 2.5 1.5-1.5 2.5 3zM9.25 6a1.25 1.25 0 1 0 2.5 0 1.25 1.25 0 1 0-2.5 0z",
+    },
 ];
 
 const ADD_PATH: &str = "M7 2h2v5h5v2H9v5H7V9H2V7h5z";
