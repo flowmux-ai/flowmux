@@ -375,6 +375,12 @@ pub(super) async fn frame(
         }
         "assistant" => {
             let message = &frame["message"];
+            if let Some(uuid) = frame["uuid"]
+                .as_str()
+                .filter(|_| frame["parent_tool_use_id"].is_null())
+            {
+                turn.checkpoint = Some(uuid.into());
+            }
             // Claude Code repeats each streamed block alone; its stream index
             // counts thinking blocks, so a text block after thinking is index 1.
             let blocks = values(&message["content"]).count();
@@ -477,6 +483,9 @@ pub(super) async fn frame(
             let output = count("output_tokens");
             if input + output > 0 {
                 emit(events, Event::Spent { input, output }).await?;
+            }
+            if let Some(checkpoint) = turn.checkpoint.take() {
+                emit(events, Event::Checkpoint(checkpoint)).await?;
             }
             settle(session, events, status, detail).await?;
         }
@@ -1000,7 +1009,8 @@ mod tests {
         assert_eq!(usage, [(21457, 200_000), (30000, 200_000)]);
     }
 
-    /// A turn's result reports what it read, cached input included, and wrote.
+    /// A turn's result reports what it read, cached input included, and wrote, and where it
+    /// ended.
     #[tokio::test]
     async fn a_result_reports_the_tokens_its_turn_spent() {
         let mut wire = Wire::start(
@@ -1017,19 +1027,27 @@ mod tests {
         let (events, received) = async_channel::unbounded();
         let result = json!({"type":"result","subtype":"success","usage":{"input_tokens":12,
             "cache_creation_input_tokens":3000,"cache_read_input_tokens":40000,"output_tokens":850}});
-        frame(&mut wire, &mut session, &events, &result)
-            .await
-            .unwrap();
+        // The turn's last message of the main conversation is where a rewind resumes.
+        for input in [
+            json!({"type":"assistant","uuid":"m1","parent_tool_use_id":null,"message":{"id":"a","content":[]}}),
+            json!({"type":"assistant","uuid":"sub","parent_tool_use_id":"agent","message":{"id":"b","content":[]}}),
+            result,
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
         drop(events);
         let mut seen = Vec::new();
         while let Ok(event) = received.recv().await {
             match event {
                 Event::Spent { input, output } => seen.push(format!("spent {input} {output}")),
+                Event::Checkpoint(id) => seen.push(format!("checkpoint {id}")),
                 Event::Finished { status, .. } => seen.push(status),
                 _ => {}
             }
         }
-        assert_eq!(seen, ["spent 43012 850", "Completed"]);
+        assert_eq!(seen, ["spent 43012 850", "checkpoint m1", "Completed"]);
     }
 
     /// The frames Claude Code 2.1.332 sends for two foreground agents run in parallel.

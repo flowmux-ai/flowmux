@@ -106,6 +106,10 @@ pub enum Record {
         status: String,
         detail: Option<String>,
         elapsed: u64,
+        /// Claude's last message of the turn, where a rewind to the next turn resumes. A field
+        /// so older readers still load the record.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkpoint: Option<String>,
     },
     Session {
         native_id: String,
@@ -562,6 +566,7 @@ mod tests {
                         status: "Completed".into(),
                         detail: None,
                         elapsed: 3,
+                        checkpoint: None,
                     },
                 ],
             )

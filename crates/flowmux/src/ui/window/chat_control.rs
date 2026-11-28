@@ -307,6 +307,7 @@ mod tests {
                 status: "Completed".into(),
                 detail: None,
                 elapsed: 1,
+                checkpoint: None,
             },
             begin("second"),
             text("o:0", "Work", true),
