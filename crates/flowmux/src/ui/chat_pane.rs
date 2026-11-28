@@ -1661,9 +1661,69 @@ impl ChatUi {
         let running = activity == Some(AgentActivity::Running);
         self.working.set_visible(running);
         self.working.set_spinning(running);
-        if self.activity.replace(activity) != activity {
+        let previous = self.activity.replace(activity);
+        if previous != activity {
             (self.activity_changed.borrow_mut())(self.pane.get());
+            self.notify(previous, activity);
         }
+    }
+
+    /// Tells the user that a turn ended or waits for them, as a terminal agent's hooks do.
+    /// The window leaves out a notification for the chat the user is looking at.
+    fn notify(&self, previous: Option<AgentActivity>, now: Option<AgentActivity>) {
+        use flowmux_core::NotificationLevel;
+        let (Some(runtime), Some(provider)) = (&self.runtime, self.provider) else {
+            return;
+        };
+        let agent = provider.name();
+        let (title, level, body) = match (previous, now) {
+            (
+                Some(AgentActivity::Running | AgentActivity::NeedsInput),
+                Some(AgentActivity::Idle),
+            ) => {
+                let prompt = self
+                    .transcript
+                    .adjacent_prompt(None, true)
+                    .map(|(_, prompt)| prompt.text)
+                    .unwrap_or_default();
+                let line = prompt
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(160)
+                    .collect();
+                (
+                    format!("{agent} ready"),
+                    NotificationLevel::TurnCompleted,
+                    line,
+                )
+            }
+            (Some(AgentActivity::Running), Some(AgentActivity::NeedsInput)) => (
+                format!("{agent} needs your input"),
+                NotificationLevel::NeedsInput,
+                "Waiting for your answer".to_owned(),
+            ),
+            _ => return,
+        };
+        let socket = flowmux_config::paths::runtime_socket_for_pid(std::process::id());
+        let pane = self.pane.get();
+        runtime.spawn(async move {
+            let request = flowmux_ipc::protocol::Request::Notify {
+                pane: Some(pane),
+                surface: None,
+                title,
+                body,
+                level,
+            };
+            let sent = match flowmux_ipc::client::Client::connect(&socket).await {
+                Ok(client) => client.call(request).await.map(drop),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = sent {
+                tracing::warn!(%error, "unable to notify about the chat");
+            }
+        });
     }
 
     fn refresh_controls(&self) {
