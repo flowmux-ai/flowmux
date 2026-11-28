@@ -282,19 +282,73 @@ pub(super) async fn frame(
         if name.is_empty() || description.len() > MAX_DETAIL {
             return reject(wire, &frame["request_id"]).await;
         }
-        let title = match &asking {
-            Some(agent) => format!("Allow {name} · {agent}"),
-            None => format!("Allow {name}"),
-        };
+        let from = asking
+            .as_ref()
+            .map_or_else(String::new, |agent| format!(" · {agent}"));
+        // Claude asks the user through these tools; the answer is the tool's result.
+        if name == "AskUserQuestion" {
+            let questions: Vec<_> = values(&input["questions"])
+                .take(12)
+                .map(|question| Question {
+                    id: str_at(question, "question").into(),
+                    title: clip(str_at(question, "question"), 1024),
+                    options: values(&question["options"])
+                        .map(|option| str_at(option, "label").to_owned())
+                        .collect(),
+                })
+                .collect();
+            if !questions.is_empty() {
+                let keys = questions
+                    .iter()
+                    .map(|question| question.id.clone())
+                    .collect();
+                return register_prompt(
+                    turn,
+                    events,
+                    frame["request_id"].clone(),
+                    &format!("Question from Claude{from}"),
+                    "",
+                    vec!["Answer".into()],
+                    questions,
+                    Reply::ClaudeQuestions(input, keys),
+                )
+                .await;
+            }
+        }
+        if name == "ExitPlanMode" {
+            let plan = str_at(&input, "plan").to_owned();
+            return register_prompt(
+                turn,
+                events,
+                frame["request_id"].clone(),
+                &format!("Approve Claude's plan?{from}"),
+                &plan,
+                vec!["Approve plan".into(), "Keep planning".into()],
+                Vec::new(),
+                Reply::Claude(input, None),
+            )
+            .await;
+        }
+        let title = format!("Allow {name}{from}");
+        // Claude offers rules, such as allowing this command in the project, to stop asking.
+        let rules = request
+            .get("permission_suggestions")
+            .filter(|rules| rules.as_array().is_some_and(|rules| !rules.is_empty()))
+            .cloned();
+        let mut choices = vec!["Allow once".to_owned()];
+        if rules.is_some() {
+            choices.push(ALWAYS_ALLOW.into());
+        }
+        choices.push("Deny".into());
         return register_prompt(
             turn,
             events,
             frame["request_id"].clone(),
             &title,
             &description,
-            vec!["Allow once".into(), "Deny".into()],
+            choices,
             Vec::new(),
-            Reply::Claude(input),
+            Reply::Claude(input, rules),
         )
         .await;
     }
@@ -1233,6 +1287,94 @@ mod tests {
                 "finished Completed",
                 "began Claude continued",
             ]
+        );
+    }
+
+    /// Claude asks through AskUserQuestion and ExitPlanMode; answers come back as their input.
+    /// A request with suggested rules can be allowed from now on.
+    #[tokio::test]
+    async fn claude_questions_and_plans_get_their_own_cards() {
+        use std::os::unix::fs::PermissionsExt;
+        // Echoes the replies back, ignoring Claude's arguments.
+        let directory = tempfile::tempdir().unwrap();
+        let echo = directory.path().join("claude");
+        std::fs::write(&echo, "#!/bin/sh\nexec cat\n").unwrap();
+        std::fs::set_permissions(&echo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut wire = Wire::start(
+            Provider::Claude,
+            &echo,
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool",
+                "tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which color?",
+                "header":"Color","multiSelect":false,"options":[{"label":"Red"},{"label":"Blue"}]}]}}}),
+            json!({"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool",
+                "tool_name":"ExitPlanMode","input":{"plan":"1. Paint it blue"}}}),
+            json!({"type":"control_request","request_id":"b1","request":{"subtype":"can_use_tool",
+                "tool_name":"Bash","input":{"command":"ls"},"permission_suggestions":[{"type":"addRules",
+                "rules":[{"toolName":"Bash","ruleContent":"ls"}],"behavior":"allow","destination":"localSettings"}]}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        let prompts: Vec<_> = (0..3)
+            .map(|_| match received.try_recv().unwrap() {
+                Event::Prompt(prompt) => prompt,
+                event => panic!("unexpected {event:?}"),
+            })
+            .collect();
+        assert_eq!(prompts[0].title, "Question from Claude");
+        assert_eq!(prompts[0].choices, ["Answer"]);
+        assert_eq!(prompts[0].questions[0].options, ["Red", "Blue"]);
+        assert_eq!(prompts[1].title, "Approve Claude's plan?");
+        assert_eq!(prompts[1].detail, "1. Paint it blue");
+        assert_eq!(prompts[1].choices, ["Approve plan", "Keep planning"]);
+        assert_eq!(prompts[2].choices, ["Allow once", "Always allow", "Deny"]);
+
+        let turn = session.active.as_mut().unwrap();
+        let (question, plan) = (prompts[0].id.clone(), prompts[1].id.clone());
+        respond(&mut wire, turn, &events, question, 0, vec!["Blue".into()])
+            .await
+            .unwrap();
+        respond(&mut wire, turn, &events, plan, 1, Vec::new())
+            .await
+            .unwrap();
+        respond(
+            &mut wire,
+            turn,
+            &events,
+            prompts[2].id.clone(),
+            1,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let mut replies = Vec::new();
+        while replies.len() < 3 {
+            let reply = wire.read().await.unwrap().unwrap();
+            if reply["type"] == "control_response" {
+                replies.push(reply["response"]["response"].clone());
+            }
+        }
+        assert_eq!(replies[0]["behavior"], "allow");
+        assert_eq!(
+            replies[0]["updatedInput"]["answers"],
+            json!({"Which color?": "Blue"})
+        );
+        assert_eq!(replies[1]["behavior"], "deny");
+        assert_eq!(replies[2]["behavior"], "allow");
+        assert_eq!(
+            replies[2]["updatedPermissions"][0]["rules"][0]["ruleContent"],
+            "ls"
         );
     }
 
