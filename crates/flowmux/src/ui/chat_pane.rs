@@ -34,6 +34,22 @@ thread_local! {
         RefCell::default();
 }
 
+/// Starts macOS Dictation in the focused composer; it types what the user says.
+#[cfg(target_os = "macos")]
+fn start_dictation() -> bool {
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(main);
+    // SAFETY: a nil target sends the standard Edit menu action through the responder chain.
+    unsafe { app.sendAction_to_from(objc2::sel!(startDictation:), None, None) }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start_dictation() -> bool {
+    false
+}
+
 fn is_clear(message: &Message) -> bool {
     message.images.is_empty() && commands::parse(&message.text) == Some(("clear", ""))
 }
@@ -312,6 +328,14 @@ impl ChatPane {
         let context = context::ContextGauge::new();
         controls.append(&context.root);
         controls.append(&spacer);
+        // macOS Dictation types into the composer, as into any text field.
+        let dictate = gtk::Button::from_icon_name("audio-input-microphone-symbolic");
+        dictate.add_css_class("flat");
+        dictate.set_valign(gtk::Align::Center);
+        dictate.set_tooltip_text(Some("Dictate"));
+        dictate.update_property(&[gtk::accessible::Property::Label("Dictate")]);
+        dictate.set_visible(cfg!(target_os = "macos"));
+        controls.append(&dictate);
         let working = gtk::Spinner::new();
         working.set_tooltip_text(Some("Working"));
         working.set_valign(gtk::Align::Center);
@@ -426,6 +450,14 @@ impl ChatPane {
                 selected,
                 answers,
             })
+        });
+        let weak = Rc::downgrade(&ui);
+        dictate.connect_clicked(move |_| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.composer.grab_focus();
+            if !start_dictation() {
+                ui.show_notice("Turn on Dictation in System Settings to dictate.");
+            }
         });
         let weak = Rc::downgrade(&ui);
         ui.transcript.set_quote(move |text| {
@@ -543,7 +575,10 @@ impl ChatPane {
                         .ok()
                         .and_then(|value| value.get::<gtk::gdk::FileList>().ok())
                         .map(|list| list.files())
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(pastes::local_file)
+                        .collect::<Vec<_>>();
                     let Some(ui) = weak.upgrade() else { return };
                     // A browser's copied image lists only its web address next to the image.
                     let local = files.iter().any(|file| file.path().is_some());
@@ -576,6 +611,9 @@ impl ChatPane {
         ]);
         // Claim file and image drops before the composer's own text drop target.
         drop.set_propagation_phase(gtk::PropagationPhase::Capture);
+        // Read on hover, so the drop completes before AppKit asks whether it succeeded;
+        // otherwise Finder slides the file back.
+        drop.set_preload(true);
         let weak = Rc::downgrade(&ui);
         drop.connect_drop(move |_, value, _, _| {
             let Some(ui) = weak.upgrade() else {
@@ -592,6 +630,7 @@ impl ChatPane {
             let images: Vec<_> = list
                 .files()
                 .into_iter()
+                .map(pastes::local_file)
                 .filter(pastes::is_image_file)
                 .collect();
             if images.is_empty() {

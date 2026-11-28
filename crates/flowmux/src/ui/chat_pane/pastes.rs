@@ -193,6 +193,18 @@ pub(super) async fn save_texture(texture: gdk::Texture, budget: u64) -> Result<S
     .map_err(|_| anyhow!("Could not save the image."))?
 }
 
+/// The local file a dropped or copied entry names. GTK's macOS backend percent-encodes the
+/// scheme of the paths Finder offers, as `file%3A///…`, which leaves a file with no path.
+pub(super) fn local_file(file: gio::File) -> gio::File {
+    if file.path().is_some() {
+        return file;
+    }
+    match file.uri().strip_prefix("file%3A") {
+        Some(rest) => gio::File::for_uri(&format!("file:{rest}")),
+        None => file,
+    }
+}
+
 /// Whether `file` names a local image this build can decode, judged by its extension.
 pub(super) fn is_image_file(file: &gio::File) -> bool {
     file.path()
@@ -280,6 +292,18 @@ mod tests {
         let png = encode_png(tall, max).unwrap();
         let shrunk = image::load_from_memory(&png).unwrap();
         assert!(u64::from(shrunk.width()) * u64::from(shrunk.height()) <= MAX_PIXELS);
+    }
+
+    #[test]
+    fn a_finder_path_with_an_encoded_scheme_is_a_local_file() {
+        let file = local_file(gio::File::for_uri("file%3A///tmp/My%20Shot.png"));
+        assert_eq!(
+            file.path().unwrap(),
+            std::path::Path::new("/tmp/My Shot.png")
+        );
+        assert!(is_image_file(&file));
+        let web = local_file(gio::File::for_uri("https://example.com/a.png"));
+        assert!(web.path().is_none());
     }
 
     #[test]
