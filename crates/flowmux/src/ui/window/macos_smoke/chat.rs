@@ -550,7 +550,11 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .selected_row()
         .and_then(|row| row.child().and_downcast::<gtk::Label>())
         .map(|label| label.label().to_string());
-    assert_eq!(chosen.as_deref(), Some("Model b"), "the chosen model was replaced");
+    assert_eq!(
+        chosen.as_deref(),
+        Some("Model b"),
+        "the chosen model was replaced"
+    );
     println!("MACOS_CHAT_REATTACH_KEEPS_CHOICE_OK");
 
     // Cancel keeps the conversation and its agent.
