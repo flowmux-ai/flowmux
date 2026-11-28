@@ -576,6 +576,58 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     );
     println!("MACOS_CHAT_REATTACH_KEEPS_CHOICE_OK");
 
+    // Showing earlier turns, then replaying the chat, keeps the rail working.
+    let mut records = Vec::new();
+    for n in 0..30 {
+        records.push(flowmux_state::chat_history::Record::Begin {
+            prompt: format!("Prompt {n}"),
+            images: Vec::new(),
+            steer: false,
+        });
+        records.push(flowmux_state::chat_history::Record::Text {
+            id: format!("t{n}"),
+            kind: flowmux_state::chat_history::TextKind::Answer,
+            text: format!("Earlier answer {n}"),
+            append: false,
+        });
+        records.push(flowmux_state::chat_history::Record::Finished {
+            status: "Completed".into(),
+            detail: None,
+            elapsed: 1,
+            checkpoint: None,
+        });
+    }
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records,
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let drawn = |text: &str| {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.label() == text)
+        })
+        .is_some()
+    };
+    // Turns replayed out of sight draw their text only once shown.
+    assert!(drawn("Earlier answer 29") && !drawn("Earlier answer 0"));
+    find_button(chat.root.upcast_ref(), "Show earlier messages")
+        .expect("Show earlier messages")
+        .emit_clicked();
+    wait_until("earlier answer drawn", || drawn("Earlier answer 0")).await;
+    println!("MACOS_CHAT_SHOW_EARLIER_OK");
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: Vec::new(),
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    wait_for_paint(&chat.root).await;
+
     // Cancel keeps the conversation and its agent.
     let dialog = open_new_conversation_prompt(controller, &chat.root).await;
     dialog.close();
