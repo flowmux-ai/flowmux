@@ -377,6 +377,7 @@ pub(super) async fn frame(
                             kind,
                             text: clip(text, MAX_DETAIL),
                             append: true,
+                            parent: None,
                         },
                     )
                     .await?;

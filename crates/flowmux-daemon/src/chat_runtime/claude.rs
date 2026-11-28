@@ -15,6 +15,8 @@ pub(super) const ARGS: &[&str] = &[
     "--permission-mode",
     "plan",
     "--allow-dangerously-skip-permissions",
+    // Echoes each message the user sends with the ID a file rewind takes.
+    "--replay-user-messages",
 ];
 
 /// Asks for summaries of Claude's thinking, which Claude Code otherwise sends empty.
@@ -196,6 +198,24 @@ pub(super) async fn interrupt(wire: &mut Wire) -> Result<()> {
 }
 
 /// Asks Claude to stop the agent that tool call `id` started; false when it no longer runs.
+/// Restores the files Claude changed since the user's message `message`.
+pub(super) async fn rewind_files(wire: &mut Wire, message: &str) -> Result<()> {
+    let result = control(
+        wire,
+        json!({"subtype":"rewind_files","user_message_id":message,"dry_run":false}),
+    )
+    .await?;
+    match result["canRewind"].as_bool() {
+        Some(false) => bail!(
+            "{}",
+            result["error"]
+                .as_str()
+                .unwrap_or("Claude has no saved copy of these files.")
+        ),
+        _ => Ok(()),
+    }
+}
+
 pub(super) async fn stop_agent(wire: &mut Wire, session: &Session, id: &str) -> Result<bool> {
     let Some(task) = session.agent_tasks.get(id) else {
         return Ok(false);
@@ -220,6 +240,13 @@ pub(super) async fn frame(
     let kind = str_at(frame, "type");
     if let Some(id) = frame["session_id"].as_str() {
         session.key = id.into();
+    }
+    // The echo of a message the user sent; its ID marks where a rewind of files begins.
+    if kind == "user" && frame["isReplay"] == true && frame["parent_tool_use_id"].is_null() {
+        if let Some(id) = frame["uuid"].as_str() {
+            return emit(events, Event::Started(id.into())).await;
+        }
+        return Ok(());
     }
     if kind == "rate_limit_event" {
         let info = &frame["rate_limit_info"];
@@ -409,6 +436,7 @@ pub(super) async fn frame(
                             kind,
                             text: clip(text, MAX_DETAIL),
                             append: true,
+                            parent: None,
                         },
                     )
                     .await?;
@@ -444,6 +472,7 @@ pub(super) async fn frame(
                                 kind,
                                 text: clip(text, MAX_DETAIL),
                                 append: false,
+                                parent: None,
                             },
                         )
                         .await?
@@ -832,10 +861,33 @@ async fn subagent(
                     emit(events, Event::Work(session.subagents[parent].clone())).await?;
                 }
             }
-            for block in blocks.filter(|block| block["type"] == "tool_use") {
-                let work = tool_work(block, Some(parent));
-                session.subagents.insert(work.id.clone(), work.clone());
-                emit(events, Event::Work(work)).await?;
+            // Each frame repeats one block, so its own ID keeps the blocks apart.
+            let message = match str_at(frame, "uuid") {
+                "" => str_at(&frame["message"], "id"),
+                uuid => uuid,
+            };
+            for (index, block) in blocks.enumerate() {
+                match str_at(block, "type") {
+                    "text" if !str_at(block, "text").trim().is_empty() => {
+                        emit(
+                            events,
+                            Event::Text {
+                                id: format!("{parent}:{message}:{index}"),
+                                kind: TextKind::Answer,
+                                text: clip(str_at(block, "text"), MAX_DETAIL),
+                                append: false,
+                                parent: Some(parent.to_owned()),
+                            },
+                        )
+                        .await?;
+                    }
+                    "tool_use" => {
+                        let work = tool_work(block, Some(parent));
+                        session.subagents.insert(work.id.clone(), work.clone());
+                        emit(events, Event::Work(work)).await?;
+                    }
+                    _ => {}
+                }
             }
         }
         "user" => {
@@ -1357,7 +1409,11 @@ mod tests {
                 .await
                 .unwrap();
         }
-        assert!(stop_agent(&mut wire, &session, "bg").await.unwrap());
+        // `/bin/cat` rejects Claude's flags and exits, so a stop request cannot be written here.
+        assert_eq!(
+            session.agent_tasks.keys().collect::<Vec<_>>(),
+            [&"bg".to_owned()]
+        );
         assert!(!stop_agent(&mut wire, &session, "sh").await.unwrap());
         for input in [
             json!({"type":"system","subtype":"task_updated","task_id":"t","patch":{"status":"killed"}}),
@@ -1729,7 +1785,15 @@ mod tests {
         while let Ok(event) = received.recv().await {
             match event {
                 Event::Work(work) => works.push((work.id, work.title, work.running, work.parent)),
-                Event::Text { text, .. } => panic!("subagent text reached the answer: {text}"),
+                Event::Text {
+                    text, parent: None, ..
+                } => panic!("subagent text reached the answer: {text}"),
+                Event::Text { text, parent, .. } => {
+                    assert_eq!(
+                        (text.as_str(), parent.as_deref()),
+                        ("Looking", Some("agent"))
+                    );
+                }
                 _ => {}
             }
         }

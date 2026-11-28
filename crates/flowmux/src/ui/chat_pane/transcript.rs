@@ -11,6 +11,7 @@ use gtk::glib;
 use crate::ui::chat_runtime::{pasted_image_path, Change, Message, Prompt, TextKind, Work};
 use flowmux_state::chat_history::Record;
 
+mod agent_view;
 mod highlight;
 mod markdown;
 mod media;
@@ -71,6 +72,7 @@ struct View {
     rewindable: Cell<bool>,
     /// A running subagent's elapsed time counts up every second.
     agent_clock: Cell<bool>,
+    agent_view: RefCell<Option<agent_view::AgentView>>,
 }
 
 struct Turn {
@@ -163,10 +165,18 @@ struct AgentParts {
     report: gtk::Box,
     shown_report: RefCell<Option<String>>,
     facts: gtk::Label,
+    actions: gtk::Box,
     stop: gtk::Button,
+    /// What the agent said and the steps it ran, in order, for its full view.
+    log: RefCell<Vec<LogEntry>>,
     prompt: gtk::Expander,
     prompt_text: gtk::Label,
     steps: gtk::Expander,
+}
+
+enum LogEntry {
+    Step(String),
+    Said { id: String, text: String },
 }
 
 pub(super) fn label(text: &str) -> gtk::Label {
@@ -509,6 +519,7 @@ impl Transcript {
             quote,
             rewindable: Cell::new(false),
             agent_clock: Cell::new(false),
+            agent_view: RefCell::new(None),
         });
         let weak = Rc::downgrade(&view);
         view.scroller.vadjustment().connect_changed(move |_| {
@@ -537,6 +548,16 @@ impl Transcript {
             }
         });
         actions.add_action(&stop);
+        let open_agent = gtk::gio::SimpleAction::new("open-agent", Some(glib::VariantTy::STRING));
+        let weak = Rc::downgrade(&view);
+        open_agent.connect_activate(move |_, key| {
+            if let (Some(view), Some(key)) =
+                (weak.upgrade(), key.and_then(|key| key.get::<String>()))
+            {
+                agent_view::open(&view, &key);
+            }
+        });
+        actions.add_action(&open_agent);
         view.root.insert_action_group("chat", Some(&actions));
         // Width changes reflow messages and decide whether the rail fits.
         let weak = Rc::downgrade(&view);
@@ -959,9 +980,17 @@ impl Transcript {
                 }
                 Record::Text {
                     id,
+                    text,
+                    append,
+                    parent: Some(parent),
+                    ..
+                } if active => self.agent_text(&parent, id, text, append),
+                Record::Text {
+                    id,
                     kind,
                     text,
                     append,
+                    parent: None,
                 } if active => self.text(id, kind, text, append),
                 // A background agent's rows follow the end of its turn.
                 Record::Work(work) => self.work(work),
@@ -1171,7 +1200,7 @@ impl Transcript {
                     parts.activity.upcast_ref::<gtk::Widget>(),
                     parts.report.upcast_ref(),
                     parts.facts.upcast_ref(),
-                    parts.stop.upcast_ref(),
+                    parts.actions.upcast_ref(),
                     parts.prompt.upcast_ref(),
                     parts.steps.upcast_ref(),
                 ] {
@@ -1187,6 +1216,9 @@ impl Transcript {
             {
                 row.children.append(&root);
                 row.nested.push(key.clone());
+                if let Some(parts) = &row.agent {
+                    parts.log.borrow_mut().push(LogEntry::Step(key.clone()));
+                }
                 None
             // The plan updates in place, so it stays outside tool runs.
             } else if work.id == "turn-plan" {
@@ -1227,8 +1259,9 @@ impl Transcript {
         if let (Some(index), Some(group)) = (run, group) {
             set_title(&group, &turn.run_title(index));
         }
-        for key in [Some(key), parent].into_iter().flatten() {
-            if let Some(Row::Work(row)) = turn.rows.get(&key) {
+        let touched_keys = [Some(key), parent];
+        for key in touched_keys.iter().flatten() {
+            if let Some(Row::Work(row)) = turn.rows.get(key) {
                 turn.refresh_title(row);
             }
         }
@@ -1236,9 +1269,40 @@ impl Transcript {
             turn.summarize(&self.view.open_file.borrow());
         }
         drop(turns);
+        let touched: Vec<_> = touched_keys.iter().flatten().map(String::as_str).collect();
+        agent_view::changed(&self.view, &touched);
         if clock {
             self.view.start_agent_clock();
         }
+    }
+
+    /// Text a subagent said, kept for its full view; its row shows only the latest line.
+    pub fn agent_text(&self, parent: &str, id: String, text: String, append: bool) {
+        let key = format!("work:{parent}");
+        {
+            let turns = self.view.turns.borrow();
+            let Some(parts) = turns
+                .iter()
+                .rev()
+                .find_map(|turn| match turn.rows.get(&key) {
+                    Some(Row::Work(row)) => row.agent.as_ref(),
+                    _ => None,
+                })
+            else {
+                return;
+            };
+            let mut log = parts.log.borrow_mut();
+            let known = log.iter_mut().find_map(|entry| match entry {
+                LogEntry::Said { id: known, text } if *known == id => Some(text),
+                _ => None,
+            });
+            match known {
+                Some(said) if append => said.push_str(&text),
+                Some(said) => *said = text,
+                None => log.push(LogEntry::Said { id, text }),
+            }
+        }
+        agent_view::changed(&self.view, &[&key]);
     }
 
     pub fn prompt(&self, prompt: Prompt) {
@@ -1840,14 +1904,21 @@ fn agent_parts(id: &str, children: &gtk::Box) -> AgentParts {
     facts.add_css_class("dim-label");
     facts.add_css_class("caption");
     let stop = gtk::Button::with_label("Stop agent");
-    stop.set_tooltip_text(Some("Stop this background agent"));
-    stop.set_halign(gtk::Align::Start);
+    stop.set_tooltip_text(Some("Stop this agent"));
     stop.set_action_name(Some("chat.stop-agent"));
     stop.set_action_target_value(Some(&id.to_variant()));
     stop.connect_clicked(|button| {
         button.set_sensitive(false);
         button.set_label("Stopping…");
     });
+    let open = gtk::Button::with_label("Open agent");
+    open.set_tooltip_text(Some("Show everything this agent said and did"));
+    open.set_action_name(Some("chat.open-agent"));
+    open.set_action_target_value(Some(&format!("work:{id}").to_variant()));
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    actions.set_halign(gtk::Align::Start);
+    actions.append(&open);
+    actions.append(&stop);
     let prompt_text = text_label("");
     prompt_text.set_margin_start(12);
     let prompt = expander("Prompt");
@@ -1860,7 +1931,9 @@ fn agent_parts(id: &str, children: &gtk::Box) -> AgentParts {
         report,
         shown_report: RefCell::new(None),
         facts,
+        actions,
         stop,
+        log: RefCell::default(),
         prompt,
         prompt_text,
         steps,
@@ -1919,7 +1992,7 @@ impl AgentParts {
         }
         self.facts.set_label(&facts.join(" · "));
         self.facts.set_visible(!facts.is_empty());
-        let stoppable = work.running && agent.background;
+        let stoppable = work.running && (agent.background || agent.stoppable);
         if !stoppable || !self.stop.is_visible() {
             self.stop.set_sensitive(true);
             self.stop.set_label("Stop agent");
@@ -2111,6 +2184,7 @@ impl View {
                     }
                 }
             }
+            agent_view::tick(&view);
             view.agent_clock.set(running);
             if running {
                 glib::ControlFlow::Continue

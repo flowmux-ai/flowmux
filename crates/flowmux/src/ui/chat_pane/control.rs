@@ -84,7 +84,7 @@ impl ChatPane {
         if !self.ui.busy.get() {
             return Err("No turn is running.".into());
         }
-        if self.ui.stop(false) {
+        if self.ui.stop() {
             Ok(())
         } else {
             Err("The agent did not accept Stop.".into())

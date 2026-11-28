@@ -241,11 +241,13 @@ fn summarize(records: Vec<Record>) -> Vec<Value> {
                 };
                 match record {
                     Record::Begin { prompt, .. } => turn.steered.push(prompt),
+                    // A subagent's words are not the chat's answer.
                     Record::Text {
                         id,
                         kind: TextKind::Answer,
                         text,
                         append,
+                        parent: None,
                     } => match turn.answers.iter_mut().find(|(known, _)| *known == id) {
                         Some((_, existing)) if append => existing.push_str(&text),
                         Some((_, existing)) => *existing = text,
@@ -287,6 +289,7 @@ mod tests {
             kind: TextKind::Answer,
             text: text.into(),
             append,
+            parent: None,
         }
     }
 
@@ -310,6 +313,7 @@ mod tests {
                 detail: None,
                 elapsed: 1,
                 checkpoint: None,
+                start: None,
             },
             begin("second"),
             text("o:0", "Work", true),

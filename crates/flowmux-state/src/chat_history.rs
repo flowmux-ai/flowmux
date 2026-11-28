@@ -55,6 +55,8 @@ pub struct Subagent {
     pub tool_uses: u64,
     pub duration_ms: u64,
     pub background: bool,
+    /// Can be stopped on its own while it runs, apart from its parent's turn.
+    pub stoppable: bool,
     /// Ended by a stop request rather than by finishing or failing.
     pub stopped: bool,
 }
@@ -109,6 +111,9 @@ pub enum Record {
         kind: TextKind,
         text: String,
         append: bool,
+        /// The subagent call whose agent said this; such text stays out of the answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     Work(Work),
     Prompt(Prompt),
@@ -126,6 +131,10 @@ pub enum Record {
         /// so older readers still load the record.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         checkpoint: Option<String>,
+        /// Claude's ID of the message that began the turn, from which its file changes can be
+        /// rewound.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
     },
     Session {
         native_id: String,
@@ -451,6 +460,7 @@ mod tests {
             kind: TextKind::Answer,
             text: text.into(),
             append,
+            parent: None,
         };
         let mut records = vec![
             Record::Begin {
@@ -592,6 +602,7 @@ mod tests {
                         detail: None,
                         elapsed: 3,
                         checkpoint: None,
+                        start: None,
                     },
                 ],
             )
