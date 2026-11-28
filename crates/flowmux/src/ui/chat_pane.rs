@@ -4,6 +4,7 @@ mod commands;
 mod context;
 mod control;
 mod drafts;
+mod mentions;
 mod pastes;
 mod transcript;
 
@@ -113,6 +114,11 @@ struct ChatUi {
     pasting_image: Cell<bool>,
     /// Saves the draft shortly after typing stops.
     draft_save: Cell<Option<glib::SourceId>>,
+    /// The working folder's paths for `@` mentions, listed when the first mention is typed.
+    files: RefCell<Option<Rc<Vec<String>>>>,
+    listing_files: Cell<bool>,
+    /// Lets `&self` methods start work that outlives the call.
+    this: RefCell<std::rc::Weak<ChatUi>>,
     recall: RefCell<Option<PromptRecall>>,
     send: gtk::Button,
     working: gtk::Spinner,
@@ -364,6 +370,9 @@ impl ChatPane {
             pastes,
             pasting_image: Cell::new(false),
             draft_save: Cell::new(None),
+            files: RefCell::new(None),
+            listing_files: Cell::new(false),
+            this: RefCell::new(std::rc::Weak::new()),
             recall: RefCell::new(None),
             send,
             working,
@@ -372,6 +381,7 @@ impl ChatPane {
             menu,
             menu_dismissed: RefCell::new(None),
         });
+        *ui.this.borrow_mut() = Rc::downgrade(&ui);
         let focus = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(&ui);
         focus.connect_enter(move |_| {
@@ -1086,14 +1096,77 @@ impl ChatUi {
         {
             self.menu_dismissed.borrow_mut().take();
         }
-        let Some(query) =
-            commands::typed(&draft).filter(|_| self.menu_dismissed.borrow().is_none())
-        else {
+        if self.menu_dismissed.borrow().is_some() {
+            self.menu.hide();
+            return;
+        }
+        if let Some(query) = commands::typed(&draft) {
+            let entries = commands::entries(&self.catalog.borrow().commands);
+            self.menu.show(commands::filter(&entries, query), query);
+            return;
+        }
+        let Some(before) = self.mention_before_caret() else {
             self.menu.hide();
             return;
         };
-        let entries = commands::entries(&self.catalog.borrow().commands);
-        self.menu.show(commands::filter(&entries, query), query);
+        let Some(query) = mentions::typed(&before) else {
+            self.menu.hide();
+            return;
+        };
+        let files = self.files.borrow().clone();
+        match files {
+            Some(files) => self.menu.show(mentions::filter(&files, query), query),
+            None => self.list_files(),
+        }
+    }
+
+    /// The composer text before the caret, when the caret ends a word.
+    fn mention_before_caret(&self) -> Option<String> {
+        let buffer = self.composer.buffer();
+        let caret = buffer.iter_at_mark(&buffer.get_insert());
+        (caret.is_end() || caret.char().is_whitespace())
+            .then(|| buffer.text(&buffer.start_iter(), &caret, false).into())
+    }
+
+    fn list_files(&self) {
+        if self.listing_files.replace(true) {
+            return;
+        }
+        let root = self.cwd.clone();
+        let weak = self.this.borrow().clone();
+        glib::spawn_future_local(async move {
+            let files = gtk::gio::spawn_blocking(move || mentions::list(&root))
+                .await
+                .unwrap_or_default();
+            if let Some(ui) = weak.upgrade() {
+                // ponytail: listed once per chat; files created later need a reopened tab.
+                *ui.files.borrow_mut() = Some(Rc::new(files));
+                ui.update_menu();
+            }
+        });
+    }
+
+    /// Replaces the `@` mention before the caret with the chosen path. A folder stays open so
+    /// its files can be typed next.
+    fn insert_mention(&self, entry: &commands::Entry) {
+        let buffer = self.composer.buffer();
+        let mut end = buffer.iter_at_mark(&buffer.get_insert());
+        let Some(query) = self
+            .mention_before_caret()
+            .and_then(|before| mentions::typed(&before).map(|query| query.chars().count()))
+        else {
+            return;
+        };
+        let mut start = end;
+        start.backward_chars(query as i32 + 1);
+        buffer.delete(&mut start, &mut end);
+        let separator = if entry.owner == commands::Owner::Folder {
+            ""
+        } else {
+            " "
+        };
+        buffer.insert(&mut start, &format!("@{}{separator}", entry.name));
+        self.composer.grab_focus();
     }
 
     fn set_draft(&self, text: &str) {
@@ -1321,13 +1394,16 @@ impl ChatUi {
     }
 
     fn complete_command(&self, entry: &commands::Entry) {
+        if entry.is_path() {
+            return self.insert_mention(entry);
+        }
         self.set_draft(&format!("/{} ", entry.name));
         self.composer.grab_focus();
     }
 
     /// Commands with arguments wait for them; others are sent at once.
     fn choose_command(self: &Rc<Self>, entry: commands::Entry) {
-        if entry.takes_input() {
+        if entry.takes_input() || entry.is_path() {
             self.complete_command(&entry);
         } else {
             self.set_draft(&format!("/{}", entry.name));
