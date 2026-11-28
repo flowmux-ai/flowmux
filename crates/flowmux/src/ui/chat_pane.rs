@@ -150,6 +150,7 @@ struct ChatUi {
     confirmed_access: RefCell<Option<String>>,
     last_message: RefCell<Option<Message>>,
     queue: RefCell<VecDeque<QueuedPrompt>>,
+    dock: Dock,
     next_queue_id: Cell<u64>,
     queue_paused: Cell<bool>,
     queue_edit: RefCell<Option<QueueEdit>>,
@@ -420,6 +421,9 @@ impl ChatPane {
         footer.set_margin_end(8);
         footer.set_margin_top(8);
         footer.set_margin_bottom(8);
+        // What the running turn waits on, and its plan, stay above the composer.
+        let dock = Dock::new();
+        footer.append(&dock.root);
         footer.append(&notice);
         footer.append(&input);
         let clamp = adw::Clamp::new();
@@ -447,6 +451,7 @@ impl ChatPane {
             confirmed_access: RefCell::new(None),
             last_message: RefCell::new(None),
             queue: RefCell::new(VecDeque::new()),
+            dock,
             next_queue_id: Cell::new(0),
             queue_paused: Cell::new(false),
             queue_edit: RefCell::new(None),
@@ -639,6 +644,12 @@ impl ChatPane {
                 ui.queue_paused.set(true);
                 ui.try_input(Input::End);
                 ui.refresh_queue();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.dock.show.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.transcript.show_pending();
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -1071,6 +1082,53 @@ impl ChatPane {
     /// Adds `path` to the message being written, as a dropped file is.
     pub fn attach_path(&self, path: &Path) -> bool {
         self.ui.attach_files(vec![gtk::gio::File::for_path(path)])
+    }
+}
+
+/// What stays above the composer while a turn runs: a request waiting for the user, and the
+/// turn's plan.
+struct Dock {
+    root: gtk::Box,
+    waiting: gtk::Box,
+    waiting_text: gtk::Label,
+    show: gtk::Button,
+    plan: gtk::Expander,
+    plan_text: gtk::Label,
+}
+
+impl Dock {
+    fn new() -> Self {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        root.add_css_class("card");
+        root.add_css_class("flowmux-chat-dock");
+        root.set_visible(false);
+        let waiting = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        waiting.set_margin_start(8);
+        waiting.set_margin_end(4);
+        let waiting_text = label("");
+        waiting_text.set_hexpand(true);
+        waiting_text.add_css_class("warning");
+        let show = gtk::Button::with_label("Show");
+        show.add_css_class("flat");
+        show.set_tooltip_text(Some("Scroll to the request"));
+        waiting.append(&waiting_text);
+        waiting.append(&show);
+        let plan = gtk::Expander::new(Some("Plan"));
+        plan.set_margin_start(8);
+        plan.set_margin_end(8);
+        let plan_text = label("");
+        plan_text.set_margin_start(12);
+        plan.set_child(Some(&plan_text));
+        root.append(&waiting);
+        root.append(&plan);
+        Self {
+            root,
+            waiting,
+            waiting_text,
+            show,
+            plan,
+            plan_text,
+        }
     }
 }
 
@@ -2731,6 +2789,33 @@ impl ChatUi {
     }
 
     fn handle(self: &Rc<Self>, event: Event) {
+        self.handle_event(event);
+        self.refresh_dock();
+    }
+
+    /// Shows above the composer what the running turn waits on and its plan.
+    fn refresh_dock(&self) {
+        let waiting = self.transcript.pending_count();
+        self.dock.waiting_text.set_label(match waiting {
+            0 => "",
+            1 => "The agent is waiting for your answer.",
+            _ => "The agent is waiting for your answers.",
+        });
+        self.dock.waiting.set_visible(waiting > 0);
+        let plan = self.transcript.plan().filter(|_| self.busy.get());
+        if let Some(plan) = &plan {
+            let steps = plan.lines().count();
+            let done = plan.lines().filter(|line| line.starts_with('✓')).count();
+            self.dock
+                .plan
+                .set_label(Some(&format!("Plan · {done} of {steps} done")));
+            self.dock.plan_text.set_label(plan);
+        }
+        self.dock.plan.set_visible(plan.is_some());
+        self.dock.root.set_visible(waiting > 0 || plan.is_some());
+    }
+
+    fn handle_event(self: &Rc<Self>, event: Event) {
         match event {
             Event::Attached {
                 records,

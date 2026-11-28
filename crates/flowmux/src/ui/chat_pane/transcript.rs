@@ -1550,6 +1550,38 @@ impl Transcript {
         }
     }
 
+    /// How many requests of the last turn wait for the user.
+    pub fn pending_count(&self) -> usize {
+        self.view
+            .turns
+            .borrow()
+            .last()
+            .map_or(0, |turn| turn.pending.len())
+    }
+
+    /// The last turn's plan, one step a line.
+    pub fn plan(&self) -> Option<String> {
+        match self
+            .view
+            .turns
+            .borrow()
+            .last()?
+            .rows
+            .get("work:turn-plan")?
+        {
+            Row::Work(row) => Some(row.work.detail.clone()).filter(|plan| !plan.is_empty()),
+            Row::Text(_) => None,
+        }
+    }
+
+    /// Scrolls to the last turn's waiting request.
+    pub fn show_pending(&self) {
+        let count = self.view.turns.borrow().len();
+        if let Some(index) = count.checked_sub(1) {
+            self.view.jump(index, true);
+        }
+    }
+
     pub fn has_pending_input(&self) -> bool {
         self.view
             .turns
