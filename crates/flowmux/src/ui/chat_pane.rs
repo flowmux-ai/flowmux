@@ -24,6 +24,10 @@ use transcript::{label, Transcript};
 
 const MAX_QUEUED: usize = 32;
 
+fn is_clear(message: &Message) -> bool {
+    message.images.is_empty() && commands::parse(&message.text) == Some(("clear", ""))
+}
+
 /// Whether a submitted message started a turn or waits in the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Submitted {
@@ -463,17 +467,25 @@ impl ChatPane {
                         .map(|list| list.files())
                         .unwrap_or_default();
                     let Some(ui) = weak.upgrade() else { return };
+                    // A browser's copied image lists only its web address next to the image.
+                    let local = files.iter().any(|file| file.path().is_some());
                     let images: Vec<_> = files.into_iter().filter(pastes::is_image_file).collect();
-                    if images.is_empty() {
-                        ui.paste_text(&clipboard);
-                    } else {
+                    if !images.is_empty() {
                         ui.attach_image_files(images);
+                    } else if !local && formats.contains_type(gtk::gdk::Texture::static_type()) {
+                        ui.attach_images(1, move |budget| async move {
+                            vec![pastes::read_image(&clipboard, budget).await]
+                        });
+                    } else {
+                        ui.paste_text(&clipboard);
                     }
                 });
                 return;
             }
             if formats.contains_type(gtk::gdk::Texture::static_type()) {
-                ui.attach_images(1, async move { vec![pastes::read_image(&clipboard).await] });
+                ui.attach_images(1, move |budget| async move {
+                    vec![pastes::read_image(&clipboard, budget).await]
+                });
                 return;
             }
             ui.paste_text(&clipboard);
@@ -492,7 +504,9 @@ impl ChatPane {
                 return false;
             };
             if let Ok(texture) = value.get::<gtk::gdk::Texture>() {
-                ui.attach_images(1, async move { vec![pastes::save_texture(texture).await] });
+                ui.attach_images(1, move |budget| async move {
+                    vec![pastes::save_texture(texture, budget).await]
+                });
                 return true;
             }
             let Ok(list) = value.get::<gtk::gdk::FileList>() else {
@@ -681,6 +695,23 @@ impl ChatPane {
         self.ui.set_catalog(catalog, &settings);
         *self.ui.startup_settings.borrow_mut() = Some(settings);
         self.ui.connect();
+    }
+
+    /// Takes the queue and draft of the chat this one replaced; the queue sends once ready.
+    pub(super) fn carry_over(&self, carried: super::pane_terminal::Carried) {
+        for (message, settings, external) in carried.queue {
+            let id = self.ui.next_queue_id.get();
+            self.ui.next_queue_id.set(id + 1);
+            self.ui.queue.borrow_mut().push_back(QueuedPrompt {
+                id,
+                message,
+                settings,
+                external,
+            });
+        }
+        self.ui.set_message(&carried.draft);
+        self.ui.refresh_queue();
+        self.ui.refresh_controls();
     }
 
     pub(super) fn resume(&self) {
@@ -901,17 +932,22 @@ impl ChatUi {
                 return;
             };
             ui.status.set_label("Ready to connect");
-            match history {
+            let loaded = match history {
                 Ok(Ok(History { records, native_id })) => {
                     *ui.native_id.borrow_mut() = native_id;
                     ui.transcript.replay(records, false);
+                    true
                 }
-                _ => ui.show_notice("Could not load saved chat history."),
-            }
+                _ => false,
+            };
             // A restored chat starts its agent too, so its models and settings load
             // before the first message.
             ui.resume_pending.set(false);
             ui.connect();
+            // After `connect`, which clears the notice as it starts.
+            if !loaded {
+                ui.show_notice("Could not load saved chat history.");
+            }
         });
     }
 
@@ -1068,7 +1104,9 @@ impl ChatUi {
 
     fn recall_prompt(self: &Rc<Self>, older: bool) -> bool {
         let buffer = self.composer.buffer();
-        if buffer.has_selection() || self.queue_edit.borrow().is_some() {
+        // Replacing the draft while an image is read would drop the image when it arrives.
+        if buffer.has_selection() || self.queue_edit.borrow().is_some() || self.pasting_image.get()
+        {
             return false;
         }
         let caret = buffer.iter_at_mark(&buffer.get_insert());
@@ -1166,20 +1204,21 @@ impl ChatUi {
 
     fn attach_image_files(self: &Rc<Self>, files: Vec<gtk::gio::File>) {
         let count = files.len();
-        self.attach_images(count, async move {
+        self.attach_images(count, move |budget| async move {
             let mut results = Vec::with_capacity(count);
             for file in files {
-                results.push(pastes::read_image_file(file).await);
+                results.push(pastes::read_image_file(file, budget).await);
             }
             results
         });
     }
 
-    /// Attaches `count` images that `read` saves, at the cursor and in order.
-    fn attach_images(
+    /// Attaches `count` images that `read` saves within a per-image byte budget, at the cursor
+    /// and in order. The budget splits what is left of the turn's shared image limit.
+    fn attach_images<F: std::future::Future<Output = Vec<anyhow::Result<String>>> + 'static>(
         self: &Rc<Self>,
         count: usize,
-        read: impl std::future::Future<Output = Vec<anyhow::Result<String>>> + 'static,
+        read: impl FnOnce(u64) -> F,
     ) {
         if self.pasting_image.get() || !self.composer.is_editable() {
             return;
@@ -1192,6 +1231,14 @@ impl ChatUi {
             self.show_notice("Attach at most four images.");
             return;
         }
+        let left = runtime::MAX_PASTED_BYTES.saturating_sub(self.pastes.image_bytes());
+        let budget = left / count as u64;
+        // Below this even a small screenshot no longer fits.
+        if budget < 64 * 1024 {
+            self.show_notice("Attached images must total at most 5 MiB.");
+            return;
+        }
+        let read = read(budget);
         self.pasting_image.set(true);
         self.update_menu();
         self.refresh_controls();
@@ -1268,6 +1315,17 @@ impl ChatUi {
             self.queue_paused.set(true);
             let _ = self.try_input(Input::End);
         }
+        // A `/clear` in the composer or queue is the command now running, not one to carry.
+        let draft = Some(self.message())
+            .filter(|draft| !is_clear(draft))
+            .unwrap_or_default();
+        let queue = self
+            .queue
+            .borrow_mut()
+            .drain(..)
+            .filter(|entry| !is_clear(&entry.message))
+            .map(|entry| (entry.message, entry.settings, entry.external))
+            .collect();
         let restart = super::pane_terminal::ChatRestart {
             pane: self.pane.get(),
             history: self.history_id,
@@ -1279,6 +1337,7 @@ impl ChatUi {
                 confirmed_access: false,
                 ..self.draft_settings()
             },
+            carried: super::pane_terminal::Carried { queue, draft },
         };
         (self.restart_cb.borrow_mut())(restart);
     }
@@ -1597,7 +1656,7 @@ impl ChatUi {
             return false;
         }
         // The agent's own `/clear` would leave this transcript in place; start over instead.
-        if message.images.is_empty() && commands::parse(&message.text) == Some(("clear", "")) {
+        if is_clear(&message) {
             self.new_conversation();
             return true;
         }
@@ -1950,6 +2009,8 @@ impl ChatUi {
                     .take()
                     .unwrap_or_default();
                 self.ready(catalog, &settings);
+                // Messages carried over from the conversation this one replaced.
+                self.send_next_queued();
             }
             Event::Session(native_id) => *self.native_id.borrow_mut() = Some(native_id),
             Event::SettingsApplied(settings) => {

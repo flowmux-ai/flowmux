@@ -522,6 +522,34 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     .await;
     println!("MACOS_CHAT_SEND_LABEL_OK");
 
+    // A new conversation takes the queue and the draft along, and sends the queue once ready.
+    composer.buffer().set_text("Kept draft");
+    let dialog = open_new_conversation_prompt(controller, &chat.root).await;
+    dialog.emit_by_name::<()>("response", &[&"clear"]);
+    dialog.close();
+    wait_until("running chat replaced", || {
+        let registry = controller.pane_registry.borrow();
+        registry.chats.len() == 1 && !registry.chats.contains_key(&second)
+    })
+    .await;
+    let second = only_chat(controller);
+    let chat = controller.pane_registry.borrow().chats[&second].clone();
+    let composer = find(chat.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-composer"
+    })
+    .and_downcast::<gtk::TextView>()
+    .expect("composer");
+    let buffer = composer.buffer();
+    assert_eq!(
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+        "Kept draft"
+    );
+    wait_for_agents(controller, "carried message sent", |agents| {
+        agents == [(second, "Working".to_string())]
+    })
+    .await;
+    println!("MACOS_CHAT_NEW_CONVERSATION_CARRIES_QUEUE_OK");
+
     // End the session so neither the agent nor the Agent Host outlives the smoke;
     // closing a tab alone keeps its chat running in the Host.
     find_button(chat.root.upcast_ref(), "End session")

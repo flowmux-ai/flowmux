@@ -75,6 +75,20 @@ pub struct ChatRestart {
     pub cwd: std::path::PathBuf,
     pub catalog: flowmux_daemon::chat_runtime::Catalog,
     pub settings: flowmux_daemon::chat_runtime::Settings,
+    /// Messages still queued and the unsent draft, which carry over to the new conversation.
+    pub carried: Carried,
+}
+
+/// What a chat replaced by a new conversation hands on: its queued messages, with their
+/// settings and whether `flowmux chat send` queued them, and the unsent draft.
+#[derive(Debug, Default)]
+pub struct Carried {
+    pub queue: Vec<(
+        flowmux_daemon::chat_runtime::Message,
+        flowmux_daemon::chat_runtime::Settings,
+        bool,
+    )>,
+    pub draft: flowmux_daemon::chat_runtime::Message,
 }
 
 #[derive(Clone)]

@@ -695,6 +695,7 @@ impl WindowController {
                 cwd,
                 catalog,
                 settings,
+                carried,
             } => {
                 let controller = self.clone();
                 glib::spawn_future_local(async move {
@@ -708,6 +709,7 @@ impl WindowController {
                     // The previous conversation stays in its history and in Agent sessions.
                     if let Some(chat) = controller.add_chat_surface(pane, agent, cwd, None).await {
                         chat.connect_started(*catalog, settings);
+                        chat.carry_over(*carried);
                         if let Some(surface) = previous {
                             let (ack, _) = tokio::sync::oneshot::channel();
                             controller
