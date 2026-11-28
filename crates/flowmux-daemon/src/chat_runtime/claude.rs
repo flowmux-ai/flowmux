@@ -171,6 +171,18 @@ pub(super) async fn interrupt(wire: &mut Wire) -> Result<()> {
         .await
 }
 
+/// Asks Claude to stop the agent that tool call `id` started; false when it no longer runs.
+pub(super) async fn stop_agent(wire: &mut Wire, session: &Session, id: &str) -> Result<bool> {
+    let Some(task) = session.agent_tasks.get(id) else {
+        return Ok(false);
+    };
+    let request = wire.id().to_string();
+    wire.write(json!({"type":"control_request","request_id":request,
+        "request":{"subtype":"stop_task","task_id":task}}))
+        .await?;
+    Ok(true)
+}
+
 async fn reject(wire: &mut Wire, id: &Value) -> Result<()> {
     wire.write(json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Request unavailable in Flowmux Chat"}})).await
 }
@@ -356,10 +368,15 @@ pub(super) async fn frame(
                 let Some(work) = turn.work.get_mut(id) else {
                     continue;
                 };
-                tool_result(work, block);
+                if work.agent.is_some() {
+                    agent_result(work, block, &frame["tool_use_result"]);
+                } else {
+                    tool_result(work, block);
+                }
                 let title = work.title.clone();
                 emit(events, Event::Work(work.clone())).await?;
                 forget(&mut session.subagents, id);
+                session.agent_tasks.remove(id);
                 let content = &block["content"];
                 // A read image or a screenshot comes back as base64 image blocks.
                 for (index, image) in values(content)
@@ -421,12 +438,9 @@ fn is_agent(block: &Value) -> bool {
 fn tool_work(block: &Value, parent: Option<&str>) -> Work {
     let input = &block["input"];
     let tool = str_at(block, "name");
+    // An agent's prompt lives in its record; each progress update saves the record again.
     let detail = if is_agent(block) {
-        format!(
-            "{}\n{}",
-            str_at(input, "subagent_type"),
-            str_at(input, "prompt")
-        )
+        str_at(input, "subagent_type").to_owned()
     } else {
         input.to_string()
     };
@@ -453,6 +467,98 @@ fn tool_work(block: &Value, parent: Option<&str>) -> Work {
             .unwrap_or_default(),
         check: None,
         parent: parent.map(str::to_owned),
+        agent: is_agent(block).then(|| {
+            Box::new(Subagent {
+                kind: clip(str_at(input, "subagent_type"), 200),
+                prompt: clip(str_at(input, "prompt"), 8192),
+                background: input["run_in_background"] == true,
+                ..Subagent::default()
+            })
+        }),
+    }
+}
+
+/// Ends an Agent call with its reply; Claude's structured result holds it without the
+/// hand-back notice Claude Code wraps around the reply it gives the model.
+fn agent_result(work: &mut Work, block: &Value, result: &Value) {
+    work.running = false;
+    let Some(agent) = work.agent.as_mut() else {
+        return;
+    };
+    let mut report = values(&result["content"])
+        .filter_map(|item| item["text"].as_str())
+        .filter(|text| !text.trim_start().starts_with("<tools-used-before-summary>"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if report.trim().is_empty() {
+        let content = &block["content"];
+        let text = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+            values(content)
+                .filter_map(|item| item["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        report = unwrap_handback(&text);
+    }
+    let error = block["is_error"] == true;
+    agent.stopped = error
+        && ["interrupted by user", "doesn't want to proceed"]
+            .iter()
+            .any(|cause| report.contains(cause));
+    work.failed = error && !agent.stopped;
+    if let Some(tokens) = result["totalTokens"].as_u64() {
+        agent.tokens = tokens;
+    }
+    if let Some(uses) = result["totalToolUseCount"].as_u64() {
+        agent.tool_uses = uses;
+    }
+    if let Some(duration) = result["totalDurationMs"].as_u64() {
+        agent.duration_ms = duration;
+    }
+    if let Some(model) = result["resolvedModel"].as_str() {
+        agent.model = clip(model, 200);
+    }
+    agent.activity.clear();
+    agent.report = if agent.stopped {
+        String::new()
+    } else {
+        clip(report.trim(), MAX_DETAIL)
+    };
+    work.detail = clip(
+        &format!("{}\n{}", work.detail, agent.report),
+        detail_limit(work.parent.as_deref()),
+    );
+}
+
+/// The reply inside Claude Code's hand-back notice: the indented lines after its first line.
+fn unwrap_handback(text: &str) -> String {
+    let start = if text.starts_with("[Subagent hand-back]") {
+        Some(0)
+    } else {
+        text.find("\n[Subagent hand-back]").map(|at| at + 1)
+    };
+    let Some(start) = start else {
+        return text.trim().to_owned();
+    };
+    text[start..]
+        .lines()
+        .skip(1)
+        .take_while(|line| line.trim().is_empty() || line.starts_with("  "))
+        .map(|line| line.strip_prefix("  ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Claude's running totals for an agent; each report replaces the last.
+fn agent_usage(agent: &mut Subagent, usage: &Value) {
+    if let Some(tokens) = usage["total_tokens"].as_u64() {
+        agent.tokens = tokens;
+    }
+    if let Some(uses) = usage["tool_uses"].as_u64() {
+        agent.tool_uses = uses;
+    }
+    if let Some(duration) = usage["duration_ms"].as_u64() {
+        agent.duration_ms = duration;
     }
 }
 
@@ -505,6 +611,33 @@ async fn subagent(
     let blocks = values(&frame["message"]["content"]);
     match kind {
         "assistant" => {
+            let model = str_at(&frame["message"], "model");
+            // The agent's latest words show what it does until its next report.
+            let said = values(&frame["message"]["content"])
+                .filter(|block| block["type"] == "text")
+                .map(|block| str_at(block, "text"))
+                .flat_map(str::lines)
+                .map(str::trim)
+                // Injected reminders end in markup, which says nothing of the agent's work.
+                .filter(|line| !line.is_empty() && !line.starts_with('<'))
+                .last();
+            if let Some(agent) = session
+                .subagents
+                .get_mut(parent)
+                .filter(|work| work.running)
+                .and_then(|work| work.agent.as_mut())
+            {
+                let before = agent.clone();
+                if !model.is_empty() && model != "<synthetic>" {
+                    agent.model = clip(model, 200);
+                }
+                if let Some(said) = said {
+                    agent.activity = clip(said, 300);
+                }
+                if *agent != before {
+                    emit(events, Event::Work(session.subagents[parent].clone())).await?;
+                }
+            }
             for block in blocks.filter(|block| block["type"] == "tool_use") {
                 let work = tool_work(block, Some(parent));
                 session.subagents.insert(work.id.clone(), work.clone());
@@ -528,31 +661,90 @@ async fn subagent(
 /// after which Claude answers in a turn of its own.
 async fn task(session: &mut Session, events: &Sender<Event>, frame: &Value) -> Result<()> {
     let id = str_at(frame, "tool_use_id");
+    // Background shells report as tasks too; their tool call keeps its own row.
+    if !matches!(
+        str_at(frame, "task_type"),
+        "" | "local_agent" | "local_workflow"
+    ) {
+        return Ok(());
+    }
     match str_at(frame, "subtype") {
-        "task_started" if frame["is_backgrounded"] == true => {
-            session.background.insert(id.into());
-        }
-        "task_progress" if session.background.contains(id) => {
-            // The turn that started the agent may have ended and marked its row done.
+        "task_started" => {
+            let background = frame["is_backgrounded"] == true;
+            if background {
+                session.background.insert(id.into());
+            }
+            let task = str_at(frame, "task_id");
+            if !task.is_empty() && session.subagents.contains_key(id) {
+                session.agent_tasks.insert(id.into(), task.into());
+            }
             if let Some(work) = session.subagents.get_mut(id) {
-                work.running = true;
+                if let Some(agent) = work
+                    .agent
+                    .as_mut()
+                    .filter(|agent| background && !agent.background)
+                {
+                    agent.background = background;
+                    emit(events, Event::Work(work.clone())).await?;
+                }
+            }
+        }
+        "task_progress" => {
+            let background = session.background.contains(id);
+            if let Some(work) = session
+                .subagents
+                .get_mut(id)
+                .filter(|work| work.agent.is_some())
+            {
+                // The turn that started the agent may have ended and marked its row done.
+                if background {
+                    work.running = true;
+                }
+                if let Some(agent) = work.agent.as_mut() {
+                    let activity = str_at(frame, "description");
+                    if !activity.is_empty() {
+                        agent.activity = clip(activity, 300);
+                    }
+                    agent_usage(agent, &frame["usage"]);
+                }
                 emit(events, Event::Work(work.clone())).await?;
             }
         }
         "task_notification" if session.background.remove(id) => {
+            session.agent_tasks.remove(id);
             if let Some(mut work) = session.subagents.remove(id) {
+                let status = str_at(frame, "status");
+                let summary = str_at(frame, "summary");
                 work.running = false;
-                work.failed = str_at(frame, "status") != "completed";
-                work.detail = clip(
-                    &format!("{}\n{}", work.detail, str_at(frame, "summary")),
-                    MAX_DETAIL,
-                );
+                if let Some(agent) = work.agent.as_mut() {
+                    agent.stopped = matches!(status, "stopped" | "killed");
+                    agent.activity.clear();
+                    agent_usage(agent, &frame["usage"]);
+                    // A stopped agent's summary only repeats its description.
+                    if !agent.stopped {
+                        agent.report = clip(summary, MAX_DETAIL);
+                    }
+                }
+                let stopped = work.agent.as_ref().is_some_and(|agent| agent.stopped);
+                work.failed = status != "completed" && !stopped;
+                if !stopped {
+                    work.detail = clip(&format!("{}\n{summary}", work.detail), MAX_DETAIL);
+                }
                 if session.active.as_ref().is_none_or(|turn| turn.approvals) {
                     session.notified.push(agent_name(&work.title).to_owned());
                 }
                 emit(events, Event::Work(work)).await?;
             }
             forget(&mut session.subagents, id);
+        }
+        // A foreground agent ends with its tool result; its notification carries totals.
+        "task_notification" => {
+            if let Some(work) = session.subagents.get_mut(id) {
+                if let Some(agent) = work.agent.as_mut() {
+                    agent_usage(agent, &frame["usage"]);
+                    emit(events, Event::Work(work.clone())).await?;
+                }
+            }
         }
         "status" if frame["status"] == "requesting" => {
             match session.active.as_mut() {
@@ -743,6 +935,142 @@ mod tests {
             }
         }
         assert_eq!(usage, [(21457, 200_000), (30000, 200_000)]);
+    }
+
+    /// The frames Claude Code 2.1.332 sends for two foreground agents run in parallel.
+    #[tokio::test]
+    async fn parallel_agents_report_progress_totals_and_their_reply() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        let handback = "  <tools-used-before-summary>Read</tools-used-before-summary>\n  \n[Subagent hand-back] The text below is the final report. The report follows:\n  hello\n\n  done\nagentId: secret";
+        for input in [
+            json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"a","name":"Agent",
+                "input":{"description":"Read a.txt","subagent_type":"general-purpose","prompt":"Read a.txt"}}]}}),
+            json!({"type":"system","subtype":"task_started","task_id":"ta","tool_use_id":"a","description":"Read a.txt",
+                "subagent_type":"general-purpose","is_backgrounded":false,"task_type":"local_agent"}),
+            json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"b","name":"Agent",
+                "input":{"description":"List files","subagent_type":"Explore","prompt":"ls"}}]}}),
+            json!({"type":"system","subtype":"task_started","task_id":"tb","tool_use_id":"b","is_backgrounded":false,"task_type":"local_agent"}),
+            json!({"type":"system","subtype":"task_progress","task_id":"ta","tool_use_id":"a","description":"Reading a.txt",
+                "usage":{"total_tokens":24447,"tool_uses":1,"duration_ms":2020},"last_tool_name":"Read"}),
+            json!({"type":"assistant","parent_tool_use_id":"a","message":{"id":"s0","model":"claude-haiku-5-5",
+                "content":[{"type":"text","text":"Checking.\n</system-reminder>"}]}}),
+            json!({"type":"assistant","parent_tool_use_id":"a","message":{"id":"s1","model":"claude-haiku-5-5",
+                "content":[{"type":"tool_use","id":"read","name":"Read","input":{"file_path":"a.txt"}}]}}),
+            json!({"type":"user","parent_tool_use_id":"a","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"hello"}]}}),
+            json!({"type":"system","subtype":"task_notification","task_id":"ta","tool_use_id":"a","status":"completed",
+                "summary":"hello","usage":{"total_tokens":34558,"tool_uses":1,"duration_ms":4187}}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":handback}]}]},
+                "tool_use_result":{"status":"completed","content":[{"type":"text","text":"<tools-used-before-summary>Read</tools-used-before-summary>\n"},
+                    {"type":"text","text":"hello\n\ndone"}],"resolvedModel":"claude-haiku-5-5","totalDurationMs":4188,"totalTokens":34558,"totalToolUseCount":1}}),
+            // A reply Claude Code sent without its structured result still loses the notice.
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":handback}]}]}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut latest = HashMap::new();
+        let mut activities = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Work(work) = event {
+                if let Some(agent) = &work.agent {
+                    if !agent.activity.is_empty() {
+                        activities.push(agent.activity.clone());
+                    }
+                }
+                latest.insert(work.id.clone(), work);
+            }
+        }
+        activities.dedup();
+        assert_eq!(activities, ["Reading a.txt", "Checking."]);
+        let a = &latest["a"];
+        let agent = a.agent.as_ref().unwrap();
+        assert!(!a.running && !a.failed && !agent.stopped);
+        assert_eq!(agent.kind, "general-purpose");
+        assert_eq!(agent.prompt, "Read a.txt");
+        assert_eq!(agent.report, "hello\n\ndone");
+        assert_eq!(
+            (agent.tokens, agent.tool_uses, agent.duration_ms),
+            (34558, 1, 4188)
+        );
+        assert_eq!(agent.model, "claude-haiku-5-5");
+        assert!(agent.activity.is_empty());
+        let b = latest["b"].agent.as_ref().unwrap();
+        assert_eq!(b.report, "hello\n\ndone");
+        for work in latest.values() {
+            assert!(!work.detail.contains("secret") && !work.detail.contains("hand-back"));
+        }
+        assert!(latest["read"].parent.as_deref() == Some("a") && latest["read"].agent.is_none());
+        assert!(session.subagents.is_empty() && session.agent_tasks.is_empty());
+    }
+
+    /// A stopped background agent ends stopped, and a background shell is no agent.
+    #[tokio::test]
+    async fn a_stopped_background_agent_and_a_background_shell() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"bg","name":"Agent",
+                "input":{"description":"Slow sleeper","subagent_type":"general-purpose","prompt":"sleep","run_in_background":true}},
+                {"type":"tool_use","id":"sh","name":"Bash","input":{"command":"sleep 60","run_in_background":true}}]}}),
+            json!({"type":"system","subtype":"task_started","task_id":"t","tool_use_id":"bg","is_backgrounded":true,"task_type":"local_agent"}),
+            json!({"type":"system","subtype":"task_started","task_id":"s","tool_use_id":"sh","is_backgrounded":true,"task_type":"local_bash"}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"bg","content":"Async agent launched successfully."},
+                {"type":"tool_result","tool_use_id":"sh","content":"Command running in background with ID: s"}]}}),
+            json!({"type":"result","subtype":"success","result":"launched"}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        assert!(stop_agent(&mut wire, &session, "bg").await.unwrap());
+        assert!(!stop_agent(&mut wire, &session, "sh").await.unwrap());
+        for input in [
+            json!({"type":"system","subtype":"task_updated","task_id":"t","patch":{"status":"killed"}}),
+            json!({"type":"system","subtype":"task_notification","task_id":"t","tool_use_id":"bg","status":"stopped","summary":"Slow sleeper"}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut latest = HashMap::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Work(work) = event {
+                latest.insert(work.id.clone(), work);
+            }
+        }
+        let bg = &latest["bg"];
+        let agent = bg.agent.as_ref().unwrap();
+        assert!(!bg.running && !bg.failed && agent.stopped && agent.background);
+        assert!(agent.report.is_empty());
+        let shell = &latest["sh"];
+        assert!(!shell.running && shell.agent.is_none());
+        assert!(shell.detail.contains("Command running in background"));
+        assert!(session.background.is_empty() && session.agent_tasks.is_empty());
+        assert!(!stop_agent(&mut wire, &session, "bg").await.unwrap());
     }
 
     /// The frame order Claude Code 2.1.332 sends for a background agent: the turn ends at
@@ -951,6 +1279,8 @@ mod tests {
         assert_eq!(
             works,
             [
+                ("agent".into(), "Agent · Find callers".into(), true, None),
+                // Its words become the agent's activity, not part of the answer.
                 ("agent".into(), "Agent · Find callers".into(), true, None),
                 ("read".into(), "Tool · Grep".into(), true, agent.clone()),
                 ("read".into(), "Tool · Grep".into(), false, agent),

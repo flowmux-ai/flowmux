@@ -34,6 +34,29 @@ pub struct Work {
     /// The subagent call that ran this one. Optional so older readers still load the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Set on a subagent call: what the agent was asked, does and reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Box<Subagent>>,
+}
+
+/// A subagent run as its provider reports it. Every field may be missing in older records.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Subagent {
+    /// The provider's agent type, such as `general-purpose` or `Explore`.
+    pub kind: String,
+    pub prompt: String,
+    /// What the agent does now, while it runs.
+    pub activity: String,
+    /// The agent's final reply, or why it ended without one.
+    pub report: String,
+    pub model: String,
+    pub tokens: u64,
+    pub tool_uses: u64,
+    pub duration_ms: u64,
+    pub background: bool,
+    /// Ended by a stop request rather than by finishing or failing.
+    pub stopped: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -519,6 +542,7 @@ mod tests {
                         }],
                         check: None,
                         parent: None,
+                        agent: None,
                     }),
                 ],
             )

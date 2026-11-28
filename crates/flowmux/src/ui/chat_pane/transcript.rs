@@ -19,6 +19,7 @@ mod viewer;
 
 type OpenFile = dyn Fn(&str);
 type Respond = dyn Fn(String, usize, Vec<String>) -> bool;
+type StopAgent = dyn Fn(&str);
 
 const PAGE: usize = 24;
 const RAIL_LIMIT: usize = 20;
@@ -57,6 +58,9 @@ struct View {
     rail_buttons: RefCell<Vec<(usize, gtk::Button)>>,
     open_file: RefCell<Rc<OpenFile>>,
     respond: RefCell<Rc<Respond>>,
+    stop_agent: RefCell<Rc<StopAgent>>,
+    /// A running subagent's elapsed time counts up every second.
+    agent_clock: Cell<bool>,
 }
 
 struct Turn {
@@ -113,6 +117,22 @@ struct WorkRow {
     nested: Vec<String>,
     /// Shown inside a subagent row, which already hides it when collapsed.
     inside: bool,
+    /// When this row first ran, and how long it ran, for a subagent's elapsed time.
+    started: Instant,
+    ran: Cell<Duration>,
+    /// The parts a subagent row shows instead of raw detail.
+    agent: Option<Box<AgentParts>>,
+}
+
+struct AgentParts {
+    activity: gtk::Label,
+    report: gtk::Box,
+    shown_report: RefCell<Option<String>>,
+    facts: gtk::Label,
+    stop: gtk::Button,
+    prompt: gtk::Expander,
+    prompt_text: gtk::Label,
+    steps: gtk::Expander,
 }
 
 pub(super) fn label(text: &str) -> gtk::Label {
@@ -377,6 +397,8 @@ impl Transcript {
             rail_buttons: RefCell::new(Vec::new()),
             open_file: RefCell::new(Rc::new(|_| {})),
             respond: RefCell::new(Rc::new(|_, _, _| false)),
+            stop_agent: RefCell::new(Rc::new(|_| {})),
+            agent_clock: Cell::new(false),
         });
         let weak = Rc::downgrade(&view);
         view.scroller.vadjustment().connect_changed(move |_| {
@@ -396,6 +418,15 @@ impl Transcript {
             }
         });
         actions.add_action(&open);
+        let stop = gtk::gio::SimpleAction::new("stop-agent", Some(glib::VariantTy::STRING));
+        let weak = Rc::downgrade(&view);
+        stop.connect_activate(move |_, id| {
+            if let (Some(view), Some(id)) = (weak.upgrade(), id.and_then(|id| id.get::<String>())) {
+                let stop_agent = view.stop_agent.borrow().clone();
+                stop_agent(&id);
+            }
+        });
+        actions.add_action(&stop);
         view.root.insert_action_group("chat", Some(&actions));
         // Width changes reflow messages and decide whether the rail fits.
         let weak = Rc::downgrade(&view);
@@ -562,6 +593,10 @@ impl Transcript {
 
     pub fn set_respond(&self, callback: impl Fn(String, usize, Vec<String>) -> bool + 'static) {
         *self.view.respond.borrow_mut() = Rc::new(callback);
+    }
+
+    pub fn set_stop_agent(&self, callback: impl Fn(&str) + 'static) {
+        *self.view.stop_agent.borrow_mut() = Rc::new(callback);
     }
 
     pub fn begin(&self, prompt: Message) {
@@ -868,8 +903,26 @@ impl Transcript {
             let children = gtk::Box::new(gtk::Orientation::Vertical, 4);
             children.set_margin_start(12);
             let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            body.append(&children);
-            body.append(&scroller);
+            let agent = work
+                .agent
+                .as_ref()
+                .map(|_| Box::new(agent_parts(&work.id, &children)));
+            if let Some(parts) = &agent {
+                body.set_margin_start(12);
+                for part in [
+                    parts.activity.upcast_ref::<gtk::Widget>(),
+                    parts.report.upcast_ref(),
+                    parts.facts.upcast_ref(),
+                    parts.stop.upcast_ref(),
+                    parts.prompt.upcast_ref(),
+                    parts.steps.upcast_ref(),
+                ] {
+                    body.append(part);
+                }
+            } else {
+                body.append(&children);
+                body.append(&scroller);
+            }
             root.set_child(Some(&body));
             let run = if let Some(Some(Row::Work(row))) =
                 parent.as_ref().map(|parent| turn.rows.get_mut(parent))
@@ -895,6 +948,9 @@ impl Transcript {
                     children,
                     nested: Vec::new(),
                     inside: parent.is_some(),
+                    started: Instant::now(),
+                    ran: Cell::new(Duration::ZERO),
+                    agent,
                 }),
             );
         }
@@ -906,6 +962,10 @@ impl Transcript {
         let run = row.run;
         let group = run.and_then(|index| turn.runs[index].group.clone());
         row.update(open, group.as_ref());
+        let clock = row.agent.is_some() && row.work.running;
+        if let Some(parts) = &row.agent {
+            parts.update(&row.work, &self.view.base);
+        }
         if let (Some(index), Some(group)) = (run, group) {
             set_title(&group, &turn.run_title(index));
         }
@@ -916,6 +976,10 @@ impl Transcript {
         }
         if turn.elapsed.is_some() && summarized {
             turn.summarize(&self.view.open_file.borrow());
+        }
+        drop(turns);
+        if clock {
+            self.view.start_agent_clock();
         }
     }
 
@@ -1051,13 +1115,26 @@ impl Transcript {
         for card in turn.pending.drain().map(|(_, card)| card) {
             receipt(&card, "Request closed", &[], &self.view.base);
         }
+        // A background agent works on after its turn; its own report ends it.
+        let live = !self.view.replaying.get() && !turn.failed();
         for row in turn.rows.values_mut() {
             match row {
+                Row::Work(work)
+                    if live
+                        && work.work.parent.is_none()
+                        && work
+                            .work
+                            .agent
+                            .as_ref()
+                            .is_some_and(|agent| agent.background) => {}
                 Row::Work(work) if work.work.running => {
                     work.work.running = false;
                     work.work.changes.clear();
                     let group = work.run.and_then(|index| turn.runs[index].group.as_ref());
                     work.update(false, group);
+                    if let Some(parts) = &work.agent {
+                        parts.update(&work.work, &self.view.base);
+                    }
                 }
                 _ => {}
             }
@@ -1264,6 +1341,17 @@ impl Turn {
     }
 
     fn run_title(&self, index: usize) -> String {
+        let rows: Vec<_> = self.runs[index]
+            .keys
+            .iter()
+            .filter_map(|key| match self.rows.get(key) {
+                Some(Row::Work(row)) => Some(row),
+                _ => None,
+            })
+            .collect();
+        if !rows.is_empty() && rows.iter().all(|row| row.agent.is_some()) {
+            return agent_run_title(&rows);
+        }
         let works: Vec<_> = self.runs[index]
             .keys
             .iter()
@@ -1285,11 +1373,18 @@ impl Turn {
                 _ => None,
             })
             .collect();
-        if !works.is_empty() {
-            set_title(
+        if works.is_empty() {
+            return;
+        }
+        match &row.agent {
+            Some(parts) => {
+                parts.steps.set_visible(true);
+                set_title(&parts.steps, &format!("Steps · {}", run_title(&works)));
+            }
+            None => set_title(
                 &row.root,
                 &format!("{} · {}", row.title(), run_title(&works)),
-            );
+            ),
         }
     }
 
@@ -1338,6 +1433,17 @@ impl Turn {
 
 impl WorkRow {
     fn title(&self) -> String {
+        if let Some(agent) = &self.work.agent {
+            let mut parts = vec![self.work.title.clone(), agent_state(&self.work).to_owned()];
+            let elapsed = self.elapsed();
+            if elapsed >= Duration::from_secs(1) {
+                parts.push(duration_label(elapsed));
+            }
+            if agent.tokens > 0 {
+                parts.push(format!("{} tokens", token_label(agent.tokens)));
+            }
+            return parts.join(" · ");
+        }
         if self.work.failed {
             format!("Failed · {}", self.work.title)
         } else if self.work.running {
@@ -1363,6 +1469,230 @@ impl WorkRow {
         if let Some(group) = group {
             group.set_visible(visible || group.has_css_class("error"));
         }
+    }
+}
+
+impl WorkRow {
+    /// How long a subagent ran: Claude's own total, or this chat's clock while it runs.
+    fn elapsed(&self) -> Duration {
+        if self.work.running {
+            self.ran.set(self.started.elapsed());
+        }
+        let reported = Duration::from_millis(self.work.agent.as_ref().map_or(0, |a| a.duration_ms));
+        reported.max(self.ran.get())
+    }
+}
+
+fn agent_parts(id: &str, children: &gtk::Box) -> AgentParts {
+    let activity = label("");
+    activity.add_css_class("dim-label");
+    let report = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let facts = label("");
+    facts.add_css_class("dim-label");
+    facts.add_css_class("caption");
+    let stop = gtk::Button::with_label("Stop agent");
+    stop.set_tooltip_text(Some("Stop this background agent"));
+    stop.set_halign(gtk::Align::Start);
+    stop.set_action_name(Some("chat.stop-agent"));
+    stop.set_action_target_value(Some(&id.to_variant()));
+    stop.connect_clicked(|button| {
+        button.set_sensitive(false);
+        button.set_label("Stopping…");
+    });
+    let prompt_text = text_label("");
+    prompt_text.set_margin_start(12);
+    let prompt = expander("Prompt");
+    prompt.set_child(Some(&prompt_text));
+    let steps = expander("Steps");
+    steps.set_child(Some(children));
+    steps.set_visible(false);
+    AgentParts {
+        activity,
+        report,
+        shown_report: RefCell::new(None),
+        facts,
+        stop,
+        prompt,
+        prompt_text,
+        steps,
+    }
+}
+
+impl AgentParts {
+    fn update(&self, work: &Work, base: &std::path::Path) {
+        let Some(agent) = &work.agent else {
+            return;
+        };
+        self.activity.set_label(&agent.activity);
+        self.activity
+            .set_visible(work.running && !agent.activity.is_empty());
+        let report = if work.running {
+            String::new()
+        } else if agent.stopped {
+            "Stopped before replying.".into()
+        } else if agent.report.trim().is_empty() {
+            if work.failed {
+                "Failed without a reply.".into()
+            } else {
+                "Ended without a reply.".into()
+            }
+        } else {
+            agent.report.replace('\0', "")
+        };
+        if self.shown_report.borrow().as_deref() != Some(report.as_str()) {
+            while let Some(child) = self.report.first_child() {
+                self.report.remove(&child);
+            }
+            if !report.is_empty() {
+                self.report.append(&markdown::message(&report, base));
+            }
+            self.report.set_visible(!report.is_empty());
+            *self.shown_report.borrow_mut() = Some(report);
+        }
+        let mut facts = Vec::new();
+        let kind = kind_label(&agent.kind);
+        if !kind.is_empty() {
+            facts.push(kind);
+        }
+        if !agent.model.is_empty() {
+            facts.push(model_label(&agent.model));
+        }
+        if agent.tool_uses > 0 {
+            let noun = if agent.tool_uses == 1 {
+                "tool use"
+            } else {
+                "tool uses"
+            };
+            facts.push(format!("{} {noun}", agent.tool_uses));
+        }
+        if agent.background {
+            facts.push("Background".into());
+        }
+        self.facts.set_label(&facts.join(" · "));
+        self.facts.set_visible(!facts.is_empty());
+        let stoppable = work.running && agent.background;
+        if !stoppable || !self.stop.is_visible() {
+            self.stop.set_sensitive(true);
+            self.stop.set_label("Stop agent");
+        }
+        self.stop.set_visible(stoppable);
+        self.prompt_text.set_label(&agent.prompt.replace('\0', ""));
+        self.prompt.set_visible(!agent.prompt.trim().is_empty());
+    }
+}
+
+fn agent_state(work: &Work) -> &'static str {
+    if work.running {
+        "Working"
+    } else if work.agent.as_ref().is_some_and(|agent| agent.stopped) {
+        "Stopped"
+    } else if work.failed {
+        "Failed"
+    } else {
+        "Completed"
+    }
+}
+
+/// A run of subagents started together: what they do as a group.
+fn agent_run_title(rows: &[&WorkRow]) -> String {
+    let count = |state| {
+        rows.iter()
+            .filter(|row| agent_state(&row.work) == state)
+            .count()
+    };
+    let (working, failed, stopped) = (count("Working"), count("Failed"), count("Stopped"));
+    let total = rows.len();
+    let noun = if total == 1 { "subagent" } else { "subagents" };
+    let mut parts = vec![if working > 0 {
+        format!("Kicked off {total} {noun}")
+    } else {
+        format!("Ran {total} {noun}")
+    }];
+    if working > 0 {
+        parts.push(format!("{working} working"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    if stopped > 0 {
+        parts.push(format!("{stopped} stopped"));
+    }
+    if working + failed + stopped == 0 {
+        parts.push("completed".into());
+    }
+    // ponytail: the longest agent stands for the group; parallel agents overlap.
+    let elapsed = rows
+        .iter()
+        .map(|row| row.elapsed())
+        .max()
+        .unwrap_or_default();
+    if elapsed >= Duration::from_secs(1) {
+        parts.push(duration_label(elapsed));
+    }
+    let tokens: u64 = rows
+        .iter()
+        .filter_map(|row| row.work.agent.as_ref())
+        .map(|agent| agent.tokens)
+        .sum();
+    if tokens > 0 {
+        parts.push(format!("{} tokens", token_label(tokens)));
+    }
+    parts.join(" · ")
+}
+
+fn duration_label(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes}m {seconds}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn token_label(tokens: u64) -> String {
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", tokens as f64 / 1e3),
+        _ => format!("{:.1}M", tokens as f64 / 1e6),
+    }
+}
+
+/// `general-purpose` reads General purpose; a plugin's `plugin:code-reviewer` reads Code reviewer.
+fn kind_label(kind: &str) -> String {
+    let name = kind
+        .rsplit(':')
+        .next()
+        .unwrap_or(kind)
+        .replace(['-', '_'], " ");
+    let mut chars = name.trim().chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// `claude-haiku-5-5` reads Haiku 5.5; other model names stay as they are.
+fn model_label(model: &str) -> String {
+    let Some(rest) = model.strip_prefix("claude-") else {
+        return model.to_owned();
+    };
+    let mut parts = rest.split('-').filter(|part| part.len() < 8);
+    let Some(family) = parts.next() else {
+        return model.to_owned();
+    };
+    let version: Vec<_> = parts.collect();
+    let mut chars = family.chars();
+    let family: String = chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default();
+    if version.is_empty() {
+        family
+    } else {
+        format!("{family} {}", version.join("."))
     }
 }
 
@@ -1406,6 +1736,41 @@ fn run_title(works: &[&Work]) -> String {
 }
 
 impl View {
+    /// Counts running subagents' elapsed time up until none runs.
+    fn start_agent_clock(self: &Rc<Self>) {
+        if self.agent_clock.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_secs(1), move || {
+            let Some(view) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let mut running = false;
+            for turn in view.turns.borrow().iter() {
+                for row in turn.rows.values() {
+                    if let Row::Work(row) = row {
+                        if row.agent.is_some() && row.work.running {
+                            running = true;
+                            set_title(&row.root, &row.title());
+                        }
+                    }
+                }
+                for (index, run) in turn.runs.iter().enumerate() {
+                    if let Some(group) = &run.group {
+                        set_title(group, &turn.run_title(index));
+                    }
+                }
+            }
+            view.agent_clock.set(running);
+            if running {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
     fn reveal(&self, index: usize) {
         if index >= self.first.get() {
             return;
@@ -1795,6 +2160,7 @@ mod tests {
             changes: Vec::new(),
             check: None,
             parent: None,
+            agent: None,
         }
     }
 
@@ -1872,6 +2238,118 @@ mod tests {
         assert!(visible("text:last"));
         transcript.view.turns.borrow()[0].activity.set_active(true);
         assert!(visible("text:first"));
+    }
+
+    #[test]
+    fn subagent_labels_read_like_their_names() {
+        assert_eq!(duration_label(Duration::from_millis(4_187)), "4s");
+        assert_eq!(duration_label(Duration::from_secs(184)), "3m 4s");
+        assert_eq!(duration_label(Duration::from_secs(3_723)), "1h 2m 3s");
+        assert_eq!(token_label(999), "999");
+        assert_eq!(token_label(34_558), "34.6k");
+        assert_eq!(token_label(1_250_000), "1.2M");
+        assert_eq!(kind_label("general-purpose"), "General purpose");
+        assert_eq!(kind_label("Explore"), "Explore");
+        assert_eq!(
+            kind_label("pr-review-toolkit:code-reviewer"),
+            "Code reviewer"
+        );
+        assert_eq!(kind_label(""), "");
+        assert_eq!(model_label("claude-haiku-5-5"), "Haiku 5.5");
+        assert_eq!(model_label("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
+        assert_eq!(model_label("gpt-5"), "gpt-5");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn subagent_rows_show_state_totals_activity_and_reply() {
+        use flowmux_state::chat_history::Subagent;
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        transcript.begin(Message::default());
+        let agent = |id: &str, title: &str| {
+            let mut work = work(id, title, false);
+            work.running = true;
+            work.agent = Some(Box::new(Subagent {
+                kind: "general-purpose".into(),
+                prompt: "Read a.txt".into(),
+                ..Subagent::default()
+            }));
+            work
+        };
+        let mut first = agent("a", "Agent · Read a.txt");
+        transcript.work(first.clone());
+        transcript.work(agent("b", "Agent · List files"));
+        first.agent.as_mut().unwrap().activity = "Reading a.txt".into();
+        first.agent.as_mut().unwrap().tokens = 24_447;
+        transcript.work(first.clone());
+        let title = |row: &WorkRow| {
+            row.root
+                .label_widget()
+                .and_downcast::<gtk::Label>()
+                .unwrap()
+                .label()
+                .to_string()
+        };
+        {
+            let turns = transcript.view.turns.borrow();
+            let Some(Row::Work(row)) = turns[0].rows.get("work:a") else {
+                panic!("missing agent row");
+            };
+            assert_eq!(title(row), "Agent · Read a.txt · Working · 24.4k tokens");
+            let parts = row.agent.as_ref().unwrap();
+            assert!(parts.activity.is_visible() && parts.activity.label() == "Reading a.txt");
+            assert!(!parts.report.is_visible() && !parts.stop.is_visible());
+            assert_eq!(parts.facts.label(), "General purpose");
+            assert_eq!(
+                turns[0].run_title(0),
+                "Kicked off 2 subagents · 2 working · 24.4k tokens"
+            );
+        }
+        first.running = false;
+        let done = first.agent.as_mut().unwrap();
+        done.activity.clear();
+        done.report = "hello".into();
+        done.model = "claude-haiku-5-5".into();
+        done.tool_uses = 1;
+        done.duration_ms = 4_188;
+        transcript.work(first);
+        let mut second = agent("b", "Agent · List files");
+        second.running = false;
+        second.agent.as_mut().unwrap().stopped = true;
+        transcript.work(second);
+        let turns = transcript.view.turns.borrow();
+        let Some(Row::Work(row)) = turns[0].rows.get("work:a") else {
+            panic!("missing agent row");
+        };
+        assert_eq!(
+            title(row),
+            "Agent · Read a.txt · Completed · 4s · 24.4k tokens"
+        );
+        let parts = row.agent.as_ref().unwrap();
+        assert!(!parts.activity.is_visible() && parts.report.is_visible());
+        assert_eq!(
+            parts.facts.label(),
+            "General purpose · Haiku 5.5 · 1 tool use"
+        );
+        assert_eq!(
+            turns[0].run_title(0),
+            "Ran 2 subagents · 1 stopped · 4s · 24.4k tokens"
+        );
+        let Some(Row::Work(stopped)) = turns[0].rows.get("work:b") else {
+            panic!("missing agent row");
+        };
+        assert!(title(stopped).starts_with("Agent · List files · Stopped"));
+        assert_eq!(
+            stopped
+                .agent
+                .as_ref()
+                .unwrap()
+                .shown_report
+                .borrow()
+                .as_deref(),
+            Some("Stopped before replying.")
+        );
     }
 
     #[cfg(not(target_os = "macos"))]

@@ -171,7 +171,7 @@ pub struct Settings {
     pub confirmed_access: bool,
 }
 
-pub use flowmux_state::chat_history::{Change, Prompt, Question, TextKind, Work};
+pub use flowmux_state::chat_history::{Change, Prompt, Question, Subagent, TextKind, Work};
 pub use images::{pasted_image_path, save_pasted_image, MAX_PASTED_BYTES, MAX_PASTED_IMAGES};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +250,10 @@ pub enum Input {
         id: String,
         selected: usize,
         answers: Vec<String>,
+    },
+    /// Stops a background subagent, named by the tool call that started it.
+    StopAgent {
+        id: String,
     },
 }
 
@@ -478,6 +482,8 @@ struct Session {
     subagents: HashMap<String, Work>,
     /// Claude agents running in the background, by their Agent call.
     background: HashSet<String>,
+    /// Claude's task IDs of running agents, by their Agent call, to stop one.
+    agent_tasks: HashMap<String, String>,
     /// Background agents that finished while no turn ran; Claude reports them next.
     notified: Vec<String>,
     /// A message went out with a finished agent unreported, so Claude may answer twice.
@@ -500,6 +506,7 @@ impl Session {
             context_window: None,
             subagents: HashMap::new(),
             background: HashSet::new(),
+            agent_tasks: HashMap::new(),
             notified: Vec::new(),
             expect_more: false,
             input_pending: false,
@@ -696,6 +703,11 @@ async fn run(
                             }
                         } else {
                             emit(events, Event::SteerRejected("The running turn cannot take another message now.".into())).await?;
+                        }
+                    }
+                    Ok(Input::StopAgent { id }) => {
+                        if provider != Provider::Claude || !claude::stop_agent(&mut wire, &session, &id).await? {
+                            emit(events, Event::Notice("This agent has already ended.".into())).await?;
                         }
                     }
                     Ok(Input::Respond { id, selected, answers }) => {

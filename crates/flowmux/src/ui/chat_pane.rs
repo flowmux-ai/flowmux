@@ -395,6 +395,12 @@ impl ChatPane {
             })
         });
         let weak = Rc::downgrade(&ui);
+        ui.transcript.set_stop_agent(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                ui.try_input(Input::StopAgent { id: id.to_owned() });
+            }
+        });
+        let weak = Rc::downgrade(&ui);
         ui.send.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
                 if ui.stop_mode() {

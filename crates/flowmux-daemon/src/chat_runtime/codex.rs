@@ -490,6 +490,7 @@ pub(super) async fn frame(
                     changes: Vec::new(),
                     check: None,
                     parent: None,
+                    agent: None,
                 }),
             )
             .await?;
@@ -550,6 +551,7 @@ fn item_work(item: &Value, running: bool) -> Option<Work> {
         changes: Vec::new(),
         check: None,
         parent: None,
+        agent: None,
     };
     match name {
         "commandExecution" => {
