@@ -45,6 +45,16 @@ fn editor_workspace_root(path: &std::path::Path, workspace_root: &std::path::Pat
 
 impl WindowController {
     pub(super) async fn open_file_in_editor(&self, path: PathBuf, source_pane: Option<PaneId>) {
+        self.open_file_in_editor_at(path, source_pane, None).await;
+    }
+
+    /// Opens `path` in an editor tab of the source workspace, showing its zero-based `line`.
+    pub(super) async fn open_file_in_editor_at(
+        &self,
+        path: PathBuf,
+        source_pane: Option<PaneId>,
+        line: Option<u32>,
+    ) {
         if source_pane
             .or(self.focused_pane.get())
             .is_some_and(|pane| self.pane_registry.borrow().is_ssh_pane(pane))
@@ -120,7 +130,7 @@ impl WindowController {
             })
             .cloned();
         if let Some(editor) = empty_editor {
-            match editor.open_file(&path).await {
+            match editor.open_file_at(&path, line).await {
                 Ok(()) => {
                     self.persist_editor_sessions().await;
                     self.refresh_file_browser_from_focus().await;
@@ -164,7 +174,7 @@ impl WindowController {
             .get(&editor_surface)
             .cloned();
         let open_result = match editor {
-            Some(editor) => editor.open_file(&path).await,
+            Some(editor) => editor.open_file_at(&path, line).await,
             None => Err("the editor view is not ready".to_string()),
         };
         if let Err(error) = open_result {

@@ -108,13 +108,13 @@ fn escape(text: &str) -> String {
     gtk::glib::markup_escape_text(text).to_string()
 }
 
-fn inline<'a>(node: &'a AstNode<'a>, depth: u16, keep_line_breaks: bool) -> String {
+fn inline<'a>(node: &'a AstNode<'a>, depth: u16, keep_line_breaks: bool, base: &Path) -> String {
     if depth > 64 {
         return String::new();
     }
     let children = || {
         node.children()
-            .map(|child| inline(child, depth + 1, keep_line_breaks))
+            .map(|child| inline(child, depth + 1, keep_line_breaks, base))
             .collect::<String>()
     };
     match &node.data().value {
@@ -129,10 +129,19 @@ fn inline<'a>(node: &'a AstNode<'a>, depth: u16, keep_line_breaks: bool) -> Stri
             } else {
                 "#b4441b"
             };
-            format!(
+            let span = format!(
                 "<span font_family=\"monospace\" fgcolor=\"{color}\" bgcolor=\"#808080\" bgalpha=\"18%\">\u{2009}{}\u{2009}</span>",
                 escape(&code.literal)
-            )
+            );
+            // A file path in code, such as `src/main.rs:12`, opens like a file link.
+            match code_path(&code.literal, base) {
+                Some(target) => format!(
+                    "<a href=\"{}{}\">{span}</a>",
+                    super::FILE_LINK,
+                    escape(target)
+                ),
+                None => span,
+            }
         }
         // A formula on its own line stays on its own line.
         NodeValue::Math(math) if math.display_math => {
@@ -150,6 +159,22 @@ fn inline<'a>(node: &'a AstNode<'a>, depth: u16, keep_line_breaks: bool) -> Stri
         },
         _ => children(),
     }
+}
+
+/// The code's text when it names a file that exists, relative to the chat's folder or
+/// absolute, with or without a line.
+fn code_path<'a>(code: &'a str, base: &Path) -> Option<&'a str> {
+    let code = code.trim();
+    let (path, _) = super::file_line(code);
+    let plausible = !path.is_empty()
+        && path.len() < 512
+        && !path.starts_with('-')
+        && !path.contains(char::is_whitespace)
+        && (path.contains('/') || path.contains('.'));
+    plausible
+        .then(|| base.join(path))
+        .filter(|file| file.is_file())?;
+    Some(code)
 }
 
 /// Web links open in the browser; paths open in Flowmux through the transcript's `chat.open-file`.
@@ -207,7 +232,7 @@ fn block<'a>(
             }
         }
         NodeValue::HtmlBlock(html) => box_.append(&text_label(&html.literal)),
-        NodeValue::Table(table) => render_table(box_, node, table),
+        NodeValue::Table(table) => render_table(box_, node, table, base),
         NodeValue::ThematicBreak => box_.append(&gtk::Separator::new(gtk::Orientation::Horizontal)),
         NodeValue::BlockQuote => {
             let quoted = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -251,7 +276,7 @@ fn block<'a>(
         }
         _ => {
             let text = text_label("");
-            let markup = inline(node, 0, keep_line_breaks);
+            let markup = inline(node, 0, keep_line_breaks, base);
             match &node.data().value {
                 NodeValue::Heading(heading) => {
                     text.set_markup(&format!("<b>{markup}</b>"));
@@ -281,7 +306,7 @@ fn block<'a>(
     }
 }
 
-fn render_table<'a>(box_: &gtk::Box, node: &'a AstNode<'a>, table: &NodeTable) {
+fn render_table<'a>(box_: &gtk::Box, node: &'a AstNode<'a>, table: &NodeTable, base: &Path) {
     // shortcut: show large tables as source to bound GTK widgets, revisit with virtualized rows.
     if table.num_rows.saturating_mul(table.num_columns) > 512 {
         let mut source = String::new();
@@ -297,7 +322,7 @@ fn render_table<'a>(box_: &gtk::Box, node: &'a AstNode<'a>, table: &NodeTable) {
     for (y, row) in node.children().enumerate() {
         for (x, cell) in row.children().enumerate() {
             let text = text_label("");
-            text.set_markup(&inline(cell, 0, false));
+            text.set_markup(&inline(cell, 0, false, base));
             // The scrolled table reserves the height its cells take at their minimum width, so
             // that width must equal the drawn one. A cell narrower than 28 average characters
             // stays on one line at its real width; an average-width estimate of its own length
@@ -461,8 +486,6 @@ mod tests {
         );
         assert_eq!(link_target("mailto:me@example.com"), None);
         assert_eq!(link_target("#section"), None);
-        assert_eq!(super::super::linked_file("/a/b.rs:12:3"), "/a/b.rs");
-        assert_eq!(super::super::linked_file("a.rs#L3"), "a.rs");
     }
 
     #[gtk::test]
@@ -612,5 +635,25 @@ mod tests {
         assert!(buffer
             .text(&buffer.start_iter(), &buffer.end_iter(), false)
             .contains("| Last | End |"));
+    }
+}
+
+#[cfg(test)]
+mod code_path_tests {
+    use super::code_path;
+
+    #[test]
+    fn code_that_names_a_file_links_to_it() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join("src")).unwrap();
+        std::fs::write(folder.path().join("src/main.rs"), "").unwrap();
+        let base = folder.path();
+        assert_eq!(code_path("src/main.rs", base), Some("src/main.rs"));
+        assert_eq!(code_path("src/main.rs:12", base), Some("src/main.rs:12"));
+        // Commands, missing files and folders stay code.
+        assert_eq!(code_path("cargo build", base), None);
+        assert_eq!(code_path("src/lib.rs", base), None);
+        assert_eq!(code_path("src", base), None);
+        assert_eq!(code_path("--release", base), None);
     }
 }

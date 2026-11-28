@@ -572,6 +572,36 @@ struct Turn {
     checkpoint: Option<String>,
     /// Only a background agent's approvals; it ends once they are answered.
     approvals: bool,
+    /// The row saying the agent retries a failed request, until its next reply.
+    retry: Option<Work>,
+    /// The row saying Claude compacts the conversation, until it is compacted.
+    compaction: Option<Work>,
+}
+
+/// A row in the turn's steps that reports what the agent itself is doing.
+fn status_row(id: String, title: String, running: bool) -> Work {
+    Work {
+        id,
+        title,
+        detail: String::new(),
+        running,
+        failed: false,
+        read: false,
+        changes: Vec::new(),
+        check: None,
+        parent: None,
+        agent: None,
+    }
+}
+
+/// Ends the retry row once the agent replies again.
+async fn retried(turn: &mut Turn, events: &Sender<Event>) -> Result<()> {
+    if let Some(mut row) = turn.retry.take() {
+        row.running = false;
+        row.title = row.title.replacen("Retrying", "Retried", 1);
+        emit(events, Event::Work(row)).await?;
+    }
+    Ok(())
 }
 
 struct Session {

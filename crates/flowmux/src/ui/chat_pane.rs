@@ -491,10 +491,12 @@ impl ChatPane {
         root.add_controller(focus);
         let file = callbacks.on_chat_open_file.clone();
         let weak = Rc::downgrade(&ui);
-        ui.transcript.set_open_file(move |path| {
+        ui.transcript.set_open_file(move |target| {
             if let Some(ui) = weak.upgrade() {
-                if let Some(path) = chat_file(&ui.cwd, path) {
-                    (file.borrow_mut())(ui.pane.get(), path);
+                // A link's line opens the file there, counted from zero by the editor.
+                let (name, line) = transcript::file_line(target);
+                if let Some(path) = chat_file(&ui.cwd, name) {
+                    (file.borrow_mut())(ui.pane.get(), path, line.map(|line| line - 1));
                 } else {
                     ui.show_notice("The file is unavailable in this chat's working directory.");
                 }

@@ -587,7 +587,12 @@ impl EditorPane {
     }
 
     pub async fn open_file(&self, path: &Path) -> Result<(), String> {
-        let messages = self.host.open_document(path).await?;
+        self.open_file_at(path, None).await
+    }
+
+    /// Opens `path` and, with a zero-based `line`, shows that line.
+    pub async fn open_file_at(&self, path: &Path, line: Option<u32>) -> Result<(), String> {
+        let messages = self.host.open_document_at(path, line).await?;
         self.install_file_monitor(path);
         for message in messages {
             self.send(message).map_err(|error| error.to_string())?;

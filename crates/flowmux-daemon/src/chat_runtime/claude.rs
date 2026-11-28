@@ -303,6 +303,13 @@ pub(super) async fn frame(
     if kind == "system" {
         return task(session, events, frame).await;
     }
+    if matches!(kind, "assistant" | "stream_event" | "result")
+        && frame["parent_tool_use_id"].is_null()
+    {
+        if let Some(turn) = session.active.as_mut() {
+            retried(turn, events).await?;
+        }
+    }
     if let Some(parent) = frame["parent_tool_use_id"].as_str() {
         if kind != "result" {
             return subagent(session, events, parent, kind, frame).await;
@@ -921,6 +928,15 @@ async fn subagent(
     Ok(())
 }
 
+/// A token count as people read it: 840, 15k, 152k.
+fn short_count(count: u64) -> String {
+    if count < 1000 {
+        count.to_string()
+    } else {
+        format!("{}k", (count + 500) / 1000)
+    }
+}
+
 /// A shell Claude runs in the background: its row, and the file its output goes to.
 pub(super) struct Shell {
     task: String,
@@ -1137,6 +1153,68 @@ async fn task(session: &mut Session, events: &Sender<Event>, frame: &Value) -> R
                     emit(events, Event::Work(work.clone())).await?;
                 }
             }
+        }
+        // Claude compacts the conversation, on its own or for `/compact`, and says so.
+        "status" if frame["status"] == "compacting" && frame["parent_tool_use_id"].is_null() => {
+            if let Some(turn) = session
+                .active
+                .as_mut()
+                .filter(|turn| turn.compaction.is_none())
+            {
+                let row = status_row(
+                    format!("compact:{}", str_at(frame, "uuid")),
+                    "Compacting context".into(),
+                    true,
+                );
+                turn.compaction = Some(row.clone());
+                emit(events, Event::Work(row)).await?;
+            }
+        }
+        "compact_boundary" if frame["parent_tool_use_id"].is_null() => {
+            let metadata = &frame["compact_metadata"];
+            let mut title = match str_at(metadata, "trigger") {
+                "manual" => "Compacted context".to_owned(),
+                _ => "Compacted context · automatic".to_owned(),
+            };
+            if let Some(tokens) = metadata["pre_tokens"].as_u64() {
+                title.push_str(&format!(" · {} tokens before", short_count(tokens)));
+            }
+            let id = match session
+                .active
+                .as_mut()
+                .and_then(|turn| turn.compaction.take())
+            {
+                Some(row) => row.id,
+                None => format!("compact:{}", str_at(frame, "uuid")),
+            };
+            emit(events, Event::Work(status_row(id, title, false))).await?;
+        }
+        // Claude retries a failed API request on its own; the turn is not stuck meanwhile.
+        "api_retry" if frame["parent_tool_use_id"].is_null() => {
+            let Some(turn) = session.active.as_mut() else {
+                return Ok(());
+            };
+            let mut title = "Retrying the request".to_owned();
+            if let (Some(attempt), Some(most)) =
+                (frame["attempt"].as_u64(), frame["max_retries"].as_u64())
+            {
+                title.push_str(&format!(" · attempt {attempt} of {most}"));
+            }
+            match frame["error_status"].as_u64() {
+                Some(status) => title.push_str(&format!(" · API error {status}")),
+                None => {
+                    if let Some(error) = frame["error"].as_str().filter(|error| !error.is_empty()) {
+                        title.push_str(&format!(" · {}", clip(error, 120)));
+                    }
+                }
+            }
+            let id = turn.retry.as_ref().map_or_else(
+                || format!("retry:{}", str_at(frame, "uuid")),
+                |row| row.id.clone(),
+            );
+            let row = status_row(id, title, true);
+            turn.retry = Some(row.clone());
+            emit(events, Event::Work(row)).await?;
         }
         "status" if frame["status"] == "requesting" => {
             match session.active.as_mut() {
@@ -1587,6 +1665,80 @@ mod tests {
         assert!(shell.detail.contains("Command running in background"));
         assert!(session.background.is_empty() && session.agent_tasks.is_empty());
         assert!(!stop_agent(&mut wire, &session, "bg").await.unwrap());
+    }
+
+    /// Claude's retries of a failed request and its compaction show as steps of the turn.
+    #[tokio::test]
+    async fn retries_and_compaction_show_in_the_turn() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut wire = Wire::start(
+            Provider::Claude,
+            &echo_agent(directory.path()),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"type":"system","subtype":"api_retry","uuid":"r1","attempt":1,"max_retries":10,
+                "retry_delay_ms":500,"error_status":529,"error":"overloaded_error"}),
+            json!({"type":"system","subtype":"api_retry","uuid":"r2","attempt":2,"max_retries":10,
+                "retry_delay_ms":1000,"error_status":529,"error":"overloaded_error"}),
+            json!({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hi"}]}}),
+            // Claude repeats the compacting status until it is done.
+            json!({"type":"system","subtype":"status","status":"compacting","uuid":"c1"}),
+            json!({"type":"system","subtype":"status","status":"compacting","uuid":"c2"}),
+            json!({"type":"system","subtype":"compact_boundary","uuid":"b1",
+                "compact_metadata":{"trigger":"auto","pre_tokens":152340}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut rows = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Work(work) = event {
+                rows.push((work.id, work.title, work.running));
+            }
+        }
+        let show = |id: &str| -> Vec<(String, bool)> {
+            rows.iter()
+                .filter(|row| row.0 == id)
+                .map(|row| (row.1.clone(), row.2))
+                .collect()
+        };
+        assert_eq!(
+            show("retry:r1"),
+            [
+                (
+                    "Retrying the request · attempt 1 of 10 · API error 529".into(),
+                    true
+                ),
+                (
+                    "Retrying the request · attempt 2 of 10 · API error 529".into(),
+                    true
+                ),
+                (
+                    "Retried the request · attempt 2 of 10 · API error 529".into(),
+                    false
+                ),
+            ]
+        );
+        assert_eq!(
+            show("compact:c1"),
+            [
+                ("Compacting context".into(), true),
+                (
+                    "Compacted context · automatic · 152k tokens before".into(),
+                    false
+                ),
+            ]
+        );
     }
 
     /// The frame order Claude Code sends for a background shell: its call returns at once
