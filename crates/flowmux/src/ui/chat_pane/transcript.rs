@@ -74,6 +74,8 @@ struct Turn {
     started: Instant,
     elapsed: Option<u64>,
     status: String,
+    /// Tokens the turn read and wrote, when the agent reports them.
+    spent: Option<(u64, u64)>,
     rows: HashMap<String, Row>,
     open: Cell<bool>,
     pending: HashMap<String, gtk::Box>,
@@ -250,6 +252,16 @@ fn prompt_widget(message: &Message, base: &std::path::Path) -> gtk::Box {
         }
     }
     row
+}
+
+/// A token count in the form of 850, 43k or 1.2M.
+fn tokens(count: u64) -> String {
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..10_000 => format!("{:.1}k", count as f64 / 1e3),
+        10_000..1_000_000 => format!("{}k", count / 1_000),
+        _ => format!("{:.1}M", count as f64 / 1e6),
+    }
 }
 
 pub(super) fn prompt_text(message: &Message) -> &str {
@@ -670,6 +682,7 @@ impl Transcript {
             started: Instant::now(),
             elapsed: None,
             status: "Working".into(),
+            spent: None,
             rows: HashMap::new(),
             open: Cell::new(true),
             pending: HashMap::new(),
@@ -1119,6 +1132,14 @@ impl Transcript {
         outline.is_visible()
     }
 
+    /// Shows what the running turn read and wrote, beside its time.
+    pub fn spent(&self, input: u64, output: u64) {
+        if let Some(turn) = self.view.turns.borrow_mut().last_mut() {
+            turn.spent = Some((input, output));
+            turn.update_status();
+        }
+    }
+
     pub fn has_pending_input(&self) -> bool {
         self.view
             .turns
@@ -1345,8 +1366,11 @@ impl Turn {
         let elapsed = self
             .elapsed
             .unwrap_or_else(|| self.started.elapsed().as_secs());
-        self.activity
-            .set_label(&format!("{} · {elapsed}s", self.status));
+        let mut label = format!("{} · {elapsed}s", self.status);
+        if let Some((input, output)) = self.spent {
+            label.push_str(&format!(" · {} in · {} out", tokens(input), tokens(output)));
+        }
+        self.activity.set_label(&label);
     }
 
     fn failed(&self) -> bool {
@@ -2198,6 +2222,12 @@ fn rail_indices(count: usize, active: Option<usize>, focused: Option<usize>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_counts_stay_short() {
+        let shown: Vec<_> = [850, 4_321, 43_012, 1_250_000].map(tokens).into();
+        assert_eq!(shown, ["850", "4.3k", "43k", "1.2M"]);
+    }
 
     fn work(id: &str, title: &str, read: bool) -> Work {
         Work {

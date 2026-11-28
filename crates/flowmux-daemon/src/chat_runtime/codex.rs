@@ -111,6 +111,8 @@ pub(super) async fn boot(
         request["excludeTurns"] = json!(true);
         "thread/resume"
     } else {
+        // A new thread has used no tokens, so its first turn's use is known too.
+        session.usage_total = Some((0, 0));
         "thread/start"
     };
     let started = wire.rpc(method, request).await?;
@@ -286,6 +288,18 @@ pub(super) async fn frame(
     }
     if method == "thread/tokenUsage/updated" {
         let usage = &params["tokenUsage"];
+        let total = &usage["total"];
+        if let (Some(input), Some(output), true) = (
+            total["inputTokens"].as_u64(),
+            total["outputTokens"].as_u64(),
+            params["threadId"].as_str() == Some(session.key.as_str()),
+        ) {
+            // A resumed thread's totals before its first report are unknown; skip that turn.
+            if let (Some(turn), Some(before)) = (session.active.as_mut(), session.usage_total) {
+                turn.usage_from.get_or_insert(before);
+            }
+            session.usage_total = Some((input, output));
+        }
         if let (Some(used), Some(window), true) = (
             usage["last"]["totalTokens"].as_u64(),
             usage["modelContextWindow"]
@@ -510,6 +524,15 @@ pub(super) async fn frame(
             settle(session, events, "Completed", None).await?;
         }
         "turn/completed" => {
+            if let (Some((input, output)), Some((from_input, from_output))) =
+                (session.usage_total, turn.usage_from)
+            {
+                let (input, output) = (
+                    input.saturating_sub(from_input),
+                    output.saturating_sub(from_output),
+                );
+                emit(events, Event::Spent { input, output }).await?;
+            }
             let compact = turn.compact;
             let result = &params["turn"];
             let detail = result["error"]["message"].as_str().map(|s| clip(s, 2048));
@@ -817,6 +840,52 @@ mod tests {
             }
         }
         assert_eq!(reported, [(54400, 272000)]);
+    }
+
+    /// A turn reports the tokens it added to the thread's totals; a resumed thread's first
+    /// turn, whose starting totals are unknown, reports none.
+    #[tokio::test]
+    async fn a_turn_reports_the_tokens_it_spent() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "thread-1".into();
+        let (events, received) = async_channel::unbounded();
+        let usage = |input: u64, output: u64| {
+            json!({"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"t",
+                "tokenUsage":{"last":{"totalTokens":1},"total":{"inputTokens":input,"outputTokens":output},
+                "modelContextWindow":272000}}})
+        };
+        let completed = json!({"method":"turn/completed","params":{"threadId":"thread-1",
+            "turn":{"status":"completed"}}});
+        // Resumed: the totals before the first report are unknown.
+        session.active = Some(Turn::default());
+        for input in [usage(9000, 300), completed.clone()] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        session.active = Some(Turn::default());
+        for input in [usage(12000, 500), usage(15000, 700), completed] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut spent = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Spent { input, output } = event {
+                spent.push((input, output));
+            }
+        }
+        assert_eq!(spent, [(6000, 400)]);
     }
 
     #[test]

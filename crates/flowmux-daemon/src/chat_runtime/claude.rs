@@ -469,6 +469,15 @@ pub(super) async fn frame(
                     2048,
                 )
             });
+            let usage = &frame["usage"];
+            let count = |key: &str| usage[key].as_u64().unwrap_or(0);
+            let input = count("input_tokens")
+                + count("cache_creation_input_tokens")
+                + count("cache_read_input_tokens");
+            let output = count("output_tokens");
+            if input + output > 0 {
+                emit(events, Event::Spent { input, output }).await?;
+            }
             settle(session, events, status, detail).await?;
         }
         "control_response" if turn.stop && frame["response"]["subtype"] == "error" => {
@@ -989,6 +998,38 @@ mod tests {
             }
         }
         assert_eq!(usage, [(21457, 200_000), (30000, 200_000)]);
+    }
+
+    /// A turn's result reports what it read, cached input included, and wrote.
+    #[tokio::test]
+    async fn a_result_reports_the_tokens_its_turn_spent() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        let result = json!({"type":"result","subtype":"success","usage":{"input_tokens":12,
+            "cache_creation_input_tokens":3000,"cache_read_input_tokens":40000,"output_tokens":850}});
+        frame(&mut wire, &mut session, &events, &result)
+            .await
+            .unwrap();
+        drop(events);
+        let mut seen = Vec::new();
+        while let Ok(event) = received.recv().await {
+            match event {
+                Event::Spent { input, output } => seen.push(format!("spent {input} {output}")),
+                Event::Finished { status, .. } => seen.push(status),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, ["spent 43012 850", "Completed"]);
     }
 
     /// The frames Claude Code 2.1.332 sends for two foreground agents run in parallel.
