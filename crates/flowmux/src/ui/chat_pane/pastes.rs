@@ -136,6 +136,15 @@ impl Pastes {
             .collect()
     }
 
+    /// Bytes the attached images take of the turn's shared image limit.
+    pub fn image_bytes(&self) -> u64 {
+        self.images()
+            .iter()
+            .filter_map(|id| super::runtime::pasted_image_path(id)?.metadata().ok())
+            .map(|info| info.len())
+            .sum()
+    }
+
     pub fn text(&self, buffer: &gtk::TextBuffer) -> String {
         let mut text = String::new();
         let mut previous = buffer.start_iter();
@@ -153,28 +162,30 @@ impl Pastes {
     }
 }
 
-pub(super) async fn read_image(clipboard: &gdk::Clipboard) -> Result<String> {
+pub(super) async fn read_image(clipboard: &gdk::Clipboard, budget: u64) -> Result<String> {
     let texture = clipboard
         .read_texture_future()
         .await
         .context("Could not read the clipboard image.")?
         .context("The clipboard contains no image.")?;
-    save_texture(texture).await
+    save_texture(texture, budget).await
 }
 
-/// Saves a pasted or dropped image as PNG.
-pub(super) async fn save_texture(texture: gdk::Texture) -> Result<String> {
-    // Bound the PNG encoder and thumbnail decoder's working memory.
+/// Saves a pasted or dropped image as a PNG of at most `budget` bytes.
+pub(super) async fn save_texture(texture: gdk::Texture, budget: u64) -> Result<String> {
+    // Same decode bound as a dropped file; larger images are shrunk below.
+    let pixels =
+        u64::try_from(texture.width()).unwrap_or(0) * u64::try_from(texture.height()).unwrap_or(0);
     ensure!(
-        i64::from(texture.width()) * i64::from(texture.height()) <= 16_000_000,
-        "A pasted image must be at most 16 megapixels."
+        pixels * 4 <= MAX_DECODE_BYTES,
+        "This image is too large to attach."
     );
     gio::spawn_blocking(move || {
         let mut png = texture.save_to_png_bytes().to_vec();
-        if png.len() as u64 > super::runtime::MAX_PASTED_BYTES {
+        if png.len() as u64 > budget || pixels > MAX_PIXELS {
             let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
                 .context("Could not read the image.")?;
-            png = encode_png(image)?;
+            png = encode_png(image, budget)?;
         }
         super::runtime::save_pasted_image(&png)
     })
@@ -189,8 +200,8 @@ pub(super) fn is_image_file(file: &gio::File) -> bool {
         .is_some_and(|format| format.reading_enabled())
 }
 
-/// Decodes a dropped or copied image file and saves it as a pasted PNG.
-pub(super) async fn read_image_file(file: gio::File) -> Result<String> {
+/// Decodes a dropped or copied image file and saves it as a pasted PNG of at most `budget` bytes.
+pub(super) async fn read_image_file(file: gio::File, budget: u64) -> Result<String> {
     let path = file
         .path()
         .context("Only local image files can be attached.")?;
@@ -205,7 +216,7 @@ pub(super) async fn read_image_file(file: gio::File) -> Result<String> {
             image::ImageError::Limits(_) => anyhow!("This image is too large to attach."),
             _ => anyhow!("Only PNG, JPEG, GIF, WebP and BMP images can be attached."),
         })?;
-        super::runtime::save_pasted_image(&encode_png(image)?)
+        super::runtime::save_pasted_image(&encode_png(image, budget)?)
     })
     .await
     .map_err(|_| anyhow!("Could not save the image file."))?
@@ -216,15 +227,15 @@ const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 /// Matches the clipboard bound on the PNG encoder and thumbnail decoder's working memory.
 const MAX_PIXELS: u64 = 16_000_000;
 
-/// Encodes `image` as PNG, shrinking it until it fits the pasted image limits.
-fn encode_png(mut image: image::DynamicImage) -> Result<Vec<u8>> {
+/// Encodes `image` as PNG, shrinking it until it has at most `MAX_PIXELS` and `budget` bytes.
+fn encode_png(mut image: image::DynamicImage, budget: u64) -> Result<Vec<u8>> {
     loop {
         if u64::from(image.width()) * u64::from(image.height()) <= MAX_PIXELS {
             let mut png = Vec::new();
             image
                 .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
                 .context("Could not encode the image.")?;
-            if png.len() as u64 <= super::runtime::MAX_PASTED_BYTES {
+            if png.len() as u64 <= budget {
                 return Ok(png);
             }
         }
@@ -251,17 +262,22 @@ mod tests {
             let seed = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503);
             image::Rgb([seed as u8, (seed >> 8) as u8, (seed >> 16) as u8])
         });
-        let png = encode_png(image::DynamicImage::ImageRgb8(noise)).unwrap();
-        assert!(png.len() as u64 <= super::super::runtime::MAX_PASTED_BYTES);
+        let max = super::super::runtime::MAX_PASTED_BYTES;
+        let png = encode_png(image::DynamicImage::ImageRgb8(noise.clone()), max).unwrap();
+        assert!(png.len() as u64 <= max);
         let shrunk = image::load_from_memory(&png).unwrap();
         assert!(shrunk.width() < 1800 && shrunk.width() == shrunk.height());
+        // A second image gets what the first left of the shared limit.
+        let rest = max - png.len() as u64;
+        let second = encode_png(image::DynamicImage::ImageRgb8(noise), rest).unwrap();
+        assert!(second.len() as u64 <= rest);
 
         let small = image::RgbImage::from_pixel(40, 30, image::Rgb([1, 2, 3]));
-        let png = encode_png(image::DynamicImage::ImageRgb8(small)).unwrap();
+        let png = encode_png(image::DynamicImage::ImageRgb8(small), max).unwrap();
         assert_eq!(image::load_from_memory(&png).unwrap().width(), 40);
 
         let tall = image::DynamicImage::new_rgb8(5_000, 4_000);
-        let png = encode_png(tall).unwrap();
+        let png = encode_png(tall, max).unwrap();
         let shrunk = image::load_from_memory(&png).unwrap();
         assert!(u64::from(shrunk.width()) * u64::from(shrunk.height()) <= MAX_PIXELS);
     }

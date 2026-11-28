@@ -209,6 +209,7 @@ impl PaneCallbackRouter {
                                 cwd: restart.cwd,
                                 catalog: Box::new(restart.catalog),
                                 settings: restart.settings,
+                                carried: Box::new(restart.carried),
                             },
                         );
                     },

@@ -470,6 +470,7 @@ pub enum GtkCommand {
         cwd: std::path::PathBuf,
         catalog: Box<flowmux_daemon::chat_runtime::Catalog>,
         settings: flowmux_daemon::chat_runtime::Settings,
+        carried: Box<crate::ui::pane_terminal::Carried>,
     },
     NewBrowserSurface {
         pane: PaneId,
