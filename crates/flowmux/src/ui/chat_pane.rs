@@ -539,6 +539,20 @@ impl ChatPane {
             true
         });
         input.add_controller(drop);
+        // Primary+F searches the conversation from anywhere in the chat.
+        let find = gtk::ShortcutController::new();
+        let weak = Rc::downgrade(&ui);
+        find.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Primary>f"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if weak.upgrade().is_some_and(|ui| ui.transcript.find()) {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            })),
+        ));
+        root.add_controller(find);
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let preedit = Rc::new(Cell::new(false));

@@ -8,7 +8,12 @@ const FAKE_ACP_AGENT: &str = r#"#!/usr/bin/env python3
 import json, sys
 for line in sys.stdin:
     message = json.loads(line)
-    if "id" not in message or "method" not in message or message["method"] == "session/prompt":
+    if message.get("method") == "session/prompt":
+        # A reply that the conversation search can find; the turn keeps running.
+        update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Smoke reply"}}
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "smoke", "update": update}}), flush=True)
+        continue
+    if "id" not in message or "method" not in message:
         continue
     result = {"initialize": {"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": True}}}, "session/new": {"sessionId": "smoke"}}.get(message["method"])
     reply = {"jsonrpc": "2.0", "id": message["id"]}
@@ -544,6 +549,43 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_SEND_LABEL_OK");
+
+    // The outline's search finds a turn by the agent's reply, not only by its prompt.
+    let outline = find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Conversation outline")
+    })
+    .and_downcast::<gtk::MenuButton>()
+    .expect("outline button");
+    wait_until("reply shown", || {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.label().contains("Smoke reply"))
+        })
+        .is_some()
+    })
+    .await;
+    outline.popup();
+    let search = find(outline.upcast_ref(), &|widget| {
+        widget.is::<gtk::SearchEntry>()
+    })
+    .and_downcast::<gtk::SearchEntry>()
+    .expect("outline search");
+    let shown = || {
+        let list = find(outline.upcast_ref(), &|widget| widget.is::<gtk::ListBox>())
+            .and_downcast::<gtk::ListBox>()
+            .expect("outline list");
+        (0..)
+            .map_while(|index| list.row_at_index(index))
+            .filter(|row| row.is_child_visible())
+            .count()
+    };
+    search.set_text("smoke REPLY");
+    wait_until("turn found by its reply", || shown() == 1).await;
+    search.set_text("not in this chat");
+    wait_until("no turn found", || shown() == 0).await;
+    outline.popdown();
+    println!("MACOS_CHAT_SEARCH_OK");
 
     // A new conversation takes the queue and the draft along, and sends the queue once ready.
     composer.buffer().set_text("Kept draft");
