@@ -87,6 +87,9 @@ pub enum Record {
         /// older readers of the shared history still load the record.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steer: bool,
+        /// When the message was sent, in Unix milliseconds; absent in older histories.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
     },
     Text {
         id: String,
@@ -280,6 +283,7 @@ impl Store {
                 prompt,
                 images,
                 steer: false,
+                ..
             } => Some(if prompt.trim().is_empty() && !images.is_empty() {
                 "Image"
             } else {
@@ -440,6 +444,7 @@ mod tests {
                 prompt: "q".into(),
                 images: Vec::new(),
                 steer: false,
+                at: None,
             },
             text("m:1", "Hel", true),
             text("m:1", "lo", true),
@@ -464,6 +469,7 @@ mod tests {
             prompt: "x".into(),
             images: Vec::new(),
             steer,
+            at: None,
         };
         assert_eq!(
             serde_json::to_string(&begin(false)).unwrap(),
@@ -483,6 +489,7 @@ mod tests {
             prompt: "q".into(),
             images: Vec::new(),
             steer: false,
+            at: None,
         };
         let mut store = Store::open_at(&path).unwrap();
         store
@@ -529,6 +536,7 @@ mod tests {
                         prompt: "한글 prompt\nsecond line".into(),
                         images: vec!["0123456789abcdef0123456789abcdef".into()],
                         steer: false,
+                        at: None,
                     },
                     Record::Session {
                         native_id: "native-thread".into(),
@@ -577,7 +585,7 @@ mod tests {
         let history = store.load(id).unwrap();
         assert_eq!(history.native_id.as_deref(), Some("native-thread"));
         assert!(matches!(history.records.as_slice(), [
-            Record::Begin { prompt, images, steer: false }, Record::Work(work),
+            Record::Begin { prompt, images, steer: false, .. }, Record::Work(work),
             Record::Resolved { answers, .. }, Record::Finished { elapsed: 3, .. },
         ] if prompt == "한글 prompt\nsecond line"
             && images == &["0123456789abcdef0123456789abcdef"]

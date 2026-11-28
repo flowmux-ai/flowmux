@@ -328,6 +328,12 @@ impl ChatPane {
         let context = context::ContextGauge::new();
         controls.append(&context.root);
         controls.append(&spacer);
+        let attach = gtk::Button::from_icon_name("mail-attachment-symbolic");
+        attach.add_css_class("flat");
+        attach.set_valign(gtk::Align::Center);
+        attach.set_tooltip_text(Some("Attach files"));
+        attach.update_property(&[gtk::accessible::Property::Label("Attach files")]);
+        controls.append(&attach);
         // macOS Dictation types into the composer, as into any text field.
         let dictate = gtk::Button::from_icon_name("audio-input-microphone-symbolic");
         dictate.add_css_class("flat");
@@ -450,6 +456,27 @@ impl ChatPane {
                 selected,
                 answers,
             })
+        });
+        let weak = Rc::downgrade(&ui);
+        attach.connect_clicked(move |_| {
+            let Some(ui) = weak.upgrade() else { return };
+            let window = ui.composer.root().and_downcast::<gtk::Window>();
+            let dialog = gtk::FileDialog::builder()
+                .title("Attach Files")
+                .initial_folder(&gtk::gio::File::for_path(&ui.cwd))
+                .build();
+            let weak = Rc::downgrade(&ui);
+            glib::spawn_future_local(async move {
+                let Ok(files) = dialog.open_multiple_future(window.as_ref()).await else {
+                    return;
+                };
+                let files: Vec<_> = (0..files.n_items())
+                    .filter_map(|index| files.item(index).and_downcast::<gtk::gio::File>())
+                    .collect();
+                if let Some(ui) = weak.upgrade() {
+                    ui.attach_files(files);
+                }
+            });
         });
         let weak = Rc::downgrade(&ui);
         dictate.connect_clicked(move |_| {
@@ -627,17 +654,7 @@ impl ChatPane {
             let Ok(list) = value.get::<gtk::gdk::FileList>() else {
                 return false;
             };
-            let images: Vec<_> = list
-                .files()
-                .into_iter()
-                .map(pastes::local_file)
-                .filter(pastes::is_image_file)
-                .collect();
-            if images.is_empty() {
-                ui.show_notice("Only PNG, JPEG, GIF, WebP and BMP images can be attached.");
-                return false;
-            }
-            ui.attach_image_files(images)
+            ui.attach_files(list.files())
         });
         input.add_controller(drop);
         // Primary+F searches the conversation from anywhere in the chat.
@@ -1412,6 +1429,37 @@ impl ChatUi {
                 }
             }
         });
+    }
+
+    /// Attaches chosen or dropped files: images as images, other files as `@` mentions of
+    /// their paths, relative to the chat's folder when inside it.
+    fn attach_files(self: &Rc<Self>, files: Vec<gtk::gio::File>) -> bool {
+        let (images, others): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .map(pastes::local_file)
+            .partition(pastes::is_image_file);
+        let paths: Vec<_> = others.iter().filter_map(|file| file.path()).collect();
+        if !paths.is_empty() && self.composer.is_editable() {
+            let buffer = self.composer.buffer();
+            let mut caret = buffer.iter_at_mark(&buffer.get_insert());
+            let mut text = String::new();
+            let mut before = caret;
+            if before.backward_char() && !before.char().is_whitespace() {
+                text.push(' ');
+            }
+            for path in &paths {
+                let shown = path.strip_prefix(&self.cwd).unwrap_or(path);
+                text.push_str(&format!("@{} ", shown.display()));
+            }
+            buffer.insert(&mut caret, &text);
+            self.composer.grab_focus();
+        }
+        let none = images.is_empty() && paths.is_empty();
+        let attached = !images.is_empty() && self.attach_image_files(images);
+        if none {
+            self.show_notice("Only local files can be attached.");
+        }
+        attached || !paths.is_empty()
     }
 
     fn attach_image_files(self: &Rc<Self>, files: Vec<gtk::gio::File>) -> bool {
@@ -2519,7 +2567,11 @@ impl ChatUi {
                 self.refresh_queue();
             }
             Event::Usage { used, window } => self.context.set(used, window),
-            Event::Spent { input, output } => self.transcript.spent(input, output),
+            Event::Spent {
+                input,
+                output,
+                cost,
+            } => self.transcript.spent(input, output, cost),
             // The Agent Host saves it with the turn's end for a later rewind.
             Event::Checkpoint(_) => {}
             Event::Offline(error) => {
@@ -2668,6 +2720,7 @@ mod tests {
             prompt: text.into(),
             images: Vec::new(),
             steer,
+            at: None,
         };
         let finish = |status: &str| Record::Finished {
             status: status.into(),

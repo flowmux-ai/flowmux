@@ -67,6 +67,7 @@ mod tests {
             prompt: prompt.into(),
             images: Vec::new(),
             steer,
+            at: None,
         }
     }
 

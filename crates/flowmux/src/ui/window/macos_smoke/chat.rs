@@ -201,6 +201,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 prompt: line.into(),
                 images: Vec::new(),
                 steer: false,
+                at: None,
             },
             flowmux_state::chat_history::Record::Text {
                 id: "narrow".into(),
@@ -274,6 +275,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 prompt: "Copied prompt".into(),
                 images: Vec::new(),
                 steer: false,
+                at: None,
             },
             flowmux_state::chat_history::Record::Text {
                 id: "answer".into(),
@@ -457,12 +459,21 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         &[&gtk::glib::BoxedValue(files.clone()), &0.0f64, &0.0f64]
     ));
     wait_until("dropped image file attaches", || chips() == 2).await;
+    // Another file is mentioned by its path in the chat's folder.
     let text = gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path(root.join("notes.txt"))]);
-    assert!(!drop.emit_by_name::<bool>(
+    assert!(drop.emit_by_name::<bool>(
         "drop",
         &[&gtk::glib::BoxedValue(text.to_value()), &0.0f64, &0.0f64],
     ));
     assert_eq!(chips(), 2);
+    let draft = composer.buffer();
+    assert!(draft
+        .text(&draft.start_iter(), &draft.end_iter(), false)
+        .contains("@notes.txt "));
+    assert!(find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Attach files")
+    })
+    .is_some());
     while let Some(remove) = find(chat.root.upcast_ref(), &|widget| {
         widget.is::<gtk::Button>()
             && widget
@@ -472,6 +483,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         remove.downcast::<gtk::Button>().unwrap().emit_clicked();
     }
     println!("MACOS_CHAT_IMAGE_ATTACH_OK");
+    composer.buffer().set_text("");
     // A file dragged from Finder reaches the chat through AppKit's dragging calls on the window.
     native_file_drop(controller, &input, &png).await;
     wait_until("Finder file drop attaches", || chips() == 1).await;
@@ -519,6 +531,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             prompt: "Long task".into(),
             images: Vec::new(),
             steer: false,
+            at: None,
         }],
         busy: true,
         elapsed: Some(90),
@@ -546,8 +559,9 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     chat.handle_for_test(crate::ui::chat_runtime::Event::Spent {
         input: 43_012,
         output: 850,
+        cost: Some(0.0042),
     });
-    assert!(timer().is_some_and(|label| label.ends_with("s · 43k in · 850 out")));
+    assert!(timer().is_some_and(|label| label.ends_with("s · 43k in · 850 out · $0.0042")));
     println!("MACOS_CHAT_TURN_TOKENS_OK");
     // Back to the idle chat the rest of the checks expect.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
@@ -612,6 +626,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             prompt: format!("Prompt {n}"),
             images: Vec::new(),
             steer: false,
+            at: None,
         });
         records.push(flowmux_state::chat_history::Record::Text {
             id: format!("t{n}"),
@@ -748,6 +763,18 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_SEND_LABEL_OK");
+    // A sent message shows when it was sent.
+    let now = chrono::Local::now().format("%H:%M").to_string();
+    let earlier = (chrono::Local::now() - chrono::Duration::minutes(1))
+        .format("%H:%M")
+        .to_string();
+    assert!(find(chat.root.upcast_ref(), &|widget| {
+        widget.downcast_ref::<gtk::Label>().is_some_and(|label| {
+            label.has_css_class("caption") && (label.label() == now || label.label() == earlier)
+        })
+    })
+    .is_some());
+    println!("MACOS_CHAT_SENT_TIME_OK");
 
     // The outline's search finds a turn by the agent's reply, not only by its prompt.
     let outline = find(chat.root.upcast_ref(), &|widget| {
@@ -937,6 +964,7 @@ async fn multiline_drag(
                 prompt: prompt.into(),
                 images: Vec::new(),
                 steer: false,
+                at: None,
             },
             flowmux_state::chat_history::Record::Finished {
                 status: "Completed".into(),

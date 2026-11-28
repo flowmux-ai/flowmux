@@ -543,7 +543,15 @@ pub(super) async fn frame(
                     input.saturating_sub(from_input),
                     output.saturating_sub(from_output),
                 );
-                emit(events, Event::Spent { input, output }).await?;
+                emit(
+                    events,
+                    Event::Spent {
+                        input,
+                        output,
+                        cost: None,
+                    },
+                )
+                .await?;
             }
             let compact = turn.compact;
             let result = &params["turn"];
@@ -893,7 +901,7 @@ mod tests {
         drop(events);
         let mut spent = Vec::new();
         while let Ok(event) = received.recv().await {
-            if let Event::Spent { input, output } = event {
+            if let Event::Spent { input, output, .. } = event {
                 spent.push((input, output));
             }
         }
