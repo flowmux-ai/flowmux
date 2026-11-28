@@ -428,6 +428,21 @@ impl ChatPane {
             })
         });
         let weak = Rc::downgrade(&ui);
+        ui.transcript.set_retry(move |prompt| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.ready.get() {
+                ui.authorize(ui.draft_settings(), move |ui, settings| {
+                    let _ = ui.submit(prompt.clone(), settings, false);
+                });
+            } else if ui.message() == Message::default() {
+                // Connecting first; the message waits in the composer.
+                ui.set_message(&prompt);
+                ui.activate_send();
+            } else {
+                ui.show_notice("Connect to the agent to send the message again.");
+            }
+        });
+        let weak = Rc::downgrade(&ui);
         ui.transcript.set_rewind(move |turn| {
             let Some(ui) = weak.upgrade() else { return };
             let Some(root) = ui.root.upgrade() else { return };
