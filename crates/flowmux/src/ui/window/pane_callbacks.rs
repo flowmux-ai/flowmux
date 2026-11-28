@@ -230,6 +230,20 @@ impl PaneCallbackRouter {
                     );
                 }))
             },
+            on_chat_hand_off: {
+                let bridge = bridge.clone();
+                Rc::new(RefCell::new(move |pane, agent, cwd, draft| {
+                    dispatch_detached(
+                        &bridge,
+                        GtkCommand::HandOffChat {
+                            pane,
+                            agent,
+                            cwd,
+                            draft,
+                        },
+                    );
+                }))
+            },
             on_chat_continue_in_terminal: {
                 let bridge = bridge.clone();
                 Rc::new(RefCell::new(move |pane, agent, cwd, id| {

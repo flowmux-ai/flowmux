@@ -38,6 +38,16 @@ impl Entry {
     }
 }
 
+/// Flowmux's own `/side`, which asks in a copy of the conversation.
+pub(super) fn side_entry() -> Entry {
+    Entry {
+        name: "side".into(),
+        description: "Ask in a copy of this conversation, in a new tab".into(),
+        hint: "question".into(),
+        owner: Owner::Agent,
+    }
+}
+
 /// The commands and skills the agent reported, once per name.
 pub(super) fn entries(agent: &[SlashCommand]) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
