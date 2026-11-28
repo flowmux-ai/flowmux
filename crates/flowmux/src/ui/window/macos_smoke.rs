@@ -394,6 +394,7 @@ async fn check(app: &adw::Application, root: &std::path::Path) {
         return;
     }
     if std::env::var_os("FLOWMUX_CHAT_SMOKE_ONLY").is_some() {
+        crate::keybindings::install_actions(&controller, bridge.clone());
         chat::check(&controller, terminal_pane, root).await;
         controller.window.destroy();
         return;

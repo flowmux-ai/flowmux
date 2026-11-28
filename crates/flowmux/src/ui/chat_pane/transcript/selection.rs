@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk::{gdk, glib, graphene, pango, prelude::*};
+use gtk::{gdk, gio, glib, graphene, pango, prelude::*};
 
 type Position = (usize, i32);
 
@@ -204,6 +204,7 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
 
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let copying = selection.clone();
     keys.connect_key_pressed(move |keys, key, _, modifiers| {
         let copy_modifier = if cfg!(target_os = "macos") {
             gdk::ModifierType::META_MASK
@@ -215,30 +216,54 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
         {
             return glib::Propagation::Proceed;
         }
-        let Some(widget) = keys.widget() else {
-            return glib::Propagation::Proceed;
-        };
-        if widget
-            .root()
-            .and_then(|root| root.focus())
-            .is_some_and(|focus| {
-                focus.is::<gtk::Editable>()
-                    || focus
-                        .downcast_ref::<gtk::TextView>()
-                        .is_some_and(gtk::TextView::is_editable)
-            })
-        {
-            return glib::Propagation::Proceed;
-        }
-        let text = selection.borrow().as_ref().map(Selection::text);
-        if let Some(text) = text.filter(|text| !text.is_empty()) {
-            widget.clipboard().set_text(&text);
-            glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
+        match keys.widget() {
+            Some(widget) if copy(&widget, &copying) => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
         }
     });
     scroller.add_controller(keys);
+    // The window's Copy shortcut runs before these keys reach the transcript; it
+    // copies through this action, which any focused child can reach.
+    let actions = gio::SimpleActionGroup::new();
+    let action = gio::SimpleAction::new("copy", None);
+    let target = scroller.downgrade();
+    action.connect_activate(move |_, _| {
+        let Some(scroller) = target.upgrade() else {
+            return;
+        };
+        if !copy(scroller.upcast_ref(), &selection) {
+            // A label's own selection, such as from a double-click.
+            if let Some(focus) = scroller.root().and_then(|root| root.focus()) {
+                let _ = focus.activate_action("clipboard.copy", None);
+            }
+        }
+    });
+    actions.add_action(&action);
+    scroller.insert_action_group("transcript", Some(&actions));
+}
+
+/// Copies the selection across the transcript, unless an editable field has focus.
+fn copy(widget: &gtk::Widget, selection: &RefCell<Option<Selection>>) -> bool {
+    if widget
+        .root()
+        .and_then(|root| root.focus())
+        .is_some_and(|focus| {
+            focus.is::<gtk::Editable>()
+                || focus
+                    .downcast_ref::<gtk::TextView>()
+                    .is_some_and(gtk::TextView::is_editable)
+        })
+    {
+        return false;
+    }
+    let text = selection.borrow().as_ref().map(Selection::text);
+    match text.filter(|text| !text.is_empty()) {
+        Some(text) => {
+            widget.clipboard().set_text(&text);
+            true
+        }
+        None => false,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

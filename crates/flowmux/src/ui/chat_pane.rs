@@ -663,6 +663,18 @@ impl ChatPane {
         self.ui.provider.map(Provider::name)
     }
 
+    /// The window's Copy shortcut: the text selected in the conversation.
+    pub(crate) fn copy(&self, focus: &gtk::Widget) {
+        let _ = focus.activate_action("transcript.copy", None);
+    }
+
+    /// The window's Paste shortcut: pastes into the composer.
+    pub(crate) fn paste(&self) {
+        let composer = &self.ui.composer;
+        composer.grab_focus();
+        let _ = composer.activate_action("clipboard.paste", None);
+    }
+
     pub(super) fn activity_presence(&self) -> Option<AgentPresence> {
         let activity = self.ui.activity.get()?;
         let status = match activity {
