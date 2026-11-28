@@ -358,9 +358,18 @@ write_info_plist "$contents/Info.plist" "$version"
 plutil -lint "$contents/Info.plist" >/dev/null
 xattr -cr "$bundle_work" "$macos/flowmux" "$macos/flowmuxctl" "$macos/flowmux-md-viewer" \
     "$macos/flowmux-daemon"
-codesign --force --sign - "$macos/flowmux" "$macos/flowmuxctl" "$macos/flowmux-md-viewer" \
+# Ad-hoc signatures change with every build, so macOS repeats privacy prompts
+# such as Documents access. A stable identity keeps those grants across rebuilds.
+sign_identity="${FLOWMUX_MACOS_SIGN_IDENTITY:-}"
+if [ -z "$sign_identity" ] && grep -Fq '"Flowmux Local Code Signing"' \
+    <<<"$(security find-identity -p codesigning 2>/dev/null)"; then
+    sign_identity="Flowmux Local Code Signing"
+fi
+sign_identity="${sign_identity:--}"
+echo "==> signing with identity: $sign_identity"
+codesign --force --sign "$sign_identity" "$macos/flowmux" "$macos/flowmuxctl" "$macos/flowmux-md-viewer" \
     "$macos/flowmux-daemon" >/dev/null
-codesign --force --deep --sign - "$bundle_work" >/dev/null
+codesign --force --deep --sign "$sign_identity" "$bundle_work" >/dev/null
 
 if [ "$BUNDLE_ONLY" = true ]; then
     echo "==> built bundle: $bundle_work"

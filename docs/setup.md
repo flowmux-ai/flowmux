@@ -31,6 +31,21 @@ the previous app in a hidden `.Flowmux.app.previous.*` directory beside the app.
 These backups can be removed after all sessions using them have exited.
 Use `./install.sh --release --launch` for a macOS release build.
 
+macOS ties privacy grants such as Documents access to the app's signature.
+Ad-hoc signed local builds change signature on every build, so macOS asks again
+after each install. Create a self-signed identity once and the installer uses it,
+keeping grants across rebuilds (`FLOWMUX_MACOS_SIGN_IDENTITY` selects another):
+
+```sh
+d=$(mktemp -d)
+/usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+  -subj "/CN=Flowmux Local Code Signing" -keyout "$d/key.pem" -out "$d/cert.pem" \
+  -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=critical,codeSigning
+/usr/bin/openssl pkcs12 -export -inkey "$d/key.pem" -in "$d/cert.pem" -out "$d/id.p12" -passout pass:flowmux
+security import "$d/id.p12" -k ~/Library/Keychains/login.keychain-db -P flowmux -T /usr/bin/codesign
+rm -rf "$d"
+```
+
 To enable agent hooks, run `flowmux fix` and restart agent sessions.
 Codex users approve changed hooks in `/hooks`.
 
