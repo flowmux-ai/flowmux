@@ -17,18 +17,9 @@ pub(super) struct Plan {
 }
 
 /// Plans a rewind to the `turn`th turn, counting turns from zero. `None` when there is no such
-/// turn. The chat can show a turn its history lacks, such as a message the Agent Host refused,
-/// so the turn is the saved one sent as `prompt` at or before that position.
+/// turn.
 pub(super) fn plan(records: Vec<Record>, turn: usize, prompt: &str) -> Option<Plan> {
-    let starts: Vec<usize> = records
-        .iter()
-        .enumerate()
-        .filter(|(_, record)| matches!(record, Record::Begin { steer: false, .. }))
-        .map(|(index, _)| index)
-        .collect();
-    let cut = *starts[..starts.len().min(turn + 1)].iter().rev().find(
-        |index| matches!(&records[**index], Record::Begin { prompt: sent, .. } if sent == prompt),
-    )?;
+    let cut = start(&records, turn, prompt)?.0;
     let Record::Begin { prompt, images, .. } = &records[cut] else {
         unreachable!("the cut is at a turn's start");
     };
@@ -47,6 +38,43 @@ pub(super) fn plan(records: Vec<Record>, turn: usize, prompt: &str) -> Option<Pl
         at: at.flatten(),
         prompt,
     })
+}
+
+/// Plans a fork through the `turn`th turn: the new chat keeps that turn and those before it,
+/// and its composer starts empty.
+pub(super) fn fork_plan(records: Vec<Record>, turn: usize, prompt: &str) -> Option<Plan> {
+    let (cut, next) = start(&records, turn, prompt)?;
+    let end = next.unwrap_or(records.len());
+    let at = records[cut..end]
+        .iter()
+        .rev()
+        .find_map(|record| match record {
+            Record::Finished { checkpoint, .. } => checkpoint.clone(),
+            _ => None,
+        });
+    let mut records = records;
+    records.truncate(end);
+    Some(Plan {
+        records,
+        at,
+        prompt: Message::default(),
+    })
+}
+
+/// Where the turn chosen begins in the history, and where the next one does. The chat can
+/// show a turn its history lacks, such as a message the Agent Host refused, so the turn is
+/// the saved one sent as `prompt` at or before that position.
+fn start(records: &[Record], turn: usize, prompt: &str) -> Option<(usize, Option<usize>)> {
+    let starts: Vec<usize> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| matches!(record, Record::Begin { steer: false, .. }))
+        .map(|(index, _)| index)
+        .collect();
+    let position = starts[..starts.len().min(turn + 1)].iter().rposition(
+        |index| matches!(&records[*index], Record::Begin { prompt: sent, .. } if sent == prompt),
+    )?;
+    Some((starts[position], starts.get(position + 1).copied()))
 }
 
 #[cfg(test)]
@@ -70,6 +98,18 @@ mod tests {
             elapsed: 1,
             checkpoint: checkpoint.map(Into::into),
         }
+    }
+
+    fn records_for_fork() -> Vec<Record> {
+        vec![
+            begin("First", false),
+            finished("Completed", Some("m1")),
+            begin("Second", false),
+            begin("Also this", true),
+            finished("Completed", Some("m2")),
+            begin("Third", false),
+            finished("Completed", Some("m3")),
+        ]
     }
 
     #[test]
@@ -97,5 +137,11 @@ mod tests {
         let shifted = super::plan(records, 3, "Refused").unwrap();
         assert_eq!(shifted.prompt.text, "Refused");
         assert_eq!(shifted.records.len(), 5);
+
+        let fork = fork_plan(records_for_fork(), 1, "Second").unwrap();
+        // Through the second turn, ending where it did.
+        assert_eq!(fork.records.len(), 5);
+        assert_eq!(fork.at.as_deref(), Some("m2"));
+        assert!(fork.prompt.text.is_empty());
     }
 }

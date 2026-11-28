@@ -64,6 +64,7 @@ struct View {
     respond: RefCell<Rc<Respond>>,
     stop_agent: RefCell<Rc<StopAgent>>,
     rewind: RefCell<Rc<Rewind>>,
+    fork: RefCell<Rc<Rewind>>,
     retry: RefCell<Rc<Retry>>,
     quote: selection::Quote,
     /// Whether the prompts offer Rewind to here now.
@@ -84,6 +85,7 @@ struct Turn {
     elapsed: Option<u64>,
     status: String,
     rewind: gtk::Button,
+    fork: gtk::Button,
     /// Tokens the turn read and wrote, and what it cost, when the agent reports them.
     spent: Option<(u64, u64, Option<f64>)>,
     rows: HashMap<String, Row>,
@@ -219,10 +221,36 @@ fn bubble(text: &str, base: &std::path::Path) -> gtk::Box {
     row.set_margin_top(4);
     row.set_margin_bottom(4);
     let command = super::commands::parse(text).is_some();
+    let folded = (!command).then(|| folded_text(text)).flatten();
     let bubble: gtk::Widget = if command {
         let label = text_label(text);
         label.set_max_width_chars(70);
         label.upcast()
+    } else if let Some(preview) = folded {
+        // A long message shows its start; the whole of it is a click away.
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        body.append(&markdown::message(&preview, base));
+        column.append(&body);
+        let more = gtk::Button::with_label("Show full message");
+        more.add_css_class("flat");
+        more.set_halign(gtk::Align::Start);
+        let (full, base) = (text.to_owned(), base.to_owned());
+        more.connect_clicked(move |button| {
+            let open = button.label().as_deref() == Some("Show full message");
+            clear(&body);
+            body.append(&markdown::message(
+                if open { &full } else { &preview },
+                &base,
+            ));
+            button.set_label(if open {
+                "Show less"
+            } else {
+                "Show full message"
+            });
+        });
+        column.append(&more);
+        column.upcast()
     } else {
         markdown::message(text, base).upcast()
     };
@@ -245,6 +273,20 @@ fn bubble(text: &str, base: &std::path::Path) -> gtk::Box {
             .build(),
     );
     row
+}
+
+/// The start of a message too long to show whole, or `None` for a short one.
+fn folded_text(text: &str) -> Option<String> {
+    const LINES: usize = 12;
+    const CHARS: usize = 1200;
+    if text.lines().count() <= LINES && text.chars().count() <= CHARS {
+        return None;
+    }
+    let start: String = text.lines().take(LINES).collect::<Vec<_>>().join("\n");
+    Some(format!(
+        "{}…",
+        start.chars().take(CHARS).collect::<String>()
+    ))
 }
 
 fn prompt_widget(message: &Message, base: &std::path::Path) -> gtk::Box {
@@ -462,6 +504,7 @@ impl Transcript {
             respond: RefCell::new(Rc::new(|_, _, _| false)),
             stop_agent: RefCell::new(Rc::new(|_| {})),
             rewind: RefCell::new(Rc::new(|_| {})),
+            fork: RefCell::new(Rc::new(|_| {})),
             retry: RefCell::new(Rc::new(|_| {})),
             quote,
             rewindable: Cell::new(false),
@@ -676,6 +719,14 @@ impl Transcript {
         *self.view.retry.borrow_mut() = Rc::new(callback);
     }
 
+    pub fn set_fork(&self, callback: impl Fn(usize) + 'static) {
+        *self.view.fork.borrow_mut() = Rc::new(callback);
+    }
+
+    pub fn turn_count(&self) -> usize {
+        self.view.turns.borrow().len()
+    }
+
     pub fn set_rewind(&self, callback: impl Fn(usize) + 'static) {
         *self.view.rewind.borrow_mut() = Rc::new(callback);
     }
@@ -685,6 +736,7 @@ impl Transcript {
         if self.view.rewindable.replace(rewindable) != rewindable {
             for turn in self.view.turns.borrow().iter() {
                 turn.rewind.set_visible(rewindable);
+                turn.fork.set_visible(rewindable);
             }
         }
     }
@@ -725,6 +777,14 @@ impl Transcript {
         rewind.set_visible(self.view.rewindable.get());
         let callback = self.view.rewind.clone();
         rewind.connect_clicked(move |_| (callback.borrow())(index));
+        let fork = gtk::Button::from_icon_name("edit-copy-symbolic");
+        fork.set_tooltip_text(Some("Fork from here"));
+        fork.update_property(&[gtk::accessible::Property::Label("Fork from here")]);
+        fork.add_css_class("flat");
+        fork.set_valign(gtk::Align::Start);
+        fork.set_visible(self.view.rewindable.get());
+        let callback = self.view.fork.clone();
+        fork.connect_clicked(move |_| (callback.borrow())(index));
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         line.set_halign(gtk::Align::End);
         if let Some(at) = at {
@@ -746,6 +806,7 @@ impl Transcript {
             line.set_halign(gtk::Align::Start);
             line.append(&note);
         } else {
+            line.append(&fork);
             line.append(&rewind);
             line.append(&prompt_widget(&prompt, &self.view.base));
         }
@@ -788,6 +849,7 @@ impl Transcript {
             elapsed: None,
             status: "Working".into(),
             rewind,
+            fork,
             spent: None,
             rows: HashMap::new(),
             open: Cell::new(true),
@@ -2454,6 +2516,18 @@ fn rail_indices(count: usize, active: Option<usize>, focused: Option<usize>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_long_messages_fold() {
+        assert!(folded_text("short").is_none());
+        let long = (1..=20)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let folded = folded_text(&long).unwrap();
+        assert!(folded.starts_with("line 1\n") && folded.ends_with("line 12…"));
+        assert!(folded_text(&"x".repeat(1500)).unwrap().chars().count() == 1201);
+    }
 
     #[test]
     fn token_counts_stay_short() {
