@@ -1293,6 +1293,13 @@ fn make_copy_action(
 ) -> gtk::gio::ActionEntry<adw::ApplicationWindow> {
     gtk::gio::ActionEntry::builder("copy")
         .activate(move |_, _, _| {
+            // This shortcut runs before the focused widget sees the key, so it
+            // copies for a focused text field itself.
+            let focus = gtk::prelude::GtkWindowExt::focus(&window);
+            if let Some(focus) = focus.as_ref().filter(|focus| is_text_input(focus)) {
+                let _ = focus.activate_action("clipboard.copy", None);
+                return;
+            }
             let Some(pane) = focused.get() else { return };
             let r = registry.borrow();
             // A focused editor owns the copy shortcut: without this the accel
@@ -1303,6 +1310,13 @@ fn make_copy_action(
                     editor.copy_selection();
                     return;
                 }
+            }
+            // A chat tab copies its own selection, never a hidden terminal's.
+            if let Some(chat) = r.active_chat(pane) {
+                if let Some(focus) = focus {
+                    chat.copy(&focus);
+                }
+                return;
             }
             let Some(term) = r.active_terminal(pane) else {
                 return;
@@ -1320,6 +1334,14 @@ fn make_copy_action(
         .build()
 }
 
+/// A text field or editable text view, which handles its own clipboard keys.
+fn is_text_input(widget: &gtk::Widget) -> bool {
+    widget.is::<gtk::Editable>()
+        || widget
+            .downcast_ref::<gtk::TextView>()
+            .is_some_and(gtk::TextView::is_editable)
+}
+
 /// True when the window's focused widget is `root` or lives inside it.
 fn window_focus_is_widget(window: &adw::ApplicationWindow, root: &gtk::Widget) -> bool {
     let Some(focus) = gtk::prelude::GtkWindowExt::focus(window) else {
@@ -1335,6 +1357,10 @@ fn make_paste_action(
 ) -> gtk::gio::ActionEntry<adw::ApplicationWindow> {
     gtk::gio::ActionEntry::builder("paste")
         .activate(move |_, _, _| {
+            if let Some(focus) = gtk::prelude::GtkWindowExt::focus(&window).filter(is_text_input) {
+                let _ = focus.activate_action("clipboard.paste", None);
+                return;
+            }
             let Some(pane) = focused.get() else { return };
             let r = registry.borrow();
             if let Some(editor) = r.active_editor(pane) {
@@ -1342,6 +1368,11 @@ fn make_paste_action(
                     editor.paste_clipboard();
                     return;
                 }
+            }
+            // A chat tab takes the paste into its composer, not a hidden terminal.
+            if let Some(chat) = r.active_chat(pane) {
+                chat.paste();
+                return;
             }
             let Some(term) = r.active_terminal(pane) else {
                 return;

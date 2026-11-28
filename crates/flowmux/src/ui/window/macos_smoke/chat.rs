@@ -212,6 +212,102 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     .await;
     controller.window.set_default_size(width, height);
     println!("MACOS_CHAT_NARROW_SCROLL_OK");
+
+    // Copy message puts the prompt on the system pasteboard other apps read.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: "Copied prompt".into(),
+                images: Vec::new(),
+                steer: false,
+            },
+            flowmux_state::chat_history::Record::Text {
+                id: "answer".into(),
+                kind: flowmux_state::chat_history::TextKind::Answer,
+                text: "Answer text".into(),
+                append: false,
+            },
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+            },
+        ],
+        busy: false,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let saved = pasteboard_text();
+    let copy = find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Copy message")
+    })
+    .and_downcast::<gtk::Button>()
+    .expect("Copy message button");
+    copy.emit_clicked();
+    wait_until("copied message on the pasteboard", || {
+        pasteboard_text().as_deref() == Some("Copied prompt")
+    })
+    .await;
+    // Another app reads it while this one keeps running its main loop.
+    let (sent, pasted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let output = std::process::Command::new("pbpaste").output().unwrap();
+        let _ = sent.send(String::from_utf8_lossy(&output.stdout).into_owned());
+    });
+    let mut other_app = None;
+    wait_until("another app pastes the copied message", || {
+        other_app = other_app.take().or_else(|| pasted.try_recv().ok());
+        other_app.is_some()
+    })
+    .await;
+    assert_eq!(other_app.as_deref(), Some("Copied prompt"));
+    println!("MACOS_CHAT_COPY_BUTTON_OK");
+
+    // Cmd+C and Cmd+V run the window's Copy and Paste shortcuts before the chat
+    // sees the keys; they must act on the chat, not on a hidden terminal.
+    let window = &controller.window;
+    assert!(window.has_action("copy") && window.has_action("paste"));
+    let answer = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.is_selectable() && label.text() == "Answer text")
+    })
+    .and_downcast::<gtk::Label>()
+    .expect("answer label");
+    answer.grab_focus();
+    answer.select_region(0, -1);
+    gtk::gio::prelude::ActionGroupExt::activate_action(window, "copy", None);
+    wait_until("selected answer on the pasteboard", || {
+        pasteboard_text().as_deref() == Some("Answer text")
+    })
+    .await;
+    let composer = find(chat.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-composer"
+    })
+    .and_downcast::<gtk::TextView>()
+    .expect("composer");
+    // GTK reads another app's copy once the app is activated, which this
+    // window never is; the routing is what matters here.
+    composer.clipboard().set_text("Pasted text");
+    answer.grab_focus();
+    gtk::gio::prelude::ActionGroupExt::activate_action(window, "paste", None);
+    wait_until("paste reaches the composer", || {
+        let buffer = composer.buffer();
+        composer.is_focus()
+            && buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == "Pasted text"
+    })
+    .await;
+    gtk::gio::prelude::ActionGroupExt::activate_action(window, "paste", None);
+    wait_until("paste into the focused composer", || {
+        let buffer = composer.buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == "Pasted textPasted text"
+    })
+    .await;
+    composer.buffer().set_text("");
+    if let Some(text) = saved {
+        set_pasteboard_text(&text);
+    }
+    println!("MACOS_CHAT_CLIPBOARD_KEYS_OK");
     let first = only_chat(controller);
     wait_for_agents(controller, "connected chat listed as Ready", |agents| {
         agents == [(first, "Ready".to_string())]
@@ -417,4 +513,23 @@ fn find(widget: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<
         child = next.next_sibling();
     }
     None
+}
+
+/// The general pasteboard's text, as another app would paste it.
+fn pasteboard_text() -> Option<String> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    let pasteboard = NSPasteboard::generalPasteboard();
+    unsafe { pasteboard.stringForType(NSPasteboardTypeString) }.map(|text| text.to_string())
+}
+
+fn set_pasteboard_text(text: &str) {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    let pasteboard = NSPasteboard::generalPasteboard();
+    pasteboard.clearContents();
+    unsafe {
+        pasteboard.setString_forType(
+            &objc2_foundation::NSString::from_str(text),
+            NSPasteboardTypeString,
+        )
+    };
 }
