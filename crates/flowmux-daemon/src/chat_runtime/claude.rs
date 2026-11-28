@@ -221,6 +221,19 @@ pub(super) async fn frame(
     if let Some(id) = frame["session_id"].as_str() {
         session.key = id.into();
     }
+    if kind == "rate_limit_event" {
+        let info = &frame["rate_limit_info"];
+        let limit = Event::Limit {
+            reached: info["status"] == "rejected",
+            // A fraction of the limit, or a percentage.
+            used_percent: info["utilization"].as_f64().map(|used| {
+                let percent = if used <= 1.0 { used * 100.0 } else { used };
+                percent.clamp(0.0, 100.0).round() as u8
+            }),
+            resets_at: reset_seconds(&info["resetsAt"]),
+        };
+        return emit(events, limit).await;
+    }
     // Context use of the main conversation; subagents run in their own context.
     if kind == "stream_event" && frame["parent_tool_use_id"].is_null() {
         let event = &frame["event"];
@@ -1151,6 +1164,36 @@ mod tests {
             edit_diff("Write", &json!({"content":"one\ntwo"})),
             "@@\n+one\n+two\n"
         );
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_event_reports_the_limit() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        let (events, received) = async_channel::unbounded();
+        let limit = json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected",
+            "resetsAt":1_800_000_000,"utilization":0.97}});
+        frame(&mut wire, &mut session, &events, &limit)
+            .await
+            .unwrap();
+        let Event::Limit {
+            reached,
+            used_percent,
+            resets_at,
+        } = received.try_recv().unwrap()
+        else {
+            panic!("no limit");
+        };
+        assert!(reached);
+        assert_eq!((used_percent, resets_at), (Some(97), Some(1_800_000_000)));
     }
 
     /// A turn's result reports what it read, cached input included, and wrote, and where it

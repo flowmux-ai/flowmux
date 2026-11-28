@@ -601,6 +601,19 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             choices: vec![model("a"), model("b")],
             current: Some("a".into()),
         },
+        // Model b offers a speed, which shows once it is chosen.
+        model_speeds: [(
+            "b".to_owned(),
+            crate::ui::chat_runtime::Menu {
+                choices: vec![crate::ui::chat_runtime::Choice {
+                    id: "fast".into(),
+                    label: "Fast".into(),
+                    description: String::new(),
+                }],
+                current: None,
+            },
+        )]
+        .into(),
         ..Catalog::default()
     };
     chat.handle_for_test(crate::ui::chat_runtime::Event::Ready(catalog.clone()));
@@ -614,7 +627,17 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     .and_downcast::<gtk::ListBoxRow>()
     .expect("model choice");
     let models = row.parent().and_downcast::<gtk::ListBox>().unwrap();
+    let speed_shown = || {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.label() == "Fast")
+        })
+        .is_some()
+    };
+    assert!(!speed_shown());
     models.select_row(Some(&row));
+    assert!(speed_shown(), "model b's speed");
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: Vec::new(),
         busy: false,
@@ -681,6 +704,18 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .expect("Show earlier messages")
         .emit_clicked();
     wait_until("earlier answer drawn", || drawn("Earlier answer 0")).await;
+    // Something new while reading back says so on the way down.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Began {
+        message: crate::ui::chat_runtime::Message {
+            text: "Claude continued".into(),
+            images: Vec::new(),
+        },
+    });
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Finished {
+        status: "Completed".into(),
+        detail: None,
+    });
+    assert!(drawn("New messages"), "new messages below");
     // Back at the latest page, the earlier turns let go of their text, and draw it once shown.
     find(chat.root.upcast_ref(), &|widget| {
         widget.tooltip_text().as_deref() == Some("Jump to latest")
@@ -689,7 +724,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     .expect("Jump to latest")
     .emit_clicked();
     wait_until("earlier text let go", || {
-        !drawn("Earlier answer 0") && drawn("Earlier answer 29")
+        !drawn("Earlier answer 0") && drawn("Earlier answer 29") && !drawn("New messages")
     })
     .await;
     find_button(chat.root.upcast_ref(), "Show earlier messages")

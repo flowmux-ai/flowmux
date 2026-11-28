@@ -50,6 +50,45 @@ fn start_dictation() -> bool {
     false
 }
 
+/// What the chat says about the account's usage limit: that it is reached, or nearly, and
+/// when it resets. Nothing while there is room.
+fn limit_notice(reached: bool, used: Option<u8>, resets_at: Option<i64>) -> Option<String> {
+    let reset = resets_at
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+        .map(|at| {
+            let at = at.with_timezone(&chrono::Local);
+            if at.date_naive() == chrono::Local::now().date_naive() {
+                format!(" It resets at {}.", at.format("%H:%M"))
+            } else {
+                format!(" It resets on {}.", at.format("%b %-d at %H:%M"))
+            }
+        })
+        .unwrap_or_default();
+    if reached {
+        Some(format!("The usage limit is reached.{reset}"))
+    } else {
+        used.filter(|used| *used >= 90)
+            .map(|used| format!("{used}% of the usage limit is used.{reset}"))
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::limit_notice;
+
+    #[test]
+    fn the_limit_is_told_when_reached_or_nearly() {
+        assert!(limit_notice(false, Some(50), None).is_none());
+        assert_eq!(
+            limit_notice(false, Some(93), None).as_deref(),
+            Some("93% of the usage limit is used.")
+        );
+        let reset = chrono::Local::now().timestamp() + 60;
+        assert!(limit_notice(true, None, Some(reset))
+            .is_some_and(|notice| notice.starts_with("The usage limit is reached. It resets ")));
+    }
+}
+
 fn is_clear(message: &Message) -> bool {
     message.images.is_empty() && commands::parse(&message.text) == Some(("clear", ""))
 }
@@ -129,6 +168,7 @@ struct ChatUi {
     model: Choices,
     access: Choices,
     effort: Choices,
+    speed: Choices,
     plan: gtk::ToggleButton,
     end: gtk::Button,
     fork: gtk::Button,
@@ -278,6 +318,7 @@ impl ChatPane {
         let model = Choices::new("Model");
         let access = Choices::new("Access");
         let effort = Choices::new("Reasoning intensity");
+        let speed = Choices::new("Speed");
         let plan = gtk::ToggleButton::with_label("Plan");
         plan.set_tooltip_text(Some("Prepare a plan with read-only access for this turn"));
         let options = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -287,6 +328,7 @@ impl ChatPane {
         options.set_margin_bottom(6);
         options.append(&model.section);
         options.append(&effort.section);
+        options.append(&speed.section);
         options.append(&access.section);
         options.append(&plan);
         let fresh = gtk::Button::with_label("New conversation");
@@ -408,6 +450,7 @@ impl ChatPane {
             model,
             access,
             effort,
+            speed,
             plan,
             end: end.clone(),
             fork: fork.clone(),
@@ -789,7 +832,7 @@ impl ChatPane {
             glib::Propagation::Stop
         });
         ui.composer.add_controller(keys);
-        for choices in [&ui.model, &ui.effort, &ui.access] {
+        for choices in [&ui.model, &ui.effort, &ui.speed, &ui.access] {
             let weak = Rc::downgrade(&ui);
             choices.list.connect_row_activated(move |list, row| {
                 list.select_row(Some(row));
@@ -810,10 +853,18 @@ impl ChatPane {
             if let Some(ui) = weak.upgrade().filter(|ui| !ui.updating_options.get()) {
                 let effort = ui.effort.selected();
                 ui.update_effort(effort.as_deref());
+                let speed = ui.speed.selected();
+                ui.update_speed(speed.as_deref());
             }
         });
         let weak = Rc::downgrade(&ui);
         ui.effort.list.connect_row_selected(move |_, _| {
+            if let Some(ui) = weak.upgrade().filter(|ui| !ui.updating_options.get()) {
+                ui.update_settings_summary();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.speed.list.connect_row_selected(move |_, _| {
             if let Some(ui) = weak.upgrade().filter(|ui| !ui.updating_options.get()) {
                 ui.update_settings_summary();
             }
@@ -1203,9 +1254,19 @@ impl ChatUi {
             settings.access.as_deref().or(old_access.as_deref()),
         );
         *self.catalog.borrow_mut() = catalog;
+        let old_speed = self.speed.selected();
         self.update_effort(settings.effort.as_deref().or(old_effort.as_deref()));
+        self.update_speed(settings.speed.as_deref().or(old_speed.as_deref()));
         self.updating_options.set(false);
         self.refresh_controls();
+    }
+
+    fn update_speed(&self, retain: Option<&str>) {
+        let menu = self
+            .catalog
+            .borrow()
+            .speeds_for(self.model.selected().as_deref());
+        self.speed.fill(&menu, retain);
     }
 
     fn update_effort(&self, retain: Option<&str>) {
@@ -1795,6 +1856,7 @@ impl ChatUi {
         let text = [
             self.model.selected_label(),
             self.effort.selected_label(),
+            self.speed.selected_label(),
             access,
         ]
         .into_iter()
@@ -1915,6 +1977,7 @@ impl ChatUi {
         for section in [
             &self.model.section,
             &self.effort.section,
+            &self.speed.section,
             &self.access.section,
         ] {
             section.set_sensitive(ready);
@@ -2153,6 +2216,7 @@ impl ChatUi {
         Settings {
             model: self.model.selected(),
             effort: self.effort.selected(),
+            speed: self.speed.selected(),
             confirmed_access: access.is_some()
                 && self.confirmed_access.borrow().as_ref() == access.as_ref(),
             access,
@@ -2300,13 +2364,19 @@ impl ChatUi {
             && self.steering.get().is_none()
             && input
             && self.turn_settings.borrow().as_ref().is_some_and(|turn| {
-                (&turn.model, &turn.access, &turn.effort, turn.plan)
-                    == (
-                        &settings.model,
-                        &settings.access,
-                        &settings.effort,
-                        settings.plan,
-                    )
+                (
+                    &turn.model,
+                    &turn.access,
+                    &turn.effort,
+                    &turn.speed,
+                    turn.plan,
+                ) == (
+                    &settings.model,
+                    &settings.access,
+                    &settings.effort,
+                    &settings.speed,
+                    settings.plan,
+                )
             })
     }
 
@@ -2572,9 +2642,14 @@ impl ChatUi {
                     self.status.set_label("Working…");
                 }
                 let mut applied = Vec::new();
-                for value in [&settings.model, &settings.access, &settings.effort]
-                    .into_iter()
-                    .flatten()
+                for value in [
+                    &settings.model,
+                    &settings.access,
+                    &settings.effort,
+                    &settings.speed,
+                ]
+                .into_iter()
+                .flatten()
                 {
                     applied.push(value.as_str());
                 }
@@ -2649,6 +2724,15 @@ impl ChatUi {
                 self.refresh_queue();
             }
             Event::Usage { used, window } => self.context.set(used, window),
+            Event::Limit {
+                reached,
+                used_percent,
+                resets_at,
+            } => {
+                if let Some(notice) = limit_notice(reached, used_percent, resets_at) {
+                    self.show_notice(&notice);
+                }
+            }
             Event::Spent {
                 input,
                 output,
