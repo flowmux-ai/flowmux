@@ -429,7 +429,10 @@ enum Reply {
     Rpc(Vec<Value>),
     CodexQuestions(Vec<String>),
     Acp(Vec<String>),
-    Claude(Value),
+    /// A tool's input, and the permission rules Claude suggests for allowing it from now on.
+    Claude(Value, Option<Value>),
+    /// An AskUserQuestion input and its questions' texts, which key the answers.
+    ClaudeQuestions(Value, Vec<String>),
 }
 
 struct Pending {
@@ -751,13 +754,24 @@ async fn respond(
     let Some(label) = pending.labels.get(selected) else {
         return Ok(());
     };
+    let keys = match &pending.reply {
+        Reply::CodexQuestions(keys) | Reply::ClaudeQuestions(_, keys) => Some(keys),
+        _ => None,
+    };
+    if keys.is_some_and(|keys| {
+        keys.len() != answers.len() || answers.iter().any(|value| value.trim().is_empty())
+    }) {
+        emit(
+            events,
+            Event::Notice("Answer every question before sending.".into()),
+        )
+        .await?;
+        return Ok(());
+    }
     let result = match &pending.reply {
         Reply::Rpc(choices) => choices[selected].clone(),
         Reply::Acp(ids) => json!({"outcome":{"outcome":"selected","optionId":ids[selected]}}),
-        Reply::CodexQuestions(ids)
-            if ids.len() == answers.len()
-                && answers.iter().all(|value| !value.trim().is_empty()) =>
-        {
+        Reply::CodexQuestions(ids) => {
             let answers: serde_json::Map<_, _> = ids
                 .iter()
                 .cloned()
@@ -765,19 +779,21 @@ async fn respond(
                 .collect();
             json!({"answers":answers})
         }
-        Reply::CodexQuestions(_) => {
-            emit(
-                events,
-                Event::Notice("Answer every question before sending.".into()),
-            )
-            .await?;
-            return Ok(());
-        }
-        Reply::Claude(input) => {
-            let response = if selected == 0 {
-                json!({"behavior":"allow","updatedInput":input})
-            } else {
-                json!({"behavior":"deny","message":"The user declined the request."})
+        Reply::Claude(..) | Reply::ClaudeQuestions(..) => {
+            let response = match &pending.reply {
+                // AskUserQuestion takes its answers, keyed by question text, as its input.
+                Reply::ClaudeQuestions(input, keys) => {
+                    let mut input = input.clone();
+                    input["answers"] = keys.iter().cloned().zip(answers.iter().cloned()).collect();
+                    json!({"behavior":"allow","updatedInput":input})
+                }
+                Reply::Claude(input, Some(rules)) if label == ALWAYS_ALLOW => {
+                    json!({"behavior":"allow","updatedInput":input,"updatedPermissions":rules})
+                }
+                Reply::Claude(input, _) if selected == 0 => {
+                    json!({"behavior":"allow","updatedInput":input})
+                }
+                _ => json!({"behavior":"deny","message":"The user declined the request."}),
             };
             wire.write(json!({"type":"control_response","response":{"subtype":"success","request_id":pending.wire_id,"response":response}})).await?;
             let label = label.clone();
@@ -791,6 +807,9 @@ async fn respond(
     turn.pending.remove(&id);
     emit(events, Event::PromptResolved { id, label, answers }).await
 }
+
+/// Allows a Claude request together with the rules Claude suggested for it.
+const ALWAYS_ALLOW: &str = "Always allow";
 
 async fn emit(events: &Sender<Event>, event: Event) -> Result<()> {
     events.send(event).await.map_err(|_| anyhow!("Chat closed"))
