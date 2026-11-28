@@ -7,6 +7,9 @@ use gtk::{gdk, gio, glib, graphene, pango, prelude::*};
 
 type Position = (usize, i32);
 
+/// Receives the selected text that the user quotes in a reply.
+pub(super) type Quote = Rc<RefCell<Rc<dyn Fn(&str)>>>;
+
 struct Selection {
     leaves: Vec<gtk::Widget>,
     anchor: Position,
@@ -14,7 +17,7 @@ struct Selection {
     colors: (gdk::RGBA, gdk::RGBA),
 }
 
-pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
+pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box, quote: Quote) {
     let selection = Rc::new(RefCell::new(None::<Selection>));
     let pending = Rc::new(RefCell::new(None::<Selection>));
     // A press inside the selection may drag its text elsewhere instead of selecting again.
@@ -268,15 +271,27 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let copying = selection.clone();
+    let quoting = (selection.clone(), quote.clone());
     keys.connect_key_pressed(move |keys, key, _, modifiers| {
         let copy_modifier = if cfg!(target_os = "macos") {
             gdk::ModifierType::META_MASK
         } else {
             gdk::ModifierType::CONTROL_MASK
         };
-        if key != gdk::Key::c
-            || modifiers & gtk::accelerator_get_default_mod_mask() != copy_modifier
+        let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
+        // Primary+Shift+Q quotes the selection in the reply.
+        if matches!(key, gdk::Key::q | gdk::Key::Q)
+            && modifiers == copy_modifier | gdk::ModifierType::SHIFT_MASK
         {
+            return match selected_text(&quoting.0) {
+                Some(text) => {
+                    (quoting.1.borrow())(&text);
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            };
+        }
+        if key != gdk::Key::c || modifiers != copy_modifier {
             return glib::Propagation::Proceed;
         }
         match keys.widget() {
@@ -287,6 +302,7 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
     scroller.add_controller(keys);
     // The window's Copy shortcut runs before these keys reach the transcript; it
     // copies through this action, which any focused child can reach.
+    let quoted = selection.clone();
     let actions = gio::SimpleActionGroup::new();
     let action = gio::SimpleAction::new("copy", None);
     let target = scroller.downgrade();
@@ -302,7 +318,58 @@ pub(super) fn attach(scroller: &gtk::ScrolledWindow, history: &gtk::Box) {
         }
     });
     actions.add_action(&action);
+    let action = gio::SimpleAction::new("quote", None);
+    let quoting = quoted.clone();
+    let target = scroller.downgrade();
+    action.connect_activate(move |_, _| {
+        // A label's own selection, such as from a double-click, when nothing else is selected.
+        let text = selected_text(&quoting).or_else(|| {
+            let focus = target.upgrade()?.root()?.focus()?;
+            let label = focus.downcast_ref::<gtk::Label>()?;
+            let (start, end) = label.selection_bounds()?;
+            let text: String = label
+                .text()
+                .chars()
+                .skip(start.min(end) as usize)
+                .take(start.abs_diff(end) as usize)
+                .collect();
+            Some(text).filter(|text| !text.trim().is_empty())
+        });
+        if let Some(text) = text {
+            (quote.borrow())(&text);
+        }
+    });
+    actions.add_action(&action);
     scroller.insert_action_group("transcript", Some(&actions));
+    // A secondary click on selected text offers Copy and Quote in reply.
+    let menu = gio::Menu::new();
+    menu.append(Some("Copy"), Some("transcript.copy"));
+    menu.append(Some("Quote in Reply"), Some("transcript.quote"));
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_parent(scroller);
+    popover.set_has_arrow(false);
+    // A widget's own popover must leave with it.
+    let owned = popover.clone();
+    scroller.connect_destroy(move |_| owned.unparent());
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_SECONDARY);
+    let held = quoted;
+    click.connect_pressed(move |click, _, x, y| {
+        if selected_text(&held).is_some() {
+            click.set_state(gtk::EventSequenceState::Claimed);
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            popover.popup();
+        }
+    });
+    scroller.add_controller(click);
+}
+
+fn selected_text(selection: &RefCell<Option<Selection>>) -> Option<String> {
+    selection
+        .borrow()
+        .as_ref()
+        .map(Selection::text)
+        .filter(|text| !text.trim().is_empty())
 }
 
 /// Keeps selecting while the held pointer rests at the top or bottom edge.

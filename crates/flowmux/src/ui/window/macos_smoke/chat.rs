@@ -365,6 +365,25 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     }
     println!("MACOS_CHAT_CLIPBOARD_KEYS_OK");
 
+    // Selected text quotes into the reply.
+    let answer = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.is_selectable() && label.text() == "Answer text")
+    })
+    .and_downcast::<gtk::Label>()
+    .expect("answer label");
+    answer.grab_focus();
+    answer.select_region(0, 6);
+    assert!(answer.activate_action("transcript.quote", None).is_ok());
+    let buffer = composer.buffer();
+    assert_eq!(
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+        "> Answer\n\n"
+    );
+    buffer.set_text("");
+    println!("MACOS_CHAT_QUOTE_OK");
+
     // `@` lists the chat folder's files; choosing one puts its path in the draft.
     std::fs::write(root.join("mention-probe.md"), "").unwrap();
     composer.buffer().set_text("Read @mention-pro");

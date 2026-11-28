@@ -63,6 +63,7 @@ struct View {
     stop_agent: RefCell<Rc<StopAgent>>,
     rewind: RefCell<Rc<Rewind>>,
     retry: RefCell<Rc<Retry>>,
+    quote: selection::Quote,
     /// Whether the prompts offer Rewind to here now.
     rewindable: Cell<bool>,
     /// A running subagent's elapsed time counts up every second.
@@ -342,7 +343,8 @@ impl Transcript {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .overlay_scrolling(false)
             .build();
-        selection::attach(&scroller, &history);
+        let quote: selection::Quote = Rc::new(RefCell::new(Rc::new(|_: &str| {})));
+        selection::attach(&scroller, &history, quote.clone());
         let latest = gtk::Button::from_icon_name("go-bottom-symbolic");
         latest.add_css_class("circular");
         latest.set_tooltip_text(Some("Jump to latest"));
@@ -436,6 +438,7 @@ impl Transcript {
             stop_agent: RefCell::new(Rc::new(|_| {})),
             rewind: RefCell::new(Rc::new(|_| {})),
             retry: RefCell::new(Rc::new(|_| {})),
+            quote,
             rewindable: Cell::new(false),
             agent_clock: Cell::new(false),
         });
@@ -636,6 +639,11 @@ impl Transcript {
 
     pub fn set_respond(&self, callback: impl Fn(String, usize, Vec<String>) -> bool + 'static) {
         *self.view.respond.borrow_mut() = Rc::new(callback);
+    }
+
+    /// Receives the transcript's selected text when the user quotes it in a reply.
+    pub fn set_quote(&self, callback: impl Fn(&str) + 'static) {
+        *self.view.quote.borrow_mut() = Rc::new(callback);
     }
 
     pub fn set_retry(&self, callback: impl Fn(Message) + 'static) {
