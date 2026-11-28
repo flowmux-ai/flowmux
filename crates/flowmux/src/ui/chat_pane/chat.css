@@ -92,6 +92,10 @@ button.flowmux-chat-copy-message {
     padding: 0 3px;
 }
 
+.flowmux-chat-controls > menubutton > button {
+    font-weight: normal;
+}
+
 #flowmux-chat-send.text-button {
     padding: 0 10px;
 }
