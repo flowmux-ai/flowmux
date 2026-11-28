@@ -223,6 +223,14 @@ pub enum EditorNativeEditAction {
 pub enum EditorMessage {
     EditorReady,
     CloseTabRequested,
+    /// The user chose Add to Chat on a selection: the selected text, the file's path and
+    /// the selection's first and last lines, counted from one.
+    AddToChatRequested {
+        text: String,
+        path: String,
+        first_line: u32,
+        last_line: u32,
+    },
     ZoomChanged {
         zoom_percent: u16,
     },
@@ -418,6 +426,12 @@ fn validate_editor_message(message: &EditorMessage) -> Result<(), ProtocolError>
             Ok(())
         }
         EditorMessage::ZoomChanged { .. } => Err(ProtocolError::InvalidViewState),
+        EditorMessage::AddToChatRequested { text, path, .. } => {
+            if path.len() > MAX_SEARCH_PATH_BYTES || text.trim().is_empty() {
+                return Err(ProtocolError::InvalidNativeEditRequest);
+            }
+            validate_document_size(text)
+        }
         EditorMessage::NativeEditRequested { action, text } => match (action, text) {
             (EditorNativeEditAction::Copy, Some(text)) => validate_document_size(text),
             (EditorNativeEditAction::Paste, None) => Ok(()),
@@ -648,6 +662,32 @@ fn validate_search_path(value: &str) -> Result<(), ProtocolError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn add_to_chat_carries_the_selection_and_where_it_came_from() {
+        let message: EditorMessage = serde_json::from_str(
+            r#"{"type":"add_to_chat_requested","text":"fn main() {}","path":"src/main.rs","firstLine":3,"lastLine":5}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            message,
+            EditorMessage::AddToChatRequested {
+                text: "fn main() {}".into(),
+                path: "src/main.rs".into(),
+                first_line: 3,
+                last_line: 5,
+            }
+        );
+        assert!(validate_editor_message(&message).is_ok());
+        let empty = EditorMessage::AddToChatRequested {
+            text: "  ".into(),
+            path: "a.rs".into(),
+            first_line: 1,
+            last_line: 1,
+        };
+        assert!(validate_editor_message(&empty).is_err());
+    }
+
     use super::*;
 
     fn multilingual_document() -> DocumentPayload {

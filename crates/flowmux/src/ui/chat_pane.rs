@@ -1205,13 +1205,13 @@ impl ChatPane {
         self.ui.composer.grab_focus();
     }
 
-    /// Adds `text` from elsewhere, such as terminal output, to the message being written as
-    /// a code block.
-    pub fn add_snippet(&self, text: &str) {
+    /// Adds `block`, text from elsewhere such as terminal output in a code block, to the
+    /// message being written.
+    pub fn add_snippet(&self, block: &str) {
         let composer = &self.ui.composer;
         let buffer = composer.buffer();
         let mut caret = buffer.iter_at_mark(&buffer.get_insert());
-        let mut block = format!("```\n{}\n```\n", text.trim_end_matches('\n'));
+        let mut block = block.to_owned();
         if !caret.starts_line() {
             block.insert(0, '\n');
         }

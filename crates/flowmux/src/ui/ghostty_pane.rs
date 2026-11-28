@@ -1126,7 +1126,8 @@ impl GhosttyPane {
                         .or_else(|| cache_for_add.borrow().clone())
                         .filter(|text| !text.trim().is_empty());
                     if let Some(text) = text {
-                        (cb.borrow_mut())(id, text);
+                        let block = format!("```\n{}\n```\n", text.trim_end_matches('\n'));
+                        (cb.borrow_mut())(id, block);
                     }
                 });
                 v.append(&add);

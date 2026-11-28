@@ -427,6 +427,7 @@ impl EditorSession {
         match message {
             EditorMessage::EditorReady
             | EditorMessage::CloseTabRequested
+            | EditorMessage::AddToChatRequested { .. }
             | EditorMessage::ZoomChanged { .. }
             | EditorMessage::NativeEditRequested { .. }
             | EditorMessage::FocusDirectionRequested { .. }

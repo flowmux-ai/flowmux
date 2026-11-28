@@ -453,6 +453,32 @@ for (const action of sharedEditorActions) {
   editor.addAction(action);
 }
 
+// The selection goes to a chat of the workspace, with where it came from.
+editor.addAction({
+  id: "flowmux.addToChat",
+  label: "Add to Chat",
+  contextMenuGroupId: "9_cutcopypaste",
+  contextMenuOrder: 5,
+  precondition: "editorHasSelection",
+  run: (target) => {
+    const selection = target.getSelection();
+    const model = target.getModel();
+    const document = activeDocumentId === null ? undefined : documents.get(activeDocumentId);
+    if (selection === null || model === null || document === undefined || selection.isEmpty()) {
+      return;
+    }
+    postToHost({
+      protocolVersion: PROTOCOL_VERSION,
+      surfaceId,
+      type: "add_to_chat_requested",
+      text: model.getValueInRange(selection),
+      path: document.payload.relativePath,
+      firstLine: selection.startLineNumber,
+      lastLine: selection.endLineNumber,
+    });
+  },
+});
+
 window.flowmuxEditorHost = {
   receive(message: unknown): void {
     if (!isHostMessage(message)) {

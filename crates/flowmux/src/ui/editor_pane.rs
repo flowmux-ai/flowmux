@@ -64,10 +64,12 @@ impl EditorNavigationKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EditorPaneAction {
     Focus(EditorFocusDirection),
     CloseTab,
+    /// Text for a chat of the workspace, ready to put in its message.
+    AddToChat(String),
 }
 
 pub(super) type EditorPaneActionCallback =
@@ -1065,6 +1067,22 @@ pub(super) async fn handle_bridge_message(
             }
             EditorMessage::CloseTabRequested => {
                 pane_action = Some(EditorPaneAction::CloseTab);
+            }
+            EditorMessage::AddToChatRequested {
+                text,
+                path,
+                first_line,
+                last_line,
+            } => {
+                let lines = if first_line == last_line {
+                    format!("{path}:{first_line}")
+                } else {
+                    format!("{path}:{first_line}-{last_line}")
+                };
+                pane_action = Some(EditorPaneAction::AddToChat(format!(
+                    "`{lines}`\n```\n{}\n```\n",
+                    text.trim_end_matches('\n')
+                )));
             }
             EditorMessage::NativeEditRequested { action, text } => {
                 native_edit_action = Some(action);
