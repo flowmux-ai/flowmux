@@ -36,6 +36,12 @@ impl ChatPane {
         self.ui.handle(event);
     }
 
+    /// Opens the find bar as Primary+F does; native smoke checks only.
+    #[cfg(test)]
+    pub(crate) fn find_for_test(&self) -> bool {
+        self.ui.transcript.find()
+    }
+
     /// The context use the chat shows: (used, window) tokens.
     pub(crate) fn context_usage(&self) -> Option<(u64, u64)> {
         self.ui.context.usage()

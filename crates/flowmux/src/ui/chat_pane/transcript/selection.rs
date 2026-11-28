@@ -499,7 +499,7 @@ fn is_text(widget: &gtk::Widget) -> bool {
             .is_some_and(|view| !view.is_editable())
 }
 
-fn collect(widget: &gtk::Widget, leaves: &mut Vec<gtk::Widget>) {
+pub(super) fn collect(widget: &gtk::Widget, leaves: &mut Vec<gtk::Widget>) {
     if !widget.is_mapped() {
         return;
     }

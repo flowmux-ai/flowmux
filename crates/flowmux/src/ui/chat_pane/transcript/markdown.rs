@@ -331,6 +331,9 @@ pub(super) fn code(language: &str, code: &str) -> gtk::Box {
     let copy = copy_button("Copy code");
     let raw = code.to_owned();
     copy.connect_clicked(move |button| button.clipboard().set_text(&raw));
+    if language.eq_ignore_ascii_case("mermaid") {
+        toolbar.append(&diagram_button(code));
+    }
     toolbar.append(&copy);
     root.append(&toolbar);
     let view = gtk::TextView::builder()
@@ -351,6 +354,26 @@ pub(super) fn code(language: &str, code: &str) -> gtk::Box {
         .build();
     root.append(&scroller);
     root
+}
+
+/// Draws a Mermaid diagram in the Markdown viewer, which renders Mermaid.
+// ponytail: the chat does not draw diagrams itself; that needs a web view per diagram.
+fn diagram_button(code: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name("image-x-generic-symbolic");
+    button.add_css_class("flat");
+    button.set_tooltip_text(Some("Open diagram"));
+    button.update_property(&[gtk::accessible::Property::Label("Open diagram")]);
+    let document = format!("```mermaid\n{}\n```\n", code.trim_end());
+    button.connect_clicked(move |_| {
+        let path =
+            std::env::temp_dir().join(format!("flowmux-diagram-{}.md", uuid::Uuid::new_v4()));
+        let opened = std::fs::write(&path, &document)
+            .and_then(|()| crate::ui::file_browser::launch_markdown_viewer(&path));
+        if let Err(error) = opened {
+            tracing::warn!(%error, "unable to open the diagram");
+        }
+    });
+    button
 }
 
 #[cfg(all(test, not(target_os = "macos")))]

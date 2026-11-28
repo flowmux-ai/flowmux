@@ -12,6 +12,7 @@ use crate::ui::chat_runtime::{pasted_image_path, Change, Message, Prompt, TextKi
 use flowmux_state::chat_history::Record;
 
 mod agent_view;
+mod find;
 mod highlight;
 mod markdown;
 mod media;
@@ -34,6 +35,7 @@ pub(super) struct Transcript {
     pub root: gtk::Box,
     pub outline: gtk::MenuButton,
     view: Rc<View>,
+    find: Rc<find::Find>,
 }
 
 struct View {
@@ -720,10 +722,13 @@ impl Transcript {
             glib::Propagation::Stop
         });
         view.rail.add_controller(wheel);
+        let find = find::Find::new(&view);
+        overlay.add_overlay(&find.bar);
         Self {
             root,
             outline,
             view,
+            find,
         }
     }
 
@@ -1417,13 +1422,13 @@ impl Transcript {
         self.view.build_rail();
     }
 
-    /// Opens the conversation outline with its search, once there is a conversation.
+    /// Opens the find bar, once there is a conversation.
     pub fn find(&self) -> bool {
-        let outline = &self.view.outline;
-        if outline.is_visible() {
-            outline.popup();
+        let found = !self.view.turns.borrow().is_empty();
+        if found {
+            self.find.open();
         }
-        outline.is_visible()
+        found
     }
 
     /// Shows what the running turn read and wrote, beside its time.
