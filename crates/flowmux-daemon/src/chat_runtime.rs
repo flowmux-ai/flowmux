@@ -1169,14 +1169,27 @@ async fn register_prompt(
     questions: Vec<Question>,
     reply: Reply,
 ) -> Result<()> {
-    let id = wire_id.to_string();
     let prompt = Prompt {
-        id: id.clone(),
+        id: wire_id.to_string(),
         title: title.into(),
         detail: clip(detail, MAX_DETAIL),
         choices: labels.clone(),
         questions,
+        markdown: false,
     };
+    register(turn, events, wire_id, prompt, labels, reply).await
+}
+
+/// Waits for the user's answer to `prompt`, which `wire_id` answers on the wire.
+async fn register(
+    turn: &mut Turn,
+    events: &Sender<Event>,
+    wire_id: Value,
+    prompt: Prompt,
+    labels: Vec<String>,
+    reply: Reply,
+) -> Result<()> {
+    let id = prompt.id.clone();
     if turn.pending.contains_key(&id) {
         return Ok(());
     }

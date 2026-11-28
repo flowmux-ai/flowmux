@@ -398,15 +398,23 @@ pub(super) async fn frame(
             }
         }
         if name == "ExitPlanMode" {
-            let plan = str_at(&input, "plan").to_owned();
-            return register_prompt(
+            let labels: Vec<String> = vec!["Approve plan".into(), "Keep planning".into()];
+            // The plan is Markdown, shown as Claude wrote it.
+            let prompt = Prompt {
+                id: frame["request_id"].to_string(),
+                title: format!("Approve Claude's plan?{from}"),
+                detail: clip(str_at(&input, "plan"), MAX_DETAIL),
+                choices: labels.clone(),
+                questions: Vec::new(),
+                markdown: true,
+            };
+            let wire_id = frame["request_id"].clone();
+            return register(
                 turn,
                 events,
-                frame["request_id"].clone(),
-                &format!("Approve Claude's plan?{from}"),
-                &plan,
-                vec!["Approve plan".into(), "Keep planning".into()],
-                Vec::new(),
+                wire_id,
+                prompt,
+                labels,
                 Reply::Claude(input, None),
             )
             .await;
@@ -422,12 +430,13 @@ pub(super) async fn frame(
             choices.push(ALWAYS_ALLOW.into());
         }
         choices.push("Deny".into());
+        let detail = approval_detail(name, &input, request);
         return register_prompt(
             turn,
             events,
             frame["request_id"].clone(),
             &title,
-            &description,
+            &detail,
             choices,
             Vec::new(),
             Reply::Claude(input, rules),
@@ -662,6 +671,62 @@ fn todo_plan(input: &Value) -> Work {
 }
 
 /// The lines an Edit, MultiEdit or Write call takes out and puts in, as a diff.
+/// What a permission request asks, as a person reads it: the command, the file and its
+/// change, or the address, then why Claude asks and what it needs access to.
+fn approval_detail(tool: &str, input: &Value, request: &Value) -> String {
+    let mut parts = Vec::new();
+    let text = |key: &str| input[key].as_str().filter(|value| !value.trim().is_empty());
+    match tool {
+        "Bash" => {
+            if let Some(about) = text("description") {
+                parts.push(about.to_owned());
+            }
+            if let Some(command) = text("command") {
+                parts.push(format!("$ {command}"));
+            }
+        }
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
+            if let Some(path) = text("file_path").or_else(|| text("notebook_path")) {
+                parts.push(path.to_owned());
+            }
+            let diff = edit_diff(tool, input);
+            if !diff.trim().is_empty() {
+                parts.push(diff.trim_end().to_owned());
+            }
+        }
+        "WebFetch" => parts.extend(
+            text("url")
+                .into_iter()
+                .chain(text("prompt"))
+                .map(str::to_owned),
+        ),
+        "WebSearch" => parts.extend(text("query").map(str::to_owned)),
+        "Read" | "Glob" | "Grep" => parts.extend(
+            ["pattern", "file_path", "path"]
+                .iter()
+                .filter_map(|key| text(key))
+                .map(str::to_owned),
+        ),
+        _ => {}
+    }
+    if parts.is_empty() {
+        parts.push(serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()));
+    }
+    if let Some(reason) = request["decision_reason"]
+        .as_str()
+        .filter(|reason| !reason.is_empty())
+    {
+        parts.push(format!("Reason: {reason}"));
+    }
+    if let Some(path) = request["blocked_path"]
+        .as_str()
+        .filter(|path| !path.is_empty())
+    {
+        parts.push(format!("Needs access to: {path}"));
+    }
+    parts.join("\n\n")
+}
+
 fn edit_diff(tool: &str, input: &Value) -> String {
     let hunk = |old: &str, new: &str| {
         let mut diff = String::from("@@\n");
@@ -1665,6 +1730,38 @@ mod tests {
         assert!(shell.detail.contains("Command running in background"));
         assert!(session.background.is_empty() && session.agent_tasks.is_empty());
         assert!(!stop_agent(&mut wire, &session, "bg").await.unwrap());
+    }
+
+    #[test]
+    fn a_permission_request_reads_as_its_command_file_or_address() {
+        let bash = approval_detail(
+            "Bash",
+            &json!({"command":"rm -rf build","description":"Remove the build folder"}),
+            &json!({"decision_reason":"Not in the allow list","blocked_path":"/w/build"}),
+        );
+        assert_eq!(
+            bash,
+            "Remove the build folder\n\n$ rm -rf build\n\nReason: Not in the allow list\n\nNeeds access to: /w/build"
+        );
+        let edit = approval_detail(
+            "Edit",
+            &json!({"file_path":"/w/a.rs","old_string":"a","new_string":"b"}),
+            &json!({}),
+        );
+        assert!(edit.starts_with("/w/a.rs\n\n@@") && edit.contains("-a") && edit.contains("+b"));
+        assert_eq!(
+            approval_detail(
+                "WebFetch",
+                &json!({"url":"https://x.dev","prompt":"Read it"}),
+                &json!({})
+            ),
+            "https://x.dev\n\nRead it"
+        );
+        // Another tool shows its input, laid out.
+        assert_eq!(
+            approval_detail("mcp__db__query", &json!({"sql":"select 1"}), &json!({})),
+            "{\n  \"sql\": \"select 1\"\n}"
+        );
     }
 
     /// Claude's retries of a failed request and its compaction show as steps of the turn.

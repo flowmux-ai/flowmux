@@ -1077,14 +1077,19 @@ async fn request(
     };
     let mut labels = vec!["Deny".into()];
     let mut responses = vec![json!({"decision":"decline"})];
-    if allow
-        && !read_only
-        && detail.len() <= MAX_DETAIL
-        && (params["availableDecisions"].is_null()
-            || values(&params["availableDecisions"]).any(|choice| choice == "accept"))
-    {
+    // Older releases omit the decisions they take; they take all of these.
+    let offers = |decision: &str| {
+        params["availableDecisions"].is_null()
+            || values(&params["availableDecisions"]).any(|choice| choice == decision)
+    };
+    if allow && !read_only && detail.len() <= MAX_DETAIL && offers("accept") {
         labels.insert(0, "Allow once".into());
         responses.insert(0, json!({"decision":"accept"}));
+        // Codex stops asking about the same command or files for the rest of the session.
+        if offers("acceptForSession") {
+            labels.insert(1, "Allow for this session".into());
+            responses.insert(1, json!({"decision":"acceptForSession"}));
+        }
     }
     register_prompt(
         turn,
@@ -1119,6 +1124,54 @@ mod tests {
             "receiverThreadIds":["child"],"agentsStates":{}});
         let work = item_work(&wait, false).unwrap();
         assert_eq!((work.title.as_str(), work.failed), ("Agent · Wait", true));
+    }
+
+    /// A command approval offers to allow it for the session when Codex takes that.
+    #[tokio::test]
+    async fn a_command_can_be_allowed_for_the_session() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        let (events, received) = async_channel::unbounded();
+        let ask = |id: u64, decisions: Value| {
+            let mut params = json!({"threadId":"main","turnId":"t1","itemId":"exec",
+                "command":"cargo test","cwd":"/w"});
+            if !decisions.is_null() {
+                params["availableDecisions"] = decisions;
+            }
+            json!({"id":id,"method":"item/commandExecution/requestApproval","params":params})
+        };
+        for input in [ask(1, Value::Null), ask(2, json!(["accept", "decline"]))] {
+            session.active = Some(Turn {
+                remote_id: Some("t1".into()),
+                ..Turn::default()
+            });
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut choices = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Prompt(prompt) = event {
+                choices.push(prompt.choices);
+            }
+        }
+        assert_eq!(
+            choices,
+            [
+                vec!["Allow once", "Allow for this session", "Deny"],
+                vec!["Allow once", "Deny"],
+            ]
+        );
     }
 
     /// A request Codex retries shows until Codex goes on, and a compaction of its own shows.

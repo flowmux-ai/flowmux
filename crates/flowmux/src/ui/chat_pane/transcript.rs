@@ -1428,8 +1428,14 @@ impl Transcript {
         heading.add_css_class("heading");
         card.append(&heading);
         if !prompt.detail.is_empty() {
-            let detail = text_label(&prompt.detail);
-            detail.add_css_class("monospace");
+            // A plan reads as Markdown; a command or input keeps its exact text.
+            let detail: gtk::Widget = if prompt.markdown {
+                markdown::message(&prompt.detail, &self.view.base).upcast()
+            } else {
+                let detail = text_label(&prompt.detail);
+                detail.add_css_class("monospace");
+                detail.upcast()
+            };
             let scroller = gtk::ScrolledWindow::builder()
                 .child(&detail)
                 .max_content_height(180)
@@ -2809,6 +2815,7 @@ mod tests {
                 "Decline".into(),
             ],
             questions: Vec::new(),
+            markdown: false,
         });
         let mut changed = work("c", "File changes", false);
         changed.changes.push(Change {

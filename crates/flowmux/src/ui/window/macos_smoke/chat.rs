@@ -1235,6 +1235,39 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             images: Vec::new(),
         },
     });
+    // A plan to approve reads as Markdown, not as its source.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Prompt(
+        crate::ui::chat_runtime::Prompt {
+            id: "plan".into(),
+            title: "Approve Claude's plan?".into(),
+            detail: "## Plan\n\n- **Read** the parser\n- Fix the bug".into(),
+            choices: vec!["Approve plan".into(), "Keep planning".into()],
+            questions: Vec::new(),
+            markdown: true,
+        },
+    ));
+    let plan = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.text() == "Read the parser")
+    });
+    assert!(
+        plan.is_some(),
+        "the plan's list item reads without its Markdown"
+    );
+    assert!(find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.text().contains("**Read**"))
+    })
+    .is_none());
+    chat.handle_for_test(crate::ui::chat_runtime::Event::PromptResolved {
+        id: "plan".into(),
+        label: "Approve plan".into(),
+        answers: Vec::new(),
+    });
+    println!("MACOS_CHAT_PLAN_MARKDOWN_OK");
+
     // A question with several answers takes each chosen option, and shows what they mean.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Prompt(
         crate::ui::chat_runtime::Prompt {
@@ -1250,6 +1283,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 descriptions: vec!["Warm".into(), String::new()],
                 multiple: true,
             }],
+            markdown: false,
         },
     ));
     for option in ["Red", "Blue"] {
