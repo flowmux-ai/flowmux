@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use gtk::{gdk, glib, graphene, pango, prelude::*};
 
@@ -21,10 +22,10 @@ pub(super) struct Find {
     entry: gtk::SearchEntry,
     count: gtk::Label,
     view: Weak<View>,
-    // ponytail: matches are found when the words change; text that arrives later is found
-    // on the next search.
     matches: RefCell<Vec<Match>>,
     current: Cell<usize>,
+    /// A search again for text that arrived, once the text settles.
+    refresh: Cell<Option<glib::SourceId>>,
 }
 
 impl Find {
@@ -71,6 +72,7 @@ impl Find {
             view: Rc::downgrade(view),
             matches: RefCell::default(),
             current: Cell::new(0),
+            refresh: Cell::new(None),
         });
         let weak = Rc::downgrade(&find);
         find.entry.connect_search_changed(move |_| {
@@ -141,6 +143,45 @@ impl Find {
         }
     }
 
+    /// Finds the words again in text that arrived, keeping the current match and the
+    /// reader's place.
+    pub fn refresh_later(self: &Rc<Self>) {
+        if !self.bar.is_visible() || self.entry.text().is_empty() {
+            return;
+        }
+        if let Some(pending) = self.refresh.take() {
+            pending.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let pending = glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            let Some(find) = weak.upgrade() else { return };
+            find.refresh.set(None);
+            let Some(view) = find.view.upgrade() else {
+                return;
+            };
+            let current = find.current.get();
+            find.clear();
+            *find.matches.borrow_mut() = find.collect(&view);
+            let count = find.matches.borrow().len();
+            find.current.set(current.min(count.saturating_sub(1)));
+            find.show(&view, false);
+        });
+        self.refresh.set(Some(pending));
+    }
+
+    fn collect(&self, view: &View) -> Vec<Match> {
+        let query = lower(&self.entry.text());
+        let mut leaves = Vec::new();
+        selection::collect(view.history.upcast_ref(), &mut leaves);
+        let mut matches = Vec::new();
+        for leaf in leaves {
+            for (start, end) in occurrences(&leaf_text(&leaf), &query) {
+                matches.push((leaf.clone(), start, end));
+            }
+        }
+        matches
+    }
+
     fn search(&self) {
         self.clear();
         let Some(view) = self.view.upgrade() else {
@@ -162,14 +203,7 @@ impl Find {
         if let Some(index) = earliest {
             view.reveal(index);
         }
-        let mut leaves = Vec::new();
-        selection::collect(view.history.upcast_ref(), &mut leaves);
-        let mut matches = Vec::new();
-        for leaf in leaves {
-            for (start, end) in occurrences(&leaf_text(&leaf), &query) {
-                matches.push((leaf.clone(), start, end));
-            }
-        }
+        let matches = self.collect(&view);
         // The first match from where the reader is.
         let top = view.scroller.vadjustment().value();
         let current = matches
@@ -178,7 +212,7 @@ impl Find {
             .unwrap_or(0);
         *self.matches.borrow_mut() = matches;
         self.current.set(current);
-        self.show(&view);
+        self.show(&view, true);
     }
 
     fn step(&self, delta: isize) {
@@ -191,11 +225,11 @@ impl Find {
         }
         let current = (self.current.get() as isize + delta).rem_euclid(count as isize);
         self.current.set(current as usize);
-        self.show(&view);
+        self.show(&view, true);
     }
 
-    /// Marks every match, the current one apart, and scrolls to the current one.
-    fn show(&self, view: &View) {
+    /// Marks every match, the current one apart, and with `scroll` brings it into view.
+    fn show(&self, view: &View, scroll: bool) {
         let matches = self.matches.borrow();
         let current = self.current.get();
         self.count.set_label(&if matches.is_empty() {
@@ -217,7 +251,11 @@ impl Find {
                 .collect();
             paint(widget, &ranges);
         }
-        let Some(y) = matches.get(current).and_then(|found| y_of(view, found)) else {
+        let Some(y) = matches
+            .get(current)
+            .filter(|_| scroll)
+            .and_then(|found| y_of(view, found))
+        else {
             return;
         };
         let adjustment = view.scroller.vadjustment();

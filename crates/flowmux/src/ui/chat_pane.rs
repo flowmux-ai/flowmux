@@ -383,13 +383,14 @@ impl ChatPane {
         attach.set_tooltip_text(Some("Attach files"));
         attach.update_property(&[gtk::accessible::Property::Label("Attach files")]);
         controls.append(&attach);
-        // macOS Dictation types into the composer, as into any text field.
+        // macOS Dictation types into the composer, as into any text field. The button stays
+        // hidden until Dictation is reviewed again; see docs/agent-sessions.md.
         let dictate = gtk::Button::from_icon_name("audio-input-microphone-symbolic");
         dictate.add_css_class("flat");
         dictate.set_valign(gtk::Align::Center);
         dictate.set_tooltip_text(Some("Dictate"));
         dictate.update_property(&[gtk::accessible::Property::Label("Dictate")]);
-        dictate.set_visible(cfg!(target_os = "macos"));
+        dictate.set_visible(false);
         controls.append(&dictate);
         let working = gtk::Spinner::new();
         working.set_tooltip_text(Some("Working"));

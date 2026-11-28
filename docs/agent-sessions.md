@@ -347,6 +347,15 @@ operation. See the [design](agent-session-flow-design.md) and
 [validation record](agent-session-flow-validation.md) for tested provider versions
 and outstanding verification.
 
+## Chat tab features on hold
+
+Dictation in a chat tab is on hold. On macOS the composer can start the
+system's Dictation, which types what the user says into the message. The
+microphone button is hidden until the feature is reviewed again; the code that
+starts Dictation, its notice when Dictation is off in System Settings, and its
+native smoke check remain. Showing the button again in
+`crates/flowmux/src/ui/chat_pane.rs` turns the feature back on.
+
 ## History and limits
 
 Titles come from native titles or the first user message. The summary is a recent conversation excerpt, not a generated

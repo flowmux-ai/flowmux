@@ -67,12 +67,16 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     {
         let theme = gtk::IconTheme::for_display(&chat.root.display());
         for name in [
+            "audio-input-microphone-symbolic",
             "content-loading-symbolic",
             "document-edit-symbolic",
             "document-open-symbolic",
             "edit-copy-symbolic",
+            "edit-undo-symbolic",
             "go-bottom-symbolic",
             "go-up-symbolic",
+            "image-x-generic-symbolic",
+            "mail-attachment-symbolic",
             "mail-send-symbolic",
             "media-playback-stop-symbolic",
             "network-transmit-receive-symbolic",
@@ -482,6 +486,17 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     let first: usize = count.label().split(' ').next().unwrap().parse().unwrap();
     entry.emit_by_name::<()>("next-match", &[]);
     assert_eq!(count.label(), format!("{} of 3", first % 3 + 1));
+    // Text that arrives while the bar is open is found too, without moving the reader.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Text {
+        id: "answer".into(),
+        kind: crate::ui::chat_runtime::TextKind::Answer,
+        text: " An apple pie.".into(),
+        append: true,
+        parent: None,
+    });
+    chat.flush_for_test();
+    wait_until("the new match counted", || count.label().ends_with(" of 4")).await;
+    assert_eq!(count.label(), format!("{} of 4", first % 3 + 1));
     let answer = find(chat.root.upcast_ref(), &|widget| {
         widget
             .downcast_ref::<gtk::Label>()
@@ -783,12 +798,16 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     buffer.set_text("");
     println!("MACOS_CHAT_QUOTE_OK");
 
-    // Dictate sends macOS Dictation to the focused composer; a responder takes it there.
+    // Dictate sends macOS Dictation to the focused composer; a responder takes it there. The
+    // button is hidden until Dictation is reviewed again, and its code is kept working.
     let dictate = find(chat.root.upcast_ref(), &|widget| {
         widget.tooltip_text().as_deref() == Some("Dictate")
     })
     .expect("Dictate button");
-    assert!(dictate.is_visible());
+    assert!(
+        !dictate.get_visible(),
+        "the Dictate button is hidden for now"
+    );
     composer.grab_focus();
     let app =
         objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());

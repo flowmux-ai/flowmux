@@ -36,6 +36,13 @@ impl ChatPane {
         self.ui.handle(event);
     }
 
+    /// Draws text that arrived, as the chat does after each batch of events; native smoke
+    /// checks only.
+    #[cfg(test)]
+    pub(crate) fn flush_for_test(&self) {
+        self.ui.transcript.flush_text();
+    }
+
     /// Opens the find bar as Primary+F does; native smoke checks only.
     #[cfg(test)]
     pub(crate) fn find_for_test(&self) -> bool {

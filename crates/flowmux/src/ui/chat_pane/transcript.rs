@@ -27,6 +27,8 @@ type Rewind = dyn Fn(usize);
 type Retry = dyn Fn(Message);
 
 const PAGE: usize = 24;
+/// Rewind to here stays built but is not offered for now; Fork from here still is.
+const OFFER_REWIND: bool = false;
 const RAIL_LIMIT: usize = 20;
 // Narrower conversations keep their width for messages; the outline still navigates.
 const RAIL_MIN_WIDTH: i32 = 512;
@@ -768,7 +770,7 @@ impl Transcript {
     pub fn set_rewindable(&self, rewindable: bool) {
         if self.view.rewindable.replace(rewindable) != rewindable {
             for turn in self.view.turns.borrow().iter() {
-                turn.rewind.set_visible(rewindable);
+                turn.rewind.set_visible(rewindable && OFFER_REWIND);
                 turn.fork.set_visible(rewindable);
             }
         }
@@ -807,10 +809,10 @@ impl Transcript {
         rewind.update_property(&[gtk::accessible::Property::Label("Rewind to here")]);
         rewind.add_css_class("flat");
         rewind.set_valign(gtk::Align::Start);
-        rewind.set_visible(self.view.rewindable.get());
+        rewind.set_visible(self.view.rewindable.get() && OFFER_REWIND);
         let callback = self.view.rewind.clone();
         rewind.connect_clicked(move |_| (callback.borrow())(index));
-        let fork = gtk::Button::from_icon_name("edit-copy-symbolic");
+        let fork = gtk::Button::from_icon_name("vcs-branch-symbolic");
         fork.set_tooltip_text(Some("Fork from here"));
         fork.update_property(&[gtk::accessible::Property::Label("Fork from here")]);
         fork.add_css_class("flat");
@@ -1148,6 +1150,7 @@ impl Transcript {
             return;
         }
         let weak = Rc::downgrade(&self.view);
+        let find = Rc::downgrade(&self.find);
         glib::timeout_add_local_once(Duration::from_millis(32), move || {
             if let Some(view) = weak.upgrade() {
                 view.text_flush_scheduled.set(false);
@@ -1155,6 +1158,9 @@ impl Transcript {
                     turn.flush(false, &view.base);
                 }
                 view.schedule_adjustment();
+            }
+            if let Some(find) = find.upgrade() {
+                find.refresh_later();
             }
         });
     }
