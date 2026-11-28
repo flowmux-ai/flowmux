@@ -6,7 +6,7 @@ use comrak::{format_commonmark, parse_document, Arena, Options};
 use gtk::prelude::*;
 use std::path::Path;
 
-use super::{copy_button, highlight, label, text_label};
+use super::{copy_button, highlight, label, tex, text_label};
 
 #[derive(Default)]
 pub(super) struct Blocks(Vec<RenderedBlock>);
@@ -87,6 +87,8 @@ fn options() -> Options<'static> {
     options.extension.autolink = true;
     options.extension.table = true;
     options.extension.tasklist = true;
+    options.extension.math_dollars = true;
+    options.extension.math_code = true;
     options
 }
 
@@ -132,6 +134,11 @@ fn inline<'a>(node: &'a AstNode<'a>, depth: u16, keep_line_breaks: bool) -> Stri
                 escape(&code.literal)
             )
         }
+        // A formula on its own line stays on its own line.
+        NodeValue::Math(math) if math.display_math => {
+            format!("\n<i>{}</i>\n", escape(&tex::text(&math.literal)))
+        }
+        NodeValue::Math(math) => format!("<i>{}</i>", escape(&tex::text(&math.literal))),
         NodeValue::Strong => format!("<b>{}</b>", children()),
         NodeValue::Emph => format!("<i>{}</i>", children()),
         NodeValue::Strikethrough => format!("<s>{}</s>", children()),
@@ -187,7 +194,17 @@ fn block<'a>(
     match &node.data().value {
         NodeValue::CodeBlock(code_block) => {
             let language = code_block.info.split_whitespace().next().unwrap_or("");
-            box_.append(&code(language, &code_block.literal));
+            if language.eq_ignore_ascii_case("math") {
+                let formula = text_label("");
+                formula.set_markup(&format!(
+                    "<i>{}</i>",
+                    escape(&tex::text(&code_block.literal))
+                ));
+                formula.set_xalign(0.5);
+                box_.append(&formula);
+            } else {
+                box_.append(&code(language, &code_block.literal));
+            }
         }
         NodeValue::HtmlBlock(html) => box_.append(&text_label(&html.literal)),
         NodeValue::Table(table) => render_table(box_, node, table),

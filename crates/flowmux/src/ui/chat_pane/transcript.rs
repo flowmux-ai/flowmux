@@ -17,6 +17,7 @@ mod highlight;
 mod markdown;
 mod media;
 mod selection;
+mod tex;
 mod viewer;
 
 type OpenFile = dyn Fn(&str);
@@ -160,6 +161,8 @@ struct WorkRow {
     ran: Cell<Duration>,
     /// The parts a subagent row shows instead of raw detail.
     agent: Option<Box<AgentParts>>,
+    /// Stops a command that runs on in the background after its turn.
+    stop: gtk::Button,
 }
 
 struct AgentParts {
@@ -1211,7 +1214,19 @@ impl Transcript {
                 ] {
                     body.append(part);
                 }
-            } else {
+            }
+            let stop = gtk::Button::with_label("Stop");
+            stop.set_halign(gtk::Align::Start);
+            stop.set_tooltip_text(Some("Stop this background command"));
+            stop.set_action_name(Some("chat.stop-agent"));
+            stop.set_action_target_value(Some(&work.id.to_variant()));
+            stop.set_visible(false);
+            stop.connect_clicked(|button| {
+                button.set_sensitive(false);
+                button.set_label("Stopping…");
+            });
+            if agent.is_none() {
+                body.append(&stop);
                 body.append(&children);
                 body.append(&scroller);
             }
@@ -1246,6 +1261,7 @@ impl Transcript {
                     started: Instant::now(),
                     ran: Cell::new(Duration::ZERO),
                     agent,
+                    stop,
                 }),
             );
         }
@@ -1257,6 +1273,19 @@ impl Transcript {
         let run = row.run;
         let group = run.and_then(|index| turn.runs[index].group.clone());
         row.update(open, group.as_ref());
+        // A command still running after its turn ended runs in the background; it stays in
+        // sight, with Stop, although the turn's other steps fold away.
+        let background = row.agent.is_none() && row.work.running && turn.elapsed.is_some();
+        if background {
+            row.root.set_visible(true);
+            if let Some(group) = &group {
+                group.set_visible(true);
+            }
+        } else {
+            row.stop.set_sensitive(true);
+            row.stop.set_label("Stop");
+        }
+        row.stop.set_visible(background);
         let clock = row.agent.is_some() && row.work.running;
         if let Some(parts) = &row.agent {
             parts.update(&row.work, &self.view.base);
@@ -1498,6 +1527,7 @@ impl Transcript {
                             .as_ref()
                             .is_some_and(|agent| agent.background) => {}
                 Row::Work(work) if work.work.running => {
+                    work.stop.set_visible(false);
                     work.work.running = false;
                     work.work.changes.clear();
                     let group = work.run.and_then(|index| turn.runs[index].group.as_ref());

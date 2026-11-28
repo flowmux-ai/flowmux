@@ -296,6 +296,7 @@ async fn run(
                         parent: parent.clone(),
                     }),
                     Event::Work(work) => Some(Record::Work(work.clone())),
+                    Event::Output(_) => None,
                     // A message accepted in the instant before this arrived holds the turn; the
                     // runtime rejects it. End that message's turn now, so the agent's turn shows
                     // as its own and the chat restores the message for sending again.
