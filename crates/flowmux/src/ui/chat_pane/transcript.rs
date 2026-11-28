@@ -57,6 +57,8 @@ struct View {
     adjustment_scheduled: Cell<bool>,
     text_flush_scheduled: Cell<bool>,
     replaying: Cell<bool>,
+    /// Turns before this index are replayed hidden, and draw their text only when shown.
+    defer_below: Cell<usize>,
     rail_buttons: RefCell<Vec<(usize, gtk::Button)>>,
     open_file: RefCell<Rc<OpenFile>>,
     respond: RefCell<Rc<Respond>>,
@@ -90,6 +92,8 @@ struct Turn {
     runs: Vec<Run>,
     open_run: Option<usize>,
     explicit_open: Cell<Option<bool>>,
+    /// Replayed out of sight: its text is drawn once the turn is shown.
+    deferred: bool,
 }
 
 impl Turn {
@@ -432,6 +436,7 @@ impl Transcript {
             adjustment_scheduled: Cell::new(false),
             text_flush_scheduled: Cell::new(false),
             replaying: Cell::new(false),
+            defer_below: Cell::new(0),
             rail_buttons: RefCell::new(Vec::new()),
             open_file: RefCell::new(Rc::new(|_| {})),
             respond: RefCell::new(Rc::new(|_, _, _| false)),
@@ -737,6 +742,7 @@ impl Transcript {
             runs: Vec::new(),
             open_run: None,
             explicit_open: Cell::new(None),
+            deferred: index < self.view.defer_below.get(),
         });
         self.view.history.append(&root);
         if self.view.follow.get() {
@@ -786,8 +792,15 @@ impl Transcript {
         }
         self.view.first.set(0);
         self.view.follow.set(true);
+        self.view.jump_target.set(None);
         self.view.older.set_visible(false);
         self.view.replaying.set(true);
+        // Only the last page shows at first; earlier turns draw their text when shown.
+        let turns = records
+            .iter()
+            .filter(|record| matches!(record, Record::Begin { steer: false, .. }))
+            .count();
+        self.view.defer_below.set(turns.saturating_sub(PAGE));
         let mut active = false;
         for record in records {
             match record {
@@ -837,6 +850,7 @@ impl Transcript {
             self.finish("Interrupted", None, 0);
         }
         self.view.replaying.set(false);
+        self.view.defer_below.set(0);
         match running {
             Some(elapsed) if active => {
                 let mut turns = self.view.turns.borrow_mut();
@@ -1547,6 +1561,9 @@ impl Turn {
     }
 
     fn flush(&mut self, finished: bool, base: &std::path::Path) {
+        if self.deferred {
+            return;
+        }
         for row in self.rows.values_mut() {
             let Row::Text(text) = row else {
                 continue;
@@ -1908,8 +1925,11 @@ impl View {
         if index >= self.first.get() {
             return;
         }
-        let turns = self.turns.borrow();
-        for turn in &turns[index..self.first.get()] {
+        let mut turns = self.turns.borrow_mut();
+        for turn in &mut turns[index..self.first.get()] {
+            if std::mem::take(&mut turn.deferred) {
+                turn.flush(true, &self.base);
+            }
             turn.root.set_visible(true);
         }
         self.first.set(index);
@@ -2108,7 +2128,12 @@ impl View {
     }
 
     fn active_turn(&self, turns: &[Turn]) -> Option<usize> {
-        if let Some(target) = self.jump_target.get() {
+        // A jump's target outlives a replay that removed its turn; the rail has no button for it.
+        if let Some(target) = self
+            .jump_target
+            .get()
+            .filter(|target| *target < turns.len())
+        {
             return Some(target);
         }
         if self.follow.get() {
