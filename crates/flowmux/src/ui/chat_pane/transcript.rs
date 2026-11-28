@@ -272,40 +272,17 @@ impl Transcript {
         history.set_margin_end(24);
         history.set_margin_top(12);
         history.set_margin_bottom(12);
-        // A narrower chat scrolls the conversation instead of reflowing it. The
-        // composer's clamp follows text scaling, so the minimum follows it too.
-        let fit_minimum = {
-            let history = history.downgrade();
-            move || {
-                if let Some(history) = history.upgrade() {
-                    history.set_width_request(
-                        super::conversation_min_width_px()
-                            - history.margin_start()
-                            - history.margin_end(),
-                    );
-                }
-            }
-        };
-        fit_minimum();
-        if let Some(settings) = gtk::Settings::default() {
-            let handler = settings.connect_gtk_xft_dpi_notify(move |_| fit_minimum());
-            let handler = std::cell::Cell::new(Some(handler));
-            history.connect_destroy(move |_| {
-                if let Some(handler) = handler.take() {
-                    settings.disconnect(handler);
-                }
-            });
-        }
         let older = gtk::Button::with_label("Show earlier messages");
         older.set_halign(gtk::Align::Center);
         older.set_visible(false);
         history.append(&older);
-        // Wider panes widen the conversation; only the composer is clamped.
+        // The conversation follows the pane's width, so every answer wraps inside
+        // what is visible; only the composer is clamped.
         let scroller = gtk::ScrolledWindow::builder()
             .child(&history)
             .hexpand(true)
             .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .hscrollbar_policy(gtk::PolicyType::Never)
             .overlay_scrolling(false)
             .build();
         selection::attach(&scroller, &history);
@@ -544,6 +521,32 @@ impl Transcript {
             glib::Propagation::Stop
         });
         view.rail.add_controller(keys);
+        // The wheel over the rail steps the selected message instead of scrolling the rail.
+        let wheel = gtk::EventControllerScroll::new(
+            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+        );
+        let weak = Rc::downgrade(&view);
+        wheel.connect_scroll(move |_, _, dy| {
+            let Some(view) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let target = {
+                let turns = view.turns.borrow();
+                view.active_turn(&turns).and_then(|active| {
+                    let next = if dy > 0.0 {
+                        (active + 1).min(turns.len() - 1)
+                    } else {
+                        active.saturating_sub(1)
+                    };
+                    (next != active).then(|| (next, !turns[next].pending.is_empty()))
+                })
+            };
+            if let Some((index, pending)) = target {
+                view.jump(index, pending);
+            }
+            glib::Propagation::Stop
+        });
+        view.rail.add_controller(wheel);
         Self {
             root,
             outline,
@@ -1320,7 +1323,8 @@ impl WorkRow {
 
     fn update(&self, visible: bool, group: Option<&gtk::Expander>) {
         set_title(&self.root, &self.title());
-        self.detail.set_label(&self.work.detail);
+        // Tool output can hold NUL bytes, which GTK strings cannot.
+        self.detail.set_label(&self.work.detail.replace('\0', ""));
         self.root
             .set_visible(visible || self.work.failed || self.inside);
         if self.work.failed {
