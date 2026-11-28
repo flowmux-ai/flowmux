@@ -703,6 +703,10 @@ async fn request(
                     .map(|option| str_at(option, "label").to_owned())
                     .collect(),
                 secret: question["isSecret"] == true,
+                descriptions: values(&question["options"])
+                    .map(|option| str_at(option, "description").to_owned())
+                    .collect(),
+                multiple: false,
             })
             .collect();
         let ids = questions

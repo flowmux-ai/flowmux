@@ -884,6 +884,24 @@ async fn respond(
     let Some(label) = pending.labels.get(selected) else {
         return Ok(());
     };
+    // Skipping Claude's questions declines them; Claude goes on without the answers.
+    if label == SKIP {
+        if let Reply::ClaudeQuestions(..) = &pending.reply {
+            let response = json!({"behavior":"deny","message":"The user skipped the questions."});
+            wire.write(json!({"type":"control_response","response":{"subtype":"success","request_id":pending.wire_id,"response":response}})).await?;
+            let label = label.clone();
+            turn.pending.remove(&id);
+            return emit(
+                events,
+                Event::PromptResolved {
+                    id,
+                    label,
+                    answers: Vec::new(),
+                },
+            )
+            .await;
+        }
+    }
     let keys = match &pending.reply {
         Reply::CodexQuestions(keys) => Some(keys.len()),
         Reply::ClaudeQuestions(_, keys) => Some(keys.len()),
@@ -956,6 +974,8 @@ async fn respond(
 
 /// Allows a Claude request together with the rules Claude suggested for it.
 const ALWAYS_ALLOW: &str = "Always allow";
+/// Declines Claude's questions without answering them.
+const SKIP: &str = "Skip";
 
 async fn emit(events: &Sender<Event>, event: Event) -> Result<()> {
     events.send(event).await.map_err(|_| anyhow!("Chat closed"))

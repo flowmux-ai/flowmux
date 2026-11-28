@@ -67,6 +67,12 @@ pub struct Question {
     /// The answer is a secret, such as a password: typed hidden and never shown or saved.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
+    /// What each option means, beside its label; empty where the agent gave none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub descriptions: Vec<String>,
+    /// More than one option may be chosen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

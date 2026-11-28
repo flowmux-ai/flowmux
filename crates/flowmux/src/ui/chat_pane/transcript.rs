@@ -1203,21 +1203,40 @@ impl Transcript {
             input.set_placeholder_text(Some("Your answer"));
             // A secret is typed hidden.
             input.set_visibility(!question.secret);
-            if !question.options.is_empty() {
-                let mut labels = vec!["Choose an answer…"];
-                labels.extend(question.options.iter().map(String::as_str));
-                let choices = gtk::DropDown::from_strings(&labels);
-                let entry = input.clone();
-                choices.connect_selected_notify(move |choice| {
-                    if choice.selected() != 0 {
-                        if let Some(value) =
-                            choice.selected_item().and_downcast::<gtk::StringObject>()
-                        {
-                            entry.set_text(&value.string());
-                        }
-                    }
+            // Choosing options fills in the answer, which can still be typed over.
+            let mut group: Option<gtk::CheckButton> = None;
+            let toggles: Rc<RefCell<Vec<(gtk::CheckButton, String)>>> = Rc::default();
+            for (index, option) in question.options.iter().enumerate() {
+                let toggle = gtk::CheckButton::with_label(option);
+                if !question.multiple {
+                    toggle.set_group(group.as_ref());
+                    group.get_or_insert_with(|| toggle.clone());
+                }
+                let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                row.append(&toggle);
+                if let Some(description) = question
+                    .descriptions
+                    .get(index)
+                    .filter(|text| !text.is_empty())
+                {
+                    let note = label(description);
+                    note.add_css_class("dim-label");
+                    note.add_css_class("caption");
+                    note.set_margin_start(28);
+                    row.append(&note);
+                }
+                card.append(&row);
+                toggles.borrow_mut().push((toggle.clone(), option.clone()));
+                let (entry, toggles) = (input.clone(), toggles.clone());
+                toggle.connect_toggled(move |_| {
+                    let chosen: Vec<_> = toggles
+                        .borrow()
+                        .iter()
+                        .filter(|(toggle, _)| toggle.is_active())
+                        .map(|(_, option)| option.clone())
+                        .collect();
+                    entry.set_text(&chosen.join(", "));
                 });
-                card.append(&choices);
             }
             card.append(&input);
             inputs.push(input);
@@ -1235,12 +1254,17 @@ impl Transcript {
             let inputs = inputs.clone();
             let weak_actions = actions.downgrade();
             let respond = self.view.respond.borrow().clone();
+            let skips = title == "Skip";
             button.connect_clicked(move |_| {
                 let answers: Vec<_> = inputs
                     .iter()
                     .map(|input| input.text().to_string())
                     .collect();
-                if let Some(index) = answers.iter().position(|answer| answer.trim().is_empty()) {
+                if let Some(index) = answers
+                    .iter()
+                    .position(|answer| answer.trim().is_empty())
+                    .filter(|_| !skips)
+                {
                     inputs[index].grab_focus();
                     return;
                 }
