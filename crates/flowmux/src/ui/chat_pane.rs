@@ -26,6 +26,12 @@ use transcript::{label, Transcript};
 
 const MAX_QUEUED: usize = 32;
 
+thread_local! {
+    /// Forked chats waiting to connect, by chat, with the conversation each copies.
+    // ponytail: in memory only; a fork closed before it first connects starts afresh.
+    static FORKS: RefCell<std::collections::HashMap<SurfaceId, String>> = RefCell::default();
+}
+
 fn is_clear(message: &Message) -> bool {
     message.images.is_empty() && commands::parse(&message.text) == Some(("clear", ""))
 }
@@ -107,6 +113,7 @@ struct ChatUi {
     effort: Choices,
     plan: gtk::ToggleButton,
     end: gtk::Button,
+    fork: gtk::Button,
     details: gtk::MenuButton,
     settings_summary: gtk::Label,
     composer: gtk::TextView,
@@ -267,6 +274,11 @@ impl ChatPane {
             "Start over in this pane with the same agent and settings",
         ));
         options.append(&fresh);
+        let fork = gtk::Button::with_label("Fork conversation");
+        fork.set_tooltip_text(Some(
+            "Continue this conversation in a new tab; this one stays as it is",
+        ));
+        options.append(&fork);
         let end = gtk::Button::with_label("End session");
         end.add_css_class("destructive-action");
         options.append(&end);
@@ -364,6 +376,7 @@ impl ChatPane {
             effort,
             plan,
             end: end.clone(),
+            fork: fork.clone(),
             details,
             settings_summary,
             composer,
@@ -437,6 +450,13 @@ impl ChatPane {
                 ui.queue_paused.set(true);
                 ui.try_input(Input::End);
                 ui.refresh_queue();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        fork.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.details.popdown();
+                ui.fork_conversation();
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -1012,12 +1032,14 @@ impl ChatUi {
         self.connecting.set(true);
         self.status.set_label("Connecting…");
         self.notice.set_visible(false);
+        let fork_from = FORKS.with(|forks| forks.borrow_mut().remove(&self.history_id));
         let (tx, events) = runtime::hosted(
             runtime,
             self.history_id,
             provider,
             self.cwd.clone(),
             self.native_id.borrow().clone(),
+            fork_from,
         );
         self.listen(tx, events);
     }
@@ -1426,6 +1448,48 @@ impl ChatUi {
         self.composer.grab_focus();
     }
 
+    /// Opens a copy of this conversation in a new tab beside this one. The agent continues
+    /// the copy in a conversation of its own, so neither chat changes the other.
+    fn fork_conversation(&self) {
+        let (Some(provider), Some(from)) = (self.provider, self.native_id.borrow().clone()) else {
+            return;
+        };
+        let id = SurfaceId::new();
+        let copied = (|| -> Result<(), chat_history::Error> {
+            let mut store = chat_history::Store::open()?;
+            let mut records = store.load(self.history_id)?.records;
+            // Claude copies into a session ID chosen here; Codex reports the new thread's.
+            if provider == Provider::Claude {
+                records.push(chat_history::Record::Session {
+                    native_id: uuid::Uuid::new_v4().to_string(),
+                });
+            }
+            store.append(id, provider.name(), &self.cwd, &records)?;
+            store.save_settings(
+                id,
+                &Settings {
+                    confirmed_access: false,
+                    ..self.draft_settings()
+                },
+            )
+        })();
+        if let Err(error) = copied {
+            self.show_notice(&format!("Could not fork the conversation: {error}"));
+            return;
+        }
+        FORKS.with(|forks| forks.borrow_mut().insert(id, from));
+        (self.restart_cb.borrow_mut())(super::pane_terminal::ChatRestart {
+            pane: self.pane.get(),
+            history: id,
+            agent: provider.name().into(),
+            cwd: self.cwd.clone(),
+            catalog: self.catalog.borrow().clone(),
+            settings: self.draft_settings(),
+            carried: Default::default(),
+            fork: true,
+        });
+    }
+
     /// Replaces this chat with a new conversation; its history stays in Agent sessions.
     fn new_conversation(&self) {
         let Some(provider) = self.provider else {
@@ -1458,6 +1522,7 @@ impl ChatUi {
                 ..self.draft_settings()
             },
             carried: super::pane_terminal::Carried { queue, draft },
+            fork: false,
         };
         (self.restart_cb.borrow_mut())(restart);
     }
@@ -1538,6 +1603,11 @@ impl ChatUi {
         }
         self.plan.set_sensitive(ready);
         self.end.set_sensitive(self.commands.borrow().is_some());
+        // Claude and Codex copy a conversation natively; it needs a turn and no turn running.
+        let forks = matches!(self.provider, Some(Provider::Claude | Provider::Codex));
+        self.fork.set_visible(forks);
+        self.fork
+            .set_sensitive(forks && ready && !self.busy.get() && self.native_id.borrow().is_some());
         self.status
             .set_visible(self.connecting.get() || self.busy.get());
         let stop = self.stop_mode();

@@ -17,6 +17,9 @@ pub struct Launch {
     pub cwd: PathBuf,
     pub environment: Vec<(String, String)>,
     pub native_id: Option<String>,
+    /// The conversation this new chat forks; Claude copies it into `native_id`.
+    #[serde(default)]
+    pub fork_from: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -229,6 +232,7 @@ async fn run(
         cwd,
         environment,
         native_id,
+        fork_from,
     } = launch;
     let (commands, events, provider_task) = chat_runtime::start(
         &tokio::runtime::Handle::current(),
@@ -237,6 +241,7 @@ async fn run(
         cwd.clone(),
         environment,
         native_id,
+        fork_from,
     );
     let save = |store: &mut Store, state: &mut Snapshot, record| -> Result<(), String> {
         store

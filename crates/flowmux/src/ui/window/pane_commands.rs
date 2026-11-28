@@ -696,9 +696,17 @@ impl WindowController {
                 catalog,
                 settings,
                 carried,
+                fork,
             } => {
                 let controller = self.clone();
                 glib::spawn_future_local(async move {
+                    // A fork's copied history loads and connects like a reopened chat.
+                    if fork {
+                        controller
+                            .add_chat_surface(pane, agent, cwd, Some(history))
+                            .await;
+                        return;
+                    }
                     let previous = controller
                         .pane_registry
                         .borrow()

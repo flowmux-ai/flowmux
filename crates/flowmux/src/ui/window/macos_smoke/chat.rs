@@ -459,6 +459,9 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_LISTED_READY");
+    // ACP agents have no native fork, so the chat does not offer one.
+    assert!(find_button(chat.root.upcast_ref(), "Fork conversation")
+        .is_some_and(|fork| !fork.is_visible()));
 
     // A turn still running when the window attaches again keeps counting from its start.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {

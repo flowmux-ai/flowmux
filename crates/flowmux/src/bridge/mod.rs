@@ -471,6 +471,8 @@ pub enum GtkCommand {
         catalog: Box<flowmux_daemon::chat_runtime::Catalog>,
         settings: flowmux_daemon::chat_runtime::Settings,
         carried: Box<crate::ui::pane_terminal::Carried>,
+        /// Open `history`, a copy of the chat, in a new tab and keep the chat.
+        fork: bool,
     },
     NewBrowserSurface {
         pane: PaneId,
