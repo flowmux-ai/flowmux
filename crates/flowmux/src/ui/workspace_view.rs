@@ -4871,6 +4871,7 @@ fn build_panel(
 
             let on_focus_direction = callbacks.on_editor_focus_direction.clone();
             let on_close_surface = callbacks.on_close_surface.clone();
+            let on_add_to_chat = callbacks.on_add_to_chat.clone();
             let surface_id = surface.id;
             editor.connect_pane_action(move |pane, action| match action {
                 EditorPaneAction::Focus(direction) => {
@@ -4878,6 +4879,9 @@ fn build_panel(
                 }
                 EditorPaneAction::CloseTab => {
                     (on_close_surface.borrow_mut())(pane, surface_id);
+                }
+                EditorPaneAction::AddToChat(text) => {
+                    (on_add_to_chat.borrow_mut())(pane, text);
                 }
             });
 

@@ -709,7 +709,9 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             .to_string()
     };
     buffer.set_text("");
-    controller.add_to_chat(pane, "line one\nline two\n").await;
+    controller
+        .add_to_chat(pane, "```\nline one\nline two\n```\n")
+        .await;
     assert_eq!(written(), "```\nline one\nline two\n```\n");
     buffer.set_text("");
     assert!(chat.attach_path(&root.join("linked.rs")));
