@@ -670,7 +670,6 @@ fn todo_plan(input: &Value) -> Work {
     }
 }
 
-/// The lines an Edit, MultiEdit or Write call takes out and puts in, as a diff.
 /// What a permission request asks, as a person reads it: the command, the file and its
 /// change, or the address, then why Claude asks and what it needs access to.
 fn approval_detail(tool: &str, input: &Value, request: &Value) -> String {
@@ -727,6 +726,7 @@ fn approval_detail(tool: &str, input: &Value, request: &Value) -> String {
     parts.join("\n\n")
 }
 
+/// The lines an Edit, MultiEdit or Write call takes out and puts in, as a diff.
 fn edit_diff(tool: &str, input: &Value) -> String {
     let hunk = |old: &str, new: &str| {
         let mut diff = String::from("@@\n");

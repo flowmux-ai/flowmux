@@ -162,6 +162,49 @@ impl WindowController {
                 },
             ));
         }
+        // Chat tabs keep their status in the chat, not in the store.
+        let chats: Vec<_> = {
+            let registry = self.pane_registry.borrow();
+            registry
+                .chats
+                .iter()
+                .filter_map(|(&surface, chat)| {
+                    let workspace = *registry.surface_workspace.get(&surface)?;
+                    let pane = registry.pane_for_surface(surface)?;
+                    Some((workspace, pane, surface, chat.activity_presence()?))
+                })
+                .collect()
+        };
+        for (workspace, pane, surface, presence) in chats {
+            if !self.surfaces.borrow().contains_key(&workspace) {
+                continue;
+            }
+            let Some(state) = self.store.get_workspace_without_scrollback(workspace).await else {
+                continue;
+            };
+            let tab = self
+                .store
+                .surface_title(pane, surface)
+                .await
+                .unwrap_or_default();
+            targets.push((
+                workspace,
+                crate::ui::review_window::ReviewTarget {
+                    surface,
+                    name: presence.name.clone(),
+                    pid: None,
+                    session: None,
+                    ssh_instance: None,
+                    label: format!(
+                        "{} · {} / {} · {}",
+                        presence.name,
+                        state.display_title(),
+                        tab,
+                        presence.custom_status.as_deref().unwrap_or_default()
+                    ),
+                },
+            ));
+        }
         targets
     }
 
@@ -218,6 +261,46 @@ impl WindowController {
         self.clipboard_toast
             .show_with_message("Feedback sent to agent");
     }
+    /// Adds `text` selected in `pane` to a chat of the same workspace, preferring the chat
+    /// shown in the pane used most recently, and shows that chat.
+    pub(super) async fn add_to_chat(&self, pane: PaneId, text: &str) {
+        let target = {
+            let registry = self.pane_registry.borrow();
+            let workspace = registry.workspace_of_pane(pane);
+            let recent: Vec<PaneId> = workspace
+                .and_then(|workspace| self.focus_mru.borrow().get(&workspace).cloned())
+                .map(|queue| queue.into_iter().collect())
+                .unwrap_or_default();
+            let mut chats: Vec<_> = registry
+                .chats
+                .iter()
+                .filter(|(surface, _)| {
+                    registry.surface_workspace.get(surface).copied() == workspace
+                })
+                .filter_map(|(&surface, chat)| {
+                    let owner = registry.pane_for_surface(surface)?;
+                    let shown = registry.active_surface(owner) == Some(surface);
+                    let rank = recent.iter().position(|recent| *recent == owner);
+                    Some((
+                        (!shown, rank.unwrap_or(usize::MAX)),
+                        owner,
+                        surface,
+                        chat.clone(),
+                    ))
+                })
+                .collect();
+            chats.sort_by_key(|(rank, ..)| *rank);
+            workspace.zip(chats.into_iter().next())
+        };
+        let Some((workspace, (_, owner, surface, chat))) = target else {
+            self.clipboard_toast
+                .show_with_message("Open a chat in this workspace to add text to it.");
+            return;
+        };
+        self.open_activity_target(workspace, owner, surface).await;
+        chat.add_snippet(text);
+    }
+
     pub(super) async fn deliver_feedback(
         &self,
         workspace: WorkspaceId,
@@ -225,6 +308,26 @@ impl WindowController {
         prompt: &str,
         before_paste: impl FnOnce(),
     ) -> Result<(WorkspaceId, PaneId, SurfaceId), String> {
+        // A chat tab takes the request as a message, or queues it behind a running turn.
+        let chat = {
+            let registry = self.pane_registry.borrow();
+            registry.chats.get(&target.surface).cloned().map(|chat| {
+                (
+                    chat,
+                    registry.surface_workspace.get(&target.surface).copied(),
+                    registry.pane_for_surface(target.surface),
+                )
+            })
+        };
+        if let Some((chat, owner, pane)) = chat {
+            let pane = pane.ok_or("This chat tab is no longer available.")?;
+            if owner != Some(workspace) {
+                return Err("Choose an agent in this workspace.".into());
+            }
+            before_paste();
+            chat.control_send(prompt.to_owned())?;
+            return Ok((workspace, pane, target.surface));
+        }
         let located = self
             .store
             .located_agent_presence(target.surface)

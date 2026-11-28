@@ -1046,6 +1046,7 @@ impl GhosttyPane {
             let on_copy_text = callbacks.on_copy_surface_text.clone();
             let on_copy_session_id = callbacks.on_copy_surface_session_id.clone();
             let on_view_session_flow = callbacks.on_view_session_flow.clone();
+            let on_add_to_chat = callbacks.on_add_to_chat.clone();
             let on_fork_session = callbacks.on_fork_session.clone();
             let fork_session_key = callbacks.fork_session_key.clone();
             let open_fork_menu = fork_menu.clone();
@@ -1106,6 +1107,29 @@ impl GhosttyPane {
                     }
                 });
                 v.append(&copy);
+
+                // The selection goes into a chat of this workspace, as a code block.
+                let add = mk("Add to Chat");
+                let pop = popover.downgrade();
+                let term_for_add = term_widget.downgrade();
+                let cache_for_add = last_selection_for_menu.clone();
+                let cb = on_add_to_chat.clone();
+                add.connect_clicked(move |_| {
+                    if let Some(pop) = pop.upgrade() {
+                        pop.popdown();
+                    }
+                    let text = term_for_add
+                        .upgrade()
+                        .filter(|term| term.has_selection())
+                        .and_then(|term| term.text_selected(vte::Format::Text))
+                        .map(String::from)
+                        .or_else(|| cache_for_add.borrow().clone())
+                        .filter(|text| !text.trim().is_empty());
+                    if let Some(text) = text {
+                        (cb.borrow_mut())(id, text);
+                    }
+                });
+                v.append(&add);
 
                 let paste = mk("Paste");
                 let pop = popover.downgrade();

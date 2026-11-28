@@ -674,6 +674,25 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     assert!(step.is_some(), "the Read step offers its file");
     println!("MACOS_CHAT_FILE_REFERENCES_OK");
 
+    // Text selected elsewhere, such as terminal output, and a dropped file join the message.
+    let buffer = composer
+        .downcast_ref::<gtk::TextView>()
+        .expect("composer text")
+        .buffer();
+    let written = || {
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .to_string()
+    };
+    buffer.set_text("");
+    controller.add_to_chat(pane, "line one\nline two\n").await;
+    assert_eq!(written(), "```\nline one\nline two\n```\n");
+    buffer.set_text("");
+    assert!(chat.attach_path(&root.join("linked.rs")));
+    assert_eq!(written().trim(), "@linked.rs");
+    buffer.set_text("");
+    println!("MACOS_CHAT_ADD_TO_CHAT_OK");
+
     // A command that runs on after its turn can be stopped, and shows its output as it comes.
     let shell = |running: bool, detail: &str| flowmux_state::chat_history::Work {
         id: "shell".into(),
@@ -1704,6 +1723,36 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     });
     assert_eq!(steered.get(), 2);
     println!("MACOS_CHAT_RETRY_OK");
+
+    // Code Review and browser feedback can go to a chat tab, which takes it as a message.
+    let workspace = controller
+        .pane_registry
+        .borrow()
+        .workspace_of_pane(pane)
+        .expect("chat workspace");
+    let target = controller
+        .feedback_targets()
+        .await
+        .into_iter()
+        .find(|(owner, target)| *owner == workspace && target.surface == second)
+        .map(|(_, target)| target)
+        .expect("the chat is a feedback target");
+    assert!(target.label.starts_with("Gemini · "), "{}", target.label);
+    let delivered = controller
+        .deliver_feedback(workspace, &target, "Review feedback for the chat", || {})
+        .await;
+    assert_eq!(delivered, Ok((workspace, pane, second)));
+    wait_until("feedback reached the chat", || {
+        chat.queued() > 0
+            || find(chat.root.upcast_ref(), &|widget| {
+                widget
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.text() == "Review feedback for the chat")
+            })
+            .is_some()
+    })
+    .await;
+    println!("MACOS_CHAT_FEEDBACK_TARGET_OK");
 
     // End the session so neither the agent nor the Agent Host outlives the smoke;
     // closing a tab alone keeps its chat running in the Host.

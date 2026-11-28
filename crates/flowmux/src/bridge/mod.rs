@@ -687,6 +687,11 @@ pub enum GtkCommand {
         surface: SurfaceId,
         url: String,
     },
+    /// Adds text selected in `pane`, such as terminal output, to a chat of its workspace.
+    AddToChat {
+        pane: PaneId,
+        text: String,
+    },
     /// A chat's first message names its tab, unless the user named the tab. The chat is
     /// known by its history, since a chat can move to another tab.
     ChatTitled {

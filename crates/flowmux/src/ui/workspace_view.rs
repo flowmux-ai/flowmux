@@ -4036,6 +4036,7 @@ fn attach_pane_body_dnd(
     let committed_drop = callbacks.tab_drag_drop_committed.clone();
     let split_candidate = callbacks.tab_drag_split_candidate.clone();
     let is_ssh_pane = callbacks.is_ssh_pane.clone();
+    let attach_file_to_chat = callbacks.attach_file_to_chat.clone();
     drop_target.connect_drop(move |target, value, x, y| {
         let external = external_tab_drop(target.current_drop());
         let Some(frame) = target.widget() else {
@@ -4094,6 +4095,10 @@ fn attach_pane_body_dnd(
             PaneDndPayload::File(path) => {
                 if is_ssh_pane(pane_id) {
                     return false;
+                }
+                // A file dropped on a chat goes into its message rather than a new tab.
+                if attach_file_to_chat(pane_id, &path) {
+                    return true;
                 }
                 saw_drop_target.set(false);
                 committed_drop.set(false);
