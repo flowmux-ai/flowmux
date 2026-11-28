@@ -803,6 +803,24 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     assert_eq!(other_app.as_deref(), Some("Copied prompt"));
     println!("MACOS_CHAT_COPY_BUTTON_OK");
 
+    // The chat's agent session ID copies for use elsewhere, such as a terminal.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Session(
+        "0b6f1c9e-session".into(),
+    ));
+    find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Button>()
+            .is_some_and(|button| button.label().as_deref() == Some("Copy session ID"))
+    })
+    .and_downcast::<gtk::Button>()
+    .expect("Copy session ID button")
+    .emit_clicked();
+    wait_for_pasteboard("copied session ID on the pasteboard", |text| {
+        text == Some("0b6f1c9e-session")
+    })
+    .await;
+    println!("MACOS_CHAT_SESSION_ID_OK");
+
     // Cmd+C and Cmd+V run the window's Copy and Paste shortcuts before the chat
     // sees the keys; they must act on the chat, not on a hidden terminal.
     let window = &controller.window;
@@ -1444,6 +1462,17 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         agents == [(second, "Working".to_string())]
     })
     .await;
+    // The conversation's first message names its tab.
+    let mut title = None;
+    for _ in 0..50 {
+        title = controller.store.surface_title(pane, second).await;
+        if title.as_deref() == Some("First message") {
+            break;
+        }
+        glib::timeout_future(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(title.as_deref(), Some("First message"));
+    println!("MACOS_CHAT_TAB_NAME_OK");
 
     wait_until("spinner while the turn runs", || {
         working.is_mapped() && working.is_spinning()
@@ -1707,6 +1736,41 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_NEW_CONVERSATION_OK");
+
+    // Continue in a terminal opens the chat's session in a terminal tab of the same pane.
+    let before: Vec<_> = controller
+        .pane_registry
+        .borrow()
+        .terminals
+        .keys()
+        .copied()
+        .collect();
+    controller
+        .continue_chat_in_terminal(
+            pane,
+            "Gemini",
+            root.to_path_buf(),
+            "2f0c5c58-6f2e-4c8e-9a51-6f0f3b1d2a10".into(),
+        )
+        .await;
+    let opened: Vec<_> = controller
+        .pane_registry
+        .borrow()
+        .terminals
+        .keys()
+        .copied()
+        .filter(|surface| !before.contains(surface))
+        .collect();
+    assert_eq!(opened.len(), 1, "one terminal tab for the session");
+    assert_eq!(
+        controller
+            .pane_registry
+            .borrow()
+            .pane_for_surface(opened[0]),
+        Some(pane),
+        "the terminal opens beside the chat"
+    );
+    println!("MACOS_CHAT_CONTINUE_IN_TERMINAL_OK");
 }
 
 /// A native drag from the first to the last line of a prompt selects every line.

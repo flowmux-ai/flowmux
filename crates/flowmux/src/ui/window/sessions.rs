@@ -756,6 +756,12 @@ impl WindowController {
             SessionPanelAction::SelectChat { chat, generation } => {
                 self.select_chat_history(chat, generation)
             }
+            SessionPanelAction::ContinueChat {
+                pane,
+                agent,
+                cwd,
+                id,
+            } => self.continue_chat_in_terminal(pane, &agent, cwd, id).await,
             SessionPanelAction::OpenChat { chat, generation } => {
                 self.open_chat_history(chat, generation).await;
             }
@@ -1007,6 +1013,93 @@ impl WindowController {
         }
     }
 
+    /// Opens an ordinary terminal tab in `pane` at `cwd` and runs `line` in its shell.
+    async fn open_command_tab(
+        &self,
+        pane: PaneId,
+        cwd: &std::path::Path,
+        line: &str,
+    ) -> Result<std::io::Result<()>, String> {
+        let Some((workspace, surface)) = self
+            .store
+            // Keep the normal configured shell and prompt after the agent exits.
+            .add_terminal_surface_to_pane(pane, Some(cwd.to_path_buf()))
+            .await
+        else {
+            return Err("Cannot create a terminal tab for this session.".into());
+        };
+        #[cfg(target_os = "macos")]
+        self.pane_registry
+            .borrow_mut()
+            .pending_terminal_commands
+            .insert(surface, line.to_owned());
+        if let Err(error) = self
+            .attach_or_rerender_surface(workspace, pane, surface, None)
+            .await
+        {
+            #[cfg(target_os = "macos")]
+            self.pane_registry
+                .borrow_mut()
+                .pending_terminal_commands
+                .remove(&surface);
+            self.store.close_surface(pane, surface).await;
+            return Err(error);
+        }
+        let terminal = self.pane_registry.borrow().terminals.get(&surface).cloned();
+        let Some(terminal) = terminal else {
+            return Err("Cannot create a terminal tab for this session.".into());
+        };
+        #[cfg(not(target_os = "macos"))]
+        let started = terminal.write_input(format!("{line}\r").as_bytes());
+        #[cfg(target_os = "macos")]
+        let started: std::io::Result<()> = {
+            let _ = terminal;
+            Ok(())
+        };
+        Ok(started)
+    }
+
+    /// Ends a chat's connection and goes on with its agent session in a terminal tab of the
+    /// same pane, so one process at a time writes the session.
+    pub(super) async fn continue_chat_in_terminal(
+        &self,
+        pane: PaneId,
+        agent: &str,
+        cwd: PathBuf,
+        id: String,
+    ) {
+        let result = async {
+            let agent = SessionAgent::from_name(agent)
+                .ok_or("This agent cannot continue in a terminal.")?;
+            let session = HistorySession {
+                agent,
+                id,
+                title: String::new(),
+                summary: String::new(),
+                cwd,
+                modified: std::time::SystemTime::now(),
+                path: PathBuf::new(),
+            };
+            let target = SessionTarget {
+                agent,
+                focused: None,
+            };
+            let home = gtk::gio::spawn_blocking(move || session_home(&target))
+                .await
+                .map_err(|_| "The agent's home directory is unavailable.".to_string())??;
+            let line = native_session_line(&session, &home, false, false, false)?;
+            match self.open_command_tab(pane, &session.cwd, &line).await? {
+                Ok(()) => Ok(()),
+                Err(error) => Err(format!("Cannot start {}: {error}", agent.name())),
+            }
+        }
+        .await;
+        match result {
+            Ok(()) => self.focus_pane(pane),
+            Err(error) => self.clipboard_toast.show_with_message(&error),
+        }
+    }
+
     /// Start the native CLI in its own ordinary tab; never write into the existing agent.
     async fn resume_in_tab(
         &self,
@@ -1031,44 +1124,12 @@ impl WindowController {
                 return;
             }
         };
-        let Some((workspace, surface)) = self
-            .store
-            // Keep the normal configured shell and prompt after the agent exits.
-            .add_terminal_surface_to_pane(pane, Some(session.cwd.clone()))
-            .await
-        else {
-            status("Cannot create a terminal tab for this session.");
-            return;
-        };
-        #[cfg(target_os = "macos")]
-        self.pane_registry
-            .borrow_mut()
-            .pending_terminal_commands
-            .insert(surface, line.clone());
-        if let Err(error) = self
-            .attach_or_rerender_surface(workspace, pane, surface, None)
-            .await
-        {
-            #[cfg(target_os = "macos")]
-            self.pane_registry
-                .borrow_mut()
-                .pending_terminal_commands
-                .remove(&surface);
-            self.store.close_surface(pane, surface).await;
-            self.clipboard_toast.show_with_message(&error);
-            return;
-        }
-        let terminal = self.pane_registry.borrow().terminals.get(&surface).cloned();
-        let Some(terminal) = terminal else {
-            status("Cannot create a terminal tab for this session.");
-            return;
-        };
-        #[cfg(not(target_os = "macos"))]
-        let started = terminal.write_input(format!("{line}\r").as_bytes());
-        #[cfg(target_os = "macos")]
-        let started: std::io::Result<()> = {
-            let _ = terminal;
-            Ok(())
+        let started = match self.open_command_tab(pane, &session.cwd, &line).await {
+            Ok(started) => started,
+            Err(error) => {
+                status(&error);
+                return;
+            }
         };
         match started {
             Ok(()) => {

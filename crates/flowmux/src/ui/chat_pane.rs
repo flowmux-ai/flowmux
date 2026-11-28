@@ -165,6 +165,7 @@ struct ChatUi {
     updating_options: Cell<bool>,
     focus_cb: Rc<RefCell<dyn FnMut(PaneId)>>,
     restart_cb: Rc<RefCell<dyn FnMut(super::pane_terminal::ChatRestart)>>,
+    titled_cb: Rc<RefCell<dyn FnMut(PaneId, SurfaceId, String)>>,
     root: glib::WeakRef<gtk::Box>,
     status: gtk::Label,
     notice: gtk::Label,
@@ -346,6 +347,14 @@ impl ChatPane {
             "Continue this conversation in a new tab; this one stays as it is",
         ));
         options.append(&fork);
+        let copy_id = gtk::Button::with_label("Copy session ID");
+        copy_id.set_tooltip_text(Some("Copy the agent's ID for this conversation"));
+        options.append(&copy_id);
+        let terminal = gtk::Button::with_label("Continue in a terminal");
+        terminal.set_tooltip_text(Some(
+            "End this chat's connection and resume the conversation in a terminal tab",
+        ));
+        options.append(&terminal);
         let end = gtk::Button::with_label("End session");
         end.add_css_class("destructive-action");
         options.append(&end);
@@ -451,6 +460,7 @@ impl ChatPane {
             updating_options: Cell::new(false),
             focus_cb: callbacks.on_focus.clone(),
             restart_cb: callbacks.on_chat_restart.clone(),
+            titled_cb: callbacks.on_chat_titled.clone(),
             root: root.downgrade(),
             status,
             notice,
@@ -630,6 +640,38 @@ impl ChatPane {
                 ui.try_input(Input::End);
                 ui.refresh_queue();
             }
+        });
+        let weak = Rc::downgrade(&ui);
+        copy_id.connect_clicked(move |button| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.details.popdown();
+            let id = ui.native_id.borrow().clone();
+            match id {
+                Some(id) => {
+                    button.clipboard().set_text(&id);
+                    ui.show_notice("Copied the session ID.");
+                }
+                None => ui.show_notice("This chat has no agent session yet."),
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        let continued = callbacks.on_chat_continue_in_terminal.clone();
+        terminal.connect_clicked(move |_| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.details.popdown();
+            let (Some(agent), Some(id)) = (ui.provider, ui.native_id.borrow().clone()) else {
+                ui.show_notice("This chat has no agent session yet.");
+                return;
+            };
+            if ui.busy.get() {
+                ui.show_notice("Wait for the turn to end before continuing in a terminal.");
+                return;
+            }
+            // One process at a time writes the session: the chat lets go of it first.
+            ui.queue_paused.set(true);
+            ui.try_input(Input::End);
+            ui.refresh_queue();
+            (continued.borrow_mut())(ui.pane.get(), agent.name().into(), ui.cwd.clone(), id);
         });
         let weak = Rc::downgrade(&ui);
         fork.connect_clicked(move |_| {
@@ -1010,6 +1052,28 @@ impl ChatPane {
     pub fn grab_focus(&self) {
         self.ui.composer.grab_focus();
     }
+}
+
+/// A tab name from a conversation's first message: its first line, shortened. A command
+/// such as `/compact` names nothing.
+fn chat_title(text: &str) -> Option<String> {
+    const LONGEST: usize = 40;
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    if line.starts_with('/') {
+        return None;
+    }
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(if line.chars().count() > LONGEST {
+        // Cut between words when one ends near the limit.
+        let short: String = line.chars().take(LONGEST - 1).collect();
+        let short = match short.rfind(' ') {
+            Some(space) if space > LONGEST / 2 => &short[..space],
+            _ => short.as_str(),
+        };
+        format!("{}…", short.trim_end())
+    } else {
+        line
+    })
 }
 
 fn chat_file(cwd: &Path, name: &str) -> Option<PathBuf> {
@@ -2286,6 +2350,12 @@ impl ChatUi {
         *self.turn_settings.borrow_mut() = Some(settings);
         self.show_notice("");
         self.busy.set(true);
+        // A conversation's first message names its tab.
+        if self.transcript.turn_count() == 0 {
+            if let Some(title) = chat_title(&message.text) {
+                (self.titled_cb.borrow_mut())(self.pane.get(), self.history_id, title);
+            }
+        }
         *self.last_message.borrow_mut() = Some(message.clone());
         self.transcript.begin(message);
         self.status.set_label("Sending…");
@@ -3191,5 +3261,29 @@ mod tests {
         );
         assert!(chat.ui.queue_panel.is_visible());
         assert_eq!(minimum(), idle_width);
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::chat_title;
+
+    #[test]
+    fn the_first_message_names_the_tab() {
+        assert_eq!(
+            chat_title("  Fix the login bug  ").as_deref(),
+            Some("Fix the login bug")
+        );
+        assert_eq!(
+            chat_title("\n\nRefactor   the parser\nwith care").as_deref(),
+            Some("Refactor the parser")
+        );
+        let long = chat_title("Explain why the session restore drops the last pane after a crash");
+        assert_eq!(
+            long.as_deref(),
+            Some("Explain why the session restore drops…")
+        );
+        assert_eq!(chat_title("/compact"), None);
+        assert_eq!(chat_title("   "), None);
     }
 }

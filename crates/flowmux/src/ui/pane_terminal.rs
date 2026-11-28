@@ -126,6 +126,9 @@ pub struct PaneCallbacks {
     pub on_chat_restart: Rc<RefCell<dyn FnMut(ChatRestart)>>,
     /// Opens a file a chat links to, at its zero-based line when the link names one.
     pub on_chat_open_file: Rc<RefCell<dyn FnMut(PaneId, std::path::PathBuf, Option<u32>)>>,
+    /// Goes on with a chat's agent session in a terminal tab: agent, folder and session ID.
+    pub on_chat_continue_in_terminal:
+        Rc<RefCell<dyn FnMut(PaneId, String, std::path::PathBuf, String)>>,
     pub on_new_browser_surface: Rc<RefCell<dyn FnMut(PaneId)>>,
     /// Pane-local close tab.
     pub on_close_surface: Rc<RefCell<dyn FnMut(PaneId, SurfaceId)>>,
@@ -190,6 +193,8 @@ pub struct PaneCallbacks {
     pub on_browser_uri_changed: Rc<RefCell<dyn FnMut(PaneId, SurfaceId, String)>>,
     /// WebKit reported that a browser pane's page title changed.
     pub on_browser_title_changed: Rc<RefCell<dyn FnMut(PaneId, SurfaceId, String)>>,
+    /// Names a chat tab, known by its history, after its conversation's first message.
+    pub on_chat_titled: Rc<RefCell<dyn FnMut(PaneId, SurfaceId, String)>>,
     /// The terminal reported an OSC 0/2 window title, often emitted by programs
     /// such as vi, claude, codex, or tmux inside the shell. Empty titles are
     /// ignored by the caller.
@@ -258,6 +263,7 @@ impl PaneCallbacks {
             on_chat_activity_changed: Rc::new(RefCell::new(|_| {})),
             on_chat_restart: Rc::new(RefCell::new(|_| {})),
             on_chat_open_file: Rc::new(RefCell::new(|_, _, _| {})),
+            on_chat_continue_in_terminal: Rc::new(RefCell::new(|_, _, _, _| {})),
             on_new_browser_surface: Rc::new(RefCell::new(|_| {})),
             on_close_surface: Rc::new(RefCell::new(|_, _| {})),
             on_rename_surface: Rc::new(RefCell::new(|_, _| {})),
@@ -282,6 +288,7 @@ impl PaneCallbacks {
             on_browser_feedback: Rc::new(RefCell::new(|_, _| {})),
             on_browser_uri_changed: Rc::new(RefCell::new(|_, _, _| {})),
             on_browser_title_changed: Rc::new(RefCell::new(|_, _, _| {})),
+            on_chat_titled: Rc::new(RefCell::new(|_, _, _| {})),
             on_terminal_title_changed: Rc::new(RefCell::new(|_, _, _| {})),
             on_terminal_contents_changed: Rc::new(RefCell::new(|_| {})),
             read_options: Rc::new(flowmux_config::options::Options::default),
