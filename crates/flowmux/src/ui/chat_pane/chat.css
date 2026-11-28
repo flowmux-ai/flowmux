@@ -82,6 +82,12 @@ button.flowmux-chat-copy-message {
     border-color: @accent_bg_color;
 }
 
+.flowmux-chat-input:drop(active) {
+    border-color: @accent_bg_color;
+    background: alpha(@accent_bg_color, 0.08);
+    box-shadow: none;
+}
+
 .flowmux-chat-controls {
     padding: 0 10px 5px;
 }

@@ -189,7 +189,6 @@ pub(super) fn hosted(
     provider: Provider,
     cwd: PathBuf,
     native_id: Option<String>,
-    start: bool,
 ) -> (async_channel::Sender<Input>, async_channel::Receiver<Event>) {
     use flowmux_daemon::agent_host::chat::{Launch, Request, Response};
     use flowmux_ipc::agent_host::{ClientRole, HostClient, HostRequest, HostResponse};
@@ -212,43 +211,35 @@ pub(super) fn hosted(
         let output = output.clone();
         async move {
             let socket = flowmux_config::paths::agent_host_socket();
-            let client = if start {
-                match flowmux_cli::agent_host::connect_for_launch(&socket).await {
-                    Ok(client) => client,
-                    // macOS checks a newly installed Host before it first runs, which can
-                    // outlast the wait a terminal launch allows before it falls back to a
-                    // tab. A chat has no fallback: keep waiting for the Host it started.
-                    Err(error)
-                        if error
-                            .downcast_ref::<flowmux_cli::agent_host::LaunchNotStarted>()
-                            .is_some() =>
-                    {
-                        let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
-                        loop {
-                            if let Ok(Ok(client)) = tokio::time::timeout(
-                                Duration::from_secs(1),
-                                HostClient::connect(&socket, ClientRole::Relay),
-                            )
-                            .await
-                            {
-                                break client;
-                            }
-                            if tokio::time::Instant::now() >= deadline {
-                                return Err(error);
-                            }
-                            tokio::time::sleep(Duration::from_millis(250)).await;
+            let client = match flowmux_cli::agent_host::connect_for_launch(&socket).await {
+                Ok(client) => client,
+                // macOS checks a newly installed Host before it first runs, which can
+                // outlast the wait a terminal launch allows before it falls back to a
+                // tab. A chat has no fallback: keep waiting for the Host it started.
+                Err(error)
+                    if error
+                        .downcast_ref::<flowmux_cli::agent_host::LaunchNotStarted>()
+                        .is_some() =>
+                {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+                    loop {
+                        if let Ok(Ok(client)) = tokio::time::timeout(
+                            Duration::from_secs(1),
+                            HostClient::connect(&socket, ClientRole::Relay),
+                        )
+                        .await
+                        {
+                            break client;
                         }
+                        if tokio::time::Instant::now() >= deadline {
+                            return Err(error);
+                        }
+                        tokio::time::sleep(Duration::from_millis(250)).await;
                     }
-                    Err(error) => return Err(error),
                 }
-            } else {
-                if !socket.exists() {
-                    output.send(Event::Detached).await?;
-                    return Ok(());
-                }
-                HostClient::connect(&socket, ClientRole::Relay).await?
+                Err(error) => return Err(error),
             };
-            let mut launch = start.then(|| Launch {
+            let mut launch = Some(Launch {
                 provider,
                 program: executable(provider).unwrap_or_default(),
                 cwd,

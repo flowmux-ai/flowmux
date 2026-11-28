@@ -23,7 +23,7 @@ const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PER_TURN: usize = 20;
 pub const MAX_PASTED_IMAGES: usize = 4;
 // Leave space for base64 and other prompt fields in an 8 MiB provider frame.
-const MAX_PASTED_BYTES: u64 = 5 * 1024 * 1024;
+pub const MAX_PASTED_BYTES: u64 = 5 * 1024 * 1024;
 
 pub fn save_pasted_image(png: &[u8]) -> Result<String> {
     ensure!(

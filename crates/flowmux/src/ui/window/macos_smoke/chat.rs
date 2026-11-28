@@ -10,7 +10,7 @@ for line in sys.stdin:
     message = json.loads(line)
     if "id" not in message or "method" not in message or message["method"] == "session/prompt":
         continue
-    result = {"initialize": {"protocolVersion": 1}, "session/new": {"sessionId": "smoke"}}.get(message["method"])
+    result = {"initialize": {"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": True}}}, "session/new": {"sessionId": "smoke"}}.get(message["method"])
     reply = {"jsonrpc": "2.0", "id": message["id"]}
     if result is None:
         reply["error"] = {"code": -32601, "message": "unsupported"}
@@ -169,6 +169,23 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         composer.width()
     );
     println!("MACOS_CHAT_WIDE_CONVERSATION_OK");
+
+    // Long text grows the composer upward to a third of the chat's height, then scrolls.
+    let editor = composer.parent().expect("composer scroller");
+    let short = editor.height();
+    let buffer = composer.downcast_ref::<gtk::TextView>().unwrap().buffer();
+    buffer.set_text(&"Long line\n".repeat(80));
+    wait_until("composer grows", || editor.height() > short * 3).await;
+    let third = chat.root.height() / 3;
+    assert!(
+        editor.height() <= third + 2 && editor.height() > third - 40,
+        "composer {} in a chat of {}",
+        editor.height(),
+        chat.root.height()
+    );
+    buffer.set_text("");
+    wait_until("composer shrinks", || editor.height() == short).await;
+    println!("MACOS_CHAT_COMPOSER_GROWTH_OK");
 
     // A narrow chat wraps every answer inside what is visible instead of
     // scrolling the conversation sideways and cutting its lines off.
@@ -338,6 +355,55 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         set_pasteboard_text(&text);
     }
     println!("MACOS_CHAT_CLIPBOARD_KEYS_OK");
+    // A copied or dropped image file attaches as an image, not as its path or icon.
+    let png = root.join("chat-attach.png");
+    image::RgbaImage::from_pixel(8, 6, image::Rgba([10, 20, 30, 255]))
+        .save(&png)
+        .unwrap();
+    let files = gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path(&png)]).to_value();
+    let chips = || {
+        let count = std::cell::Cell::new(0);
+        let _ = find(chat.root.upcast_ref(), &|widget| {
+            count.set(count.get() + usize::from(widget.has_css_class("flowmux-chat-paste")));
+            false
+        });
+        count.get()
+    };
+    composer
+        .clipboard()
+        .set_content(Some(&gtk::gdk::ContentProvider::for_value(&files)))
+        .unwrap();
+    composer.grab_focus();
+    gtk::gio::prelude::ActionGroupExt::activate_action(window, "paste", None);
+    wait_until("copied image file attaches", || chips() == 1).await;
+    let input = find(chat.root.upcast_ref(), &|widget| {
+        widget.has_css_class("flowmux-chat-input")
+    })
+    .expect("chat input");
+    let controllers = input.observe_controllers();
+    let drop = (0..controllers.n_items())
+        .find_map(|index| controllers.item(index).and_downcast::<gtk::DropTarget>())
+        .expect("chat input drop target");
+    assert!(drop.emit_by_name::<bool>(
+        "drop",
+        &[&gtk::glib::BoxedValue(files.clone()), &0.0f64, &0.0f64]
+    ));
+    wait_until("dropped image file attaches", || chips() == 2).await;
+    let text = gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path(root.join("notes.txt"))]);
+    assert!(!drop.emit_by_name::<bool>(
+        "drop",
+        &[&gtk::glib::BoxedValue(text.to_value()), &0.0f64, &0.0f64],
+    ));
+    assert_eq!(chips(), 2);
+    while let Some(remove) = find(chat.root.upcast_ref(), &|widget| {
+        widget.is::<gtk::Button>()
+            && widget
+                .parent()
+                .is_some_and(|parent| parent.has_css_class("flowmux-chat-paste"))
+    }) {
+        remove.downcast::<gtk::Button>().unwrap().emit_clicked();
+    }
+    println!("MACOS_CHAT_IMAGE_ATTACH_OK");
     multiline_drag(
         controller,
         &chat,
@@ -428,6 +494,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         agents == [(second, "Working".to_string())]
     })
     .await;
+
     wait_until("spinner while the turn runs", || {
         working.is_mapped() && working.is_spinning()
     })
