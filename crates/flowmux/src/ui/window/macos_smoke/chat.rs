@@ -662,6 +662,21 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .expect("Show earlier messages")
         .emit_clicked();
     wait_until("earlier answer drawn", || drawn("Earlier answer 0")).await;
+    // Back at the latest page, the earlier turns let go of their text, and draw it once shown.
+    find(chat.root.upcast_ref(), &|widget| {
+        widget.tooltip_text().as_deref() == Some("Jump to latest")
+    })
+    .and_downcast::<gtk::Button>()
+    .expect("Jump to latest")
+    .emit_clicked();
+    wait_until("earlier text let go", || {
+        !drawn("Earlier answer 0") && drawn("Earlier answer 29")
+    })
+    .await;
+    find_button(chat.root.upcast_ref(), "Show earlier messages")
+        .expect("Show earlier messages")
+        .emit_clicked();
+    wait_until("earlier answer drawn again", || drawn("Earlier answer 0")).await;
     println!("MACOS_CHAT_SHOW_EARLIER_OK");
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: Vec::new(),
