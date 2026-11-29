@@ -5,7 +5,8 @@ use std::cell::{Cell, RefCell};
 use anyhow::{anyhow, ensure, Context, Result};
 use gtk::{gdk, gio, prelude::*};
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Content {
     Text(String),
     Image(String),
