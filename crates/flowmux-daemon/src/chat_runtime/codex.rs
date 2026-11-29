@@ -192,6 +192,30 @@ pub(super) async fn send(
                 )
                 .await;
         }
+        Some((Run::Goal, args)) => {
+            let thread = &session.key;
+            // The user asks for each change, so Codex may act on it.
+            let (method, params) = match args {
+                "" => ("thread/goal/get", json!({"threadId":thread})),
+                "clear" => (
+                    "thread/goal/clear",
+                    json!({"threadId":thread,"origin":"user"}),
+                ),
+                "pause" => (
+                    "thread/goal/set",
+                    json!({"threadId":thread,"status":"paused","origin":"user"}),
+                ),
+                "resume" => (
+                    "thread/goal/set",
+                    json!({"threadId":thread,"status":"active","origin":"user"}),
+                ),
+                objective => (
+                    "thread/goal/set",
+                    json!({"threadId":thread,"objective":objective,"status":"active","origin":"user"}),
+                ),
+            };
+            return wire.request(method, params).await;
+        }
         None => {}
     }
     let (sandbox, approval) = turn_settings(settings, cwd);
@@ -359,6 +383,44 @@ pub(super) async fn frame(
         }
         return Ok(());
     }
+    if matches!(method, "thread/goal/updated" | "thread/goal/cleared") {
+        if params["threadId"].as_str() == Some(session.key.as_str()) {
+            let line = if method == "thread/goal/cleared" {
+                session.goal = None;
+                "Goal cleared.".to_owned()
+            } else {
+                session.goal = Some(clip(str_at(&params["goal"], "objective"), 200));
+                goal_line(&params["goal"])
+            };
+            emit(events, Event::Notice(line)).await?;
+        }
+        return Ok(());
+    }
+    // With a goal set, Codex begins turns of its own until the goal is met.
+    if method == "turn/started"
+        && session.active.is_none()
+        && params["threadId"].as_str() == Some(session.key.as_str())
+    {
+        session.active = Some(Turn {
+            remote_id: params["turn"]["id"].as_str().map(str::to_owned),
+            own: true,
+            ..Turn::default()
+        });
+        let text = match &session.goal {
+            Some(goal) => format!("Codex continues toward the goal: {goal}"),
+            None => "Codex began a turn of its own.".into(),
+        };
+        return emit(
+            events,
+            Event::Began {
+                message: Message {
+                    text,
+                    images: Vec::new(),
+                },
+            },
+        )
+        .await;
+    }
     let Some(turn) = session.active.as_mut().filter(|_| relevant) else {
         if !method.is_empty() && frame.get("id").is_some() {
             wire.unsupported(&frame["id"]).await?;
@@ -374,6 +436,32 @@ pub(super) async fn frame(
                     return emit(events, Event::Rejected(error.to_string())).await;
                 }
             };
+            // A goal command's turn is Codex's answer about the goal; turns toward it follow.
+            if turn.goal {
+                let text = match result.get("goal") {
+                    Some(Value::Null) => "This conversation has no goal.".to_owned(),
+                    Some(goal) => {
+                        session.goal = Some(clip(str_at(goal, "objective"), 200));
+                        goal_line(goal)
+                    }
+                    None => {
+                        session.goal = None;
+                        "Goal cleared.".to_owned()
+                    }
+                };
+                emit(
+                    events,
+                    Event::Text {
+                        id: format!("goal:{}", frame["id"]),
+                        kind: TextKind::Answer,
+                        text,
+                        append: false,
+                        parent: None,
+                    },
+                )
+                .await?;
+                return settle(session, events, "Completed", None).await;
+            }
             turn.remote_id = result["turn"]["id"]
                 .as_str()
                 .map(str::to_owned)
@@ -453,6 +541,31 @@ pub(super) async fn frame(
             let row = status_row(id, title, true);
             turn.retry = Some(row.clone());
             emit(events, Event::Work(row)).await?;
+        }
+        // A command's output as it runs; its row saves the whole output once it ends.
+        "item/commandExecution/outputDelta" => {
+            let id = str_at(params, "itemId");
+            let Some(work) = turn.work.get(id).filter(|work| work.running) else {
+                return Ok(());
+            };
+            let (output, shown) = turn.output.entry(id.into()).or_default();
+            output.push_str(str_at(params, "delta"));
+            if output.len() > LIVE_OUTPUT * 2 {
+                let mut cut = output.len() - LIVE_OUTPUT;
+                while !output.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                output.drain(..cut);
+            }
+            // A chatty command shows a few times a second, not once a line.
+            let now = tokio::time::Instant::now();
+            if shown.is_some_and(|at| now - at < std::time::Duration::from_millis(250)) {
+                return Ok(());
+            }
+            *shown = Some(now);
+            let mut row = work.clone();
+            row.detail = format!("{}\n{}", row.detail.trim_end(), live_tail(output));
+            emit(events, Event::Output(row)).await?;
         }
         "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" | "item/plan/delta" => {
             let id = str_at(params, "itemId");
@@ -875,6 +988,44 @@ async fn child(
     emit(events, Event::Work(update)).await
 }
 
+/// A goal as one line: its state, objective and what it has taken so far.
+fn goal_line(goal: &Value) -> String {
+    let status = match str_at(goal, "status") {
+        "active" => "Active",
+        "paused" => "Paused",
+        "blocked" => "Blocked",
+        "usageLimited" => "Stopped at the usage limit",
+        "budgetLimited" => "Stopped at its token budget",
+        "complete" => "Complete",
+        other => other,
+    };
+    let mut line = format!("Goal · {status} · {}", clip(str_at(goal, "objective"), 200));
+    if let Some(tokens) = goal["tokensUsed"].as_u64().filter(|tokens| *tokens > 0) {
+        line.push_str(&format!(" · {tokens} tokens"));
+    }
+    if let Some(seconds) = goal["timeUsedSeconds"]
+        .as_u64()
+        .filter(|seconds| *seconds > 0)
+    {
+        line.push_str(&format!(" · {}m {}s", seconds / 60, seconds % 60));
+    }
+    line
+}
+
+/// How much of a running command's latest output its row shows.
+const LIVE_OUTPUT: usize = 4096;
+
+/// The last whole lines of `output`, as much as a running row shows.
+fn live_tail(output: &str) -> &str {
+    let start = output.len().saturating_sub(LIVE_OUTPUT);
+    let tail = &output[output.ceil_char_boundary(start)..];
+    match (start > 0, tail.find('\n')) {
+        (true, Some(line)) => &tail[line + 1..],
+        _ => tail,
+    }
+    .trim_end()
+}
+
 fn item_work(item: &Value, running: bool) -> Option<Work> {
     let name = str_at(item, "type");
     let failed = matches!(str_at(item, "status"), "failed" | "declined" | "cancelled")
@@ -1230,6 +1381,130 @@ mod tests {
                 vec!["Allow once", "Deny"],
             ]
         );
+    }
+
+    /// A goal command answers with the goal, and the turns Codex begins toward it show as its
+    /// own turns.
+    #[tokio::test]
+    async fn a_goal_is_set_and_codex_works_toward_it_in_turns_of_its_own() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            request: Some(5),
+            goal: true,
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        let goal = json!({"threadId":"main","objective":"Ship the parser","status":"active",
+            "createdAt":1,"updatedAt":1,"timeUsedSeconds":0,"tokensUsed":0});
+        for input in [
+            json!({"id":5,"result":{"goal":goal}}),
+            json!({"method":"turn/started","params":{"threadId":"main","turn":{"id":"auto1"}}}),
+            json!({"method":"thread/goal/updated","params":{"threadId":"main","turnId":"auto1",
+                "goal":{"objective":"Ship the parser","status":"complete","tokensUsed":1200,
+                "timeUsedSeconds":75}}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        assert!(session
+            .active
+            .as_ref()
+            .is_some_and(|turn| turn.own && turn.remote_id.as_deref() == Some("auto1")));
+        drop(events);
+        let mut seen = Vec::new();
+        while let Ok(event) = received.recv().await {
+            match event {
+                Event::Text { text, .. } => seen.push(format!("text {text}")),
+                Event::Finished { status, .. } => seen.push(format!("finished {status}")),
+                Event::Began { message } => seen.push(format!("began {}", message.text)),
+                Event::Notice(notice) => seen.push(format!("notice {notice}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "text Goal · Active · Ship the parser",
+                "finished Completed",
+                "began Codex continues toward the goal: Ship the parser",
+                "notice Goal · Complete · Ship the parser · 1200 tokens · 1m 15s",
+            ]
+        );
+    }
+
+    /// A running command's output shows in its row as it comes, before the command ends.
+    #[tokio::test]
+    async fn a_running_command_shows_its_output_as_it_comes() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        let delta = |text: &str| {
+            json!({"method":"item/commandExecution/outputDelta","params":{"threadId":"main",
+                "turnId":"t1","itemId":"exec","delta":text}})
+        };
+        for input in [
+            // Output for a command not started is left alone.
+            json!({"method":"item/commandExecution/outputDelta","params":{"threadId":"main",
+                "turnId":"t1","itemId":"other","delta":"stray"}}),
+            json!({"method":"item/started","params":{"threadId":"main","turnId":"t1","item":{
+                "type":"commandExecution","id":"exec","command":"cargo build","cwd":"/w",
+                "status":"inProgress"}}}),
+            delta("Compiling a\n"),
+            // Within a quarter second the row waits; the next update shows both.
+            delta("Compiling b\n"),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        frame(&mut wire, &mut session, &events, &delta("Finished\n"))
+            .await
+            .unwrap();
+        drop(events);
+        let mut shown = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Output(work) = event {
+                assert_eq!(work.id, "exec");
+                assert!(work.running);
+                shown.push(work.detail);
+            }
+        }
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(shown[0].ends_with("cargo build\nCompiling a"), "{shown:?}");
+        assert!(shown[1].ends_with("Compiling a\nCompiling b\nFinished"));
+        assert!(!shown.iter().any(|detail| detail.contains("stray")));
+    }
+
+    #[test]
+    fn a_long_output_shows_its_last_whole_lines() {
+        let output = format!("{}\nlast line", "x".repeat(LIVE_OUTPUT));
+        assert_eq!(live_tail(&output), "last line");
+        assert_eq!(live_tail("short\n"), "short");
     }
 
     /// A request Codex retries shows until Codex goes on, and a compaction of its own shows.

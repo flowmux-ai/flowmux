@@ -590,6 +590,10 @@ struct Turn {
     retry: Option<Work>,
     /// The row saying Claude compacts the conversation, until it is compacted.
     compaction: Option<Work>,
+    /// A running Codex command's latest output, and when it was last shown.
+    output: HashMap<String, (String, Option<tokio::time::Instant>)>,
+    /// A Codex `/goal` command, which ends with Codex's answer about the goal.
+    goal: bool,
 }
 
 /// A row in the turn's steps that reports what the agent itself is doing.
@@ -652,6 +656,8 @@ struct Session {
     expect_more: bool,
     /// A message waits in the input queue; the agent must not begin a turn of its own.
     input_pending: bool,
+    /// The Codex thread's goal, while it has one.
+    goal: Option<String>,
 }
 
 impl Session {
@@ -677,6 +683,7 @@ impl Session {
             notified: Vec::new(),
             expect_more: false,
             input_pending: false,
+            goal: None,
         }
     }
 
@@ -874,6 +881,9 @@ async fn run(
                                     compact: provider == Provider::Codex
                                         && paths.is_empty()
                                         && commands::codex(&message.text).is_some_and(|(run, _)| run == commands::Run::Compact),
+                                    goal: provider == Provider::Codex
+                                        && paths.is_empty()
+                                        && commands::codex(&message.text).is_some_and(|(run, _)| run == commands::Run::Goal),
                                     ..Turn::default()
                                 });
                                 has_sent = true;

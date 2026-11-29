@@ -13,8 +13,7 @@
 //!   an app-server request in `codex::send`. Leave out commands app-server cannot run.
 //!
 //! To add a Codex command: add a [`Run`] variant, add a row to [`CODEX`], and handle the
-//! variant in `codex::send`. `/goal` is left out: it starts autonomous turns Flowmux does not
-//! request.
+//! variant in `codex::send`.
 
 /// How Flowmux runs a Codex command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +22,9 @@ pub(super) enum Run {
     Compact,
     /// `review/start` with inline delivery; arguments become custom instructions.
     Review,
+    /// `thread/goal/*`: sets the thread's goal, or shows, pauses, resumes or clears it. With a
+    /// goal set, Codex begins turns of its own until the goal is met.
+    Goal,
 }
 
 pub(super) struct Builtin {
@@ -45,6 +47,12 @@ pub(super) const CODEX: &[Builtin] = &[
         description: "Review uncommitted changes, or follow your instructions",
         hint: "[instructions]",
         run: Run::Review,
+    },
+    Builtin {
+        name: "goal",
+        description: "Set a goal Codex keeps working toward; show, pause, resume or clear it",
+        hint: "[objective | pause | resume | clear]",
+        run: Run::Goal,
     },
 ];
 
@@ -69,6 +77,7 @@ mod tests {
             codex("/review focus on tests"),
             Some((Run::Review, "focus on tests"))
         );
+        assert_eq!(codex("/goal ship it"), Some((Run::Goal, "ship it")));
         assert_eq!(codex("/compaction"), None);
         assert_eq!(codex("please /compact"), None);
     }
