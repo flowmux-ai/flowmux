@@ -859,6 +859,11 @@ async fn child(
                         agent.tool_uses += 1;
                     }
                     let update = work.clone();
+                    // The subagent's approval requests reach the parent's turn and name this
+                    // step; it must be there to show what they would change.
+                    if let Some(turn) = session.active.as_mut() {
+                        turn.work.insert(step.id.clone(), step.clone());
+                    }
                     emit(events, Event::Work(step)).await?;
                     return emit(events, Event::Work(update)).await;
                 }
@@ -1124,6 +1129,59 @@ mod tests {
             "receiverThreadIds":["child"],"agentsStates":{}});
         let work = item_work(&wait, false).unwrap();
         assert_eq!((work.title.as_str(), work.failed), ("Agent · Wait", true));
+    }
+
+    /// A subagent's file change asks for approval through the parent's turn, which shows what
+    /// it would change and lets it be allowed.
+    #[tokio::test]
+    async fn a_subagents_file_change_can_be_approved() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"method":"item/started","params":{"threadId":"main","turnId":"t1","item":{
+                "type":"subAgentActivity","id":"call_1","kind":"started","agentThreadId":"child",
+                "agentPath":"/root/fixer"}}}),
+            json!({"method":"item/started","params":{"threadId":"child","turnId":"c1","item":{
+                "type":"fileChange","id":"edit","status":"inProgress",
+                "changes":[{"path":"a.rs","diff":"-old\n+new"}]}}}),
+            json!({"id":7,"method":"item/fileChange/requestApproval","params":{"threadId":"child",
+                "turnId":"c1","itemId":"edit"}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut prompt = None;
+        while let Ok(event) = received.recv().await {
+            if let Event::Prompt(asked) = event {
+                prompt = Some(asked);
+            }
+        }
+        let prompt = prompt.expect("the approval card");
+        assert!(
+            prompt.detail.contains("a.rs") && prompt.detail.contains("+new"),
+            "{}",
+            prompt.detail
+        );
+        assert_eq!(
+            prompt.choices.first().map(String::as_str),
+            Some("Allow once")
+        );
     }
 
     /// A command approval offers to allow it for the session when Codex takes that.
