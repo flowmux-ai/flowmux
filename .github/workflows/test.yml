@@ -217,6 +217,7 @@ jobs:
             /tmp/fm-gui-*/session-resume-failure.json
             /tmp/fm-gui-*/session-resume-failure.png
             /tmp/fm-gui-*/agent-drag.log
+            /tmp/fm-gui-*/tab-windows.log
             /tmp/fm-gui-*/image-links.log
             /tmp/fm-gui-*/events.jsonl
             /tmp/fm-gui-*/recovery-entered

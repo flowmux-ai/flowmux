@@ -1178,6 +1178,66 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     }
     println!("MACOS_CHAT_PLAN_PER_TURN_OK");
 
+    // A finished turn keeps its changed files in sight: a small diff open, a large one a line.
+    let edit = |id: &str, path: &str, diff: String| {
+        flowmux_state::chat_history::Record::Work(flowmux_state::chat_history::Work {
+            id: id.into(),
+            title: "Tool · Edit".into(),
+            detail: format!("{{\"file_path\":\"{path}\"}}"),
+            running: false,
+            failed: false,
+            read: false,
+            changes: vec![flowmux_state::chat_history::Change {
+                path: path.into(),
+                diff,
+            }],
+            check: None,
+            parent: None,
+            agent: None,
+        })
+    };
+    let large: String = (0..60).map(|line| format!("+line {line}\n")).collect();
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: "Edit two files".into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            edit("small", "small.rs", "@@\n-old\n+new\n".into()),
+            edit("large", "large.rs", format!("@@\n{large}")),
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+                checkpoint: None,
+                start: None,
+                spent: None,
+            },
+        ],
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    let expander_titled = |title: &str| {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget.downcast_ref::<gtk::Expander>().is_some_and(|row| {
+                row.label_widget()
+                    .and_downcast::<gtk::Label>()
+                    .is_some_and(|label| label.text() == title)
+            })
+        })
+        .and_downcast::<gtk::Expander>()
+    };
+    let changed = expander_titled("Changed files · 2 · +61 −1").expect("changed files");
+    assert!(changed.is_expanded(), "changed files open after the turn");
+    assert!(expander_titled("Diff · +1 −1").is_some_and(|diff| diff.is_expanded()));
+    assert!(expander_titled("Diff · +60 −0").is_some_and(|diff| !diff.is_expanded()));
+    println!("MACOS_CHAT_CHANGED_FILES_OPEN_OK");
+
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: vec![

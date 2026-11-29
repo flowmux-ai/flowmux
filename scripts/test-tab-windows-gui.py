@@ -24,6 +24,8 @@ spec.loader.exec_module(fixture)
 
 def exercise(h):
     h.env["GTK_A11Y"] = "atspi"
+    # The GUI log records why a tab drag did or did not tear off.
+    h.env["FLOWMUX_LOG"] = "warn,flowmux::ui::workspace_view=debug"
     h.env.pop("AT_SPI_BUS_ADDRESS", None)
     config = h.root / "config/flowmux"
     config.mkdir()
