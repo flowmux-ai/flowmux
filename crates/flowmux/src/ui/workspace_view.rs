@@ -3248,10 +3248,12 @@ fn attach_tab_dnd_handlers(
         // Never close the source from GDK's delete_data hint alone. In-app
         // moves already mutate the store through an acknowledged command; a
         // late or unrelated MOVE hint must not destroy the original surface.
+        // Outside the window only a drop a tab target took counts; a pane the drag merely
+        // passed over must not keep the tab from tearing off.
         if should_tear_off_unhandled_drag(
             selected_action.is_empty(),
             delete_data,
-            saw_target_for_end.get(),
+            committed_for_end.get(),
             opened_for_end.get(),
             pointer_inside_origin,
         ) {
@@ -3323,7 +3325,7 @@ fn attach_tab_dnd_handlers(
             && should_tear_off_unhandled_drag(
                 selected_action.is_empty(),
                 false,
-                saw_target_for_cancel.get(),
+                committed_for_cancel.get(),
                 opened_for_cancel.get(),
                 pointer_inside_origin,
             )
@@ -3560,16 +3562,17 @@ fn drag_pointer_is_inside_origin_surface(drag: &gtk::gdk::Drag) -> bool {
     drag.device().surface_at_position().0.as_ref() == Some(&origin)
 }
 
+/// `took_drop`: a tab target in this window took the drop, which hovering over one does not.
 fn should_tear_off_unhandled_drag(
     selected_action_empty: bool,
     delete_data: bool,
-    saw_drop_target: bool,
+    took_drop: bool,
     opened_new_window: bool,
     pointer_inside_origin: bool,
 ) -> bool {
     selected_action_empty
         && !delete_data
-        && !saw_drop_target
+        && !took_drop
         && !opened_new_window
         && !pointer_inside_origin
 }
@@ -3964,7 +3967,9 @@ fn attach_pane_body_dnd(
                 }
                 return;
             }
-            saw_drop_target.set(true);
+            if !saw_drop_target.replace(true) {
+                tracing::debug!(%pane_id, x, y, "tab drag seen by a pane body");
+            }
             let (w, h) = (frame.width() as f64, frame.height() as f64);
             let agent_tab = motion
                 .drop()
@@ -4006,6 +4011,7 @@ fn attach_pane_body_dnd(
         motion.connect_leave(move |_| {
             if !committed_drop.get() {
                 if zone.get().split_direction().is_some() {
+                    tracing::debug!(%pane_id, zone = ?zone.get(), "tab drag left a pane in a split zone");
                     saw_drop_target.set(true);
                 } else {
                     split_candidate.borrow_mut().take();
