@@ -477,6 +477,7 @@ impl ChatPane {
         working.set_valign(gtk::Align::Center);
         working.set_visible(false);
         controls.append(&working);
+        controls.append(transcript.turn_time());
         controls.append(&send);
 
         let input = gtk::Box::new(gtk::Orientation::Vertical, 0);
