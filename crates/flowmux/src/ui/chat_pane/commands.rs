@@ -239,12 +239,26 @@ impl Menu {
     }
 }
 
+/// The bytes of `name` that the typed `query` begins, ignoring case; none when the query
+/// matches elsewhere in the name. Always on a character boundary.
+fn typed_prefix(name: &str, query: &str) -> usize {
+    let mut name_chars = name.char_indices();
+    let mut end = 0;
+    for typed in query.chars() {
+        match name_chars.next() {
+            Some((at, c)) if c.to_lowercase().eq(typed.to_lowercase()) => end = at + c.len_utf8(),
+            _ => return 0,
+        }
+    }
+    end
+}
+
 fn row(entry: &Entry, query: &str, agent: &str) -> gtk::ListBoxRow {
     // A path may match anywhere, so only a command's typed prefix is bold.
     let (sign, typed) = if entry.is_path() {
         ("@", 0)
     } else {
-        ("/", entry.name.len().min(query.len()))
+        ("/", typed_prefix(&entry.name, query))
     };
     let name = gtk::Label::new(None);
     name.set_markup(&format!(
@@ -334,6 +348,16 @@ mod tests {
         assert_eq!(names, ["clear", "sclear"]);
         // Enter on `/usage` must not pick a longer name listed earlier.
         assert_eq!(filter(&all, "usage")[0].name, "usage");
+    }
+
+    #[test]
+    fn a_typed_prefix_ends_on_a_character_boundary() {
+        assert_eq!(typed_prefix("review", "rev"), 3);
+        assert_eq!(typed_prefix("Review", "rE"), 2);
+        // A query that matches inside the name bolds nothing, and never cuts a character.
+        assert_eq!(typed_prefix("审查test", "t"), 0);
+        assert_eq!(typed_prefix("审查test", "审"), "审".len());
+        assert_eq!(typed_prefix("ab", "abc"), 0);
     }
 
     #[test]

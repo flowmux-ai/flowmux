@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::process::Command;
+use std::time::Duration;
+
+/// Answers one chat lookup: with the chat's tab when `shows` names it, or an error.
+fn window(socket: std::path::PathBuf, shows: Option<Value>) -> std::thread::JoinHandle<()> {
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let request: Value = serde_json::from_str(&line).unwrap();
+        let mut response = json!({"id": request["id"], "kind": "response"});
+        match shows {
+            Some(value) => response["chat"] = json!({ "value": value }),
+            None => {
+                response["error"] = json!({"code": "not_found", "message": "No such chat"});
+            }
+        }
+        let _ = writeln!(stream, "{response}");
+    })
+}
+
+/// A chat agent's `identify` finds the window that shows its chat, though the stable socket
+/// may name another, later window.
+#[test]
+fn a_chat_finds_its_window_among_several() {
+    let dir = tempfile::Builder::new()
+        .prefix("fm-chat-id-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let history = "22222222-2222-4222-8222-222222222222";
+    let shown = json!({
+        "pane": "33333333-3333-4333-8333-333333333333",
+        "surface": "44444444-4444-4444-8444-444444444444",
+        "workspace": "55555555-5555-4555-8555-555555555555",
+        "socket": dir.path().join("flowmux-111.sock"),
+    });
+    let earlier = window(dir.path().join("flowmux-111.sock"), Some(shown.clone()));
+    let later = window(dir.path().join("flowmux-222.sock"), None);
+    let output = Command::new(env!("CARGO_BIN_EXE_flowmuxctl"))
+        .args(["--json", "identify"])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", dir.path())
+        .env("FLOWMUX_RUNTIME_DIR", dir.path())
+        .env("FLOWMUX_CHAT_ID", history)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let identity: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(identity["surface"], shown["surface"]);
+    assert_eq!(identity["pane"], shown["pane"]);
+    earlier.join().unwrap();
+    later.join().unwrap();
+}

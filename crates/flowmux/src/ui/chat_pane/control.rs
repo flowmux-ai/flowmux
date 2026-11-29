@@ -76,6 +76,13 @@ impl ChatPane {
         labels
     }
 
+    /// Continues the chat's session in a terminal as its settings button does; native smoke
+    /// checks only.
+    #[cfg(test)]
+    pub(crate) fn continue_in_terminal_for_test(&self) {
+        self.ui.continue_in_terminal();
+    }
+
     /// Opens the find bar as Primary+F does; native smoke checks only.
     #[cfg(test)]
     pub(crate) fn find_for_test(&self) -> bool {

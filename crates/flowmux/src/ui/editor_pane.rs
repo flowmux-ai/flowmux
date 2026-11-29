@@ -536,6 +536,7 @@ impl EditorHostState {
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn open_document(&self, path: &Path) -> Result<Vec<HostMessage>, String> {
         self.open_document_at(path, None).await
     }

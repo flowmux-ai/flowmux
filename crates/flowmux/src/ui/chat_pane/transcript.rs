@@ -1145,13 +1145,14 @@ impl Transcript {
                     );
                     active = true;
                 }
+                // Like a background agent's rows, its words can follow the end of its turn.
                 Record::Text {
                     id,
                     text,
                     append,
                     parent: Some(parent),
                     ..
-                } if active => self.agent_text(&parent, id, text, append),
+                } => self.agent_text(&parent, id, text, append),
                 Record::Text {
                     id,
                     kind,
@@ -1331,14 +1332,16 @@ impl Transcript {
         let mut turns = self.view.turns.borrow_mut();
         let key = format!("work:{}", work.id);
         // A background agent reports into the turn that started it, which may have ended.
+        // The plan's row is the turn's own: every turn's plan shares its ID.
         let owner = work.parent.as_ref().map(|id| format!("work:{id}"));
         let index = turns
             .iter()
             .rposition(|turn| {
-                turn.rows.contains_key(&key)
-                    || owner
-                        .as_ref()
-                        .is_some_and(|owner| turn.rows.contains_key(owner))
+                work.id != "turn-plan"
+                    && (turn.rows.contains_key(&key)
+                        || owner
+                            .as_ref()
+                            .is_some_and(|owner| turn.rows.contains_key(owner)))
             })
             .or(turns.len().checked_sub(1));
         let Some(turn) = index.map(|index| &mut turns[index]) else {

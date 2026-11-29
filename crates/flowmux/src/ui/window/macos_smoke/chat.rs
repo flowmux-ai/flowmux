@@ -174,27 +174,45 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     }
     println!("MACOS_CHAT_CONTEXT_GAUGE_OK");
 
-    // A wide window widens the conversation; the composer keeps its reading width.
+    // A wide window widens the conversation; the composer keeps its reading width. The
+    // window grows only as far as the screen allows, so the chat is checked at the width it
+    // settles at rather than at a fixed one.
     let (width, height) = controller.window.default_size();
     controller.window.set_default_size(1800, 900);
-    wait_until("wide chat", || chat.root.width() > 1400).await;
+    let (mut last, mut steady) = (-1, 0);
+    wait_until("chat settles at its new width", || {
+        let now = chat.root.width();
+        steady = if now == last { steady + 1 } else { 0 };
+        last = now;
+        steady >= 10
+    })
+    .await;
     // The conversation column holds the "Show earlier messages" button.
     let history = find_button(chat.root.upcast_ref(), "Show earlier messages")
         .and_then(|button| button.parent())
         .expect("conversation column");
+    // Only its margins and the turn rail keep the conversation narrower than the chat.
     wait_until("conversation follows the chat width", || {
-        history.width() > 1200
+        history.width() > chat.root.width() - 120
     })
     .await;
-    // 1.3 times the former 840sp composer.
+    // 1.3 times the former 840sp composer, once the chat is wide enough to show it.
     let sp =
         |value: f64| adw::LengthUnit::Sp.to_px(value, gtk::Settings::default().as_ref()) as i32;
     let max = sp(crate::ui::chat_pane::COMPOSER_MAX_WIDTH as f64);
-    assert!(
-        composer.width() > sp(840.0) && composer.width() <= max + 1,
-        "composer {}",
-        composer.width()
-    );
+    assert!(composer.width() <= max + 1, "composer {}", composer.width());
+    if chat.root.width() > max + 100 {
+        assert!(
+            composer.width() > sp(840.0),
+            "composer {}",
+            composer.width()
+        );
+        assert!(
+            history.width() > composer.width(),
+            "conversation {}",
+            history.width()
+        );
+    }
     println!("MACOS_CHAT_WIDE_CONVERSATION_OK");
 
     // Long text grows the composer upward to a third of the chat's height, then scrolls.
@@ -365,7 +383,6 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                     agent: None,
                     ..agent(false)
                 }),
-                said("agent:s2:0", "a.txt contains hello."),
                 Record::Work(agent(false)),
                 Record::Finished {
                     status: "Completed".into(),
@@ -375,6 +392,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                     start: None,
                     spent: None,
                 },
+                // A background agent can speak after its parent's turn ended.
+                said("agent:s2:0", "a.txt contains hello."),
             ],
             busy: false,
             elapsed: None,
@@ -1093,6 +1112,71 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .is_some_and(|label| label.starts_with("Continuing at ")));
     assert!(!later.is_sensitive());
     println!("MACOS_CHAT_CONTINUE_OK");
+
+    // Each turn keeps its own plan, though every plan shares its ID.
+    let plan_turn = |prompt: &str, plan: &str| {
+        vec![
+            flowmux_state::chat_history::Record::Begin {
+                prompt: prompt.into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            flowmux_state::chat_history::Record::Work(flowmux_state::chat_history::Work {
+                id: "turn-plan".into(),
+                title: "Plan".into(),
+                detail: plan.into(),
+                running: false,
+                failed: false,
+                read: false,
+                changes: Vec::new(),
+                check: None,
+                parent: None,
+                agent: None,
+            }),
+            flowmux_state::chat_history::Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 1,
+                checkpoint: None,
+                start: None,
+                spent: None,
+            },
+        ]
+    };
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: [
+            plan_turn("First", "✓ First plan step"),
+            plan_turn("Second", "✓ Second plan step"),
+        ]
+        .concat(),
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    // A collapsed row holds its body apart from the widget tree; look inside each row.
+    let in_a_row = |text: &str| {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Expander>()
+                .and_then(|row| row.child())
+                .is_some_and(|body| {
+                    find(&body, &|widget| {
+                        widget
+                            .downcast_ref::<gtk::Label>()
+                            .is_some_and(|label| label.text() == text)
+                    })
+                    .is_some()
+                })
+        })
+        .is_some()
+    };
+    for plan in ["✓ First plan step", "✓ Second plan step"] {
+        assert!(in_a_row(plan), "{plan} kept in its turn");
+    }
+    println!("MACOS_CHAT_PLAN_PER_TURN_OK");
 
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
@@ -2124,13 +2208,32 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     .await;
     println!("MACOS_CHAT_FEEDBACK_TARGET_OK");
 
-    // End the session so neither the agent nor the Agent Host outlives the smoke;
-    // closing a tab alone keeps its chat running in the Host.
-    find_button(chat.root.upcast_ref(), "End session")
-        .expect("End session button")
-        .emit_clicked();
+    // Continue in a terminal ends the session, so neither the agent nor the Agent Host
+    // outlives the smoke, and opens the terminal only once the Host says it ended.
+    let terminals = || -> Vec<SurfaceId> {
+        controller
+            .pane_registry
+            .borrow()
+            .terminals
+            .keys()
+            .copied()
+            .collect()
+    };
+    let before = terminals();
+    // The feedback above may still be a running turn; a running turn keeps the session.
+    wait_until("chat free", || chat.control_state() == "ready").await;
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Session(
+        "2f0c5c58-6f2e-4c8e-9a51-6f0f3b1d2a10".into(),
+    ));
+    chat.continue_in_terminal_for_test();
     wait_for_agents(controller, "ended chat removed", |agents| agents.is_empty()).await;
-    let agent_path = agent.to_string_lossy().into_owned();
+    wait_until("terminal opened once the chat ended", || {
+        terminals().iter().any(|surface| !before.contains(surface))
+    })
+    .await;
+    println!("MACOS_CHAT_TERMINAL_AFTER_END_OK");
+    // The chat ran the agent with `--acp`; the terminal now resumes it on its own.
+    let agent_path = format!("{} --acp", agent.to_string_lossy());
     wait_until("fake agent exited", || {
         !std::process::Command::new("pgrep")
             .args(["-f", &agent_path])
