@@ -376,6 +376,9 @@ pub(super) fn code(language: &str, code: &str) -> gtk::Box {
     if language.eq_ignore_ascii_case("mermaid") {
         toolbar.append(&diagram_button(code));
     }
+    if let Some(extension) = preview_extension(language) {
+        toolbar.append(&preview_button(extension, code));
+    }
     // Long lines scroll sideways by default; Wrap fits them to the chat's width.
     let wrap = gtk::ToggleButton::with_label("Wrap");
     wrap.add_css_class("flat");
@@ -418,6 +421,57 @@ pub(super) fn code(language: &str, code: &str) -> gtk::Box {
     root
 }
 
+/// The file type a code block's page or drawing previews as; `None` for other code.
+fn preview_extension(language: &str) -> Option<&'static str> {
+    match language.to_ascii_lowercase().as_str() {
+        "html" | "htm" | "xhtml" => Some("html"),
+        "svg" => Some("svg"),
+        _ => None,
+    }
+}
+
+/// Shows an answer's HTML page or SVG drawing in Flowmux's browser, beside the chat. Outside
+/// a conversation, such as in an agent's full view, the system browser shows it.
+fn preview_button(extension: &'static str, code: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name("web-browser-symbolic");
+    button.add_css_class("flat");
+    button.set_tooltip_text(Some("Preview in the browser"));
+    button.update_property(&[gtk::accessible::Property::Label("Preview in the browser")]);
+    let page = code.to_owned();
+    button.connect_clicked(move |button| {
+        let uri = match preview_file(extension, &page) {
+            Ok(path) => gtk::gio::File::for_path(path).uri(),
+            Err(error) => {
+                tracing::warn!(%error, "unable to write the preview");
+                return;
+            }
+        };
+        if button
+            .activate_action("chat.open-link", Some(&uri.to_variant()))
+            .is_err()
+        {
+            let _ = gtk::gio::AppInfo::launch_default_for_uri(
+                &uri,
+                None::<&gtk::gio::AppLaunchContext>,
+            );
+        }
+    });
+    button
+}
+
+/// Writes a preview where only this user can read it.
+fn preview_file(extension: &str, page: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let directory = std::env::temp_dir().join("flowmux-chat-previews");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    let path = directory.join(format!("{}.{extension}", uuid::Uuid::new_v4()));
+    std::fs::write(&path, page)?;
+    Ok(path)
+}
+
 /// Draws a Mermaid diagram in the Markdown viewer, which renders Mermaid.
 // ponytail: the chat does not draw diagrams itself; that needs a web view per diagram.
 fn diagram_button(code: &str) -> gtk::Button {
@@ -436,6 +490,36 @@ fn diagram_button(code: &str) -> gtk::Button {
         }
     });
     button
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod preview_tests {
+    use super::*;
+
+    #[gtk::test]
+    fn html_and_svg_blocks_offer_a_preview() {
+        let has_preview = |language: &str| {
+            let root = code(language, "<p>Hi</p>");
+            let mut stack = vec![root.upcast::<gtk::Widget>()];
+            let mut found = false;
+            while let Some(widget) = stack.pop() {
+                found |= widget.tooltip_text().as_deref() == Some("Preview in the browser");
+                let mut child = widget.first_child();
+                while let Some(next) = child {
+                    child = next.next_sibling();
+                    stack.push(next);
+                }
+            }
+            found
+        };
+        assert!(has_preview("html") && has_preview("HTML") && has_preview("svg"));
+        assert!(!has_preview("rust") && !has_preview(""));
+        let path = preview_file("html", "<p>Hi</p>").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "<p>Hi</p>");
+        assert!(path
+            .extension()
+            .is_some_and(|extension| extension == "html"));
+    }
 }
 
 #[cfg(all(test, not(target_os = "macos")))]

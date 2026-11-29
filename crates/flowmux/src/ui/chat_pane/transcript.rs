@@ -13,6 +13,7 @@ use flowmux_state::chat_history::Record;
 
 mod agent_view;
 mod find;
+mod github;
 mod highlight;
 mod markdown;
 mod media;
@@ -227,6 +228,30 @@ fn text_label(text: &str) -> gtk::Label {
         );
     });
     label.add_controller(press);
+    // A link's tooltip says where it goes; a GitHub pull request or issue says what it is.
+    label.set_has_tooltip(true);
+    label.connect_query_tooltip(|label, _, _, _, tooltip| {
+        let Some(uri) = label.current_uri() else {
+            return false;
+        };
+        if !(uri.starts_with("https://") || uri.starts_with("http://")) {
+            return false;
+        }
+        let text = match github::Reference::parse(&uri) {
+            Some(reference) => {
+                let weak = label.downgrade();
+                github::describe(&reference, move |_| {
+                    if let Some(label) = weak.upgrade() {
+                        label.trigger_tooltip_query();
+                    }
+                })
+                .unwrap_or_else(|| reference.short())
+            }
+            None => uri.to_string(),
+        };
+        tooltip.set_text(Some(&text));
+        true
+    });
     label.connect_activate_link(move |label, uri| {
         let system = system_browser.replace(false);
         if let Some(path) = uri.strip_prefix(FILE_LINK) {
@@ -1938,8 +1963,16 @@ impl Turn {
         clear(&self.summary);
         let mut changes = BTreeMap::<&str, Vec<&Change>>::new();
         let mut checks = Vec::new();
+        let mut pulls = Vec::new();
         for row in self.rows.values() {
             if let Row::Work(row) = row {
+                if !row.work.failed && !row.work.running {
+                    for pull in github::opened_pull_requests(&row.work.detail) {
+                        if !pulls.contains(&pull) {
+                            pulls.push(pull);
+                        }
+                    }
+                }
                 // A background agent's edit counts once it is done.
                 if !row.work.failed && !row.work.running {
                     for change in &row.work.changes {
@@ -1996,6 +2029,37 @@ impl Turn {
                     item.append(&diff);
                 }
                 list.append(&item);
+            }
+            heading.set_child(Some(&list));
+            self.summary.append(&heading);
+        }
+        if !pulls.is_empty() {
+            let heading = expander(&format!("Pull requests · {}", pulls.len()));
+            heading.set_expanded(true);
+            let list = gtk::Box::new(gtk::Orientation::Vertical, 3);
+            for pull in pulls {
+                let name = gtk::Label::new(Some(&pull.short()));
+                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                name.set_xalign(0.0);
+                let weak = name.downgrade();
+                if let Some(text) = github::describe(&pull, move |text| {
+                    if let Some(name) = weak.upgrade() {
+                        name.set_label(&text);
+                    }
+                }) {
+                    name.set_label(&text);
+                }
+                let button = gtk::Button::builder()
+                    .child(&name)
+                    .tooltip_text(pull.url())
+                    .halign(gtk::Align::Start)
+                    .build();
+                button.add_css_class("flat");
+                let url = pull.url();
+                button.connect_clicked(move |button| {
+                    let _ = button.activate_action("chat.open-link", Some(&url.to_variant()));
+                });
+                list.append(&button);
             }
             heading.set_child(Some(&list));
             self.summary.append(&heading);

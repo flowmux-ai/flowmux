@@ -122,7 +122,7 @@ fn marked_path(output: &str) -> Option<&str> {
         .filter(|path| !path.is_empty())
 }
 
-fn chat_path() -> Option<std::ffi::OsString> {
+pub(crate) fn chat_path() -> Option<std::ffi::OsString> {
     let process = std::env::var_os("PATH").unwrap_or_default();
     let existing = match LOGIN_PATH.as_deref() {
         Some(login) => std::env::join_paths(
