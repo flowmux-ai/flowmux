@@ -19,6 +19,7 @@ mod markdown;
 mod media;
 mod selection;
 mod tex;
+mod undo;
 mod viewer;
 
 type OpenFile = dyn Fn(&str);
@@ -79,6 +80,10 @@ struct View {
     rail_buttons: RefCell<Vec<(usize, gtk::Button)>>,
     open_file: RefCell<Rc<OpenFile>>,
     open_link: RefCell<Rc<OpenLink>>,
+    /// Puts text into the message being written, such as a changed file's mention.
+    add_text: RefCell<Rc<OpenLink>>,
+    /// Opens the review of the chat folder's changes.
+    review: RefCell<Rc<dyn Fn()>>,
     respond: RefCell<Rc<Respond>>,
     stop_agent: RefCell<Rc<StopAgent>>,
     rewind: RefCell<Rc<Rewind>>,
@@ -668,6 +673,8 @@ impl Transcript {
             rail_buttons: RefCell::new(Vec::new()),
             open_file: RefCell::new(Rc::new(|_| {})),
             open_link: RefCell::new(Rc::new(|_| {})),
+            add_text: RefCell::new(Rc::new(|_| {})),
+            review: RefCell::new(Rc::new(|| {})),
             respond: RefCell::new(Rc::new(|_, _, _| false)),
             stop_agent: RefCell::new(Rc::new(|_| {})),
             rewind: RefCell::new(Rc::new(|_| {})),
@@ -721,6 +728,26 @@ impl Transcript {
             }
         });
         actions.add_action(&link);
+        let add = gtk::gio::SimpleAction::new("add-text", Some(glib::VariantTy::STRING));
+        let weak = Rc::downgrade(&view);
+        add.connect_activate(move |_, text| {
+            if let (Some(view), Some(text)) =
+                (weak.upgrade(), text.and_then(|text| text.get::<String>()))
+            {
+                let add_text = view.add_text.borrow().clone();
+                add_text(&text);
+            }
+        });
+        actions.add_action(&add);
+        let review = gtk::gio::SimpleAction::new("review", None);
+        let weak = Rc::downgrade(&view);
+        review.connect_activate(move |_, _| {
+            if let Some(view) = weak.upgrade() {
+                let review = view.review.borrow().clone();
+                review();
+            }
+        });
+        actions.add_action(&review);
         let stop = gtk::gio::SimpleAction::new("stop-agent", Some(glib::VariantTy::STRING));
         let weak = Rc::downgrade(&view);
         stop.connect_activate(move |_, id| {
@@ -923,6 +950,14 @@ impl Transcript {
 
     pub fn set_open_link(&self, callback: impl Fn(&str) + 'static) {
         *self.view.open_link.borrow_mut() = Rc::new(callback);
+    }
+
+    pub fn set_add_text(&self, callback: impl Fn(&str) + 'static) {
+        *self.view.add_text.borrow_mut() = Rc::new(callback);
+    }
+
+    pub fn set_review(&self, callback: impl Fn() + 'static) {
+        *self.view.review.borrow_mut() = Rc::new(callback);
     }
 
     pub fn set_respond(&self, callback: impl Fn(String, usize, Vec<String>) -> bool + 'static) {
@@ -1538,7 +1573,7 @@ impl Transcript {
             }
         }
         if turn.elapsed.is_some() && summarized {
-            turn.summarize(&self.view.open_file.borrow());
+            turn.summarize(&self.view.open_file.borrow(), &self.view.base);
         }
         drop(turns);
         let touched: Vec<_> = touched_keys.iter().flatten().map(String::as_str).collect();
@@ -1881,7 +1916,7 @@ impl Transcript {
             });
             answer.root.append(&copy);
         }
-        turn.summarize(&self.view.open_file.borrow());
+        turn.summarize(&self.view.open_file.borrow(), &self.view.base);
         if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
             turn.result.append(&text_label(detail));
         }
@@ -1959,7 +1994,7 @@ pub(super) fn continue_message() -> Message {
 }
 
 impl Turn {
-    fn summarize(&self, open_file: &Rc<OpenFile>) {
+    fn summarize(&self, open_file: &Rc<OpenFile>, base: &std::path::Path) {
         clear(&self.summary);
         let mut changes = BTreeMap::<&str, Vec<&Change>>::new();
         let mut checks = Vec::new();
@@ -2007,8 +2042,17 @@ impl Turn {
             let heading = expander(&title);
             heading.set_expanded(true);
             let list = gtk::Box::new(gtk::Orientation::Vertical, 5);
+            // The chat folder's changes, with their review comments, in the review view.
+            let review = gtk::Button::with_label("Review changes");
+            review.set_tooltip_text(Some(
+                "Review the folder's changes and send comments to this chat",
+            ));
+            review.set_halign(gtk::Align::Start);
+            review.set_action_name(Some("chat.review"));
+            list.append(&review);
             for (path, edits) in changes {
                 let item = gtk::Box::new(gtk::Orientation::Vertical, 3);
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
                 let name = gtk::Label::new(Some(path));
                 name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
                 name.set_xalign(0.0);
@@ -2016,15 +2060,46 @@ impl Turn {
                     .child(&name)
                     .tooltip_text(path)
                     .halign(gtk::Align::Start)
+                    .hexpand(true)
                     .build();
                 button.add_css_class("flat");
                 let file = path.to_owned();
                 let open_file = open_file.clone();
                 button.connect_clicked(move |_| open_file(&file));
-                item.append(&button);
+                row.append(&button);
+                let mention = format!("@{} ", file_mention(path, base));
+                row.append(&change_button(
+                    "mail-attachment-symbolic",
+                    "Add this file to the message",
+                    move |button| {
+                        let _ =
+                            button.activate_action("chat.add-text", Some(&mention.to_variant()));
+                    },
+                ));
+                let diffs: Vec<String> = edits.iter().map(|edit| edit.diff.clone()).collect();
+                let target = base.join(path);
+                row.append(&change_button(
+                    "edit-undo-symbolic",
+                    "Undo these changes to the file",
+                    move |button| confirm_undo(button, &target, diffs.clone()),
+                ));
+                item.append(&row);
                 for edit in edits.iter().filter(|edit| !edit.diff.is_empty()) {
                     let diff = expander(&diff_label(&edit.diff));
-                    diff.set_child(Some(&markdown::code("diff", &edit.diff)));
+                    let body = gtk::Box::new(gtk::Orientation::Vertical, 3);
+                    body.append(&markdown::code("diff", &edit.diff));
+                    let comment = gtk::Button::with_label("Comment");
+                    comment.add_css_class("flat");
+                    comment.set_halign(gtk::Align::Start);
+                    comment.set_tooltip_text(Some(
+                        "Quote this change in the message to comment on it",
+                    ));
+                    let quote = format!("In `{path}`:\n```diff\n{}\n```\n", edit.diff.trim_end());
+                    comment.connect_clicked(move |button| {
+                        let _ = button.activate_action("chat.add-text", Some(&quote.to_variant()));
+                    });
+                    body.append(&comment);
+                    diff.set_child(Some(&body));
                     diff.set_expanded(edit.diff.lines().count() <= SHOWN_DIFF_LINES);
                     item.append(&diff);
                 }
@@ -3097,6 +3172,64 @@ fn preview(text: &str, limit: usize) -> String {
 
 /// A diff this long or shorter shows open in the turn's changed files.
 const SHOWN_DIFF_LINES: usize = 40;
+
+/// A flat icon button in a changed file's row.
+fn change_button(icon: &str, label: &str, clicked: impl Fn(&gtk::Button) + 'static) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(icon);
+    button.add_css_class("flat");
+    button.set_valign(gtk::Align::Center);
+    button.set_tooltip_text(Some(label));
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
+    button.connect_clicked(clicked);
+    button
+}
+
+/// A changed file as an `@` mention: relative to the chat folder when it lies inside it.
+fn file_mention(path: &str, base: &std::path::Path) -> String {
+    std::path::Path::new(path).strip_prefix(base).map_or_else(
+        |_| path.to_owned(),
+        |relative| relative.display().to_string(),
+    )
+}
+
+/// Asks before taking a turn's edits back out of `path`, then says how it went.
+fn confirm_undo(button: &gtk::Button, path: &std::path::Path, diffs: Vec<String>) {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into(),
+    );
+    let dialog = adw::AlertDialog::new(
+        Some(&format!("Undo the changes to {name}?")),
+        Some("This takes this turn's edits back out of the file. Changes made to other parts of it stay."),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("undo", "Undo Changes")]);
+    dialog.set_response_appearance("undo", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let path = path.to_owned();
+    let weak = button.downgrade();
+    dialog.connect_response(None, move |_, response| {
+        if response != "undo" {
+            return;
+        }
+        let diffs: Vec<&str> = diffs.iter().map(String::as_str).collect();
+        let result = undo::undo_file(&path, &diffs);
+        let Some(button) = weak.upgrade() else { return };
+        match result {
+            Ok(()) => {
+                button.set_sensitive(false);
+                button.set_tooltip_text(Some("Changes undone"));
+            }
+            Err(error) => {
+                let failed =
+                    adw::AlertDialog::new(Some("Could not undo the changes"), Some(&error));
+                failed.add_response("close", "Close");
+                failed.present(Some(&button));
+            }
+        }
+    });
+    dialog.present(Some(button));
+}
 
 fn diff_label(diff: &str) -> String {
     match diff_counts(diff) {

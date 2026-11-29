@@ -616,6 +616,19 @@ impl ChatPane {
                 (link.borrow_mut())(ui.pane.get(), url.to_owned());
             }
         });
+        let weak = Rc::downgrade(&ui);
+        ui.transcript.set_add_text(move |text| {
+            if let Some(ui) = weak.upgrade() {
+                ui.insert_text(text);
+            }
+        });
+        let review = callbacks.on_open_diff_review.clone();
+        let weak = Rc::downgrade(&ui);
+        ui.transcript.set_review(move || {
+            if let Some(ui) = weak.upgrade() {
+                (review.borrow_mut())(ui.pane.get());
+            }
+        });
         let file = callbacks.on_chat_open_file.clone();
         let weak = Rc::downgrade(&ui);
         ui.transcript.set_open_file(move |target| {
@@ -2144,6 +2157,19 @@ impl ChatUi {
                 ..drafts::Draft::default()
             },
         );
+    }
+
+    /// Puts `text` at the caret: a mention within the line, anything longer on lines of its own.
+    fn insert_text(&self, text: &str) {
+        let buffer = self.composer.buffer();
+        let mut caret = buffer.iter_at_mark(&buffer.get_insert());
+        let mut text = text.to_owned();
+        if text.contains('\n') && !caret.starts_line() {
+            text.insert(0, '\n');
+        }
+        buffer.insert(&mut caret, &text);
+        buffer.place_cursor(&caret);
+        self.composer.grab_focus();
     }
 
     /// Adds `text` to the draft as a Markdown quote, on lines of its own at the caret.
