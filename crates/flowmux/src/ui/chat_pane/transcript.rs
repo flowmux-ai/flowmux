@@ -64,6 +64,7 @@ struct View {
     rail_fade: RefCell<Option<glib::SourceId>>,
     track: gtk::ScrolledWindow,
     turns: RefCell<Vec<Turn>>,
+    turn_time: gtk::Label,
     first: Cell<usize>,
     follow: Cell<bool>,
     scrolling: Cell<bool>,
@@ -609,6 +610,11 @@ impl Transcript {
         outline.add_css_class("flat");
         outline.update_property(&[gtk::accessible::Property::Label("Conversation outline")]);
 
+        let turn_time = gtk::Label::new(None);
+        turn_time.add_css_class("caption");
+        turn_time.add_css_class("dim-label");
+        turn_time.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        turn_time.set_visible(false);
         let view = Rc::new(View {
             root: root.clone(),
             base,
@@ -624,6 +630,7 @@ impl Transcript {
             rail_fade: RefCell::new(None),
             track,
             turns: RefCell::new(Vec::new()),
+            turn_time,
             first: Cell::new(0),
             follow: Cell::new(true),
             scrolling: Cell::new(false),
@@ -881,6 +888,10 @@ impl Transcript {
         }
     }
 
+    pub fn turn_time(&self) -> &gtk::Label {
+        &self.view.turn_time
+    }
+
     pub fn set_open_file(&self, callback: impl Fn(&str) + 'static) {
         *self.view.open_file.borrow_mut() = Rc::new(callback);
     }
@@ -1064,6 +1075,9 @@ impl Transcript {
                 self.view.older.set_visible(true);
             }
         }
+        if !self.view.replaying.get() {
+            self.view.update_turn_time(turns.last());
+        }
         drop(turns);
         self.view.build_rail();
         self.view.schedule_adjustment();
@@ -1076,16 +1090,17 @@ impl Transcript {
     /// Updates the running turn's time each second until it ends.
     fn tick(&self, index: usize) {
         let weak = Rc::downgrade(&self.view);
+        let activity = self.view.turns.borrow()[index].activity.downgrade();
         glib::timeout_add_local(Duration::from_secs(1), move || {
             let Some(view) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
             let turns = view.turns.borrow();
-            if let Some(turn) = turns
-                .get(index)
-                .filter(|turn| matches!(turn.status.as_str(), "Working" | "Waiting for input"))
-            {
+            if let Some(turn) = turns.last().filter(|turn| {
+                turn.elapsed.is_none() && activity.upgrade().as_ref() == Some(&turn.activity)
+            }) {
                 turn.update_status();
+                view.update_turn_time(Some(turn));
                 glib::ControlFlow::Continue
             } else {
                 glib::ControlFlow::Break
@@ -1201,6 +1216,7 @@ impl Transcript {
             }
             _ => {}
         }
+        self.view.update_turn_time(self.view.turns.borrow().last());
         self.view.build_rail();
         self.view.schedule_adjustment();
     }
@@ -1755,11 +1771,7 @@ impl Transcript {
     }
 
     pub fn elapsed(&self) -> u64 {
-        self.view
-            .turns
-            .borrow()
-            .last()
-            .map_or(0, |turn| turn.started.elapsed().as_secs())
+        self.view.turns.borrow().last().map_or(0, Turn::elapsed)
     }
 
     pub fn finish(&self, status: &str, detail: Option<&str>, elapsed: u64) {
@@ -1771,6 +1783,9 @@ impl Transcript {
         turn.status = status.into();
         turn.elapsed = Some(elapsed);
         turn.update_status();
+        if !self.view.replaying.get() {
+            self.view.update_turn_time(Some(turn));
+        }
         for card in turn.pending.drain().map(|(_, card)| card) {
             receipt(&card, "Request closed", &[], &self.view.base);
         }
@@ -2018,10 +2033,13 @@ impl Turn {
             .max_by_key(|(_, row)| row.position)
     }
 
+    fn elapsed(&self) -> u64 {
+        self.elapsed
+            .unwrap_or_else(|| self.started.elapsed().as_secs())
+    }
+
     fn update_status(&self) {
-        let elapsed = self
-            .elapsed
-            .unwrap_or_else(|| self.started.elapsed().as_secs());
+        let elapsed = self.elapsed();
         let mut label = format!("{} · {elapsed}s", self.status);
         if let Some((input, output, cost)) = self.spent {
             label.push_str(&format!(" · {} in · {} out", tokens(input), tokens(output)));
@@ -2520,6 +2538,19 @@ fn run_title(works: &[&Work]) -> String {
 }
 
 impl View {
+    fn update_turn_time(&self, turn: Option<&Turn>) {
+        if let Some(turn) = turn {
+            let time = duration_label(Duration::from_secs(turn.elapsed()));
+            let text = match turn.elapsed {
+                None => time,
+                Some(_) if turn.status == "Completed" => format!("Took {time}"),
+                Some(_) => format!("{} · {time}", turn.status),
+            };
+            self.turn_time.set_label(&text);
+        }
+        self.turn_time.set_visible(turn.is_some());
+    }
+
     /// Shows how many subagents run, and lists them to open or stop.
     fn refresh_agents(&self) {
         let turns = self.turns.borrow();

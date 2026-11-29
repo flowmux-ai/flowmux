@@ -1505,6 +1505,10 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     assert!(find_button(chat.root.upcast_ref(), "Fork conversation")
         .is_some_and(|fork| !fork.is_visible()));
 
+    let turn_time = send
+        .prev_sibling()
+        .and_downcast::<gtk::Label>()
+        .expect("turn time left of Send");
     // A turn still running when the window attaches again keeps counting from its start.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: vec![flowmux_state::chat_history::Record::Begin {
@@ -1531,8 +1535,11 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .map(|label| label.to_string())
     };
     assert_eq!(timer().as_deref(), Some("Working · 90s"));
+    assert_eq!(turn_time.label(), "1m 30s");
     wait_until("reattached turn's time advances", || {
         timer().is_some_and(|label| label != "Working · 90s")
+            && turn_time.is_mapped()
+            && turn_time.label() != "1m 30s"
     })
     .await;
     println!("MACOS_CHAT_REATTACHED_TIMER_OK");
@@ -1544,6 +1551,16 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     });
     assert!(timer().is_some_and(|label| label.ends_with("s · 43k in · 850 out · $0.0042")));
     println!("MACOS_CHAT_TURN_TOKENS_OK");
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Finished {
+        status: "Completed".into(),
+        detail: None,
+    });
+    let finished = turn_time.label();
+    assert!(finished.starts_with("Took 1m "));
+    glib::timeout_future(Duration::from_millis(1100)).await;
+    assert!(turn_time.is_mapped());
+    assert_eq!(turn_time.label(), finished);
+    println!("MACOS_CHAT_COMPOSER_TIMER_OK {finished}");
     // Back to the idle chat the rest of the checks expect.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         records: Vec::new(),
@@ -1920,17 +1937,23 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .and_downcast::<gtk::Button>()
     .expect("send button");
-    let working = send
+    let turn_time = send
+        .prev_sibling()
+        .and_downcast::<gtk::Label>()
+        .expect("turn time left of Send");
+    let working = turn_time
         .prev_sibling()
         .and_downcast::<gtk::Spinner>()
-        .expect("spinner left of Send");
+        .expect("spinner left of the turn time");
     assert!(!working.is_visible());
+    assert!(!turn_time.is_visible());
     composer.buffer().set_text("First message");
     wait_until("first Send", || {
         send.label().as_deref() == Some("Send") && send.is_sensitive()
     })
     .await;
     send.emit_clicked();
+    assert_eq!(turn_time.label(), "0s");
     wait_for_agents(controller, "running turn listed", |agents| {
         agents == [(second, "Working".to_string())]
     })
@@ -2227,10 +2250,18 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     ));
     chat.continue_in_terminal_for_test();
     wait_for_agents(controller, "ended chat removed", |agents| agents.is_empty()).await;
-    wait_until("terminal opened once the chat ended", || {
-        terminals().iter().any(|surface| !before.contains(surface))
+    let opened = glib::future_with_timeout(std::time::Duration::from_secs(30), async {
+        while !terminals().iter().any(|surface| !before.contains(surface)) {
+            glib::timeout_future(std::time::Duration::from_millis(20)).await;
+        }
     })
     .await;
+    assert!(
+        opened.is_ok(),
+        "terminal opened once the chat ended; chat notice {:?}, window toast {:?}",
+        chat.notice(),
+        controller.clipboard_toast.label.text()
+    );
     println!("MACOS_CHAT_TERMINAL_AFTER_END_OK");
     // The chat ran the agent with `--acp`; the terminal now resumes it on its own.
     let agent_path = format!("{} --acp", agent.to_string_lossy());
