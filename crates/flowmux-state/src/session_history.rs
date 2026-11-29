@@ -357,6 +357,67 @@ impl HistorySession {
     }
 }
 
+/// One message of a saved conversation, as a chat shows it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryMessage {
+    pub user: bool,
+    pub text: String,
+    /// The agent's ID of the message, such as Claude's `uuid`; a chat rewinds or forks there.
+    pub id: Option<String>,
+    /// When it was sent, in Unix milliseconds.
+    pub at: Option<i64>,
+}
+
+impl HistorySession {
+    /// The conversation's user and assistant messages, oldest first, from the latest
+    /// `limit` bytes of its transcript; the flag says earlier ones were left out. Tool calls,
+    /// reasoning and runtime context are left out, as in the preview. Agents that keep their
+    /// history in a database give none.
+    pub fn messages(&self, limit: usize) -> io::Result<(Vec<HistoryMessage>, bool)> {
+        if !matches!(
+            self.agent,
+            SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Gemini
+        ) {
+            return Ok((Vec::new(), false));
+        }
+        let (bytes, partial) = read_window(&self.path, limit, true)?;
+        let gemini = self.agent == SessionAgent::Gemini;
+        let mut messages: Vec<HistoryMessage> = Vec::new();
+        for record in records(&bytes) {
+            let nested = gemini
+                .then(|| record["$set"]["messages"].as_array())
+                .flatten();
+            if nested.is_some() {
+                messages.clear();
+            }
+            for record in nested.into_iter().flatten().chain([&record]) {
+                let Some((role, text)) = message(record, self.agent) else {
+                    continue;
+                };
+                let id = record["uuid"]
+                    .as_str()
+                    .or_else(|| record["id"].as_str())
+                    .map(str::to_owned);
+                // Gemini re-appends its latest message under the same `id` as it grows.
+                if gemini && id.is_some() && messages.last().is_some_and(|last| last.id == id) {
+                    messages.pop();
+                }
+                let at = record["timestamp"]
+                    .as_str()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .map(|at| at.timestamp_millis());
+                messages.push(HistoryMessage {
+                    user: role == "You",
+                    text,
+                    id,
+                    at,
+                });
+            }
+        }
+        Ok((messages, partial))
+    }
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -1207,5 +1268,52 @@ mod tests {
         assert!(preview.len() < 200);
         fs::remove_file(path).unwrap();
         assert!(items[0].preview().is_err());
+    }
+}
+
+#[cfg(test)]
+mod messages_tests {
+    use super::*;
+
+    #[test]
+    fn a_claude_conversation_keeps_its_messages_and_their_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("s.jsonl");
+        let id = "0b6f2a4e-1c1d-4b0e-9a8e-3f5d2c1b0a99";
+        let lines = [
+            serde_json::json!({"type":"user","sessionId":id,"cwd":"/w","uuid":"u1",
+                "timestamp":"2026-11-01T10:00:00Z","message":{"role":"user","content":"Fix the bug"}}),
+            serde_json::json!({"type":"assistant","sessionId":id,"uuid":"a1","message":{"role":"assistant",
+                "content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"Fixed."}]}}),
+            // Tool results, meta records and runtime context are not conversation.
+            serde_json::json!({"type":"user","sessionId":id,"uuid":"t1","message":{"role":"user",
+                "content":[{"type":"tool_result","content":"ok"}]}}),
+            serde_json::json!({"type":"user","sessionId":id,"isMeta":true,"uuid":"m1",
+                "message":{"role":"user","content":"Caveat"}}),
+            serde_json::json!({"type":"user","sessionId":id,"uuid":"u2","message":{"role":"user",
+                "content":"<system-reminder>x</system-reminder>"}}),
+        ];
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let session = session(path, SessionAgent::Claude).unwrap().unwrap();
+        let (messages, partial) = session.messages(1024 * 1024).unwrap();
+        assert!(!partial);
+        assert_eq!(
+            messages,
+            [
+                HistoryMessage {
+                    user: true,
+                    text: "Fix the bug".into(),
+                    id: Some("u1".into()),
+                    at: Some(1_793_527_200_000),
+                },
+                HistoryMessage {
+                    user: false,
+                    text: "Fixed.".into(),
+                    id: Some("a1".into()),
+                    at: None,
+                },
+            ]
+        );
     }
 }

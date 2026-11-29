@@ -156,6 +156,54 @@ pub enum Record {
     },
 }
 
+/// A saved conversation's messages as a chat's history: each user message begins a turn that
+/// ends with the replies after it. Claude's message IDs mark where each turn can be rewound or
+/// forked; other agents' earlier turns cannot be.
+pub fn imported(messages: &[crate::session_history::HistoryMessage], claude: bool) -> Vec<Record> {
+    let mut records = Vec::new();
+    // The open turn: its first message, for a rewind of files, and its last reply.
+    let mut open: Option<(Option<String>, Option<String>)> = None;
+    let finish = |records: &mut Vec<Record>, turn: Option<(Option<String>, Option<String>)>| {
+        if let Some((start, checkpoint)) = turn {
+            records.push(Record::Finished {
+                status: "Completed".into(),
+                detail: None,
+                elapsed: 0,
+                checkpoint,
+                start,
+                spent: None,
+            });
+        }
+    };
+    for (index, message) in messages.iter().enumerate() {
+        let id = message.id.clone().filter(|_| claude);
+        if message.user {
+            finish(&mut records, open.take());
+            records.push(Record::Begin {
+                prompt: message.text.clone(),
+                images: Vec::new(),
+                steer: false,
+                at: message.at,
+                own: false,
+            });
+            open = Some((id, None));
+        } else if let Some((_, checkpoint)) = open.as_mut() {
+            records.push(Record::Text {
+                id: format!("imported:{index}"),
+                kind: TextKind::Answer,
+                text: message.text.clone(),
+                append: false,
+                parent: None,
+            });
+            if id.is_some() {
+                *checkpoint = id;
+            }
+        }
+    }
+    finish(&mut records, open);
+    records
+}
+
 #[derive(Clone, Debug)]
 pub struct Summary {
     pub id: SurfaceId,
@@ -170,6 +218,19 @@ pub struct Summary {
 pub struct History {
     pub native_id: Option<String>,
     pub records: Vec<Record>,
+}
+
+/// Turns a chat loads at first and with each request for earlier ones.
+pub const LOADED_TURNS: usize = 100;
+
+/// The end of a chat's history, and what its earlier turns left out hold.
+#[derive(Default)]
+pub struct Tail {
+    pub history: History,
+    /// Turns before the loaded ones.
+    pub skipped: usize,
+    /// What the turns left out read, wrote and cost.
+    pub skipped_spent: Spent,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -403,6 +464,16 @@ impl Store {
     }
 
     pub fn load_prefix(&self, id: SurfaceId, through: Option<i64>) -> Result<History, Error> {
+        self.load_range(id, None, through)
+    }
+
+    /// The records from `from` through `through`; a turn's records start at its first message.
+    fn load_range(
+        &self,
+        id: SurfaceId,
+        from: Option<i64>,
+        through: Option<i64>,
+    ) -> Result<History, Error> {
         // A chat that resumes an agent's session can hold its ID before any record.
         let native_id = self
             .0
@@ -419,16 +490,140 @@ impl Store {
         };
         let mut statement = self.0.prepare(
             "SELECT payload FROM chat_records
-             WHERE chat_id = ?1 AND (?2 IS NULL OR rowid <= ?2)
+             WHERE chat_id = ?1 AND (?2 IS NULL OR rowid <= ?2) AND (?3 IS NULL OR rowid >= ?3)
              ORDER BY rowid",
         )?;
-        let mut rows = statement.query(params![id.to_string(), through])?;
+        let mut rows = statement.query(params![id.to_string(), through, from])?;
         while let Some(row) = rows.next()? {
             let payload: String = row.get(0)?;
             history.records.push(serde_json::from_str(&payload)?);
         }
         drop_repeated_final_text(&mut history.records);
         Ok(history)
+    }
+
+    /// Loads the chat's last `turns` turns through `through`, with how many earlier turns were
+    /// left out and what those cost, so the chat's totals still count them.
+    pub fn load_tail(
+        &self,
+        id: SurfaceId,
+        through: Option<i64>,
+        turns: usize,
+    ) -> Result<Tail, Error> {
+        // A turn starts at a message the user or the agent sent, not one steered into a turn.
+        const TURN: &str =
+            "payload LIKE '{\"type\":\"begin\"%' AND payload NOT LIKE '%\"steer\":true%'";
+        let chat = id.to_string();
+        let from: Option<i64> = self
+            .0
+            .query_row(
+                &format!(
+                    "SELECT rowid FROM chat_records
+                     WHERE chat_id = ?1 AND (?2 IS NULL OR rowid <= ?2) AND {TURN}
+                     ORDER BY rowid DESC LIMIT 1 OFFSET ?3"
+                ),
+                params![
+                    chat,
+                    through,
+                    i64::try_from(turns.saturating_sub(1)).unwrap_or(i64::MAX)
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(from) = from.filter(|_| turns > 0) else {
+            return Ok(Tail {
+                history: self.load_prefix(id, through)?,
+                skipped: 0,
+                skipped_spent: Spent::default(),
+            });
+        };
+        let history = self.load_range(id, Some(from), through)?;
+        let skipped: i64 = self.0.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM chat_records WHERE chat_id = ?1 AND rowid < ?2 AND {TURN}"
+            ),
+            params![chat, from],
+            |row| row.get(0),
+        )?;
+        let mut skipped_spent = Spent::default();
+        let mut statement = self.0.prepare(
+            "SELECT payload FROM chat_records
+             WHERE chat_id = ?1 AND rowid < ?2 AND payload LIKE '{\"type\":\"finished\"%'",
+        )?;
+        let mut rows = statement.query(params![chat, from])?;
+        while let Some(row) = rows.next()? {
+            if let Ok(Record::Finished {
+                spent: Some(spent), ..
+            }) = serde_json::from_str(&row.get::<_, String>(0)?)
+            {
+                skipped_spent.input += spent.input;
+                skipped_spent.output += spent.output;
+                if let Some(cost) = spent.cost {
+                    *skipped_spent.cost.get_or_insert(0.0) += cost;
+                }
+            }
+        }
+        Ok(Tail {
+            history,
+            skipped: skipped as usize,
+            skipped_spent,
+        })
+    }
+
+    /// Joins each streamed piece of text from `from` on into its message's first record, so a
+    /// finished answer is one record instead of one per piece.
+    pub fn compact_texts(&mut self, id: SurfaceId, from: i64) -> Result<(), Error> {
+        let tx = self.0.transaction()?;
+        let mut merged: Vec<(i64, Record, Vec<i64>)> = Vec::new();
+        {
+            let mut statement = tx.prepare(
+                "SELECT rowid, payload FROM chat_records
+                 WHERE chat_id = ?1 AND rowid >= ?2 AND payload LIKE '{\"type\":\"text\"%'
+                 ORDER BY rowid",
+            )?;
+            let mut rows = statement.query(params![id.to_string(), from])?;
+            while let Some(row) = rows.next()? {
+                let rowid: i64 = row.get(0)?;
+                let Record::Text {
+                    id: text_id,
+                    text,
+                    append,
+                    ..
+                } = serde_json::from_str(&row.get::<_, String>(1)?)?
+                else {
+                    continue;
+                };
+                let first = merged.iter_mut().find(
+                    |(_, record, _)| matches!(record, Record::Text { id, .. } if *id == text_id),
+                );
+                match first {
+                    Some((_, Record::Text { text: existing, .. }, later)) => {
+                        if append {
+                            existing.push_str(&text);
+                        } else {
+                            *existing = text;
+                        }
+                        later.push(rowid);
+                    }
+                    _ => merged.push((
+                        rowid,
+                        serde_json::from_str(&row.get::<_, String>(1)?)?,
+                        Vec::new(),
+                    )),
+                }
+            }
+        }
+        for (rowid, record, later) in merged.iter().filter(|(_, _, later)| !later.is_empty()) {
+            tx.execute(
+                "UPDATE chat_records SET payload = ?2 WHERE rowid = ?1",
+                params![rowid, serde_json::to_string(record)?],
+            )?;
+            for later in later {
+                tx.execute("DELETE FROM chat_records WHERE rowid = ?1", [later])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn last_record(&self, id: SurfaceId) -> Result<i64, Error> {
@@ -530,6 +725,150 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_long_chat_loads_its_last_turns_and_counts_the_rest() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::open_at(&directory.path().join("chats.sqlite3")).unwrap();
+        let id = SurfaceId::new();
+        let begin = |prompt: &str, steer| Record::Begin {
+            prompt: prompt.into(),
+            images: Vec::new(),
+            steer,
+            at: None,
+            own: false,
+        };
+        let finished = |input| Record::Finished {
+            status: "Completed".into(),
+            detail: None,
+            elapsed: 1,
+            checkpoint: None,
+            start: None,
+            spent: Some(Spent {
+                input,
+                output: 1,
+                cost: Some(0.5),
+            }),
+        };
+        let records = [
+            begin("one", false),
+            finished(10),
+            begin("two", false),
+            begin("steered", true),
+            finished(20),
+            begin("three", false),
+            finished(30),
+        ];
+        store
+            .append(id, "Claude", Path::new("/"), &records)
+            .unwrap();
+        let tail = store.load_tail(id, None, 2).unwrap();
+        assert_eq!(tail.skipped, 1);
+        assert_eq!(tail.skipped_spent.input, 10);
+        assert_eq!(tail.skipped_spent.cost, Some(0.5));
+        // The steered message stays in its turn.
+        assert!(
+            matches!(&tail.history.records[0], Record::Begin { prompt, .. } if prompt == "two")
+        );
+        assert_eq!(tail.history.records.len(), 5);
+        // A chat with fewer turns loads whole.
+        let all = store.load_tail(id, None, 10).unwrap();
+        assert_eq!((all.skipped, all.history.records.len()), (0, 7));
+    }
+
+    #[test]
+    fn streamed_pieces_join_into_one_record_per_message() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::open_at(&directory.path().join("chats.sqlite3")).unwrap();
+        let id = SurfaceId::new();
+        let text = |id: &str, text: &str, append| Record::Text {
+            id: id.into(),
+            kind: TextKind::Answer,
+            text: text.into(),
+            append,
+            parent: None,
+        };
+        let records = [
+            Record::Begin {
+                prompt: "Hi".into(),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            },
+            text("a", "Hel", true),
+            text("a", "lo", true),
+            text("b", "Other", false),
+            text("a", "!", true),
+        ];
+        store
+            .append(id, "Claude", Path::new("/"), &records)
+            .unwrap();
+        store.compact_texts(id, 0).unwrap();
+        let loaded = store.load(id).unwrap().records;
+        let texts: Vec<_> = loaded
+            .iter()
+            .filter_map(|record| match record {
+                Record::Text { id, text, .. } => Some((id.as_str(), text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, [("a", "Hello!"), ("b", "Other")]);
+        // A later final text replaces what streamed before it.
+        store
+            .append(id, "Claude", Path::new("/"), &[text("b", "Final", false)])
+            .unwrap();
+        store.compact_texts(id, 0).unwrap();
+        assert_eq!(store.load(id).unwrap().records.len(), 3);
+    }
+
+    #[test]
+    fn a_saved_conversation_becomes_turns_that_end_with_their_replies() {
+        use crate::session_history::HistoryMessage;
+        let message = |user, text: &str, id: &str| HistoryMessage {
+            user,
+            text: text.into(),
+            id: Some(id.into()),
+            at: None,
+        };
+        let records = imported(
+            &[
+                // A reply cut off from its question is left out.
+                message(false, "orphan", "a0"),
+                message(true, "Fix it", "u1"),
+                message(false, "Looking", "a1"),
+                message(false, "Fixed", "a2"),
+                message(true, "Thanks", "u2"),
+            ],
+            true,
+        );
+        let shape: Vec<String> = records
+            .iter()
+            .map(|record| match record {
+                Record::Begin { prompt, .. } => format!("begin {prompt}"),
+                Record::Text { text, .. } => format!("text {text}"),
+                Record::Finished {
+                    checkpoint, start, ..
+                } => format!("finished {checkpoint:?} {start:?}"),
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "begin Fix it",
+                "text Looking",
+                "text Fixed",
+                r#"finished Some("a2") Some("u1")"#,
+                "begin Thanks",
+                r#"finished None Some("u2")"#,
+            ]
+        );
+        // Other agents' IDs do not name a place to rewind to.
+        assert!(imported(&[message(true, "Hi", "x")], false)
+            .iter()
+            .all(|record| !matches!(record, Record::Finished { start: Some(_), .. })));
+    }
 
     /// A chat that resumes an agent's session starts with no message, only the session.
     #[test]

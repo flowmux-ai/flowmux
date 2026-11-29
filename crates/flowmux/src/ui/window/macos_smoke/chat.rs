@@ -236,6 +236,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     // scrolling the conversation sideways and cutting its lines off.
     let line = "**부모 행**: `Agent` tool_use를 만날 때 제목을 `Agent · {description}` 으로 하고 **`subagent_type`** 을 붙입니다. 테스트 추가: **Claude** 프레임 처리, `Codex` 행 변환.";
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: line.into(),
@@ -348,6 +350,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             parent: Some("agent".into()),
         };
         chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+            skipped: 0,
+            skipped_spent: Default::default(),
             records: vec![
                 Record::Begin {
                     prompt: "Use an agent".into(),
@@ -547,6 +551,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
 
     // Find marks every match in the conversation and steps through them.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: "Find the apple".into(),
@@ -632,6 +638,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     std::env::set_var("FLOWMUX_MD_VIEWER", &stub);
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: "Draw it".into(),
@@ -677,6 +685,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
 
     // Math in an answer reads as Unicode; prices stay text.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: "Some math".into(),
@@ -719,6 +729,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     // A file named in code, and the file a step reads, open from the chat.
     std::fs::write(root.join("linked.rs"), "fn main() {}\n").unwrap();
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: "Where is main?".into(),
@@ -822,6 +834,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         agent: None,
     };
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: "Build in the background".into(),
@@ -884,6 +898,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
 
     // While a turn runs, its plan's progress shows above the composer too.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: "Do the plan".into(),
@@ -951,6 +967,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         ]
     };
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: [turn("One", 1_500, 200, 0.04), turn("Two", 500, 100, 0.02)].concat(),
         busy: false,
         elapsed: None,
@@ -967,6 +985,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
 
     // A code block's long lines can wrap to the chat's width.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: "Show code".into(),
@@ -1018,6 +1038,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .unwrap();
     }
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: "Two pictures".into(),
@@ -1076,6 +1098,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
 
     // A turn the usage limit ended can go on now, or by itself once the limit resets.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![flowmux_state::chat_history::Record::Begin {
             prompt: "Long task".into(),
             images: Vec::new(),
@@ -1146,6 +1170,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         ]
     };
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: [
             plan_turn("First", "✓ First plan step"),
             plan_turn("Second", "✓ Second plan step"),
@@ -1198,6 +1224,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     };
     let large: String = (0..60).map(|line| format!("+line {line}\n")).collect();
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: "Edit two files".into(),
@@ -1240,6 +1268,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
 
     // Copy message puts the prompt on the system pasteboard other apps read.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: "Copied prompt".into(),
@@ -1567,6 +1597,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .expect("turn time left of Send");
     // A turn still running when the window attaches again keeps counting from its start.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![flowmux_state::chat_history::Record::Begin {
             prompt: "Long task".into(),
             images: Vec::new(),
@@ -1619,6 +1651,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     println!("MACOS_CHAT_COMPOSER_TIMER_OK {finished}");
     // Back to the idle chat the rest of the checks expect.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: Vec::new(),
         busy: false,
         elapsed: None,
@@ -1675,6 +1709,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     models.select_row(Some(&row));
     assert!(speed_shown(), "model b's speed");
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: Vec::new(),
         busy: false,
         elapsed: None,
@@ -1723,6 +1759,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         });
     }
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records,
         busy: false,
         elapsed: None,
@@ -1772,6 +1810,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     wait_until("earlier answer drawn again", || drawn("Earlier answer 0")).await;
     println!("MACOS_CHAT_SHOW_EARLIER_OK");
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: Vec::new(),
         busy: false,
         elapsed: None,
@@ -1885,6 +1925,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     .is_some());
     assert!(find_button(chat.root.upcast_ref(), "Retry").is_none());
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: Vec::new(),
         busy: false,
         elapsed: None,
@@ -1899,6 +1941,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .collect::<Vec<_>>()
         .join("\n\n");
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: long,
@@ -1936,6 +1980,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     assert!(shown("Long prompt line 20"));
     assert!(find_button(chat.root.upcast_ref(), "Show less").is_some());
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: Vec::new(),
         busy: false,
         elapsed: None,
@@ -2573,6 +2619,8 @@ async fn multiline_drag(
     }
 
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
         records: vec![
             flowmux_state::chat_history::Record::Begin {
                 prompt: prompt.into(),

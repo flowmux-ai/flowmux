@@ -95,6 +95,8 @@ struct Snapshot {
     refused: bool,
     /// Records wait to be saved; the chat said so once.
     unsaved: bool,
+    /// Where the running turn's records begin, to join its streamed text once it ends.
+    turn_from: Option<i64>,
     events: VecDeque<Event>,
     ended: bool,
 }
@@ -150,7 +152,11 @@ impl Chats {
                     );
                     let (input, receiver) = async_channel::bounded(16);
                     let lock = chat_history::lock(id)?;
-                    let store = Store::open()?;
+                    let mut store = Store::open()?;
+                    // A history saved before streamed pieces were joined is joined once now.
+                    if let Err(error) = store.compact_texts(id, 0) {
+                        tracing::warn!(%error, "unable to compact the chat history");
+                    }
                     // Restore the last selection; an elevated access mode asks again.
                     let settings = Settings {
                         confirmed_access: false,
@@ -270,6 +276,8 @@ async fn run(
                 unsaved: &mut Vec<Record>,
                 record|
      -> Result<(), String> {
+        let begins = matches!(record, Record::Begin { steer: false, .. });
+        let ends = matches!(record, Record::Finished { .. });
         unsaved.push(record);
         let saved = store
             .append(id, provider.name(), &cwd, unsaved)
@@ -280,6 +288,16 @@ async fn run(
                 state.push(Event::Notice(String::new()));
             }
             state.through = store.last_record(id).map_err(|err| err.to_string())?;
+            if begins {
+                state.turn_from = Some(state.through);
+            }
+            // A finished turn's streamed pieces join into one record per message.
+            if ends {
+                let from = state.turn_from.take().unwrap_or(0);
+                if let Err(error) = store.compact_texts(id, from) {
+                    tracing::warn!(%error, "unable to compact the chat history");
+                }
+            }
         }
         saved
     };

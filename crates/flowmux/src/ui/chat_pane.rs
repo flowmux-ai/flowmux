@@ -35,6 +35,15 @@ thread_local! {
         RefCell::default();
 }
 
+/// What turns left out of the loaded transcript read, wrote and cost; `None` for nothing.
+fn spent_totals(spent: &chat_history::Spent) -> Option<(u64, u64, Option<f64>)> {
+    (spent.input + spent.output > 0 || spent.cost.is_some()).then_some((
+        spent.input,
+        spent.output,
+        spent.cost,
+    ))
+}
+
 /// Starts macOS Dictation in the focused composer; it types what the user says.
 #[cfg(target_os = "macos")]
 fn start_dictation() -> bool {
@@ -228,6 +237,8 @@ struct ChatUi {
     surface: Cell<SurfaceId>,
     history_id: SurfaceId,
     loading_history: Cell<bool>,
+    /// Earlier turns are being read from the saved history.
+    loading_earlier: Cell<bool>,
     resume_pending: Cell<bool>,
     startup_settings: RefCell<Option<Settings>>,
     native_id: RefCell<Option<String>>,
@@ -538,6 +549,7 @@ impl ChatPane {
             surface: Cell::new(history_id),
             history_id,
             loading_history: Cell::new(true),
+            loading_earlier: Cell::new(false),
             resume_pending: Cell::new(false),
             startup_settings: RefCell::new(None),
             native_id: RefCell::new(None),
@@ -614,6 +626,12 @@ impl ChatPane {
         ui.transcript.set_open_link(move |url| {
             if let Some(ui) = weak.upgrade() {
                 (link.borrow_mut())(ui.pane.get(), url.to_owned());
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.transcript.set_load_earlier(move |all| {
+            if let Some(ui) = weak.upgrade() {
+                ui.load_earlier(all);
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -1592,7 +1610,9 @@ impl ChatUi {
         glib::spawn_future_local(async move {
             let history = gtk::gio::spawn_blocking(move || {
                 chat_history::Store::existing()?
-                    .map_or(Ok(History::default()), |store| store.load(id))
+                    .map_or(Ok(chat_history::Tail::default()), |store| {
+                        store.load_tail(id, None, chat_history::LOADED_TURNS)
+                    })
             })
             .await;
             let Some(ui) = weak
@@ -1629,9 +1649,14 @@ impl ChatUi {
                 }
             }
             let loaded = match history {
-                Ok(Ok(History { records, native_id })) => {
+                Ok(Ok(chat_history::Tail {
+                    history: History { records, native_id },
+                    skipped,
+                    skipped_spent,
+                })) => {
                     *ui.native_id.borrow_mut() = native_id;
-                    ui.transcript.replay(records, None);
+                    ui.transcript
+                        .replay_tail(records, None, skipped, spent_totals(&skipped_spent));
                     true
                 }
                 _ => false,
@@ -1647,6 +1672,52 @@ impl ChatUi {
                 ui.show_notice(
                     "Messages queued before Flowmux closed are paused; send them from the queue.",
                 );
+            }
+        });
+    }
+
+    /// Loads turns before the ones shown from the saved history: all of them, or another page.
+    fn load_earlier(self: &Rc<Self>, all: bool) {
+        // A running turn's rows are not all saved yet; rebuilding now would lose them.
+        if self.busy.get() {
+            self.show_notice("Earlier messages load once the turn ends.");
+            return;
+        }
+        if self.loading_earlier.replace(true) {
+            return;
+        }
+        let shown = self.transcript.turn_count() - self.transcript.skipped();
+        let turns = if all {
+            usize::MAX
+        } else {
+            shown + chat_history::LOADED_TURNS
+        };
+        let id = self.history_id;
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let tail = gtk::gio::spawn_blocking(move || {
+                chat_history::Store::existing()?
+                    .map_or(Ok(chat_history::Tail::default()), |store| {
+                        store.load_tail(id, None, turns)
+                    })
+            })
+            .await;
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            ui.loading_earlier.set(false);
+            match tail {
+                Ok(Ok(tail)) if !ui.busy.get() => {
+                    ui.transcript.replay_tail(
+                        tail.history.records,
+                        None,
+                        tail.skipped,
+                        spent_totals(&tail.skipped_spent),
+                    );
+                    ui.transcript.show_before_last(shown);
+                }
+                Ok(Ok(_)) => ui.show_notice("Earlier messages load once the turn ends."),
+                _ => ui.show_notice("Could not load earlier messages."),
             }
         });
     }
@@ -3290,6 +3361,8 @@ impl ChatUi {
         match event {
             Event::Attached {
                 records,
+                skipped,
+                skipped_spent,
                 busy,
                 elapsed,
                 native_id,
@@ -3304,8 +3377,12 @@ impl ChatUi {
                 }
                 self.resume_pending.set(false);
                 self.busy.set(busy);
-                self.transcript
-                    .replay(records, busy.then(|| elapsed.unwrap_or(0)));
+                self.transcript.replay_tail(
+                    records,
+                    busy.then(|| elapsed.unwrap_or(0)),
+                    skipped,
+                    spent_totals(&skipped_spent),
+                );
                 self.status
                     .set_label(if self.transcript.has_pending_input() {
                         "Waiting for input"
