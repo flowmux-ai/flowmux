@@ -84,6 +84,12 @@ struct View {
     add_text: RefCell<Rc<OpenLink>>,
     /// Opens the review of the chat folder's changes.
     review: RefCell<Rc<dyn Fn()>>,
+    /// Turns of the conversation before the ones loaded, which stay in its saved history.
+    skipped: Cell<usize>,
+    /// What those turns read, wrote and cost.
+    skipped_spent: Cell<Option<(u64, u64, Option<f64>)>>,
+    /// Loads earlier turns from the saved history: all of them, or another page.
+    load_earlier: RefCell<Rc<dyn Fn(bool)>>,
     respond: RefCell<Rc<Respond>>,
     stop_agent: RefCell<Rc<StopAgent>>,
     rewind: RefCell<Rc<Rewind>>,
@@ -675,6 +681,9 @@ impl Transcript {
             open_link: RefCell::new(Rc::new(|_| {})),
             add_text: RefCell::new(Rc::new(|_| {})),
             review: RefCell::new(Rc::new(|| {})),
+            skipped: Cell::new(0),
+            skipped_spent: Cell::new(None),
+            load_earlier: RefCell::new(Rc::new(|_| {})),
             respond: RefCell::new(Rc::new(|_, _, _| false)),
             stop_agent: RefCell::new(Rc::new(|_| {})),
             rewind: RefCell::new(Rc::new(|_| {})),
@@ -875,6 +884,12 @@ impl Transcript {
         view.older.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
                 let previous = view.first.get();
+                if previous == 0 {
+                    // The turns before the loaded ones come from the saved history.
+                    let load_earlier = view.load_earlier.borrow().clone();
+                    load_earlier(false);
+                    return;
+                }
                 view.reveal(previous.saturating_sub(PAGE));
                 view.jump(previous, false);
             }
@@ -986,8 +1001,47 @@ impl Transcript {
         *self.view.fork.borrow_mut() = Rc::new(callback);
     }
 
+    /// The conversation's turns, the ones not loaded included.
     pub fn turn_count(&self) -> usize {
-        self.view.turns.borrow().len()
+        self.view.skipped.get() + self.view.turns.borrow().len()
+    }
+
+    /// Turns before the loaded ones.
+    pub fn skipped(&self) -> usize {
+        self.view.skipped.get()
+    }
+
+    pub fn set_load_earlier(&self, callback: impl Fn(bool) + 'static) {
+        *self.view.load_earlier.borrow_mut() = Rc::new(callback);
+    }
+
+    /// Rebuilds the transcript from the conversation's last turns; `skipped` turns before
+    /// them, which read, wrote and cost `skipped_spent`, stay in the saved history.
+    pub fn replay_tail(
+        &self,
+        records: Vec<Record>,
+        running: Option<u64>,
+        skipped: usize,
+        skipped_spent: Option<(u64, u64, Option<f64>)>,
+    ) {
+        self.view.skipped.set(skipped);
+        self.view.skipped_spent.set(skipped_spent);
+        self.rebuild(records, running);
+        self.view
+            .older
+            .set_visible(self.view.first.get() > 0 || skipped > 0);
+    }
+
+    /// Shows a page of turns before the last `shown` loaded ones and goes to the first turn
+    /// that was shown before, as after loading earlier turns.
+    pub fn show_before_last(&self, shown: usize) {
+        let total = self.view.turns.borrow().len();
+        let boundary = total.saturating_sub(shown);
+        self.view.reveal(boundary.saturating_sub(PAGE));
+        self.view.jump(boundary, false);
+        self.view
+            .older
+            .set_visible(self.view.first.get() > 0 || self.view.skipped.get() > 0);
     }
 
     pub fn set_rewind(&self, callback: impl Fn(usize) + 'static) {
@@ -1039,7 +1093,9 @@ impl Transcript {
         rewind.set_valign(gtk::Align::Start);
         rewind.set_visible(self.view.rewindable.get() && OFFER_REWIND);
         let callback = self.view.rewind.clone();
-        rewind.connect_clicked(move |_| (callback.borrow())(index));
+        // The callbacks count every turn of the conversation, the ones not loaded too.
+        let skipped = self.view.skipped.get();
+        rewind.connect_clicked(move |_| (callback.borrow())(skipped + index));
         let fork = gtk::Button::from_icon_name("vcs-branch-symbolic");
         fork.set_tooltip_text(Some("Fork from here"));
         fork.update_property(&[gtk::accessible::Property::Label("Fork from here")]);
@@ -1047,7 +1103,7 @@ impl Transcript {
         fork.set_valign(gtk::Align::Start);
         fork.set_visible(self.view.rewindable.get());
         let callback = self.view.fork.clone();
-        fork.connect_clicked(move |_| (callback.borrow())(index));
+        fork.connect_clicked(move |_| (callback.borrow())(skipped + index));
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         line.set_halign(gtk::Align::End);
         if let Some(at) = at {
@@ -1170,7 +1226,12 @@ impl Transcript {
 
     /// Rebuilds the transcript from saved records. `running` holds the seconds the last turn
     /// has run, when it is still running.
+    #[cfg(test)]
     pub fn replay(&self, records: Vec<Record>, running: Option<u64>) {
+        self.replay_tail(records, running, 0, None);
+    }
+
+    fn rebuild(&self, records: Vec<Record>, running: Option<u64>) {
         for turn in self.view.turns.borrow_mut().drain(..) {
             self.view.history.remove(&turn.root);
         }
@@ -1281,8 +1342,9 @@ impl Transcript {
         self.view.schedule_adjustment();
     }
 
-    /// The message that began the `index`th turn.
+    /// The message that began the `index`th turn of the conversation.
     pub fn prompt_of(&self, index: usize) -> Option<Message> {
+        let index = index.checked_sub(self.view.skipped.get())?;
         Some(self.view.turns.borrow().get(index)?.prompts[0].clone())
     }
 
@@ -1735,6 +1797,11 @@ impl Transcript {
     pub fn find(&self) -> bool {
         let found = !self.view.turns.borrow().is_empty();
         if found {
+            // Finding looks through the whole conversation, so its earlier turns load.
+            if self.view.skipped.get() > 0 {
+                let load_earlier = self.view.load_earlier.borrow().clone();
+                load_earlier(true);
+            }
             self.find.open();
         }
         found
@@ -1762,7 +1829,11 @@ impl Transcript {
     /// reported; the cost only when every reported turn has one.
     pub fn session_spent(&self) -> Option<(u64, u64, Option<f64>)> {
         let turns = self.view.turns.borrow();
-        let spent: Vec<_> = turns.iter().filter_map(|turn| turn.spent).collect();
+        let spent: Vec<_> = turns
+            .iter()
+            .filter_map(|turn| turn.spent)
+            .chain(self.view.skipped_spent.get())
+            .collect();
         if spent.is_empty() {
             return None;
         }
@@ -3345,6 +3416,53 @@ mod tests {
             parent: None,
             agent: None,
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn a_tail_counts_the_turns_left_out_and_asks_for_them() {
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        let begin = |prompt: &str| Record::Begin {
+            prompt: prompt.into(),
+            images: Vec::new(),
+            steer: false,
+            at: None,
+            own: false,
+        };
+        let finished = || Record::Finished {
+            status: "Completed".into(),
+            detail: None,
+            elapsed: 1,
+            checkpoint: None,
+            start: None,
+            spent: Some(flowmux_state::chat_history::Spent {
+                input: 5,
+                output: 1,
+                cost: None,
+            }),
+        };
+        transcript.replay_tail(
+            vec![begin("third"), finished(), begin("fourth"), finished()],
+            None,
+            2,
+            Some((100, 10, None)),
+        );
+        // The conversation counts its earlier turns, and its turns are counted from its start.
+        assert_eq!(transcript.turn_count(), 4);
+        assert_eq!(transcript.prompt_of(2).unwrap().text, "third");
+        assert!(transcript.prompt_of(1).is_none());
+        assert_eq!(transcript.session_spent(), Some((110, 12, None)));
+        let asked = Rc::new(Cell::new(None));
+        let seen = asked.clone();
+        transcript.set_load_earlier(move |all| seen.set(Some(all)));
+        assert!(transcript.view.older.is_visible());
+        transcript.view.older.emit_clicked();
+        assert_eq!(asked.get(), Some(false));
+        // A whole replay has nothing left out.
+        transcript.replay(vec![begin("one"), finished()], None);
+        assert_eq!(transcript.turn_count(), 1);
+        assert!(!transcript.view.older.is_visible());
     }
 
     #[cfg(not(target_os = "macos"))]

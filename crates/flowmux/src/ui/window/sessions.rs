@@ -1102,20 +1102,35 @@ impl WindowController {
             }
             Err(error) => return status(&error),
         }
-        // The chat starts from the session's ID; its earlier messages stay in the session.
+        // The chat resumes the session's ID and shows its earlier messages again.
+        // ponytail: the latest 8 MiB of the transcript; page in older ones if that falls short.
+        let transcript = session.clone();
+        let earlier = gtk::gio::spawn_blocking(move || transcript.messages(8 * 1024 * 1024))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        let partial = earlier.as_ref().is_some_and(|(_, partial)| *partial);
+        let mut records = earlier
+            .map(|(messages, _)| {
+                flowmux_state::chat_history::imported(
+                    &messages,
+                    session.agent == SessionAgent::Claude,
+                )
+            })
+            .unwrap_or_default();
+        let shown = records
+            .iter()
+            .filter(|record| matches!(record, flowmux_state::chat_history::Record::Begin { .. }))
+            .count();
+        records.push(flowmux_state::chat_history::Record::Session {
+            native_id: session.id.clone(),
+        });
         let history = SurfaceId::new();
         let saved = (|| -> Result<(), flowmux_state::chat_history::Error> {
             let mut store = flowmux_state::chat_history::Store::open()?;
-            // No message starts this chat, so it is started by name first.
+            // A chat's first message names it, so a chat with none is started by name first.
             store.start(history, session.agent.name(), &session.cwd, &session.title)?;
-            store.append(
-                history,
-                session.agent.name(),
-                &session.cwd,
-                &[flowmux_state::chat_history::Record::Session {
-                    native_id: session.id.clone(),
-                }],
-            )
+            store.append(history, session.agent.name(), &session.cwd, &records)
         })();
         if let Err(error) = saved {
             return status(&format!("Could not start the chat: {error}"));
@@ -1130,7 +1145,14 @@ impl WindowController {
             .await;
         if let Some(chat) = opened {
             chat.resume();
-            status("Opened the session as a chat. Its earlier messages stay in the session.");
+            status(&match (shown, partial) {
+                (0, _) => "Opened the session as a chat. Its earlier messages stay in the session."
+                    .to_owned(),
+                (_, true) => format!(
+                    "Opened the session as a chat with its latest {shown} messages; earlier ones stay in the session."
+                ),
+                _ => "Opened the session as a chat with its earlier messages.".to_owned(),
+            });
         }
     }
 

@@ -199,6 +199,11 @@ pub struct Message {
 pub enum Event {
     Attached {
         records: Vec<flowmux_state::chat_history::Record>,
+        /// Turns before `records`, left in the saved history, and what they read, wrote and cost.
+        #[serde(default)]
+        skipped: usize,
+        #[serde(default)]
+        skipped_spent: flowmux_state::chat_history::Spent,
         busy: bool,
         /// Seconds the running turn has taken.
         elapsed: Option<u64>,

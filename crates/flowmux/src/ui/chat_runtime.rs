@@ -278,19 +278,28 @@ pub(super) fn hosted(
                     output.send(Event::Detached).await?;
                     return Ok(());
                 };
-                let history = tokio::task::spawn_blocking(move || {
-                    flowmux_state::chat_history::Store::existing()?
-                        .map_or(Ok(Default::default()), |store| {
-                            store.load_prefix(id, Some(through))
-                        })
+                // A long chat shows its latest turns; earlier ones load when asked for.
+                let tail = tokio::task::spawn_blocking(move || {
+                    flowmux_state::chat_history::Store::existing()?.map_or(
+                        Ok(Default::default()),
+                        |store| {
+                            store.load_tail(
+                                id,
+                                Some(through),
+                                flowmux_state::chat_history::LOADED_TURNS,
+                            )
+                        },
+                    )
                 })
                 .await??;
                 output
                     .send(Event::Attached {
-                        records: history.records,
+                        records: tail.history.records,
+                        skipped: tail.skipped,
+                        skipped_spent: tail.skipped_spent,
                         busy,
                         elapsed,
-                        native_id: history.native_id,
+                        native_id: tail.history.native_id,
                         settings,
                     })
                     .await?;
