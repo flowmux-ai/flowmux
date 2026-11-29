@@ -457,6 +457,9 @@ async fn check(app: &adw::Application, root: &std::path::Path) {
     if std::env::var_os("FLOWMUX_AGENT_SMOKE_ONLY").is_some() {
         #[cfg(test)]
         crate::ui::ghostty_pane::check_normal_agent_status_below_cursor().await;
+        #[cfg(test)]
+        crate::ui::sidebar::check_workspace_row_status_ticks();
+        println!("MACOS_WORKSPACE_ROW_STATUS_TICKS_OK");
         // Workspace selection cannot suppress completions in an inactive app.
         let native_app = objc2_app_kit::NSApplication::sharedApplication(
             objc2::MainThreadMarker::new().unwrap(),

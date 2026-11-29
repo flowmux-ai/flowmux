@@ -30,9 +30,7 @@ use crate::ui::workspace_view::{
     external_tab_drop, read_tab_dnd_payload_from_drop, tab_dnd_content_formats,
     tab_dnd_formats_accept_payload, MANAGED_AGENT_DND_MIME,
 };
-use crate::ui::{
-    agent_icon, agent_status_css_class, agent_status_icon_name, agent_status_indicator,
-};
+use crate::ui::{agent_icon, agent_status_css_class, agent_status_indicator};
 use adw::prelude::*;
 use flowmux_config::options::AgentSortMode;
 use flowmux_core::{AgentStatus, PrState, SurfaceId, Workspace, WorkspaceId};
@@ -1374,6 +1372,83 @@ fn activity_row_content(entry: &ActivityNowEntry) -> (gtk::Box, gtk::Label, gtk:
     (row, when, summary)
 }
 
+/// A Working agent's row shows a spinner, and status line ticks relabel it
+/// without rebuilding the row (which would restart the spinner).
+#[cfg(test)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn check_workspace_row_status_ticks() {
+    fn widgets(widget: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+        out.push(widget.clone());
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            widgets(&current, out);
+            child = current.next_sibling();
+        }
+    }
+    let spinners = |meta: &gtk::Box| {
+        let mut all = Vec::new();
+        widgets(meta.upcast_ref(), &mut all);
+        all.into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Spinner>().ok())
+            .collect::<Vec<_>>()
+    };
+    let sidebar = Sidebar::new(
+        |_| {},
+        |_| {},
+        || {},
+        Bridge::new().0,
+        NotificationStore::new(),
+        ActivityStore::new(),
+        None,
+        false,
+    );
+    let ws = Workspace {
+        id: WorkspaceId::new(),
+        name: "ws".into(),
+        custom_title: None,
+        location: flowmux_core::WorkspaceLocation::Local {
+            root_dir: std::path::PathBuf::from("/tmp"),
+        },
+        git: None,
+        listening_ports: Vec::new(),
+        surfaces: Vec::new(),
+        color: None,
+    };
+    let details = |status: AgentStatus, text: &str| WorkspaceRowDetails {
+        agent_blocks: vec![WorkspaceRowAgentBlock {
+            agent_name: "claude".into(),
+            status,
+            seen: true,
+            status_text: text.into(),
+            path: Some("~/src".into()),
+            overflow_count: 0,
+        }],
+        path_lines: Vec::new(),
+    };
+    sidebar.upsert_with_details(&ws, details(AgentStatus::Working, "Thinking… (1s)"));
+    let meta = sidebar.row_widgets.borrow()[&ws.id].meta.clone();
+    let spinner = spinners(&meta);
+    assert_eq!(spinner.len(), 1, "a Working agent row shows one spinner");
+    assert!(spinner[0].is_spinning());
+
+    sidebar.upsert_with_details(&ws, details(AgentStatus::Working, "Thinking… (2s)"));
+    assert_eq!(
+        sidebar.row_widgets.borrow()[&ws.id].meta,
+        meta,
+        "a status line tick rebuilt the row and restarted its spinner"
+    );
+    assert!(sidebar.workspace_row_contains(ws.id, "Thinking… (2s)"));
+    assert!(!sidebar.workspace_row_contains(ws.id, "Thinking… (1s)"));
+
+    sidebar.upsert_with_details(&ws, details(AgentStatus::Idle, "Response completed"));
+    let meta = sidebar.row_widgets.borrow()[&ws.id].meta.clone();
+    assert!(
+        spinners(&meta).is_empty(),
+        "an idle agent row keeps no spinner"
+    );
+    assert!(sidebar.workspace_row_contains(ws.id, "Response completed"));
+}
+
 #[cfg(test)]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) async fn check_stable_activity_rows() {
@@ -1856,8 +1931,30 @@ impl WorkspaceRowRenderState {
     }
 
     fn metadata_matches(&self, other: &Self) -> bool {
-        self.details == other.details
-            && self.attention == other.attention
+        self.details == other.details && self.metadata_shape_matches(other)
+    }
+
+    /// Everything but the agents' status lines matches, so the row keeps its
+    /// widgets (and running spinners) and only relabels those lines.
+    fn metadata_matches_except_status_text(&self, other: &Self) -> bool {
+        let (old, new) = (&self.details, &other.details);
+        old.path_lines == new.path_lines
+            && old.agent_blocks.len() == new.agent_blocks.len()
+            && old
+                .agent_blocks
+                .iter()
+                .zip(&new.agent_blocks)
+                .all(|(a, b)| {
+                    WorkspaceRowAgentBlock {
+                        status_text: b.status_text.clone(),
+                        ..a.clone()
+                    } == *b
+                })
+            && self.metadata_shape_matches(other)
+    }
+
+    fn metadata_shape_matches(&self, other: &Self) -> bool {
+        self.attention == other.attention
             && self.linked_pr == other.linked_pr
             && self.listening_ports == other.listening_ports
     }
@@ -1870,6 +1967,7 @@ struct WorkspaceRowWidget {
     content: gtk::Box,
     meta: gtk::Box,
     title: gtk::Label,
+    status_labels: Vec<gtk::Label>,
     color_bar: Option<gtk::Widget>,
     render_state: WorkspaceRowRenderState,
 }
@@ -1896,6 +1994,13 @@ impl WorkspaceRowWidget {
             if self.render_state.title != next.title {
                 self.title.set_text(&next.title);
             }
+        } else if self.render_state.metadata_matches_except_status_text(&next) {
+            if self.render_state.title != next.title {
+                self.title.set_text(&next.title);
+            }
+            for (label, block) in self.status_labels.iter().zip(&details.agent_blocks) {
+                label.set_text(&block.status_text);
+            }
         } else {
             let metadata = build_meta_column_widget(ws, details);
             metadata.root.set_hexpand(true);
@@ -1904,6 +2009,7 @@ impl WorkspaceRowWidget {
             self.content.append(&metadata.root);
             self.meta = metadata.root;
             self.title = metadata.title;
+            self.status_labels = metadata.status_labels;
         }
 
         self.render_state = next;
@@ -2222,6 +2328,7 @@ fn row_widget(
         content,
         meta: metadata.root,
         title: metadata.title,
+        status_labels: metadata.status_labels,
         color_bar,
         render_state: WorkspaceRowRenderState::new(ws, details),
     }
@@ -2283,6 +2390,8 @@ fn apply_agent_status_class(row: &gtk::ListBoxRow, status: Option<AgentStatus>) 
 struct WorkspaceMetaColumn {
     root: gtk::Box,
     title: gtk::Label,
+    /// One per agent block, in `details.agent_blocks` order.
+    status_labels: Vec<gtk::Label>,
 }
 
 #[cfg(all(test, not(target_os = "macos")))]
@@ -2325,6 +2434,7 @@ fn build_meta_column_widget(ws: &Workspace, details: &WorkspaceRowDetails) -> Wo
     }
 
     let aux = workspace_aux_row(ws);
+    let mut status_labels = Vec::with_capacity(details.agent_blocks.len());
     for layout in metadata_tree_layout(details, aux.is_some()) {
         let child: gtk::Widget = match layout.row {
             MetadataTreeRow::AgentHeader(index) => {
@@ -2341,6 +2451,7 @@ fn build_meta_column_widget(ws: &Workspace, details: &WorkspaceRowDetails) -> Wo
                 status.set_wrap(false);
                 status.add_css_class("caption");
                 status.add_css_class("dim-label");
+                status_labels.push(status.clone());
                 status.upcast()
             }
             MetadataTreeRow::AgentPath(index) => sidebar_path_label(
@@ -2365,7 +2476,11 @@ fn build_meta_column_widget(ws: &Workspace, details: &WorkspaceRowDetails) -> Wo
         v.append(&sidebar_tree_row(&child, layout.line));
     }
 
-    WorkspaceMetaColumn { root: v, title }
+    WorkspaceMetaColumn {
+        root: v,
+        title,
+        status_labels,
+    }
 }
 
 fn workspace_aux_row(ws: &Workspace) -> Option<gtk::Box> {
@@ -2531,10 +2646,7 @@ fn agent_block_header(block: &WorkspaceRowAgentBlock) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     row.set_halign(gtk::Align::Start);
 
-    let icon = gtk::Image::from_icon_name(agent_status_icon_name(block.status, block.seen));
-    icon.set_pixel_size(12);
-    icon.add_css_class(agent_status_css_class(block.status, block.seen));
-    row.append(&icon);
+    row.append(&agent_status_indicator(block.status, block.seen));
 
     let agent_icon = agent_icon(&block.agent_name);
     agent_icon.set_pixel_size(-1);
@@ -3706,6 +3818,42 @@ mod tests {
             .filter(|label| label.label().contains("long/"))
             .all(|label| label.ellipsize() == gtk::pango::EllipsizeMode::Middle));
         assert_eq!(tree_gutter_widths(&meta), vec![14, 28, 28, 14]);
+    }
+
+    #[test]
+    fn row_keeps_its_widgets_when_only_agent_status_text_changes() {
+        let state = |block: WorkspaceRowAgentBlock| WorkspaceRowRenderState {
+            title: "ws".into(),
+            color: None,
+            details: WorkspaceRowDetails {
+                agent_blocks: vec![block],
+                path_lines: vec!["~/src".into()],
+            },
+            linked_pr: None,
+            listening_ports: Vec::new(),
+            attention: flowmux_core::AgentAttentionSummary::default(),
+        };
+        let before = state(agent_block("claude", Some("~/src")));
+        let ticked = state(WorkspaceRowAgentBlock {
+            status_text: "Crystallizing… (2m 41s)".into(),
+            ..agent_block("claude", Some("~/src"))
+        });
+        assert!(!before.metadata_matches(&ticked));
+        assert!(before.metadata_matches_except_status_text(&ticked));
+
+        let stopped = state(WorkspaceRowAgentBlock {
+            status: AgentStatus::Idle,
+            ..agent_block("claude", Some("~/src"))
+        });
+        assert!(!before.metadata_matches_except_status_text(&stopped));
+        let moved = state(agent_block("claude", Some("~/other")));
+        assert!(!before.metadata_matches_except_status_text(&moved));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn agent_status_text_updates_in_place_and_working_shows_a_spinner() {
+        check_workspace_row_status_ticks();
     }
 
     #[cfg(not(target_os = "macos"))]
