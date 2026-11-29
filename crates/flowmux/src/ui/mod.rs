@@ -15,6 +15,7 @@ mod browser_file_chooser;
 mod browser_import;
 pub mod browser_pane;
 mod chat_pane;
+pub(crate) use chat_pane::ChatPeer;
 mod chat_runtime;
 pub mod editor_pane;
 pub mod file_browser;

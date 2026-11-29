@@ -35,6 +35,61 @@ thread_local! {
         RefCell::default();
 }
 
+/// Another open agent a chat's `@` mention can name: a chat tab or a terminal agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChatPeer {
+    pub surface: SurfaceId,
+    /// What follows the `@`, such as `codex` or `claude-2`.
+    pub name: String,
+    /// The agent, its workspace and tab, and its state.
+    pub label: String,
+}
+
+/// Names each agent `(surface, agent name, label)` for mentions: its agent's name in lower
+/// case, numbered when several agents share it.
+pub(crate) fn peers(agents: Vec<(SurfaceId, String, String)>) -> Vec<ChatPeer> {
+    let base = |agent: &str| -> String {
+        let name: String = agent
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect();
+        let name = name.trim_matches('-').to_owned();
+        if name.is_empty() {
+            "agent".into()
+        } else {
+            name
+        }
+    };
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let shared: Vec<String> = agents.iter().map(|(_, agent, _)| base(agent)).collect();
+    agents
+        .into_iter()
+        .zip(&shared)
+        .map(|((surface, _, label), name)| {
+            let count = seen.entry(name.clone()).or_default();
+            *count += 1;
+            let numbered = shared.iter().filter(|other| *other == name).count() > 1;
+            ChatPeer {
+                surface,
+                name: if numbered {
+                    format!("{name}-{count}")
+                } else {
+                    name.clone()
+                },
+                label,
+            }
+        })
+        .collect()
+}
+
+/// What a mentioned agent receives: the message, who sent it, and how to answer.
+fn peer_message(text: &str, agent: &str, chat: SurfaceId) -> String {
+    format!(
+        "{text}\n\n— Sent from a {agent} chat in Flowmux, which mentioned you. To answer there, run: flowmux chat send --surface {chat} \"<your answer>\""
+    )
+}
+
 /// What turns left out of the loaded transcript read, wrote and cost; `None` for nothing.
 fn spent_totals(spent: &chat_history::Spent) -> Option<(u64, u64, Option<f64>)> {
     (spent.input + spent.output > 0 || spent.cost.is_some()).then_some((
@@ -272,6 +327,13 @@ struct ChatUi {
     focus_cb: Rc<RefCell<dyn FnMut(PaneId)>>,
     restart_cb: Rc<RefCell<dyn FnMut(super::pane_terminal::ChatRestart)>>,
     titled_cb: Rc<RefCell<dyn FnMut(PaneId, SurfaceId, String)>>,
+    /// The window's other agents, for `@` mentions, and when they were listed.
+    peers: RefCell<Rc<Vec<ChatPeer>>>,
+    peers_listed: Cell<Option<std::time::Instant>>,
+    listing_peers: Cell<bool>,
+    peers_cb: Rc<dyn Fn(SurfaceId) -> Option<tokio::sync::oneshot::Receiver<Vec<ChatPeer>>>>,
+    send_to_peer_cb:
+        Rc<dyn Fn(SurfaceId, String) -> Option<tokio::sync::oneshot::Receiver<Result<(), String>>>>,
     root: glib::WeakRef<gtk::Box>,
     status: gtk::Label,
     notice: gtk::Label,
@@ -581,6 +643,11 @@ impl ChatPane {
             focus_cb: callbacks.on_focus.clone(),
             restart_cb: callbacks.on_chat_restart.clone(),
             titled_cb: callbacks.on_chat_titled.clone(),
+            peers: RefCell::default(),
+            peers_listed: Cell::new(None),
+            listing_peers: Cell::new(false),
+            peers_cb: callbacks.on_chat_peers.clone(),
+            send_to_peer_cb: callbacks.on_chat_send_to_peer.clone(),
             root: root.downgrade(),
             status,
             notice,
@@ -1871,6 +1938,18 @@ impl ChatUi {
             self.menu.hide();
             return;
         };
+        // Open agents come first; they change as tabs open and close.
+        let mut entries = mentions::peer_entries(&self.peers.borrow(), query);
+        if !self.listing_peers.get()
+            && self
+                .peers_listed
+                .get()
+                .is_none_or(|listed| listed.elapsed() > std::time::Duration::from_secs(5))
+        {
+            if let Some(ui) = self.this.borrow().upgrade() {
+                ui.list_peers(|| {});
+            }
+        }
         let files = self.files.borrow().clone();
         match files {
             Some(files) => {
@@ -1882,9 +1961,15 @@ impl ChatUi {
                 {
                     self.list_files();
                 }
-                self.menu.show(mentions::filter(&files, query), query)
+                entries.extend(mentions::filter(&files, query));
+                self.menu.show(entries, query)
             }
-            None => self.list_files(),
+            None => {
+                if !entries.is_empty() {
+                    self.menu.show(entries, query);
+                }
+                self.list_files()
+            }
         }
     }
 
@@ -2826,9 +2911,90 @@ impl ChatUi {
     }
 
     fn submit_draft(self: &Rc<Self>, message: Message, settings: Settings) {
+        // A word such as `@codex` may name an open agent the chat has not listed lately.
+        let names_someone = message.text.split(char::is_whitespace).any(|word| {
+            word.len() > 1 && word.starts_with('@') && !word.contains('/') && !word.contains('.')
+        });
+        let stale = self
+            .peers_listed
+            .get()
+            .is_none_or(|listed| listed.elapsed() > std::time::Duration::from_secs(10));
+        if names_someone && stale {
+            let weak = Rc::downgrade(self);
+            self.list_peers(move || {
+                if let Some(ui) = weak.upgrade().filter(|ui| ui.message() == message) {
+                    ui.send_draft(message, settings);
+                }
+            });
+            return;
+        }
+        self.send_draft(message, settings);
+    }
+
+    /// Sends the draft: to the open agents it mentions, or else to this chat's agent.
+    fn send_draft(self: &Rc<Self>, message: Message, settings: Settings) {
+        let peers = self.peers.borrow().clone();
+        let mentioned: Vec<ChatPeer> = mentions::mentioned(&message.text, &peers)
+            .into_iter()
+            .cloned()
+            .collect();
+        if !mentioned.is_empty() {
+            if !message.images.is_empty() {
+                self.show_notice(
+                    "A message to another agent carries text only. Remove its images to send it.",
+                );
+                return;
+            }
+            let agent = self.provider.map_or("Flowmux", |provider| provider.name());
+            let prompt = peer_message(&message.text, agent, self.surface.get());
+            let names: Vec<String> = mentioned
+                .iter()
+                .map(|peer| format!("@{}", peer.name))
+                .collect();
+            self.show_notice(&format!("Sending to {}…", names.join(", ")));
+            for peer in mentioned {
+                let Some(sent) = (self.send_to_peer_cb)(peer.surface, prompt.clone()) else {
+                    self.show_notice("Could not reach the window to send the message.");
+                    continue;
+                };
+                let weak = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    let result = sent
+                        .await
+                        .unwrap_or_else(|_| Err("The window did not answer.".into()));
+                    if let Some(ui) = weak.upgrade() {
+                        ui.show_notice(&match result {
+                            Ok(()) => format!("Sent to @{}.", peer.name),
+                            Err(error) => format!("Could not send to @{}: {error}", peer.name),
+                        });
+                    }
+                });
+            }
+            self.set_draft("");
+            return;
+        }
         if self.submit(message, settings, false).is_ok() {
             self.set_draft("");
         }
+    }
+
+    /// Lists the window's other agents for mentions, then calls `listed`.
+    fn list_peers(self: &Rc<Self>, listed: impl FnOnce() + 'static) {
+        let Some(reply) = (self.peers_cb)(self.surface.get()) else {
+            return listed();
+        };
+        self.listing_peers.set(true);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let peers = reply.await.unwrap_or_default();
+            if let Some(ui) = weak.upgrade() {
+                ui.listing_peers.set(false);
+                ui.peers_listed.set(Some(std::time::Instant::now()));
+                *ui.peers.borrow_mut() = Rc::new(peers);
+                ui.update_menu();
+            }
+            listed();
+        });
     }
 
     /// Sends the message, or queues it behind a running turn.
@@ -4089,5 +4255,24 @@ mod title_tests {
         );
         assert_eq!(chat_title("/compact"), None);
         assert_eq!(chat_title("   "), None);
+    }
+}
+
+#[cfg(test)]
+mod peer_tests {
+    use super::*;
+
+    #[test]
+    fn agents_sharing_a_name_are_numbered_for_mentions() {
+        let agent = |name: &str| (SurfaceId::new(), name.to_owned(), format!("{name} · tab"));
+        let names: Vec<String> = peers(vec![agent("Codex"), agent("Claude Code"), agent("Codex")])
+            .into_iter()
+            .map(|peer| peer.name)
+            .collect();
+        assert_eq!(names, ["codex-1", "claude-code", "codex-2"]);
+        let chat = SurfaceId::new();
+        let message = peer_message("Review the parser", "Claude", chat);
+        assert!(message.starts_with("Review the parser\n\n— Sent from a Claude chat"));
+        assert!(message.contains(&format!("flowmux chat send --surface {chat}")));
     }
 }

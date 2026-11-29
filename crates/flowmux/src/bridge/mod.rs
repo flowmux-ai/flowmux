@@ -497,6 +497,18 @@ pub enum GtkCommand {
         action: crate::ui::browser_feedback::Action,
     },
     RefreshReviewTargets,
+    /// The agents a chat's `@` mention can name: the window's other chat tabs and terminal
+    /// agents.
+    ChatPeers {
+        surface: SurfaceId,
+        reply: oneshot::Sender<Vec<crate::ui::ChatPeer>>,
+    },
+    /// Sends a chat's message to an agent it mentioned, as review feedback goes to an agent.
+    SendToChatPeer {
+        target: SurfaceId,
+        prompt: String,
+        ack: oneshot::Sender<Result<(), String>>,
+    },
     FocusReviewTarget {
         pane: PaneId,
         target: crate::ui::review_window::ReviewTarget,

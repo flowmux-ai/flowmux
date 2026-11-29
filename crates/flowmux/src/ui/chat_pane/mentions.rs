@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `@` mentions of the chat's files and folders, completed into their paths.
+//! `@` mentions of the chat's files and folders, completed into their paths, and of the
+//! window's other agents, which a message that mentions them goes to.
 
 use std::path::Path;
 
@@ -89,6 +90,44 @@ fn walk(root: &Path) -> Vec<String> {
     files
 }
 
+/// The open agents whose mention name or description holds the query, those whose name starts
+/// with it first.
+pub(super) fn peer_entries(peers: &[super::ChatPeer], query: &str) -> Vec<Entry> {
+    let query = query.to_lowercase();
+    let mut ranked: Vec<(bool, &super::ChatPeer)> = peers
+        .iter()
+        .filter(|peer| peer.name.contains(&query) || peer.label.to_lowercase().contains(&query))
+        .map(|peer| (!peer.name.starts_with(&query), peer))
+        .collect();
+    ranked.sort_by_key(|(later, _)| *later);
+    ranked
+        .into_iter()
+        .take(MAX_SHOWN)
+        .map(|(_, peer)| Entry {
+            name: peer.name.clone(),
+            description: peer.label.clone(),
+            hint: String::new(),
+            owner: Owner::Peer,
+        })
+        .collect()
+}
+
+/// The open agents `text` mentions as words of their own, each once, in the order mentioned.
+pub(super) fn mentioned<'a>(text: &str, peers: &'a [super::ChatPeer]) -> Vec<&'a super::ChatPeer> {
+    let mut found: Vec<&super::ChatPeer> = Vec::new();
+    for word in text.split(char::is_whitespace) {
+        let name = word
+            .strip_prefix('@')
+            .map(|name| name.trim_end_matches(|c: char| ",.:;!?)".contains(c)));
+        if let Some(peer) = name.and_then(|name| peers.iter().find(|peer| peer.name == name)) {
+            if !found.iter().any(|known| known.surface == peer.surface) {
+                found.push(peer);
+            }
+        }
+    }
+    found
+}
+
 /// Paths whose name starts with the query, then paths that start with it, then paths that
 /// contain it; shorter paths first within each group.
 pub(super) fn filter(paths: &[String], query: &str) -> Vec<Entry> {
@@ -154,6 +193,33 @@ mod tests {
             ["src/main.rs", "docs/main-notes.md", "lib/domain.rs"]
         );
         assert_eq!(filter(&paths, "src")[0].owner, Owner::Folder);
+    }
+
+    #[test]
+    fn a_message_names_the_open_agents_it_mentions() {
+        let peer = |name: &str, label: &str| super::super::ChatPeer {
+            surface: flowmux_core::SurfaceId::new(),
+            name: name.into(),
+            label: label.into(),
+        };
+        let peers = [
+            peer("codex", "Codex · Work / Fix login"),
+            peer("claude-2", "Claude · Docs"),
+        ];
+        let found = mentioned("@codex, please ask @claude-2. Again @codex", &peers);
+        assert_eq!(
+            found
+                .iter()
+                .map(|peer| peer.name.as_str())
+                .collect::<Vec<_>>(),
+            ["codex", "claude-2"]
+        );
+        // A path or an email address is not an agent.
+        assert!(mentioned("see @src/codex.rs or me@codex", &peers).is_empty());
+        let entries = peer_entries(&peers, "LOGIN");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].owner, Owner::Peer);
+        assert_eq!(peer_entries(&peers, "c")[0].name, "codex");
     }
 
     #[test]

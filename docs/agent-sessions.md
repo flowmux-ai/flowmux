@@ -347,6 +347,16 @@ operation. See the [design](agent-session-flow-design.md) and
 [validation record](agent-session-flow-validation.md) for tested provider versions
 and outstanding verification.
 
+## Mentioning another agent in a chat tab
+
+Typing `@` in a chat's composer lists the window's other open agents, chat tabs
+and terminal agents alike, before the chat folder's files. Each has a short
+name, such as `@codex`, numbered as `@codex-2` when several share one. A message
+that mentions open agents goes to them instead of this chat's agent: a chat tab
+takes it as a message, or queues it behind a running turn, and a terminal agent
+receives it when it is idle. The message says which chat sent it and how to
+answer there with `flowmux chat send --surface <chat>`, so the agent can reply.
+
 ## Codex goals in a chat tab
 
 In a Codex chat, `/goal <objective>` sets a goal for the conversation. Codex

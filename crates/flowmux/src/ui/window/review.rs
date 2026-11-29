@@ -261,6 +261,44 @@ impl WindowController {
         self.clipboard_toast
             .show_with_message("Feedback sent to agent");
     }
+    /// The agents a chat's `@` mention can name: every other chat tab and terminal agent of
+    /// the window, each under a short name of its own.
+    pub(super) async fn chat_peers(
+        &self,
+        surface: SurfaceId,
+    ) -> Vec<crate::ui::chat_pane::ChatPeer> {
+        let targets: Vec<_> = self
+            .feedback_targets()
+            .await
+            .into_iter()
+            .map(|(_, target)| target)
+            .filter(|target| target.surface != surface)
+            .collect();
+        crate::ui::chat_pane::peers(
+            targets
+                .into_iter()
+                .map(|target| (target.surface, target.name, target.label))
+                .collect(),
+        )
+    }
+
+    /// Sends `prompt` to the chat tab or terminal agent `target`, as review feedback goes.
+    pub(super) async fn send_to_chat_peer(
+        &self,
+        target: SurfaceId,
+        prompt: &str,
+    ) -> Result<(), String> {
+        let (workspace, target) = self
+            .feedback_targets()
+            .await
+            .into_iter()
+            .find(|(_, candidate)| candidate.surface == target)
+            .ok_or("That agent is no longer open.")?;
+        self.deliver_feedback(workspace, &target, prompt, || {})
+            .await
+            .map(|_| ())
+    }
+
     /// Adds `text` selected in `pane` to a chat of the same workspace, preferring the chat
     /// shown in the pane used most recently, and shows that chat.
     pub(super) async fn add_to_chat(&self, pane: PaneId, text: &str) {

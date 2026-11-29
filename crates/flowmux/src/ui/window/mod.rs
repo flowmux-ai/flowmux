@@ -3604,6 +3604,16 @@ impl WindowController {
                 target,
                 prompt,
             } => self.focus_review_target(pane, target, prompt).await,
+            GtkCommand::ChatPeers { surface, reply } => {
+                let _ = reply.send(self.chat_peers(surface).await);
+            }
+            GtkCommand::SendToChatPeer {
+                target,
+                prompt,
+                ack,
+            } => {
+                let _ = ack.send(self.send_to_chat_peer(target, &prompt).await);
+            }
             command @ (GtkCommand::CloseWindow
             | GtkCommand::ShowOptionsDialog
             | GtkCommand::ShowCommandPalette
