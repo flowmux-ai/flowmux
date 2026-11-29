@@ -347,6 +347,15 @@ operation. See the [design](agent-session-flow-design.md) and
 [validation record](agent-session-flow-validation.md) for tested provider versions
 and outstanding verification.
 
+## Codex goals in a chat tab
+
+In a Codex chat, `/goal <objective>` sets a goal for the conversation. Codex
+then begins turns of its own toward it until the goal is met, and each shows in
+the chat as Codex's own turn. `/goal` shows the goal, `/goal pause` and
+`/goal resume` stop and restart the work, and `/goal clear` removes it. Goal
+changes Codex reports show below the composer. A Codex release without goals
+refuses the command, and the chat says why.
+
 ## Dictation in a chat tab
 
 On macOS the composer's microphone button starts the system's Dictation, which
