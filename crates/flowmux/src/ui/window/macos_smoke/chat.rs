@@ -1407,16 +1407,12 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     buffer.set_text("");
     println!("MACOS_CHAT_QUOTE_OK");
 
-    // Dictate sends macOS Dictation to the focused composer; a responder takes it there. The
-    // button is hidden until Dictation is reviewed again, and its code is kept working.
+    // Dictate sends macOS Dictation to the focused composer; a responder takes it there.
     let dictate = find(chat.root.upcast_ref(), &|widget| {
         widget.tooltip_text().as_deref() == Some("Dictate")
     })
     .expect("Dictate button");
-    assert!(
-        !dictate.get_visible(),
-        "the Dictate button is hidden for now"
-    );
+    assert!(dictate.is_visible());
     composer.grab_focus();
     let app =
         objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
