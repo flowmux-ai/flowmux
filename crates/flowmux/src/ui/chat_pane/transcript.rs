@@ -1969,7 +1969,10 @@ impl Turn {
                 Some((added, removed)) => format!("Changed files · {files} · +{added} −{removed}"),
                 None => format!("Changed files · {files}"),
             };
+            // What the turn changed stays in sight with its answer; a small diff shows at once,
+            // a large one stays a line to open.
             let heading = expander(&title);
+            heading.set_expanded(true);
             let list = gtk::Box::new(gtk::Orientation::Vertical, 5);
             for (path, edits) in changes {
                 let item = gtk::Box::new(gtk::Orientation::Vertical, 3);
@@ -1989,6 +1992,7 @@ impl Turn {
                 for edit in edits.iter().filter(|edit| !edit.diff.is_empty()) {
                     let diff = expander(&diff_label(&edit.diff));
                     diff.set_child(Some(&markdown::code("diff", &edit.diff)));
+                    diff.set_expanded(edit.diff.lines().count() <= SHOWN_DIFF_LINES);
                     item.append(&diff);
                 }
                 list.append(&item);
@@ -3026,6 +3030,9 @@ fn preview(text: &str, limit: usize) -> String {
         .trim();
     first.chars().take(limit).collect()
 }
+
+/// A diff this long or shorter shows open in the turn's changed files.
+const SHOWN_DIFF_LINES: usize = 40;
 
 fn diff_label(diff: &str) -> String {
     match diff_counts(diff) {
