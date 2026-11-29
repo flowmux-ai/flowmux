@@ -129,6 +129,16 @@ pub struct PaneCallbacks {
     /// else a new split beside the chat.
     pub on_chat_open_link: Rc<RefCell<dyn FnMut(PaneId, String)>>,
     pub on_chat_open_file: Rc<RefCell<dyn FnMut(PaneId, std::path::PathBuf, Option<u32>)>>,
+    /// Lists the agents a chat's `@` mention can name, all but the chat itself.
+    pub on_chat_peers: Rc<
+        dyn Fn(
+            SurfaceId,
+        )
+            -> Option<tokio::sync::oneshot::Receiver<Vec<crate::ui::chat_pane::ChatPeer>>>,
+    >,
+    /// Sends a message to a mentioned agent's tab.
+    pub on_chat_send_to_peer:
+        Rc<dyn Fn(SurfaceId, String) -> Option<tokio::sync::oneshot::Receiver<Result<(), String>>>>,
     /// Opens a chat of another agent beside this one with a draft carrying the conversation:
     /// agent, folder and draft.
     pub on_chat_hand_off: Rc<RefCell<dyn FnMut(PaneId, String, std::path::PathBuf, String)>>,
@@ -275,6 +285,8 @@ impl PaneCallbacks {
             on_chat_restart: Rc::new(RefCell::new(|_| {})),
             on_chat_open_link: Rc::new(RefCell::new(|_, _| {})),
             on_chat_open_file: Rc::new(RefCell::new(|_, _, _| {})),
+            on_chat_peers: Rc::new(|_| None),
+            on_chat_send_to_peer: Rc::new(|_, _| None),
             on_chat_continue_in_terminal: Rc::new(RefCell::new(|_, _, _, _| {})),
             on_chat_hand_off: Rc::new(RefCell::new(|_, _, _, _| {})),
             on_new_browser_surface: Rc::new(RefCell::new(|_| {})),

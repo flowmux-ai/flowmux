@@ -16,6 +16,8 @@ pub(super) enum Owner {
     Skill,
     File,
     Folder,
+    /// Another open agent, which a mention sends the message to.
+    Peer,
 }
 
 #[derive(Clone, Debug)]
@@ -32,9 +34,9 @@ impl Entry {
         !self.hint.is_empty()
     }
 
-    /// A mentioned file or folder; its name is the path.
+    /// An `@` mention of a file, a folder or another agent; its name follows the `@`.
     pub fn is_path(&self) -> bool {
-        matches!(self.owner, Owner::File | Owner::Folder)
+        matches!(self.owner, Owner::File | Owner::Folder | Owner::Peer)
     }
 }
 
@@ -314,6 +316,7 @@ fn badge<'a>(entry: &Entry, agent: &'a str) -> (&'a str, &'static str) {
         Owner::Skill => ("Skill", "skill"),
         Owner::File => ("File", "file"),
         Owner::Folder => ("Folder", "folder"),
+        Owner::Peer => ("Open agent", "agent"),
     }
 }
 

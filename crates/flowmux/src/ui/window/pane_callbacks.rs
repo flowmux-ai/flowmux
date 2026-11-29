@@ -243,6 +243,25 @@ impl PaneCallbackRouter {
                     );
                 }))
             },
+            on_chat_peers: {
+                let bridge = bridge.clone();
+                Rc::new(move |surface| {
+                    dispatch_with_ack_result(&bridge, move |reply| GtkCommand::ChatPeers {
+                        surface,
+                        reply,
+                    })
+                })
+            },
+            on_chat_send_to_peer: {
+                let bridge = bridge.clone();
+                Rc::new(move |target, prompt| {
+                    dispatch_with_ack_result(&bridge, move |ack| GtkCommand::SendToChatPeer {
+                        target,
+                        prompt,
+                        ack,
+                    })
+                })
+            },
             on_chat_hand_off: {
                 let bridge = bridge.clone();
                 Rc::new(RefCell::new(move |pane, agent, cwd, draft| {
