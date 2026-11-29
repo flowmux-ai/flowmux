@@ -27,7 +27,7 @@ async fn control(wire: &mut Wire, request: Value) -> Result<Value> {
     wire.write(json!({"type":"control_request","request_id":id,"request":request}))
         .await?;
     tokio::time::timeout(Duration::from_secs(20), async {
-        while let Some(frame) = wire.read().await? {
+        while let Some(frame) = wire.read_frame().await? {
             let response = &frame["response"];
             if frame["type"] == "control_response" && response["request_id"] == id {
                 if response["subtype"] == "success" {
@@ -42,6 +42,9 @@ async fn control(wire: &mut Wire, request: Value) -> Result<Value> {
             }
             if frame["type"] == "control_request" {
                 reject(wire, &frame["request_id"]).await?;
+            } else if frame["type"] != "control_response" {
+                // Such as a background agent's end; the session handles it once this returns.
+                wire.deferred.push_back(frame);
             }
         }
         bail!("Claude ended before applying the request.")
@@ -2125,6 +2128,48 @@ mod tests {
     }
 
     /// A stand-in for Claude that echoes what it is sent, whatever its arguments.
+    /// A frame that arrives while a control request waits for its reply, such as a background
+    /// agent's end, is handled afterwards instead of lost.
+    #[tokio::test]
+    async fn a_frame_during_a_control_request_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let agent = directory.path().join("claude");
+        std::fs::write(
+            &agent,
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if request.get("type") == "control_request":
+        print(json.dumps({"type":"system","subtype":"task_notification","task_id":"t",
+            "tool_use_id":"bg","status":"completed","summary":"Done"}), flush=True)
+        print(json.dumps({"type":"control_response","response":{"subtype":"success",
+            "request_id":request["request_id"],"response":{}}}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut wire = Wire::start(
+            Provider::Claude,
+            &agent,
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        control(
+            &mut wire,
+            json!({"subtype":"set_permission_mode","mode":"plan"}),
+        )
+        .await
+        .unwrap();
+        let kept = wire.read().await.unwrap().expect("the deferred frame");
+        assert_eq!(kept["subtype"], "task_notification");
+        assert_eq!(kept["tool_use_id"], "bg");
+    }
+
     fn echo_agent(directory: &Path) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let echo = directory.join("claude");

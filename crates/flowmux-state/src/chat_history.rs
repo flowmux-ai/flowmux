@@ -306,6 +306,36 @@ impl Store {
         Ok(Some(Self(db)))
     }
 
+    /// Starts a chat that has no message yet, such as one that resumes an agent's session
+    /// started elsewhere; `title` names it until its first message.
+    pub fn start(
+        &mut self,
+        id: SurfaceId,
+        agent: &str,
+        cwd: &Path,
+        title: &str,
+    ) -> Result<(), Error> {
+        let title: String = title
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(100)
+            .collect();
+        self.0.execute(
+            "INSERT OR IGNORE INTO chats (id, agent, cwd, title, modified) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                id.to_string(),
+                agent,
+                cwd.as_os_str().as_encoded_bytes(),
+                title,
+                chrono::Utc::now().timestamp_millis()
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn append(
         &mut self,
         id: SurfaceId,
@@ -373,19 +403,28 @@ impl Store {
     }
 
     pub fn load_prefix(&self, id: SurfaceId, through: Option<i64>) -> Result<History, Error> {
+        // A chat that resumes an agent's session can hold its ID before any record.
+        let native_id = self
+            .0
+            .query_row(
+                "SELECT native_id FROM chats WHERE id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let mut history = History {
+            native_id,
+            records: Vec::new(),
+        };
         let mut statement = self.0.prepare(
-            "SELECT chats.native_id, chat_records.payload
-             FROM chats JOIN chat_records ON chat_records.chat_id = chats.id
-             WHERE chats.id = ?1 AND (?2 IS NULL OR chat_records.rowid <= ?2)
-             ORDER BY chat_records.rowid",
+            "SELECT payload FROM chat_records
+             WHERE chat_id = ?1 AND (?2 IS NULL OR rowid <= ?2)
+             ORDER BY rowid",
         )?;
         let mut rows = statement.query(params![id.to_string(), through])?;
-        let mut history = History::default();
         while let Some(row) = rows.next()? {
-            if history.records.is_empty() {
-                history.native_id = row.get(0)?;
-            }
-            let payload: String = row.get(1)?;
+            let payload: String = row.get(0)?;
             history.records.push(serde_json::from_str(&payload)?);
         }
         drop_repeated_final_text(&mut history.records);
@@ -491,6 +530,47 @@ mod tests {
     }
 
     use super::*;
+
+    /// A chat that resumes an agent's session starts with no message, only the session.
+    #[test]
+    fn a_chat_can_start_from_a_session_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::open_at(&directory.path().join("chats.sqlite3")).unwrap();
+        let id = SurfaceId::new();
+        let session = Record::Session {
+            native_id: "6f1c9e2a-0000-4000-8000-000000000001".into(),
+        };
+        // Without a start, a history with no message has no chat to join.
+        assert!(matches!(
+            store.append(
+                id,
+                "Claude",
+                directory.path(),
+                std::slice::from_ref(&session)
+            ),
+            Err(Error::InvalidChat)
+        ));
+        store
+            .start(id, "Claude", directory.path(), "Fix the parser")
+            .unwrap();
+        store
+            .append(
+                id,
+                "Claude",
+                directory.path(),
+                std::slice::from_ref(&session),
+            )
+            .unwrap();
+        let history = store.load(id).unwrap();
+        assert_eq!(
+            history.native_id.as_deref(),
+            Some("6f1c9e2a-0000-4000-8000-000000000001")
+        );
+        let listed = store.list(Some("Claude")).unwrap();
+        assert!(listed
+            .iter()
+            .any(|chat| chat.id == id && chat.title == "Fix the parser"));
+    }
 
     #[test]
     fn final_text_repeating_its_streamed_copy_loads_once() {

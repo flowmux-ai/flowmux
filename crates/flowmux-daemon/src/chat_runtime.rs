@@ -319,6 +319,8 @@ struct Wire {
     read_buffer: Vec<u8>,
     /// ACP can report its commands while a request is pending; `rpc` keeps the latest list.
     commands: Option<Value>,
+    /// Frames read while waiting for a reply, which the next reads hand on in order.
+    deferred: std::collections::VecDeque<Value>,
 }
 
 impl Wire {
@@ -437,6 +439,7 @@ impl Wire {
             next_id: 0,
             read_buffer: Vec::new(),
             commands: None,
+            deferred: std::collections::VecDeque::new(),
         })
     }
 
@@ -446,6 +449,14 @@ impl Wire {
     }
 
     async fn read(&mut self) -> Result<Option<Value>> {
+        if let Some(frame) = self.deferred.pop_front() {
+            return Ok(Some(frame));
+        }
+        self.read_frame().await
+    }
+
+    /// The next frame from the agent, ahead of any deferred ones.
+    async fn read_frame(&mut self) -> Result<Option<Value>> {
         loop {
             let remaining = MAX_FRAME + 1 - self.read_buffer.len() as u64;
             let len = (&mut self.stdout)
@@ -879,7 +890,8 @@ async fn run(
                     Ok(Input::Stop) if session.active.as_ref().is_some_and(|turn| turn.approvals) => {
                         if let Some(turn) = session.active.as_mut() {
                             for id in turn.pending.keys().cloned().collect::<Vec<_>>() {
-                                respond(&mut wire, turn, events, id, 1, Vec::new()).await?;
+                                let choice = turn.pending.get(&id).map_or(0, |pending| declining(&pending.labels));
+                                respond(&mut wire, turn, events, id, choice, Vec::new()).await?;
                             }
                         }
                         settle(&mut session, events, "Stopped", None).await?;
@@ -977,6 +989,15 @@ async fn run(
             emit(events, Event::Session(reported_id.clone())).await?;
         }
     }
+}
+
+/// The choice that declines a request: Deny, or Skip for questions. A request offering
+/// neither, such as one with only Allow, gets its last choice, never its first.
+fn declining(labels: &[String]) -> usize {
+    labels
+        .iter()
+        .position(|label| label == "Deny" || label == SKIP)
+        .unwrap_or(labels.len().saturating_sub(1))
 }
 
 async fn respond(
@@ -1207,6 +1228,22 @@ async fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stopping a turn of background approvals declines each one, even when Always allow
+    /// sits between Allow once and Deny.
+    #[test]
+    fn stopping_declines_rather_than_allows() {
+        let labels = |labels: &[&str]| {
+            labels
+                .iter()
+                .map(|label| (*label).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(declining(&labels(&["Allow once", ALWAYS_ALLOW, "Deny"])), 2);
+        assert_eq!(declining(&labels(&["Allow once", "Deny"])), 1);
+        assert_eq!(declining(&labels(&["Answer", SKIP])), 1);
+        assert_eq!(declining(&labels(&["Approve plan", "Keep planning"])), 1);
+    }
     use std::os::unix::fs::PermissionsExt;
 
     /// The answer, checkpoint and session of one turn of a live agent.

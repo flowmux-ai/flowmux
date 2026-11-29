@@ -1105,7 +1105,10 @@ impl WindowController {
         // The chat starts from the session's ID; its earlier messages stay in the session.
         let history = SurfaceId::new();
         let saved = (|| -> Result<(), flowmux_state::chat_history::Error> {
-            flowmux_state::chat_history::Store::open()?.append(
+            let mut store = flowmux_state::chat_history::Store::open()?;
+            // No message starts this chat, so it is started by name first.
+            store.start(history, session.agent.name(), &session.cwd, &session.title)?;
+            store.append(
                 history,
                 session.agent.name(),
                 &session.cwd,
