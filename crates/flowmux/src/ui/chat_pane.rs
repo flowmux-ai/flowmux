@@ -173,7 +173,39 @@ struct QueuedPrompt {
 
 struct QueueEdit {
     id: u64,
-    draft: Message,
+    draft: Composed,
+}
+
+/// The composer's text with each paste at its character offset in it, so pasted text
+/// stays a chip when the composer is filled again.
+#[derive(Clone, Default)]
+struct Composed {
+    text: String,
+    pastes: Vec<(i32, pastes::Content)>,
+}
+
+impl Composed {
+    /// Puts `message` before this, on lines of its own, with its images after its text.
+    fn prepend(&mut self, message: &Message) {
+        let mut text = message.text.clone();
+        let images_at = text.chars().count() as i32;
+        if !text.is_empty() && !self.text.is_empty() {
+            text.push_str("\n\n");
+        }
+        let shift = text.chars().count() as i32;
+        self.pastes = message
+            .images
+            .iter()
+            .map(|id| (images_at, pastes::Content::Image(id.clone())))
+            .chain(
+                self.pastes
+                    .drain(..)
+                    .map(|(at, content)| (at + shift, content)),
+            )
+            .collect();
+        text.push_str(&self.text);
+        self.text = text;
+    }
 }
 
 struct PromptRecall {
@@ -1233,6 +1265,14 @@ impl ChatPane {
         self.ui.refresh_controls();
     }
 
+    /// Ends the chat's agent as its tab closes: now when no turn runs, or once the running
+    /// turn ends. A closed tab's chat then no longer counts toward the running chats.
+    pub(crate) fn end_with_tab(&self) {
+        if let Some(channel) = self.ui.commands.borrow().as_ref() {
+            let _ = channel.try_send(Input::EndAfterTurn);
+        }
+    }
+
     pub(super) fn resume(&self) {
         if self.ui.ready.get() {
             return;
@@ -1549,8 +1589,31 @@ impl ChatUi {
                 return;
             };
             ui.status.set_label("Ready to connect");
+            let mut restored_queue = false;
             if let Some(draft) = drafts::load(id) {
-                ui.set_message(&draft);
+                // A chat that replaced this one may have carried its draft and queue in.
+                if !ui.has_draft() {
+                    ui.restore_composed(Composed {
+                        text: draft.text,
+                        pastes: draft.pastes,
+                    });
+                }
+                if ui.queue.borrow().is_empty() && !draft.queue.is_empty() {
+                    for queued in draft.queue {
+                        let id = ui.next_queue_id.get();
+                        ui.next_queue_id.set(id + 1);
+                        ui.queue.borrow_mut().push_back(QueuedPrompt {
+                            id,
+                            message: queued.message,
+                            settings: queued.settings,
+                            external: queued.external,
+                        });
+                    }
+                    // Restored messages wait to be sent again rather than going on their own.
+                    ui.queue_paused.set(true);
+                    ui.refresh_queue();
+                    restored_queue = true;
+                }
             }
             let loaded = match history {
                 Ok(Ok(History { records, native_id })) => {
@@ -1567,6 +1630,10 @@ impl ChatUi {
             // After `connect`, which clears the notice as it starts.
             if !loaded {
                 ui.show_notice("Could not load saved chat history.");
+            } else if restored_queue {
+                ui.show_notice(
+                    "Messages queued before Flowmux closed are paused; send them from the queue.",
+                );
             }
         });
     }
@@ -2041,12 +2108,42 @@ impl ChatUi {
         }
     }
 
-    /// Keeps the unsent draft across restarts. A queued message being edited, or a recalled
-    /// prompt, holds the composer in place of the draft and is not saved.
+    /// Keeps the unsent draft and the queue across restarts. A queued message being edited,
+    /// or a recalled prompt, holds the composer in place of the draft, which is saved instead.
     fn save_draft(&self) {
-        if self.queue_edit.borrow().is_none() && self.recall.borrow().is_none() {
-            drafts::save(self.history_id, &self.message());
+        // Until the saved draft is read, the empty composer is not the draft.
+        if self.loading_history.get() {
+            return;
         }
+        let draft = if let Some(edit) = self.queue_edit.borrow().as_ref() {
+            edit.draft.clone()
+        } else if let Some(recall) = self.recall.borrow().as_ref() {
+            Composed {
+                text: recall.draft.clone(),
+                pastes: recall.pastes.clone(),
+            }
+        } else {
+            self.composed()
+        };
+        let queue = self
+            .queue
+            .borrow()
+            .iter()
+            .map(|entry| drafts::Queued {
+                message: entry.message.clone(),
+                settings: entry.settings.clone(),
+                external: entry.external,
+            })
+            .collect();
+        drafts::save(
+            self.history_id,
+            &drafts::Draft {
+                text: draft.text,
+                pastes: draft.pastes,
+                queue,
+                ..drafts::Draft::default()
+            },
+        );
     }
 
     /// Adds `text` to the draft as a Markdown quote, on lines of its own at the caret.
@@ -2319,6 +2416,31 @@ impl ChatUi {
         Message {
             text: self.draft(),
             images: self.pastes.images(),
+        }
+    }
+
+    fn composed(&self) -> Composed {
+        let buffer = self.composer.buffer();
+        Composed {
+            text: buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                .into(),
+            pastes: self.pastes.snapshot(&buffer),
+        }
+    }
+
+    /// Fills the composer with `composed`, its pasted text as chips again.
+    fn restore_composed(self: &Rc<Self>, composed: Composed) {
+        self.set_draft(&composed.text);
+        let buffer = self.composer.buffer();
+        let had_pastes = !composed.pastes.is_empty();
+        for (offset, content) in composed.pastes {
+            self.add_paste(&buffer, &buffer.iter_at_offset(offset), content);
+        }
+        buffer.place_cursor(&buffer.end_iter());
+        if had_pastes {
+            self.refresh_controls();
+            self.update_menu();
         }
     }
 
@@ -2743,7 +2865,7 @@ impl ChatUi {
         let Some(message) = message else { return };
         *self.queue_edit.borrow_mut() = Some(QueueEdit {
             id,
-            draft: self.message(),
+            draft: self.composed(),
         });
         self.set_message(&message);
         self.refresh_controls();
@@ -2766,7 +2888,7 @@ impl ChatUi {
             }
             self.show_notice("");
         }
-        self.set_message(&edit.draft);
+        self.restore_composed(edit.draft);
         self.refresh_controls();
         self.refresh_queue();
         self.composer.grab_focus();
@@ -3055,6 +3177,8 @@ impl ChatUi {
             row.append(&remove);
             self.queue_rows.append(&row);
         }
+        drop(queue);
+        self.save_draft();
     }
 
     fn handle(self: &Rc<Self>, event: Event) {
@@ -3350,23 +3474,19 @@ impl ChatUi {
     }
 
     fn restore_unconfirmed_draft(self: &Rc<Self>) {
-        let Some(mut message) = self.last_message.borrow_mut().take() else {
+        let Some(message) = self.last_message.borrow_mut().take() else {
             return;
         };
         let mut edit = self.queue_edit.borrow_mut();
-        let current = edit
+        let mut current = edit
             .as_ref()
-            .map_or_else(|| self.message(), |edit| edit.draft.clone());
-        if !message.text.is_empty() && !current.text.is_empty() {
-            message.text.push_str("\n\n");
-        }
-        message.text.push_str(&current.text);
-        message.images.extend(current.images);
+            .map_or_else(|| self.composed(), |edit| edit.draft.clone());
+        current.prepend(&message);
         if let Some(edit) = edit.as_mut() {
-            edit.draft = message;
+            edit.draft = current;
         } else {
             drop(edit);
-            self.set_message(&message);
+            self.restore_composed(current);
         }
     }
 
@@ -3535,6 +3655,51 @@ mod tests {
         assert!(ui.recall_prompt(false));
         assert_eq!(ui.draft(), "/plan");
         assert!(!ui.menu.is_open());
+    }
+
+    #[gtk::test]
+    fn editing_a_queued_message_gives_back_the_draft_with_its_pasted_text_as_a_chip() {
+        adw::init().unwrap();
+        let chat = ChatPane::new(
+            PaneId::new(),
+            SurfaceId::new(),
+            "Codex",
+            std::env::temp_dir(),
+            &PaneCallbacks::noop_for_test(),
+        );
+        let ui = &chat.ui;
+        let buffer = ui.composer.buffer();
+        ui.set_draft("draft ");
+        buffer.place_cursor(&buffer.end_iter());
+        ui.insert_paste("one\ntwo");
+        let original = ui.draft();
+        ui.queue.borrow_mut().push_back(QueuedPrompt {
+            id: 7,
+            message: Message {
+                text: "queued".into(),
+                images: Vec::new(),
+            },
+            settings: Settings::default(),
+            external: false,
+        });
+        ui.edit_queued(7);
+        assert_eq!(ui.draft(), "queued");
+        ui.finish_queue_edit(None);
+        assert_eq!(ui.draft(), original);
+        assert!(ui.pastes.root.is_visible());
+        assert_eq!(
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+            "draft "
+        );
+        // An unsent message goes back before the draft, which keeps its chip.
+        let mut composed = ui.composed();
+        composed.prepend(&Message {
+            text: "unsent".into(),
+            images: Vec::new(),
+        });
+        ui.restore_composed(composed);
+        assert_eq!(ui.draft(), format!("unsent\n\n{original}"));
+        assert!(ui.pastes.root.is_visible());
     }
 
     #[gtk::test]

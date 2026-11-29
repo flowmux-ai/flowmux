@@ -3045,14 +3045,19 @@ fn diff_counts(diff: &str) -> Option<(usize, usize)> {
     if diff.is_empty() || diff.contains("\n… (truncated)") {
         return None;
     }
-    let added = diff
-        .lines()
-        .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
-        .count();
-    let removed = diff
-        .lines()
-        .filter(|line| line.starts_with('-') && !line.starts_with("---"))
-        .count();
+    // File headers such as `--- a/x` come only before a diff's first hunk; after it, every
+    // marked line is content, even one that itself starts with `--` or `++`.
+    let has_hunks = diff.lines().any(|line| line.starts_with("@@"));
+    let (mut added, mut removed, mut in_hunk) = (0, 0, !has_hunks);
+    for line in diff.lines() {
+        if line.starts_with("@@") {
+            in_hunk = true;
+        } else if in_hunk && line.starts_with('+') {
+            added += 1;
+        } else if in_hunk && line.starts_with('-') {
+            removed += 1;
+        }
+    }
     Some((added, removed))
 }
 
@@ -3084,6 +3089,19 @@ fn rail_indices(count: usize, active: Option<usize>, focused: Option<usize>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diff_counts_count_content_lines_that_look_like_headers() {
+        // Removing `-- note` and adding `++i;` are content lines inside a hunk.
+        assert_eq!(diff_counts("@@\n--- note\n+++i;\n keep\n"), Some((1, 1)));
+        // Headers before the first hunk are not counted.
+        assert_eq!(
+            diff_counts("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n"),
+            Some((1, 1))
+        );
+        assert_eq!(diff_counts("-a\n+b\n+c"), Some((2, 1)));
+        assert_eq!(diff_counts("@@\n-a\n… (truncated)"), None);
+    }
 
     #[test]
     fn only_long_messages_fold() {

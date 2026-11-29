@@ -425,14 +425,13 @@ pub(super) async fn frame(
                         "diff" => {
                             let path = str_at(content, "path");
                             if !path.is_empty() {
-                                let before = clip(str_at(content, "oldText"), 4096);
-                                let after = clip(str_at(content, "newText"), 4096);
-                                let diff = before
-                                    .lines()
-                                    .map(|line| format!("-{line}"))
-                                    .chain(after.lines().map(|line| format!("+{line}")))
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
+                                let diff = clip(
+                                    &super::line_diff(
+                                        str_at(content, "oldText"),
+                                        str_at(content, "newText"),
+                                    ),
+                                    8192,
+                                );
                                 let change = Change {
                                     path: path.into(),
                                     diff,

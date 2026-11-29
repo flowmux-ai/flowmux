@@ -2892,10 +2892,17 @@ impl WindowController {
 
     /// Closing a terminal tab ends its shell in the Host right away, as closing any terminal does,
     /// instead of after the grace that covers a tab being rebuilt or moved. The Host keeps a
-    /// shell that runs an agent or that another tab shows.
+    /// shell that runs an agent or that another tab shows. A closing chat tab's agent ends too:
+    /// now when no turn runs, or once the running turn ends.
     pub(super) fn close_hosted_shells(&self, surfaces: &[SurfaceId]) {
         let shells: Vec<_> = {
             let registry = self.pane_registry.borrow();
+            for chat in surfaces
+                .iter()
+                .filter_map(|surface| registry.chats.get(surface))
+            {
+                chat.end_with_tab();
+            }
             surfaces
                 .iter()
                 .filter_map(|surface| {

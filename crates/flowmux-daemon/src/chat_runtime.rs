@@ -303,6 +303,9 @@ pub enum Input {
     StopAgent {
         id: String,
     },
+    /// Ends the chat now when no turn runs, or once the running turn ends, as its tab closes.
+    /// The Agent Host acts on it; the agent never receives it.
+    EndAfterTurn,
 }
 
 const MAX_FRAME: u64 = 8 * 1024 * 1024;
@@ -951,6 +954,7 @@ async fn run(
                         };
                         emit(events, Event::FilesRewound { error }).await?;
                     }
+                    Ok(Input::EndAfterTurn) => {}
                     Ok(Input::StopAgent { id }) => {
                         let stopped = match provider {
                             Provider::Claude => claude::stop_agent(&mut wire, &session, &id).await?,
@@ -1145,6 +1149,85 @@ fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
+/// The lines `new` takes out of `old` and puts in, as hunks headed by `@@` with up to two
+/// unchanged lines around each change, marked with a space.
+fn line_diff(old: &str, new: &str) -> String {
+    const CONTEXT: usize = 2;
+    // ponytail: a quadratic table, so a large middle is shown replaced whole instead.
+    const MAX_CELLS: usize = 4_000_000;
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (a, b) = (
+        &old[prefix..old.len() - suffix],
+        &new[prefix..new.len() - suffix],
+    );
+    // Each line as (' ' | '-' | '+', text), in order.
+    let mut ops: Vec<(char, &str)> = old[..prefix].iter().map(|line| (' ', *line)).collect();
+    if a.len().saturating_mul(b.len()) <= MAX_CELLS {
+        // lengths[i][j]: the longest common run of a[i..] and b[j..].
+        let width = b.len() + 1;
+        let mut lengths = vec![0u32; (a.len() + 1) * width];
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                lengths[i * width + j] = if a[i] == b[j] {
+                    lengths[(i + 1) * width + j + 1] + 1
+                } else {
+                    lengths[(i + 1) * width + j].max(lengths[i * width + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() || j < b.len() {
+            if i < a.len() && j < b.len() && a[i] == b[j] {
+                ops.push((' ', a[i]));
+                (i, j) = (i + 1, j + 1);
+            } else if j < b.len()
+                && (i == a.len() || lengths[i * width + j + 1] > lengths[(i + 1) * width + j])
+            {
+                ops.push(('+', b[j]));
+                j += 1;
+            } else {
+                ops.push(('-', a[i]));
+                i += 1;
+            }
+        }
+    } else {
+        ops.extend(a.iter().map(|line| ('-', *line)));
+        ops.extend(b.iter().map(|line| ('+', *line)));
+    }
+    ops.extend(old[old.len() - suffix..].iter().map(|line| (' ', *line)));
+    let mut diff = String::new();
+    let mut shown_to = 0;
+    let changed: Vec<usize> = (0..ops.len()).filter(|&at| ops[at].0 != ' ').collect();
+    let mut index = 0;
+    while index < changed.len() {
+        // A hunk runs while the next change is within twice the context of the last.
+        let start = changed[index].saturating_sub(CONTEXT).max(shown_to);
+        let mut last = changed[index];
+        while index + 1 < changed.len() && changed[index + 1] - last <= 2 * CONTEXT + 1 {
+            index += 1;
+            last = changed[index];
+        }
+        let end = (last + CONTEXT + 1).min(ops.len());
+        diff.push_str("@@\n");
+        for (mark, line) in &ops[start..end] {
+            diff.push(*mark);
+            diff.push_str(line);
+            diff.push('\n');
+        }
+        shown_to = end;
+        index += 1;
+    }
+    diff
+}
+
 fn clip(value: &str, max: usize) -> String {
     if value.len() <= max {
         return value.into();
@@ -1228,6 +1311,27 @@ async fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_diff_shows_only_the_changed_lines_with_some_context() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj";
+        assert_eq!(
+            line_diff(old, &old.replace('e', "E")),
+            "@@\n c\n d\n-e\n+E\n f\n g\n"
+        );
+        // Changes close together share a hunk; far apart, each has its own.
+        assert_eq!(
+            line_diff(old, &old.replace('b', "B").replace('d', "D")),
+            "@@\n a\n-b\n+B\n c\n-d\n+D\n e\n f\n"
+        );
+        assert_eq!(
+            line_diff(old, &old.replace('a', "A").replace('j', "J")),
+            "@@\n-a\n+A\n b\n c\n@@\n h\n i\n-j\n+J\n"
+        );
+        assert_eq!(line_diff("x", "x"), "");
+        assert_eq!(line_diff("", "one\ntwo"), "@@\n+one\n+two\n");
+        assert_eq!(line_diff("-- note\nkeep", "keep"), "@@\n--- note\n keep\n");
+    }
 
     /// Stopping a turn of background approvals declines each one, even when Always allow
     /// sits between Allow once and Deny.

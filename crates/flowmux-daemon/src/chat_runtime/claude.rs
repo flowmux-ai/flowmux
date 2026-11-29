@@ -729,26 +729,30 @@ fn approval_detail(tool: &str, input: &Value, request: &Value) -> String {
     parts.join("\n\n")
 }
 
-/// The lines an Edit, MultiEdit or Write call takes out and puts in, as a diff.
+/// The lines an Edit, MultiEdit or Write call takes out and puts in, as a diff. A Write
+/// compares with the file as it is before the call runs, when it exists.
 fn edit_diff(tool: &str, input: &Value) -> String {
-    let hunk = |old: &str, new: &str| {
-        let mut diff = String::from("@@\n");
-        for line in old.lines() {
-            diff.push_str(&format!("-{line}\n"));
-        }
-        for line in new.lines() {
-            diff.push_str(&format!("+{line}\n"));
-        }
-        diff
-    };
     match tool {
-        "Edit" => hunk(str_at(input, "old_string"), str_at(input, "new_string")),
+        "Edit" => super::line_diff(str_at(input, "old_string"), str_at(input, "new_string")),
         "MultiEdit" => values(&input["edits"])
-            .map(|edit| hunk(str_at(edit, "old_string"), str_at(edit, "new_string")))
+            .map(|edit| super::line_diff(str_at(edit, "old_string"), str_at(edit, "new_string")))
             .collect(),
-        "Write" => hunk("", str_at(input, "content")),
+        "Write" => super::line_diff(
+            &existing_text(str_at(input, "file_path")).unwrap_or_default(),
+            str_at(input, "content"),
+        ),
         _ => String::new(),
     }
+}
+
+/// A file's text before a call writes it; `None` for a missing, binary or large file.
+fn existing_text(path: &str) -> Option<String> {
+    const MAX_READ: u64 = 1024 * 1024;
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() || std::fs::metadata(path).ok()?.len() > MAX_READ {
+        return None;
+    }
+    String::from_utf8(std::fs::read(path).ok()?).ok()
 }
 
 fn tool_work(block: &Value, parent: Option<&str>) -> Work {
@@ -1508,6 +1512,15 @@ mod tests {
             edit_diff("Write", &json!({"content":"one\ntwo"})),
             "@@\n+one\n+two\n"
         );
+        // A Write over an existing file shows what it replaces, not the whole file as new.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.txt");
+        std::fs::write(&path, "one\ntwo\nthree").unwrap();
+        let write = json!({"file_path": path, "content":"one\n2\nthree"});
+        assert_eq!(edit_diff("Write", &write), "@@\n one\n-two\n+2\n three\n");
+        // A one-line change inside a larger replaced string counts as one line.
+        let edit = json!({"old_string":"a\nb\nc\nd","new_string":"a\nB\nc\nd"});
+        assert_eq!(edit_diff("Edit", &edit), "@@\n a\n-b\n+B\n c\n d\n");
     }
 
     #[tokio::test]

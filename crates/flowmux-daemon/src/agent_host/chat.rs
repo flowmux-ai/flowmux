@@ -93,6 +93,8 @@ struct Snapshot {
     spent: Option<Spent>,
     /// A message was refused for a turn the agent began itself; its refusal is already shown.
     refused: bool,
+    /// Records wait to be saved; the chat said so once.
+    unsaved: bool,
     events: VecDeque<Event>,
     ended: bool,
 }
@@ -136,7 +138,7 @@ impl Chats {
                 }
                 anyhow::ensure!(
                     chats.contains_key(&id) || launch.is_none() || chats.len() < 32,
-                    "32 chats are already running; a closed chat tab keeps running until ended. Open one you no longer need from Agent sessions, end it, then try again."
+                    "32 chats are already running; a chat tab closed during a turn keeps running until the turn ends. Open one you no longer need from Agent sessions, end it, then try again."
                 );
                 if let std::collections::hash_map::Entry::Vacant(slot) = chats.entry(id) {
                     let Some(launch) = launch else {
@@ -258,12 +260,36 @@ async fn run(
             at: fork_at,
         },
     );
-    let save = |store: &mut Store, state: &mut Snapshot, record| -> Result<(), String> {
-        store
-            .append(id, provider.name(), &cwd, &[record])
-            .map_err(|err| err.to_string())?;
-        state.through = store.last_record(id).map_err(|err| err.to_string())?;
-        Ok(())
+    // Records a busy or failing history could not take yet; each later save tries them first,
+    // so a moment the database is locked does not end the chat.
+    let mut unsaved: Vec<Record> = Vec::new();
+    // The chat's tab closed during a turn: the chat ends when the turn does.
+    let mut end_after_turn = false;
+    let save = |store: &mut Store,
+                state: &mut Snapshot,
+                unsaved: &mut Vec<Record>,
+                record|
+     -> Result<(), String> {
+        unsaved.push(record);
+        let saved = store
+            .append(id, provider.name(), &cwd, unsaved)
+            .map_err(|err| err.to_string());
+        if saved.is_ok() {
+            unsaved.clear();
+            if std::mem::take(&mut state.unsaved) {
+                state.push(Event::Notice(String::new()));
+            }
+            state.through = store.last_record(id).map_err(|err| err.to_string())?;
+        }
+        saved
+    };
+    // Says once that the history is behind, and keeps the chat going.
+    let behind = |state: &mut Snapshot, error: String| {
+        if !std::mem::replace(&mut state.unsaved, true) {
+            state.push(Event::Notice(format!(
+                "Could not save chat history: {error}. Flowmux tries again with the next update."
+            )));
+        }
     };
     loop {
         tokio::select! {
@@ -272,6 +298,7 @@ async fn run(
             event = events.recv() => {
                 let Ok(event) = event else { break };
                 let is_offline = matches!(event, Event::Offline(_));
+                let ends_turn = matches!(event, Event::Finished { .. } | Event::Rejected(_));
                 let mut state = shared.lock().unwrap();
                 let finish = |state: &mut Snapshot, status: &str, detail| {
                     let checkpoint = state.checkpoint.take();
@@ -311,9 +338,8 @@ async fn run(
                         if state.started.is_some() {
                             let refusal = chat_runtime::OWN_TURN_REFUSAL.to_owned();
                             if let Some(record) = finish(&mut state, "Not sent", Some(refusal.clone())) {
-                                if let Err(error) = save(&mut store, &mut state, record) {
-                                    state.push(Event::Offline(format!("Could not save chat history: {error}")));
-                                    break;
+                                if let Err(error) = save(&mut store, &mut state, &mut unsaved, record) {
+                                    behind(&mut state, error);
                                 }
                             }
                             state.push(Event::Rejected(refusal));
@@ -342,19 +368,26 @@ async fn run(
                     _ => None,
                 };
                 if let Some(record) = record {
-                    if let Err(error) = save(&mut store, &mut state, record) {
-                        state.push(Event::Offline(format!("Could not save chat history: {error}")));
-                        break;
+                    if let Err(error) = save(&mut store, &mut state, &mut unsaved, record) {
+                        behind(&mut state, error);
                     }
                 }
                 state.push(event);
-                if is_offline { break; }
+                if is_offline || (end_after_turn && ends_turn && state.started.is_none()) { break; }
             }
             next = input.recv() => {
                 let Ok((next, reply)) = next else { break };
                 if matches!(next, Input::End) {
                     let _ = reply.send(Ok(()));
                     break;
+                }
+                if matches!(next, Input::EndAfterTurn) {
+                    let _ = reply.send(Ok(()));
+                    if shared.lock().unwrap().started.is_none() {
+                        break;
+                    }
+                    end_after_turn = true;
+                    continue;
                 }
                 let accepted = (|| {
                     let mut state = shared.lock().unwrap();
@@ -365,11 +398,12 @@ async fn run(
                         if state.started.is_some() || state.catalog.is_none() {
                             return Err("Chat is not ready to start another turn".into());
                         }
-                        save(&mut store, &mut state, Record::Begin {
+                        // A message whose start cannot be saved is not sent, so it can be sent again.
+                        save(&mut store, &mut state, &mut unsaved, Record::Begin {
                             prompt: message.text.clone(), images: message.images.clone(), steer: false,
                             at: Some(chrono::Utc::now().timestamp_millis()),
                             own: false,
-                        })?;
+                        }).inspect_err(|_| { unsaved.pop(); })?;
                         state.started = Some(Instant::now());
                         state.first_message = None;
                         state.spent = None;
@@ -402,7 +436,7 @@ async fn run(
             start: state.first_message.take(),
             spent: state.spent.take(),
         };
-        if let Err(error) = save(&mut store, &mut state, record) {
+        if let Err(error) = save(&mut store, &mut state, &mut unsaved, record) {
             state.push(Event::Offline(format!(
                 "Could not save chat history: {error}"
             )));
