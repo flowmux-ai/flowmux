@@ -44,6 +44,7 @@ fn editor_workspace_root(path: &std::path::Path, workspace_root: &std::path::Pat
 }
 
 impl WindowController {
+    #[cfg(test)]
     pub(super) async fn open_file_in_editor(&self, path: PathBuf, source_pane: Option<PaneId>) {
         self.open_file_in_editor_at(path, source_pane, None).await;
     }

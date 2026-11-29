@@ -165,28 +165,62 @@ async fn chat_identity(socket: Option<PathBuf>) -> anyhow::Result<Option<Identit
         .to_str()
         .and_then(|id| id.parse().ok())
         .ok_or_else(|| anyhow::anyhow!("FLOWMUX_CHAT_ID is not a chat id"))?;
-    let socket = socket
-        .or_else(|| std::env::var_os("FLOWMUX_SOCKET").map(PathBuf::from))
-        .unwrap_or_else(paths::runtime_socket);
-    let client = Client::connect(&socket).await?;
+    let explicit = socket.or_else(|| std::env::var_os("FLOWMUX_SOCKET").map(PathBuf::from));
+    if let Some(socket) = explicit {
+        return match resolve_chat(&socket, history).await? {
+            Ok(identity) => Ok(Some(identity)),
+            Err(error) => anyhow::bail!(
+                "This chat ({history}) is not shown in the Flowmux window at {}: {error}. \
+                 Pass --socket for the window that shows it.",
+                socket.display()
+            ),
+        };
+    }
+    // The stable socket names the latest window; the chat can be in any of them.
+    let mut sockets = paths::window_sockets();
+    if sockets.is_empty() {
+        sockets.push(paths::runtime_socket());
+    }
+    let mut found = Vec::new();
+    for socket in &sockets {
+        if let Ok(Ok(identity)) = resolve_chat(socket, history).await {
+            found.push(identity);
+        }
+    }
+    match found.len() {
+        1 => Ok(found.pop()),
+        0 => anyhow::bail!(
+            "This chat ({history}) is not shown in a Flowmux window. \
+             Pass --socket for the window that shows it."
+        ),
+        _ => anyhow::bail!(
+            "This chat ({history}) is shown in more than one Flowmux window. \
+             Pass --socket for the one to use."
+        ),
+    }
+}
+
+/// Asks the window at `socket` which tab shows the chat `history`: the identity, or why
+/// that window does not show it.
+async fn resolve_chat(
+    socket: &std::path::Path,
+    history: SurfaceId,
+) -> anyhow::Result<Result<Identity, String>> {
+    let client = Client::connect(socket).await?;
     let request = Request::Chat {
         request: flowmux_ipc::protocol::ChatRequest::Resolve { history },
     };
     match tokio::time::timeout(std::time::Duration::from_secs(3), client.call(request)).await?? {
         Response::Chat { value } => {
             let text = |key: &str| value[key].as_str().map(str::to_owned);
-            Ok(Some(Identity {
+            Ok(Ok(Identity {
                 pane: text("pane"),
                 surface: text("surface"),
                 workspace: text("workspace"),
                 socket: text("socket"),
             }))
         }
-        Response::Error(error) => anyhow::bail!(
-            "This chat ({history}) is not shown in the Flowmux window at {}: {error:?}. \
-             Pass --socket for the window that shows it.",
-            socket.display()
-        ),
+        Response::Error(error) => Ok(Err(format!("{error:?}"))),
         other => anyhow::bail!("unexpected response: {other:?}"),
     }
 }

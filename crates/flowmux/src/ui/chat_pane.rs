@@ -261,6 +261,9 @@ struct ChatUi {
     menu: commands::Menu,
     /// The draft the command menu was closed for; typing reopens it.
     menu_dismissed: RefCell<Option<String>>,
+    continue_cb: Rc<RefCell<dyn FnMut(PaneId, String, PathBuf, String)>>,
+    /// What runs once the chat's execution has ended, such as continuing in a terminal.
+    after_end: RefCell<Option<Box<dyn FnOnce()>>>,
     /// The rewind that waits for Claude to rewind its file changes.
     rewinding: RefCell<Option<(usize, rewind::Plan)>>,
 }
@@ -562,6 +565,8 @@ impl ChatPane {
             menu,
             menu_dismissed: RefCell::new(None),
             rewinding: RefCell::new(None),
+            after_end: RefCell::new(None),
+            continue_cb: callbacks.on_chat_continue_in_terminal.clone(),
         });
         *ui.this.borrow_mut() = Rc::downgrade(&ui);
         let focus = gtk::EventControllerFocus::new();
@@ -877,23 +882,11 @@ impl ChatPane {
             }
         });
         let weak = Rc::downgrade(&ui);
-        let continued = callbacks.on_chat_continue_in_terminal.clone();
         terminal.connect_clicked(move |_| {
-            let Some(ui) = weak.upgrade() else { return };
-            ui.details.popdown();
-            let (Some(agent), Some(id)) = (ui.provider, ui.native_id.borrow().clone()) else {
-                ui.show_notice("This chat has no agent session yet.");
-                return;
-            };
-            if ui.busy.get() {
-                ui.show_notice("Wait for the turn to end before continuing in a terminal.");
-                return;
+            if let Some(ui) = weak.upgrade() {
+                ui.details.popdown();
+                ui.continue_in_terminal();
             }
-            // One process at a time writes the session: the chat lets go of it first.
-            ui.queue_paused.set(true);
-            ui.try_input(Input::End);
-            ui.refresh_queue();
-            (continued.borrow_mut())(ui.pane.get(), agent.name().into(), ui.cwd.clone(), id);
         });
         let weak = Rc::downgrade(&ui);
         fork.connect_clicked(move |_| {
@@ -2394,10 +2387,13 @@ impl ChatUi {
         };
         let socket = flowmux_config::paths::runtime_socket_for_pid(std::process::id());
         let pane = self.pane.get();
+        // The chat's own tab, so a chat behind another tab still notifies and its notification
+        // opens it.
+        let surface = self.surface.get();
         runtime.spawn(async move {
             let request = flowmux_ipc::protocol::Request::Notify {
                 pane: Some(pane),
-                surface: None,
+                surface: Some(surface),
                 title,
                 body,
                 level,
@@ -3068,6 +3064,31 @@ impl ChatUi {
             .set_session(self.transcript.session_spent_text());
     }
 
+    /// Ends the chat's connection and goes on with its agent session in a terminal tab. One
+    /// process at a time writes the session: the terminal opens once the Agent Host says the
+    /// chat's execution ended.
+    fn continue_in_terminal(self: &Rc<Self>) {
+        let (Some(agent), Some(id)) = (self.provider, self.native_id.borrow().clone()) else {
+            self.show_notice("This chat has no agent session yet.");
+            return;
+        };
+        if self.busy.get() {
+            self.show_notice("Wait for the turn to end before continuing in a terminal.");
+            return;
+        }
+        if !self.try_input(Input::End) {
+            return;
+        }
+        self.queue_paused.set(true);
+        self.refresh_queue();
+        let launch = self.continue_cb.clone();
+        let (pane, cwd) = (self.pane.get(), self.cwd.clone());
+        *self.after_end.borrow_mut() = Some(Box::new(move || {
+            (launch.borrow_mut())(pane, agent.name().into(), cwd, id);
+        }));
+        self.show_notice("Ending the chat's session, then continuing in a terminal…");
+    }
+
     /// Steps this chat's text size up or down, or with zero back to its usual size.
     fn zoom(&self, step: isize) {
         let Some(root) = self.root.upgrade() else {
@@ -3148,6 +3169,11 @@ impl ChatUi {
                 self.connecting.set(false);
                 self.commands.borrow_mut().take();
                 self.publish_activity();
+                // The Agent Host ended the chat's execution; what waited for that goes on.
+                if let Some(after) = self.after_end.borrow_mut().take() {
+                    self.show_notice("");
+                    after();
+                }
                 if self.resume_pending.replace(false) {
                     self.connect();
                 } else {
@@ -3310,6 +3336,12 @@ impl ChatUi {
                 self.confirmed_access.borrow_mut().take();
                 self.set_catalog(Catalog::default(), &Settings::default());
                 self.show_notice(&error);
+                // Whether the execution ended is unknown, so nothing that waits for it starts.
+                if self.after_end.borrow_mut().take().is_some() {
+                    self.show_notice(&format!(
+                        "{error} The chat's session may still run, so it did not continue in a terminal."
+                    ));
+                }
                 self.clear_turn();
                 self.refresh_queue();
             }
@@ -3669,6 +3701,50 @@ mod tests {
         );
         assert!(chat.ui.queue_panel.is_visible());
         assert_eq!(minimum(), idle_width);
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod terminal_tests {
+    use super::*;
+
+    /// The terminal opens only once the chat's execution has ended, and never when End could
+    /// not be sent or the connection was lost.
+    #[gtk::test]
+    fn a_terminal_opens_only_once_the_chat_has_ended() {
+        adw::init().unwrap();
+        let opened = Rc::new(Cell::new(0));
+        let mut callbacks = PaneCallbacks::noop_for_test();
+        let counted = opened.clone();
+        callbacks.on_chat_continue_in_terminal = Rc::new(RefCell::new(move |_, _, _, _| {
+            counted.set(counted.get() + 1)
+        }));
+        let chat = ChatPane::new(
+            PaneId::new(),
+            SurfaceId::new(),
+            "Codex",
+            std::env::temp_dir(),
+            &callbacks,
+        );
+        *chat.ui.native_id.borrow_mut() = Some("2f0c5c58-6f2e-4c8e-9a51-6f0f3b1d2a10".into());
+        // Nothing to send End through: no terminal.
+        chat.ui.continue_in_terminal();
+        assert_eq!(opened.get(), 0);
+        let (input, sent) = async_channel::unbounded();
+        *chat.ui.commands.borrow_mut() = Some(input);
+        chat.ui.continue_in_terminal();
+        assert!(matches!(sent.try_recv(), Ok(Input::End)));
+        assert_eq!(opened.get(), 0, "the terminal waited for the chat to end");
+        chat.ui.handle(Event::Detached);
+        assert_eq!(opened.get(), 1);
+        // A lost connection leaves the execution's end unknown.
+        let (input, _sent) = async_channel::unbounded();
+        *chat.ui.commands.borrow_mut() = Some(input);
+        chat.ui.continue_in_terminal();
+        chat.ui
+            .handle(Event::Offline("The Agent Host connection was lost.".into()));
+        chat.ui.handle(Event::Detached);
+        assert_eq!(opened.get(), 1);
     }
 }
 

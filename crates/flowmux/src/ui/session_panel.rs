@@ -238,9 +238,10 @@ impl SessionPanel {
             .build();
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         actions.append(&resume);
-        actions.append(&open_chat);
         actions.append(&yolo);
         root.append(&actions);
+        // Its own row, so the panel keeps its narrow width.
+        root.append(&open_chat);
         let generation = Rc::new(Cell::new(0));
         let rows = Rc::new(RefCell::new(Vec::<SessionEntry>::new()));
         let rows_for_selection = rows.clone();

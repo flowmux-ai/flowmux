@@ -72,6 +72,7 @@ impl EditorPane {
 
     pub fn show_workspace_search(&self) {}
 
+    #[cfg(test)]
     pub async fn open_file(&self, _path: &Path) -> Result<(), String> {
         Err("the embedded editor is unavailable on this platform".into())
     }

@@ -586,6 +586,7 @@ impl EditorPane {
         }
     }
 
+    #[cfg(test)]
     pub async fn open_file(&self, path: &Path) -> Result<(), String> {
         self.open_file_at(path, None).await
     }
