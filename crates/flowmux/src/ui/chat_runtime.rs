@@ -257,7 +257,7 @@ pub(super) fn hosted(
             });
             // A reader that falls behind the Host's retained events attaches
             // again: the saved history up to the Host's mark replaces the transcript.
-            'attach: loop {
+            let relayed: anyhow::Result<()> = async { 'attach: loop {
                 let Response::Attached {
                     mut sequence,
                     through,
@@ -345,16 +345,25 @@ pub(super) fn hosted(
                                 return Ok(())
                             }
                         }
+                        () = output.closed() => return Ok(()),
                     }
                 }
+            } }.await;
+            // The tab is gone. What it asked last, such as ending its chat as it closed, still
+            // reaches the Host, which otherwise keeps the chat running.
+            if output.is_closed() {
+                while let Ok(next) = input.try_recv() {
+                    if matches!(next, Input::End | Input::EndAfterTurn) {
+                        let _ = request(&client, Request::Input { id, input: next }).await;
+                    }
+                }
+                return Ok(());
             }
+            relayed
         }
     };
     runtime.spawn(async move {
-        let result: anyhow::Result<()> = tokio::select! {
-            result = run => result,
-            () = output.closed() => Ok(()),
-        };
+        let result: anyhow::Result<()> = run.await;
         if let Err(error) = result {
             let _ = output.send(Event::Offline(format!("{error:#}"))).await;
         }
