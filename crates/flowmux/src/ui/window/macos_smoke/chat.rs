@@ -1809,6 +1809,81 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .emit_clicked();
     wait_until("earlier answer drawn again", || drawn("Earlier answer 0")).await;
     println!("MACOS_CHAT_SHOW_EARLIER_OK");
+
+    // A 40-turn conversation: the rail shows 30 of its messages, marks the gaps between them,
+    // and previews a message by its prompt alone.
+    {
+        let mut records = Vec::new();
+        for n in 0..40 {
+            records.push(serde_json::json!({"type":"begin","prompt":format!("Rail prompt {n}")}));
+            records.push(
+                serde_json::json!({"type":"text","id":format!("r{n}"),"kind":"answer",
+            "text":format!("Rail answer {n}"),"append":false}),
+            );
+            records.push(
+            serde_json::json!({"type":"finished","status":"Completed","detail":null,"elapsed":1}),
+        );
+        }
+        chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+            skipped: 0,
+            skipped_spent: Default::default(),
+            records: serde_json::from_value(serde_json::Value::Array(records)).unwrap(),
+            busy: false,
+            elapsed: None,
+            native_id: None,
+            settings: Settings::default(),
+        });
+        let rail = find(chat.root.upcast_ref(), &|widget| {
+            widget.has_css_class("flowmux-chat-rail")
+        })
+        .expect("rail");
+        let children = || {
+            let mut children = Vec::new();
+            let mut child = rail.first_child();
+            while let Some(widget) = child {
+                child = widget.next_sibling();
+                children.push(widget);
+            }
+            children
+        };
+        wait_until("rail rebuilt for 40 turns", || {
+            children()
+                .iter()
+                .filter(|widget| widget.is::<gtk::Button>())
+                .count()
+                == 30
+        })
+        .await;
+        let not_shown: usize = children()
+            .iter()
+            .filter(|widget| widget.has_css_class("flowmux-chat-rail-gap"))
+            .map(|gap| {
+                let tooltip = gap.tooltip_text().unwrap_or_default();
+                tooltip.split(' ').next().unwrap().parse::<usize>().unwrap()
+            })
+            .sum();
+        assert_eq!(not_shown, 10, "gaps count the messages left out");
+        let first = children()
+            .into_iter()
+            .find(|widget| widget.is::<gtk::Button>())
+            .unwrap();
+        let hover = first
+            .observe_controllers()
+            .into_iter()
+            .filter_map(Result::ok)
+            .find_map(|controller| controller.downcast::<gtk::EventControllerMotion>().ok())
+            .expect("rail mark hover");
+        hover.emit_by_name::<()>("enter", &[&1.0f64, &1.0f64]);
+        let preview = find(chat.root.upcast_ref(), &|widget| {
+            widget.has_css_class("flowmux-chat-rail-preview")
+        })
+        .and_downcast::<gtk::Label>()
+        .expect("rail preview");
+        wait_until("rail preview shown", || preview.is_visible()).await;
+        assert_eq!(preview.text(), "Rail prompt 0");
+        hover.emit_by_name::<()>("leave", &[]);
+    }
+    println!("MACOS_CHAT_RAIL_GAPS_OK");
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         skipped: 0,
         skipped_spent: Default::default(),

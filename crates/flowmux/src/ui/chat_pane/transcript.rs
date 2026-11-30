@@ -34,7 +34,7 @@ const PAGE: usize = 24;
 const AGENT_GROUP: &str = "flowmux-chat-agents";
 /// Rewind to here stays built but is not offered for now; Fork from here still is.
 const OFFER_REWIND: bool = false;
-const RAIL_LIMIT: usize = 20;
+const RAIL_LIMIT: usize = 30;
 // Narrower conversations keep their width for messages; the outline still navigates.
 const RAIL_MIN_WIDTH: i32 = 512;
 const TEXT_LIMIT: usize = 192 * 1024;
@@ -3014,7 +3014,21 @@ impl View {
         clear(&self.rail);
         let mut buttons = Vec::new();
         let mut restore_focus = None;
+        let mut previous = None;
         for index in indices {
+            // A longer conversation shows some of its messages; a gap marks the ones left out.
+            let skipped = previous.map_or(0, |previous: usize| index - previous - 1);
+            previous = Some(index);
+            if skipped > 0 {
+                let noun = if skipped == 1 { "message" } else { "messages" };
+                let gap = gtk::Label::new(Some("⋮"));
+                gap.add_css_class("flowmux-chat-rail-gap");
+                gap.set_tooltip_text(Some(&format!("{skipped} {noun} not shown")));
+                gap.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "{skipped} {noun} not shown"
+                ))]);
+                self.rail.append(&gap);
+            }
             let turn = &turns[index];
             let pending = !turn.pending.is_empty();
             let button = gtk::Button::new();
@@ -3116,12 +3130,9 @@ impl View {
     fn preview(&self, index: usize) -> Option<String> {
         let turns = self.turns.try_borrow().ok()?;
         let turn = turns.get(index)?;
-        let prompt = glib::markup_escape_text(&excerpt(prompt_text(&turn.prompts[0]), 200));
-        let answer = turn.final_answer().map(|(_, row)| excerpt(&row.text, 240));
-        Some(match answer.filter(|answer| !answer.is_empty()) {
-            Some(answer) => format!("<b>{prompt}</b>\n{}", glib::markup_escape_text(&answer)),
-            None => format!("<b>{prompt}</b>"),
-        })
+        // The rail finds a message by what was asked; the answer stays in the conversation.
+        let prompt = glib::markup_escape_text(&excerpt(prompt_text(&turn.prompts[0]), 300));
+        Some(format!("<b>{prompt}</b>"))
     }
 
     fn active_turn(&self, turns: &[Turn]) -> Option<usize> {

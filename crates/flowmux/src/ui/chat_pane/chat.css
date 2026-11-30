@@ -158,6 +158,13 @@ button.flowmux-chat-copy-message {
     background: alpha(currentColor, 0.32);
 }
 
+.flowmux-chat-rail-gap {
+    min-height: 9px;
+    font-size: 8px;
+    line-height: 1;
+    opacity: 0.55;
+}
+
 .flowmux-chat-rail-preview {
     padding: 5px 9px;
     border: 1px solid alpha(currentColor, 0.16);
