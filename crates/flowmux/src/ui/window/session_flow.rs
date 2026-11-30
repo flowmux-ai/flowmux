@@ -23,6 +23,23 @@ mod multi_gui;
 struct Anchor {
     workspace: WorkspaceId,
     target: SessionTarget,
+    /// A chat tab shows this session; it has no process of its own to read.
+    chat: bool,
+}
+
+impl Anchor {
+    /// The target whose home holds the session. A chat runs its agent with Flowmux's own
+    /// environment, so its home is the default one rather than a process's.
+    fn home_target(&self) -> SessionTarget {
+        if self.chat {
+            SessionTarget {
+                agent: self.target.agent,
+                focused: None,
+            }
+        } else {
+            self.target.clone()
+        }
+    }
 }
 
 struct Catalog {
@@ -206,7 +223,7 @@ fn load_catalog(targets: &[Anchor], owner: uuid::Uuid) -> Result<Catalog, String
     let mut namespaces = BTreeSet::new();
     let mut claude_recovery_homes = BTreeSet::new();
     for anchor in targets {
-        let home = session_home(&anchor.target)?;
+        let home = session_home(&anchor.home_target())?;
         let focused = anchor
             .target
             .focused
@@ -242,8 +259,10 @@ fn load_catalog(targets: &[Anchor], owner: uuid::Uuid) -> Result<Catalog, String
             }
         }
     }
+    // A chat's session is shown as running through its anchor; it has no process to record.
     let live: Vec<_> = targets
         .iter()
+        .filter(|anchor| !anchor.chat)
         .filter_map(|anchor| {
             let focused = anchor.target.focused.as_ref()?;
             let key = catalog.bindings.get(&focused.surface)?.clone();
@@ -372,8 +391,49 @@ impl WindowController {
             }
             if focused.session_id.is_some() {
                 target.focused = Some(focused);
-                anchors.push(Anchor { workspace, target });
+                anchors.push(Anchor {
+                    workspace,
+                    target,
+                    chat: false,
+                });
             }
+        }
+        // A chat tab of Claude or Codex anchors its session too, so its forks show.
+        let chats: Vec<_> = {
+            let registry = self.pane_registry.borrow();
+            registry
+                .chats
+                .iter()
+                .filter_map(|(surface, chat)| {
+                    let pane = registry.pane_for_surface(*surface)?;
+                    let agent = SessionAgent::from_name(chat.agent_name()?)?;
+                    let session_id = chat.native_session_id()?;
+                    matches!(agent, SessionAgent::Claude | SessionAgent::Codex).then_some(())?;
+                    Some((
+                        registry.workspace_of_pane(pane)?,
+                        pane,
+                        *surface,
+                        agent,
+                        session_id,
+                    ))
+                })
+                .collect()
+        };
+        for (workspace, pane, surface, agent, session_id) in chats {
+            anchors.push(Anchor {
+                workspace,
+                target: SessionTarget {
+                    agent,
+                    focused: Some(FocusedSession {
+                        pane,
+                        surface,
+                        root_pid: 0,
+                        process_start: None,
+                        session_id: Some(session_id),
+                    }),
+                },
+                chat: true,
+            });
         }
         anchors.sort_by_key(|a| a.target.focused.as_ref().map(|f| f.surface.0));
         self.flow
@@ -564,7 +624,7 @@ impl WindowController {
 
     async fn render_session_flow(&self, anchors: &[Anchor]) {
         let mut idle = HashSet::new();
-        for anchor in anchors {
+        for anchor in anchors.iter().filter(|anchor| !anchor.chat) {
             if let Some(focused) = &anchor.target.focused {
                 if self
                     .terminal_session_presence(focused.pane, focused.surface)
@@ -822,7 +882,7 @@ impl WindowController {
                     {
                         return None;
                     }
-                    let home = session_home(&anchor.target)
+                    let home = session_home(&anchor.home_target())
                         .ok()?
                         .path
                         .canonicalize()
@@ -842,6 +902,42 @@ impl WindowController {
             }
         }
         if fork_source.is_none() {
+            // With a chat tab in focus, a saved Claude or Codex session opens as a chat
+            // beside it, as Agent sessions' Open as Chat does.
+            let chat_focused = self.focused_pane.get().is_some_and(|pane| {
+                let registry = self.pane_registry.borrow();
+                registry
+                    .active_surface(pane)
+                    .is_some_and(|surface| registry.chats.contains_key(&surface))
+            });
+            if chat_focused {
+                let cached = self
+                    .flow
+                    .catalog
+                    .borrow()
+                    .as_ref()
+                    .and_then(|catalog| catalog.available.get(&key).cloned());
+                // A refresh can replace the catalog meanwhile; the history then says.
+                let session = match cached {
+                    Some(session) => Some(session),
+                    None => {
+                        let provider = SessionAgent::from_name(&key.provider);
+                        let (home, id) = (key.home.clone(), key.id.clone());
+                        gtk::gio::spawn_blocking(move || {
+                            flowmux_state::session_history::list_sessions(provider?, &home)
+                                .ok()?
+                                .into_iter()
+                                .find(|session| session.id == id)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    }
+                };
+                if let Some(session) = session {
+                    return self.open_session_chat(session).await.map(|_| ());
+                }
+            }
             let destination = self
                 .session_resume_pane()
                 .ok_or("Focus a local terminal pane to open this session")?;
@@ -1470,6 +1566,7 @@ pub(super) async fn check_native(
                 session_id: Some(child.clone()),
             }),
         },
+        chat: false,
     };
     let fork = native_fork_button(&terminal.widget);
     assert!(
@@ -1748,6 +1845,158 @@ pub(super) async fn check_native(
 
 /// Opt-in live provider check using an explicit disposable test conversation.
 /// Hooks must already be installed; this never modifies user settings.
+/// A chat tab's fork shows in Session Flow as a child of the session it copied, and a session
+/// opened from the panel while a chat is in focus opens as a chat.
+#[cfg(all(test, target_os = "macos", feature = "native-smoke"))]
+pub(super) async fn check_chat_fork(
+    controller: &WindowController,
+    workspace: WorkspaceId,
+    pane: PaneId,
+    root: &std::path::Path,
+) {
+    // A chat runs its agent with Flowmux's own environment; its Codex home is CODEX_HOME.
+    let home = root.join("chat-flow-home");
+    std::fs::create_dir_all(home.join("sessions")).unwrap();
+    std::env::set_var("CODEX_HOME", &home);
+    let (parent, child) = (
+        uuid::Uuid::new_v4().to_string(),
+        uuid::Uuid::new_v4().to_string(),
+    );
+    // Neither file records the fork; the chat's own report is the only evidence of it.
+    for id in [&parent, &child] {
+        std::fs::write(
+            home.join("sessions").join(format!("{id}.jsonl")),
+            serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":root,"source":"cli"}})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let key = |id: &str| session_key(SessionAgent::Codex, &home, id).unwrap();
+    let before: Vec<_> = controller
+        .pane_registry
+        .borrow()
+        .chats
+        .keys()
+        .copied()
+        .collect();
+    let chat = controller
+        .add_chat_surface(pane, "Codex".into(), root.to_path_buf(), None)
+        .await
+        .expect("chat tab");
+    // The new chat reads its empty history and connects first; the fork's report follows,
+    // so neither replaces the session it names.
+    glib::future_with_timeout(Duration::from_secs(15), async {
+        while matches!(chat.control_state(), "loading" | "connecting") {
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the chat's history did not load");
+    chat.save_fork_for_test(&parent);
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Session(child.clone()));
+    glib::future_with_timeout(Duration::from_secs(5), async {
+        loop {
+            let lineage = FlowStore::open(&FlowStore::default_path().unwrap())
+                .and_then(|store| store.snapshot())
+                .map(|snapshot| snapshot.lineage);
+            if lineage.is_ok_and(|lineage| {
+                lineage
+                    .project([&key(&child)])
+                    .nodes()
+                    .contains(&key(&parent))
+            }) {
+                break;
+            }
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the chat's fork was not recorded in Session Flow");
+    // The chat anchors its session, so the panel shows the family while the chat is in focus.
+    let anchors: Vec<_> = controller
+        .flow_anchors()
+        .await
+        .into_iter()
+        .filter(|anchor| anchor.chat)
+        .collect();
+    assert!(
+        anchors.iter().any(|anchor| anchor
+            .target
+            .focused
+            .as_ref()
+            .is_some_and(|focused| focused.session_id.as_deref() == Some(child.as_str()))),
+        "the chat tab is not a Session Flow anchor"
+    );
+    let owner = controller.flow.owner;
+    let worker = anchors.clone();
+    let catalog = gtk::gio::spawn_blocking(move || load_catalog(&worker, owner))
+        .await
+        .unwrap()
+        .expect("chat catalog");
+    assert!(catalog.available.contains_key(&key(&parent)));
+    *controller.flow.targets.borrow_mut() = anchors.clone();
+    *controller.flow.catalog.borrow_mut() = Some(catalog);
+    if !controller.flow.panel.root.is_visible() {
+        controller.flow.panel.toggle(workspace);
+    }
+    controller.render_session_flow(&anchors).await;
+    glib::timeout_future(Duration::from_millis(200)).await;
+    let shown = controller.flow.panel.positions();
+    assert!(
+        shown.contains_key(&key(&parent)) && shown.contains_key(&key(&child)),
+        "Session Flow does not show the chat's fork: {:?}",
+        shown.keys().collect::<Vec<_>>()
+    );
+    println!("MACOS_SESSION_FLOW_CHAT_FORK_OK");
+    // Opening the source from the panel with the chat in focus opens it as a chat.
+    if let Err(error) = controller.launch_flow_session(key(&parent), None).await {
+        panic!("Session Flow could not open the session: {error}");
+    }
+    let opened = || {
+        let registry = controller.pane_registry.borrow();
+        registry
+            .chats
+            .iter()
+            .find(|(surface, open)| {
+                !before.contains(surface)
+                    && open.native_session_id().as_deref() == Some(parent.as_str())
+            })
+            .map(|(surface, _)| *surface)
+    };
+    glib::future_with_timeout(Duration::from_secs(5), async {
+        while opened().is_none() {
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "Session Flow did not open the session as a chat: {:?}, focused {:?}",
+            controller.flow.panel.status.text(),
+            controller.focused_pane.get().map(|focused| focused == pane)
+        )
+    });
+    println!("MACOS_SESSION_FLOW_CHAT_OPEN_OK");
+    if controller.flow.panel.root.is_visible() {
+        controller.flow.panel.toggle(workspace);
+    }
+    let created: Vec<_> = controller
+        .pane_registry
+        .borrow()
+        .chats
+        .keys()
+        .copied()
+        .filter(|surface| !before.contains(surface))
+        .collect();
+    for surface in created {
+        let (ack, _) = tokio::sync::oneshot::channel();
+        controller
+            .dispatch(GtkCommand::CloseSurface { pane, surface, ack })
+            .await;
+    }
+    std::env::remove_var("CODEX_HOME");
+}
+
 #[cfg(all(test, target_os = "macos", feature = "native-smoke"))]
 pub(super) async fn check_real_provider(
     controller: &WindowController,

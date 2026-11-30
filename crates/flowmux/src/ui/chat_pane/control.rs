@@ -30,6 +30,19 @@ impl ChatPane {
         }
     }
 
+    /// Marks this chat as a fork of `from` waiting for its own session, as opening a copy
+    /// does; native smoke checks only.
+    #[cfg(test)]
+    pub(crate) fn save_fork_for_test(&self, from: &str) {
+        super::drafts::save_fork(
+            self.ui.history_id,
+            &runtime::Fork {
+                from: Some(from.into()),
+                at: None,
+            },
+        );
+    }
+
     /// Feeds an agent event as if the runtime sent it; native smoke checks only.
     #[cfg(test)]
     pub(crate) fn handle_for_test(&self, event: runtime::Event) {
@@ -102,6 +115,11 @@ impl ChatPane {
 
     pub(crate) fn queued(&self) -> usize {
         self.ui.queue.borrow().len()
+    }
+
+    /// Whether the queue waits to be sent again instead of going on by itself.
+    pub(crate) fn queue_paused(&self) -> bool {
+        self.ui.queue_paused.get()
     }
 
     /// Sends `text` with the chat's current settings, or queues it behind a

@@ -144,7 +144,8 @@ async fn call(client: &Client, request: ChatRequest) -> anyhow::Result<Value> {
 }
 
 /// Done once no turn runs and nothing is queued; the queue starts its next
-/// turn as soon as one finishes.
+/// turn as soon as one finishes. An offline chat, or one whose queue is paused, sends
+/// nothing more by itself, so it is done too.
 async fn wait(
     client: &Client,
     target: ChatTarget,
@@ -156,7 +157,8 @@ async fn wait(
         let status = call(client, ChatRequest::Status { target }).await?;
         let state = status["state"].as_str().unwrap_or_default();
         let queued = status["queued"].as_u64().unwrap_or(0);
-        let done = matches!(state, "ready" | "offline") && queued == 0;
+        let paused = status["queue_paused"].as_bool().unwrap_or(false);
+        let done = state == "offline" || (state == "ready" && (queued == 0 || paused));
         if done || state == "waiting_input" {
             print(&status, json)?;
             if state == "waiting_input" {

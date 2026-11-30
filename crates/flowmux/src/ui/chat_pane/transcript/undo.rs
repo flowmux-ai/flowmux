@@ -6,41 +6,75 @@ use std::path::Path;
 
 use flowmux_state::chat_history::PARTIAL_HUNK;
 
-/// The old and new sides of each hunk of `diff`, in order, and whether its lines are parts of
-/// lines. Lines before a unified diff's first hunk are its file headers.
-fn hunks(diff: &str) -> Vec<(Vec<&str>, Vec<&str>, bool)> {
+/// A diff line saying the line before it ends a file without a line break.
+const NO_NEWLINE: &str = "\\ No newline at end of file";
+
+/// One hunk of a diff: the lines it takes out and puts in.
+#[derive(Default)]
+struct Hunk<'a> {
+    old: Vec<&'a str>,
+    new: Vec<&'a str>,
+    /// Its lines are parts of lines, as an edit of a string within a line shows.
+    partial: bool,
+    /// The old or new side's last line ends the file without a line break.
+    old_open: bool,
+    new_open: bool,
+}
+
+/// The hunks of `diff`, in order. Lines before a unified diff's first hunk are its file
+/// headers.
+fn hunks(diff: &str) -> Vec<Hunk<'_>> {
     let has_hunks = diff.lines().any(|line| line.starts_with("@@"));
     let mut hunks = Vec::new();
-    let mut current: Option<(Vec<&str>, Vec<&str>, bool)> =
-        (!has_hunks).then(|| (Vec::new(), Vec::new(), false));
+    let mut current: Option<Hunk> = (!has_hunks).then(Hunk::default);
+    // The side of the line before, for a NO_NEWLINE that follows it.
+    let mut last = ' ';
     for line in diff.lines() {
         if line.starts_with("@@") {
-            hunks.extend(current.replace((Vec::new(), Vec::new(), line == PARTIAL_HUNK)));
+            hunks.extend(current.replace(Hunk {
+                partial: line == PARTIAL_HUNK,
+                ..Hunk::default()
+            }));
             continue;
         }
         // A file made empty was saved as this header alone; it is not a removed line.
         if !has_hunks && line == "--- /dev/null" {
             continue;
         }
-        let Some((old, new, _)) = current.as_mut() else {
+        let Some(hunk) = current.as_mut() else {
             continue;
         };
+        if line == NO_NEWLINE {
+            hunk.old_open |= last != '+';
+            hunk.new_open |= last != '-';
+            continue;
+        }
         match line.split_at_checked(1) {
-            Some(("-", text)) => old.push(text),
-            Some(("+", text)) => new.push(text),
+            Some(("-", text)) => {
+                hunk.old.push(text);
+                last = '-';
+            }
+            Some(("+", text)) => {
+                hunk.new.push(text);
+                last = '+';
+            }
             Some((" ", text)) => {
-                old.push(text);
-                new.push(text);
+                hunk.old.push(text);
+                hunk.new.push(text);
+                last = ' ';
             }
             // A context line whose trailing space an editor dropped.
             _ if line.is_empty() => {
-                old.push("");
-                new.push("");
+                hunk.old.push("");
+                hunk.new.push("");
+                last = ' ';
             }
             _ => {}
         }
     }
     hunks.extend(current);
+    // A write that changed nothing leaves an empty diff; it has nothing to undo.
+    hunks.retain(|hunk| !hunk.old.is_empty() || !hunk.new.is_empty());
     hunks
 }
 
@@ -52,26 +86,45 @@ pub(super) fn undo_edits(text: &str, diffs: &[&str]) -> Option<String> {
         if diff.contains("\n… (truncated)") {
             return None;
         }
-        for (old, new, partial) in hunks(diff).into_iter().rev() {
-            let (added_only, removed_only) = (old.is_empty(), new.is_empty());
-            let (old, new) = (old.join("\n"), new.join("\n"));
+        for hunk in hunks(diff).into_iter().rev() {
+            let (added_only, removed_only) = (hunk.old.is_empty(), hunk.new.is_empty());
+            let (mut old, new) = (hunk.old.join("\n"), hunk.new.join("\n"));
             if removed_only {
                 // Only a whole file that was emptied can take its lines back.
                 if !text.trim().is_empty() {
                     return None;
                 }
-                text = old + "\n";
+                if !hunk.old_open {
+                    old.push('\n');
+                }
+                text = old;
                 continue;
             }
-            let mut at = unique_place(&text, &new, partial)?;
+            let mut at = unique_place(&text, &new, hunk.partial)?;
             let mut end = at + new.len();
             // Lines that were only added go with their line break.
-            if added_only && !partial {
+            if added_only && !hunk.partial {
                 if text[end..].starts_with('\n') {
                     end += 1;
                 } else if text[..at].ends_with('\n') {
                     at -= 1;
                 }
+            }
+            // A change to whether the file's last line has a line break is undone too.
+            match (hunk.old_open, hunk.new_open) {
+                (false, true) if !added_only => {
+                    if end != text.len() {
+                        return None;
+                    }
+                    old.push('\n');
+                }
+                (true, false) if !added_only => {
+                    if &text[end..] != "\n" {
+                        return None;
+                    }
+                    end += 1;
+                }
+                _ => {}
             }
             text.replace_range(at..end, &old);
         }
@@ -79,21 +132,30 @@ pub(super) fn undo_edits(text: &str, diffs: &[&str]) -> Option<String> {
     Some(text)
 }
 
-/// Where `block` appears in `text` just once: as whole lines if it does so anywhere, or else,
-/// for a hunk of `partial` lines, inside a line, as an edit of part of a line leaves it.
+/// Where `block` appears in `text` just once: as whole lines, or, for a hunk of `partial`
+/// lines, anywhere at all, as an edit of part of a line leaves it.
 fn unique_place(text: &str, block: &str, partial: bool) -> Option<usize> {
-    let found: Vec<usize> = text.match_indices(block).map(|(at, _)| at).collect();
+    // Every place, overlapping ones too: `a\na` appears twice in `a\na\na`.
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text.get(from..).and_then(|rest| rest.find(block)) {
+        let at = from + at;
+        found.push(at);
+        from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+    }
     let whole: Vec<usize> = found
         .iter()
         .copied()
         .filter(|&at| {
             (at == 0 || text[..at].ends_with('\n'))
                 && matches!(text[at + block.len()..].chars().next(), None | Some('\n'))
+                // An empty line is not the end of a file that ends with a line break.
+                && !(block.is_empty() && at == text.len() && text.ends_with('\n'))
         })
         .collect();
-    match (whole.as_slice(), found.as_slice()) {
-        ([at], _) => Some(*at),
-        ([], [at]) if partial => Some(*at),
+    // A part of a line can also be a whole other line; it must appear just once anywhere.
+    match (partial, whole.as_slice(), found.as_slice()) {
+        (true, _, [at]) | (false, [at], _) => Some(*at),
         _ => None,
     }
 }
@@ -115,7 +177,7 @@ fn deleted(diffs: &[&str]) -> bool {
         !hunks.is_empty()
             && hunks
                 .iter()
-                .all(|(old, new, _)| !old.is_empty() && new.is_empty())
+                .all(|hunk| !hunk.old.is_empty() && hunk.new.is_empty())
     })
 }
 
@@ -129,9 +191,34 @@ pub(super) fn undo_file(path: &Path, diffs: &[&str]) -> Result<(), String> {
         }
         Err(error) => return Err(format!("Could not read the file: {error}")),
     };
+    // Diffs hold lines without their carriage returns: the file is matched as LF, and written
+    // back with the line endings it had before the first change. A diff's header says which,
+    // even for a file emptied or one whose endings the change switched; a turn's first diff
+    // without one involved no CRLF; with no header at all, the file's own endings stand.
+    use flowmux_state::chat_history::{CRLF_HEADER, LF_HEADER};
+    let endings = |diff: &str| {
+        diff.lines()
+            .take_while(|line| !line.starts_with("@@"))
+            .find_map(|line| match line {
+                CRLF_HEADER => Some(true),
+                LF_HEADER => Some(false),
+                _ => None,
+            })
+    };
+    let crlf = match diffs.first().and_then(|diff| endings(diff)) {
+        Some(crlf) => crlf,
+        None if diffs.iter().any(|diff| endings(diff).is_some()) => false,
+        None => text.contains("\r\n"),
+    };
+    let text = text.replace("\r\n", "\n");
     let undone = undo_edits(&text, diffs).ok_or(
         "The file changed since, or its changes were too long to keep, so they cannot be undone here.",
     )?;
+    let undone = if crlf {
+        undone.replace('\n', "\r\n")
+    } else {
+        undone
+    };
     if undone.trim().is_empty() && created(diffs) {
         return match std::fs::remove_file(path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -146,6 +233,58 @@ pub(super) fn undo_file(path: &Path, diffs: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_that_changed_nothing_is_skipped() {
+        // An earlier edit still comes out; the no-op write after it changes nothing.
+        let edit = "@@\n-a\n+b\n";
+        assert_eq!(undo_edits("b\n", &[edit, ""]).unwrap(), "a\n");
+        assert_eq!(undo_edits("", &[""]).unwrap(), "");
+    }
+
+    #[test]
+    fn a_file_gets_back_whether_its_last_line_had_a_line_break() {
+        // "one" became "one\ntwo\n", and "one\n" became "one".
+        let added = "@@\n-one\n\\ No newline at end of file\n+one\n+two\n";
+        assert_eq!(undo_edits("one\ntwo\n", &[added]).unwrap(), "one");
+        let cut = "@@\n-one\n+one\n\\ No newline at end of file\n";
+        assert_eq!(undo_edits("one", &[cut]).unwrap(), "one\n");
+        // A last line without a break that stayed the same keeps that.
+        let same = "@@\n-a\n+b\n c\n\\ No newline at end of file\n";
+        assert_eq!(undo_edits("b\nc", &[same]).unwrap(), "a\nc");
+        // A file emptied takes its lines back as they ended.
+        assert_eq!(
+            undo_edits("", &["@@\n-one\n\\ No newline at end of file\n"]).unwrap(),
+            "one"
+        );
+    }
+
+    #[test]
+    fn an_lf_file_a_change_made_crlf_comes_back_as_lf() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("unix.txt");
+        std::fs::write(&path, "one\r\nTHREE\r\n").unwrap();
+        undo_file(&path, &["# LF line endings\n@@\n one\n-two\n+THREE\n"]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+    }
+
+    #[test]
+    fn an_emptied_crlf_file_comes_back_with_crlf() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("windows.txt");
+        std::fs::write(&path, "").unwrap();
+        undo_file(&path, &["# CRLF line endings\n@@\n-one\n-two\n"]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\r\ntwo\r\n");
+    }
+
+    #[test]
+    fn a_crlf_file_is_undone_and_keeps_its_line_endings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("windows.txt");
+        std::fs::write(&path, "one\r\nTHREE\r\n").unwrap();
+        undo_file(&path, &["@@\n one\n-two\n+THREE\n"]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\r\ntwo\r\n");
+    }
 
     #[test]
     fn a_deleted_file_comes_back_but_a_missing_edited_one_does_not() {
@@ -188,8 +327,24 @@ mod tests {
             undo_edits("let bar = 1;\n", &["@@ within lines\n-foo\n+bar\n"]).unwrap(),
             "let foo = 1;\n"
         );
+        // A part of a line that is also another whole line is not one place to undo.
+        assert_eq!(
+            undo_edits("let bar = 1;\nbar\n", &["@@ within lines\n-foo\n+bar\n"]),
+            None
+        );
         // A whole-line change the user has edited since is left alone.
         assert_eq!(undo_edits("let bar = 1;\n", &["@@\n-foo\n+bar\n"]), None);
+        // Lines that repeat, overlapping, are not one place to undo.
+        assert_eq!(
+            undo_edits("a\na\na\n", &["@@ -2,2 +2,2 @@\n-b\n+a\n a\n"]),
+            None
+        );
+        // A line made blank, alone in its hunk, comes back where the only blank line is.
+        assert_eq!(
+            undo_edits("a\n\nb\n", &["@@\n-foo\n+\n"]).unwrap(),
+            "a\nfoo\nb\n"
+        );
+        assert_eq!(undo_edits("\n", &["@@\n-foo\n+\n"]).unwrap(), "foo\n");
         // A line made blank comes back; added lines go with their line breaks.
         assert_eq!(
             undo_edits("a\n\nc\n", &["@@\n a\n-b\n+\n c\n"]).unwrap(),

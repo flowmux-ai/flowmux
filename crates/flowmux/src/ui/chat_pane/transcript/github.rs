@@ -25,8 +25,11 @@ impl Reference {
         let mut parts = rest.split(['/', '#', '?']);
         let (owner, repo, kind) = (parts.next()?, parts.next()?, parts.next()?);
         let number = parts.next()?.parse().ok()?;
+        // `.` and `..` would make the API path step out of the repository.
         let name = |part: &str| {
             !part.is_empty()
+                && part != "."
+                && part != ".."
                 && part
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
@@ -145,17 +148,38 @@ fn fetch(reference: &Reference) -> Option<String> {
     if let Some(path) = crate::ui::chat_runtime::chat_path() {
         command.env("PATH", path);
     }
-    let output = command
+    let mut child = command
         .args(["api", &endpoint])
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    output.status.success().then_some(())?;
-    Some(summary(
-        reference,
-        &serde_json::from_slice(&output.stdout).ok()?,
-    ))
+    // Read while it runs: a reply larger than the pipe would otherwise stall it.
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut stdout = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut out, &mut stdout);
+        stdout
+    });
+    // A slow network or a sign-in prompt does not hold a worker thread for long.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let stdout = reader.join().ok()?;
+    status.success().then_some(())?;
+    Some(summary(reference, &serde_json::from_slice(&stdout).ok()?))
 }
 
 /// One line saying what the pull request or issue is, its state and who opened it.
@@ -207,6 +231,8 @@ mod tests {
         assert_eq!(Reference::parse("https://github.com/o/r/blob/main/x"), None);
         assert_eq!(Reference::parse("https://github.com/o/r/pull/x"), None);
         assert_eq!(Reference::parse("https://example.com/o/r/pull/1"), None);
+        assert_eq!(Reference::parse("https://github.com/a/../issues/1"), None);
+        assert_eq!(Reference::parse("https://github.com/./r/pull/1"), None);
     }
 
     #[test]

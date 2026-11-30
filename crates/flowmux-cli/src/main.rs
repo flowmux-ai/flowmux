@@ -1489,19 +1489,31 @@ async fn run_cli(mut cli: Cli) -> anyhow::Result<()> {
             // An agent the Agent Host runs has the Host's socket; its requests reach the GUI
             // through the Host, as other commands' do.
             let managed = cmd_ops::managed_context(None, cli.socket.clone()).await?;
+            let explicit = cli
+                .socket
+                .clone()
+                .or_else(|| std::env::var_os("FLOWMUX_SOCKET").map(PathBuf::from));
+            // A chat's own agent knows only its chat; the window that shows the chat answers,
+            // as `identify` finds it, rather than the latest window the stable socket names.
+            let shown = match (&managed, &explicit) {
+                (None, None) => cmd_ops::chat_identity(None).await.ok().flatten(),
+                _ => None,
+            };
             let pane = match op {
                 chat::ChatOp::New { pane, .. } => pane
                     .or_else(pane_from_env)
-                    .or_else(|| managed.as_ref().map(|context| context.report.location.pane)),
+                    .or_else(|| managed.as_ref().map(|context| context.report.location.pane))
+                    .or_else(|| {
+                        let pane = shown.as_ref()?.pane.as_deref()?;
+                        PaneId::from_str(pane).ok()
+                    }),
                 _ => None,
             };
             let client = match managed {
                 Some(context) => context.client,
                 None => {
-                    let socket = cli
-                        .socket
-                        .clone()
-                        .or_else(|| std::env::var_os("FLOWMUX_SOCKET").map(PathBuf::from))
+                    let socket = explicit
+                        .or_else(|| shown.and_then(|identity| identity.socket.map(PathBuf::from)))
                         .unwrap_or_else(paths::runtime_socket);
                     Client::connect(&socket).await?
                 }

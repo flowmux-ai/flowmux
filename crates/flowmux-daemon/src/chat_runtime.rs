@@ -1241,25 +1241,67 @@ fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// The lines `new` takes out of `old` and puts in, as hunks headed by `@@` with up to two
-/// unchanged lines around each change, marked with a space.
 /// The diff of a file made with `content`, headed as one made from nothing so that undoing it
 /// may remove the file; an all-added diff alone could be a write into an empty file.
 fn created_diff(content: &str) -> String {
     // An empty file still gets a hunk, so the header never reads as the file's content.
-    let diff = line_diff("", content);
+    let diff = file_diff("", content);
     format!(
         "--- /dev/null\n{}",
         if diff.is_empty() { "@@\n" } else { &diff }
     )
 }
 
+/// Each line of `text` with whether a line break ends it; only a whole file's last line can
+/// lack one, and a part of a file is taken as whole lines.
+fn broken_lines(text: &str, file: bool) -> Vec<(&str, bool)> {
+    let ends = !file || text.ends_with('\n');
+    let lines: Vec<&str> = text.lines().collect();
+    let last = lines.len().saturating_sub(1);
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(at, line)| (line, at < last || ends))
+        .collect()
+}
+
+/// Follows a diff line that ends a file without a line break, as in a unified diff.
+const NO_NEWLINE: &str = "\\ No newline at end of file";
+
+/// The lines `new` takes out of `old` and puts in, as hunks headed by `@@` with up to two
+/// unchanged lines around each change, marked with a space.
 fn line_diff(old: &str, new: &str) -> String {
+    diff_lines(old, new, false)
+}
+
+/// As [`line_diff`], for a whole file before and after: a last line without a line break
+/// is followed by [`NO_NEWLINE`], so undoing the change restores the file's bytes.
+fn file_diff(old: &str, new: &str) -> String {
+    let diff = diff_lines(old, new, true);
+    // The lines leave carriage returns out; a header keeps which line endings the file had
+    // before the change, so undo restores them, even with no line left or the change having
+    // switched them.
+    use flowmux_state::chat_history::{CRLF_HEADER, LF_HEADER};
+    let header = if old.contains("\r\n") || (old.is_empty() && new.contains("\r\n")) {
+        Some(CRLF_HEADER)
+    } else if new.contains("\r\n") {
+        Some(LF_HEADER)
+    } else {
+        None
+    };
+    match header {
+        Some(header) if !diff.is_empty() => format!("{header}\n{diff}"),
+        _ => diff,
+    }
+}
+
+fn diff_lines(old: &str, new: &str, file: bool) -> String {
     const CONTEXT: usize = 2;
     // ponytail: a quadratic table, so a large middle is shown replaced whole instead.
     const MAX_CELLS: usize = 4_000_000;
-    let old: Vec<&str> = old.lines().collect();
-    let new: Vec<&str> = new.lines().collect();
+    // Each line with whether a line break ends it: only a file's last line can lack one, and
+    // a line that differs only in that differs.
+    let (old, new) = (broken_lines(old, file), broken_lines(new, file));
     let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
     let suffix = old[prefix..]
         .iter()
@@ -1271,8 +1313,9 @@ fn line_diff(old: &str, new: &str) -> String {
         &old[prefix..old.len() - suffix],
         &new[prefix..new.len() - suffix],
     );
-    // Each line as (' ' | '-' | '+', text), in order.
-    let mut ops: Vec<(char, &str)> = old[..prefix].iter().map(|line| (' ', *line)).collect();
+    // Each line as (' ' | '-' | '+', line), in order.
+    let mut ops: Vec<(char, (&str, bool))> =
+        old[..prefix].iter().map(|line| (' ', *line)).collect();
     if a.len().saturating_mul(b.len()) <= MAX_CELLS {
         // lengths[i][j]: the longest common run of a[i..] and b[j..].
         let width = b.len() + 1;
@@ -1320,10 +1363,14 @@ fn line_diff(old: &str, new: &str) -> String {
         }
         let end = (last + CONTEXT + 1).min(ops.len());
         diff.push_str("@@\n");
-        for (mark, line) in &ops[start..end] {
+        for (mark, (line, broken)) in &ops[start..end] {
             diff.push(*mark);
             diff.push_str(line);
             diff.push('\n');
+            if !broken {
+                diff.push_str(NO_NEWLINE);
+                diff.push('\n');
+            }
         }
         shown_to = end;
         index += 1;
@@ -1433,6 +1480,19 @@ mod tests {
         );
         assert_eq!(line_diff("x", "x"), "");
         assert_eq!(line_diff("", "one\ntwo"), "@@\n+one\n+two\n");
+        // A whole file says when its last line has no line break, so undo restores it.
+        assert_eq!(
+            file_diff("one", "one\ntwo\n"),
+            "@@\n-one\n\\ No newline at end of file\n+one\n+two\n"
+        );
+        assert_eq!(file_diff("one\n", "one\n"), "");
+        // A CRLF file says so, even when nothing of it is left.
+        assert_eq!(
+            file_diff("one\r\ntwo\r\n", ""),
+            "# CRLF line endings\n@@\n-one\n-two\n"
+        );
+        // An LF file a change turned to CRLF says it was LF.
+        assert!(file_diff("one\ntwo\n", "one\r\nTHREE\r\n").starts_with("# LF line endings\n@@"));
         assert_eq!(line_diff("-- note\nkeep", "keep"), "@@\n--- note\n keep\n");
     }
 

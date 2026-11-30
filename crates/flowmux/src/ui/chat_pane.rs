@@ -328,6 +328,12 @@ struct ChatUi {
     steering: Cell<Option<u64>>,
     /// A steer an attachment found unsettled, whose outcome may still arrive.
     unsettled_steer: Cell<Option<u64>>,
+    /// Messages like the pending steer that the running turn already had when it was sent.
+    steer_seen: Cell<usize>,
+    /// A Continue sent once the usage limit resets, until something else goes first.
+    continue_timer: Cell<Option<glib::SourceId>>,
+    /// The Agent Host ended this chat's execution, so nothing runs it until it connects.
+    ended: Cell<bool>,
     /// Asked to send now while another steer awaited its answer; it steers after that one.
     steer_next: Cell<Option<u64>>,
     /// The settings the running turn started with.
@@ -581,13 +587,14 @@ impl ChatPane {
         attach.set_tooltip_text(Some("Attach files"));
         attach.update_property(&[gtk::accessible::Property::Label("Attach files")]);
         controls.append(&attach);
-        // macOS Dictation types into the composer, as into any text field.
+        // macOS Dictation types into the composer, as into any text field. The button stays
+        // hidden until Dictation is reviewed again; see docs/agent-sessions.md.
         let dictate = gtk::Button::from_icon_name("audio-input-microphone-symbolic");
         dictate.add_css_class("flat");
         dictate.set_valign(gtk::Align::Center);
         dictate.set_tooltip_text(Some("Dictate"));
         dictate.update_property(&[gtk::accessible::Property::Label("Dictate")]);
-        dictate.set_visible(cfg!(target_os = "macos"));
+        dictate.set_visible(false);
         controls.append(&dictate);
         let working = gtk::Spinner::new();
         working.set_tooltip_text(Some("Working"));
@@ -647,6 +654,9 @@ impl ChatPane {
             queue_edit: RefCell::new(None),
             steering: Cell::new(None),
             unsettled_steer: Cell::new(None),
+            steer_seen: Cell::new(0),
+            continue_timer: Cell::new(None),
+            ended: Cell::new(false),
             steer_next: Cell::new(None),
             turn_settings: RefCell::new(None),
             queue_panel,
@@ -804,18 +814,23 @@ impl ChatPane {
         });
         let weak = Rc::downgrade(&ui);
         ui.transcript.set_continue_at(move |at| {
+            let Some(ui) = weak.upgrade() else { return };
             let wait = (at - chrono::Utc::now().timestamp()).max(0) as u32;
             let weak = weak.clone();
             // A few seconds past the reset, so the agent counts it as passed.
-            glib::timeout_add_seconds_local_once(wait + 5, move || {
+            let timer = glib::timeout_add_seconds_local_once(wait + 5, move || {
                 let Some(ui) = weak.upgrade() else { return };
+                ui.continue_timer.set(None);
                 if ui.ready.get() && !ui.busy.get() {
-                    let settings = ui.draft_settings();
-                    let _ = ui.submit(transcript::continue_message(), settings, false);
+                    ui.authorize(ui.draft_settings(), |ui, settings| {
+                        let _ = ui.submit(transcript::continue_message(), settings, false);
+                    });
                 } else {
                     ui.show_notice("The usage limit has reset. Continue when the chat is free.");
                 }
             });
+            ui.cancel_continue();
+            ui.continue_timer.set(Some(timer));
         });
         let weak = Rc::downgrade(&ui);
         ui.transcript.set_fork(move |turn| {
@@ -976,7 +991,7 @@ impl ChatPane {
             let Some(ui) = weak.upgrade() else { return };
             ui.details.popdown();
             let Some(root) = ui.root.upgrade() else { return };
-            let others: Vec<_> = [Provider::Claude, Provider::Codex, Provider::Gemini, Provider::OpenCode]
+            let others: Vec<_> = Provider::ALL
                 .into_iter()
                 .filter(|provider| Some(*provider) != ui.provider)
                 .collect();
@@ -1538,7 +1553,7 @@ fn chat_title(text: &str) -> Option<String> {
         // Cut between words when one ends near the limit.
         let short: String = line.chars().take(LONGEST - 1).collect();
         let short = match short.rfind(' ') {
-            Some(space) if space > LONGEST / 2 => &short[..space],
+            Some(space) if short[..space].chars().count() > LONGEST / 2 => &short[..space],
             _ => short.as_str(),
         };
         format!("{}…", short.trim_end())
@@ -1803,7 +1818,7 @@ impl ChatUi {
             ui.loading_earlier.set(false);
             match tail {
                 Ok(Ok(tail)) if !ui.busy.get() => {
-                    // Background agents can outlive their turn; the rebuild would end them.
+                    // Background agents and commands outlive their turn; the rebuild would end them.
                     let running = ui.transcript.running_agents();
                     ui.transcript.replay_tail(
                         tail.history.records,
@@ -1837,6 +1852,7 @@ impl ChatUi {
             return;
         };
         self.connecting.set(true);
+        self.ended.set(false);
         self.status.set_label("Connecting…");
         self.notice.set_visible(false);
         // A fork's source stays until the copy has its own session, so a failed start, or one
@@ -2427,14 +2443,14 @@ impl ChatUi {
                 return false;
             }
         };
+        // The question stays in the composer when no copy opens for it.
         self.open_copy(
             records,
             None,
             Message::default(),
             true,
             vec![(question, settings, false)],
-        );
-        true
+        )
     }
 
     fn saved_records(&self) -> Result<Vec<chat_history::Record>, chat_history::Error> {
@@ -2450,13 +2466,28 @@ impl ChatUi {
         draft: Message,
         keep: bool,
         queue: Vec<(Message, Settings, bool)>,
-    ) {
+    ) -> bool {
         let (Some(provider), Some(from)) = (self.provider, self.native_id.borrow().clone()) else {
-            return;
+            return false;
         };
         let id = SurfaceId::new();
+        // A session opened as a chat can have no messages to copy; the copy is started by
+        // name first, as such a chat was.
+        let title = records
+            .iter()
+            .find_map(|record| match record {
+                chat_history::Record::Begin {
+                    prompt,
+                    steer: false,
+                    own: false,
+                    ..
+                } => Some(prompt.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "Forked conversation".into());
         let copied = (|| -> Result<(), chat_history::Error> {
             let mut store = chat_history::Store::open()?;
+            store.start(id, provider.name(), &self.cwd, &title)?;
             // Claude copies into a session ID chosen here; Codex reports the new thread's.
             if provider == Provider::Claude {
                 records.push(chat_history::Record::Session {
@@ -2474,7 +2505,7 @@ impl ChatUi {
         })();
         if let Err(error) = copied {
             self.show_notice(&format!("Could not copy the conversation: {error}"));
-            return;
+            return false;
         }
         let fork = runtime::Fork {
             from: Some(from),
@@ -2496,6 +2527,7 @@ impl ChatUi {
             copy: Some(id),
             keep,
         });
+        true
     }
 
     /// Opens a copy of the conversation through the `turn`th turn in a new tab; this chat
@@ -2570,6 +2602,7 @@ impl ChatUi {
         let Some(provider) = self.provider else {
             return;
         };
+        self.cancel_continue();
         if self.commands.borrow().is_some() {
             self.queue_paused.set(true);
             let _ = self.try_input(Input::End);
@@ -2844,6 +2877,47 @@ impl ChatUi {
         self.notice.set_visible(!message.is_empty());
     }
 
+    /// Once a fork's copy has its own session `native_id`, records in Session Flow that it was
+    /// forked from its source, as a fork made there is, and forgets what it copied.
+    fn settle_fork(&self, native_id: &str) {
+        let source = drafts::load_fork(self.history_id).and_then(|fork| fork.from);
+        drafts::forget_fork(self.history_id);
+        let (Some(source), Some(agent)) = (
+            source.filter(|source| source != native_id),
+            self.provider.and_then(|provider| {
+                flowmux_state::session_history::SessionAgent::from_name(provider.name())
+            }),
+        ) else {
+            return;
+        };
+        let child = native_id.to_owned();
+        let recorded = gtk::gio::spawn_blocking(move || -> std::io::Result<()> {
+            use flowmux_state::session_flow::{session_key, FlowStore};
+            // A chat runs its agent with Flowmux's own environment, so its sessions are in
+            // the agent's default home.
+            let home = agent
+                .history_home(|key| std::env::var_os(key).map(PathBuf::from))
+                .ok_or_else(|| std::io::Error::other("The agent's home is unknown"))?;
+            let edge = (
+                session_key(agent, &home, &source)?,
+                session_key(agent, &home, &child)?,
+            );
+            FlowStore::open(&FlowStore::default_path()?)?.import(&[], &[edge])
+        });
+        glib::spawn_future_local(async move {
+            if let Ok(Err(error)) = recorded.await {
+                tracing::warn!(%error, "unable to record the chat's fork in Session Flow");
+            }
+        });
+    }
+
+    /// Drops a Continue waiting for the usage limit to reset.
+    fn cancel_continue(&self) {
+        if let Some(timer) = self.continue_timer.take() {
+            timer.remove();
+        }
+    }
+
     fn try_input(&self, command: Input) -> bool {
         if self
             .commands
@@ -3013,9 +3087,10 @@ impl ChatUi {
             self.set_draft("");
             return;
         }
-        // The confirmation is modal, so the draft is still this message when it is answered.
+        // While the confirmation is open, Add to Chat or a drop can still add to the composer;
+        // that stays for the next message.
         self.authorize(settings, move |ui, settings| {
-            if ui.submit(message.clone(), settings, false).is_ok() {
+            if ui.submit(message.clone(), settings, false).is_ok() && ui.message() == message {
                 ui.set_draft("");
             }
         });
@@ -3048,6 +3123,8 @@ impl ChatUi {
         settings: Settings,
         external: bool,
     ) -> Result<Submitted, String> {
+        // A message sent now goes first; a Continue waiting for the limit to reset is dropped.
+        self.cancel_continue();
         let submitted = if self.busy.get() {
             let mut queue = self.queue.borrow_mut();
             if queue.len() >= MAX_QUEUED {
@@ -3229,7 +3306,9 @@ impl ChatUi {
             self.refresh_queue();
         } else {
             let message = self.queue.borrow()[index].message.clone();
+            let seen = self.transcript.steers_like(&message);
             if self.try_input(Input::Steer { message }) {
+                self.steer_seen.set(seen);
                 self.steering.set(Some(id));
                 self.refresh_queue();
             }
@@ -3324,6 +3403,8 @@ impl ChatUi {
                     }
                     ui.queue.borrow_mut().retain(|entry| entry.id != id);
                     ui.refresh_queue();
+                    // A command handled here, such as /side, starts no turn; the next goes on.
+                    ui.send_next_queued();
                 } else {
                     ui.queue_paused.set(true);
                     ui.refresh_queue();
@@ -3507,6 +3588,23 @@ impl ChatUi {
             self.show_notice("Wait for the turn to end before continuing in a terminal.");
             return;
         }
+        if self.commands.borrow().is_none() {
+            // A session the Host ended has nothing to end first; one whose state is unknown,
+            // such as after a lost connection, might still run there.
+            if self.ended.get() && !self.connecting.get() {
+                (self.continue_cb.borrow_mut())(
+                    self.pane.get(),
+                    agent.name().into(),
+                    self.cwd.clone(),
+                    id,
+                );
+            } else {
+                self.show_notice(
+                    "Connect the chat first; it then ends and continues in a terminal.",
+                );
+            }
+            return;
+        }
         if !self.try_input(Input::End) {
             return;
         }
@@ -3587,6 +3685,10 @@ impl ChatUi {
                 }
                 self.resume_pending.set(false);
                 self.busy.set(busy);
+                // A Stop asked for a turn that has since ended is over too.
+                if !busy {
+                    self.stopping.set(false);
+                }
                 // The events that would settle a pending steer may be past this history: it
                 // went through if the last turn holds it, and otherwise the queue goes on.
                 if let Some(id) = self.steering.take() {
@@ -3601,11 +3703,18 @@ impl ChatUi {
                         .borrow()
                         .iter()
                         .find(|entry| entry.id == id)
-                        .map(|entry| entry.message.text.clone());
-                    let delivered = message.is_some_and(|text| {
-                        records[turn..].iter().any(|record| {
-                            matches!(record, chat_history::Record::Begin { steer: true, prompt, .. } if *prompt == text)
-                        })
+                        .map(|entry| entry.message.clone());
+                    // The same text and images steered before do not count: only one more than
+                    // the turn had when this was sent says this one went through.
+                    let delivered = message.is_some_and(|message| {
+                        records[turn..]
+                            .iter()
+                            .filter(|record| {
+                                matches!(record, chat_history::Record::Begin { steer: true, prompt, images, .. }
+                                    if *prompt == message.text && *images == message.images)
+                            })
+                            .count()
+                            > self.steer_seen.get()
                     });
                     if delivered {
                         self.queue.borrow_mut().retain(|entry| entry.id != id);
@@ -3628,6 +3737,8 @@ impl ChatUi {
                     });
             }
             Event::Detached => {
+                self.cancel_continue();
+                self.ended.set(true);
                 self.steering.set(None);
                 self.ready.set(false);
                 self.connecting.set(false);
@@ -3651,6 +3762,13 @@ impl ChatUi {
                 return;
             }
             Event::Ready(catalog) => {
+                // The agent is ready only once a fork has its own session, which an attachment
+                // may have reported before this window saw it.
+                let native_id = self.native_id.borrow().clone();
+                match native_id {
+                    Some(native_id) => self.settle_fork(&native_id),
+                    None => drafts::forget_fork(self.history_id),
+                }
                 let settings = self
                     .startup_settings
                     .borrow_mut()
@@ -3661,7 +3779,7 @@ impl ChatUi {
                 self.send_next_queued();
             }
             Event::Session(native_id) => {
-                drafts::forget_fork(self.history_id);
+                self.settle_fork(&native_id);
                 *self.native_id.borrow_mut() = Some(native_id);
             }
             Event::SettingsApplied(settings) => {
@@ -4335,6 +4453,10 @@ mod title_tests {
             long.as_deref(),
             Some("Explain why the session restore drops…")
         );
+        // Words of several bytes each are counted as characters: an early space does not cut
+        // the title short.
+        let korean = chat_title(&format!("가나다라마바사 {}", "아자차카타파하".repeat(8))).unwrap();
+        assert_eq!(korean.chars().count(), 40, "{korean}");
         assert_eq!(chat_title("/compact"), None);
         assert_eq!(chat_title("   "), None);
     }

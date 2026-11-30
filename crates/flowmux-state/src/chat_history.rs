@@ -15,6 +15,12 @@ pub enum TextKind {
     Reasoning,
 }
 
+/// A diff header saying the file's lines ended with CRLF before the change, which the diff's
+/// lines leave out.
+pub const CRLF_HEADER: &str = "# CRLF line endings";
+/// A diff header saying the file's lines ended with LF before a change that brought CRLF in.
+pub const LF_HEADER: &str = "# LF line endings";
+
 /// The header of a hunk whose lines are parts of lines, as an edit of a string within a line
 /// shows; every other hunk holds whole lines.
 pub const PARTIAL_HUNK: &str = "@@ within lines";

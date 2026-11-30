@@ -39,6 +39,11 @@ pub enum Request {
         id: SurfaceId,
         input: Input,
     },
+    /// Whether a running chat resumes the agent session `native_id`, so another agent, such
+    /// as a terminal's, does not write it too.
+    Holds {
+        native_id: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,6 +75,7 @@ pub enum Response {
     /// saved history.
     Behind,
     Accepted,
+    Holds(bool),
 }
 
 #[derive(Default)]
@@ -114,15 +120,21 @@ struct Snapshot {
     agents: HashMap<String, chat_history::Work>,
     events: VecDeque<Event>,
     ended: bool,
+    /// How far the attached window has read the events.
+    delivered: u64,
 }
 
 impl Chats {
+    /// Whether a chat runs, or one that ended still has its last events for the window
+    /// attached to it: the Host stays until that window has read how its chat ended.
     pub(super) fn has_live_chats(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .values()
-            .any(|chat| !chat.input.is_closed())
+        self.0.lock().unwrap().values().any(|chat| {
+            !chat.input.is_closed()
+                || (chat.owner.is_some() && {
+                    let snapshot = chat.snapshot.lock().unwrap();
+                    snapshot.ended && snapshot.delivered < snapshot.sequence
+                })
+        })
     }
 
     pub(super) fn disconnect(&self, connection: u64) {
@@ -172,10 +184,10 @@ impl Chats {
                     "32 chats are already running; a chat tab closed during a turn keeps running until the turn ends. Open one you no longer need from Agent sessions, end it, then try again."
                 );
                 // One agent at a time resumes a session, so two chats never write one
-                // conversation.
+                // conversation. A fork copies its source into a session of its own instead.
                 if let Some(session) = launch
                     .as_ref()
-                    .filter(|_| !chats.contains_key(&id))
+                    .filter(|launch| !chats.contains_key(&id) && launch.fork_from.is_none())
                     .and_then(|launch| launch.native_id.as_deref())
                 {
                     anyhow::ensure!(
@@ -211,7 +223,11 @@ impl Chats {
                         through: store.last_record(id)?,
                         usage: store.usage(id).ok().flatten(),
                         settings,
-                        native_id: launch.native_id.clone(),
+                        // A fork's session is its own once it reports it.
+                        native_id: launch
+                            .native_id
+                            .clone()
+                            .filter(|_| launch.fork_from.is_none()),
                         ..Snapshot::default()
                     }));
                     tokio::spawn(run(id, launch, receiver, snapshot.clone(), store, lock));
@@ -246,7 +262,7 @@ impl Chats {
                     return Ok(Response::Missing);
                 };
                 anyhow::ensure!(chat.owner == Some(connection), "Chat attachment has ended");
-                let snapshot = chat.snapshot.lock().unwrap();
+                let mut snapshot = chat.snapshot.lock().unwrap();
                 let first = snapshot.sequence - snapshot.events.len() as u64;
                 // An attachment made during a turn whose text has since been joined may hold
                 // that text already; it attaches again rather than read it twice.
@@ -263,12 +279,20 @@ impl Chats {
                     .cloned()
                     .collect();
                 let sequence = after + events.len() as u64;
+                snapshot.delivered = snapshot.delivered.max(sequence);
                 Ok(Response::Events {
                     sequence,
                     events,
                     ended: snapshot.ended && sequence == snapshot.sequence,
                 })
             }
+            Request::Holds { native_id } => Ok(Response::Holds(
+                self.0.lock().unwrap().values().any(|chat| {
+                    !chat.input.is_closed()
+                        && chat.snapshot.lock().unwrap().native_id.as_deref()
+                            == Some(native_id.as_str())
+                }),
+            )),
             Request::Input { id, input } => {
                 let sender = {
                     let chats = self.0.lock().unwrap();
@@ -376,6 +400,7 @@ async fn run(
                 let ends_turn = matches!(event, Event::Finished { .. } | Event::Rejected(_));
                 let mut state = shared.lock().unwrap();
                 let finish = |state: &mut Snapshot, status: &str, detail| {
+                    state.agents.retain(|_, work| work.agent.is_some());
                     let checkpoint = state.checkpoint.take();
                     let first = state.first_message.take();
                     let spent = state.spent.take();
@@ -532,10 +557,13 @@ async fn run(
 }
 
 impl Snapshot {
-    /// Keeps `work` while it is a background agent that still runs.
+    /// Keeps `work` while it is a background agent or command that still runs. A turn's end
+    /// drops its other steps; the runtime then reports the commands that run on.
     fn track_agent(&mut self, work: &chat_history::Work) {
-        let background =
-            work.parent.is_none() && work.agent.as_ref().is_some_and(|agent| agent.background);
+        // An agent on a thread of its own, such as Codex's, runs on past its parent's turn too.
+        let background = (work.parent.is_none()
+            && work.agent.as_ref().is_none_or(|agent| agent.background))
+            || work.agent.as_ref().is_some_and(|agent| agent.stoppable);
         if work.running && background {
             self.agents.insert(work.id.clone(), work.clone());
         } else {
@@ -750,6 +778,94 @@ mod tests {
             .err()
             .expect("a second resume is refused");
         assert!(error.to_string().contains("already open in another chat"));
+        // A fork of that session copies it into its own, so it is not refused for it.
+        let fork = Launch {
+            provider: Provider::Codex,
+            program: "relative".into(),
+            cwd: "/".into(),
+            environment: Vec::new(),
+            native_id: Some("session".into()),
+            fork_from: Some("session".into()),
+            fork_at: None,
+        };
+        let error = chats
+            .request(
+                1,
+                Request::Attach {
+                    id: SurfaceId::new(),
+                    launch: Some(fork),
+                },
+            )
+            .await
+            .err()
+            .expect("the relative program is refused");
+        assert!(
+            error.to_string().contains("Invalid chat launch paths"),
+            "{error}"
+        );
+    }
+
+    /// The Host stays while the attached window has not read how its chat ended, so it does
+    /// not stop first and leave the window a broken connection instead.
+    #[tokio::test]
+    async fn an_ended_chat_keeps_the_host_until_its_end_is_read() {
+        let chats = Chats::default();
+        let id = SurfaceId::new();
+        let (input, receiver) = async_channel::bounded(1);
+        drop(receiver);
+        let mut snapshot = Snapshot {
+            ended: true,
+            ..Snapshot::default()
+        };
+        snapshot.push(Event::Detached);
+        chats.0.lock().unwrap().insert(
+            id,
+            Chat {
+                owner: Some(1),
+                input,
+                snapshot: Arc::new(Mutex::new(snapshot)),
+            },
+        );
+        assert!(chats.has_live_chats());
+        let Response::Events { ended, .. } = chats
+            .request(1, Request::Read { id, after: 0 })
+            .await
+            .unwrap()
+        else {
+            panic!("expected the chat's events");
+        };
+        assert!(ended);
+        assert!(!chats.has_live_chats());
+    }
+
+    /// Another window asks whether a running chat holds a session before resuming it.
+    #[tokio::test]
+    async fn a_running_chats_session_is_held() {
+        let chats = Chats::default();
+        let (input, _receiver) = async_channel::bounded(1);
+        let snapshot = Snapshot {
+            native_id: Some("session".into()),
+            ..Snapshot::default()
+        };
+        chats.0.lock().unwrap().insert(
+            SurfaceId::new(),
+            Chat {
+                owner: Some(1),
+                input,
+                snapshot: Arc::new(Mutex::new(snapshot)),
+            },
+        );
+        let holds = |native_id: &str| Request::Holds {
+            native_id: native_id.into(),
+        };
+        assert!(matches!(
+            chats.request(2, holds("session")).await.unwrap(),
+            Response::Holds(true)
+        ));
+        assert!(matches!(
+            chats.request(2, holds("other")).await.unwrap(),
+            Response::Holds(false)
+        ));
     }
 
     /// A reattached window learns which background agents still run, and only those.
@@ -777,6 +893,21 @@ mod tests {
         snapshot.track_agent(&agent("a", true));
         snapshot.track_agent(&agent("b", true));
         snapshot.track_agent(&agent("b", false));
+        // A command running in the background is kept too; a subagent's own step is not.
+        let mut command = agent("c", true);
+        command.agent = None;
+        snapshot.track_agent(&command);
+        let mut nested = agent("d", true);
+        nested.parent = Some("a".into());
+        snapshot.track_agent(&nested);
+        // An agent on a thread of its own runs on past its turn, nested or not.
+        let mut threaded = agent("e", true);
+        threaded.parent = Some("a".into());
+        if let Some(agent) = threaded.agent.as_mut() {
+            agent.background = false;
+            agent.stoppable = true;
+        }
+        snapshot.track_agent(&threaded);
         chats.0.lock().unwrap().insert(
             id,
             Chat {
@@ -793,7 +924,9 @@ mod tests {
             panic!("expected an attachment");
         };
         let running: Vec<_> = agents.iter().map(|work| work.id.as_str()).collect();
-        assert_eq!(running, ["a"]);
+        let mut running = running;
+        running.sort_unstable();
+        assert_eq!(running, ["a", "c", "e"]);
     }
 
     #[tokio::test]

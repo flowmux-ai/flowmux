@@ -245,7 +245,8 @@ pub(super) async fn send(
             if effective.as_ref() != Some(value) {
                 bail!("The agent did not apply {}", option);
             }
-        } else {
+        } else if !method.is_empty() {
+            // Effort has no method of its own; without the agent's option it is left as is.
             let mut params = json!({"sessionId":session.key});
             params[field] = json!(value);
             wire.rpc(method, params).await?;
@@ -481,7 +482,7 @@ pub(super) async fn frame(
                                 let diff = if content["oldText"].is_null() {
                                     super::created_diff(new)
                                 } else {
-                                    super::line_diff(str_at(content, "oldText"), new)
+                                    super::file_diff(str_at(content, "oldText"), new)
                                 };
                                 let diff = clip(&diff, 8192);
                                 let change = Change {
