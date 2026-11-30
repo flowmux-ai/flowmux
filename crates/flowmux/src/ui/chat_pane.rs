@@ -1810,12 +1810,17 @@ impl ChatUi {
             ui.loading_earlier.set(false);
             match tail {
                 Ok(Ok(tail)) if !ui.busy.get() => {
+                    // Background agents can outlive their turn; the rebuild would end them.
+                    let running = ui.transcript.running_agents();
                     ui.transcript.replay_tail(
                         tail.history.records,
                         None,
                         tail.skipped,
                         spent_totals(&tail.skipped_spent),
                     );
+                    for work in running {
+                        ui.transcript.work(work);
+                    }
                     ui.transcript.show_before_last(shown);
                 }
                 Ok(Ok(_)) => ui.show_notice("Earlier messages load once the turn ends."),

@@ -1467,6 +1467,31 @@ impl Transcript {
         });
     }
 
+    /// The background agents still running, as last shown, which a rebuild from the saved
+    /// history would end.
+    pub fn running_agents(&self) -> Vec<Work> {
+        self.view
+            .turns
+            .borrow()
+            .iter()
+            .flat_map(|turn| turn.rows.values())
+            .filter_map(|row| match row {
+                Row::Work(row)
+                    if row.work.running
+                        && row.work.parent.is_none()
+                        && row
+                            .work
+                            .agent
+                            .as_ref()
+                            .is_some_and(|agent| agent.background) =>
+                {
+                    Some(row.work.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn work(&self, work: Work) {
         let summarized = !work.changes.is_empty() || work.check.is_some();
         let mut turns = self.view.turns.borrow_mut();
