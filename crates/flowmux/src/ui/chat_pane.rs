@@ -333,6 +333,8 @@ struct ChatUi {
     queue_paused: Cell<bool>,
     queue_edit: RefCell<Option<QueueEdit>>,
     steering: Cell<Option<u64>>,
+    /// A steer an attachment found unsettled, whose outcome may still arrive.
+    unsettled_steer: Cell<Option<u64>>,
     /// Asked to send now while another steer awaited its answer; it steers after that one.
     steer_next: Cell<Option<u64>>,
     /// The settings the running turn started with.
@@ -651,6 +653,7 @@ impl ChatPane {
             queue_paused: Cell::new(false),
             queue_edit: RefCell::new(None),
             steering: Cell::new(None),
+            unsettled_steer: Cell::new(None),
             steer_next: Cell::new(None),
             turn_settings: RefCell::new(None),
             queue_panel,
@@ -3584,6 +3587,33 @@ impl ChatUi {
                 }
                 self.resume_pending.set(false);
                 self.busy.set(busy);
+                // The events that would settle a pending steer may be past this history: it
+                // went through if the last turn holds it, and otherwise the queue goes on.
+                if let Some(id) = self.steering.take() {
+                    let turn = records
+                        .iter()
+                        .rposition(|record| {
+                            matches!(record, chat_history::Record::Begin { steer: false, .. })
+                        })
+                        .unwrap_or(0);
+                    let message = self
+                        .queue
+                        .borrow()
+                        .iter()
+                        .find(|entry| entry.id == id)
+                        .map(|entry| entry.message.text.clone());
+                    let delivered = message.is_some_and(|text| {
+                        records[turn..].iter().any(|record| {
+                            matches!(record, chat_history::Record::Begin { steer: true, prompt, .. } if *prompt == text)
+                        })
+                    });
+                    if delivered {
+                        self.queue.borrow_mut().retain(|entry| entry.id != id);
+                    } else {
+                        self.unsettled_steer.set(Some(id));
+                    }
+                    self.refresh_queue();
+                }
                 self.transcript.replay_tail(
                     records,
                     busy.then(|| elapsed.unwrap_or(0)),
@@ -3688,7 +3718,9 @@ impl ChatUi {
                 }
             }
             Event::Steered { message } => {
-                if let Some(id) = self.steering.take() {
+                // A steer an attachment left unsettled can still go through; its entry goes.
+                let unsettled = self.unsettled_steer.take();
+                if let Some(id) = self.steering.take().or(unsettled) {
                     self.queue.borrow_mut().retain(|entry| entry.id != id);
                 }
                 self.transcript.steer(message);
@@ -3700,6 +3732,7 @@ impl ChatUi {
             }
             Event::SteerRejected(error) => {
                 self.steering.set(None);
+                self.unsettled_steer.set(None);
                 self.show_notice(&error);
                 if let Some(next) = self.steer_next.take() {
                     self.send_now(next);

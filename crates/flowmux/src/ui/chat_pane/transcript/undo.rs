@@ -4,18 +4,21 @@
 
 use std::path::Path;
 
-/// The old and new sides of each hunk of `diff`, in order. Lines before a unified diff's first
-/// hunk are its file headers.
-fn hunks(diff: &str) -> Vec<(Vec<&str>, Vec<&str>)> {
+use flowmux_state::chat_history::PARTIAL_HUNK;
+
+/// The old and new sides of each hunk of `diff`, in order, and whether its lines are parts of
+/// lines. Lines before a unified diff's first hunk are its file headers.
+fn hunks(diff: &str) -> Vec<(Vec<&str>, Vec<&str>, bool)> {
     let has_hunks = diff.lines().any(|line| line.starts_with("@@"));
     let mut hunks = Vec::new();
-    let mut current: Option<(Vec<&str>, Vec<&str>)> = (!has_hunks).then(Default::default);
+    let mut current: Option<(Vec<&str>, Vec<&str>, bool)> =
+        (!has_hunks).then(|| (Vec::new(), Vec::new(), false));
     for line in diff.lines() {
         if line.starts_with("@@") {
-            hunks.extend(current.replace(Default::default()));
+            hunks.extend(current.replace((Vec::new(), Vec::new(), line == PARTIAL_HUNK)));
             continue;
         }
-        let Some((old, new)) = current.as_mut() else {
+        let Some((old, new, _)) = current.as_mut() else {
             continue;
         };
         match line.split_at_checked(1) {
@@ -45,7 +48,7 @@ pub(super) fn undo_edits(text: &str, diffs: &[&str]) -> Option<String> {
         if diff.contains("\n… (truncated)") {
             return None;
         }
-        for (old, new) in hunks(diff).into_iter().rev() {
+        for (old, new, partial) in hunks(diff).into_iter().rev() {
             let (old, new) = (old.join("\n"), new.join("\n"));
             if new.is_empty() {
                 // Only a whole file that was emptied can take its lines back.
@@ -55,16 +58,16 @@ pub(super) fn undo_edits(text: &str, diffs: &[&str]) -> Option<String> {
                 text = old + "\n";
                 continue;
             }
-            let at = unique_place(&text, &new)?;
+            let at = unique_place(&text, &new, partial)?;
             text.replace_range(at..at + new.len(), &old);
         }
     }
     Some(text)
 }
 
-/// Where `block` appears in `text` just once: as whole lines if it does so anywhere, or else
-/// inside a line, as an edit of part of a line leaves it.
-fn unique_place(text: &str, block: &str) -> Option<usize> {
+/// Where `block` appears in `text` just once: as whole lines if it does so anywhere, or else,
+/// for a hunk of `partial` lines, inside a line, as an edit of part of a line leaves it.
+fn unique_place(text: &str, block: &str, partial: bool) -> Option<usize> {
     let found: Vec<usize> = text.match_indices(block).map(|(at, _)| at).collect();
     let whole: Vec<usize> = found
         .iter()
@@ -75,7 +78,8 @@ fn unique_place(text: &str, block: &str) -> Option<usize> {
         })
         .collect();
     match (whole.as_slice(), found.as_slice()) {
-        ([at], _) | ([], [at]) => Some(*at),
+        ([at], _) => Some(*at),
+        ([], [at]) if partial => Some(*at),
         _ => None,
     }
 }
@@ -85,7 +89,7 @@ fn created(diffs: &[&str]) -> bool {
     diffs.first().is_some_and(|diff| {
         hunks(diff)
             .iter()
-            .all(|(old, new)| old.is_empty() && !new.is_empty())
+            .all(|(old, new, _)| old.is_empty() && !new.is_empty())
     })
 }
 
@@ -96,7 +100,7 @@ fn deleted(diffs: &[&str]) -> bool {
         !hunks.is_empty()
             && hunks
                 .iter()
-                .all(|(old, new)| !old.is_empty() && new.is_empty())
+                .all(|(old, new, _)| !old.is_empty() && new.is_empty())
     })
 }
 
@@ -166,9 +170,13 @@ mod tests {
         assert_eq!(undo_edits("abc\nb\n", &[diff]).unwrap(), "abc\na\n");
         // Part of a line, as Claude edits it, is undone where it alone appears.
         assert_eq!(
-            undo_edits("let bar = 1;\n", &["@@\n-foo\n+bar\n"]).unwrap(),
+            undo_edits("let bar = 1;\n", &["@@ within lines\n-foo\n+bar\n"]).unwrap(),
             "let foo = 1;\n"
         );
+        // A whole-line change the user has edited since is left alone.
+        assert_eq!(undo_edits("let bar = 1;\n", &["@@\n-foo\n+bar\n"]), None);
+        let unified = "@@ -1 +1 @@\n-timeout=10\n+timeout=20\n";
+        assert_eq!(undo_edits("timeout=200\n", &[unified]), None);
         // A unified diff's headers and line numbers are skipped.
         let unified = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
         assert_eq!(undo_edits("b\n", &[unified]).unwrap(), "a\n");

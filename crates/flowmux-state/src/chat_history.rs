@@ -15,6 +15,10 @@ pub enum TextKind {
     Reasoning,
 }
 
+/// The header of a hunk whose lines are parts of lines, as an edit of a string within a line
+/// shows; every other hunk holds whole lines.
+pub const PARTIAL_HUNK: &str = "@@ within lines";
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Change {
     pub path: String,

@@ -729,14 +729,52 @@ fn approval_detail(tool: &str, input: &Value, request: &Value) -> String {
     parts.join("\n\n")
 }
 
-/// The lines an Edit, MultiEdit or Write call takes out and puts in, as a diff. A Write
-/// compares with the file as it is before the call runs, when it exists.
+/// The lines an Edit, MultiEdit or Write call takes out and puts in, as a diff. Each compares
+/// with the file as it is before the call runs, when it can be read, so the diff keeps the
+/// lines around a change and a deletion can be undone where it was.
 fn edit_diff(tool: &str, input: &Value) -> String {
+    let edits: Vec<&Value> = match tool {
+        "Edit" => vec![input],
+        "MultiEdit" => values(&input["edits"]).collect(),
+        _ => Vec::new(),
+    };
     match tool {
-        "Edit" => super::line_diff(str_at(input, "old_string"), str_at(input, "new_string")),
-        "MultiEdit" => values(&input["edits"])
-            .map(|edit| super::line_diff(str_at(edit, "old_string"), str_at(edit, "new_string")))
-            .collect(),
+        "Edit" | "MultiEdit" => {
+            let edited = existing_text(str_at(input, "file_path")).and_then(|before| {
+                let after = edits.iter().try_fold(before.clone(), |text, edit| {
+                    let (old, new) = (str_at(edit, "old_string"), str_at(edit, "new_string"));
+                    (!old.is_empty() && text.contains(old)).then(|| {
+                        if edit["replace_all"].as_bool() == Some(true) {
+                            text.replace(old, new)
+                        } else {
+                            text.replacen(old, new, 1)
+                        }
+                    })
+                })?;
+                Some((before, after))
+            });
+            match edited {
+                Some((before, after)) => super::line_diff(&before, &after),
+                // Without the file, the call's own strings show what it changes; they can be
+                // parts of lines, and their hunks say so.
+                None => edits
+                    .iter()
+                    .flat_map(|edit| {
+                        super::line_diff(str_at(edit, "old_string"), str_at(edit, "new_string"))
+                            .lines()
+                            .map(|line| {
+                                let line = if line == "@@" {
+                                    flowmux_state::chat_history::PARTIAL_HUNK
+                                } else {
+                                    line
+                                };
+                                format!("{line}\n")
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect(),
+            }
+        }
         "Write" => {
             let path = str_at(input, "file_path");
             let content = str_at(input, "content");
@@ -1514,10 +1552,13 @@ mod tests {
         let edit = json!({"old_string":"let a = 1;\nlet b = 2;","new_string":"let a = 3;"});
         assert_eq!(
             edit_diff("Edit", &edit),
-            "@@\n-let a = 1;\n-let b = 2;\n+let a = 3;\n"
+            "@@ within lines\n-let a = 1;\n-let b = 2;\n+let a = 3;\n"
         );
         let multi = json!({"edits":[{"old_string":"x","new_string":"y"},{"old_string":"","new_string":"z"}]});
-        assert_eq!(edit_diff("MultiEdit", &multi), "@@\n-x\n+y\n@@\n+z\n");
+        assert_eq!(
+            edit_diff("MultiEdit", &multi),
+            "@@ within lines\n-x\n+y\n@@ within lines\n+z\n"
+        );
         assert_eq!(
             edit_diff("Write", &json!({"content":"one\ntwo"})),
             "@@\n+one\n+two\n"
@@ -1532,9 +1573,23 @@ mod tests {
         std::fs::write(&path, vec![0xff; 16]).unwrap();
         let write = json!({"file_path": path, "content":"new"});
         assert_eq!(edit_diff("Write", &write), "@@\n+new\n… (truncated)");
+        // A deletion keeps the lines around it, so undo can put it back where it was.
+        std::fs::write(&path, "debug();\nkeep();\n").unwrap();
+        let edit = json!({"file_path": path, "old_string":"debug();\n","new_string":""});
+        assert_eq!(edit_diff("Edit", &edit), "@@\n-debug();\n keep();\n");
+        let multi = json!({"file_path": path, "edits":[
+            {"old_string":"debug();","new_string":"trace();"},
+            {"old_string":"keep","new_string":"hold"}]});
+        assert_eq!(
+            edit_diff("MultiEdit", &multi),
+            "@@\n-debug();\n-keep();\n+trace();\n+hold();\n"
+        );
         // A one-line change inside a larger replaced string counts as one line.
         let edit = json!({"old_string":"a\nb\nc\nd","new_string":"a\nB\nc\nd"});
-        assert_eq!(edit_diff("Edit", &edit), "@@\n a\n-b\n+B\n c\n d\n");
+        assert_eq!(
+            edit_diff("Edit", &edit),
+            "@@ within lines\n a\n-b\n+B\n c\n d\n"
+        );
     }
 
     #[tokio::test]
