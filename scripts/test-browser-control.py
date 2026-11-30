@@ -595,8 +595,10 @@ def exercise_covered_clicks(cli, url, root):
     covered = str(value("click", refs()["Behind"], error=True))
     assert 'covered by <div#panel role=dialog> "Filters"' in covered, covered
     value("eval", "panel.remove(); 'ok'")
-    # A short-lived cover inside the target's own dialog is waited for, not failed fast.
-    value("eval", "document.body.insertAdjacentHTML('beforeend', '<div role=dialog aria-label=Settings style=\"position:fixed;left:300px;top:20px;width:200px;height:120px;z-index:50;background:white\">"
+    # A short-lived cover inside the target's own dialog is waited for, not failed fast. The
+    # dialog sits below the other targets at the left, so a narrow browser pane still shows it.
+    print(f"BROWSER_COVERED_CLICKS_VIEWPORT width={value('eval', 'String(innerWidth)')}", flush=True)
+    value("eval", "document.body.insertAdjacentHTML('beforeend', '<div role=dialog aria-label=Settings style=\"position:fixed;left:20px;top:180px;width:200px;height:120px;z-index:50;background:white\">"
           "<button style=\"position:absolute;left:10px;top:10px\" onclick=\"window.saved = true\">Save</button>"
           "<div id=tip style=\"position:absolute;inset:0;z-index:2\">Tip</div></div>'); setTimeout(() => tip.remove(), 1200); 'ok'")
     cli("browser", "click", pane, refs()["Save"])
