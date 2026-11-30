@@ -2489,8 +2489,12 @@ impl ChatUi {
             history: self.history_id,
             agent: provider.name().into(),
             cwd: self.cwd.clone(),
-            catalog: self.catalog.borrow().clone(),
-            settings: self.draft_settings(),
+            // A copy restores its own saved settings; nothing confirmed here carries over.
+            catalog: Catalog::default(),
+            settings: Settings {
+                confirmed_access: false,
+                ..self.draft_settings()
+            },
             carried: super::pane_terminal::Carried { queue, draft },
             copy: Some(id),
             keep,
@@ -2879,14 +2883,8 @@ impl ChatUi {
             self.finish_queue_edit(Some(message));
             return;
         }
-        self.authorize(self.draft_settings(), move |ui, settings| {
-            if !ui.pasting_image.get()
-                && ui.queue_edit.borrow().is_none()
-                && ui.message() == message
-            {
-                ui.submit_draft(message.clone(), settings);
-            }
-        });
+        // Access is confirmed only for a message this chat's agent receives, after mentions.
+        self.submit_draft(message, self.draft_settings());
     }
 
     fn needs_confirmation(&self, settings: &Settings) -> bool {
@@ -2948,7 +2946,9 @@ impl ChatUi {
 
     fn submit_draft(self: &Rc<Self>, message: Message, settings: Settings) {
         // A word such as `@codex` may name an open agent the chat has not listed lately.
+        // Trailing punctuation is not part of the name, as for the mention itself.
         let names_someone = message.text.split(char::is_whitespace).any(|word| {
+            let word = word.trim_end_matches(|c: char| ",.:;!?)".contains(c));
             word.len() > 1 && word.starts_with('@') && !word.contains('/') && !word.contains('.')
         });
         let stale = self
@@ -3016,9 +3016,12 @@ impl ChatUi {
             self.set_draft("");
             return;
         }
-        if self.submit(message, settings, false).is_ok() {
-            self.set_draft("");
-        }
+        // The confirmation is modal, so the draft is still this message when it is answered.
+        self.authorize(settings, move |ui, settings| {
+            if ui.submit(message.clone(), settings, false).is_ok() {
+                ui.set_draft("");
+            }
+        });
     }
 
     /// Lists the window's other agents for mentions, then calls `listed`.

@@ -200,7 +200,6 @@ pub(super) async fn interrupt(wire: &mut Wire) -> Result<()> {
         .await
 }
 
-/// Asks Claude to stop the agent that tool call `id` started; false when it no longer runs.
 /// Restores the files Claude changed since the user's message `message`.
 pub(super) async fn rewind_files(wire: &mut Wire, message: &str) -> Result<()> {
     let result = control(
@@ -219,6 +218,7 @@ pub(super) async fn rewind_files(wire: &mut Wire, message: &str) -> Result<()> {
     }
 }
 
+/// Asks Claude to stop the agent that tool call `id` started; false when it no longer runs.
 pub(super) async fn stop_agent(wire: &mut Wire, session: &Session, id: &str) -> Result<bool> {
     let shell = session.shells.get(id).map(|shell| &shell.task);
     let Some(task) = session
@@ -786,7 +786,7 @@ fn edit_diff(tool: &str, input: &Value) -> String {
                     "{}\n… (truncated)",
                     super::line_diff("", content).trim_end()
                 ),
-                None => super::line_diff("", content),
+                None => super::created_diff(content),
             }
         }
         _ => String::new(),
@@ -1561,7 +1561,7 @@ mod tests {
         );
         assert_eq!(
             edit_diff("Write", &json!({"content":"one\ntwo"})),
-            "@@\n+one\n+two\n"
+            "--- /dev/null\n@@\n+one\n+two\n"
         );
         // A Write over an existing file shows what it replaces, not the whole file as new.
         let directory = tempfile::tempdir().unwrap();

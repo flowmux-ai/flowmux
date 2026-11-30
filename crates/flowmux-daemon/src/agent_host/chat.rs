@@ -162,8 +162,13 @@ impl Chats {
                 if chats.get(&id).is_some_and(|chat| chat.input.is_closed()) {
                     chats.remove(&id);
                 }
+                // Ended chats a window still holds do not count; only running ones do.
+                let running = chats
+                    .values()
+                    .filter(|chat| !chat.input.is_closed())
+                    .count();
                 anyhow::ensure!(
-                    chats.contains_key(&id) || launch.is_none() || chats.len() < 32,
+                    chats.contains_key(&id) || launch.is_none() || running < 32,
                     "32 chats are already running; a chat tab closed during a turn keeps running until the turn ends. Open one you no longer need from Agent sessions, end it, then try again."
                 );
                 // One agent at a time resumes a session, so two chats never write one
@@ -662,6 +667,49 @@ mod tests {
                 .unwrap(),
             Response::Events { .. }
         ));
+    }
+
+    /// Chats that ended but a window still holds leave room for new ones.
+    #[tokio::test]
+    async fn ended_chats_do_not_count_toward_the_limit() {
+        let chats = Chats::default();
+        for _ in 0..32 {
+            let (input, receiver) = async_channel::bounded(1);
+            drop(receiver);
+            chats.0.lock().unwrap().insert(
+                SurfaceId::new(),
+                Chat {
+                    owner: Some(1),
+                    input,
+                    snapshot: Arc::default(),
+                },
+            );
+        }
+        let launch = Launch {
+            provider: Provider::Codex,
+            program: "relative".into(),
+            cwd: "/".into(),
+            environment: Vec::new(),
+            native_id: None,
+            fork_from: None,
+            fork_at: None,
+        };
+        let error = chats
+            .request(
+                1,
+                Request::Attach {
+                    id: SurfaceId::new(),
+                    launch: Some(launch),
+                },
+            )
+            .await
+            .err()
+            .expect("the relative program is refused");
+        // It got past the limit to the launch's own check.
+        assert!(
+            error.to_string().contains("Invalid chat launch paths"),
+            "{error}"
+        );
     }
 
     /// A second chat cannot resume a session another running chat has.

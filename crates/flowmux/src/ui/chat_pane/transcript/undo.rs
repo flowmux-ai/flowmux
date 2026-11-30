@@ -49,8 +49,9 @@ pub(super) fn undo_edits(text: &str, diffs: &[&str]) -> Option<String> {
             return None;
         }
         for (old, new, partial) in hunks(diff).into_iter().rev() {
+            let (added_only, removed_only) = (old.is_empty(), new.is_empty());
             let (old, new) = (old.join("\n"), new.join("\n"));
-            if new.is_empty() {
+            if removed_only {
                 // Only a whole file that was emptied can take its lines back.
                 if !text.trim().is_empty() {
                     return None;
@@ -58,8 +59,17 @@ pub(super) fn undo_edits(text: &str, diffs: &[&str]) -> Option<String> {
                 text = old + "\n";
                 continue;
             }
-            let at = unique_place(&text, &new, partial)?;
-            text.replace_range(at..at + new.len(), &old);
+            let mut at = unique_place(&text, &new, partial)?;
+            let mut end = at + new.len();
+            // Lines that were only added go with their line break.
+            if added_only && !partial {
+                if text[end..].starts_with('\n') {
+                    end += 1;
+                } else if text[..at].ends_with('\n') {
+                    at -= 1;
+                }
+            }
+            text.replace_range(at..end, &old);
         }
     }
     Some(text)
@@ -84,12 +94,13 @@ fn unique_place(text: &str, block: &str, partial: bool) -> Option<usize> {
     }
 }
 
-/// Whether `diffs` made `path` from nothing, so undoing them removes it.
+/// Whether `diffs` made `path` from nothing, so undoing them removes it. Only a diff headed as
+/// made from nothing says so: one that only adds lines may have filled an empty file.
 fn created(diffs: &[&str]) -> bool {
     diffs.first().is_some_and(|diff| {
-        hunks(diff)
-            .iter()
-            .all(|(old, new, _)| old.is_empty() && !new.is_empty())
+        diff.lines()
+            .take_while(|line| !line.starts_with("@@"))
+            .any(|line| line == "--- /dev/null")
     })
 }
 
@@ -175,6 +186,15 @@ mod tests {
         );
         // A whole-line change the user has edited since is left alone.
         assert_eq!(undo_edits("let bar = 1;\n", &["@@\n-foo\n+bar\n"]), None);
+        // A line made blank comes back; added lines go with their line breaks.
+        assert_eq!(
+            undo_edits("a\n\nc\n", &["@@\n a\n-b\n+\n c\n"]).unwrap(),
+            "a\nb\nc\n"
+        );
+        assert_eq!(
+            undo_edits("keep\nadded\nend\n", &["@@\n+added\n"]).unwrap(),
+            "keep\nend\n"
+        );
         let unified = "@@ -1 +1 @@\n-timeout=10\n+timeout=20\n";
         assert_eq!(undo_edits("timeout=200\n", &[unified]), None);
         // A unified diff's headers and line numbers are skipped.
@@ -187,8 +207,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("new.txt");
         std::fs::write(&path, "one\ntwo\n").unwrap();
-        undo_file(&path, &["@@\n+one\n+two\n"]).unwrap();
+        undo_file(&path, &["--- /dev/null\n@@\n+one\n+two\n"]).unwrap();
         assert!(!path.exists());
+        // A file that was empty before stays, empty again.
+        let empty = directory.path().join("__init__.py");
+        std::fs::write(&empty, "payload\n").unwrap();
+        undo_file(&empty, &["@@\n+payload\n"]).unwrap();
+        assert_eq!(std::fs::read_to_string(&empty).unwrap(), "");
         let kept = directory.path().join("kept.txt");
         std::fs::write(&kept, "x\nB\n").unwrap();
         undo_file(&kept, &["@@\n x\n-b\n+B\n"]).unwrap();

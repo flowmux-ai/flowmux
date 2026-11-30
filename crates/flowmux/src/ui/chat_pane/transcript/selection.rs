@@ -82,9 +82,6 @@ pub(super) fn attach(
         {
             scroller.grab_focus();
         }
-        let touch = drag
-            .current_event_device()
-            .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
         if touch || !can_start(&scroller, x, y) {
             drag.set_state(gtk::EventSequenceState::Denied);
             return;
@@ -623,12 +620,18 @@ fn length(widget: &gtk::Widget) -> i32 {
 }
 
 fn clear_native(leaves: &[gtk::Widget]) {
-    for label in leaves
-        .iter()
-        .filter_map(|leaf| leaf.downcast_ref::<gtk::Label>())
-    {
-        if label.selection_bounds().is_some() {
-            label.select_region(0, 0);
+    for leaf in leaves {
+        if let Some(label) = leaf.downcast_ref::<gtk::Label>() {
+            if label.selection_bounds().is_some() {
+                label.select_region(0, 0);
+            }
+        } else if let Some(text) = leaf.downcast_ref::<gtk::TextView>() {
+            // A code block keeps its selection too.
+            let buffer = text.buffer();
+            if buffer.has_selection() {
+                let caret = buffer.iter_at_mark(&buffer.get_insert());
+                buffer.select_range(&caret, &caret);
+            }
         }
     }
 }
@@ -680,6 +683,9 @@ fn paint(widget: &gtk::Widget, start: i32, end: i32, (bg, fg): (gdk::RGBA, gdk::
                 )
             });
             if let Some(tag) = tag {
+                // Code blocks share one tag table; a theme switched since takes new colors.
+                tag.set_background_rgba(Some(&bg));
+                tag.set_foreground_rgba(Some(&fg));
                 buffer.apply_tag(
                     &tag,
                     &buffer.iter_at_offset(start),

@@ -201,9 +201,23 @@ impl WindowController {
                                     return;
                                 },
                                 event = events.recv() => match event {
+                                    // An ACP agent reports again as its commands or modes change;
+                                    // only new choices redraw the options the user may be setting.
                                     Ok(Event::Ready(updated)) => {
-                                        catalog = updated;
-                                        continue 'catalog;
+                                        let choices = |catalog: &Catalog| {
+                                            serde_json::to_value((
+                                                &catalog.models,
+                                                &catalog.access,
+                                                &catalog.efforts,
+                                                &catalog.model_efforts,
+                                                &catalog.model_speeds,
+                                            ))
+                                            .ok()
+                                        };
+                                        if choices(&updated) != choices(&fields.catalog) {
+                                            catalog = updated;
+                                            continue 'catalog;
+                                        }
                                     }
                                     event @ (Err(_) | Ok(Event::Offline(_) | Event::Notice(_))) => {
                                         status.set_label(&setup_error(event.ok()));

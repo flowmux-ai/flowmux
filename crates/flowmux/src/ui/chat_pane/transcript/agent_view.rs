@@ -130,6 +130,9 @@ fn open_nested(view: &Rc<View>, key: String) {
 fn switch(view: &Rc<View>, key: String) {
     if let Some(shown) = view.agent_view.borrow().as_ref() {
         *shown.key.borrow_mut() = key;
+        // Stopping was asked for the agent shown before, not this one.
+        shown.stop.set_sensitive(true);
+        shown.stop.set_label("Stop agent");
         shown.prompt_open.set(false);
         shown.open_steps.borrow_mut().clear();
         shown.scroller.vadjustment().set_value(0.0);

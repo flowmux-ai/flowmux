@@ -1243,6 +1243,12 @@ fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {
 
 /// The lines `new` takes out of `old` and puts in, as hunks headed by `@@` with up to two
 /// unchanged lines around each change, marked with a space.
+/// The diff of a file made with `content`, headed as one made from nothing so that undoing it
+/// may remove the file; an all-added diff alone could be a write into an empty file.
+fn created_diff(content: &str) -> String {
+    format!("--- /dev/null\n{}", line_diff("", content))
+}
+
 fn line_diff(old: &str, new: &str) -> String {
     const CONTEXT: usize = 2;
     // ponytail: a quadratic table, so a large middle is shown replaced whole instead.

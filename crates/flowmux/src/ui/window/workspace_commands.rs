@@ -135,14 +135,17 @@ impl WindowController {
                     let _ = ack.send(());
                     return;
                 }
-                let terminals = self
-                    .pane_registry
-                    .borrow()
-                    .terminals
-                    .keys()
-                    .copied()
-                    .collect::<Vec<_>>();
-                self.close_hosted_shells(&terminals);
+                // Chat tabs end their agents and save their drafts as terminals end shells.
+                let surfaces = {
+                    let registry = self.pane_registry.borrow();
+                    registry
+                        .terminals
+                        .keys()
+                        .chain(registry.chats.keys())
+                        .copied()
+                        .collect::<Vec<_>>()
+                };
+                self.close_hosted_shells(&surfaces);
                 for id in self.store.remove_all_workspaces().await {
                     self.drop_workspace(id);
                 }

@@ -592,11 +592,11 @@ impl Store {
             let mut rows = statement.query(params![id.to_string(), from])?;
             while let Some(row) = rows.next()? {
                 let rowid: i64 = row.get(0)?;
-                let (text_id, text, append) = match serde_json::from_str(&row.get::<_, String>(1)?)?
-                {
+                let record: Record = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                let (text_id, text, append) = match &record {
                     Record::Text {
                         id, text, append, ..
-                    } => (id, text, append),
+                    } => (id.clone(), text.clone(), *append),
                     // A steer joins the running turn; any other message begins a new one.
                     Record::Begin { steer: false, .. } => {
                         turn = merged.len();
@@ -616,11 +616,7 @@ impl Store {
                         }
                         later.push(rowid);
                     }
-                    _ => merged.push((
-                        rowid,
-                        serde_json::from_str(&row.get::<_, String>(1)?)?,
-                        Vec::new(),
-                    )),
+                    _ => merged.push((rowid, record, Vec::new())),
                 }
             }
         }

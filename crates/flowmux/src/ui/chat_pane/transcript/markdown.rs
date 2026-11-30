@@ -133,8 +133,12 @@ fn inline<'a>(node: &'a AstNode<'a>, depth: u16, keep_line_breaks: bool, base: &
                 "<span font_family=\"monospace\" fgcolor=\"{color}\" bgcolor=\"#808080\" bgalpha=\"18%\">\u{2009}{}\u{2009}</span>",
                 escape(&code.literal)
             );
-            // A file path in code, such as `src/main.rs:12`, opens like a file link.
-            match code_path(&code.literal, base) {
+            // A file path in code, such as `src/main.rs:12`, opens like a file link, unless the
+            // code is already inside a link: Pango refuses a link within a link.
+            let in_link = node
+                .ancestors()
+                .any(|ancestor| matches!(ancestor.data().value, NodeValue::Link(_)));
+            match code_path(&code.literal, base).filter(|_| !in_link) {
                 Some(target) => format!(
                     "<a href=\"{}{}\">{span}</a>",
                     super::FILE_LINK,
@@ -459,16 +463,26 @@ fn preview_button(extension: &'static str, code: &str) -> gtk::Button {
     button
 }
 
-/// Writes a preview where only this user can read it.
+/// Writes a preview where only this user can read it: in Flowmux's own state directory rather
+/// than the shared temporary one, which another user could have prepared.
+// ponytail: previews are never pruned; remove them with their chat if the directory grows.
 fn preview_file(extension: &str, page: &str) -> std::io::Result<std::path::PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
-    let directory = std::env::temp_dir().join("flowmux-chat-previews");
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let directory = flowmux_config::paths::state_dir()
+        .ok_or_else(|| std::io::Error::other("No state directory"))?
+        .join("chat-previews");
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&directory)?;
     let path = directory.join(format!("{}.{extension}", uuid::Uuid::new_v4()));
-    std::fs::write(&path, page)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?
+        .write_all(page.as_bytes())?;
     Ok(path)
 }
 
@@ -481,10 +495,8 @@ fn diagram_button(code: &str) -> gtk::Button {
     button.update_property(&[gtk::accessible::Property::Label("Open diagram")]);
     let document = format!("```mermaid\n{}\n```\n", code.trim_end());
     button.connect_clicked(move |_| {
-        let path =
-            std::env::temp_dir().join(format!("flowmux-diagram-{}.md", uuid::Uuid::new_v4()));
-        let opened = std::fs::write(&path, &document)
-            .and_then(|()| crate::ui::file_browser::launch_markdown_viewer(&path));
+        let opened = preview_file("md", &document)
+            .and_then(|path| crate::ui::file_browser::launch_markdown_viewer(&path));
         if let Err(error) = opened {
             tracing::warn!(%error, "unable to open the diagram");
         }
@@ -554,6 +566,18 @@ mod tests {
         }
         assert!(cells.contains(&("항목".into(), false)), "{cells:?}");
         assert!(cells.contains(&(hangul.into(), true)), "{cells:?}");
+    }
+
+    #[gtk::test]
+    fn code_inside_a_link_does_not_link_again() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("Cargo.toml"), "").unwrap();
+        let arena = Arena::new();
+        let document = parse_document(&arena, "See [`Cargo.toml`](Cargo.toml).", &options());
+        let paragraph = document.first_child().unwrap();
+        let markup = inline(paragraph, 0, false, directory.path());
+        assert_eq!(markup.matches("<a ").count(), 1, "{markup}");
+        assert!(gtk::pango::parse_markup(&markup, '\0').is_ok(), "{markup}");
     }
 
     #[test]
