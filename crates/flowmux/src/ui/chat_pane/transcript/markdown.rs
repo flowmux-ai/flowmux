@@ -577,7 +577,10 @@ mod tests {
         let paragraph = document.first_child().unwrap();
         let markup = inline(paragraph, 0, false, directory.path());
         assert_eq!(markup.matches("<a ").count(), 1, "{markup}");
-        assert!(gtk::pango::parse_markup(&markup, '\0').is_ok(), "{markup}");
+        // GTK reads `<a>` itself, so the label shows the text only if the markup is valid.
+        let label = gtk::Label::new(None);
+        label.set_markup(&markup);
+        assert!(label.text().contains("Cargo.toml"), "{markup}");
     }
 
     #[test]
