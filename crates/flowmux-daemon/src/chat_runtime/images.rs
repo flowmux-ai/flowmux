@@ -116,9 +116,13 @@ pub(super) async fn show(
     .await
 }
 
-/// Writes base64 `data` of a raster `mime` type to the state directory, once per content.
+/// Writes base64 `data` of a raster `mime` type to the state directory, once per content, while
+/// `turn` may still show an image.
 // ponytail: saved images are never pruned; tie them to chat deletion if the directory grows.
-pub(super) fn save(data: &str, mime: &str) -> Option<PathBuf> {
+pub(super) fn save(turn: &Turn, data: &str, mime: &str) -> Option<PathBuf> {
+    if turn.images >= MAX_PER_TURN {
+        return None;
+    }
     let extension = match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
         "image/png" => "png",
         "image/jpeg" | "image/jpg" => "jpg",
@@ -194,6 +198,16 @@ fn markdown(alt: &str, path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A turn that has shown its last image stores no more.
+    #[test]
+    fn a_full_turn_saves_no_image() {
+        let turn = Turn {
+            images: MAX_PER_TURN,
+            ..Turn::default()
+        };
+        assert_eq!(save(&turn, "iVBORw0KGgo=", "image/png"), None);
+    }
+
     #[test]
     fn markdown_keeps_paths_with_spaces_and_brackets() {
         assert_eq!(
@@ -205,8 +219,11 @@ mod tests {
 
     #[test]
     fn only_raster_images_are_saved() {
-        assert_eq!(save("PHN2Zz48L3N2Zz4=", "image/svg+xml"), None);
-        assert_eq!(save("not base64!", "image/png"), None);
+        assert_eq!(
+            save(&Turn::default(), "PHN2Zz48L3N2Zz4=", "image/svg+xml"),
+            None
+        );
+        assert_eq!(save(&Turn::default(), "not base64!", "image/png"), None);
     }
 
     #[test]

@@ -266,6 +266,7 @@ pub(super) fn hosted(
                     settings,
                     usage,
                     elapsed,
+                    agents,
                 } = request(
                     &client,
                     Request::Attach {
@@ -303,6 +304,10 @@ pub(super) fn hosted(
                         settings,
                     })
                     .await?;
+                // The rebuilt transcript ends each turn's agents; those still running go on.
+                for work in agents {
+                    output.send(Event::Work(work)).await?;
+                }
                 if let Some(catalog) = catalog {
                     output.send(Event::Ready(*catalog)).await?;
                 }

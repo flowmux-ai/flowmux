@@ -318,6 +318,8 @@ const MAX_FRAME: u64 = 8 * 1024 * 1024;
 /// The agent's last stderr lines: why it exited, when it exits.
 type StderrTail = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>;
 const MAX_DETAIL: usize = 32 * 1024;
+/// A whole message, which replaces the pieces that streamed before it and so must keep as much.
+const MAX_ANSWER: usize = 1024 * 1024;
 
 struct Wire {
     child: Child,

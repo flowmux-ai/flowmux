@@ -30,10 +30,15 @@ fn atom(chars: &[char], at: &mut usize, depth: u8) -> String {
         return String::new();
     };
     *at += 1;
+    // Every nested read goes one level deeper, so chained scripts or commands cannot exhaust
+    // the stack; past the limit the rest reads as plain text.
+    if depth >= 32 {
+        return c.to_string();
+    }
     match c {
-        '{' if depth < 32 => sequence(chars, at, depth + 1),
+        '{' => sequence(chars, at, depth + 1),
         '^' | '_' => {
-            let script = atom(chars, at, depth);
+            let script = atom(chars, at, depth + 1);
             let table = if c == '^' { SUPERSCRIPTS } else { SUBSCRIPTS };
             let mapped: Option<String> = script
                 .chars()
@@ -71,7 +76,7 @@ fn command(chars: &[char], at: &mut usize, depth: u8) -> String {
         };
     }
     let name: String = chars[start..*at].iter().collect();
-    let mut argument = || atom(chars, at, depth);
+    let mut argument = || atom(chars, at, depth + 1);
     let grouped = |text: String| {
         if text.chars().count() > 1 {
             format!("({text})")
@@ -268,5 +273,16 @@ mod tests {
         // Unbalanced input ends without panicking.
         assert_eq!(text(r"\frac{1"), "1/");
         assert_eq!(text("{{{"), "");
+    }
+
+    #[test]
+    fn deep_nesting_does_not_overflow() {
+        for tex in [
+            "^".repeat(200_000),
+            r"\sqrt".repeat(200_000),
+            "{".repeat(200_000),
+        ] {
+            text(&tex);
+        }
     }
 }

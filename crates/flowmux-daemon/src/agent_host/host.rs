@@ -420,6 +420,24 @@ impl AgentHost {
         })
     }
 
+    /// Whether a running terminal agent reports `session` as its own.
+    fn session_in_terminal(&self, session: &str) -> bool {
+        self.registry().entries.values().any(|entry| {
+            let agent = &entry.agent;
+            agent.state == ProcessState::Running
+                && agent
+                    .presence
+                    .as_ref()
+                    .is_some_and(|presence| presence.session_id.as_deref() == Some(session))
+                && agent
+                    .pid
+                    .zip(agent.process_start)
+                    .is_some_and(|(pid, start)| {
+                        flowmux_procmon::process_start_time(pid) == Some(start)
+                    })
+        })
+    }
+
     fn registry(&self) -> MutexGuard<'_, Registry> {
         self.registry
             .lock()
@@ -642,6 +660,26 @@ impl AgentHost {
             HostRequest::Chat { request } => {
                 let request = serde_json::from_value(request)
                     .map_err(|error| RpcError::InvalidArgument(error.to_string()))?;
+                // A chat whose session went on in a terminal must not resume it beside that
+                // terminal, where both would write the same conversation.
+                if let super::chat::Request::Attach {
+                    id,
+                    launch: Some(launch),
+                } = &request
+                {
+                    let resumed = launch
+                        .native_id
+                        .as_deref()
+                        .filter(|_| launch.fork_from.is_none());
+                    if resumed.is_some_and(|session| {
+                        !self.chats.running(*id) && self.session_in_terminal(session)
+                    }) {
+                        return Err(RpcError::Busy(
+                            "This chat's session runs in a terminal. End it there, then connect again."
+                                .into(),
+                        ));
+                    }
+                }
                 let response = self
                     .chats
                     .request(connection, request)
@@ -4485,6 +4523,47 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    /// A chat does not resume a session a terminal agent runs.
+    #[tokio::test]
+    async fn a_chat_does_not_resume_a_session_a_terminal_runs() {
+        use flowmux_core::AgentActivity;
+        let fixture = Fixture::new().await;
+        let launcher = fixture.client(ClientRole::Relay).await;
+        let terminal = fixture.launch_agent(&launcher, "sleep 30").await;
+        let mut presence = AgentPresence::new("fixture", AgentActivity::Idle, None);
+        presence.session_id = Some("4c0a7d2e-3f7b-4a59-9d55-2b7f7f1f0b11".into());
+        fixture
+            .host
+            .registry()
+            .entries
+            .get_mut(&terminal.instance)
+            .unwrap()
+            .agent
+            .presence = Some(presence);
+        let attach = super::super::chat::Request::Attach {
+            id: flowmux_core::SurfaceId::new(),
+            launch: Some(super::super::chat::Launch {
+                provider: crate::chat_runtime::Provider::Claude,
+                program: "/bin/cat".into(),
+                cwd: "/".into(),
+                environment: Vec::new(),
+                native_id: Some("4c0a7d2e-3f7b-4a59-9d55-2b7f7f1f0b11".into()),
+                fork_from: None,
+                fork_at: None,
+            }),
+        };
+        let error = launcher
+            .call(HostRequest::Chat {
+                request: serde_json::to_value(attach).unwrap(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("runs in a terminal"),
+            "{error:#}"
+        );
     }
 
     #[tokio::test]

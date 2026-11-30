@@ -571,29 +571,36 @@ impl Store {
     }
 
     /// Joins each streamed piece of text from `from` on into its message's first record, so a
-    /// finished answer is one record instead of one per piece.
+    /// finished answer is one record instead of one per piece. Pieces join only within their
+    /// turn: an agent may reuse a message ID in a later turn.
     pub fn compact_texts(&mut self, id: SurfaceId, from: i64) -> Result<(), Error> {
         let tx = self.0.transaction()?;
         let mut merged: Vec<(i64, Record, Vec<i64>)> = Vec::new();
+        // Where the current turn's messages start in `merged`.
+        let mut turn = 0;
         {
             let mut statement = tx.prepare(
                 "SELECT rowid, payload FROM chat_records
-                 WHERE chat_id = ?1 AND rowid >= ?2 AND payload LIKE '{\"type\":\"text\"%'
+                 WHERE chat_id = ?1 AND rowid >= ?2
+                   AND (payload LIKE '{\"type\":\"text\"%' OR payload LIKE '{\"type\":\"begin\"%')
                  ORDER BY rowid",
             )?;
             let mut rows = statement.query(params![id.to_string(), from])?;
             while let Some(row) = rows.next()? {
                 let rowid: i64 = row.get(0)?;
-                let Record::Text {
-                    id: text_id,
-                    text,
-                    append,
-                    ..
-                } = serde_json::from_str(&row.get::<_, String>(1)?)?
-                else {
-                    continue;
+                let (text_id, text, append) = match serde_json::from_str(&row.get::<_, String>(1)?)?
+                {
+                    Record::Text {
+                        id, text, append, ..
+                    } => (id, text, append),
+                    // A steer joins the running turn; any other message begins a new one.
+                    Record::Begin { steer: false, .. } => {
+                        turn = merged.len();
+                        continue;
+                    }
+                    _ => continue,
                 };
-                let first = merged.iter_mut().find(
+                let first = merged[turn..].iter_mut().find(
                     |(_, record, _)| matches!(record, Record::Text { id, .. } if *id == text_id),
                 );
                 match first {
@@ -820,6 +827,41 @@ mod tests {
             .unwrap();
         store.compact_texts(id, 0).unwrap();
         assert_eq!(store.load(id).unwrap().records.len(), 3);
+        // The next turn reuses a message ID; its text stays its own.
+        let next = Record::Begin {
+            prompt: "Again".into(),
+            images: Vec::new(),
+            steer: false,
+            at: None,
+            own: false,
+        };
+        store
+            .append(
+                id,
+                "Claude",
+                Path::new("/"),
+                &[next, text("a", "New", true)],
+            )
+            .unwrap();
+        store.compact_texts(id, 0).unwrap();
+        let texts: Vec<_> = store
+            .load(id)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter_map(|record| match record {
+                Record::Text { id, text, .. } => Some((id, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("a".into(), "Hello!".into()),
+                ("b".into(), "Final".into()),
+                ("a".into(), "New".into())
+            ]
+        );
     }
 
     #[test]

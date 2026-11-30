@@ -56,6 +56,10 @@ pub enum Response {
         /// Seconds the running turn has taken, so its timer continues where it was.
         #[serde(default)]
         elapsed: Option<u64>,
+        /// Background agents still running, as last reported, so a transcript rebuilt from the
+        /// history keeps them running with their Stop.
+        #[serde(default)]
+        agents: Vec<chat_history::Work>,
     },
     Events {
         sequence: u64,
@@ -97,6 +101,8 @@ struct Snapshot {
     unsaved: bool,
     /// Where the running turn's records begin, to join its streamed text once it ends.
     turn_from: Option<i64>,
+    /// Background agents still running, by work ID, as last reported.
+    agents: HashMap<String, chat_history::Work>,
     events: VecDeque<Event>,
     ended: bool,
 }
@@ -119,6 +125,15 @@ impl Chats {
             chat.owner = None;
         }
         chats.retain(|_, chat| chat.owner.is_some() || !chat.input.is_closed());
+    }
+
+    /// Whether the chat `id` has a running agent here.
+    pub(super) fn running(&self, id: SurfaceId) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|chat| !chat.input.is_closed())
     }
 
     pub(super) fn stop(&self) {
@@ -190,6 +205,7 @@ impl Chats {
                     settings: snapshot.settings.clone(),
                     usage: snapshot.usage,
                     elapsed: snapshot.started.map(|started| started.elapsed().as_secs()),
+                    agents: snapshot.agents.values().cloned().collect(),
                 })
             }
             Request::Read { id, after } => {
@@ -347,7 +363,10 @@ async fn run(
                         id: id.clone(), kind: *kind, text: text.clone(), append: *append,
                         parent: parent.clone(),
                     }),
-                    Event::Work(work) => Some(Record::Work(work.clone())),
+                    Event::Work(work) => {
+                        state.track_agent(work);
+                        Some(Record::Work(work.clone()))
+                    }
                     Event::Output(_) => None,
                     // A message accepted in the instant before this arrived holds the turn; the
                     // runtime rejects it. End that message's turn now, so the agent's turn shows
@@ -469,6 +488,17 @@ async fn run(
 }
 
 impl Snapshot {
+    /// Keeps `work` while it is a background agent that still runs.
+    fn track_agent(&mut self, work: &chat_history::Work) {
+        let background =
+            work.parent.is_none() && work.agent.as_ref().is_some_and(|agent| agent.background);
+        if work.running && background {
+            self.agents.insert(work.id.clone(), work.clone());
+        } else {
+            self.agents.remove(&work.id);
+        }
+    }
+
     fn push(&mut self, event: Event) {
         if self.events.len() == 256 {
             self.events.pop_front();
@@ -525,6 +555,50 @@ mod tests {
         ));
         chats.stop();
         assert!(receiver.is_closed());
+    }
+
+    /// A reattached window learns which background agents still run, and only those.
+    #[tokio::test]
+    async fn attaching_reports_the_background_agents_still_running() {
+        let chats = Chats::default();
+        let id = SurfaceId::new();
+        let (input, _receiver) = async_channel::bounded(1);
+        let mut snapshot = Snapshot::default();
+        let agent = |id: &str, running| chat_history::Work {
+            id: id.into(),
+            title: String::new(),
+            detail: String::new(),
+            running,
+            failed: false,
+            read: false,
+            changes: Vec::new(),
+            check: None,
+            parent: None,
+            agent: Some(Box::new(chat_history::Subagent {
+                background: true,
+                ..Default::default()
+            })),
+        };
+        snapshot.track_agent(&agent("a", true));
+        snapshot.track_agent(&agent("b", true));
+        snapshot.track_agent(&agent("b", false));
+        chats.0.lock().unwrap().insert(
+            id,
+            Chat {
+                owner: None,
+                input,
+                snapshot: Arc::new(Mutex::new(snapshot)),
+            },
+        );
+        let Response::Attached { agents, .. } = chats
+            .request(1, Request::Attach { id, launch: None })
+            .await
+            .unwrap()
+        else {
+            panic!("expected an attachment");
+        };
+        let running: Vec<_> = agents.iter().map(|work| work.id.as_str()).collect();
+        assert_eq!(running, ["a"]);
     }
 
     #[tokio::test]

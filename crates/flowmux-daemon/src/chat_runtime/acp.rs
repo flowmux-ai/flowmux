@@ -345,7 +345,9 @@ pub(super) async fn frame(
         match str_at(update, "sessionUpdate") {
             "agent_message_chunk" if update["content"]["type"] == "image" => {
                 let image = &update["content"];
-                if let Some(path) = images::save(str_at(image, "data"), str_at(image, "mimeType")) {
+                if let Some(path) =
+                    images::save(turn, str_at(image, "data"), str_at(image, "mimeType"))
+                {
                     // Text after the image starts below it.
                     turn.acp_text = None;
                     turn.acp_next_text += 1;
@@ -468,7 +470,7 @@ pub(super) async fn frame(
                     {
                         let image = &content["content"];
                         if let Some(path) =
-                            images::save(str_at(image, "data"), str_at(image, "mimeType"))
+                            images::save(turn, str_at(image, "data"), str_at(image, "mimeType"))
                         {
                             let id = format!("image:{id}:{index}");
                             images::show(turn, events, id, &title, &path).await?;

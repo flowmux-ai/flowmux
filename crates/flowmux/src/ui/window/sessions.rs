@@ -1092,6 +1092,14 @@ impl WindowController {
                 return status("The agent is no longer available. Refresh sessions and try again.")
             }
         };
+        // A chat runs its agent with Flowmux's own environment, which cannot find a session
+        // listed from a terminal agent's other home.
+        // ponytail: refused rather than launching the chat with that home's variables.
+        if !session.path.starts_with(&home.path) {
+            return status(
+                "This session belongs to another agent home. Resume it in a terminal instead.",
+            );
+        }
         match self
             .running_session(session.agent, &session.id, &home.path)
             .await

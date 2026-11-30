@@ -1044,6 +1044,19 @@ pub(super) fn queue_host_messages(
         .collect()
 }
 
+/// A selection for a chat, under its file's absolute path: the chat may run in another
+/// directory than the editor's workspace.
+fn chat_snippet(root: &Path, path: &str, first_line: u32, last_line: u32, text: &str) -> String {
+    let path = root.join(path);
+    let path = path.display();
+    let lines = if first_line == last_line {
+        format!("{path}:{first_line}")
+    } else {
+        format!("{path}:{first_line}-{last_line}")
+    };
+    format!("`{lines}`\n```\n{}\n```\n", text.trim_end_matches('\n'))
+}
+
 pub(super) async fn handle_bridge_message(
     bridge: &EditorBridgeState,
     host: &Rc<EditorHostState>,
@@ -1075,14 +1088,12 @@ pub(super) async fn handle_bridge_message(
                 first_line,
                 last_line,
             } => {
-                let lines = if first_line == last_line {
-                    format!("{path}:{first_line}")
-                } else {
-                    format!("{path}:{first_line}-{last_line}")
-                };
-                pane_action = Some(EditorPaneAction::AddToChat(format!(
-                    "`{lines}`\n```\n{}\n```\n",
-                    text.trim_end_matches('\n')
+                pane_action = Some(EditorPaneAction::AddToChat(chat_snippet(
+                    &host.workspace_root,
+                    &path,
+                    first_line,
+                    last_line,
+                    &text,
                 )));
             }
             EditorMessage::NativeEditRequested { action, text } => {
@@ -1301,6 +1312,19 @@ fn editor_failure_page() -> (adw::StatusPage, gtk::Button) {
         .visible(false)
         .build();
     (page, retry)
+}
+
+#[cfg(test)]
+mod chat_snippet_tests {
+    #[test]
+    fn a_selection_names_its_file_by_absolute_path() {
+        let root = std::path::Path::new("/work/project");
+        assert_eq!(
+            super::chat_snippet(root, "src/main.rs", 3, 5, "fn main() {}\n"),
+            "`/work/project/src/main.rs:3-5`\n```\nfn main() {}\n```\n"
+        );
+        assert!(super::chat_snippet(root, "a.rs", 2, 2, "x").starts_with("`/work/project/a.rs:2`"));
+    }
 }
 
 #[cfg(test)]

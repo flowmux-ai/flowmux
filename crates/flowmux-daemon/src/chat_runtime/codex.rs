@@ -605,7 +605,7 @@ pub(super) async fn frame(
                             Event::Text {
                                 id: id.into(),
                                 kind: TextKind::Answer,
-                                text: clip(text, MAX_DETAIL),
+                                text: clip(text, MAX_ANSWER),
                                 append: false,
                                 parent: None,
                             },
@@ -619,7 +619,7 @@ pub(super) async fn frame(
                         Event::Text {
                             id: id.into(),
                             kind: TextKind::Answer,
-                            text: clip(str_at(item, "review"), MAX_DETAIL),
+                            text: clip(str_at(item, "review"), MAX_ANSWER),
                             append: false,
                             parent: None,
                         },
@@ -1280,6 +1280,41 @@ mod tests {
             "receiverThreadIds":["child"],"agentsStates":{}});
         let work = item_work(&wait, false).unwrap();
         assert_eq!((work.title.as_str(), work.failed), ("Agent · Wait", true));
+    }
+
+    /// A long finished answer replaces what streamed whole, not cut to a tool's detail size.
+    #[tokio::test]
+    async fn a_long_answer_is_kept_whole() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        let answer = "word ".repeat(10_000);
+        let input = json!({"method":"item/completed","params":{"threadId":"main","turnId":"t1",
+            "item":{"type":"agentMessage","id":"m1","text":answer}}});
+        frame(&mut wire, &mut session, &events, &input)
+            .await
+            .unwrap();
+        drop(events);
+        let mut shown = None;
+        while let Ok(event) = received.recv().await {
+            if let Event::Text { text, .. } = event {
+                shown = Some(text);
+            }
+        }
+        assert_eq!(shown.as_deref(), Some(answer.as_str()));
     }
 
     /// A subagent's file change asks for approval through the parent's turn, which shows what
