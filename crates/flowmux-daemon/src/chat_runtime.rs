@@ -321,10 +321,16 @@ const MAX_DETAIL: usize = 32 * 1024;
 /// A whole message, which replaces the pieces that streamed before it and so must keep as much.
 const MAX_ANSWER: usize = 1024 * 1024;
 
+#[derive(Clone, Copy, Default)]
+struct LaunchOptions {
+    summaries: bool,
+    skip_permissions: bool,
+}
+
 struct Wire {
     child: Child,
     stdout: BufReader<ChildStdout>,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     next_id: u64,
     read_buffer: Vec<u8>,
     /// ACP can report its commands while a request is pending; `rpc` keeps the latest list.
@@ -350,14 +356,15 @@ impl Wire {
             cwd,
             native_id,
             &fork,
-            false,
+            LaunchOptions::default(),
             environment,
             stderr,
         )
     }
 
-    /// Starts the agent. A Claude fork copies its session into `native_id`; `summaries` asks
-    /// Claude for summaries of its thinking, which it otherwise leaves out.
+    /// Starts the agent. A Claude fork copies its session into `native_id`; `options.summaries`
+    /// asks Claude for summaries of its thinking, which it otherwise leaves out, and
+    /// `options.skip_permissions` starts Antigravity ACP with `--dangerously-skip-permissions`.
     #[allow(clippy::too_many_arguments)]
     fn launch(
         provider: Provider,
@@ -365,14 +372,17 @@ impl Wire {
         cwd: &Path,
         native_id: Option<&str>,
         fork: &Fork,
-        summaries: bool,
+        options: LaunchOptions,
         environment: &[(String, String)],
         stderr: StderrTail,
     ) -> Result<Self> {
         let mut command = Command::new(program);
         command.args(provider.args());
-        if summaries && provider == Provider::Claude {
+        if options.summaries && provider == Provider::Claude {
             command.args(claude::THINKING);
+        }
+        if options.skip_permissions && provider == Provider::Antigravity {
+            command.arg(acp::ANTIGRAVITY_SKIP_PERMISSIONS);
         }
         let session = |id: &str| {
             uuid::Uuid::parse_str(id)
@@ -445,7 +455,7 @@ impl Wire {
         Ok(Self {
             child,
             stdout,
-            stdin,
+            stdin: Some(stdin),
             next_id: 0,
             read_buffer: Vec::new(),
             commands: None,
@@ -492,7 +502,8 @@ impl Wire {
     async fn write(&mut self, value: Value) -> Result<()> {
         let mut line = serde_json::to_vec(&value)?;
         line.push(b'\n');
-        tokio::time::timeout(Duration::from_secs(10), self.stdin.write_all(&line))
+        let stdin = self.stdin.as_mut().context("Agent stdin is closed")?;
+        tokio::time::timeout(Duration::from_secs(10), stdin.write_all(&line))
             .await
             .context("Writing to the agent timed out")??;
         Ok(())
@@ -533,16 +544,32 @@ impl Wire {
     async fn unsupported(&mut self, id: &Value) -> Result<()> {
         self.write(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Request unavailable in Flowmux Chat"}})).await
     }
-}
 
-impl Drop for Wire {
-    fn drop(&mut self) {
+    fn kill_group(&mut self) {
         if let Some(pid) = self.child.id() {
             // Every chat starts its own process group, including CLI helpers.
             unsafe {
                 libc::killpg(pid as libc::pid_t, libc::SIGKILL);
             }
         }
+    }
+
+    /// Closes stdin so the agent can flush and exit cleanly before a forced kill.
+    async fn shutdown(&mut self) {
+        self.stdin.take();
+        if tokio::time::timeout(Duration::from_secs(2), self.child.wait())
+            .await
+            .is_err()
+        {
+            self.kill_group();
+            let _ = tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await;
+        }
+    }
+}
+
+impl Drop for Wire {
+    fn drop(&mut self) {
+        self.kill_group();
     }
 }
 
@@ -665,6 +692,10 @@ struct Session {
     input_pending: bool,
     /// The Codex thread's goal, while it has one.
     goal: Option<String>,
+    /// Whether the running Antigravity ACP process was launched with `--dangerously-skip-permissions`.
+    antigravity_full_access: bool,
+    /// Whether Flowmux added the Full Access choice because Antigravity ACP did not report one.
+    synthetic_full_access: bool,
 }
 
 impl Session {
@@ -691,6 +722,8 @@ impl Session {
             expect_more: false,
             input_pending: false,
             goal: None,
+            antigravity_full_access: false,
+            synthetic_full_access: false,
         }
     }
 
@@ -788,19 +821,22 @@ async fn run(
     if cwd.to_str().is_none() {
         bail!("Chat requires a UTF-8 working directory.");
     }
-    let launch = |summaries| {
+    let launch = |options| {
         Wire::launch(
             provider,
             program,
             cwd,
             native_id,
             fork,
-            summaries,
+            options,
             environment,
             stderr.clone(),
         )
     };
-    let mut wire = launch(true)?;
+    let mut wire = launch(LaunchOptions {
+        summaries: true,
+        skip_permissions: false,
+    })?;
     let mut session = Session::new();
     match provider {
         Provider::Codex => codex::boot(&mut wire, &mut session, cwd, native_id, fork).await?,
@@ -818,13 +854,13 @@ async fn run(
                 }
                 // Claude Code before thinking summaries refuses the option; start it without.
                 stderr.lock().unwrap().clear();
-                wire = launch(false)?;
+                wire = launch(LaunchOptions::default())?;
                 session = Session::new();
                 claude::boot(&mut wire, &mut session).await?;
             }
             session.key = native_id.unwrap_or("").into();
         }
-        _ => acp::boot(&mut wire, &mut session, cwd, native_id).await?,
+        _ => acp::boot(&mut wire, &mut session, provider, cwd, native_id).await?,
     }
     // A fork's new conversation is recorded at once, so it is resumed, not forked again.
     if fork.from.is_some() && !session.key.is_empty() {
@@ -872,10 +908,49 @@ async fn run(
                                 continue;
                             }
                         };
+                        if provider == Provider::Antigravity && session.synthetic_full_access {
+                            let want_full_access = settings.access.as_deref()
+                                == Some(acp::ANTIGRAVITY_FULL_ACCESS_ID);
+                            if want_full_access && !settings.confirmed_access {
+                                emit(
+                                    events,
+                                    Event::Rejected(
+                                        "Confirm the agent's current access mode or choose a less permissive mode."
+                                            .into(),
+                                    ),
+                                )
+                                .await?;
+                                continue;
+                            }
+                            if want_full_access != session.antigravity_full_access {
+                                let resume_id = (has_sent || native_id.is_some())
+                                    .then(|| session.key.clone())
+                                    .filter(|id| !id.is_empty());
+                                wire.shutdown().await;
+                                stderr.lock().unwrap().clear();
+                                let mut next_wire = launch(LaunchOptions {
+                                    summaries: true,
+                                    skip_permissions: want_full_access,
+                                })?;
+                                let mut next_session = Session::new();
+                                next_session.antigravity_full_access = want_full_access;
+                                acp::boot(
+                                    &mut next_wire,
+                                    &mut next_session,
+                                    provider,
+                                    cwd,
+                                    resume_id.as_deref(),
+                                )
+                                .await?;
+                                wire = next_wire;
+                                session = next_session;
+                                emit(events, Event::Ready(session.catalog.clone())).await?;
+                            }
+                        }
                         let result = match provider {
                             Provider::Codex => codex::send(&mut wire, &session, cwd, &message.text, &settings, &paths).await.map(Some),
                             Provider::Claude => claude::send(&mut wire, &mut session, &message.text, &settings, &paths).await.map(|()| None),
-                            _ => acp::send(&mut wire, &mut session, &message.text, &settings, &paths).await.map(Some),
+                            _ => acp::send(&mut wire, &mut session, provider, &message.text, &settings, &paths).await.map(Some),
                         };
                         match result {
                             Ok(request) => {
@@ -1001,7 +1076,7 @@ async fn run(
                 match provider {
                     Provider::Codex => codex::frame(&mut wire, &mut session, events, &frame).await?,
                     Provider::Claude => claude::frame(&mut wire, &mut session, events, &frame).await?,
-                    _ => acp::frame(&mut wire, &mut session, events, &frame).await?,
+                    _ => acp::frame(&mut wire, &mut session, provider, events, &frame).await?,
                 }
             }
         }
@@ -2088,7 +2163,7 @@ for line in sys.stdin:
                 from: Some(from.into()),
                 at: Some(at.into()),
             },
-            false,
+            LaunchOptions::default(),
             &[],
             Default::default(),
         )
@@ -2175,5 +2250,424 @@ for line in sys.stdin:
             offline.ends_with("Agent output:\nstarting\nPlease run: agent login"),
             "{offline}"
         );
+    }
+
+    fn mock_antigravity_acp(directory: &Path, args_log: &Path, rpc_log: &Path) -> PathBuf {
+        script(
+            directory,
+            &format!(
+                r#"#!/usr/bin/env python3
+import json, os, sys
+
+with open({args_log:?}, "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+
+skip = "--dangerously-skip-permissions" in sys.argv[1:]
+counter_path = {counter:?}
+current_model = "m1"
+current_mode = "default"
+
+def config_options():
+    return [
+        {{
+            "id": "model",
+            "category": "model",
+            "currentValue": current_model,
+            "options": [
+                {{"value": "m1", "name": "Model 1"}},
+                {{"value": "m2", "name": "Model 2"}},
+            ],
+        }},
+        {{
+            "id": "mode",
+            "category": "mode",
+            "currentValue": current_mode,
+            "options": [
+                {{"value": "default", "name": "Default"}},
+                {{"value": "accept-edits", "name": "Accept edits"}},
+                {{"value": "auto", "name": "Auto"}},
+                {{"value": "plan", "name": "Plan"}},
+            ],
+        }},
+    ]
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method = message["method"]
+    params = message.get("params", {{}})
+    with open({rpc_log:?}, "a") as f:
+        f.write(json.dumps({{"skip": skip, "method": method, "params": params}}) + "\n")
+    if method == "initialize":
+        result = {{
+            "protocolVersion": 1,
+            "agentCapabilities": {{"loadSession": True, "promptCapabilities": {{"image": True}}}},
+        }}
+    elif method == "session/new":
+        n = 1
+        if os.path.exists(counter_path):
+            with open(counter_path) as f:
+                n = int(f.read().strip()) + 1
+        with open(counter_path, "w") as f:
+            f.write(str(n))
+        result = {{"sessionId": f"sess-{{n}}", "configOptions": config_options()}}
+    elif method == "session/load":
+        result = {{"sessionId": params["sessionId"], "configOptions": config_options()}}
+    elif method == "session/set_config_option":
+        if params["configId"] == "model":
+            current_model = params["value"]
+        elif params["configId"] == "mode":
+            if params["value"] not in ("default", "accept-edits", "auto", "plan"):
+                print(json.dumps({{"jsonrpc": "2.0", "id": message["id"], "error": {{"code": -32602, "message": "unknown mode"}}}}), flush=True)
+                continue
+            current_mode = params["value"]
+        result = {{"configOptions": config_options()}}
+    elif method == "session/prompt":
+        reply = f"skip={{skip}} mode={{current_mode}} model={{current_model}}"
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "sessionId": params["sessionId"],
+                "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": reply}}}},
+            }},
+        }}), flush=True)
+        result = {{"stopReason": "end_turn"}}
+    else:
+        result = {{}}
+    print(json.dumps({{"jsonrpc": "2.0", "id": message["id"], "result": result}}), flush=True)
+"#,
+                args_log = args_log.to_str().unwrap(),
+                rpc_log = rpc_log.to_str().unwrap(),
+                counter = directory.join("counter").to_str().unwrap(),
+            ),
+        )
+    }
+
+    async fn wait_for_ready(events: &Receiver<Event>) -> Catalog {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Event::Ready(catalog) => return catalog,
+                Event::Offline(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+    }
+
+    async fn run_mock_turn(
+        input: &Sender<Input>,
+        events: &Receiver<Event>,
+        text: &str,
+        settings: Settings,
+    ) -> (String, Option<String>) {
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: text.into(),
+                    images: Vec::new(),
+                },
+                settings,
+            })
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        let mut session_id = None;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Event::Text {
+                    kind: TextKind::Answer,
+                    text,
+                    append,
+                    ..
+                } => {
+                    if append {
+                        answer.push_str(&text);
+                    } else {
+                        answer = text;
+                    }
+                }
+                Event::Session(id) => session_id = Some(id),
+                Event::Finished { status, detail } => {
+                    assert_eq!(status, "Completed", "{detail:?}");
+                    return (answer, session_id);
+                }
+                Event::Rejected(error) => panic!("turn rejected: {error}"),
+                Event::Offline(error) => panic!("agent offline: {error}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn antigravity_full_access_restarts_with_skip_permissions_and_resumes_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let args_log = directory.path().join("args.log");
+        let rpc_log = directory.path().join("rpc.log");
+        let program = mock_antigravity_acp(directory.path(), &args_log, &rpc_log);
+        let (input, events, task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Antigravity,
+            program,
+            directory.path().into(),
+            Vec::new(),
+            None,
+            Fork::default(),
+        );
+
+        let catalog = wait_for_ready(&events).await;
+        assert_eq!(catalog.access.current.as_deref(), Some("default"));
+        assert!(catalog
+            .access
+            .choices
+            .iter()
+            .any(|choice| choice.id == "full-access" && choice.label == "Full Access"));
+
+        // Unconfirmed Full Access must be rejected without restarting the process.
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: "blocked".into(),
+                    images: Vec::new(),
+                },
+                settings: Settings {
+                    access: Some("full-access".into()),
+                    confirmed_access: false,
+                    ..Settings::default()
+                },
+            })
+            .await
+            .unwrap();
+        match tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Event::Rejected(_) => {}
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+
+        // Turn 1 in default mode uses the initial process.
+        let (reply1, _) = run_mock_turn(
+            &input,
+            &events,
+            "turn 1",
+            Settings {
+                access: Some("default".into()),
+                ..Settings::default()
+            },
+        )
+        .await;
+        assert_eq!(reply1, "skip=False mode=default model=m1");
+
+        // Turn 2 switches to confirmed Full Access and reapplies model selection on the restarted process.
+        let (reply2, _) = run_mock_turn(
+            &input,
+            &events,
+            "turn 2",
+            Settings {
+                model: Some("m2".into()),
+                access: Some("full-access".into()),
+                confirmed_access: true,
+                ..Settings::default()
+            },
+        )
+        .await;
+        assert_eq!(reply2, "skip=True mode=default model=m2");
+
+        // Turn 3 stays in Full Access without another restart.
+        let (reply3, _) = run_mock_turn(
+            &input,
+            &events,
+            "turn 3",
+            Settings {
+                model: Some("m2".into()),
+                access: Some("full-access".into()),
+                confirmed_access: true,
+                ..Settings::default()
+            },
+        )
+        .await;
+        assert_eq!(reply3, "skip=True mode=default model=m2");
+
+        // Turn 4 leaves Full Access, restarting without the flag and applying the chosen native mode.
+        let (reply4, _) = run_mock_turn(
+            &input,
+            &events,
+            "turn 4",
+            Settings {
+                model: Some("m2".into()),
+                access: Some("auto".into()),
+                ..Settings::default()
+            },
+        )
+        .await;
+        assert_eq!(reply4, "skip=False mode=auto model=m2");
+
+        let _ = input.send(Input::End).await;
+        task.await.unwrap();
+
+        let launches: Vec<String> = std::fs::read_to_string(&args_log)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            launches,
+            vec!["acp", "acp --dangerously-skip-permissions", "acp",]
+        );
+
+        let rpcs: Vec<Value> = std::fs::read_to_string(&rpc_log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let loads: Vec<_> = rpcs
+            .iter()
+            .filter(|entry| entry["method"] == "session/load")
+            .collect();
+        assert_eq!(loads.len(), 2);
+        assert_eq!(loads[0]["skip"], true);
+        assert_eq!(loads[0]["params"]["sessionId"], "sess-1");
+        assert_eq!(loads[1]["skip"], false);
+        assert_eq!(loads[1]["params"]["sessionId"], "sess-1");
+    }
+
+    #[tokio::test]
+    async fn antigravity_full_access_before_first_turn_starts_fresh_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let args_log = directory.path().join("args.log");
+        let rpc_log = directory.path().join("rpc.log");
+        let program = mock_antigravity_acp(directory.path(), &args_log, &rpc_log);
+        let (input, events, task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Antigravity,
+            program,
+            directory.path().into(),
+            Vec::new(),
+            None,
+            Fork::default(),
+        );
+
+        let _ = wait_for_ready(&events).await;
+        let (reply, session_id) = run_mock_turn(
+            &input,
+            &events,
+            "first turn in full access",
+            Settings {
+                access: Some("full-access".into()),
+                confirmed_access: true,
+                ..Settings::default()
+            },
+        )
+        .await;
+        assert_eq!(reply, "skip=True mode=default model=m1");
+        assert_eq!(session_id.as_deref(), Some("sess-2"));
+
+        let _ = input.send(Input::End).await;
+        task.await.unwrap();
+
+        let launches: Vec<String> = std::fs::read_to_string(&args_log)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(launches, vec!["acp", "acp --dangerously-skip-permissions"]);
+
+        let rpcs: Vec<Value> = std::fs::read_to_string(&rpc_log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(
+            !rpcs.iter().any(|entry| entry["method"] == "session/load"),
+            "expected fresh session/new before first turn: {rpcs:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "runs the installed Antigravity CLI and its account"]
+    async fn live_antigravity_switches_to_full_access_and_preserves_session() {
+        let program = PathBuf::from(
+            String::from_utf8(
+                std::process::Command::new("sh")
+                    .args(["-c", "command -v agy"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim(),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let (input, events, _task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Antigravity,
+            program,
+            directory.path().into(),
+            std::env::vars().collect(),
+            None,
+            Fork::default(),
+        );
+        let catalog = wait_for_ready(&events).await;
+        assert_eq!(catalog.access.current.as_deref(), Some("default"));
+        assert!(catalog
+            .access
+            .choices
+            .iter()
+            .any(|choice| choice.id == "full-access" && choice.label == "Full Access"));
+
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: "Remember the word MANGO. Run the shell command `printf ok` and then reply with only OK.".into(),
+                    images: Vec::new(),
+                },
+                settings: Settings {
+                    access: Some("full-access".into()),
+                    confirmed_access: true,
+                    ..Settings::default()
+                },
+            })
+            .await
+            .unwrap();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(180), events.recv())
+                .await
+                .expect("antigravity answers in time")
+                .unwrap()
+            {
+                Event::Prompt(prompt) => {
+                    panic!("unexpected permission prompt in Full Access: {prompt:?}");
+                }
+                Event::Finished { status, detail } => {
+                    assert_eq!(status, "Completed", "{detail:?}");
+                    break;
+                }
+                Event::Rejected(error) | Event::Offline(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+
+        let (answer, _, _) = live_turn(
+            &input,
+            &events,
+            "Which word did I ask you to remember? Reply with only that word.",
+            &Settings {
+                access: Some("default".into()),
+                ..Settings::default()
+            },
+        )
+        .await;
+        assert!(answer.to_uppercase().contains("MANGO"), "{answer}");
+        let _ = input.send(Input::End).await;
     }
 }
