@@ -89,16 +89,37 @@ fn created(diffs: &[&str]) -> bool {
     })
 }
 
-/// Takes the edits back out of `path`, removing a file they created.
+/// Whether the last of `diffs` removed every line of the file, so the file may be gone.
+fn deleted(diffs: &[&str]) -> bool {
+    diffs.last().is_some_and(|diff| {
+        let hunks = hunks(diff);
+        !hunks.is_empty()
+            && hunks
+                .iter()
+                .all(|(old, new)| !old.is_empty() && new.is_empty())
+    })
+}
+
+/// Takes the edits back out of `path`, removing a file they created and restoring one they
+/// deleted.
 pub(super) fn undo_file(path: &Path, diffs: &[&str]) -> Result<(), String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("Could not read the file: {error}"))?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && deleted(diffs) => {
+            String::new()
+        }
+        Err(error) => return Err(format!("Could not read the file: {error}")),
+    };
     let undone = undo_edits(&text, diffs).ok_or(
         "The file changed since, or its changes were too long to keep, so they cannot be undone here.",
     )?;
     if undone.trim().is_empty() && created(diffs) {
-        return std::fs::remove_file(path)
-            .map_err(|error| format!("Could not remove the file: {error}"));
+        return match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("Could not remove the file: {error}"))
+            }
+            _ => Ok(()),
+        };
     }
     std::fs::write(path, undone).map_err(|error| format!("Could not write the file: {error}"))
 }
@@ -106,6 +127,17 @@ pub(super) fn undo_file(path: &Path, diffs: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deleted_file_comes_back_but_a_missing_edited_one_does_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("gone.txt");
+        undo_file(&path, &["@@\n-one\n-two\n"]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        let missing = directory.path().join("missing.txt");
+        assert!(undo_file(&missing, &["@@\n-one\n+two\n"]).is_err());
+        assert!(!missing.exists());
+    }
 
     #[test]
     fn an_edit_is_taken_back_out_where_it_still_is() {

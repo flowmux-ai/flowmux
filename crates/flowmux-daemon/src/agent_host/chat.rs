@@ -101,6 +101,15 @@ struct Snapshot {
     unsaved: bool,
     /// Where the running turn's records begin, to join its streamed text once it ends.
     turn_from: Option<i64>,
+    /// The event sequence when the running turn began.
+    turn_sequence: u64,
+    /// Attachments made within these sequences may have loaded records that joining a
+    /// turn's streamed text has since rewritten.
+    rewritten: std::ops::Range<u64>,
+    /// The sequence the current attachment began at.
+    attached: u64,
+    /// The agent's session, which no other chat may resume while this one runs.
+    native_id: Option<String>,
     /// Background agents still running, by work ID, as last reported.
     agents: HashMap<String, chat_history::Work>,
     events: VecDeque<Event>,
@@ -157,6 +166,22 @@ impl Chats {
                     chats.contains_key(&id) || launch.is_none() || chats.len() < 32,
                     "32 chats are already running; a chat tab closed during a turn keeps running until the turn ends. Open one you no longer need from Agent sessions, end it, then try again."
                 );
+                // One agent at a time resumes a session, so two chats never write one
+                // conversation.
+                if let Some(session) = launch
+                    .as_ref()
+                    .filter(|_| !chats.contains_key(&id))
+                    .and_then(|launch| launch.native_id.as_deref())
+                {
+                    anyhow::ensure!(
+                        !chats.values().any(|chat| {
+                            !chat.input.is_closed()
+                                && chat.snapshot.lock().unwrap().native_id.as_deref()
+                                    == Some(session)
+                        }),
+                        "This session is already open in another chat."
+                    );
+                }
                 if let std::collections::hash_map::Entry::Vacant(slot) = chats.entry(id) {
                     let Some(launch) = launch else {
                         return Ok(Response::Missing);
@@ -181,6 +206,7 @@ impl Chats {
                         through: store.last_record(id)?,
                         usage: store.usage(id).ok().flatten(),
                         settings,
+                        native_id: launch.native_id.clone(),
                         ..Snapshot::default()
                     }));
                     tokio::spawn(run(id, launch, receiver, snapshot.clone(), store, lock));
@@ -196,7 +222,8 @@ impl Chats {
                     "This chat is already open in another window"
                 );
                 chat.owner = Some(connection);
-                let snapshot = chat.snapshot.lock().unwrap();
+                let mut snapshot = chat.snapshot.lock().unwrap();
+                snapshot.attached = snapshot.sequence;
                 Ok(Response::Attached {
                     sequence: snapshot.sequence,
                     through: snapshot.through,
@@ -216,7 +243,11 @@ impl Chats {
                 anyhow::ensure!(chat.owner == Some(connection), "Chat attachment has ended");
                 let snapshot = chat.snapshot.lock().unwrap();
                 let first = snapshot.sequence - snapshot.events.len() as u64;
-                if !(first..=snapshot.sequence).contains(&after) {
+                // An attachment made during a turn whose text has since been joined may hold
+                // that text already; it attaches again rather than read it twice.
+                if !(first..=snapshot.sequence).contains(&after)
+                    || snapshot.rewritten.contains(&snapshot.attached)
+                {
                     return Ok(Response::Behind);
                 }
                 let events: Vec<_> = snapshot
@@ -306,12 +337,17 @@ async fn run(
             state.through = store.last_record(id).map_err(|err| err.to_string())?;
             if begins {
                 state.turn_from = Some(state.through);
+                state.turn_sequence = state.sequence;
             }
             // A finished turn's streamed pieces join into one record per message.
             if ends {
-                let from = state.turn_from.take().unwrap_or(0);
-                if let Err(error) = store.compact_texts(id, from) {
-                    tracing::warn!(%error, "unable to compact the chat history");
+                let (from, began) = match state.turn_from.take() {
+                    Some(from) => (from, state.turn_sequence),
+                    None => (0, 0),
+                };
+                match store.compact_texts(id, from) {
+                    Ok(()) => state.rewritten = began..state.sequence + 1,
+                    Err(error) => tracing::warn!(%error, "unable to compact the chat history"),
                 }
             }
         }
@@ -358,7 +394,10 @@ async fn run(
                         }
                         None
                     }
-                    Event::Session(native_id) => Some(Record::Session { native_id: native_id.clone() }),
+                    Event::Session(native_id) => {
+                        state.native_id = Some(native_id.clone());
+                        Some(Record::Session { native_id: native_id.clone() })
+                    }
                     Event::Text { id, kind, text, append, parent } => Some(Record::Text {
                         id: id.clone(), kind: *kind, text: text.clone(), append: *append,
                         parent: parent.clone(),
@@ -555,6 +594,114 @@ mod tests {
         ));
         chats.stop();
         assert!(receiver.is_closed());
+    }
+
+    /// An attachment made during a turn that has since joined its streamed text attaches
+    /// again, once; an earlier one reads on.
+    #[tokio::test]
+    async fn an_attachment_from_before_a_rewrite_attaches_again() {
+        let chats = Chats::default();
+        let id = SurfaceId::new();
+        let (input, _receiver) = async_channel::bounded(1);
+        let mut snapshot = Snapshot::default();
+        for _ in 0..6 {
+            snapshot.push(Event::Notice(String::new()));
+        }
+        let snapshot = Arc::new(Mutex::new(snapshot));
+        chats.0.lock().unwrap().insert(
+            id,
+            Chat {
+                owner: None,
+                input,
+                snapshot: snapshot.clone(),
+            },
+        );
+        let Response::Attached { sequence, .. } = chats
+            .request(1, Request::Attach { id, launch: None })
+            .await
+            .unwrap()
+        else {
+            panic!("expected an attachment");
+        };
+        let read = || Request::Read {
+            id,
+            after: sequence,
+        };
+        snapshot.lock().unwrap().rewritten = 0..3;
+        assert!(matches!(
+            chats.request(1, read()).await.unwrap(),
+            Response::Events { .. }
+        ));
+        // The turn began at 4 and joined its text with the event after 6.
+        {
+            let mut snapshot = snapshot.lock().unwrap();
+            snapshot.rewritten = 4..7;
+            snapshot.push(Event::Notice(String::new()));
+        }
+        assert!(matches!(
+            chats.request(1, read()).await.unwrap(),
+            Response::Behind
+        ));
+        let Response::Attached { sequence, .. } = chats
+            .request(1, Request::Attach { id, launch: None })
+            .await
+            .unwrap()
+        else {
+            panic!("expected an attachment");
+        };
+        assert!(matches!(
+            chats
+                .request(
+                    1,
+                    Request::Read {
+                        id,
+                        after: sequence
+                    }
+                )
+                .await
+                .unwrap(),
+            Response::Events { .. }
+        ));
+    }
+
+    /// A second chat cannot resume a session another running chat has.
+    #[tokio::test]
+    async fn two_chats_do_not_resume_one_session() {
+        let chats = Chats::default();
+        let (input, _receiver) = async_channel::bounded(1);
+        let snapshot = Snapshot {
+            native_id: Some("session".into()),
+            ..Snapshot::default()
+        };
+        chats.0.lock().unwrap().insert(
+            SurfaceId::new(),
+            Chat {
+                owner: None,
+                input,
+                snapshot: Arc::new(Mutex::new(snapshot)),
+            },
+        );
+        let launch = Launch {
+            provider: Provider::Codex,
+            program: "/bin/cat".into(),
+            cwd: "/".into(),
+            environment: Vec::new(),
+            native_id: Some("session".into()),
+            fork_from: None,
+            fork_at: None,
+        };
+        let error = chats
+            .request(
+                1,
+                Request::Attach {
+                    id: SurfaceId::new(),
+                    launch: Some(launch),
+                },
+            )
+            .await
+            .err()
+            .expect("a second resume is refused");
+        assert!(error.to_string().contains("already open in another chat"));
     }
 
     /// A reattached window learns which background agents still run, and only those.

@@ -333,10 +333,13 @@ fn paint(widget: &gtk::Widget, ranges: &[(i32, i32, bool)]) {
             return;
         }
         let text = label.text();
+        // Each character's byte offset, read once for all the matches.
+        let bytes: Vec<u32> = text.char_indices().map(|(byte, _)| byte as u32).collect();
         let byte = |offset: i32| {
-            text.char_indices()
-                .nth(offset as usize)
-                .map_or(text.len(), |(byte, _)| byte) as u32
+            bytes
+                .get(offset as usize)
+                .copied()
+                .unwrap_or(text.len() as u32)
         };
         let attributes = pango::AttrList::new();
         for &(start, end, current) in ranges {

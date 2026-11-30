@@ -188,6 +188,8 @@ struct WorkRow {
     /// When this row first ran, and how long it ran, for a subagent's elapsed time.
     started: Instant,
     ran: Cell<Duration>,
+    /// Where this row came among the turn's rows, as `rows` keeps no order.
+    order: u32,
     /// The parts a subagent row shows instead of raw detail.
     agent: Option<Box<AgentParts>>,
     /// Stops a command that runs on in the background after its turn.
@@ -1583,6 +1585,7 @@ impl Transcript {
                 }
                 Some(index)
             };
+            let order = turn.rows.len() as u32;
             turn.rows.insert(
                 key.clone(),
                 Row::Work(WorkRow {
@@ -1595,6 +1598,7 @@ impl Transcript {
                     inside: parent.is_some(),
                     started: Instant::now(),
                     ran: Cell::new(Duration::ZERO),
+                    order,
                     agent,
                     stop,
                 }),
@@ -2070,29 +2074,37 @@ impl Turn {
         let mut changes = BTreeMap::<&str, Vec<&Change>>::new();
         let mut checks = Vec::new();
         let mut pulls = Vec::new();
-        for row in self.rows.values() {
-            if let Row::Work(row) = row {
-                if !row.work.failed && !row.work.running {
-                    for pull in github::opened_pull_requests(&row.work.detail) {
-                        if !pulls.contains(&pull) {
-                            pulls.push(pull);
-                        }
+        // In the order the steps ran: undoing a file's edits takes the latest out first.
+        let mut rows: Vec<&WorkRow> = self
+            .rows
+            .values()
+            .filter_map(|row| match row {
+                Row::Work(row) => Some(row),
+                Row::Text(_) => None,
+            })
+            .collect();
+        rows.sort_by_key(|row| row.order);
+        for row in rows {
+            if !row.work.failed && !row.work.running {
+                for pull in github::opened_pull_requests(&row.work.detail) {
+                    if !pulls.contains(&pull) {
+                        pulls.push(pull);
                     }
                 }
-                // A background agent's edit counts once it is done.
-                if !row.work.failed && !row.work.running {
-                    for change in &row.work.changes {
-                        changes.entry(&change.path).or_default().push(change);
-                    }
+            }
+            // A background agent's edit counts once it is done.
+            if !row.work.failed && !row.work.running {
+                for change in &row.work.changes {
+                    changes.entry(&change.path).or_default().push(change);
                 }
-                if let Some(check) = row
-                    .work
-                    .check
-                    .as_ref()
-                    .filter(|_| !row.work.read || row.work.failed)
-                {
-                    checks.push((check, row.work.failed));
-                }
+            }
+            if let Some(check) = row
+                .work
+                .check
+                .as_ref()
+                .filter(|_| !row.work.read || row.work.failed)
+            {
+                checks.push((check, row.work.failed));
             }
         }
         if !changes.is_empty() {
