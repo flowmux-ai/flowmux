@@ -1372,7 +1372,11 @@ impl ChatPane {
             self.ui.queue.borrow_mut().push_back(QueuedPrompt {
                 id,
                 message,
-                settings,
+                // The new chat's connection asks again for an elevated access mode.
+                settings: Settings {
+                    confirmed_access: false,
+                    ..settings
+                },
                 external,
             });
         }
@@ -1728,7 +1732,12 @@ impl ChatUi {
                         ui.queue.borrow_mut().push_back(QueuedPrompt {
                             id,
                             message: queued.message,
-                            settings: queued.settings,
+                            // An elevated access mode was confirmed for the connection that
+                            // ended; sending the message again asks again.
+                            settings: Settings {
+                                confirmed_access: false,
+                                ..queued.settings
+                            },
                             external: queued.external,
                         });
                     }
@@ -3593,6 +3602,11 @@ impl ChatUi {
                 self.ready.set(false);
                 self.connecting.set(false);
                 self.commands.borrow_mut().take();
+                // An elevated access mode is confirmed for one connection, which has ended.
+                self.confirmed_access.borrow_mut().take();
+                for prompt in self.queue.borrow_mut().iter_mut() {
+                    prompt.settings.confirmed_access = false;
+                }
                 self.publish_activity();
                 // The Agent Host ended the chat's execution; what waited for that goes on.
                 if let Some(after) = self.after_end.borrow_mut().take() {

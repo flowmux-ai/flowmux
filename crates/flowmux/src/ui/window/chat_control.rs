@@ -197,13 +197,19 @@ impl WindowController {
 }
 
 async fn chat_turns(history: SurfaceId, last: usize) -> Result<Vec<Value>, String> {
+    if last == 0 {
+        return Ok(Vec::new());
+    }
+    // Only the turns asked for are read, as a waiting CLI asks every half second.
     let records = gtk::gio::spawn_blocking(move || {
-        flowmux_state::chat_history::Store::existing()?
-            .map_or(Ok(Default::default()), |store| store.load(history))
+        flowmux_state::chat_history::Store::existing()?.map_or(Ok(Default::default()), |store| {
+            store.load_tail(history, None, last)
+        })
     })
     .await
     .map_err(|_| "Reading the chat history failed.".to_string())?
     .map_err(|error| format!("Reading the chat history failed: {error}"))?
+    .history
     .records;
     let mut turns = summarize(records);
     let skip = turns.len().saturating_sub(last);
