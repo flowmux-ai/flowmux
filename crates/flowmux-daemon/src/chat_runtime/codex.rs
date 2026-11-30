@@ -660,91 +660,13 @@ pub(super) async fn frame(
                         .await?;
                     }
                 }
-                // Newer releases report a subagent's start and end as activity of its own.
-                "subAgentActivity" => {
-                    let thread = str_at(item, "agentThreadId");
-                    let kind = str_at(item, "kind");
-                    if kind == "started" {
-                        if thread.is_empty() || session.agent_threads.contains_key(thread) {
-                            return Ok(());
-                        }
-                        let name = str_at(item, "agentPath")
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or_default()
-                            .replace('_', " ");
-                        let work = Work {
-                            id: id.into(),
-                            title: match name.trim() {
-                                "" => "Agent".into(),
-                                name => format!("Agent · {}", clip(name, 150)),
-                            },
-                            detail: String::new(),
-                            running: true,
-                            failed: false,
-                            read: false,
-                            changes: Vec::new(),
-                            check: None,
-                            parent: None,
-                            agent: Some(Box::new(Subagent {
-                                model: clip(str_at(item, "model"), 200),
-                                stoppable: true,
-                                ..Subagent::default()
-                            })),
-                        };
-                        session.agent_threads.insert(thread.into(), work.id.clone());
-                        session.subagents.insert(work.id.clone(), work.clone());
-                        turn.work.insert(work.id.clone(), work.clone());
-                        emit(events, Event::Work(work)).await?;
-                    // The parent sending the agent more input starts another of its turns.
-                    } else if running && kind != "interacted" {
-                        let Some(work) = session
-                            .agent_threads
-                            .get(thread)
-                            .and_then(|row| session.subagents.get_mut(row))
-                        else {
-                            return Ok(());
-                        };
-                        work.running = false;
-                        if let Some(agent) = work.agent.as_mut() {
-                            agent.activity.clear();
-                            agent.stopped |=
-                                matches!(kind, "interrupted" | "cancelled" | "canceled" | "killed");
-                        }
-                        work.failed |= matches!(kind, "failed" | "errored");
-                        emit(events, Event::Work(work.clone())).await?;
-                    }
+                // Newer releases report a subagent's start and end as activity of its own; an
+                // older release's spawn call names the threads its agents run on.
+                _ if is_agent_item(item) => {
+                    return agent_item(session, events, item, running, None).await;
                 }
                 _ => {
-                    if let Some(mut work) = item_work(item, running) {
-                        // An older release's spawn call names the threads its agents run on.
-                        if str_at(item, "type") == "collabAgentToolCall"
-                            && str_at(item, "tool") == "spawnAgent"
-                        {
-                            let threads: Vec<_> = values(&item["receiverThreadIds"])
-                                .filter_map(Value::as_str)
-                                .collect();
-                            for thread in &threads {
-                                session
-                                    .agent_threads
-                                    .insert((*thread).into(), work.id.clone());
-                            }
-                            let known = session.subagents.get(&work.id);
-                            // The call returns once the agent starts; its thread ends it.
-                            work.running = !work.failed
-                                && (running || !threads.is_empty())
-                                && known.is_none_or(|known| known.running);
-                            work.agent = Some(match known.and_then(|known| known.agent.clone()) {
-                                Some(agent) => agent,
-                                None => Box::new(Subagent {
-                                    prompt: clip(str_at(item, "prompt").trim(), 8192),
-                                    model: clip(str_at(item, "model"), 200),
-                                    stoppable: true,
-                                    ..Subagent::default()
-                                }),
-                            });
-                            session.subagents.insert(work.id.clone(), work.clone());
-                        }
+                    if let Some(work) = item_work(item, running) {
                         turn.work.insert(work.id.clone(), work.clone());
                         emit(events, Event::Work(work)).await?;
                     }
@@ -876,10 +798,45 @@ async fn child(
     let method = str_at(frame, "method");
     let params = &frame["params"];
     if frame.get("id").is_some() && !method.is_empty() {
-        return match session.active.as_mut() {
-            Some(turn) => request(wire, turn, events, frame).await,
-            None => wire.unsupported(&frame["id"]).await,
+        // A subagent asking after its parent's turn ended gets a turn of its own for that, as a
+        // Claude background agent's approvals do; it ends once they are answered.
+        if session.active.is_none() {
+            let name = session
+                .subagents
+                .get(row)
+                .map(|work| work.title.trim_start_matches("Agent · ").to_owned())
+                .unwrap_or_else(|| "Agent".into());
+            session.active = Some(Turn {
+                own: true,
+                approvals: true,
+                ..Turn::default()
+            });
+            emit(
+                events,
+                Event::Began {
+                    message: Message {
+                        text: format!("Agent needs your answer · {name}"),
+                        images: Vec::new(),
+                    },
+                },
+            )
+            .await?;
+        }
+        let Some(turn) = session.active.as_mut() else {
+            return wire.unsupported(&frame["id"]).await;
         };
+        request(wire, turn, events, frame).await?;
+        // A request the chat could not take leaves nothing to answer; the turn ends with it.
+        if turn.approvals && turn.pending.is_empty() {
+            settle(session, events, "Completed", None).await?;
+        }
+        return Ok(());
+    }
+    // An agent this subagent starts registers its thread too, so its own requests and steps
+    // reach the chat; its row shows inside this one.
+    if matches!(method, "item/started" | "item/completed") && is_agent_item(&params["item"]) {
+        let running = method == "item/started";
+        return agent_item(session, events, &params["item"], running, Some(row)).await;
     }
     let Some(work) = session.subagents.get_mut(row) else {
         return Ok(());
@@ -989,6 +946,113 @@ async fn child(
     }
     let update = work.clone();
     emit(events, Event::Work(update)).await
+}
+
+/// Whether `item` starts or ends a subagent: the newer activity item, or an older release's
+/// spawn call.
+fn is_agent_item(item: &Value) -> bool {
+    str_at(item, "type") == "subAgentActivity"
+        || (str_at(item, "type") == "collabAgentToolCall" && str_at(item, "tool") == "spawnAgent")
+}
+
+/// Registers a subagent's thread as it starts, or ends its row, so its events and requests
+/// reach the chat. `parent` is the subagent whose thread started this one, for an agent a
+/// subagent spawns; its row shows the new one inside it.
+async fn agent_item(
+    session: &mut Session,
+    events: &Sender<Event>,
+    item: &Value,
+    running: bool,
+    parent: Option<&str>,
+) -> Result<()> {
+    let id = str_at(item, "id");
+    if str_at(item, "type") == "subAgentActivity" {
+        let thread = str_at(item, "agentThreadId");
+        let kind = str_at(item, "kind");
+        if kind == "started" {
+            if thread.is_empty() || session.agent_threads.contains_key(thread) {
+                return Ok(());
+            }
+            let name = str_at(item, "agentPath")
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .replace('_', " ");
+            let work = Work {
+                id: id.into(),
+                title: match name.trim() {
+                    "" => "Agent".into(),
+                    name => format!("Agent · {}", clip(name, 150)),
+                },
+                detail: String::new(),
+                running: true,
+                failed: false,
+                read: false,
+                changes: Vec::new(),
+                check: None,
+                parent: parent.map(str::to_owned),
+                agent: Some(Box::new(Subagent {
+                    model: clip(str_at(item, "model"), 200),
+                    stoppable: true,
+                    ..Subagent::default()
+                })),
+            };
+            session.agent_threads.insert(thread.into(), work.id.clone());
+            session.subagents.insert(work.id.clone(), work.clone());
+            if let Some(turn) = session.active.as_mut() {
+                turn.work.insert(work.id.clone(), work.clone());
+            }
+            emit(events, Event::Work(work)).await?;
+        // The parent sending the agent more input starts another of its turns.
+        } else if running && kind != "interacted" {
+            let Some(work) = session
+                .agent_threads
+                .get(thread)
+                .and_then(|row| session.subagents.get_mut(row))
+            else {
+                return Ok(());
+            };
+            work.running = false;
+            if let Some(agent) = work.agent.as_mut() {
+                agent.activity.clear();
+                agent.stopped |=
+                    matches!(kind, "interrupted" | "cancelled" | "canceled" | "killed");
+            }
+            work.failed |= matches!(kind, "failed" | "errored");
+            emit(events, Event::Work(work.clone())).await?;
+        }
+        return Ok(());
+    }
+    let Some(mut work) = item_work(item, running) else {
+        return Ok(());
+    };
+    work.parent = parent.map(str::to_owned);
+    let threads: Vec<_> = values(&item["receiverThreadIds"])
+        .filter_map(Value::as_str)
+        .collect();
+    for thread in &threads {
+        session
+            .agent_threads
+            .insert((*thread).into(), work.id.clone());
+    }
+    let known = session.subagents.get(&work.id);
+    // The call returns once the agent starts; its thread ends it.
+    work.running =
+        !work.failed && (running || !threads.is_empty()) && known.is_none_or(|known| known.running);
+    work.agent = Some(match known.and_then(|known| known.agent.clone()) {
+        Some(agent) => agent,
+        None => Box::new(Subagent {
+            prompt: clip(str_at(item, "prompt").trim(), 8192),
+            model: clip(str_at(item, "model"), 200),
+            stoppable: true,
+            ..Subagent::default()
+        }),
+    });
+    session.subagents.insert(work.id.clone(), work.clone());
+    if let Some(turn) = session.active.as_mut() {
+        turn.work.insert(work.id.clone(), work.clone());
+    }
+    emit(events, Event::Work(work)).await
 }
 
 /// A goal as one line: its state, objective and what it has taken so far.
@@ -1318,6 +1382,115 @@ mod tests {
             }
         }
         assert_eq!(shown.as_deref(), Some(answer.as_str()));
+    }
+
+    /// A subagent that asks after its parent's turn ended gets a turn for that question.
+    #[tokio::test]
+    async fn a_subagents_request_after_its_parent_turn_gets_a_turn() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        frame(
+            &mut wire,
+            &mut session,
+            &events,
+            &json!({"method":"item/started","params":{"threadId":"main","turnId":"t1","item":{
+                "type":"subAgentActivity","id":"call_1","kind":"started","agentThreadId":"child",
+                "agentPath":"/root/fixer"}}}),
+        )
+        .await
+        .unwrap();
+        // The parent's turn ends while the subagent works on.
+        session.active = None;
+        frame(
+            &mut wire,
+            &mut session,
+            &events,
+            &json!({"id":9,"method":"item/commandExecution/requestApproval","params":{
+                "threadId":"child","turnId":"c1","itemId":"cmd","command":"cargo test"}}),
+        )
+        .await
+        .unwrap();
+        drop(events);
+        let (mut began, mut prompt) = (false, false);
+        while let Ok(event) = received.recv().await {
+            match event {
+                Event::Began { .. } => began = true,
+                Event::Prompt(_) => prompt = true,
+                _ => {}
+            }
+        }
+        assert!(began && prompt, "began {began}, prompt {prompt}");
+        assert!(session
+            .active
+            .as_ref()
+            .is_some_and(|turn| turn.approvals && turn.own));
+    }
+
+    /// An agent a subagent starts registers its thread too, so its approval reaches the chat
+    /// instead of being refused.
+    #[tokio::test]
+    async fn a_nested_agents_request_reaches_the_chat() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"method":"item/started","params":{"threadId":"main","turnId":"t1","item":{
+                "type":"subAgentActivity","id":"call_1","kind":"started","agentThreadId":"child",
+                "agentPath":"/root/fixer"}}}),
+            json!({"method":"item/started","params":{"threadId":"child","turnId":"c1","item":{
+                "type":"subAgentActivity","id":"call_2","kind":"started",
+                "agentThreadId":"grandchild","agentPath":"/root/fixer/checker"}}}),
+            json!({"method":"item/started","params":{"threadId":"grandchild","turnId":"g1",
+                "item":{"type":"fileChange","id":"edit","status":"inProgress",
+                "changes":[{"path":"b.rs","diff":"-old\n+new"}]}}}),
+            json!({"id":8,"method":"item/fileChange/requestApproval","params":{
+                "threadId":"grandchild","turnId":"g1","itemId":"edit"}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let (mut nested, mut prompt) = (None, None);
+        while let Ok(event) = received.recv().await {
+            match event {
+                Event::Work(work) if work.id == "call_2" => nested = Some(work),
+                Event::Prompt(asked) => prompt = Some(asked),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            nested.expect("the nested agent's row").parent.as_deref(),
+            Some("call_1")
+        );
+        assert!(prompt.expect("the approval card").detail.contains("b.rs"));
     }
 
     /// A subagent's file change asks for approval through the parent's turn, which shows what

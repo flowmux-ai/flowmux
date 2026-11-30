@@ -213,7 +213,12 @@ pub(super) fn hosted(
         let output = output.clone();
         async move {
             let socket = flowmux_config::paths::agent_host_socket();
-            let client = match flowmux_cli::agent_host::connect_for_launch(&socket).await {
+            // A tab closed while the Host starts gets no agent: nothing is launched for it.
+            let connected = tokio::select! {
+                connected = flowmux_cli::agent_host::connect_for_launch(&socket) => connected,
+                () = output.closed() => return Ok(()),
+            };
+            let client = match connected {
                 Ok(client) => client,
                 // macOS checks a newly installed Host before it first runs, which can
                 // outlast the wait a terminal launch allows before it falls back to a
@@ -225,6 +230,9 @@ pub(super) fn hosted(
                 {
                     let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
                     loop {
+                        if output.is_closed() {
+                            return Ok(());
+                        }
                         if let Ok(Ok(client)) = tokio::time::timeout(
                             Duration::from_secs(1),
                             HostClient::connect(&socket, ClientRole::Relay),
@@ -255,6 +263,20 @@ pub(super) fn hosted(
                     .chain([("FLOWMUX_CHAT_ID".into(), id.to_string())])
                     .collect(),
             });
+            // The tab closed meanwhile: launch nothing, but end a chat the Host already runs
+            // for it, as the tab asked when it closed.
+            if output.is_closed() {
+                let ending = std::iter::from_fn(|| input.try_recv().ok())
+                    .find(|next| matches!(next, Input::End | Input::EndAfterTurn));
+                if let Some(next) = ending {
+                    if let Ok(Response::Attached { .. }) =
+                        request(&client, Request::Attach { id, launch: None }).await
+                    {
+                        let _ = request(&client, Request::Input { id, input: next }).await;
+                    }
+                }
+                return Ok(());
+            }
             // A reader that falls behind the Host's retained events attaches
             // again: the saved history up to the Host's mark replaces the transcript.
             let relayed: anyhow::Result<()> = async { 'attach: loop {

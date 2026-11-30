@@ -1050,7 +1050,9 @@ impl Transcript {
         *self.view.rewind.borrow_mut() = Rc::new(callback);
     }
 
-    /// Shows or hides Rewind to here on every prompt.
+    /// Shows or hides Fork from here on every prompt, and Rewind to here where it is offered.
+    // ponytail: each prompt keeps its hidden Rewind button while OFFER_REWIND is off, so turning
+    // it back on needs no other change; it is one small widget per prompt.
     pub fn set_rewindable(&self, rewindable: bool) {
         if self.view.rewindable.replace(rewindable) != rewindable {
             for turn in self.view.turns.borrow().iter() {
@@ -1076,6 +1078,8 @@ impl Transcript {
 
     /// Starts a turn for `prompt`, sent at `at` when that is known.
     fn begin_at(&self, prompt: Message, at: Option<chrono::DateTime<chrono::Local>>, own: bool) {
+        // A usage limit reached before belongs to the turns before; this one fails on its own.
+        self.view.limit_reset.set(None);
         let mut turns = self.view.turns.borrow_mut();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 7);
         let weak = Rc::downgrade(&self.view);
@@ -1234,6 +1238,7 @@ impl Transcript {
     }
 
     fn rebuild(&self, records: Vec<Record>, running: Option<u64>) {
+        self.view.limit_reset.set(None);
         for turn in self.view.turns.borrow_mut().drain(..) {
             self.view.history.remove(&turn.root);
         }
@@ -1433,6 +1438,17 @@ impl Transcript {
     }
 
     /// Shows a message that joined the running turn.
+    /// How many messages like `message` were already steered into the running turn.
+    pub fn steers_like(&self, message: &Message) -> usize {
+        self.view.turns.borrow().last().map_or(0, |turn| {
+            turn.prompts
+                .iter()
+                .skip(1)
+                .filter(|steered| *steered == message)
+                .count()
+        })
+    }
+
     pub fn steer(&self, message: Message) {
         let mut turns = self.view.turns.borrow_mut();
         let Some(turn) = turns.last_mut() else {
@@ -1467,8 +1483,9 @@ impl Transcript {
         });
     }
 
-    /// The background agents still running, as last shown, which a rebuild from the saved
-    /// history would end.
+    /// The background agents and commands still running, as last shown, which a rebuild from
+    /// the saved history would end. Called with no turn running, so whatever runs is in the
+    /// background.
     pub fn running_agents(&self) -> Vec<Work> {
         self.view
             .turns
@@ -1478,12 +1495,8 @@ impl Transcript {
             .filter_map(|row| match row {
                 Row::Work(row)
                     if row.work.running
-                        && row.work.parent.is_none()
-                        && row
-                            .work
-                            .agent
-                            .as_ref()
-                            .is_some_and(|agent| agent.background) =>
+                        && (row.work.parent.is_none()
+                            || row.work.agent.as_ref().is_some_and(|agent| agent.stoppable)) =>
                 {
                     Some(row.work.clone())
                 }
@@ -1734,6 +1747,8 @@ impl Transcript {
             card.append(&scroller);
         }
         let mut inputs = Vec::new();
+        // Everything that answers the request; none of it changes once an answer is sent.
+        let mut controls: Vec<gtk::Widget> = Vec::new();
         for question in prompt.questions {
             card.append(&markdown::message(&question.title, &self.view.base));
             let input = gtk::Entry::new();
@@ -1742,7 +1757,10 @@ impl Transcript {
             input.set_visibility(!question.secret);
             // Choosing options fills in the answer, which can still be typed over.
             let mut group: Option<gtk::CheckButton> = None;
-            let toggles: Rc<RefCell<Vec<(gtk::CheckButton, String)>>> = Rc::default();
+            // Each option's handler reads all of them, so they are held weakly: a handler holding
+            // its own option strongly would keep the card alive after the transcript drops it.
+            let toggles: Rc<RefCell<Vec<(glib::WeakRef<gtk::CheckButton>, String)>>> =
+                Rc::default();
             for (index, option) in question.options.iter().enumerate() {
                 let toggle = gtk::CheckButton::with_label(option);
                 if !question.multiple {
@@ -1763,19 +1781,26 @@ impl Transcript {
                     row.append(&note);
                 }
                 card.append(&row);
-                toggles.borrow_mut().push((toggle.clone(), option.clone()));
-                let (entry, toggles) = (input.clone(), toggles.clone());
+                controls.push(toggle.clone().upcast());
+                toggles
+                    .borrow_mut()
+                    .push((toggle.downgrade(), option.clone()));
+                let (entry, toggles) = (input.downgrade(), toggles.clone());
                 toggle.connect_toggled(move |_| {
+                    let Some(entry) = entry.upgrade() else { return };
                     let chosen: Vec<_> = toggles
                         .borrow()
                         .iter()
-                        .filter(|(toggle, _)| toggle.is_active())
+                        .filter(|(toggle, _)| {
+                            toggle.upgrade().is_some_and(|toggle| toggle.is_active())
+                        })
                         .map(|(_, option)| option.clone())
                         .collect();
                     entry.set_text(&chosen.join(", "));
                 });
             }
             card.append(&input);
+            controls.push(input.clone().upcast());
             inputs.push(input);
         }
         // Choices wrap onto more lines in a narrow chat.
@@ -1785,11 +1810,12 @@ impl Transcript {
         actions.set_column_spacing(6);
         actions.set_row_spacing(6);
         actions.set_max_children_per_line(prompt.choices.len().max(1) as u32);
+        controls.push(actions.clone().upcast());
         for (index, title) in prompt.choices.iter().enumerate() {
             let button = gtk::Button::with_label(title);
             let id = prompt.id.clone();
             let inputs = inputs.clone();
-            let weak_actions = actions.downgrade();
+            let controls: Vec<_> = controls.iter().map(|control| control.downgrade()).collect();
             let respond = self.view.respond.borrow().clone();
             let skips = title == "Skip";
             button.connect_clicked(move |_| {
@@ -1806,8 +1832,8 @@ impl Transcript {
                     return;
                 }
                 if respond(id.clone(), index, answers) {
-                    if let Some(actions) = weak_actions.upgrade() {
-                        actions.set_sensitive(false);
+                    for control in controls.iter().filter_map(|control| control.upgrade()) {
+                        control.set_sensitive(false);
                     }
                 }
             });
@@ -1953,14 +1979,12 @@ impl Transcript {
         let live = !self.view.replaying.get() && !turn.failed();
         for row in turn.rows.values_mut() {
             match row {
+                // So does an agent on a thread of its own, such as Codex's, until its thread ends.
                 Row::Work(work)
                     if live
-                        && work.work.parent.is_none()
-                        && work
-                            .work
-                            .agent
-                            .as_ref()
-                            .is_some_and(|agent| agent.background) => {}
+                        && work.work.agent.as_ref().is_some_and(|agent| {
+                            (agent.background && work.work.parent.is_none()) || agent.stoppable
+                        }) => {}
                 Row::Work(work) if work.work.running => {
                     work.stop.set_visible(false);
                     work.work.running = false;
@@ -2875,16 +2899,21 @@ impl View {
             };
             let mut running = false;
             for turn in view.turns.borrow().iter() {
+                // Only the groups holding a running agent have a clock that moves.
+                let mut runs = Vec::new();
                 for row in turn.rows.values() {
                     if let Row::Work(row) = row {
                         if row.agent.is_some() && row.work.running {
                             running = true;
                             set_title(&row.root, &row.title());
+                            runs.extend(row.run);
                         }
                     }
                 }
-                for (index, run) in turn.runs.iter().enumerate() {
-                    if let Some(group) = &run.group {
+                runs.sort_unstable();
+                runs.dedup();
+                for index in runs {
+                    if let Some(group) = &turn.runs[index].group {
                         set_title(group, &turn.run_title(index));
                     }
                 }
@@ -3243,6 +3272,18 @@ fn clear(box_: &gtk::Box) {
 fn receipt(card: &gtk::Box, result: &str, answers: &[String], base: &std::path::Path) {
     if let Some(actions) = card.last_child() {
         card.remove(&actions);
+    }
+    // The chosen options stay in sight, answered or skipped, and can no longer change.
+    let mut stack = vec![card.clone().upcast::<gtk::Widget>()];
+    while let Some(widget) = stack.pop() {
+        if widget.is::<gtk::CheckButton>() {
+            widget.set_sensitive(false);
+        }
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            child = next.next_sibling();
+            stack.push(next);
+        }
     }
     let mut answers = answers.iter();
     let mut child = card.first_child();

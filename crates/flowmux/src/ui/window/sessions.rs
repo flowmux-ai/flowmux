@@ -430,8 +430,9 @@ impl WindowController {
             .as_ref()
             .ok_or("Agent Host runtime unavailable")?;
         let socket = flowmux_config::paths::agent_host_socket();
+        let session = id.to_owned();
         // Resume must read the Host now; its periodically refreshed GUI snapshot can lag a launch.
-        let agents = handle
+        let (agents, held) = handle
             .spawn(async move {
                 use flowmux_ipc::agent_host::{ClientRole, HostClient, HostRequest, HostResponse};
                 tokio::time::timeout(Duration::from_secs(2), async move {
@@ -448,7 +449,7 @@ impl WindowController {
                                 })
                             }) =>
                         {
-                            return Ok(Vec::new())
+                            return Ok((Vec::new(), false))
                         }
                         Err(error) => return Err(error),
                     };
@@ -456,7 +457,25 @@ impl WindowController {
                     else {
                         anyhow::bail!("Unexpected Agent Host list response");
                     };
-                    Ok(agents)
+                    // A chat in any window may resume the session too; the Host knows its chats.
+                    let held = async {
+                        use flowmux_daemon::agent_host::chat::{Request, Response};
+                        let relay = HostClient::connect(&socket, ClientRole::Relay).await.ok()?;
+                        let request =
+                            serde_json::to_value(Request::Holds { native_id: session }).ok()?;
+                        let HostResponse::Chat { response } =
+                            relay.call(HostRequest::Chat { request }).await.ok()?
+                        else {
+                            return None;
+                        };
+                        Some(matches!(
+                            serde_json::from_value(response).ok()?,
+                            Response::Holds(true)
+                        ))
+                    }
+                    .await
+                    .unwrap_or(false);
+                    Ok((agents, held))
                 })
                 .await
                 .map_err(|_| anyhow::anyhow!("Agent Host session lookup timed out"))?
@@ -464,6 +483,9 @@ impl WindowController {
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
+        if held {
+            return Err("This session is open in a chat. Use that chat, or end it first.".into());
+        }
         let check_cached = agents.is_empty();
         let candidates = if check_cached {
             self.bridge.agent_registry.borrow().agents.clone()
@@ -1070,17 +1092,25 @@ impl WindowController {
         if panel.generation.get() != generation {
             return;
         }
-        let status = |text: &str| panel.status.set_text(text);
+        let (Ok(text) | Err(text)) = self.open_session_chat(session).await;
+        panel.status.set_text(&text);
+    }
+
+    /// Opens a native session in a new chat tab of the focused pane, and says how it went.
+    pub(super) async fn open_session_chat(
+        &self,
+        session: HistorySession,
+    ) -> Result<String, String> {
         if !matches!(session.agent, SessionAgent::Claude | SessionAgent::Codex) {
-            return status("Only Claude and Codex sessions open as a chat.");
+            return Err("Only Claude and Codex sessions open as a chat.".into());
         }
         if !session.cwd.is_dir() {
-            return status("The session's project directory no longer exists.");
+            return Err("The session's project directory no longer exists.".into());
         }
         let Some(pane) = self.focused_pane.get().filter(|&pane| {
             !self.pane_registry.borrow().is_ssh_pane(pane) && self.pane_in_visible_workspace(pane)
         }) else {
-            return status("Focus a local pane to open this session as a chat.");
+            return Err("Focus a local pane to open this session as a chat.".into());
         };
         let target = SessionTarget {
             agent: session.agent,
@@ -1089,15 +1119,20 @@ impl WindowController {
         let home = match gtk::gio::spawn_blocking(move || session_home(&target)).await {
             Ok(Ok(home)) => home,
             _ => {
-                return status("The agent is no longer available. Refresh sessions and try again.")
+                return Err(
+                    "The agent is no longer available. Refresh sessions and try again.".into(),
+                )
             }
         };
         // A chat runs its agent with Flowmux's own environment, which cannot find a session
         // listed from a terminal agent's other home.
         // ponytail: refused rather than launching the chat with that home's variables.
-        if !session.path.starts_with(&home.path) {
-            return status(
-                "This session belongs to another agent home. Resume it in a terminal instead.",
+        // Compared as real paths: a home reached through a link, such as /tmp, is the same home.
+        let real = |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.into());
+        if !real(&session.path).starts_with(real(&home.path)) {
+            return Err(
+                "This session belongs to another agent home. Resume it in a terminal instead."
+                    .into(),
             );
         }
         match self
@@ -1106,9 +1141,11 @@ impl WindowController {
         {
             Ok(None) => {}
             Ok(Some(_)) => {
-                return status("This session is running in a tab. Use that tab, or end it first.")
+                return Err(
+                    "This session is running in a tab. Use that tab, or end it first.".into(),
+                )
             }
-            Err(error) => return status(&error),
+            Err(error) => return Err(String::from(&error)),
         }
         // The chat resumes the session's ID and shows its earlier messages again.
         // ponytail: the latest 8 MiB of the transcript; page in older ones if that falls short.
@@ -1141,7 +1178,7 @@ impl WindowController {
             store.append(history, session.agent.name(), &session.cwd, &records)
         })();
         if let Err(error) = saved {
-            return status(&format!("Could not start the chat: {error}"));
+            return Err(format!("Could not start the chat: {error}"));
         }
         let opened = self
             .add_chat_surface(
@@ -1151,17 +1188,17 @@ impl WindowController {
                 Some(history),
             )
             .await;
-        if let Some(chat) = opened {
-            chat.resume();
-            status(&match (shown, partial) {
-                (0, _) => "Opened the session as a chat. Its earlier messages stay in the session."
-                    .to_owned(),
-                (_, true) => format!(
-                    "Opened the session as a chat with its latest {shown} messages; earlier ones stay in the session."
-                ),
-                _ => "Opened the session as a chat with its earlier messages.".to_owned(),
-            });
-        }
+        let chat = opened.ok_or("The chat tab could not be opened.")?;
+        chat.resume();
+        Ok(match (shown, partial) {
+            (0, _) => {
+                "Opened the session as a chat. Its earlier messages stay in the session.".to_owned()
+            }
+            (_, true) => format!(
+                "Opened the session as a chat with its latest {shown} messages; earlier ones stay in the session."
+            ),
+            _ => "Opened the session as a chat with its earlier messages.".to_owned(),
+        })
     }
 
     /// Ends a chat's connection and goes on with its agent session in a terminal tab of the

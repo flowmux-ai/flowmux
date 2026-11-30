@@ -83,6 +83,10 @@ fn read(path: &Path) -> Option<Draft> {
     for queued in &mut draft.queue {
         queued.message.images.retain(kept);
     }
+    // A queued image alone, whose file is gone, leaves nothing to send.
+    draft.queue.retain(|queued| {
+        !queued.message.text.trim().is_empty() || !queued.message.images.is_empty()
+    });
     Some(draft)
 }
 

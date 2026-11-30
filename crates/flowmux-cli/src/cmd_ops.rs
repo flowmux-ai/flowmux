@@ -157,7 +157,7 @@ pub(crate) async fn run_identify(
 
 /// A chat agent runs in the Agent Host, outside any pane's process tree, and
 /// gets only its chat's history id. Ask the window which tab shows that chat.
-async fn chat_identity(socket: Option<PathBuf>) -> anyhow::Result<Option<Identity>> {
+pub(crate) async fn chat_identity(socket: Option<PathBuf>) -> anyhow::Result<Option<Identity>> {
     let Some(history) = std::env::var_os("FLOWMUX_CHAT_ID") else {
         return Ok(None);
     };

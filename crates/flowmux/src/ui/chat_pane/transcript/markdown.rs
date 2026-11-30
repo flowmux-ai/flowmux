@@ -195,8 +195,14 @@ fn link_target(url: &str) -> Option<String> {
                 .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
             && !rest.starts_with(|c: char| c.is_ascii_digit())
     });
-    (!path.is_empty() && !path.starts_with('#') && !scheme)
-        .then(|| format!("{}{path}", super::FILE_LINK))
+    if path.is_empty() || path.starts_with('#') || scheme {
+        return None;
+    }
+    // A link's path is URL-encoded, such as `a%20b.rs`; its `#L12` stays as written.
+    let (file, fragment) = path.split_at(path.find('#').unwrap_or(path.len()));
+    let file = gtk::glib::uri_unescape_string(file, None::<&str>)
+        .map_or_else(|| file.to_owned(), String::from);
+    Some(format!("{}{file}{fragment}", super::FILE_LINK))
 }
 
 /// The text of an image's alt description.
@@ -614,6 +620,14 @@ mod tests {
         assert_eq!(
             link_target("file:///a/b.rs#L3").as_deref(),
             Some("flowmux-file:/a/b.rs#L3")
+        );
+        assert_eq!(
+            link_target("a%20b.rs#L1").as_deref(),
+            Some("flowmux-file:a b.rs#L1")
+        );
+        assert_eq!(
+            link_target("file:///repo/a%20b.rs").as_deref(),
+            Some("flowmux-file:/repo/a b.rs")
         );
         assert_eq!(link_target("mailto:me@example.com"), None);
         assert_eq!(link_target("#section"), None);

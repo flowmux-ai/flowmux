@@ -40,7 +40,9 @@ async fn control(wire: &mut Wire, request: Value) -> Result<Value> {
                         .unwrap_or("Claude rejected the change.")
                 );
             }
-            if frame["type"] == "control_request" {
+            // A tool approval or question, such as a background agent's, waits for the session
+            // to show it once this returns; other requests cannot be served meanwhile.
+            if frame["type"] == "control_request" && frame["request"]["subtype"] != "can_use_tool" {
                 reject(wire, &frame["request_id"]).await?;
             } else if frame["type"] != "control_response" {
                 // Such as a background agent's end; the session handles it once this returns.
@@ -754,32 +756,44 @@ fn edit_diff(tool: &str, input: &Value) -> String {
                 Some((before, after))
             });
             match edited {
-                Some((before, after)) => super::line_diff(&before, &after),
+                Some((before, after)) => super::file_diff(&before, &after),
                 // Without the file, the call's own strings show what it changes; they can be
-                // parts of lines, and their hunks say so.
-                None => edits
-                    .iter()
-                    .flat_map(|edit| {
-                        super::line_diff(str_at(edit, "old_string"), str_at(edit, "new_string"))
-                            .lines()
-                            .map(|line| {
-                                let line = if line == "@@" {
-                                    flowmux_state::chat_history::PARTIAL_HUNK
-                                } else {
-                                    line
-                                };
-                                format!("{line}\n")
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .collect(),
+                // parts of lines, and their hunks say so. Strings that hold a line break lose
+                // where it falls among the lines, so such a diff is marked cut short and undo
+                // refuses it.
+                None => {
+                    let mut diff: String = edits
+                        .iter()
+                        .flat_map(|edit| {
+                            super::line_diff(str_at(edit, "old_string"), str_at(edit, "new_string"))
+                                .lines()
+                                .map(|line| {
+                                    let line = if line == "@@" {
+                                        flowmux_state::chat_history::PARTIAL_HUNK
+                                    } else {
+                                        line
+                                    };
+                                    format!("{line}\n")
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
+                    let breaks = edits.iter().any(|edit| {
+                        str_at(edit, "old_string").contains('\n')
+                            || str_at(edit, "new_string").contains('\n')
+                    });
+                    if breaks && !diff.is_empty() {
+                        diff.push_str("… (truncated)");
+                    }
+                    diff
+                }
             }
         }
         "Write" => {
             let path = str_at(input, "file_path");
             let content = str_at(input, "content");
             match existing_text(path) {
-                Some(before) => super::line_diff(&before, content),
+                Some(before) => super::file_diff(&before, content),
                 // A file too large or not text to compare is not a new one: its diff is marked
                 // cut short, so undoing it is refused rather than removing the file.
                 None if !path.is_empty() && std::path::Path::new(path).exists() => format!(
@@ -1552,23 +1566,29 @@ mod tests {
         let edit = json!({"old_string":"let a = 1;\nlet b = 2;","new_string":"let a = 3;"});
         assert_eq!(
             edit_diff("Edit", &edit),
-            "@@ within lines\n-let a = 1;\n-let b = 2;\n+let a = 3;\n"
+            "@@ within lines\n-let a = 1;\n-let b = 2;\n+let a = 3;\n… (truncated)"
         );
         let multi = json!({"edits":[{"old_string":"x","new_string":"y"},{"old_string":"","new_string":"z"}]});
         assert_eq!(
             edit_diff("MultiEdit", &multi),
             "@@ within lines\n-x\n+y\n@@ within lines\n+z\n"
         );
+        // A string ending in a line break loses where it falls; undo is refused for it.
+        let edit = json!({"old_string":"foo","new_string":"bar\n"});
+        assert!(edit_diff("Edit", &edit).ends_with("… (truncated)"));
         assert_eq!(
             edit_diff("Write", &json!({"content":"one\ntwo"})),
-            "--- /dev/null\n@@\n+one\n+two\n"
+            "--- /dev/null\n@@\n+one\n+two\n\\ No newline at end of file\n"
         );
         // A Write over an existing file shows what it replaces, not the whole file as new.
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("notes.txt");
         std::fs::write(&path, "one\ntwo\nthree").unwrap();
         let write = json!({"file_path": path, "content":"one\n2\nthree"});
-        assert_eq!(edit_diff("Write", &write), "@@\n one\n-two\n+2\n three\n");
+        assert_eq!(
+            edit_diff("Write", &write),
+            "@@\n one\n-two\n+2\n three\n\\ No newline at end of file\n"
+        );
         // One that cannot be compared is not shown as a new file.
         std::fs::write(&path, vec![0xff; 16]).unwrap();
         let write = json!({"file_path": path, "content":"new"});
@@ -1588,7 +1608,7 @@ mod tests {
         let edit = json!({"old_string":"a\nb\nc\nd","new_string":"a\nB\nc\nd"});
         assert_eq!(
             edit_diff("Edit", &edit),
-            "@@ within lines\n a\n-b\n+B\n c\n d\n"
+            "@@ within lines\n a\n-b\n+B\n c\n d\n… (truncated)"
         );
     }
 
@@ -2209,9 +2229,8 @@ mod tests {
         );
     }
 
-    /// A stand-in for Claude that echoes what it is sent, whatever its arguments.
     /// A frame that arrives while a control request waits for its reply, such as a background
-    /// agent's end, is handled afterwards instead of lost.
+    /// agent's end or its tool approval, is handled afterwards instead of lost or refused.
     #[tokio::test]
     async fn a_frame_during_a_control_request_is_kept() {
         use std::os::unix::fs::PermissionsExt;
@@ -2226,6 +2245,8 @@ for line in sys.stdin:
     if request.get("type") == "control_request":
         print(json.dumps({"type":"system","subtype":"task_notification","task_id":"t",
             "tool_use_id":"bg","status":"completed","summary":"Done"}), flush=True)
+        print(json.dumps({"type":"control_request","request_id":"ask",
+            "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}), flush=True)
         print(json.dumps({"type":"control_response","response":{"subtype":"success",
             "request_id":request["request_id"],"response":{}}}), flush=True)
 "#,
@@ -2250,8 +2271,11 @@ for line in sys.stdin:
         let kept = wire.read().await.unwrap().expect("the deferred frame");
         assert_eq!(kept["subtype"], "task_notification");
         assert_eq!(kept["tool_use_id"], "bg");
+        let asked = wire.read().await.unwrap().expect("the deferred approval");
+        assert_eq!(asked["request_id"], "ask");
     }
 
+    /// A stand-in for Claude that echoes what it is sent, whatever its arguments.
     fn echo_agent(directory: &Path) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let echo = directory.join("claude");

@@ -64,9 +64,6 @@ pub struct ChildSpawned {
     pub gate: flowmux_terminal::pty::SpawnGate,
 }
 
-/// Per-pane callbacks the surface backends invoke to drive the window
-/// controller (focus, tab/pane menu actions, title changes, …). Shared by
-/// the terminal and browser panes.
 /// A chat tab's request to continue in a new conversation.
 pub struct ChatRestart {
     pub pane: PaneId,
@@ -95,6 +92,9 @@ pub struct Carried {
     pub draft: flowmux_daemon::chat_runtime::Message,
 }
 
+/// Per-pane callbacks the surface backends invoke to drive the window
+/// controller (focus, tab/pane menu actions, title changes, …). Shared by
+/// the terminal and browser panes.
 #[derive(Clone)]
 pub struct PaneCallbacks {
     pub on_child_exited: Rc<RefCell<dyn FnMut(ChildExit)>>,
@@ -119,15 +119,14 @@ pub struct PaneCallbacks {
     pub on_activate_surface: Rc<RefCell<dyn FnMut(PaneId, SurfaceId)>>,
     /// Pane-local new terminal tab.
     pub on_new_surface: Rc<RefCell<dyn FnMut(PaneId)>>,
-    /// Pane-local new browser tab.
     pub chat_runtime: Option<tokio::runtime::Handle>,
     pub on_new_chat_surface: Rc<RefCell<dyn FnMut(PaneId)>>,
     pub on_chat_activity_changed: Rc<RefCell<dyn FnMut(PaneId)>>,
     pub on_chat_restart: Rc<RefCell<dyn FnMut(ChatRestart)>>,
-    /// Opens a file a chat links to, at its zero-based line when the link names one.
     /// Opens a web link from a chat in Flowmux's browser: a browser pane of the workspace,
     /// else a new split beside the chat.
     pub on_chat_open_link: Rc<RefCell<dyn FnMut(PaneId, String)>>,
+    /// Opens a file a chat links to, at its zero-based line when the link names one.
     pub on_chat_open_file: Rc<RefCell<dyn FnMut(PaneId, std::path::PathBuf, Option<u32>)>>,
     /// Lists the agents a chat's `@` mention can name, all but the chat itself.
     pub on_chat_peers: Rc<
@@ -145,6 +144,7 @@ pub struct PaneCallbacks {
     /// Goes on with a chat's agent session in a terminal tab: agent, folder and session ID.
     pub on_chat_continue_in_terminal:
         Rc<RefCell<dyn FnMut(PaneId, String, std::path::PathBuf, String)>>,
+    /// Pane-local new browser tab.
     pub on_new_browser_surface: Rc<RefCell<dyn FnMut(PaneId)>>,
     /// Pane-local close tab.
     pub on_close_surface: Rc<RefCell<dyn FnMut(PaneId, SurfaceId)>>,

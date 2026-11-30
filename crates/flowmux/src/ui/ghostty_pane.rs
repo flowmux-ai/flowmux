@@ -2714,8 +2714,6 @@ fn env_flag_value_enabled(value: &str) -> bool {
         || value.eq_ignore_ascii_case("on")
 }
 
-/// Snap back to live output before direct PTY writes and clipboard paste, which
-/// bypass VTE's `scroll-on-keystroke` key handler.
 /// Pastes dropped text, such as a selection dragged out of a chat, like a clipboard paste.
 /// Only copy drops are taken; tab and file moves inside Flowmux stay with their own targets.
 fn install_text_drop(term: &vte::Terminal) {
@@ -2738,6 +2736,8 @@ fn install_text_drop(term: &vte::Terminal) {
     term.add_controller(drop);
 }
 
+/// Snap back to live output before direct PTY writes and clipboard paste, which
+/// bypass VTE's `scroll-on-keystroke` key handler.
 fn scroll_terminal_to_bottom(term: &vte::Terminal) {
     if let Some(adj) = term.vadjustment() {
         let bottom = adj.upper() - adj.page_size();

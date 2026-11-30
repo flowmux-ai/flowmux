@@ -1437,12 +1437,16 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     buffer.set_text("");
     println!("MACOS_CHAT_QUOTE_OK");
 
-    // Dictate sends macOS Dictation to the focused composer; a responder takes it there.
+    // Dictate sends macOS Dictation to the focused composer; a responder takes it there. The
+    // button is hidden until Dictation is reviewed again, and its code is kept working.
     let dictate = find(chat.root.upcast_ref(), &|widget| {
         widget.tooltip_text().as_deref() == Some("Dictate")
     })
     .expect("Dictate button");
-    assert!(dictate.is_visible());
+    assert!(
+        !dictate.get_visible(),
+        "the Dictate button is hidden for now"
+    );
     composer.grab_focus();
     let app =
         objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
@@ -1988,6 +1992,62 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     .is_some());
     assert!(find_button(chat.root.upcast_ref(), "Skip").is_some());
     println!("MACOS_CHAT_QUESTION_CARD_OK");
+
+    // Once a question is answered or skipped, its options and answer no longer change.
+    let options = |names: &[&str]| -> Vec<gtk::CheckButton> {
+        names
+            .iter()
+            .map(|option| {
+                find(chat.root.upcast_ref(), &|widget| {
+                    widget
+                        .downcast_ref::<gtk::CheckButton>()
+                        .is_some_and(|toggle| toggle.label().as_deref() == Some(*option))
+                })
+                .and_downcast::<gtk::CheckButton>()
+                .expect("option")
+            })
+            .collect()
+    };
+    let answered = options(&["Red", "Blue"]);
+    find_button(chat.root.upcast_ref(), "Answer")
+        .expect("Answer")
+        .emit_clicked();
+    chat.handle_for_test(crate::ui::chat_runtime::Event::PromptResolved {
+        id: "colours".into(),
+        label: "Answered".into(),
+        answers: vec!["Red, Blue".into()],
+    });
+    assert!(answered
+        .iter()
+        .all(|toggle| toggle.is_active() && !toggle.is_sensitive()));
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Prompt(
+        crate::ui::chat_runtime::Prompt {
+            id: "size".into(),
+            title: "Question from Claude".into(),
+            detail: String::new(),
+            choices: vec!["Answer".into(), "Skip".into()],
+            questions: vec![crate::ui::chat_runtime::Question {
+                id: "Which size?".into(),
+                title: "Which size?".into(),
+                options: vec!["Small".into(), "Large".into()],
+                secret: false,
+                descriptions: Vec::new(),
+                multiple: false,
+            }],
+            markdown: false,
+        },
+    ));
+    let skipped = options(&["Small", "Large"]);
+    assert!(skipped.iter().all(|toggle| toggle.is_sensitive()));
+    chat.handle_for_test(crate::ui::chat_runtime::Event::PromptResolved {
+        id: "size".into(),
+        label: "Skipped".into(),
+        answers: Vec::new(),
+    });
+    assert!(skipped
+        .iter()
+        .all(|toggle| !toggle.is_active() && !toggle.is_sensitive()));
+    println!("MACOS_CHAT_ANSWERED_QUESTION_LOCKED_OK");
     chat.handle_for_test(crate::ui::chat_runtime::Event::Finished {
         status: "Interrupted".into(),
         detail: None,
@@ -2565,13 +2625,13 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             draft: "Continue this conversation, which I had with Claude.".into(),
         })
         .await;
-    let handed = controller
+    let (handed_surface, handed) = controller
         .pane_registry
         .borrow()
         .chats
         .iter()
         .find(|(surface, _)| !before.contains(surface))
-        .map(|(_, chat)| chat.clone())
+        .map(|(surface, chat)| (*surface, chat.clone()))
         .expect("the handed-off chat");
     let composer = find(handed.root.upcast_ref(), &|widget| {
         widget.widget_name() == "flowmux-chat-composer"
@@ -2591,8 +2651,10 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     find_button(handed.root.upcast_ref(), "End session")
         .unwrap()
         .emit_clicked();
+    // Only this chat's row: an agent an earlier step started in a terminal can still be
+    // listed while it exits.
     wait_for_agents(controller, "handed-off chat ended", |agents| {
-        agents.is_empty()
+        agents.iter().all(|(surface, _)| *surface != handed_surface)
     })
     .await;
     println!("MACOS_CHAT_HAND_OFF_OK");
@@ -3039,10 +3101,26 @@ async fn wait_for_agents(
     description: &str,
     ready: impl Fn(&[(SurfaceId, String)]) -> bool,
 ) {
-    wait_until(description, || {
-        ready(&controller.sidebar.activity_row_statuses())
+    // On a timeout, the agents still listed say which one did not change.
+    glib::future_with_timeout(Duration::from_secs(30), async {
+        while !ready(&controller.sidebar.activity_row_statuses()) {
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
     })
-    .await;
+    .await
+    .unwrap_or_else(|_| {
+        let chats: Vec<_> = controller
+            .pane_registry
+            .borrow()
+            .chats
+            .iter()
+            .map(|(surface, chat)| (*surface, chat.agent_name(), chat.control_state()))
+            .collect();
+        panic!(
+            "native UI timed out: {description}; agents {:?}; chats {chats:?}",
+            controller.sidebar.activity_row_statuses()
+        )
+    });
 }
 
 fn find(widget: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<gtk::Widget> {
