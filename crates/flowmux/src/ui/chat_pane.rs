@@ -28,13 +28,6 @@ use transcript::{label, Transcript};
 const MAX_QUEUED: usize = 32;
 const STEER_PENDING: &str = "Another message is joining the turn; this one follows it.";
 
-thread_local! {
-    /// Forked and rewound chats waiting to connect, by chat, with what each copies.
-    // ponytail: in memory only; a fork closed before it first connects starts afresh.
-    static FORKS: RefCell<std::collections::HashMap<SurfaceId, runtime::Fork>> =
-        RefCell::default();
-}
-
 /// Another open agent a chat's `@` mention can name: a chat tab or a terminal agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChatPeer {
@@ -1846,10 +1839,9 @@ impl ChatUi {
         self.connecting.set(true);
         self.status.set_label("Connecting…");
         self.notice.set_visible(false);
-        // A fork's source stays until the copy has its own session, so a failed start retries it.
-        let fork = FORKS
-            .with(|forks| forks.borrow().get(&self.history_id).cloned())
-            .unwrap_or_default();
+        // A fork's source stays until the copy has its own session, so a failed start, or one
+        // after a restart, copies it again.
+        let fork = drafts::load_fork(self.history_id).unwrap_or_default();
         let (tx, events) = runtime::hosted(
             runtime,
             self.history_id,
@@ -2488,7 +2480,7 @@ impl ChatUi {
             from: Some(from),
             at,
         };
-        FORKS.with(|forks| forks.borrow_mut().insert(id, fork));
+        drafts::save_fork(id, &fork);
         (self.restart_cb.borrow_mut())(super::pane_terminal::ChatRestart {
             pane: self.pane.get(),
             history: self.history_id,
@@ -3669,7 +3661,7 @@ impl ChatUi {
                 self.send_next_queued();
             }
             Event::Session(native_id) => {
-                FORKS.with(|forks| forks.borrow_mut().remove(&self.history_id));
+                drafts::forget_fork(self.history_id);
                 *self.native_id.borrow_mut() = Some(native_id);
             }
             Event::SettingsApplied(settings) => {
