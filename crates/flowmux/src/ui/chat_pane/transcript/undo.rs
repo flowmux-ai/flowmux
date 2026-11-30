@@ -18,6 +18,10 @@ fn hunks(diff: &str) -> Vec<(Vec<&str>, Vec<&str>, bool)> {
             hunks.extend(current.replace((Vec::new(), Vec::new(), line == PARTIAL_HUNK)));
             continue;
         }
+        // A file made empty was saved as this header alone; it is not a removed line.
+        if !has_hunks && line == "--- /dev/null" {
+            continue;
+        }
         let Some((old, new, _)) = current.as_mut() else {
             continue;
         };
@@ -209,6 +213,12 @@ mod tests {
         std::fs::write(&path, "one\ntwo\n").unwrap();
         undo_file(&path, &["--- /dev/null\n@@\n+one\n+two\n"]).unwrap();
         assert!(!path.exists());
+        // An empty file the agent made, saved with or without a hunk, is removed too.
+        for diff in ["--- /dev/null\n", "--- /dev/null\n@@\n"] {
+            std::fs::write(&path, "").unwrap();
+            undo_file(&path, &[diff]).unwrap();
+            assert!(!path.exists(), "{diff:?}");
+        }
         // A file that was empty before stays, empty again.
         let empty = directory.path().join("__init__.py");
         std::fs::write(&empty, "payload\n").unwrap();

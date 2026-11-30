@@ -1246,7 +1246,12 @@ fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {
 /// The diff of a file made with `content`, headed as one made from nothing so that undoing it
 /// may remove the file; an all-added diff alone could be a write into an empty file.
 fn created_diff(content: &str) -> String {
-    format!("--- /dev/null\n{}", line_diff("", content))
+    // An empty file still gets a hunk, so the header never reads as the file's content.
+    let diff = line_diff("", content);
+    format!(
+        "--- /dev/null\n{}",
+        if diff.is_empty() { "@@\n" } else { &diff }
+    )
 }
 
 fn line_diff(old: &str, new: &str) -> String {

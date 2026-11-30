@@ -1486,16 +1486,27 @@ async fn run_cli(mut cli: Cli) -> anyhow::Result<()> {
         }
         Cmd::Capabilities => return run_capabilities(cli.json),
         Cmd::Chat { op } => {
+            // An agent the Agent Host runs has the Host's socket; its requests reach the GUI
+            // through the Host, as other commands' do.
+            let managed = cmd_ops::managed_context(None, cli.socket.clone()).await?;
             let pane = match op {
-                chat::ChatOp::New { pane, .. } => pane.or_else(pane_from_env),
+                chat::ChatOp::New { pane, .. } => pane
+                    .or_else(pane_from_env)
+                    .or_else(|| managed.as_ref().map(|context| context.report.location.pane)),
                 _ => None,
             };
-            let socket = cli
-                .socket
-                .clone()
-                .or_else(|| std::env::var_os("FLOWMUX_SOCKET").map(PathBuf::from))
-                .unwrap_or_else(paths::runtime_socket);
-            return chat::run(op.clone(), pane, &socket, cli.json).await;
+            let client = match managed {
+                Some(context) => context.client,
+                None => {
+                    let socket = cli
+                        .socket
+                        .clone()
+                        .or_else(|| std::env::var_os("FLOWMUX_SOCKET").map(PathBuf::from))
+                        .unwrap_or_else(paths::runtime_socket);
+                    Client::connect(&socket).await?
+                }
+            };
+            return chat::run(op.clone(), pane, client, cli.json).await;
         }
         // Hook runtime handlers connect to the daemon themselves. Setup and
         // uninstall only edit configuration; hooks doctor also probes the socket.
