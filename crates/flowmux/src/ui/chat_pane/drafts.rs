@@ -93,6 +93,11 @@ fn write(path: &Path, draft: &Draft) -> std::io::Result<()> {
             result => result,
         };
     }
+    write_private(path, &serde_json::to_vec(draft)?)
+}
+
+/// Replaces `path` with `bytes`, readable only by this user.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -104,8 +109,49 @@ fn write(path: &Path, draft: &Draft) -> std::io::Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&temporary)?
-        .write_all(&serde_json::to_vec(draft)?)?;
+        .write_all(bytes)?;
     std::fs::rename(temporary, path)
+}
+
+/// What a forked or rewound chat copies, kept until the copy has a session of its own so that
+/// a start that fails, even before a restart, copies it again.
+#[derive(Serialize, Deserialize)]
+struct Fork {
+    from: Option<String>,
+    at: Option<String>,
+}
+
+fn fork_path(chat: SurfaceId) -> Option<PathBuf> {
+    Some(
+        flowmux_config::paths::state_dir()?
+            .join("chat-forks")
+            .join(format!("{chat}.json")),
+    )
+}
+
+pub(super) fn save_fork(chat: SurfaceId, fork: &super::runtime::Fork) {
+    let Some(path) = fork_path(chat) else { return };
+    let saved = Fork {
+        from: fork.from.clone(),
+        at: fork.at.clone(),
+    };
+    if let Err(error) = write_private(&path, &serde_json::to_vec(&saved).unwrap_or_default()) {
+        tracing::warn!(%error, "unable to save the chat's fork");
+    }
+}
+
+pub(super) fn load_fork(chat: SurfaceId) -> Option<super::runtime::Fork> {
+    let saved: Fork = serde_json::from_slice(&std::fs::read(fork_path(chat)?).ok()?).ok()?;
+    Some(super::runtime::Fork {
+        from: saved.from,
+        at: saved.at,
+    })
+}
+
+pub(super) fn forget_fork(chat: SurfaceId) {
+    if let Some(path) = fork_path(chat) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
