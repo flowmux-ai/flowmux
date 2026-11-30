@@ -3368,6 +3368,8 @@ fn diff_counts(diff: &str) -> Option<(usize, usize)> {
     for line in diff.lines() {
         if line.starts_with("@@") {
             in_hunk = true;
+        } else if !has_hunks && line == "--- /dev/null" {
+            // The header of an empty file made, saved without a hunk.
         } else if in_hunk && line.starts_with('+') {
             added += 1;
         } else if in_hunk && line.starts_with('-') {
@@ -3417,6 +3419,7 @@ mod tests {
         );
         assert_eq!(diff_counts("-a\n+b\n+c"), Some((2, 1)));
         assert_eq!(diff_counts("@@\n-a\n… (truncated)"), None);
+        assert_eq!(diff_counts("--- /dev/null\n"), Some((0, 0)));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use flowmux_ipc::client::Client;
 use flowmux_ipc::protocol::{ChatRequest, ChatTarget, Request, Response};
 use serde_json::Value;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Args, Clone, Copy)]
@@ -92,10 +92,9 @@ pub(crate) enum ChatOp {
 pub(crate) async fn run(
     op: ChatOp,
     pane: Option<PaneId>,
-    socket: &Path,
+    client: Client,
     json: bool,
 ) -> anyhow::Result<()> {
-    let client = Client::connect(socket).await?;
     let request = match op {
         ChatOp::List { workspace } => ChatRequest::List { workspace },
         ChatOp::New { agent, cwd, .. } => ChatRequest::New {

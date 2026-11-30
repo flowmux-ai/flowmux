@@ -1354,7 +1354,8 @@ impl Request {
             | Self::SurfaceCreate { .. }
             | Self::SurfaceFocus { .. }
             | Self::SurfaceClose { .. }
-            | Self::BrowserOpen { .. } => true,
+            | Self::BrowserOpen { .. }
+            | Self::Chat { .. } => true,
             Self::BrowserNavigate { .. }
             | Self::BrowserBack { .. }
             | Self::BrowserForward { .. }
@@ -2257,6 +2258,8 @@ mod tests {
                 text: "Review the parser".into(),
             },
         });
+        // An agent the Agent Host runs sends it through the Host to its GUI.
+        assert!(request.supports_agent_context());
         let Request::Chat {
             request: ChatRequest::Send { target, text },
         } = request
