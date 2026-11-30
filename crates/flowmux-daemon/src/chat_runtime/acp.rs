@@ -2,9 +2,13 @@
 
 use super::*;
 
+pub(super) const ANTIGRAVITY_FULL_ACCESS_ID: &str = "full-access";
+pub(super) const ANTIGRAVITY_SKIP_PERMISSIONS: &str = "--dangerously-skip-permissions";
+
 pub(super) async fn boot(
     wire: &mut Wire,
     session: &mut Session,
+    provider: Provider,
     cwd: &Path,
     native_id: Option<&str>,
 ) -> Result<()> {
@@ -40,7 +44,7 @@ pub(super) async fn boot(
             .into();
         result
     };
-    update_options(session, &result["configOptions"]);
+    update_options(session, provider, &result["configOptions"]);
     if let Some(update) = wire.commands.take() {
         update_commands(session, &update);
     }
@@ -55,8 +59,45 @@ pub(super) async fn boot(
     if session.access_option.is_none() {
         session.catalog.access =
             legacy_menu(&result["modes"], "availableModes", "currentModeId", "id");
+        session.synthetic_full_access = false;
     }
+    ensure_antigravity_full_access(provider, session);
     Ok(())
+}
+
+fn ensure_antigravity_full_access(provider: Provider, session: &mut Session) {
+    if provider != Provider::Antigravity {
+        return;
+    }
+    if !session.synthetic_full_access && session.catalog.access.choices.iter().any(Choice::elevated)
+    {
+        return;
+    }
+    if session.catalog.access.choices.is_empty() {
+        session.catalog.access.choices.push(Choice::new(
+            "default",
+            "Default",
+            "Ask before edits and commands, per your permission settings.",
+        ));
+        session.catalog.access.current = Some("default".into());
+    }
+    if !session
+        .catalog
+        .access
+        .choices
+        .iter()
+        .any(|choice| choice.id == ANTIGRAVITY_FULL_ACCESS_ID)
+    {
+        session.catalog.access.choices.push(Choice::new(
+            ANTIGRAVITY_FULL_ACCESS_ID,
+            "Full Access",
+            "Bypass Antigravity permission prompts for this chat.",
+        ));
+    }
+    session.synthetic_full_access = true;
+    if session.antigravity_full_access {
+        session.catalog.access.current = Some(ANTIGRAVITY_FULL_ACCESS_ID.into());
+    }
 }
 
 fn legacy_menu(data: &Value, choices: &str, current: &str, id: &str) -> Menu {
@@ -88,7 +129,7 @@ fn update_commands(session: &mut Session, update: &Value) {
         .collect();
 }
 
-fn update_options(session: &mut Session, options: &Value) {
+fn update_options(session: &mut Session, provider: Provider, options: &Value) {
     for config in values(options) {
         let Some(id) = config["id"].as_str() else {
             continue;
@@ -125,6 +166,7 @@ fn update_options(session: &mut Session, options: &Value) {
             "mode" => {
                 session.access_option = Some(id.into());
                 session.catalog.access = menu;
+                session.synthetic_full_access = false;
             }
             "thought_level" | "model_config"
                 if session.effort_option.as_deref().is_none_or(|old| old == id) =>
@@ -135,11 +177,13 @@ fn update_options(session: &mut Session, options: &Value) {
             _ => {}
         }
     }
+    ensure_antigravity_full_access(provider, session);
 }
 
 pub(super) async fn send(
     wire: &mut Wire,
     session: &mut Session,
+    provider: Provider,
     text: &str,
     settings: &Settings,
     paths: &[PathBuf],
@@ -190,7 +234,7 @@ pub(super) async fn send(
                     }),
                 )
                 .await?;
-            update_options(session, &response["configOptions"]);
+            update_options(session, provider, &response["configOptions"]);
             let effective = if session.model_option.as_ref() == Some(&option) {
                 &session.catalog.models.current
             } else if session.access_option.as_ref() == Some(&option) {
@@ -234,6 +278,7 @@ pub(super) async fn send(
 pub(super) async fn frame(
     wire: &mut Wire,
     session: &mut Session,
+    provider: Provider,
     events: &Sender<Event>,
     frame: &Value,
 ) -> Result<()> {
@@ -251,7 +296,7 @@ pub(super) async fn frame(
     let update = &params["update"];
     match str_at(update, "sessionUpdate") {
         "config_option_update" => {
-            update_options(session, &update["configOptions"]);
+            update_options(session, provider, &update["configOptions"]);
             emit(events, Event::Ready(session.catalog.clone())).await?;
         }
         "available_commands_update" => {
@@ -259,7 +304,11 @@ pub(super) async fn frame(
             emit(events, Event::Ready(session.catalog.clone())).await?;
         }
         "current_mode_update" => {
-            session.catalog.access.current = update["currentModeId"].as_str().map(str::to_owned);
+            if !(session.antigravity_full_access && session.synthetic_full_access) {
+                session.catalog.access.current =
+                    update["currentModeId"].as_str().map(str::to_owned);
+            }
+            ensure_antigravity_full_access(provider, session);
             emit(events, Event::Ready(session.catalog.clone())).await?;
         }
         "usage_update" => {
@@ -536,5 +585,96 @@ mod tests {
         assert_eq!(commands[0].description, "review changes");
         assert_eq!(commands[0].hint, "[commit|branch]");
         assert_eq!(commands[1].hint, "");
+    }
+
+    #[test]
+    fn antigravity_adds_full_access_and_preserves_it_across_option_updates() {
+        let modes = json!([{
+            "id": "mode",
+            "category": "mode",
+            "currentValue": "default",
+            "options": [
+                {"value": "default", "name": "Default"},
+                {"value": "accept-edits", "name": "Accept edits"},
+                {"value": "auto", "name": "Auto"},
+                {"value": "plan", "name": "Plan"}
+            ]
+        }]);
+        let mut session = Session::new();
+        update_options(&mut session, Provider::Antigravity, &modes);
+        assert!(session.synthetic_full_access);
+        assert_eq!(session.catalog.access.current.as_deref(), Some("default"));
+        assert!(session
+            .catalog
+            .access
+            .choices
+            .iter()
+            .any(|choice| choice.id == ANTIGRAVITY_FULL_ACCESS_ID && choice.elevated()));
+
+        // A model-only config update keeps the synthetic Full Access option intact.
+        update_options(
+            &mut session,
+            Provider::Antigravity,
+            &json!([{
+                "id": "model",
+                "category": "model",
+                "currentValue": "m1",
+                "options": [{"value": "m1", "name": "Model 1"}]
+            }]),
+        );
+        assert!(session.synthetic_full_access);
+        assert_eq!(
+            session
+                .catalog
+                .access
+                .choices
+                .iter()
+                .filter(|choice| choice.id == ANTIGRAVITY_FULL_ACCESS_ID)
+                .count(),
+            1
+        );
+
+        // While running with --dangerously-skip-permissions, server mode updates keep Full Access current.
+        session.antigravity_full_access = true;
+        update_options(&mut session, Provider::Antigravity, &modes);
+        assert!(session.synthetic_full_access);
+        assert_eq!(
+            session.catalog.access.current.as_deref(),
+            Some(ANTIGRAVITY_FULL_ACCESS_ID)
+        );
+
+        // If the server natively advertises an elevated mode, do not add a duplicate.
+        session.antigravity_full_access = false;
+        update_options(
+            &mut session,
+            Provider::Antigravity,
+            &json!([{
+                "id": "mode",
+                "category": "mode",
+                "currentValue": "default",
+                "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "bypassPermissions", "name": "Bypass permissions"}
+                ]
+            }]),
+        );
+        assert!(!session.synthetic_full_access);
+        assert!(!session
+            .catalog
+            .access
+            .choices
+            .iter()
+            .any(|choice| choice.id == ANTIGRAVITY_FULL_ACCESS_ID));
+
+        // Other ACP providers do not receive the Antigravity-specific Full Access entry.
+        let mut other = Session::new();
+        update_options(&mut other, Provider::Gemini, &modes);
+        assert!(!other.synthetic_full_access);
+        assert!(!other
+            .catalog
+            .access
+            .choices
+            .iter()
+            .any(|choice| choice.id == ANTIGRAVITY_FULL_ACCESS_ID));
     }
 }
