@@ -277,6 +277,8 @@ pub(super) async fn steer(
     let Some(turn_id) = turn.remote_id.as_deref() else {
         return Ok(());
     };
+    // A review runs in a thread of its own, which its turn belongs to.
+    let thread = turn.review_thread.as_deref().unwrap_or(thread);
     let request = wire
         .request(
             "turn/steer",
@@ -297,6 +299,7 @@ pub(super) async fn interrupt(wire: &mut Wire, thread: &str, turn: &mut Turn) ->
         .as_ref()
         .filter(|_| turn.interrupt_request.is_none())
     {
+        let thread = turn.review_thread.as_deref().unwrap_or(thread);
         turn.interrupt_request = Some(
             wire.request(
                 "turn/interrupt",

@@ -136,6 +136,10 @@ impl Find {
     }
 
     fn close(&self) {
+        // A find of newly arrived text still waiting would paint the matches again.
+        if let Some(pending) = self.refresh.take() {
+            pending.remove();
+        }
         self.clear();
         self.bar.set_visible(false);
         if let Some(view) = self.view.upgrade() {
@@ -156,6 +160,9 @@ impl Find {
         let pending = glib::timeout_add_local_once(Duration::from_millis(300), move || {
             let Some(find) = weak.upgrade() else { return };
             find.refresh.set(None);
+            if !find.bar.is_visible() {
+                return;
+            }
             let Some(view) = find.view.upgrade() else {
                 return;
             };

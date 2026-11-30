@@ -39,7 +39,12 @@ pub(super) fn classify(src: &str, base: &Path) -> Option<Source> {
     if src.is_empty() || src.contains("://") && !src.starts_with("file://") {
         return None;
     }
-    let path = Path::new(src.strip_prefix("file://").unwrap_or(src));
+    // A file URI is percent-encoded, such as `file:///tmp/my%20shot.png`.
+    let path = if src.starts_with("file://") {
+        gtk::gio::File::for_uri(src).path()?
+    } else {
+        Path::new(src).to_path_buf()
+    };
     let path = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -312,6 +317,10 @@ mod tests {
         assert_eq!(
             classify("file:///tmp/clip.webm", base),
             Some(Source::Video("/tmp/clip.webm".into()))
+        );
+        assert_eq!(
+            classify("file:///tmp/my%20shot.png", base),
+            Some(Source::Image("/tmp/my shot.png".into()))
         );
         assert_eq!(
             classify("https://x.dev/a.png", base),

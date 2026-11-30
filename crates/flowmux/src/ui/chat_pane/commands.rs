@@ -198,12 +198,16 @@ impl Menu {
     }
 
     pub fn show(&self, entries: Vec<Entry>, query: &str) {
-        self.title
-            .set_label(&if entries.first().is_some_and(Entry::is_path) {
-                "Files".to_owned()
-            } else {
-                format!("{} commands", self.agent)
-            });
+        let peers = entries.iter().any(|entry| entry.owner == Owner::Peer);
+        let files = entries
+            .iter()
+            .any(|entry| matches!(entry.owner, Owner::File | Owner::Folder));
+        self.title.set_label(&match (peers, files) {
+            (true, true) => "Agents and files".to_owned(),
+            (true, false) => "Open agents".to_owned(),
+            _ if entries.first().is_some_and(Entry::is_path) => "Files".to_owned(),
+            _ => format!("{} commands", self.agent),
+        });
         self.list.remove_all();
         for entry in &entries {
             self.list.append(&row(entry, query, &self.agent));

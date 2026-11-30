@@ -476,13 +476,14 @@ pub(super) async fn frame(
                         "diff" => {
                             let path = str_at(content, "path");
                             if !path.is_empty() {
-                                let diff = clip(
-                                    &super::line_diff(
-                                        str_at(content, "oldText"),
-                                        str_at(content, "newText"),
-                                    ),
-                                    8192,
-                                );
+                                let new = str_at(content, "newText");
+                                // No old text: the agent made the file.
+                                let diff = if content["oldText"].is_null() {
+                                    super::created_diff(new)
+                                } else {
+                                    super::line_diff(str_at(content, "oldText"), new)
+                                };
+                                let diff = clip(&diff, 8192);
                                 let change = Change {
                                     path: path.into(),
                                     diff,

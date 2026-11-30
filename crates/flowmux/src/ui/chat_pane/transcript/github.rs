@@ -74,7 +74,8 @@ pub(super) fn opened_pull_requests(detail: &str) -> Vec<Reference> {
 }
 
 enum Known {
-    Pending,
+    /// Asked; each caller waiting for the answer.
+    Pending(Vec<Box<dyn FnOnce(String)>>),
     Ready(String),
     Unavailable,
 }
@@ -92,11 +93,16 @@ pub(super) fn describe(
 ) -> Option<String> {
     let asked = KNOWN.with(|known| {
         let mut known = known.borrow_mut();
-        match known.get(reference) {
+        match known.get_mut(reference) {
             Some(Known::Ready(text)) => Err(Some(text.clone())),
-            Some(Known::Pending | Known::Unavailable) => Err(None),
+            // A reference shown twice while `gh` answers is described in both places.
+            Some(Known::Pending(waiting)) => {
+                waiting.push(Box::new(ready));
+                Err(None)
+            }
+            Some(Known::Unavailable) => Err(None),
             None => {
-                known.insert(reference.clone(), Known::Pending);
+                known.insert(reference.clone(), Known::Pending(vec![Box::new(ready)]));
                 Ok(())
             }
         }
@@ -111,14 +117,16 @@ pub(super) fn describe(
             .await
             .ok()
             .flatten();
-        KNOWN.with(|known| {
+        let waiting = KNOWN.with(|known| {
             known.borrow_mut().insert(
                 reference,
                 fetched.clone().map_or(Known::Unavailable, Known::Ready),
             )
         });
-        if let Some(text) = fetched {
-            ready(text);
+        if let (Some(text), Some(Known::Pending(waiting))) = (fetched, waiting) {
+            for ready in waiting {
+                ready(text.clone());
+            }
         }
     });
     None
