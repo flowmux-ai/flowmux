@@ -2451,6 +2451,27 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         panel.status.text(),
         "Only Claude and Codex sessions open as a chat."
     );
+    // A session listed from another agent home stays out of a chat, which could not find it.
+    controller
+        .dispatch(GtkCommand::SessionPanel(
+            crate::ui::session_panel::SessionPanelAction::OpenAsChat {
+                session: flowmux_state::session_history::HistorySession {
+                    agent: flowmux_state::session_history::SessionAgent::Claude,
+                    id: "2f0c5c58-6f2e-4c8e-9a51-6f0f3b1d2a10".into(),
+                    title: String::new(),
+                    summary: String::new(),
+                    cwd: root.to_path_buf(),
+                    modified: std::time::SystemTime::now(),
+                    path: root.join("other-home/session.jsonl"),
+                },
+                generation,
+            },
+        ))
+        .await;
+    assert_eq!(
+        panel.status.text(),
+        "This session belongs to another agent home. Resume it in a terminal instead."
+    );
     println!("MACOS_CHAT_OPEN_AS_CHAT_OK");
 
     // A handed-off conversation opens in another agent's chat, in its message for review.

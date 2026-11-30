@@ -186,7 +186,12 @@ fn heading(shown: &AgentView, row: &WorkRow) {
         status.push(format!("{} tokens", token_label(agent.tokens)));
     }
     shown.heading.set_subtitle(&status.join(" · "));
-    let stoppable = row.work.running && row.work.agent.as_ref().is_some_and(|a| a.background);
+    let stoppable = row.work.running
+        && row
+            .work
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.background || a.stoppable);
     if !stoppable {
         shown.stop.set_sensitive(true);
         shown.stop.set_label("Stop agent");

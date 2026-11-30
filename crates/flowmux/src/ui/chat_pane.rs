@@ -45,42 +45,60 @@ pub(crate) struct ChatPeer {
     pub label: String,
 }
 
-/// Names each agent `(surface, agent name, label)` for mentions: its agent's name in lower
-/// case, numbered when several agents share it.
+/// Lists each agent `(surface, agent name, label)` for mentions under its agent's name in lower
+/// case; [`name_peers`] then numbers the agents that share one.
 pub(crate) fn peers(agents: Vec<(SurfaceId, String, String)>) -> Vec<ChatPeer> {
-    let base = |agent: &str| -> String {
-        let name: String = agent
-            .to_lowercase()
-            .chars()
-            .map(|c| if c.is_alphanumeric() { c } else { '-' })
-            .collect();
-        let name = name.trim_matches('-').to_owned();
-        if name.is_empty() {
-            "agent".into()
-        } else {
-            name
-        }
-    };
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let shared: Vec<String> = agents.iter().map(|(_, agent, _)| base(agent)).collect();
     agents
         .into_iter()
-        .zip(&shared)
-        .map(|((surface, _, label), name)| {
-            let count = seen.entry(name.clone()).or_default();
-            *count += 1;
-            let numbered = shared.iter().filter(|other| *other == name).count() > 1;
+        .map(|(surface, agent, label)| {
+            let name: String = agent
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { '-' })
+                .collect();
+            let name = name.trim_matches('-');
             ChatPeer {
                 surface,
-                name: if numbered {
-                    format!("{name}-{count}")
-                } else {
-                    name.clone()
-                },
+                name: if name.is_empty() { "agent" } else { name }.into(),
                 label,
             }
         })
         .collect()
+}
+
+/// Numbers the agents of `fresh` that share a name. An agent listed before keeps the name it
+/// had, so a mention typed then still reaches it after another agent closes.
+fn name_peers(mut fresh: Vec<ChatPeer>, previous: &[ChatPeer]) -> Vec<ChatPeer> {
+    let bases: Vec<String> = fresh.iter().map(|peer| peer.name.clone()).collect();
+    let mut names: Vec<Option<String>> = fresh
+        .iter()
+        .map(|peer| {
+            previous
+                .iter()
+                .find(|old| old.surface == peer.surface)
+                .map(|old| old.name.clone())
+        })
+        .collect();
+    for (at, base) in bases.iter().enumerate() {
+        if names[at].is_some() {
+            continue;
+        }
+        let taken = |name: &str| names.iter().flatten().any(|taken| taken == name);
+        let shared = bases.iter().filter(|other| *other == base).count() > 1;
+        let name = if !shared && !taken(base) {
+            base.clone()
+        } else {
+            (1..)
+                .map(|number| format!("{base}-{number}"))
+                .find(|name| !taken(name))
+                .unwrap()
+        };
+        names[at] = Some(name);
+    }
+    for (peer, name) in fresh.iter_mut().zip(names) {
+        peer.name = name.unwrap_or_default();
+    }
+    fresh
 }
 
 /// What a mentioned agent receives: the message, who sent it, and how to answer.
@@ -1366,6 +1384,11 @@ impl ChatPane {
     /// Ends the chat's agent as its tab closes: now when no turn runs, or once the running
     /// turn ends. A closed tab's chat then no longer counts toward the running chats.
     pub(crate) fn end_with_tab(&self) {
+        // A draft typed just before closing is saved now rather than after the tab is gone.
+        if let Some(save) = self.ui.draft_save.take() {
+            save.remove();
+            self.ui.save_draft();
+        }
         if let Some(channel) = self.ui.commands.borrow().as_ref() {
             let _ = channel.try_send(Input::EndAfterTurn);
         }
@@ -1806,8 +1829,9 @@ impl ChatUi {
         self.connecting.set(true);
         self.status.set_label("Connecting…");
         self.notice.set_visible(false);
+        // A fork's source stays until the copy has its own session, so a failed start retries it.
         let fork = FORKS
-            .with(|forks| forks.borrow_mut().remove(&self.history_id))
+            .with(|forks| forks.borrow().get(&self.history_id).cloned())
             .unwrap_or_default();
         let (tx, events) = runtime::hosted(
             runtime,
@@ -2955,9 +2979,10 @@ impl ChatUi {
             for peer in mentioned {
                 let Some(sent) = (self.send_to_peer_cb)(peer.surface, prompt.clone()) else {
                     self.show_notice("Could not reach the window to send the message.");
-                    continue;
+                    return;
                 };
                 let weak = Rc::downgrade(self);
+                let message = message.clone();
                 glib::spawn_future_local(async move {
                     let result = sent
                         .await
@@ -2965,7 +2990,13 @@ impl ChatUi {
                     if let Some(ui) = weak.upgrade() {
                         ui.show_notice(&match result {
                             Ok(()) => format!("Sent to @{}.", peer.name),
-                            Err(error) => format!("Could not send to @{}: {error}", peer.name),
+                            Err(error) => {
+                                // An undelivered message returns to an empty composer.
+                                if ui.message().text.trim().is_empty() {
+                                    ui.set_message(&message);
+                                }
+                                format!("Could not send to @{}: {error}", peer.name)
+                            }
                         });
                     }
                 });
@@ -2990,7 +3021,8 @@ impl ChatUi {
             if let Some(ui) = weak.upgrade() {
                 ui.listing_peers.set(false);
                 ui.peers_listed.set(Some(std::time::Instant::now()));
-                *ui.peers.borrow_mut() = Rc::new(peers);
+                let named = name_peers(peers, &ui.peers.borrow());
+                *ui.peers.borrow_mut() = Rc::new(named);
                 ui.update_menu();
             }
             listed();
@@ -3584,7 +3616,10 @@ impl ChatUi {
                 // Messages carried over from the conversation this one replaced.
                 self.send_next_queued();
             }
-            Event::Session(native_id) => *self.native_id.borrow_mut() = Some(native_id),
+            Event::Session(native_id) => {
+                FORKS.with(|forks| forks.borrow_mut().remove(&self.history_id));
+                *self.native_id.borrow_mut() = Some(native_id);
+            }
             Event::SettingsApplied(settings) => {
                 self.last_message.borrow_mut().take();
                 if !self.stopping.get() && !self.transcript.has_pending_input() {
@@ -4265,11 +4300,21 @@ mod peer_tests {
     #[test]
     fn agents_sharing_a_name_are_numbered_for_mentions() {
         let agent = |name: &str| (SurfaceId::new(), name.to_owned(), format!("{name} · tab"));
-        let names: Vec<String> = peers(vec![agent("Codex"), agent("Claude Code"), agent("Codex")])
-            .into_iter()
-            .map(|peer| peer.name)
-            .collect();
-        assert_eq!(names, ["codex-1", "claude-code", "codex-2"]);
+        let names = |peers: &[ChatPeer]| -> Vec<String> {
+            peers.iter().map(|peer| peer.name.clone()).collect()
+        };
+        let (first, second) = (agent("Codex"), agent("Codex"));
+        let listed = name_peers(
+            peers(vec![first.clone(), agent("Claude Code"), second.clone()]),
+            &[],
+        );
+        assert_eq!(names(&listed), ["codex-1", "claude-code", "codex-2"]);
+        // The second Codex keeps its name once the first closes, and a new one takes the free
+        // number.
+        let relisted = name_peers(peers(vec![second.clone()]), &listed);
+        assert_eq!(names(&relisted), ["codex-2"]);
+        let relisted = name_peers(peers(vec![second, agent("Codex")]), &relisted);
+        assert_eq!(names(&relisted), ["codex-2", "codex-1"]);
         let chat = SurfaceId::new();
         let message = peer_message("Review the parser", "Claude", chat);
         assert!(message.starts_with("Review the parser\n\n— Sent from a Claude chat"));

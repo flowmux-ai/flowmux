@@ -495,7 +495,7 @@ pub(super) async fn frame(
                             Event::Text {
                                 id: format!("{}:{index}", str_at(message, "id")),
                                 kind,
-                                text: clip(text, MAX_DETAIL),
+                                text: clip(text, MAX_ANSWER),
                                 append: false,
                                 parent: None,
                             },
@@ -559,7 +559,7 @@ pub(super) async fn frame(
                 {
                     let source = &image["source"];
                     if let Some(path) =
-                        images::save(str_at(source, "data"), str_at(source, "media_type"))
+                        images::save(turn, str_at(source, "data"), str_at(source, "media_type"))
                     {
                         images::show(turn, events, format!("image:{id}:{index}"), &title, &path)
                             .await?;
@@ -737,10 +737,20 @@ fn edit_diff(tool: &str, input: &Value) -> String {
         "MultiEdit" => values(&input["edits"])
             .map(|edit| super::line_diff(str_at(edit, "old_string"), str_at(edit, "new_string")))
             .collect(),
-        "Write" => super::line_diff(
-            &existing_text(str_at(input, "file_path")).unwrap_or_default(),
-            str_at(input, "content"),
-        ),
+        "Write" => {
+            let path = str_at(input, "file_path");
+            let content = str_at(input, "content");
+            match existing_text(path) {
+                Some(before) => super::line_diff(&before, content),
+                // A file too large or not text to compare is not a new one: its diff is marked
+                // cut short, so undoing it is refused rather than removing the file.
+                None if !path.is_empty() && std::path::Path::new(path).exists() => format!(
+                    "{}\n… (truncated)",
+                    super::line_diff("", content).trim_end()
+                ),
+                None => super::line_diff("", content),
+            }
+        }
         _ => String::new(),
     }
 }
@@ -971,7 +981,7 @@ async fn subagent(
                             Event::Text {
                                 id: format!("{parent}:{message}:{index}"),
                                 kind: TextKind::Answer,
-                                text: clip(str_at(block, "text"), MAX_DETAIL),
+                                text: clip(str_at(block, "text"), MAX_ANSWER),
                                 append: false,
                                 parent: Some(parent.to_owned()),
                             },
@@ -1518,6 +1528,10 @@ mod tests {
         std::fs::write(&path, "one\ntwo\nthree").unwrap();
         let write = json!({"file_path": path, "content":"one\n2\nthree"});
         assert_eq!(edit_diff("Write", &write), "@@\n one\n-two\n+2\n three\n");
+        // One that cannot be compared is not shown as a new file.
+        std::fs::write(&path, vec![0xff; 16]).unwrap();
+        let write = json!({"file_path": path, "content":"new"});
+        assert_eq!(edit_diff("Write", &write), "@@\n+new\n… (truncated)");
         // A one-line change inside a larger replaced string counts as one line.
         let edit = json!({"old_string":"a\nb\nc\nd","new_string":"a\nB\nc\nd"});
         assert_eq!(edit_diff("Edit", &edit), "@@\n a\n-b\n+B\n c\n d\n");
