@@ -21,7 +21,7 @@
 //! ```json
 //! {
 //!   "keybindings": {
-//!     "split-right": ["<Ctrl><Alt>o"],
+//!     "split-right": ["<Ctrl><Alt>p"],
 //!     "next-workspace": []
 //!   }
 //! }
@@ -88,6 +88,8 @@ pub enum ActionId {
     OpenTig,
     /// Open the rename dialog for the active workspace.
     RenameActiveWorkspace,
+    /// Toggle the AgentOffice view.
+    ToggleAgentOffice,
 }
 
 impl ActionId {
@@ -133,6 +135,7 @@ impl ActionId {
             Self::OpenDiffReview => "open-diff-review",
             Self::OpenTig => "open-tig",
             Self::RenameActiveWorkspace => "rename-active-workspace",
+            Self::ToggleAgentOffice => "toggle-agent-office",
         }
     }
 
@@ -179,6 +182,7 @@ impl ActionId {
             Self::OpenDiffReview => "Toggle Code Review",
             Self::OpenTig => "Open tig",
             Self::RenameActiveWorkspace => "Rename workspace",
+            Self::ToggleAgentOffice => "Toggle AgentOffice",
         }
     }
 
@@ -230,6 +234,7 @@ impl ActionId {
             // New defaults go last. GTK fires the first registered action
             // for a duplicated accel, so existing overrides keep their chord.
             Self::RenameActiveWorkspace,
+            Self::ToggleAgentOffice,
         ]
     }
 
@@ -293,6 +298,7 @@ const DEFAULTS: &[(ActionId, &[&str])] = &[
     (ActionId::OpenDiffReview, &["<Ctrl><Alt>e"]),
     (ActionId::OpenTig, &["<Ctrl><Alt>g"]),
     (ActionId::RenameActiveWorkspace, &["<Ctrl><Alt>r"]),
+    (ActionId::ToggleAgentOffice, &["<Ctrl><Alt>o"]),
 ];
 
 /// macOS uses Command for most app actions. Workspace cycling keeps Control
@@ -340,6 +346,7 @@ const DEFAULTS: &[(ActionId, &[&str])] = &[
     (ActionId::OpenDiffReview, &["<Ctrl><Alt>e"]),
     (ActionId::OpenTig, &["<Meta><Alt>g"]),
     (ActionId::RenameActiveWorkspace, &["<Ctrl><Alt>r"]),
+    (ActionId::ToggleAgentOffice, &["<Ctrl><Alt>o"]),
 ];
 
 /// Built-in default accelerators. The first install path reads this and

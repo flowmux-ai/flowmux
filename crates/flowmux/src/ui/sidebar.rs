@@ -510,7 +510,7 @@ impl Sidebar {
         office_btn.add_css_class("flat");
         office_btn.add_css_class("flowmux-sidebar-options");
         office_btn.set_widget_name("flowmux-agent-office-button");
-        office_btn.set_tooltip_text(Some("AgentOffice"));
+        office_btn.set_tooltip_text(Some("AgentOffice (Ctrl+Alt+O)"));
         office_btn.update_property(&[gtk::accessible::Property::Label("AgentOffice")]);
         let office_bridge = bridge.clone();
         office_btn.connect_clicked(move |_| {
@@ -3807,7 +3807,10 @@ mod tests {
             office.next_sibling().as_ref(),
             Some(sidebar.agent_sort_button.upcast_ref())
         );
-        assert_eq!(office.tooltip_text().as_deref(), Some("AgentOffice"));
+        assert_eq!(
+            office.tooltip_text().as_deref(),
+            Some("AgentOffice (Ctrl+Alt+O)")
+        );
         let scroll = descendant_widgets(&sidebar.root)
             .into_iter()
             .find(|widget| widget.widget_name() == "flowmux-footer-actions-scroll")

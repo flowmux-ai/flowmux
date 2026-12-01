@@ -538,6 +538,14 @@ pub(crate) fn install_actions_for_window(
             })
             .build()
     };
+    let toggle_agent_office = {
+        let bridge = bridge.clone();
+        gtk::gio::ActionEntry::builder("toggle-agent-office")
+            .activate(move |_, _, _| {
+                let _ = bridge.tx.try_send(GtkCommand::ToggleAgentOffice);
+            })
+            .build()
+    };
     let usage_popover_focus = Rc::new(UsagePopoverFocus::default());
     install_usage_popover_accel_capture(window, &usage_button, usage_popover_focus.clone());
     let toggle_usage_popover = make_toggle_usage_popover_action(usage_button, usage_popover_focus);
@@ -586,6 +594,7 @@ pub(crate) fn install_actions_for_window(
         toggle_worktree_panel,
         toggle_file_browser,
         toggle_usage_popover,
+        toggle_agent_office,
     ]);
 }
 

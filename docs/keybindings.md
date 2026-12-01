@@ -30,6 +30,7 @@ and paste, they can be changed under Options → Keybindings. Action names are t
 | toggle-session-flow | Ctrl+Alt+B | Ctrl+Alt+B |
 | open-diff-review | Ctrl+Alt+E | Ctrl+Alt+E |
 | open-tig | Ctrl+Alt+G | Cmd+Alt+G |
+| toggle-agent-office | Ctrl+Alt+O | Ctrl+Alt+O |
 
 **Ctrl+Alt+R** renames the active workspace even while a terminal has focus,
 so terminal programs do not receive that chord. In terminal Emacs, press
