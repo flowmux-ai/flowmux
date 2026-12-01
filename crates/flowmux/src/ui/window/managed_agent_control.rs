@@ -413,7 +413,9 @@ fn close_workspace_with_agents_dialog(
     dialog.add_response("stop", stop);
     dialog.add_response("keep", "Keep running");
     dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
-    dialog.set_default_response(Some("keep"));
+    // Agents left running show in Agents. A kept chat only gets a mark in Agent sessions, so
+    // Enter neither keeps chats running unseen nor ends their turns.
+    dialog.set_default_response(Some(if agents == 0 { "cancel" } else { "keep" }));
     dialog.set_close_response("cancel");
     dialog
 }
@@ -429,7 +431,8 @@ fn close_chat_tab_dialog(title: &str) -> adw::AlertDialog {
     dialog.add_response("stop", "Terminate agent");
     dialog.add_response("keep", "Keep running");
     dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
-    dialog.set_default_response(Some("keep"));
+    // Enter neither leaves the chat running unseen nor ends its turn.
+    dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
     dialog
 }
@@ -582,7 +585,7 @@ mod tests {
                         "{}",
                         dialog.body()
                     );
-                    assert_eq!(dialog.default_response().as_deref(), Some("keep"));
+                    assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
                     assert_eq!(dialog.close_response(), "cancel");
                     dialog.emit_by_name::<()>("response", &[&response]);
                     dialog.close();
@@ -712,7 +715,7 @@ mod tests {
             "{}",
             dialog.body()
         );
-        assert_eq!(dialog.default_response().as_deref(), Some("keep"));
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
         dialog.emit_by_name::<()>("response", &[&"keep"]);
         dialog.close();
         assert!(asked.await.unwrap());
@@ -755,6 +758,19 @@ mod tests {
             "has 2 running agents. Keep them running and reopen them later from Agent sessions"
         ));
         assert!(body(1, 1).contains("reopen agents from Agents and chats from Agent sessions"));
+        // Enter keeps agents, which Agents lists, but not chats alone.
+        let default = |agents, chats| {
+            close_workspace_with_agents_dialog("ws", agents, chats)
+                .default_response()
+                .map(|response| response.to_string())
+        };
+        assert_eq!(default(1, 0).as_deref(), Some("keep"));
+        assert_eq!(default(1, 1).as_deref(), Some("keep"));
+        assert_eq!(default(0, 2).as_deref(), Some("cancel"));
+        assert_eq!(
+            close_chat_tab_dialog("chat").default_response().as_deref(),
+            Some("cancel")
+        );
     }
 
     #[gtk::test]
