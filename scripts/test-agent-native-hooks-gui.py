@@ -95,8 +95,9 @@ GLib.MainLoop().run()
                           and node.get_role() == Atspi.Role.LABEL
                           and node.get_state_set().contains(Atspi.StateType.SHOWING)), None)
             if title:
-                parent = title.get_parent()
-                return [parent.get_child_at_index(i).get_name() for i in range(parent.get_child_count())]
+                # The title shares a heading with the provider logo; the summary sits below it.
+                text = title.get_parent().get_parent()
+                return [text.get_child_at_index(i).get_name() for i in range(text.get_child_count())]
             return []
 
         def action(label):
