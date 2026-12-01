@@ -5322,7 +5322,8 @@ mod tests {
         let pane = GhosttyPane::spawn(
             PaneId::new(),
             SurfaceId::new(),
-            vec!["/bin/sh".into()],
+            // A shell prompt would generate its own refresh independently of the feed below.
+            vec!["/bin/sleep".into(), "30".into()],
             None,
             Vec::new(),
             5_000,
@@ -5333,13 +5334,19 @@ mod tests {
         calls.set(0);
 
         pane.widget.feed(b"codex working\n");
-        gtk::glib::timeout_future(std::time::Duration::from_millis(150)).await;
+        for _ in 0..20 {
+            if calls.get() > 0 {
+                break;
+            }
+            gtk::glib::timeout_future(Duration::from_millis(50)).await;
+        }
 
         assert_eq!(
             calls.get(),
             1,
             "hidden parsed output must refresh Agent state"
         );
+        assert!(pane.screen_text().unwrap().contains("codex working"));
         calls.set(0);
         let window = gtk::Window::new();
         window.set_child(Some(&pane.container));
