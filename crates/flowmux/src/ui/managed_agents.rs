@@ -52,7 +52,8 @@ struct Row {
     stop_mode: Rc<Cell<TerminateMode>>,
     title: gtk::Label,
     summary: gtk::Label,
-    icon: gtk::Image,
+    provider_icon: gtk::Image,
+    status_icon: gtk::Image,
     spinner: gtk::Spinner,
 }
 
@@ -184,9 +185,11 @@ impl ManagedAgents {
             let working = visual == AgentStatus::Working && agent.state == ProcessState::Running;
             row.spinner.set_spinning(working);
             row.spinner.set_visible(working);
-            row.icon.set_visible(!working);
-            row.icon
+            row.status_icon.set_visible(!working);
+            row.status_icon
                 .set_icon_name(Some(crate::ui::agent_status_icon_name(visual, seen)));
+            row.provider_icon
+                .set_icon_name(Some(crate::builtin_icons::agent_icon_name(&agent.provider)));
             row.title
                 .set_label(&format!("{} · {}", agent.provider, agent.label));
             let location = if !snapshot.available {
@@ -325,11 +328,13 @@ impl Row {
         spinner.update_property(&[gtk::accessible::Property::Label("Agent working")]);
         spinner.set_visible(false);
         content.append(&spinner);
-        let icon = gtk::Image::new();
-        icon.set_pixel_size(12);
-        content.append(&icon);
+        let status_icon = gtk::Image::new();
+        status_icon.set_pixel_size(12);
+        content.append(&status_icon);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
         text.set_hexpand(true);
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let provider_icon = crate::ui::agent_icon(&agent.provider);
         let title = gtk::Label::new(None);
         title.add_css_class("caption-heading");
         let summary = gtk::Label::new(None);
@@ -338,8 +343,11 @@ impl Row {
             label.set_xalign(0.0);
             label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             label.set_max_width_chars(40);
-            text.append(label);
         }
+        heading.append(&provider_icon);
+        heading.append(&title);
+        text.append(&heading);
+        text.append(&summary);
         content.append(&text);
         button.set_child(Some(&content));
         // The row itself is the drag source; a click still opens the agent.
@@ -400,7 +408,8 @@ impl Row {
             stop_mode,
             title,
             summary,
-            icon,
+            provider_icon,
+            status_icon,
             spinner,
         }
     }
@@ -489,6 +498,19 @@ mod tests {
             .downcast::<gtk::Spinner>()
             .expect("managed Working must animate like other Agents rows");
         assert!(spinner.is_spinning() && spinner.get_visible());
+        {
+            let rows = list.rows.borrow();
+            let row = &rows[&key];
+            assert_eq!(
+                row.title.prev_sibling(),
+                Some(row.provider_icon.clone().upcast())
+            );
+            assert_eq!(
+                row.provider_icon.icon_name().as_deref(),
+                Some("flowmux-agent-codex-symbolic")
+            );
+            assert!(row.provider_icon.get_visible() && !row.status_icon.get_visible());
+        }
         list.render(&snapshot, &bridge, Default::default(), |_| None);
         assert_eq!(list.rows.borrow()[&key].button, button);
         assert_eq!(content.first_child().unwrap(), spinner);
