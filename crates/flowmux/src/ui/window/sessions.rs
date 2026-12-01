@@ -694,7 +694,11 @@ impl WindowController {
                             .status
                             .set_text(&format!("{} saved chats · all projects", items.len()));
                     }
-                    panel.set_rows(items, generation);
+                    let running = controller.detached_chats().await;
+                    if panel.generation.get() != generation {
+                        return;
+                    }
+                    panel.set_rows(items, &running, generation);
                 }
                 Err(_) => panel
                     .status
@@ -792,6 +796,42 @@ impl WindowController {
                 self.open_chat_history(chat, generation).await;
             }
         }
+    }
+
+    /// Chats the Agent Host runs while no window shows them, such as ones kept running as
+    /// their tabs closed. Empty when the Host cannot tell; this never starts a Host.
+    async fn detached_chats(&self) -> std::collections::HashSet<SurfaceId> {
+        use flowmux_daemon::agent_host::chat::{Request, Response};
+        use flowmux_ipc::agent_host::{ClientRole, HostClient, HostRequest, HostResponse};
+        let Some(handle) = &self.tokio_handle else {
+            return Default::default();
+        };
+        let socket = flowmux_config::paths::agent_host_socket();
+        let detached = handle.spawn(async move {
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let client = HostClient::connect(&socket, ClientRole::Relay).await.ok()?;
+                let request = serde_json::to_value(Request::Detached).ok()?;
+                let HostResponse::Chat { response } =
+                    client.call(HostRequest::Chat { request }).await.ok()?
+                else {
+                    return None;
+                };
+                match serde_json::from_value(response).ok()? {
+                    Response::Detached(ids) => Some(ids),
+                    _ => None,
+                }
+            })
+            .await
+            .ok()
+            .flatten()
+        });
+        detached
+            .await
+            .ok()
+            .flatten()
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     fn select_chat_history(&self, chat: ChatSummary, generation: u64) {

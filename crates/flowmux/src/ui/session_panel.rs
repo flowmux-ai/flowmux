@@ -386,7 +386,13 @@ impl SessionPanel {
         self.open_chat.set_visible(!chat);
     }
 
-    pub(super) fn set_rows(&self, sessions: Vec<impl Into<SessionEntry>>, generation: u64) {
+    /// `running`: chats whose agent runs while no window shows them, marked Running.
+    pub(super) fn set_rows(
+        &self,
+        sessions: Vec<impl Into<SessionEntry>>,
+        running: &std::collections::HashSet<flowmux_core::SurfaceId>,
+        generation: u64,
+    ) {
         if generation != self.generation.get() {
             return;
         }
@@ -456,8 +462,15 @@ impl SessionPanel {
             project.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             project.set_max_width_chars(24);
             metadata.append(&project);
-            if matches!(session, SessionEntry::Chat(_)) {
+            if let SessionEntry::Chat(chat) = session {
                 metadata.append(&gtk::Label::new(Some("Chat")));
+                if running.contains(&chat.id) {
+                    let label = gtk::Label::new(Some("Running"));
+                    label.set_tooltip_text(Some(
+                        "Its agent kept running after its tab closed. Resume chat to see it.",
+                    ));
+                    metadata.append(&label);
+                }
             }
             let modified: chrono::DateTime<chrono::Local> = session.modified().into();
             metadata.append(&gtk::Label::new(Some(
@@ -526,6 +539,58 @@ mod tests {
     }
 
     #[gtk::test]
+    fn a_chat_kept_running_is_marked_running() {
+        fn labels(widget: &gtk::Widget, out: &mut Vec<String>) {
+            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                out.push(label.label().to_string());
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                labels(&next, out);
+                child = next.next_sibling();
+            }
+        }
+        let (bridge, _rx) = Bridge::new();
+        let panel = SessionPanel::new(bridge);
+        let generation = panel.clear("Loading");
+        let chat = |title: &str| {
+            SessionEntry::Chat(ChatSummary {
+                id: flowmux_core::SurfaceId::new(),
+                agent: "Claude".into(),
+                cwd: "/project".into(),
+                title: title.into(),
+                modified: std::time::SystemTime::now(),
+                native_id: None,
+            })
+        };
+        let (kept, ended) = (chat("kept"), chat("ended"));
+        let SessionEntry::Chat(summary) = &kept else {
+            unreachable!()
+        };
+        let running = std::collections::HashSet::from([summary.id]);
+        panel.set_rows(vec![kept, ended], &running, generation);
+        let shown: Vec<_> = (0..2)
+            .map(|index| {
+                let mut out = Vec::new();
+                labels(
+                    panel.list.row_at_index(index).unwrap().upcast_ref(),
+                    &mut out,
+                );
+                out
+            })
+            .collect();
+        let marked = |title: &str| {
+            let row = shown
+                .iter()
+                .find(|row| row.contains(&title.to_owned()))
+                .unwrap();
+            row.contains(&"Running".to_owned())
+        };
+        assert!(marked("kept"), "{shown:?}");
+        assert!(!marked("ended"), "{shown:?}");
+    }
+
+    #[gtk::test]
     async fn selection_search_and_refresh_keep_native_rows_consistent() {
         let (bridge, rx) = Bridge::new();
         let panel = SessionPanel::new(bridge);
@@ -541,7 +606,7 @@ mod tests {
             path: "/unused".into(),
             modified: std::time::SystemTime::now(),
         };
-        panel.set_rows(vec![item.clone()], generation);
+        panel.set_rows(vec![item.clone()], &Default::default(), generation);
         assert!(panel.root.measure(gtk::Orientation::Horizontal, -1).0 <= 360);
         let row = panel.list.row_at_index(0).unwrap();
         panel.list.select_row(Some(&row));
@@ -587,7 +652,7 @@ mod tests {
         panel.search.emit_by_name::<()>("search-changed", &[]);
         assert!(!row.is_visible());
         panel.clear("Different pane");
-        panel.set_rows(vec![item.clone()], generation);
+        panel.set_rows(vec![item.clone()], &Default::default(), generation);
         assert!(panel.list.row_at_index(0).is_none());
         assert!(!panel.resume.is_sensitive());
 
@@ -600,6 +665,7 @@ mod tests {
         other_project.cwd = "/other/project with spaces".into();
         panel.set_rows(
             vec![other_project.clone(), same_project, item.clone()],
+            &Default::default(),
             panel.generation.get(),
         );
         let colors = panel.colors.borrow();

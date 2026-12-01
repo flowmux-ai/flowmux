@@ -44,6 +44,9 @@ pub enum Request {
     Holds {
         native_id: String,
     },
+    /// The chats whose agent runs while no window shows them, such as one kept running as its
+    /// tab closed, so Agent sessions can mark them.
+    Detached,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -76,6 +79,7 @@ pub enum Response {
     Behind,
     Accepted,
     Holds(bool),
+    Detached(Vec<SurfaceId>),
 }
 
 #[derive(Default)]
@@ -181,7 +185,7 @@ impl Chats {
                     .count();
                 anyhow::ensure!(
                     chats.contains_key(&id) || launch.is_none() || running < 32,
-                    "32 chats are already running; a chat tab closed during a turn keeps running until the turn ends. Open one you no longer need from Agent sessions, end it, then try again."
+                    "32 chats are already running. A chat tab closed during a turn keeps running until the turn ends, and one kept running shows Running in Agent sessions. Open one you no longer need from Agent sessions, end it, then try again."
                 );
                 // One agent at a time resumes a session, so two chats never write one
                 // conversation. A fork copies its source into a session of its own instead.
@@ -292,6 +296,15 @@ impl Chats {
                         && chat.snapshot.lock().unwrap().native_id.as_deref()
                             == Some(native_id.as_str())
                 }),
+            )),
+            Request::Detached => Ok(Response::Detached(
+                self.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, chat)| chat.owner.is_none() && !chat.input.is_closed())
+                    .map(|(id, _)| *id)
+                    .collect(),
             )),
             Request::Input { id, input } => {
                 let sender = {
@@ -695,6 +708,36 @@ mod tests {
                 .unwrap(),
             Response::Events { .. }
         ));
+    }
+
+    /// Only a running chat that no window shows counts as detached.
+    #[tokio::test]
+    async fn detached_lists_running_chats_no_window_shows() {
+        let chats = Chats::default();
+        // A window shows the first chat; the second runs on its own; the third has ended.
+        let mut ids = Vec::new();
+        let mut running = Vec::new();
+        for (owner, runs) in [(Some(1), true), (None, true), (None, false)] {
+            let (input, receiver) = async_channel::bounded(1);
+            if runs {
+                running.push(receiver);
+            }
+            let id = SurfaceId::new();
+            chats.0.lock().unwrap().insert(
+                id,
+                Chat {
+                    owner,
+                    input,
+                    snapshot: Arc::default(),
+                },
+            );
+            ids.push(id);
+        }
+        let Response::Detached(detached) = chats.request(2, Request::Detached).await.unwrap()
+        else {
+            panic!("unexpected response");
+        };
+        assert_eq!(detached, vec![ids[1]]);
     }
 
     /// Chats that ended but a window still holds leave room for new ones.

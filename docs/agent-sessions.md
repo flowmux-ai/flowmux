@@ -26,9 +26,9 @@ terminal in the agent's project directory, without taking focus.
 
 Closing a chat tab whose agent runs, with its close button or the close-tab
 shortcut, asks the same question. **Keep running** leaves the chat's agent, and
-any running turn, in the Agent Host; open the chat from **Agent sessions** to
-see it again. Kept chats are not listed under Agents. **Terminate agent** ends
-it at once. A chat closed by a CLI command, or with its pane or workspace, ends
+any running turn, in the Agent Host; **Agent sessions** marks such a chat
+**Running**, and **Resume chat** shows it again. Kept chats are not listed under
+Agents. **Terminate agent** ends it at once. A chat closed by a CLI command, or with its pane or workspace, ends
 once its running turn ends.
 
 When Flowmux starts and no Agent Host is running, the saved executions no longer
