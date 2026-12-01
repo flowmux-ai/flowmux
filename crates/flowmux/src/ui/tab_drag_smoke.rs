@@ -30,7 +30,13 @@ pub(crate) async fn check_managed() {
         .default_height(480)
         .child(&layout)
         .build();
-    activate_window(&window);
+    let native = activate_window(&window);
+    // Keep the test's drop targets clear of centered floating panels from other apps.
+    let frame = native.frame();
+    native.setFrameTopLeftPoint(objc2_foundation::NSPoint::new(
+        32.0,
+        frame.origin.y + frame.size.height,
+    ));
     super::super::managed_agents::check_native_drag(&registry, pane, (surface, &tab), &body).await;
     window.destroy();
 }

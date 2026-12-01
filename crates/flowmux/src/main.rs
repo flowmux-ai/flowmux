@@ -152,7 +152,8 @@ fn main() -> anyhow::Result<()> {
     // Flatpak we trust the manifest's portal grant; otherwise we require
     // a live IBus socket. Without one, force GTK's built-in `simple`
     // input method so it cannot auto-select a stale IBus address.
-    let ibus_reachable = flowmux_config::paths::is_flatpak_sandbox() || ibus_daemon_available();
+    let ibus_reachable = flowmux_config::paths::is_flatpak_sandbox()
+        || ibus_daemon_available(std::env::var("IBUS_ADDRESS").ok().as_deref());
     let gtk_im_module = std::env::var("GTK_IM_MODULE").ok();
     if should_force_simple_im_module(
         gtk_im_module.as_deref(),
@@ -862,7 +863,10 @@ fn is_first_screen(args: &[OsString]) -> bool {
 /// True when IBus advertises a live Unix socket. A stale daemon can keep
 /// running after its socket is unlinked; forcing `GTK_IM_MODULE=ibus` in that
 /// state makes the immodule swallow every printable key.
-fn ibus_daemon_available() -> bool {
+fn ibus_daemon_available(address: Option<&str>) -> bool {
+    if cfg!(target_os = "linux") && address.is_some_and(ibus_address_is_reachable) {
+        return true;
+    }
     let Some(ibus) = ["/usr/bin/ibus", "/usr/local/bin/ibus", "/bin/ibus"]
         .into_iter()
         .find(|path| Path::new(path).exists())
@@ -1176,6 +1180,8 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let address = format!("unix:path={},guid=test", path.display());
         assert!(ibus_address_is_reachable(&address));
+        #[cfg(target_os = "linux")]
+        assert!(ibus_daemon_available(Some(&address)));
 
         drop(listener);
         std::fs::remove_file(&path).unwrap();
