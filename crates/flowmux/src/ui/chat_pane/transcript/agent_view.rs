@@ -10,8 +10,8 @@ use adw::prelude::*;
 use gtk::glib;
 
 use super::{
-    agent_state, duration_label, expander, kind_label, label, markdown, model_label, text_label,
-    token_label, LogEntry, Row, View, WorkRow,
+    agent_state, duration_label, expander, kind_label, label, markdown, model_label, natural_rows,
+    text_label, token_label, LogEntry, Row, View, WorkRow,
 };
 
 pub(super) struct AgentView {
@@ -85,7 +85,7 @@ pub(super) fn open(view: &Rc<View>, key: &str) {
     body.set_margin_top(12);
     body.set_margin_bottom(18);
     let scroller = gtk::ScrolledWindow::builder()
-        .child(&body)
+        .child(&natural_rows(&body))
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .build();

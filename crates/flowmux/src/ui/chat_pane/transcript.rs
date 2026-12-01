@@ -542,6 +542,15 @@ pub(super) fn attachment_thumbnail(id: &str) -> gtk::Picture {
     picture
 }
 
+/// A viewport whose rows keep their natural height once they outgrow it. The default gives each
+/// its minimum, which for a code block or a detail that scrolls is two or three lines.
+fn natural_rows(rows: &impl IsA<gtk::Widget>) -> gtk::Viewport {
+    gtk::Viewport::builder()
+        .child(rows)
+        .vscroll_policy(gtk::ScrollablePolicy::Natural)
+        .build()
+}
+
 /// An expander whose title ellipsizes instead of setting the transcript's minimum width.
 fn expander(title: &str) -> gtk::Expander {
     let expander = gtk::Expander::new(None);
@@ -576,7 +585,7 @@ impl Transcript {
         // The conversation follows the pane's width, so every answer wraps inside
         // what is visible; only the composer is clamped.
         let scroller = gtk::ScrolledWindow::builder()
-            .child(&history)
+            .child(&natural_rows(&history))
             .hexpand(true)
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -1766,7 +1775,7 @@ impl Transcript {
                 detail.upcast()
             };
             let scroller = gtk::ScrolledWindow::builder()
-                .child(&detail)
+                .child(&natural_rows(&detail))
                 .max_content_height(180)
                 .propagate_natural_height(true)
                 .hscrollbar_policy(gtk::PolicyType::Never)
@@ -3636,6 +3645,60 @@ mod tests {
             .count();
         assert_eq!(groups, 1);
         assert_eq!(turns[0].run_title(0), "1 read · 1 command");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn a_conversation_longer_than_the_pane_shows_code_at_its_height() {
+        fn code(widget: &gtk::Widget, found: &mut Vec<gtk::ScrolledWindow>) {
+            if let Some(scroller) = widget.downcast_ref::<gtk::ScrolledWindow>() {
+                if scroller
+                    .child()
+                    .is_some_and(|child| child.is::<gtk::TextView>())
+                {
+                    found.push(scroller.clone());
+                }
+            }
+            let mut child = widget.first_child();
+            while let Some(widget) = child {
+                code(&widget, found);
+                child = widget.next_sibling();
+            }
+        }
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        transcript.begin(Message::default());
+        let long = format!(
+            "{}```yaml\n{}```",
+            "Line.\n\n".repeat(40),
+            "key: value\n".repeat(10)
+        );
+        transcript.text("answer".into(), TextKind::Answer, long.clone(), false);
+        transcript.finish("Completed", None, 1);
+        // A plan taller than its card scrolls inside it.
+        transcript.begin(Message::default());
+        transcript.prompt(Prompt {
+            id: "1".into(),
+            title: "Ready to code?".into(),
+            detail: long,
+            choices: vec!["Approve".into()],
+            questions: Vec::new(),
+            markdown: true,
+        });
+        let mut blocks = Vec::new();
+        code(transcript.view.history.upcast_ref(), &mut blocks);
+        assert_eq!(blocks.len(), 2);
+        // A text view learns its lines' heights in idle time.
+        let context = glib::MainContext::default();
+        while context.iteration(false) {}
+        let scroller = &transcript.view.scroller;
+        scroller.measure(gtk::Orientation::Horizontal, -1);
+        scroller.allocate(480, 200, -1, None);
+        for block in blocks {
+            let (_, natural, ..) = block.measure(gtk::Orientation::Vertical, -1);
+            assert!(natural > 100, "ten lines measured {natural}px");
+            assert_eq!(block.height(), natural);
+        }
     }
 
     #[cfg(not(target_os = "macos"))]

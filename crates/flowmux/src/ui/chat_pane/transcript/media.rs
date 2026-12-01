@@ -159,8 +159,8 @@ fn image(alt: &str, pixels: Pixels) -> gtk::Widget {
         .can_shrink(true)
         .content_fit(gtk::ContentFit::Contain)
         .build();
-    // A picture's natural height follows the width it is offered, which is the whole chat when
-    // rows get spare height. The clamp offers no more than the thumbnail's width.
+    // A picture's natural height follows the width it is offered, which is the whole chat's.
+    // The clamp offers no more than the thumbnail's width.
     let clamp = adw::Clamp::builder().child(&picture).build();
     picture.set_alternative_text(Some(alt).filter(|alt| !alt.is_empty()));
     let name = title(
@@ -215,8 +215,8 @@ fn image(alt: &str, pixels: Pixels) -> gtk::Widget {
             };
             match decoded {
                 Ok(rgba) => {
-                    // A long transcript gives rows their minimum height, which is zero for a
-                    // picture that can shrink; the thumbnail's height keeps it at full size.
+                    // A parent that gives rows their minimum height gives a picture that can
+                    // shrink none; the thumbnail's height keeps it at full size.
                     picture.set_height_request(rgba.height() as i32);
                     clamp.set_maximum_size(rgba.width() as i32);
                     clamp.set_tightening_threshold(rgba.width() as i32);
@@ -263,7 +263,19 @@ fn video(alt: &str, path: &Path) -> gtk::Widget {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     row.append(&link);
     row.append(&expand);
-    frame.append(&video);
+    // A video's natural height follows the width it is offered, which is the whole chat's.
+    // The clamp keeps it a preview.
+    let clamp = adw::Clamp::builder()
+        .child(&video)
+        .orientation(gtk::Orientation::Vertical)
+        .maximum_size(240)
+        .tightening_threshold(240)
+        .build();
+    video
+        .bind_property("visible", &clamp, "visible")
+        .sync_create()
+        .build();
+    frame.append(&clamp);
     frame.append(&error);
     frame.append(&row);
     frame.upcast()
