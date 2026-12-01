@@ -2489,6 +2489,21 @@ fn workspace_agent_blocks_sort_by_status_then_recent_focus() {
 }
 
 #[test]
+fn workspace_agent_blocks_show_a_chats_directory() {
+    let pane = PaneId::new();
+    let mut chat = PaneSurface::chat("Claude".into(), "/tmp/chat project".into());
+    chat.agent = Some(AgentPresence::new(
+        "claude",
+        AgentStatus::Working.to_activity(),
+        None,
+    ));
+    let ws = workspace_with_agent_leaves(vec![(pane, chat)]);
+    let blocks = ws.collect_agent_blocks(&[pane]);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].cwd.as_deref(), Some("/tmp/chat project"));
+}
+
+#[test]
 fn workspace_agent_blocks_include_unknown_status_explicitly() {
     let unknown = PaneId::new();
     let idle = PaneId::new();

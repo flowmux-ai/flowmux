@@ -1304,13 +1304,11 @@ impl Pane {
                     let status = agent.public_status();
                     let cwd = match &surface.kind {
                         SurfaceKind::SshTerminal { cwd, .. } => cwd.clone(),
-                        SurfaceKind::Terminal { cwd: Some(cwd), .. } => {
-                            Some(cwd.display().to_string())
-                        }
+                        SurfaceKind::Terminal { cwd: Some(cwd), .. }
+                        | SurfaceKind::Chat { cwd, .. } => Some(cwd.display().to_string()),
                         SurfaceKind::Terminal { cwd: None, .. }
                         | SurfaceKind::Browser { .. }
-                        | SurfaceKind::Editor { .. }
-                        | SurfaceKind::Chat { .. } => None,
+                        | SurfaceKind::Editor { .. } => None,
                     };
                     out.push(WorkspaceAgentBlock {
                         pane: *id,

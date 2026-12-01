@@ -3961,7 +3961,7 @@ fn focused_surface_full_title(
 }
 
 /// Build one subtitle line from each active surface in `pane_ids` MRU order.
-///   * Active terminal surfaces with cwd use [`shorten_cwd_path`].
+///   * Active terminal surfaces with cwd, and chats, use [`shorten_cwd_path`].
 ///   * Active terminal surfaces without cwd are skipped to avoid caching the
 ///     first-spawn race as a subtitle.
 ///   * Active browser tabs use `Browser-{tab name}`.
@@ -4048,7 +4048,7 @@ fn collect_subtitle_lines_excluding(
             SurfaceKind::Terminal { cwd: None, .. } => None,
             SurfaceKind::Browser { .. } => Some(format!("Browser-{}", surface.title)),
             SurfaceKind::Editor { .. } => Some(format!("Editor-{}", surface.title)),
-            SurfaceKind::Chat { .. } => Some(surface.title.clone()),
+            SurfaceKind::Chat { cwd, .. } => Some(shorten_cwd_path(cwd)),
             SurfaceKind::SshTerminal { .. } => Some(format!("SSH-{}", surface.title)),
         }
     };
@@ -8924,6 +8924,35 @@ mod tests {
         // Same with empty MRU; tree DFS reaches the same leaf.
         let lines = collect_subtitle_lines(&ws, &[], 3);
         assert_eq!(lines, vec!["Browser-DocsHome".to_string()]);
+    }
+
+    #[test]
+    fn side_panel_lines_show_a_chats_directory() {
+        let chat_pane = PaneId::new();
+        let agent_pane = PaneId::new();
+        let mut working = PaneSurface::chat("Claude".into(), "/tmp/agent chat".into());
+        working.agent = Some(flowmux_core::AgentPresence::new(
+            "claude",
+            flowmux_core::AgentActivity::Running,
+            None,
+        ));
+        let ws = test_workspace_with_leaves(vec![
+            (
+                chat_pane,
+                PaneSurface::chat("Claude".into(), "/tmp/plain chat".into()),
+            ),
+            (agent_pane, working),
+        ]);
+        let details = workspace_row_details(&ws, &[agent_pane, chat_pane]);
+        assert_eq!(details.agent_blocks.len(), 1);
+        assert_eq!(
+            details.agent_blocks[0].path.as_deref(),
+            Some(shorten_cwd_path(std::path::Path::new("/tmp/agent chat")).as_str())
+        );
+        assert_eq!(
+            details.path_lines,
+            vec![shorten_cwd_path(std::path::Path::new("/tmp/plain chat"))]
+        );
     }
 
     fn test_workspace_with_leaves(leaves: Vec<(PaneId, PaneSurface)>) -> Workspace {
