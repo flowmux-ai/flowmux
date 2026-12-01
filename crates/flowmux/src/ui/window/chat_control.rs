@@ -263,6 +263,7 @@ fn summarize(records: Vec<Record>) -> Vec<Value> {
                     Record::Prompt(prompt) => turn.waiting.push((prompt.id, prompt.title)),
                     Record::Resolved { id, .. } => turn.waiting.retain(|(known, _)| *known != id),
                     Record::Finished { status, detail, .. } => {
+                        turn.waiting.clear();
                         turn.status = Some(status);
                         turn.detail = detail;
                     }
@@ -309,12 +310,21 @@ mod tests {
             at: None,
             own: false,
         };
+        let permission = Record::Prompt(flowmux_state::chat_history::Prompt {
+            id: "permission".into(),
+            title: "Allow?".into(),
+            detail: String::new(),
+            choices: Vec::new(),
+            questions: Vec::new(),
+            markdown: false,
+        });
         let turns = summarize(vec![
             begin("first"),
             text("m:1", "Hel", true),
             text("m:1", "lo", true),
             text("m:1", "Hello.", false),
             text("n:0", "Done", true),
+            permission.clone(),
             Record::Finished {
                 status: "Completed".into(),
                 detail: None,
@@ -325,6 +335,7 @@ mod tests {
             },
             begin("second"),
             text("o:0", "Work", true),
+            permission,
         ]);
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0]["prompt"], "first");
@@ -332,5 +343,7 @@ mod tests {
         assert_eq!(turns[0]["status"], "Completed");
         assert_eq!(turns[1]["answer"], "Work");
         assert!(turns[1]["status"].is_null());
+        assert_eq!(turns[0]["waiting_for"], json!([]));
+        assert_eq!(turns[1]["waiting_for"], json!(["Allow?"]));
     }
 }
