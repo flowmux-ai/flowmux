@@ -422,17 +422,7 @@ pub(super) async fn frame(
                         }
                     };
                     let id = format!("acp:{index}");
-                    emit(
-                        events,
-                        Event::Text {
-                            id,
-                            kind,
-                            text: clip(text, MAX_DETAIL),
-                            append: true,
-                            parent: None,
-                        },
-                    )
-                    .await?;
+                    emit_text(events, &id, kind, text).await?;
                 }
             }
             "tool_call" | "tool_call_update" => {
@@ -567,9 +557,48 @@ pub(super) async fn frame(
     Ok(())
 }
 
+/// Keep relay events bounded even when an agent emits its entire answer in one update.
+async fn emit_text(events: &Sender<Event>, id: &str, kind: TextKind, mut text: &str) -> Result<()> {
+    while !text.is_empty() {
+        let (piece, rest) = text.split_at(text.floor_char_boundary(MAX_DETAIL));
+        emit(
+            events,
+            Event::Text {
+                id: id.into(),
+                kind,
+                text: piece.into(),
+                append: true,
+                parent: None,
+            },
+        )
+        .await?;
+        text = rest;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_large_acp_update_preserves_the_entire_utf8_answer() {
+        let (events, received) = async_channel::unbounded();
+        let original = format!("{}한글", "a".repeat(MAX_DETAIL - 1));
+        emit_text(&events, "acp:1", TextKind::Answer, &original)
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        while let Ok(Event::Text {
+            id, text, append, ..
+        }) = received.try_recv()
+        {
+            assert_eq!(id, "acp:1");
+            assert!(append && text.len() <= MAX_DETAIL);
+            answer.push_str(&text);
+        }
+        assert_eq!(answer, original);
+    }
 
     #[test]
     fn reported_commands_keep_one_line_descriptions_and_input_hints() {
