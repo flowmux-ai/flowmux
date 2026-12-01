@@ -2642,7 +2642,7 @@ impl ChatUi {
             self.queue_paused.set(true);
             let _ = self.try_input(Input::End);
         }
-        // A `/clear` in the composer or queue is the command now running, not one to carry.
+        // A `/clear` in the composer has just run. Later commands in the queue still run in order.
         let draft = Some(self.message())
             .filter(|draft| !is_clear(draft))
             .unwrap_or_default();
@@ -2650,7 +2650,6 @@ impl ChatUi {
             .queue
             .borrow_mut()
             .drain(..)
-            .filter(|entry| !is_clear(&entry.message))
             .map(|entry| (entry.message, entry.settings, entry.external))
             .collect();
         let restart = super::pane_terminal::ChatRestart {
@@ -3425,25 +3424,24 @@ impl ChatUi {
             if ui.editing_id() == Some(id) {
                 return;
             }
-            let queued = ui
-                .queue
-                .borrow()
-                .iter()
-                .find(|entry| entry.id == id)
-                .map(|entry| (entry.message.clone(), entry.external));
-            if let Some((message, external)) = queued {
-                if ui.send_message(message, settings) {
-                    if external {
-                        ui.last_message.borrow_mut().take();
-                    }
-                    ui.queue.borrow_mut().retain(|entry| entry.id != id);
-                    ui.refresh_queue();
-                    // A command handled here, such as /side, starts no turn; the next goes on.
-                    ui.send_next_queued();
-                } else {
-                    ui.queue_paused.set(true);
-                    ui.refresh_queue();
+            let mut queue = ui.queue.borrow_mut();
+            let Some(position) = queue.iter().position(|entry| entry.id == id) else {
+                return;
+            };
+            // Take this command out before /clear transfers the queue to the new chat.
+            let entry = queue.remove(position).unwrap();
+            drop(queue);
+            if ui.send_message(entry.message.clone(), settings) {
+                if entry.external {
+                    ui.last_message.borrow_mut().take();
                 }
+                ui.refresh_queue();
+                // A command handled here, such as /side, starts no turn; the next goes on.
+                ui.send_next_queued();
+            } else {
+                ui.queue.borrow_mut().insert(position, entry);
+                ui.queue_paused.set(true);
+                ui.refresh_queue();
             }
         });
     }
@@ -4332,6 +4330,43 @@ mod tests {
         assert!(
             matches!(sent.try_recv(), Ok(Input::Send { message, .. }) if message.text == "second")
         );
+    }
+
+    #[gtk::test]
+    fn a_queued_clear_carries_the_later_clear_into_the_next_chat() {
+        adw::init().unwrap();
+        let callbacks = PaneCallbacks::noop_for_test();
+        let carried = Rc::new(RefCell::new(Vec::new()));
+        let captured = carried.clone();
+        let callbacks = PaneCallbacks {
+            on_chat_restart: Rc::new(RefCell::new(
+                move |restart: super::super::pane_terminal::ChatRestart| {
+                    *captured.borrow_mut() = restart
+                        .carried
+                        .queue
+                        .into_iter()
+                        .map(|(msg, _, _)| msg.text)
+                        .collect();
+                },
+            )),
+            ..callbacks
+        };
+        let chat = ChatPane::new(
+            PaneId::new(),
+            SurfaceId::new(),
+            "Gemini",
+            std::env::temp_dir(),
+            &callbacks,
+        );
+        let _input = chat.connect_for_test();
+        chat.ui.ready.set(true);
+        chat.ui.busy.set(true);
+        for message in ["/clear", "first", "/clear", "second"] {
+            chat.control_send(message.into()).unwrap();
+        }
+        chat.ui.busy.set(false);
+        chat.ui.send_next_queued();
+        assert_eq!(carried.borrow().as_slice(), ["first", "/clear", "second"]);
     }
 
     #[gtk::test]
