@@ -4,18 +4,23 @@
 use anyhow::Context;
 use std::path::Path;
 
+fn socket_path(socket: &Path) -> anyhow::Result<&str> {
+    anyhow::ensure!(socket.is_absolute(), "Agent Host socket must be absolute");
+    anyhow::ensure!(
+        socket.as_os_str().len() < 104,
+        "Agent Host socket path is too long"
+    );
+    socket.to_str().context("Agent Host socket must be UTF-8")
+}
+
 fn job(socket: &Path, daemon: &Path) -> anyhow::Result<serde_json::Value> {
     use std::fmt::Write;
-    use std::os::unix::ffi::OsStrExt;
 
-    anyhow::ensure!(socket.is_absolute(), "Agent Host socket must be absolute");
-    let bytes = socket.as_os_str().as_bytes();
-    anyhow::ensure!(bytes.len() < 104, "Agent Host socket path is too long");
-    let socket = socket.to_str().context("Agent Host socket must be UTF-8")?;
+    let socket = socket_path(socket)?;
     let daemon = daemon.canonicalize()?;
     let daemon = daemon.to_str().context("Agent Host path must be UTF-8")?;
     let mut label = "com.flowmux.agent-host-".to_string();
-    for byte in bytes {
+    for byte in socket.as_bytes() {
         write!(label, "{byte:02x}")?;
     }
     let mut environment = serde_json::Map::new();
@@ -55,6 +60,7 @@ fn job_has_exited(print: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 pub(super) async fn startup_lock(socket: &Path) -> anyhow::Result<std::fs::File> {
+    socket_path(socket).map_err(super::LaunchNotStarted)?;
     let lock = flowmux_ipc::server::open_runtime_lock(&socket.with_extension("startup.lock"))?;
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {

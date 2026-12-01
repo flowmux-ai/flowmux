@@ -624,10 +624,12 @@ mod tests {
         }
         // No Host answers, and startup fails before any service is submitted.
         let root = tempfile::tempdir_in("/tmp").unwrap();
-        let missing = Path::new("relative-missing-host.sock");
+        let name = format!("relative-{}.sock", uuid::Uuid::new_v4());
+        let missing = Path::new(&name);
         assert!(!missing.exists());
         let request = prepare_launch(vec!["/bin/sh".into()], root.path(), vec![]).unwrap();
         let error = launch(missing, request).await.unwrap_err();
+        assert!(!missing.with_extension("startup.lock").exists());
         assert!(
             error.downcast_ref::<LaunchNotStarted>().is_some(),
             "{error:#}"
