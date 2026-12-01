@@ -152,6 +152,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--help")) {
         puts("--resume --fork-session --session-id resume fork"); return 0;
     }
+    // This terminal fixture does not implement the chat app-server.
+    if (argc == 3 && !strcmp(argv[1], "app-server") && !strcmp(argv[2], "--help")) return 1;
     char path[4096], cwd[4096], line[1024];
     snprintf(path, sizeof path, "%s/starts", getenv("FIXTURE_ROOT"));
     FILE *file = fopen(path, "a"); if (!file) return 1;
