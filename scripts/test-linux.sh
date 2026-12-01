@@ -110,6 +110,8 @@ run_test session-save python3 scripts/test-session-save-gui.py \
   --cli "$CARGO_TARGET_DIR/debug/flowmuxctl"
 # Keep failure logs outside the CI temporary tree, which is deleted on exit.
 section=agent-session
+TMPDIR=/tmp run_test chat-attachments python3 scripts/test-chat-attachments-gui.py \
+  --gui "$CARGO_TARGET_DIR/debug/flowmux" --cli "$CARGO_TARGET_DIR/debug/flowmuxctl"
 TMPDIR=/tmp run_test session-flow python3 scripts/test-session-flow-gui.py \
   --gui "$CARGO_TARGET_DIR/debug/flowmux" \
   --cli "$CARGO_TARGET_DIR/debug/flowmuxctl" \

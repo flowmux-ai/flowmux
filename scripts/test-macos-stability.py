@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Isolated macOS stress harness for flowmux over raw IPC. Never touches the user's session."""
-import argparse, json, os, signal, socket, statistics, subprocess, sys, tempfile, threading, time
+import argparse, json, os, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -173,6 +173,42 @@ def scenario_agents(ws, cycles):
     rpc("agent_activity_update", pane=pane, surface=surface, agent="claude", status=None, source="flowmux:hook", seq=seq + 1)
 
 
+def scenario_chat(pane, other, cycles, providers):
+    def chat(op, surface=None, **fields):
+        if surface:
+            fields["target"] = {"surface": surface}
+        return rpc("chat", request={"op": op, **fields})["chat"]["value"]
+
+    def wait_for(label, predicate):
+        deadline = time.monotonic() + 90
+        while not predicate():
+            alive()
+            assert time.monotonic() < deadline, (label, chat("list"))
+            time.sleep(.08)
+
+    for cycle in range(cycles):
+        chats = [(p, agent, chat("new", pane=p, agent=agent, cwd=str(ROOT))["surface"])
+                 for p, agent in [(pane, "Gemini"), (other, "OpenCode")]]
+        for _, agent, surface in chats:
+            wait_for(f"{agent} ready", lambda: chat("status", surface)["state"] == "ready")
+            assert chat("send", surface, text=f"{agent}-{cycle}")["result"] == "sent"
+        for p, agent, surface in chats:
+            def answered():
+                last = chat("status", surface).get("last_turn") or {}
+                return last.get("answer") == f"reply-{agent}-{cycle}" and last.get("status") == "Completed"
+            wait_for(f"{agent} answer in its tab", answered)
+            assert chat("end", surface)["result"] == "ending"
+            wait_for(f"{agent} offline", lambda: chat("status", surface)["state"] == "offline")
+            rpc("surface_close", pane=p, surface=surface)
+        wait_for("both tabs removed", lambda: not chat("list"))
+        responders = set((providers / "responders").read_text().split())
+        assert len(responders) == 2 * (cycle + 1), responders
+        live = subprocess.check_output(["ps", "-axo", "pid=,command="], text=True).splitlines()
+        assert not any(line.strip().split(None, 1)[0] in responders and str(providers) in line
+                       for line in live), "a closed chat's provider is still running"
+        sample(f"chat{cycle}")
+
+
 def scenario_notify(ws, cycles):
     panes = ws_pane(ws)
     pane = panes[0]["id"]
@@ -237,8 +273,12 @@ def main():
     ap.add_argument("--self-check", action="store_true")
     ap.add_argument("--only", default="")
     ap.add_argument("--leaks", action="store_true")
+    ap.add_argument("--hosted-terminals", action="store_true",
+                    help="exercise chat alongside Agent Host terminals (with --only chat)")
     a = ap.parse_args()
-    if a.only and not set(a.only.split(",")).issubset({"terminal", "split", "browser", "agents", "notify", "ipc"}):
+    if a.hosted_terminals and a.only != "chat":
+        ap.error("--hosted-terminals requires --only chat")
+    if a.only != "chat" and a.only and not set(a.only.split(",")).issubset({"terminal", "split", "browser", "agents", "notify", "ipc"}):
         ap.error("unknown scenario")
     if a.self_check:
         self_check()
@@ -256,6 +296,25 @@ def main():
     env["SHELL"] = "/bin/sh"
     # Not about the Agent Host: a Host kept for this window's terminals outlives it by seconds.
     env["FLOWMUX_LOCAL_TERMINALS"] = "1"
+    if a.only == "chat":
+        if a.hosted_terminals:
+            env.pop("FLOWMUX_LOCAL_TERMINALS")
+        providers = ROOT / "providers"
+        providers.mkdir()
+        fixture = Path(__file__).parent / "fixtures/chat-echo-agent.py"
+        for name in ("gemini", "opencode", "codex", "claude", "agy", "cline"):
+            path = providers / name
+            if name in ("gemini", "opencode"):
+                shutil.copyfile(fixture, path)
+            else:
+                path.write_text("#!/bin/sh\nexit 1\n")
+            path.chmod(0o700)
+        env["PATH"] = os.pathsep.join(map(str, (providers, gui.parent, Path(sys.executable).parent,
+                                                "/usr/bin", "/bin")))
+        env["SHELL"] = "/usr/bin/false"
+        config = ROOT / "config/flowmux"
+        config.mkdir()
+        (config / "options.json").write_text(json.dumps({"default_shell": "/bin/sh"}))
     env["HOME"] = str(ROOT / "home"); (ROOT / "home").mkdir(exist_ok=True)
     (ROOT / "state/flowmux").mkdir(parents=True, exist_ok=True)
     (ROOT / "state/flowmux/welcome-seen").touch()
@@ -276,11 +335,15 @@ def main():
         assert "pong" in rpc("ping")
         ws = rpc("workspace_create", name="stress", root=str(ROOT))["workspace_created"]["id"]
         rpc("workspace_focus", workspace=ws)
+        if a.only == "chat":
+            pane = ws_pane(ws)[0]["id"]
+            other = rpc("pane_split", pane=pane, direction="vertical")["pane_split_done"]["new_pane"]
         time.sleep(1)
         sample("baseline")
         only = set(a.only.split(",")) if a.only else None
         def on(name):
             return only is None or name in only
+        if a.only == "chat": scenario_chat(pane, other, a.cycles, providers)
         if on("terminal"): scenario_terminal(ws, a.cycles, 200000)
         if on("split"): scenario_split(ws, a.cycles, 6)
         if on("browser"): scenario_browser(ws, a.cycles, server.server_port, 6)
@@ -291,7 +354,7 @@ def main():
         sample("settled")
         alive()
         growth = {name: check_growth([row for row in SAMPLES if row["label"].startswith(name)][3:])
-                  for name in ("terminal", "split", "browser", "agents", "notify", "ipcflood")
+                  for name in ("terminal", "split", "browser", "agents", "notify", "ipcflood", "chat")
                   if any(row["label"].startswith(name) for row in SAMPLES)}
         summary = {"renderer": env["GSK_RENDERER"], "growth": growth,
                    "rpc_p95_ms": sorted(LATENCIES)[int(len(LATENCIES) * .95)] * 1000,
@@ -315,6 +378,13 @@ def main():
             PROC.kill()
             PROC.wait()
             raise AssertionError("isolated GUI failed to stop")
+        if a.only == "chat":
+            # launchd keeps jobs beyond the process lifetime. Only unload this test's job.
+            for host_socket in (ROOT / "run").glob("flowmux-agent-host.*.sock.lock"):
+                path = str(host_socket).removesuffix(".lock")
+                label = "com.flowmux.agent-host-" + os.fsencode(path).hex()
+                subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"],
+                               capture_output=True, timeout=15)
         server.shutdown()
         server.server_close()
         print("exit", rc, flush=True)
