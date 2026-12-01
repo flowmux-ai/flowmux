@@ -289,7 +289,7 @@ impl Store {
             .truncate(false)
             .mode(0o600)
             .open(path)?;
-        let db = Connection::open(path)?;
+        let mut db = Connection::open(path)?;
         // Every running chat appends each streamed piece of text; one waits for another.
         db.busy_timeout(Duration::from_secs(2))?;
         // Readers of a long history then never hold off those appends. Switching
@@ -297,7 +297,8 @@ impl Store {
         // leaves the journal as it is until next time.
         let _ = db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()));
         db.pragma_update(None, "synchronous", "NORMAL")?;
-        db.execute_batch(
+        let schema = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        schema.execute_batch(
             "CREATE TABLE IF NOT EXISTS chats (
                 id TEXT PRIMARY KEY, agent TEXT NOT NULL, cwd BLOB NOT NULL,
                 title TEXT NOT NULL, modified INTEGER NOT NULL, native_id TEXT
@@ -307,12 +308,16 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS chat_records_by_chat ON chat_records(chat_id);",
         )?;
-        if db.prepare("SELECT settings FROM chats LIMIT 0").is_err() {
-            db.execute_batch("ALTER TABLE chats ADD COLUMN settings TEXT")?;
+        if schema
+            .prepare("SELECT settings FROM chats LIMIT 0")
+            .is_err()
+        {
+            schema.execute_batch("ALTER TABLE chats ADD COLUMN settings TEXT")?;
         }
-        if db.prepare("SELECT usage FROM chats LIMIT 0").is_err() {
-            db.execute_batch("ALTER TABLE chats ADD COLUMN usage TEXT")?;
+        if schema.prepare("SELECT usage FROM chats LIMIT 0").is_err() {
+            schema.execute_batch("ALTER TABLE chats ADD COLUMN usage TEXT")?;
         }
+        schema.commit()?;
         Ok(Self(db))
     }
 
@@ -368,13 +373,22 @@ impl Store {
     }
 
     pub fn existing() -> Result<Option<Self>, Error> {
-        let path = Self::path()?;
+        Self::existing_at(&Self::path()?)
+    }
+
+    fn existing_at(path: &Path) -> Result<Option<Self>, Error> {
         if !path.try_exists()? {
             return Ok(None);
         }
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_millis(150))?;
-        Ok(Some(Self(db)))
+        // The private database file exists before its creator commits the first schema.
+        let ready: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_records')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(ready.then_some(Self(db)))
     }
 
     /// Starts a chat that has no message yet, such as one that resumes an agent's session
@@ -738,6 +752,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn history_is_readable_only_after_the_first_schema_is_committed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("chats.sqlite3");
+        assert!(Store::existing_at(&path).unwrap().is_none());
+        let mut writer = Connection::open(&path).unwrap();
+        let tx = writer.transaction().unwrap();
+        tx.execute_batch("CREATE TABLE chat_records(chat_id TEXT, payload TEXT)")
+            .unwrap();
+        assert!(Store::existing_at(&path).unwrap().is_none());
+        tx.rollback().unwrap();
+        Store::open_at(&path).unwrap();
+        let reader = Store::existing_at(&path).unwrap().unwrap();
+        assert!(reader.load(SurfaceId::new()).unwrap().records.is_empty());
+    }
 
     #[test]
     fn a_long_chat_loads_its_last_turns_and_counts_the_rest() {
