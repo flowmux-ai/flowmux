@@ -45,10 +45,30 @@ fn job(socket: &Path, daemon: &Path) -> anyhow::Result<serde_json::Value> {
     }))
 }
 
-/// `launchctl print` reports `state = running` for a live job.
-#[cfg(any(target_os = "macos", test))]
-fn job_is_running(print: &str) -> bool {
-    print.lines().any(|line| line.trim() == "state = running")
+/// Only an exited job can be replaced. A queued or spawning job may already own a launch.
+fn job_has_exited(print: &str) -> bool {
+    print
+        .lines()
+        .find_map(|line| line.strip_prefix("\tstate = "))
+        == Some("not running")
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn startup_lock(socket: &Path) -> anyhow::Result<std::fs::File> {
+    let lock = flowmux_ipc::server::open_runtime_lock(&socket.with_extension("startup.lock"))?;
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+    })
+    .await
+    .context("Timed out waiting for Agent Host startup")?
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -89,6 +109,24 @@ pub(super) async fn start(socket: &Path, daemon: &Path) -> anyhow::Result<std::p
         "Cannot encode Agent Host launchd job"
     );
     let domain = format!("gui/{}", unsafe { libc::getuid() });
+    let target = format!("{domain}/{label}");
+    let retained =
+        output(tokio::process::Command::new("/bin/launchctl").args(["print", &target])).await?;
+    if retained.status.success() {
+        if !job_has_exited(&String::from_utf8_lossy(&retained.stdout)) {
+            // The process may not have bound the socket yet.
+            return Ok(retained);
+        }
+        // Refresh the daemon path and environment left by the previous launch.
+        let removed =
+            output(tokio::process::Command::new("/bin/launchctl").args(["bootout", &target]))
+                .await?;
+        anyhow::ensure!(
+            removed.status.success(),
+            "Cannot remove retired Agent Host job: {}",
+            String::from_utf8_lossy(&removed.stderr).trim()
+        );
+    }
     let submitted = output(
         tokio::process::Command::new("/bin/launchctl")
             .arg("bootstrap")
@@ -96,32 +134,8 @@ pub(super) async fn start(socket: &Path, daemon: &Path) -> anyhow::Result<std::p
             .arg(file.path()),
     )
     .await?;
-    if submitted.status.success() {
+    if submitted.status.success() || super::existing(socket).await?.is_some() {
         return Ok(submitted);
-    }
-    // launchd retains an exited job. Explicit launch may start it again, but
-    // kickstart without -k never replaces a running Host, including a racer.
-    if super::existing(socket).await?.is_some() {
-        return Ok(submitted);
-    }
-    // The retained job still names the daemon path of its first submission.
-    // Replace it only while it is not running, so a racer's Host survives.
-    let target = format!("{domain}/{label}");
-    let retained =
-        output(tokio::process::Command::new("/bin/launchctl").args(["print", &target])).await?;
-    if retained.status.success() && !job_is_running(&String::from_utf8_lossy(&retained.stdout)) {
-        let _ =
-            output(tokio::process::Command::new("/bin/launchctl").args(["bootout", &target])).await;
-        let resubmitted = output(
-            tokio::process::Command::new("/bin/launchctl")
-                .arg("bootstrap")
-                .arg(&domain)
-                .arg(file.path()),
-        )
-        .await?;
-        if resubmitted.status.success() {
-            return Ok(resubmitted);
-        }
     }
     let mut restarted = output(
         tokio::process::Command::new("/bin/launchctl")
@@ -154,10 +168,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_running_job_is_kept() {
-        assert!(job_is_running("x = {\n\tstate = running\n\tpid = 4\n}"));
-        assert!(!job_is_running("x = {\n\tstate = not running\n}"));
-        assert!(!job_is_running("x = {\n\tlast exit code = 0\n}"));
+    fn only_an_explicitly_exited_job_can_be_replaced() {
+        assert!(job_has_exited("x = {\n\tstate = not running\n}"));
+        for state in ["running", "spawn scheduled", "starting", ""] {
+            assert!(!job_has_exited(&format!(
+                "x = {{\n\tstate = {state}\n\t\tstate = not running\n}}"
+            )));
+        }
     }
 
     #[test]

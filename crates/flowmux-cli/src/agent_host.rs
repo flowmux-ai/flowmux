@@ -212,6 +212,15 @@ pub async fn connect_for_launch(socket: &Path) -> anyhow::Result<HostClient> {
     if let Some(client) = existing(socket).await? {
         return Ok(client);
     }
+    // Competing windows may both find a retired launchd job. Only one may replace it.
+    #[cfg(target_os = "macos")]
+    let _startup = {
+        let lock = launchd::startup_lock(socket).await?;
+        if let Some(client) = existing(socket).await? {
+            return Ok(client);
+        }
+        lock
+    };
     match start_host(socket).await {
         Ok(client) => Ok(client),
         // Only a socket no Host answers rules out an older Host running the same session.

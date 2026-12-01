@@ -136,6 +136,15 @@ struct Registry {
     notifications: VecDeque<(ManagedNotification, bool)>,
 }
 
+/// Keeps an empty Host alive between accepting a chat launch and installing its relay.
+struct ChatAdmission<'a>(&'a AgentHost);
+
+impl Drop for ChatAdmission<'_> {
+    fn drop(&mut self) {
+        self.0.registry().accepted_launches -= 1;
+    }
+}
+
 impl Registry {
     fn prune_ended_launches(&mut self) {
         // An ended terminal shell is nobody's history once its last frame is delivered.
@@ -500,13 +509,13 @@ impl AgentHost {
                             .is_none_or(|seen| *seen < registry.revision)
                 });
                 // Initial admission is bounded; retirement never restarts an empty Host.
-                if (registry.launched
-                    && (!(transferring_final_frame || pending_gui_snapshot)
-                        || now.duration_since(empty_since) >= STOP_GRACE)
-                    && now.duration_since(empty_since) >= Duration::from_millis(250))
-                    || (!registry.launched
-                        && now.duration_since(started) >= Duration::from_secs(10))
-                {
+                let may_retire = if registry.launched {
+                    !(transferring_final_frame || pending_gui_snapshot)
+                        || now.duration_since(empty_since) >= STOP_GRACE
+                } else {
+                    now.duration_since(started) >= Duration::from_secs(10)
+                };
+                if may_retire && now.duration_since(empty_since) >= Duration::from_millis(250) {
                     registry.stopping = true;
                     self.shutdown.notify_one();
                     return;
@@ -515,6 +524,18 @@ impl AgentHost {
                 registry.empty_since = None;
             }
         }
+    }
+
+    fn admit_chat(&self) -> Result<ChatAdmission<'_>> {
+        let mut registry = self.registry();
+        if registry.stopping {
+            return Err(RpcError::Busy(
+                "Agent Host is stopping; chat not started".into(),
+            ));
+        }
+        registry.accepted_launches += 1;
+        registry.empty_since = None;
+        Ok(ChatAdmission(self))
     }
 
     fn require_connection(&self, connection: u64, request: &HostRequest) -> Result<()> {
@@ -621,6 +642,10 @@ impl AgentHost {
                 }
             } else {
                 registry.connections.insert(connection, role);
+                if role == ClientRole::Relay {
+                    // Allow its first launch request to follow this handshake.
+                    registry.empty_since = None;
+                }
                 let identity = peer_pid.and_then(|pid| {
                     flowmux_procmon::process_start_time(pid).map(|start| (pid, start))
                 });
@@ -662,7 +687,7 @@ impl AgentHost {
                     .map_err(|error| RpcError::InvalidArgument(error.to_string()))?;
                 // A chat whose session went on in a terminal must not resume it beside that
                 // terminal, where both would write the same conversation.
-                if let super::chat::Request::Attach {
+                let admission = if let super::chat::Request::Attach {
                     id,
                     launch: Some(launch),
                 } = &request
@@ -679,12 +704,19 @@ impl AgentHost {
                                 .into(),
                         ));
                     }
-                }
+                    Some(self.admit_chat()?)
+                } else {
+                    None
+                };
                 let response = self
                     .chats
                     .request(connection, request)
                     .await
                     .map_err(|error| RpcError::Internal(error.to_string()))?;
+                if admission.is_some() && matches!(response, super::chat::Response::Attached { .. })
+                {
+                    self.registry().launched = true;
+                }
                 Ok(HostResponse::Chat {
                     response: serde_json::to_value(response)
                         .map_err(|error| RpcError::Internal(error.to_string()))?,
@@ -4567,6 +4599,23 @@ mod tests {
             format!("{error:#}").contains("runs in a terminal"),
             "{error:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_pending_chat_launch_prevents_empty_host_retirement() {
+        let fixture = Fixture::new().await;
+        let host = &fixture.host;
+        host.registry().launched = true;
+        let admission = host.admit_chat().unwrap();
+        let monitor = tokio::spawn(host.clone().monitor());
+        sleep(Duration::from_millis(400)).await;
+        assert!(!host.registry().stopping);
+        drop(admission);
+        tokio::time::timeout(Duration::from_secs(2), monitor)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(host.admit_chat().is_err());
     }
 
     #[tokio::test]

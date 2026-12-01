@@ -148,37 +148,41 @@ struct SocketOwner {
     paths: Vec<(PathBuf, u64, u64)>,
 }
 
+/// Opens a user-owned lock file shared by processes coordinating a local socket.
+pub fn open_runtime_lock(path: &Path) -> anyhow::Result<std::fs::File> {
+    let parent = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = std::fs::metadata(parent)?;
+    let private = parent.uid() == unsafe { libc::geteuid() } && parent.mode() & 0o002 == 0;
+    let shared_temp = parent.uid() == 0 && parent.mode() & 0o1000 != 0;
+    anyhow::ensure!(parent.is_dir() && (private || shared_temp),
+        "IPC directory must be owned by this user and not world-writable, or a root-owned sticky temporary directory");
+    // Keep the lock file: unlinking it would let later owners lock a
+    // different inode while an earlier process still owns this one.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let metadata = lock.metadata()?;
+    anyhow::ensure!(
+        metadata.is_file() && metadata.uid() == unsafe { libc::geteuid() } && metadata.nlink() == 1,
+        "IPC lock must be a regular file owned by this user"
+    );
+    lock.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(lock)
+}
+
 impl SocketOwner {
     fn acquire(socket: &Path) -> anyhow::Result<Self> {
-        let parent = socket
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let parent = std::fs::metadata(parent)?;
-        let private = parent.uid() == unsafe { libc::geteuid() } && parent.mode() & 0o002 == 0;
-        let shared_temp = parent.uid() == 0 && parent.mode() & 0o1000 != 0;
-        anyhow::ensure!(parent.is_dir() && (private || shared_temp),
-            "IPC directory must be owned by this user and not world-writable, or a root-owned sticky temporary directory");
         let mut path = socket.as_os_str().to_os_string();
         path.push(".lock");
-        // Keep the lock file: unlinking it would let later owners lock a
-        // different inode while an earlier process still owns this one.
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .read(true)
-            .write(true)
-            .open(path)?;
-        let metadata = lock.metadata()?;
-        anyhow::ensure!(
-            metadata.is_file()
-                && metadata.uid() == unsafe { libc::geteuid() }
-                && metadata.nlink() == 1,
-            "IPC lock must be a regular file owned by this user"
-        );
-        lock.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let lock = open_runtime_lock(Path::new(&path))?;
         lock.try_lock()?;
         Ok(Self {
             _lock: lock,
