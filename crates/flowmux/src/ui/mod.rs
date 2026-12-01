@@ -92,14 +92,28 @@ pub(crate) const TAB_BOUND_AGENT_TOOLTIP: &str = "This agent is tied to its term
 pub(crate) const HOSTED_AGENT_TOOLTIP: &str =
     "This agent keeps working in Background when its terminal tab or Flowmux closes.";
 
+pub(crate) const HOSTED_CHAT_TOOLTIP: &str =
+    "Choose Keep running when closing this chat tab to reopen it later from Agent sessions.";
+
 thread_local! {
-    /// Terminal tabs whose shell runs in the Agent Host, as last reported by it.
-    static HOSTED_TERMINALS: std::cell::RefCell<std::collections::HashSet<flowmux_core::SurfaceId>> =
+    /// How agents in hosted surfaces can be reopened after their tabs close.
+    static HOSTED_SURFACES: std::cell::RefCell<std::collections::HashMap<flowmux_core::SurfaceId, &'static str>> =
         Default::default();
 }
 
-pub(crate) fn set_hosted_terminals(surfaces: std::collections::HashSet<flowmux_core::SurfaceId>) {
-    HOSTED_TERMINALS.with(|hosted| *hosted.borrow_mut() = surfaces);
+fn update_hosted_surfaces(registry: &workspace_view::PaneRegistry) {
+    HOSTED_SURFACES.with_borrow_mut(|hosted| {
+        hosted.clear();
+        hosted.extend(registry.chats.keys().map(|id| (*id, HOSTED_CHAT_TOOLTIP)));
+        hosted.extend(registry.terminals.iter().filter_map(|(id, terminal)| {
+            terminal
+                .agent_connection
+                .borrow()
+                .as_ref()?
+                .shell
+                .then_some((*id, HOSTED_AGENT_TOOLTIP))
+        }));
+    });
 }
 
 thread_local! {
@@ -129,13 +143,14 @@ pub(crate) fn has_running_agents() -> bool {
     RUNNING_AGENTS.with(|agents| agents.get() > 0)
 }
 
-/// What closing its tab means for the agent in this terminal.
+/// What closing its tab means for this agent.
 pub(crate) fn agent_lifetime_tooltip(surface: flowmux_core::SurfaceId) -> &'static str {
-    if HOSTED_TERMINALS.with(|hosted| hosted.borrow().contains(&surface)) {
-        HOSTED_AGENT_TOOLTIP
-    } else {
-        TAB_BOUND_AGENT_TOOLTIP
-    }
+    HOSTED_SURFACES.with_borrow(|hosted| {
+        hosted
+            .get(&surface)
+            .copied()
+            .unwrap_or(TAB_BOUND_AGENT_TOOLTIP)
+    })
 }
 
 /// Shown only for an agent whose terminal runs its shell itself.

@@ -4024,13 +4024,17 @@ mod tests {
                 changed.set(changed.get() + 1);
             }
         }));
-        let chat = ChatPane::new(
-            pane,
-            SurfaceId::new(),
-            "Codex",
-            std::env::temp_dir(),
-            &callbacks,
+        let surface = SurfaceId::new();
+        let chat = ChatPane::new(pane, surface, "Codex", std::env::temp_dir(), &callbacks);
+        let mut registry = crate::ui::workspace_view::PaneRegistry::default();
+        registry.chats.insert(surface, chat.clone());
+        crate::ui::update_hosted_surfaces(&registry);
+        assert_eq!(
+            crate::ui::agent_lifetime_tooltip(surface),
+            crate::ui::HOSTED_CHAT_TOOLTIP
         );
+        assert!(!crate::ui::tab_bound_agent_label(surface).is_visible());
+        assert!(crate::ui::tab_bound_agent_label(SurfaceId::new()).is_visible());
         let (input, _requests) = async_channel::bounded(1);
         chat.ui.ready.set(true);
         *chat.ui.commands.borrow_mut() = Some(input);

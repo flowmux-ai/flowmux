@@ -43,6 +43,7 @@ impl WindowController {
                 self.sidebar.workspace_color(workspace).as_deref(),
             ));
         }
+        crate::ui::update_hosted_surfaces(&self.pane_registry.borrow());
         model.items = items;
         model.visible = !model.items.is_empty();
         model
@@ -214,21 +215,6 @@ impl WindowController {
 
     pub(super) async fn refresh_agent_displays(&self) {
         self.refresh_agent_connections().await;
-        crate::ui::set_hosted_terminals(
-            self.pane_registry
-                .borrow()
-                .terminals
-                .iter()
-                .filter(|(_, terminal)| {
-                    terminal
-                        .agent_connection
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|connection| connection.shell)
-                })
-                .map(|(surface, _)| *surface)
-                .collect(),
-        );
         self.publish_agent_views().await;
         self.refresh_managed_workspace_rows();
         if self
