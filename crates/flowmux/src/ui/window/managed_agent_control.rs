@@ -747,6 +747,129 @@ mod tests {
         controller.window.destroy();
     }
 
+    /// A workspace close cancelled at the unsaved-changes question leaves its chat as it was.
+    #[gtk::test]
+    async fn a_cancelled_workspace_close_forgets_its_chats_answer() {
+        use flowmux_daemon::chat_runtime::Input;
+        use webkit6::prelude::*;
+        let (controller, workspace, pane) = super::super::tests::build_single_workspace_controller(
+            "com.flowmux.App.UiTest.CancelWorkspaceChats",
+        )
+        .await;
+        let (bridge, rx) = Bridge::new();
+        spawn_dispatch_loop(rx, controller.clone());
+        controller.window.present();
+        let chat = controller
+            .add_chat_surface(pane, "Codex".into(), std::env::temp_dir(), None)
+            .await
+            .unwrap();
+        let surface = controller
+            .pane_registry
+            .borrow()
+            .active_surface(pane)
+            .unwrap();
+        let sent = chat.connect_for_test();
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("unsaved.txt");
+        std::fs::write(&file, "original").unwrap();
+        let (_, editor_id) = controller
+            .store
+            .add_editor_surface_to_pane(pane, root.path().into())
+            .await
+            .unwrap();
+        controller
+            .attach_or_rerender_surface(workspace, pane, editor_id, None)
+            .await
+            .unwrap();
+        let editor = controller.pane_registry.borrow().editors[&editor_id].clone();
+        editor.open_file(&file).await.unwrap();
+        editor.flush_pending_changes().await.unwrap();
+        editor.grab_focus();
+        editor
+            .focus_widget()
+            .downcast::<webkit6::WebView>()
+            .unwrap()
+            .execute_editing_command_with_argument("InsertText", "unsaved");
+        glib::future_with_timeout(Duration::from_secs(5), async {
+            while editor.dirty_document_paths().is_empty() {
+                glib::timeout_future(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the editor holds an unsaved change");
+
+        // Answers the next question after `shown`, whose heading holds `heading`.
+        let answer =
+            |shown: Option<adw::AlertDialog>, heading: &'static str, response: &'static str| {
+                let controller = controller.clone();
+                async move {
+                    let dialog = glib::future_with_timeout(Duration::from_secs(5), async {
+                        loop {
+                            if let Some(dialog) = controller
+                                .window
+                                .visible_dialog()
+                                .and_downcast::<adw::AlertDialog>()
+                                .filter(|dialog| shown.as_ref() != Some(dialog))
+                            {
+                                break dialog;
+                            }
+                            glib::timeout_future(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|_| panic!("no {heading:?} question"));
+                    assert!(
+                        dialog.heading().as_deref().unwrap_or("").contains(heading),
+                        "{:?}",
+                        dialog.heading()
+                    );
+                    dialog.emit_by_name::<()>("response", &[&response]);
+                    dialog.close();
+                    dialog
+                }
+            };
+        let (ack, closed) = oneshot::channel();
+        bridge
+            .tx
+            .send(GtkCommand::RemoveWorkspace {
+                id: workspace,
+                confirm: true,
+                ack,
+            })
+            .await
+            .unwrap();
+        let asked = answer(None, "Close workspace?", "keep").await;
+        answer(Some(asked), "", "cancel").await;
+        let result = glib::future_with_timeout(Duration::from_secs(5), closed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.is_err(), "the unsaved change cancelled the close");
+        assert!(controller.store.get_workspace(workspace).await.is_some());
+        assert!(
+            chat.runs(),
+            "Keep running did not let go of a chat that stays"
+        );
+        assert!(sent.is_empty() && !sent.is_closed());
+
+        // Closed later without a question, the chat ends as any closed chat does.
+        drop(chat);
+        let (ack, closed) = oneshot::channel();
+        bridge
+            .tx
+            .send(GtkCommand::CloseSurface { pane, surface, ack })
+            .await
+            .unwrap();
+        glib::future_with_timeout(Duration::from_secs(5), closed)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(sent.try_recv(), Ok(Input::EndAfterTurn)));
+        editor.discard_all_dirty().await.unwrap();
+        controller.window.destroy();
+    }
+
     #[gtk::test]
     fn closing_workspace_names_where_kept_agents_and_chats_reopen() {
         adw::init().expect("libadwaita should initialize in GTK test");
