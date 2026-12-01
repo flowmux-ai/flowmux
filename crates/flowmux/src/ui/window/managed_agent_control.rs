@@ -345,18 +345,20 @@ impl WindowController {
     }
 
     /// Closing a workspace only detaches its agents, so ask whether they should keep running.
+    /// A chat's answer applies as its tab closes, after any later question of that close.
     /// Returns whether the workspace should close.
     pub(super) async fn confirm_close_workspace_agents(
         &self,
         title: &str,
         agents: &[flowmux_core::AgentViewBinding],
+        chats: &[crate::ui::chat_pane::ChatPane],
     ) -> bool {
-        let dialog = close_workspace_with_agents_dialog(title, agents.len());
+        let dialog = close_workspace_with_agents_dialog(title, agents.len(), chats.len());
         let _native_view_suspend = crate::ui::browser_pane::suspend_native_browser_views_for_window(
             self.window.upcast_ref(),
         );
-        match dialog.choose_future(&self.window).await.as_str() {
-            "keep" => true,
+        let end = match dialog.choose_future(&self.window).await.as_str() {
+            "keep" => false,
             "stop" => {
                 for binding in agents {
                     if let Err(error) = self
@@ -369,13 +371,22 @@ impl WindowController {
                 }
                 true
             }
-            _ => false,
+            _ => return false,
+        };
+        for chat in chats {
+            chat.choose_on_close(Some(end));
         }
+        true
     }
 }
 
-fn close_workspace_with_agents_dialog(title: &str, count: usize) -> adw::AlertDialog {
-    let (agents, them, stop) = if count == 1 {
+fn close_workspace_with_agents_dialog(
+    title: &str,
+    agents: usize,
+    chats: usize,
+) -> adw::AlertDialog {
+    let count = agents + chats;
+    let (running, them, stop) = if count == 1 {
         ("1 running agent".to_owned(), "it", "Terminate agent")
     } else {
         (
@@ -384,10 +395,18 @@ fn close_workspace_with_agents_dialog(title: &str, count: usize) -> adw::AlertDi
             "Terminate agents",
         )
     };
+    // A kept agent reopens from Agents, a kept chat from Agent sessions.
+    let keep = match (agents, chats) {
+        (_, 0) => format!("Keep {them} running in Background and reopen {them} from Agents"),
+        (0, _) => format!("Keep {them} running and reopen {them} later from Agent sessions"),
+        _ => format!(
+            "Keep {them} running and reopen agents from Agents and chats from Agent sessions"
+        ),
+    };
     let dialog = adw::AlertDialog::new(
         Some("Close workspace?"),
         Some(&format!(
-            "“{title}” has {agents}. Keep {them} running in Background and reopen {them} from Agents, or terminate {them}. Terminating may lose work in progress."
+            "“{title}” has {running}. {keep}, or terminate {them}. Terminating may lose work in progress."
         )),
     );
     dialog.add_response("cancel", "Cancel");
@@ -628,6 +647,114 @@ mod tests {
         assert!(close(surface, true, None).await.is_ok());
         assert!(!shown(surface));
         controller.window.destroy();
+    }
+
+    #[gtk::test]
+    async fn closing_a_workspace_settles_its_running_chats_as_their_tabs_close() {
+        use flowmux_daemon::chat_runtime::Input;
+        let (controller, workspace, pane) = super::super::tests::build_single_workspace_controller(
+            "com.flowmux.App.UiTest.CloseWorkspaceChats",
+        )
+        .await;
+        let (bridge, rx) = Bridge::new();
+        spawn_dispatch_loop(rx, controller.clone());
+        controller.window.present();
+        let mut open = Vec::new();
+        for _ in 0..3 {
+            let chat = controller
+                .add_chat_surface(pane, "Codex".into(), std::env::temp_dir(), None)
+                .await
+                .unwrap();
+            let surface = controller
+                .pane_registry
+                .borrow()
+                .active_surface(pane)
+                .unwrap();
+            open.push((surface, chat.connect_for_test(), chat));
+        }
+        let [(kept, kept_sent, _), (forgotten, forgotten_sent, _), (_, ended_sent, ended)] =
+            <[_; 3]>::try_from(open).ok().unwrap();
+        // A chosen end applies as the tab closes, and once.
+        ended.choose_on_close(Some(true));
+        ended.end_with_tab();
+        assert!(matches!(ended_sent.try_recv(), Ok(Input::End)));
+        assert!(ended_sent.is_empty() && ended_sent.is_closed());
+        drop(ended);
+
+        let asked = {
+            let controller = controller.clone();
+            glib::spawn_future_local(
+                async move { controller.confirm_close_workspace(workspace).await },
+            )
+        };
+        let dialog = glib::future_with_timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(dialog) = controller
+                    .window
+                    .visible_dialog()
+                    .and_downcast::<adw::AlertDialog>()
+                {
+                    break dialog;
+                }
+                glib::timeout_future(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // The ended chat no longer counts.
+        assert!(
+            dialog.body().contains("has 2 running agents"),
+            "{}",
+            dialog.body()
+        );
+        assert!(
+            dialog.body().contains("Agent sessions"),
+            "{}",
+            dialog.body()
+        );
+        assert_eq!(dialog.default_response().as_deref(), Some("keep"));
+        dialog.emit_by_name::<()>("response", &[&"keep"]);
+        dialog.close();
+        assert!(asked.await.unwrap());
+        // The answer waits for the close; a cancelled close forgets it.
+        assert!(kept_sent.is_empty() && !kept_sent.is_closed());
+        controller.forget_chat_close_choices(&[forgotten]);
+
+        let (ack, closed) = oneshot::channel();
+        bridge
+            .tx
+            .send(GtkCommand::RemoveWorkspace {
+                id: workspace,
+                confirm: false,
+                ack,
+            })
+            .await
+            .unwrap();
+        glib::future_with_timeout(Duration::from_secs(2), closed)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!controller.pane_registry.borrow().chats.contains_key(&kept));
+        assert!(
+            kept_sent.is_empty() && kept_sent.is_closed(),
+            "kept running"
+        );
+        assert!(matches!(forgotten_sent.try_recv(), Ok(Input::EndAfterTurn)));
+        controller.window.destroy();
+    }
+
+    #[gtk::test]
+    fn closing_workspace_names_where_kept_agents_and_chats_reopen() {
+        adw::init().expect("libadwaita should initialize in GTK test");
+        let body = |agents, chats| close_workspace_with_agents_dialog("ws", agents, chats).body();
+        assert!(body(1, 0).contains(
+            "has 1 running agent. Keep it running in Background and reopen it from Agents"
+        ));
+        assert!(body(0, 2).contains(
+            "has 2 running agents. Keep them running and reopen them later from Agent sessions"
+        ));
+        assert!(body(1, 1).contains("reopen agents from Agents and chats from Agent sessions"));
     }
 
     #[gtk::test]

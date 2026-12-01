@@ -534,6 +534,7 @@ impl WindowController {
                     .map(|tabs| tabs.iter().map(|(surface, _)| *surface).collect::<Vec<_>>())
                     .unwrap_or_default();
                 if !self.confirm_dirty_surfaces(&closing_surfaces).await {
+                    self.forget_chat_close_choices(&closing_surfaces);
                     let _ = ack.send(Err("Pane close cancelled".into()));
                     return;
                 }
@@ -1333,6 +1334,7 @@ impl WindowController {
             }
         }
         if confirm && !self.confirm_dirty_surfaces(&[surface]).await {
+            self.forget_chat_close_choices(&[surface]);
             let _ = ack.send(Err("Pane close cancelled".into()));
             return;
         }

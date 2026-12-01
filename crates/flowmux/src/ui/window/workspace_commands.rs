@@ -109,6 +109,7 @@ impl WindowController {
                 }
                 let closing_surfaces = self.pane_registry.borrow().surface_ids_in_workspace(id);
                 if !self.confirm_dirty_surfaces(&closing_surfaces).await {
+                    self.forget_chat_close_choices(&closing_surfaces);
                     let _ = ack.send(Err("Workspace close cancelled".into()));
                     return;
                 }

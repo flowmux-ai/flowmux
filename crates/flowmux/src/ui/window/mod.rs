@@ -3020,6 +3020,17 @@ impl WindowController {
             .retain(|surface| !surfaces.contains(surface));
     }
 
+    /// A close cancelled after the workspace question forgets what was chosen for its chats.
+    pub(super) fn forget_chat_close_choices(&self, surfaces: &[SurfaceId]) {
+        let registry = self.pane_registry.borrow();
+        for chat in surfaces
+            .iter()
+            .filter_map(|surface| registry.chats.get(surface))
+        {
+            chat.choose_on_close(None);
+        }
+    }
+
     /// Confirm workspace teardown; callers can skip this for programmatic removal.
     async fn confirm_close_workspace(&self, id: WorkspaceId) -> bool {
         let title = match self.store.get_workspace(id).await {
@@ -3028,6 +3039,16 @@ impl WindowController {
         };
         // Closing only detaches a Host agent, so its tabs' agents are asked about as one tab's is.
         let surfaces = self.pane_registry.borrow().surface_ids_in_workspace(id);
+        // Its chats' agents run in the Host too and can keep running as their tabs close.
+        let chats: Vec<_> = {
+            let registry = self.pane_registry.borrow();
+            surfaces
+                .iter()
+                .filter_map(|surface| registry.chats.get(surface))
+                .filter(|chat| chat.runs())
+                .cloned()
+                .collect()
+        };
         let mut agents = Vec::new();
         let mut host_snapshot = None;
         for surface in surfaces {
@@ -3043,8 +3064,10 @@ impl WindowController {
                 }
             }
         }
-        if !agents.is_empty() {
-            return self.confirm_close_workspace_agents(&title, &agents).await;
+        if !agents.is_empty() || !chats.is_empty() {
+            return self
+                .confirm_close_workspace_agents(&title, &agents, &chats)
+                .await;
         }
         let dialog = adw::AlertDialog::new(
             Some("Close workspace?"),

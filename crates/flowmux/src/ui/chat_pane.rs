@@ -388,6 +388,9 @@ struct ChatUi {
     continue_cb: Rc<RefCell<dyn FnMut(PaneId, String, PathBuf, String)>>,
     /// What runs once the chat's execution has ended, such as continuing in a terminal.
     after_end: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What the user chose for this chat as its workspace began to close: end it (`true`)
+    /// or keep it running. Applied when the tab closes; a cancelled close forgets it.
+    close_choice: Cell<Option<bool>>,
     /// The rewind that waits for Claude to rewind its file changes.
     rewinding: RefCell<Option<(usize, rewind::Plan)>>,
 }
@@ -701,6 +704,7 @@ impl ChatPane {
             menu_dismissed: RefCell::new(None),
             rewinding: RefCell::new(None),
             after_end: RefCell::new(None),
+            close_choice: Cell::new(None),
             continue_cb: callbacks.on_chat_continue_in_terminal.clone(),
         });
         *ui.this.borrow_mut() = Rc::downgrade(&ui);
@@ -1396,13 +1400,23 @@ impl ChatPane {
         self.ui.refresh_controls();
     }
 
-    /// Ends the chat's agent as its tab closes without asking: now when no turn runs, or once
-    /// the running turn ends. A closed tab's chat then no longer counts toward the running chats.
+    /// Ends the chat's agent as its tab closes: now when no turn runs, or once the running
+    /// turn ends. A closed tab's chat then no longer counts toward the running chats. A choice
+    /// made as its workspace began to close goes first.
     pub(crate) fn end_with_tab(&self) {
+        if let Some(end) = self.ui.close_choice.take() {
+            return self.release_with_tab(end);
+        }
         self.flush_draft();
         if let Some(channel) = self.ui.commands.borrow().as_ref() {
             let _ = channel.try_send(Input::EndAfterTurn);
         }
+    }
+
+    /// Records the user's choice for this chat as its workspace begins to close, so the close
+    /// applies it; `None` forgets it when that close is cancelled.
+    pub(crate) fn choose_on_close(&self, end: Option<bool>) {
+        self.ui.close_choice.set(end);
     }
 
     /// Whether an agent runs this chat, so closing its tab has a choice to offer.
