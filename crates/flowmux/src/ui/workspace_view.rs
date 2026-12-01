@@ -716,6 +716,20 @@ impl PaneRegistry {
         }
     }
 
+    pub fn set_surface_tab_icon(&self, surface: SurfaceId, icon_name: &str) {
+        // The tab icon is the label's preceding sibling (see `surface_tab`).
+        if let Some(icon) = self
+            .surface_tab_labels
+            .get(&surface)
+            .and_then(|label| label.prev_sibling())
+            .and_downcast::<gtk::Image>()
+        {
+            if icon.icon_name().as_deref() != Some(icon_name) {
+                icon.set_icon_name(Some(icon_name));
+            }
+        }
+    }
+
     pub fn surface_title_text(&self, surface: SurfaceId) -> Option<String> {
         self.surface_tab_labels
             .get(&surface)
@@ -4221,15 +4235,11 @@ fn surface_tab(surface: &PaneSurface, active: bool) -> (gtk::Box, gtk::Label) {
     button.set_focus_on_click(false);
 
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    let icon_name = match surface.kind {
-        SurfaceKind::Terminal { .. } | SurfaceKind::SshTerminal { .. } => {
-            "utilities-terminal-symbolic"
-        }
-        SurfaceKind::Browser { .. } => "web-browser-symbolic",
-        SurfaceKind::Editor { .. } => "text-x-generic-symbolic",
-        SurfaceKind::Chat { .. } => "chat-message-new-symbolic",
-    };
-    row.append(&gtk::Image::from_icon_name(icon_name));
+    let agent = surface.agent.as_ref().map(|agent| agent.name.as_str());
+    row.append(&gtk::Image::from_icon_name(surface_tab_icon_name(
+        &surface.kind,
+        agent,
+    )));
     let label = gtk::Label::new(Some(&surface.title));
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     label.set_max_width_chars(18);
@@ -4246,6 +4256,21 @@ fn surface_tab(surface: &PaneSurface, active: bool) -> (gtk::Box, gtk::Label) {
     tab.append(&close);
 
     (tab, label)
+}
+
+/// Terminal and chat tabs show the icon of the agent running in them.
+pub(crate) fn surface_tab_icon_name(kind: &SurfaceKind, agent: Option<&str>) -> &'static str {
+    match (kind, agent) {
+        (SurfaceKind::Chat { agent, .. }, _) => crate::builtin_icons::agent_icon_name(agent),
+        (SurfaceKind::Terminal { .. } | SurfaceKind::SshTerminal { .. }, Some(agent)) => {
+            crate::builtin_icons::agent_icon_name(agent)
+        }
+        (SurfaceKind::Terminal { .. } | SurfaceKind::SshTerminal { .. }, None) => {
+            "utilities-terminal-symbolic"
+        }
+        (SurfaceKind::Browser { .. }, _) => "web-browser-symbolic",
+        (SurfaceKind::Editor { .. }, _) => "text-x-generic-symbolic",
+    }
 }
 
 fn pane_tool_button(icon_name: &str, tooltip: &str) -> gtk::Button {
@@ -5074,6 +5099,27 @@ fn scrollback_to_restore(
 #[cfg(test)]
 mod resume_tests {
     use super::*;
+
+    #[test]
+    fn terminal_and_chat_tabs_show_their_agent_icon() {
+        let claude = crate::builtin_icons::agent_icon_name("claude");
+        let terminal = PaneSurface::terminal("Terminal", None);
+        assert_eq!(
+            surface_tab_icon_name(&terminal.kind, None),
+            "utilities-terminal-symbolic"
+        );
+        assert_eq!(
+            surface_tab_icon_name(&terminal.kind, Some("claude")),
+            claude
+        );
+        let chat = PaneSurface::chat("claude".into(), std::env::temp_dir());
+        assert_eq!(surface_tab_icon_name(&chat.kind, None), claude);
+        let browser = PaneSurface::browser("Browser", "about:blank".into());
+        assert_eq!(
+            surface_tab_icon_name(&browser.kind, Some("claude")),
+            "web-browser-symbolic"
+        );
+    }
 
     #[test]
     fn per_tab_shell_overrides_default_and_empty_values_are_ignored() {

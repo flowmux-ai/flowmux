@@ -604,6 +604,12 @@ impl WindowController {
     async fn update_workspace_agent_status(&self, workspace: WorkspaceId) {
         // Teardown can restore titles without a cwd change or a new OSC title.
         if let Some(ws) = self.store.get_workspace_without_scrollback(workspace).await {
+            let managed: HashMap<SurfaceId, String> = self
+                .managed_presences()
+                .into_iter()
+                .filter(|(view, _)| view.workspace == workspace)
+                .map(|(view, presence)| (view.surface, presence.name))
+                .collect();
             let registry = self.pane_registry.borrow();
             for surface in &ws.surfaces {
                 surface.root_pane.for_each_leaf(|pane| {
@@ -612,6 +618,15 @@ impl WindowController {
                     {
                         for tab in surfaces {
                             registry.set_surface_title(tab.id, &tab.title);
+                            let agent = tab
+                                .agent
+                                .as_ref()
+                                .map(|agent| agent.name.as_str())
+                                .or_else(|| managed.get(&tab.id).map(String::as_str));
+                            registry.set_surface_tab_icon(
+                                tab.id,
+                                crate::ui::workspace_view::surface_tab_icon_name(&tab.kind, agent),
+                            );
                             if let flowmux_core::SurfaceKind::Terminal { cwd, .. } = &tab.kind {
                                 if tab.agent.is_none()
                                     && !tab.title_locked
