@@ -2924,11 +2924,16 @@ impl WindowController {
     pub(super) fn close_hosted_shells(&self, surfaces: &[SurfaceId]) {
         let shells: Vec<_> = {
             let registry = self.pane_registry.borrow();
+            let mut chats = false;
             for chat in surfaces
                 .iter()
                 .filter_map(|surface| registry.chats.get(surface))
             {
                 chat.end_with_tab();
+                chats = true;
+            }
+            if chats {
+                self.refresh_chat_marks_soon();
             }
             surfaces
                 .iter()

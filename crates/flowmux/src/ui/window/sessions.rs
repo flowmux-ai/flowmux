@@ -798,6 +798,20 @@ impl WindowController {
         }
     }
 
+    /// Agent sessions marks the chats no window shows. A closing chat tab changes that once its
+    /// relay lets go of the Host, so an open panel looks again then.
+    pub(super) fn refresh_chat_marks_soon(&self) {
+        if !self.sessions.panel.root.is_visible() {
+            return;
+        }
+        let controller = self.clone();
+        glib::spawn_future_local(async move {
+            // The Host does not announce the release; a short wait covers the relay's.
+            glib::timeout_future(Duration::from_millis(500)).await;
+            controller.refresh_session_panel(true).await;
+        });
+    }
+
     /// Chats the Agent Host runs while no window shows them, such as ones kept running as
     /// their tabs closed. Empty when the Host cannot tell; this never starts a Host.
     async fn detached_chats(&self) -> std::collections::HashSet<SurfaceId> {
