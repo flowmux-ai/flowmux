@@ -6,28 +6,66 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
-pub(super) async fn available() -> Vec<Provider> {
-    // Resolve the login shell's PATH off the async workers before any lookup uses it.
-    let _ = tokio::task::spawn_blocking(|| std::sync::LazyLock::force(&LOGIN_PATH)).await;
-    let mut probes = tokio::task::JoinSet::new();
-    for provider in Provider::ALL {
-        if let Some(program) = executable(provider) {
-            probes.spawn(async move { (provider, supports_chat(provider, program).await) });
-        }
-    }
-    let mut available = Vec::new();
-    while let Some(result) = probes.join_next().await {
-        if let Ok((provider, true)) = result {
-            available.push(provider);
-        }
-    }
-    Provider::ALL
-        .into_iter()
-        .filter(|provider| available.contains(provider))
-        .collect()
+/// A CLI upgrade or a changed PATH gets a new capability check. Concurrent startup
+/// and dialog checks for the same executable share its help output.
+#[derive(Default)]
+pub(super) struct Availability {
+    verified: [tokio::sync::Mutex<Option<Capability>>; Provider::ALL.len()],
 }
 
-async fn supports_chat(provider: Provider, executable: PathBuf) -> bool {
+struct Capability {
+    program: PathBuf,
+    modified: std::time::SystemTime,
+    supported: bool,
+    retry_after: Option<std::time::Instant>,
+}
+
+impl Availability {
+    pub(super) async fn supports(
+        self: &std::sync::Arc<Self>,
+        runtime: &tokio::runtime::Handle,
+        provider: Provider,
+    ) -> bool {
+        let availability = self.clone();
+        runtime
+            .spawn(async move { availability.check(provider).await })
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn check(&self, provider: Provider) -> bool {
+        let mut verified = self.verified[provider as usize].lock().await;
+        let Ok(Some(program)) = tokio::task::spawn_blocking(move || executable(provider)).await
+        else {
+            return false;
+        };
+        let modified = std::fs::metadata(&program)
+            .and_then(|info| info.modified())
+            .ok();
+        if let Some(known) = verified.as_ref().filter(|known| {
+            known.program == program
+                && Some(known.modified) == modified
+                && known
+                    .retry_after
+                    .is_none_or(|retry| std::time::Instant::now() < retry)
+        }) {
+            return known.supported;
+        }
+        let result = supports_chat(provider, &program).await;
+        let supported = result.unwrap_or(false);
+        *verified = modified.map(|modified| Capability {
+            program,
+            modified,
+            supported,
+            retry_after: result
+                .is_none()
+                .then(|| std::time::Instant::now() + Duration::from_secs(30)),
+        });
+        supported
+    }
+}
+
+async fn supports_chat(provider: Provider, executable: &std::path::Path) -> Option<bool> {
     let (args, marker): (&[&str], &str) = match provider {
         Provider::Codex => (&["app-server", "--help"], "app-server"),
         Provider::Claude => (&["--help"], "stream-json"),
@@ -44,10 +82,14 @@ async fn supports_chat(provider: Provider, executable: PathBuf) -> bool {
     if let Some(path) = chat_path() {
         command.env("PATH", path);
     }
-    matches!(tokio::time::timeout(Duration::from_secs(5), command.output()).await,
-        Ok(Ok(output)) if output.status.success()
-            && (String::from_utf8_lossy(&output.stdout).contains(marker)
-                || String::from_utf8_lossy(&output.stderr).contains(marker)))
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+        .await
+        .ok()?
+        .ok()?;
+    output.status.success().then(|| {
+        String::from_utf8_lossy(&output.stdout).contains(marker)
+            || String::from_utf8_lossy(&output.stderr).contains(marker)
+    })
 }
 
 fn executable(provider: Provider) -> Option<PathBuf> {
@@ -151,23 +193,18 @@ pub(crate) fn chat_path() -> Option<std::ffi::OsString> {
     .ok()
 }
 
-pub(super) fn start(
+pub(super) fn catalog_events(
     runtime: &tokio::runtime::Handle,
     provider: Provider,
     cwd: PathBuf,
-    native_id: Option<String>,
-) -> (async_channel::Sender<Input>, async_channel::Receiver<Event>) {
-    let program = executable(provider).unwrap_or_default();
-    let (input, events, _) = flowmux_daemon::chat_runtime::start(
+) -> async_channel::Receiver<Event> {
+    probe_catalog(
         runtime,
         provider,
-        program,
+        executable(provider).unwrap_or_default(),
         cwd,
         environment(),
-        native_id,
-        Default::default(),
-    );
-    (input, events)
+    )
 }
 
 fn environment() -> Vec<(String, String)> {

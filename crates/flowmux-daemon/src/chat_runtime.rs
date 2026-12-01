@@ -63,7 +63,7 @@ impl Provider {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     pub id: String,
     pub label: String,
@@ -97,7 +97,7 @@ impl Choice {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Menu {
     pub choices: Vec<Choice>,
     pub current: Option<String>,
@@ -780,12 +780,45 @@ pub fn start(
     native_id: Option<String>,
     fork: Fork,
 ) -> (Sender<Input>, Receiver<Event>, tokio::task::JoinHandle<()>) {
+    connect(
+        runtime,
+        provider,
+        program,
+        cwd,
+        environment,
+        Some((native_id, fork)),
+    )
+}
+
+/// Inspect settings without sending a prompt or creating a Codex thread.
+/// ACP providers report their settings on a session, which closes with the receiver.
+pub fn probe_catalog(
+    runtime: &tokio::runtime::Handle,
+    provider: Provider,
+    program: PathBuf,
+    cwd: PathBuf,
+    environment: Vec<(String, String)>,
+) -> Receiver<Event> {
+    connect(runtime, provider, program, cwd, environment, None).1
+}
+
+fn connect(
+    runtime: &tokio::runtime::Handle,
+    provider: Provider,
+    program: PathBuf,
+    cwd: PathBuf,
+    environment: Vec<(String, String)>,
+    chat: Option<(Option<String>, Fork)>,
+) -> (Sender<Input>, Receiver<Event>, tokio::task::JoinHandle<()>) {
     let (tx, input) = async_channel::bounded(16);
     let (output, rx) = async_channel::bounded(128);
+    // A catalog connection has no caller sending commands. Its event receiver owns its lifetime.
+    let preview_input = chat.is_none().then(|| tx.clone());
     let task = runtime.spawn(async move {
+        let _preview_input = preview_input;
         let stderr = StderrTail::default();
         let result = tokio::select! {
-            result = run(provider, &program, &cwd, native_id.as_deref(), &fork, &environment, stderr.clone(), &input, &output) => result,
+            result = run(provider, &program, &cwd, chat.as_ref(), &environment, stderr.clone(), &input, &output) => result,
             () = output.closed() => Ok(()),
         };
         if let Err(error) = result {
@@ -808,8 +841,7 @@ async fn run(
     provider: Provider,
     program: &Path,
     cwd: &Path,
-    native_id: Option<&str>,
-    fork: &Fork,
+    chat: Option<&(Option<String>, Fork)>,
     environment: &[(String, String)],
     stderr: StderrTail,
     input: &Receiver<Input>,
@@ -821,6 +853,8 @@ async fn run(
     if cwd.to_str().is_none() {
         bail!("Chat requires a UTF-8 working directory.");
     }
+    let default_fork = Fork::default();
+    let (native_id, fork) = chat.map_or((None, &default_fork), |(id, fork)| (id.as_deref(), fork));
     let launch = |options| {
         Wire::launch(
             provider,
@@ -839,6 +873,9 @@ async fn run(
     })?;
     let mut session = Session::new();
     match provider {
+        Provider::Codex if chat.is_none() => {
+            codex::read_catalog(&mut wire, &mut session, cwd).await?
+        }
         Provider::Codex => codex::boot(&mut wire, &mut session, cwd, native_id, fork).await?,
         Provider::Claude => {
             if let Err(error) = claude::boot(&mut wire, &mut session).await {

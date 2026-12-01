@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ui::chat_pane::{ChatPane, Submitted};
-use crate::ui::chat_runtime::{self, Catalog, Provider, Settings};
+use crate::ui::chat_runtime::{Catalog, Provider, Settings};
 use flowmux_ipc::protocol::{ChatRequest, ChatTarget};
 use flowmux_state::chat_history::{Record, TextKind};
 use serde_json::{json, Value};
@@ -169,11 +169,7 @@ impl WindowController {
             .tokio_handle
             .as_ref()
             .ok_or("Chat runtime unavailable.")?;
-        let available = runtime
-            .spawn(chat_runtime::available())
-            .await
-            .unwrap_or_default();
-        if !available.contains(&provider) {
+        if !self.chat_availability.supports(runtime, provider).await {
             return Err(format!(
                 "{} is not installed or does not support chat on this machine.",
                 provider.name()

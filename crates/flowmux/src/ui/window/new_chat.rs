@@ -2,9 +2,158 @@
 
 use super::*;
 use crate::ui::chat_pane::{fill, picker, take_id, Picker};
-use crate::ui::chat_runtime::{self, Catalog, Event, Settings};
+use crate::ui::chat_runtime::{self, Catalog, Event, Provider, Settings};
+use std::time::Instant;
+use tokio::sync::watch;
+
+type CatalogUpdate = Option<Result<Rc<Catalog>, String>>;
+
+#[derive(Default)]
+struct CatalogSlot {
+    last: Option<(Instant, Rc<Catalog>)>,
+    active: std::rc::Weak<watch::Sender<CatalogUpdate>>,
+}
+
+/// Skills, models and access modes can depend on the project. Keep the last
+/// directory warm; an open dialog retains its own directory across window switches.
+pub(super) struct DirectoryCatalogs {
+    cwd: PathBuf,
+    agents: [RefCell<CatalogSlot>; Provider::ALL.len()],
+}
+
+impl DirectoryCatalogs {
+    fn probe(
+        self: &Rc<Self>,
+        runtime: &tokio::runtime::Handle,
+        provider: Provider,
+    ) -> watch::Receiver<CatalogUpdate> {
+        let mut slot = self.agents[provider as usize].borrow_mut();
+        if let Some(active) = slot.active.upgrade().filter(|active| !active.is_closed()) {
+            return active.subscribe();
+        }
+        let (updates, receiver) = watch::channel(None);
+        let updates = Rc::new(updates);
+        slot.active = Rc::downgrade(&updates);
+        let directory = self.clone();
+        let handle = runtime.clone();
+        let cwd = self.cwd.clone();
+        let opening =
+            runtime.spawn_blocking(move || chat_runtime::catalog_events(&handle, provider, cwd));
+        glib::spawn_future_local(async move {
+            let Ok(events) = opening.await else {
+                directory.agents[provider as usize].borrow_mut().last = None;
+                return;
+            };
+            loop {
+                let event = tokio::select! {
+                    biased;
+                    () = updates.closed() => return,
+                    event = events.recv() => event,
+                };
+                let result = match event {
+                    Ok(Event::Ready(catalog)) => Ok(Rc::new(catalog)),
+                    event @ (Err(_) | Ok(Event::Offline(_) | Event::Notice(_))) => {
+                        Err(setup_error(event.ok()))
+                    }
+                    Ok(_) => continue,
+                };
+                directory.agents[provider as usize].borrow_mut().last = result
+                    .as_ref()
+                    .ok()
+                    .map(|catalog| (Instant::now(), catalog.clone()));
+                let failed = result.is_err();
+                updates.send_replace(Some(result));
+                if failed {
+                    return;
+                }
+            }
+        });
+        receiver
+    }
+}
 
 impl WindowController {
+    fn catalogs_for(&self, cwd: &std::path::Path) -> Rc<DirectoryCatalogs> {
+        let mut cached = self.chat_catalogs.borrow_mut();
+        if let Some(directory) = cached.as_ref().filter(|directory| directory.cwd == cwd) {
+            return directory.clone();
+        }
+        let directory = Rc::new(DirectoryCatalogs {
+            cwd: cwd.into(),
+            agents: Default::default(),
+        });
+        *cached = Some(directory.clone());
+        directory
+    }
+
+    async fn warm_chat_catalogs(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        directory: Option<&Rc<DirectoryCatalogs>>,
+        selected: Option<Provider>,
+        since: Instant,
+    ) {
+        for provider in Provider::ALL {
+            if Some(provider) == selected
+                || !self.chat_availability.supports(runtime, provider).await
+            {
+                continue;
+            }
+            if let Some(directory) = directory {
+                if directory.agents[provider as usize]
+                    .borrow()
+                    .last
+                    .as_ref()
+                    .is_none_or(|(at, _)| *at < since)
+                {
+                    let mut updates = directory.probe(runtime, provider);
+                    let _ = updates.wait_for(Option::is_some).await;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn preload_chat_agents(&self) {
+        let controller = self.clone();
+        glib::spawn_future_local(async move {
+            let Some(runtime) = &controller.tokio_handle else {
+                return;
+            };
+            let pane = controller
+                .focused_pane
+                .get()
+                .filter(|pane| !controller.pane_registry.borrow().is_ssh_pane(*pane));
+            let cwd = match pane {
+                Some(pane) => controller.chat_setup_directory(pane).await,
+                None => None,
+            }
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+            let directory = cwd.as_deref().map(|cwd| controller.catalogs_for(cwd));
+            controller
+                .warm_chat_catalogs(runtime, directory.as_ref(), None, Instant::now())
+                .await;
+        });
+    }
+
+    async fn chat_setup_directory(&self, pane: PaneId) -> Option<PathBuf> {
+        let is_browser = {
+            let registry = self.pane_registry.borrow();
+            registry.active_browser(pane).is_some()
+                || registry
+                    .active_deferred_surface(pane)
+                    .is_some_and(|surface| matches!(surface.kind, SurfaceKind::Browser { .. }))
+        };
+        if is_browser {
+            let workspace = self.pane_registry.borrow().workspace_of_pane(pane)?;
+            self.store
+                .get_workspace(workspace)
+                .await
+                .and_then(|workspace| workspace.local_root().map(PathBuf::from))
+        } else {
+            self.file_browser_root_for_pane(pane).await
+        }
+    }
+
     pub(super) async fn show_new_chat_dialog(&self, pane: PaneId) {
         let Some(workspace) = self.pane_registry.borrow().workspace_of_pane(pane) else {
             return;
@@ -16,21 +165,7 @@ impl WindowController {
         if window.visible_dialog().is_some() {
             return;
         }
-        let is_browser = {
-            let registry = self.pane_registry.borrow();
-            registry.active_browser(pane).is_some()
-                || registry
-                    .active_deferred_surface(pane)
-                    .is_some_and(|surface| matches!(surface.kind, SurfaceKind::Browser { .. }))
-        };
-        let cwd = if is_browser {
-            self.store
-                .get_workspace(workspace)
-                .await
-                .and_then(|workspace| workspace.local_root().map(PathBuf::from))
-        } else {
-            self.file_browser_root_for_pane(pane).await
-        };
+        let cwd = self.chat_setup_directory(pane).await;
         let Some(runtime) = &self.tokio_handle else {
             self.clipboard_toast
                 .show_with_message("Chat runtime unavailable.");
@@ -127,13 +262,26 @@ impl WindowController {
         // Present before probing: each agent CLI's `--help` can take seconds.
         status.set_label("Finding chat agents…");
         dialog.present(Some(&window));
+        let opened = Instant::now();
         let response = answers.recv();
         tokio::pin!(response);
-        // A closed dialog wins over a probe that finishes at the same moment.
-        let providers = tokio::select! {
-            biased;
-            _ = &mut response => return,
-            providers = runtime.spawn(chat_runtime::available()) => providers.unwrap_or_default(),
+        let mut providers = Provider::ALL.into_iter();
+        let first = loop {
+            let Some(provider) = providers.next() else {
+                dialog.close();
+                show_error_dialog(
+                    &window,
+                    "No chat agents available",
+                    "Install or update a supported agent CLI on this machine to start a chat.",
+                )
+                .await;
+                return;
+            };
+            tokio::select! {
+                biased;
+                _ = &mut response => return,
+                available = self.chat_availability.supports(runtime, provider) => if available { break provider },
+            }
         };
         if !self.pane_in_visible_workspace(pane)
             || self.pane_registry.borrow().workspace_of_pane(pane) != Some(workspace)
@@ -141,107 +289,111 @@ impl WindowController {
             dialog.close();
             return;
         }
-        if providers.is_empty() {
-            dialog.close();
-            show_error_dialog(
-                &window,
-                "No chat agents available",
-                "Install or update a supported agent CLI on this machine to start a chat.",
-            )
-            .await;
-            return;
-        }
-        let names: Vec<_> = providers.iter().map(|provider| provider.name()).collect();
-        let agent = gtk::DropDown::from_strings(&names);
+        let names = gtk::StringList::new(&[first.name()]);
+        let agent = gtk::DropDown::new(Some(names.clone()), None::<gtk::Expression>);
         agent.update_property(&[gtk::accessible::Property::Label("AI agent")]);
         fields.insert_child_after(&agent, Some(&status));
         agent.connect_selected_notify(move |_| changed());
-        'reload: loop {
-            clear_options(&options);
-            start.set_sensitive(false);
-            status.set_visible(true);
-            retry.set_visible(false);
-            let selection = providers
-                .get(agent.selected() as usize)
-                .zip(chat_directory(path.text().as_str(), cwd.as_deref()));
-            if let Some((&provider, directory)) = selection {
-                status.set_label("Loading agent settings…");
-                let load = async {
-                    // Coalesce directory edits so typing does not start an agent for each prefix.
-                    glib::timeout_future(std::time::Duration::from_millis(300)).await;
-                    let (commands, events) =
-                        chat_runtime::start(runtime, provider, directory.clone(), None);
-                    match events.recv().await {
-                        Ok(Event::Ready(catalog)) => Ok((commands, events, catalog)),
-                        event => Err(setup_error(event.ok())),
+
+        let remaining_names = async {
+            for provider in providers {
+                if self.chat_availability.supports(runtime, provider).await {
+                    names.append(provider.name());
+                }
+            }
+        };
+        let setup = async {
+            let mut previous_path = path.text();
+            'reload: loop {
+                clear_options(&options);
+                start.set_sensitive(false);
+                status.set_visible(true);
+                retry.set_visible(false);
+                let text = path.text();
+                if previous_path != text {
+                    previous_path = text.clone();
+                    status.set_label("Checking working directory…");
+                    tokio::select! {
+                        biased;
+                        _ = &mut response => return,
+                        _ = changes.recv() => continue,
+                        _ = glib::timeout_future(std::time::Duration::from_millis(300)) => {},
+                    }
+                }
+                let Some(directory) = chat_directory(&text, cwd.as_deref()) else {
+                    status.set_label("Choose an existing working directory.");
+                    tokio::select! {
+                        _ = changes.recv() => continue,
+                        _ = &mut response => return,
                     }
                 };
-                let loaded = tokio::select! {
-                    biased;
-                    _ = changes.recv() => continue 'reload,
-                    _ = &mut response => return,
-                    loaded = load => loaded,
+                let Some(provider) = names
+                    .string(agent.selected())
+                    .and_then(|name| Provider::parse(&name))
+                else {
+                    return;
                 };
-                match loaded {
-                    Ok((_commands, events, mut catalog)) => 'catalog: loop {
-                        clear_options(&options);
-                        let fields = ChatSetupOptions::new(&start, &status, &options, catalog);
-                        loop {
-                            tokio::select! {
-                                biased;
-                                _ = changes.recv() => continue 'reload,
-                                answer = &mut response => {
-                                    if answer == Ok(true) && self.pane_in_visible_workspace(pane) {
-                                        if let Some(chat) = self.add_chat_surface(
-                                            pane, provider.name().into(), directory, None,
-                                        ).await {
-                                            chat.connect_started(fields.catalog.clone(), fields.settings());
-                                        }
+                status.set_label("Loading agent settings…");
+                let catalogs = self.catalogs_for(&directory);
+                let mut updates = catalogs.probe(runtime, provider);
+                let mut fields = catalogs.agents[provider as usize]
+                    .borrow()
+                    .last
+                    .clone()
+                    .map(|(_, catalog)| {
+                        ChatSetupOptions::new(&start, &status, &options, catalog, None)
+                    });
+                let warm =
+                    self.warm_chat_catalogs(runtime, Some(&catalogs), Some(provider), opened);
+                tokio::pin!(warm);
+                let mut refreshed = updates.borrow().is_some();
+                let mut warmed = false;
+                let mut failed = false;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = changes.recv() => continue 'reload,
+                        answer = &mut response => {
+                            if answer == Ok(true) && self.pane_in_visible_workspace(pane) {
+                                if let Some(fields) = fields {
+                                    if let Some(chat) = self.add_chat_surface(pane, provider.name().into(), directory, None).await {
+                                        chat.connect_started((*fields.catalog).clone(), fields.settings());
                                     }
-                                    return;
-                                },
-                                event = events.recv() => match event {
-                                    // An ACP agent reports again as its commands or modes change;
-                                    // only new choices redraw the options the user may be setting.
-                                    Ok(Event::Ready(updated)) => {
-                                        let choices = |catalog: &Catalog| {
-                                            serde_json::to_value((
-                                                &catalog.models,
-                                                &catalog.access,
-                                                &catalog.efforts,
-                                                &catalog.model_efforts,
-                                                &catalog.model_speeds,
-                                            ))
-                                            .ok()
-                                        };
-                                        if choices(&updated) != choices(&fields.catalog) {
-                                            catalog = updated;
-                                            continue 'catalog;
-                                        }
+                                }
+                            }
+                            return;
+                        }
+                        update = updates.changed(), if !failed => {
+                            refreshed = true;
+                            let update = update.ok().and_then(|_| updates.borrow_and_update().clone());
+                            match update {
+                                Some(Ok(catalog)) => {
+                                    if fields.as_ref().is_none_or(|old| !old.same_choices(&catalog)) {
+                                        clear_options(&options);
+                                        fields = Some(ChatSetupOptions::new(&start, &status, &options, catalog, fields.as_deref()));
                                     }
-                                    event @ (Err(_) | Ok(Event::Offline(_) | Event::Notice(_))) => {
-                                        status.set_label(&setup_error(event.ok()));
-                                        status.set_visible(true);
-                                        break 'catalog;
-                                    }
-                                    // Reports such as an ACP agent's context use do not end setup.
-                                    Ok(_) => {}
+                                }
+                                error => {
+                                    fields = None;
+                                    clear_options(&options);
+                                    start.set_sensitive(false);
+                                    status.set_label(&error.and_then(Result::err).unwrap_or_else(|| setup_error(None)));
+                                    status.set_visible(true);
+                                    retry.set_visible(true);
+                                    failed = true;
                                 }
                             }
                         }
-                    },
-                    Err(error) => status.set_label(&error),
+                        () = &mut warm, if !warmed && refreshed => warmed = true,
+                    }
                 }
-                clear_options(&options);
-                start.set_sensitive(false);
-                retry.set_visible(true);
-            } else {
-                status.set_label("Choose an existing working directory.");
             }
-            tokio::select! {
-                _ = changes.recv() => {},
-                _ = &mut response => return,
-            }
+        };
+        tokio::pin!(setup);
+        tokio::select! {
+            biased;
+            () = &mut setup => {},
+            () = remaining_names => setup.await,
         }
     }
 
@@ -281,7 +433,7 @@ impl WindowController {
 
 struct ChatSetupOptions {
     start: gtk::Button,
-    catalog: Catalog,
+    catalog: Rc<Catalog>,
     model: Picker,
     effort: Picker,
     effort_label: gtk::Label,
@@ -295,13 +447,25 @@ impl ChatSetupOptions {
         start: &gtk::Button,
         status: &gtk::Label,
         fields: &gtk::Box,
-        catalog: Catalog,
+        catalog: Rc<Catalog>,
+        previous: Option<&Self>,
     ) -> Rc<Self> {
         let model = picker("Model");
         let effort = picker("Reasoning effort");
         let access = picker("Access");
-        fill(&model, &catalog.models, "Agent default", None);
-        fill(&access, &catalog.access, "Agent default", None);
+        let prior = previous.map(Self::settings).unwrap_or_default();
+        fill(
+            &model,
+            &catalog.models,
+            "Agent default",
+            prior.model.as_deref(),
+        );
+        fill(
+            &access,
+            &catalog.access,
+            "Agent default",
+            prior.access.as_deref(),
+        );
         let model_label = chat_field(fields, &model.widget, "Model");
         let effort_label = chat_field(fields, &effort.widget, "Reasoning effort");
         let access_label = chat_field(fields, &access.widget, "Access");
@@ -373,7 +537,29 @@ impl ChatSetupOptions {
         });
         this.update_effort();
         this.update_access();
+        if prior.model == take_id(&this.model) {
+            if let Some(index) = this
+                .catalog
+                .efforts_for(prior.model.as_deref())
+                .choices
+                .iter()
+                .position(|choice| Some(&choice.id) == prior.effort.as_ref())
+            {
+                this.effort.widget.set_selected(index as u32);
+            }
+        }
+        if prior.confirmed_access && previous.and_then(Self::access_choice) == this.access_choice()
+        {
+            this.confirm.set_active(true);
+        }
         this
+    }
+
+    fn same_choices(&self, catalog: &Catalog) -> bool {
+        self.catalog.models == catalog.models
+            && self.catalog.access == catalog.access
+            && self.catalog.efforts == catalog.efforts
+            && self.catalog.model_efforts == catalog.model_efforts
     }
 
     fn update_effort(&self) {

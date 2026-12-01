@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native checks of a chat tab, using a fake ACP agent.
+mod setup;
 use super::*;
 use crate::ui::chat_runtime::{Catalog, Provider, Settings};
 
@@ -31,11 +32,13 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     let agent = bin.join("gemini");
     std::fs::write(&agent, FAKE_ACP_AGENT).unwrap();
     std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let mut paths = vec![bin];
+    let mut paths = vec![bin.clone()];
     paths.extend(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
     ));
     std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
+
+    setup::check(controller, pane, &bin).await;
 
     let chat = controller
         .add_chat_surface(pane, Provider::Gemini.name().into(), root.into(), None)

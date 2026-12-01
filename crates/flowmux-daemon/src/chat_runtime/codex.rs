@@ -3,13 +3,7 @@
 use super::commands::{self, Run};
 use super::*;
 
-pub(super) async fn boot(
-    wire: &mut Wire,
-    session: &mut Session,
-    cwd: &Path,
-    native_id: Option<&str>,
-    fork: &Fork,
-) -> Result<()> {
+pub(super) async fn read_catalog(wire: &mut Wire, session: &mut Session, cwd: &Path) -> Result<()> {
     wire.rpc(
         "initialize",
         json!({
@@ -122,6 +116,17 @@ pub(super) async fn boot(
     };
     session.catalog.plan = true;
     session.catalog.images = true;
+    Ok(())
+}
+
+pub(super) async fn boot(
+    wire: &mut Wire,
+    session: &mut Session,
+    cwd: &Path,
+    native_id: Option<&str>,
+    fork: &Fork,
+) -> Result<()> {
+    read_catalog(wire, session, cwd).await?;
     let mut request = json!({
         "cwd":cwd, "sandbox":"workspace-write", "approvalPolicy":"on-request", "approvalsReviewer":"user",
     });

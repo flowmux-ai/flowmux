@@ -627,6 +627,8 @@ pub struct WindowController {
     worktrees: WorktreePanelState,
     sessions: sessions::SessionPanelState,
     new_agent_dialog: Rc<RefCell<Option<adw::AlertDialog>>>,
+    chat_availability: Arc<crate::ui::chat_runtime::Availability>,
+    chat_catalogs: Rc<RefCell<Option<Rc<new_chat::DirectoryCatalogs>>>>,
     agent_destination_dialog: Rc<RefCell<Option<adw::AlertDialog>>>,
     flow: session_flow::FlowState,
     reviews:
@@ -2085,6 +2087,8 @@ impl WindowController {
             ),
             sidebar_split: split,
             sessions: sessions::SessionPanelState::new(session_panel),
+            chat_availability: Default::default(),
+            chat_catalogs: Default::default(),
             new_agent_dialog: Default::default(),
             agent_destination_dialog: Default::default(),
             flow: session_flow::FlowState::new(flow_panel),

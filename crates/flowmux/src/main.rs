@@ -505,6 +505,7 @@ fn main() -> anyhow::Result<()> {
         gtk::glib::MainContext::default().spawn_local(async move {
             controller_for_init.restore_from_store().await;
             controller_for_init.show_status_when_empty();
+            controller_for_init.preload_chat_agents();
             if !webkit_automation {
                 ui::welcome::present_if_needed(&controller_for_init.window, first_screen);
             }
