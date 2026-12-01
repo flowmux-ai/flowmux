@@ -2466,7 +2466,7 @@ impl ChatUi {
     /// it is.
     fn ask_aside(&self, question: Message, settings: Settings) -> bool {
         if !matches!(self.provider, Some(Provider::Claude | Provider::Codex))
-            || self.native_id.borrow().is_none()
+            || (self.provider == Some(Provider::Claude) && self.native_id.borrow().is_none())
         {
             self.show_notice("A side question needs a Claude or Codex conversation to copy.");
             return false;
@@ -2502,9 +2502,15 @@ impl ChatUi {
         keep: bool,
         queue: Vec<(Message, Settings, bool)>,
     ) -> bool {
-        let (Some(provider), Some(from)) = (self.provider, self.native_id.borrow().clone()) else {
+        let Some(provider) = self.provider else {
             return false;
         };
+        let from = self.native_id.borrow().clone();
+        // Before Codex has a native turn, a side question starts a new thread with the
+        // local transcript. A fork or rewind still needs its source.
+        if from.is_none() && (provider != Provider::Codex || queue.is_empty()) {
+            return false;
+        }
         let id = SurfaceId::new();
         // A session opened as a chat can have no messages to copy; the copy is started by
         // name first, as such a chat was.
@@ -2542,11 +2548,9 @@ impl ChatUi {
             self.show_notice(&format!("Could not copy the conversation: {error}"));
             return false;
         }
-        let fork = runtime::Fork {
-            from: Some(from),
-            at,
-        };
-        drafts::save_fork(id, &fork);
+        if from.is_some() {
+            drafts::save_fork(id, &runtime::Fork { from, at });
+        }
         (self.restart_cb.borrow_mut())(super::pane_terminal::ChatRestart {
             pane: self.pane.get(),
             history: self.history_id,

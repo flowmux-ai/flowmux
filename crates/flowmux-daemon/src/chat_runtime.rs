@@ -1080,7 +1080,16 @@ async fn run(
                 }
             }
         }
-        if has_sent && !session.key.is_empty() && session.key != reported_id {
+        // Codex can answer /goal locally before a turn exists that it can resume or fork.
+        let resumable = if provider == Provider::Codex {
+            session
+                .active
+                .as_ref()
+                .is_some_and(|turn| turn.remote_id.is_some())
+        } else {
+            has_sent
+        };
+        if resumable && !session.key.is_empty() && session.key != reported_id {
             reported_id.clone_from(&session.key);
             emit(events, Event::Session(reported_id.clone())).await?;
         }
@@ -2097,6 +2106,43 @@ mod tests {
         std::fs::write(&program, body).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         program
+    }
+
+    #[tokio::test]
+    async fn codex_reports_a_fork_source_only_after_a_native_turn() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = script(
+            directory.path(),
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method = message["method"]
+    result = {"thread/start": {"thread": {"id": "thread-1"}},
+              "thread/goal/get": {"goal": None}, "turn/start": {"turn": {"id": "turn-1"}}}.get(method, {})
+    print(json.dumps({"id": message["id"], "result": result}), flush=True)
+    if method == "turn/start":
+        print(json.dumps({"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}), flush=True)
+"#,
+        );
+        let (input, events, task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Codex,
+            program,
+            directory.path().into(),
+            Vec::new(),
+            None,
+            Fork::default(),
+        );
+        wait_for_ready(&events).await;
+        let (_, source) = run_mock_turn(&input, &events, "/goal", Settings::default()).await;
+        assert_eq!(source, None);
+        let (_, source) = run_mock_turn(&input, &events, "hello", Settings::default()).await;
+        assert_eq!(source.as_deref(), Some("thread-1"));
+        drop(input);
+        task.await.unwrap();
     }
 
     /// Codex's service tiers are a model's speeds, and the chosen one goes with the turn.
