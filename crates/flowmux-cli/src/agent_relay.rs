@@ -1176,6 +1176,7 @@ mod tests {
                                 agents: vec![agent],
                                 notifications: vec![],
                                 terminals: Vec::new(),
+                                detached_chats: Some(Vec::new()),
                             }
                         }
                         HostRequest::KeepAlive if requests == 4 && outcome == "fragmented" => {

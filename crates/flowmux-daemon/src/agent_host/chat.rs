@@ -2,6 +2,7 @@
 
 use crate::chat_runtime::{self, Catalog, Event, Input, Provider, Settings};
 use flowmux_core::SurfaceId;
+use flowmux_ipc::agent_host::DetachedChat;
 use flowmux_state::chat_history::{self, Record, Spent, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -86,6 +87,8 @@ pub enum Response {
 pub(super) struct Chats(Mutex<HashMap<SurfaceId, Chat>>);
 
 struct Chat {
+    agent: String,
+    cwd: PathBuf,
     owner: Option<u64>,
     input: async_channel::Sender<(Input, oneshot::Sender<Result<(), String>>)>,
     snapshot: Arc<Mutex<Snapshot>>,
@@ -93,6 +96,7 @@ struct Chat {
 
 #[derive(Default)]
 struct Snapshot {
+    title: Option<String>,
     sequence: u64,
     through: i64,
     catalog: Option<Catalog>,
@@ -139,6 +143,28 @@ impl Chats {
                     snapshot.ended && snapshot.delivered < snapshot.sequence
                 })
         })
+    }
+
+    pub(super) fn detached(&self) -> Vec<DetachedChat> {
+        let chats = self.0.lock().unwrap();
+        let mut detached: Vec<_> = chats
+            .iter()
+            .filter(|(_, chat)| chat.owner.is_none() && !chat.input.is_closed())
+            .map(|(&id, chat)| DetachedChat {
+                id,
+                agent: chat.agent.clone(),
+                cwd: chat.cwd.clone(),
+                title: chat
+                    .snapshot
+                    .lock()
+                    .unwrap()
+                    .title
+                    .clone()
+                    .unwrap_or_default(),
+            })
+            .collect();
+        detached.sort_by_key(|chat| chat.id.0);
+        detached
     }
 
     pub(super) fn disconnect(&self, connection: u64) {
@@ -225,6 +251,7 @@ impl Chats {
                     };
                     let snapshot = Arc::new(Mutex::new(Snapshot {
                         through: store.last_record(id)?,
+                        title: store.title(id).ok().flatten(),
                         usage: store.usage(id).ok().flatten(),
                         settings,
                         // A fork's session is its own once it reports it.
@@ -234,12 +261,14 @@ impl Chats {
                             .filter(|_| launch.fork_from.is_none()),
                         ..Snapshot::default()
                     }));
-                    tokio::spawn(run(id, launch, receiver, snapshot.clone(), store, lock));
                     slot.insert(Chat {
+                        agent: launch.provider.name().to_owned(),
+                        cwd: launch.cwd.clone(),
                         owner: None,
                         input,
-                        snapshot,
+                        snapshot: snapshot.clone(),
                     });
+                    tokio::spawn(run(id, launch, receiver, snapshot, store, lock));
                 }
                 let chat = chats.get_mut(&id).unwrap();
                 anyhow::ensure!(
@@ -298,13 +327,7 @@ impl Chats {
                 }),
             )),
             Request::Detached => Ok(Response::Detached(
-                self.0
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|(_, chat)| chat.owner.is_none() && !chat.input.is_closed())
-                    .map(|(id, _)| *id)
-                    .collect(),
+                self.detached().into_iter().map(|chat| chat.id).collect(),
             )),
             Request::Input { id, input } => {
                 let sender = {
@@ -378,6 +401,9 @@ async fn run(
             }
             state.through = store.last_record(id).map_err(|err| err.to_string())?;
             if begins {
+                if state.title.is_none() {
+                    state.title = store.title(id).ok().flatten();
+                }
                 state.turn_from = Some(state.through);
                 state.turn_sequence = state.sequence;
             }
@@ -611,6 +637,8 @@ mod tests {
         chats.0.lock().unwrap().insert(
             id,
             Chat {
+                agent: "Claude".into(),
+                cwd: "/tmp".into(),
                 owner: None,
                 input,
                 snapshot: Arc::new(Mutex::new(snapshot)),
@@ -657,6 +685,8 @@ mod tests {
         chats.0.lock().unwrap().insert(
             id,
             Chat {
+                agent: "Claude".into(),
+                cwd: "/tmp".into(),
                 owner: None,
                 input,
                 snapshot: snapshot.clone(),
@@ -726,6 +756,8 @@ mod tests {
             chats.0.lock().unwrap().insert(
                 id,
                 Chat {
+                    agent: "Claude".into(),
+                    cwd: "/tmp".into(),
                     owner,
                     input,
                     snapshot: Arc::default(),
@@ -750,6 +782,8 @@ mod tests {
             chats.0.lock().unwrap().insert(
                 SurfaceId::new(),
                 Chat {
+                    agent: "Claude".into(),
+                    cwd: "/tmp".into(),
                     owner: Some(1),
                     input,
                     snapshot: Arc::default(),
@@ -795,6 +829,8 @@ mod tests {
         chats.0.lock().unwrap().insert(
             SurfaceId::new(),
             Chat {
+                agent: "Claude".into(),
+                cwd: "/tmp".into(),
                 owner: None,
                 input,
                 snapshot: Arc::new(Mutex::new(snapshot)),
@@ -864,6 +900,8 @@ mod tests {
         chats.0.lock().unwrap().insert(
             id,
             Chat {
+                agent: "Claude".into(),
+                cwd: "/tmp".into(),
                 owner: Some(1),
                 input,
                 snapshot: Arc::new(Mutex::new(snapshot)),
@@ -893,6 +931,8 @@ mod tests {
         chats.0.lock().unwrap().insert(
             SurfaceId::new(),
             Chat {
+                agent: "Claude".into(),
+                cwd: "/tmp".into(),
                 owner: Some(1),
                 input,
                 snapshot: Arc::new(Mutex::new(snapshot)),
@@ -954,6 +994,8 @@ mod tests {
         chats.0.lock().unwrap().insert(
             id,
             Chat {
+                agent: "Claude".into(),
+                cwd: "/tmp".into(),
                 owner: None,
                 input,
                 snapshot: Arc::new(Mutex::new(snapshot)),
@@ -984,6 +1026,8 @@ mod tests {
         chats.0.lock().unwrap().insert(
             id,
             Chat {
+                agent: "Claude".into(),
+                cwd: "/tmp".into(),
                 owner: Some(1),
                 input,
                 snapshot: Arc::new(Mutex::new(snapshot)),

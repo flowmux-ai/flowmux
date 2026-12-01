@@ -2526,6 +2526,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_NEW_CONVERSATION_OK");
+    check_background_chat(controller, pane, root).await;
 
     // Continue in a terminal opens the chat's session in a terminal tab of the same pane.
     let before: Vec<_> = controller
@@ -2944,6 +2945,72 @@ fn prompt_labels(bubble: &gtk::Widget) -> Vec<gtk::Label> {
         }
     }
     found
+}
+
+async fn check_background_chat(
+    controller: &WindowController,
+    pane: PaneId,
+    root: &std::path::Path,
+) {
+    let chat = controller
+        .add_chat_surface(pane, Provider::Gemini.name().into(), root.into(), None)
+        .await
+        .expect("chat tab");
+    wait_until("agent ready", || chat.control_state() == "ready").await;
+    chat.control_send("Kept conversation".into()).unwrap();
+    wait_until("turn running", || chat.control_state() == "working").await;
+    let history = chat.history_id();
+    drop(chat);
+    close_chat_with_choice(controller, pane, only_chat(controller), "keep").await;
+    let row = || {
+        find(controller.window.upcast_ref(), &|w| {
+            w.is_mapped()
+                && w.downcast_ref::<gtk::Button>().is_some_and(|b| {
+                    b.label().as_deref() == Some("Gemini · Kept conversation\nBackground chat")
+                })
+        })
+        .and_downcast::<gtk::Button>()
+    };
+    wait_until("kept conversation in Agents", || row().is_some()).await;
+    assert!(controller.pane_registry.borrow().chats.is_empty());
+    row().unwrap().emit_clicked();
+    wait_until("same running turn reopened", || {
+        controller
+            .pane_registry
+            .borrow()
+            .chats
+            .values()
+            .any(|chat| chat.history_id() == history && chat.control_state() == "working")
+    })
+    .await;
+    wait_until("background row removed after attach", || row().is_none()).await;
+    close_chat_with_choice(controller, pane, only_chat(controller), "stop").await;
+    println!("MACOS_CHAT_KEEP_REOPEN_OK");
+}
+
+async fn close_chat_with_choice(
+    controller: &WindowController,
+    pane: PaneId,
+    surface: SurfaceId,
+    choice: &str,
+) {
+    let (ack, closed) = oneshot::channel();
+    controller
+        .bridge
+        .send_from_ui(GtkCommand::CloseSurfaceButton { pane, surface, ack });
+    wait_until("close chat dialog", || {
+        controller.window.visible_dialog().is_some()
+    })
+    .await;
+    let dialog = controller
+        .window
+        .visible_dialog()
+        .and_downcast::<adw::AlertDialog>()
+        .unwrap();
+    assert_eq!(dialog.heading().as_deref(), Some("Close chat tab?"));
+    dialog.emit_by_name::<()>("response", &[&choice]);
+    dialog.close();
+    closed.await.unwrap().unwrap();
 }
 
 fn only_chat(controller: &WindowController) -> SurfaceId {

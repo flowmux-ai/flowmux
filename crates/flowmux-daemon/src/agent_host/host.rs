@@ -692,10 +692,12 @@ impl AgentHost {
             }
             HostRequest::List => {
                 let mut registry = self.registry();
-                if registry.connections.get(&connection) == Some(&ClientRole::Gui) {
-                    let revision = registry.revision;
-                    registry.gui_list_revision.insert(connection, revision);
-                }
+                let detached_chats =
+                    (registry.connections.get(&connection) == Some(&ClientRole::Gui)).then(|| {
+                        let revision = registry.revision;
+                        registry.gui_list_revision.insert(connection, revision);
+                        self.chats.detached()
+                    });
                 let mut entries: Vec<_> = registry
                     .entries
                     .values()
@@ -711,6 +713,7 @@ impl AgentHost {
                     revision: registry.revision,
                     agents,
                     terminals,
+                    detached_chats,
                     notifications: registry
                         .notifications
                         .iter()

@@ -30,6 +30,7 @@ pub enum SessionPanelAction {
         chat: ChatSummary,
         generation: u64,
     },
+    OpenBackgroundChat(flowmux_core::SurfaceId),
     OpenChat {
         chat: ChatSummary,
         generation: u64,

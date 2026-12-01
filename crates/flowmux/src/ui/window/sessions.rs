@@ -792,6 +792,20 @@ impl WindowController {
                 session,
                 generation,
             } => self.open_session_as_chat(session, generation).await,
+            SessionPanelAction::OpenBackgroundChat(id) => {
+                let chat = {
+                    let registry = self.bridge.agent_registry.borrow();
+                    registry
+                        .detached_chats
+                        .iter()
+                        .find(|chat| registry.available && chat.id == id)
+                        .cloned()
+                };
+                if let Some(chat) = chat {
+                    self.open_chat_conversation(chat.id, chat.agent, chat.cwd)
+                        .await;
+                }
+            }
             SessionPanelAction::OpenChat { chat, generation } => {
                 self.open_chat_history(chat, generation).await;
             }
@@ -885,10 +899,25 @@ impl WindowController {
         if panel.generation.get() != generation {
             return;
         }
+        panel.resume.set_sensitive(false);
+        let opened = self
+            .open_chat_conversation(chat.id, chat.agent, chat.cwd)
+            .await;
+        if panel.generation.get() == generation {
+            if opened {
+                panel.status.set_text("Opened saved chat.");
+            }
+            if panel.selection.borrow().as_deref() == Some(&format!("chat:{}", chat.id)) {
+                panel.resume.set_sensitive(true);
+            }
+        }
+    }
+
+    async fn open_chat_conversation(&self, id: SurfaceId, agent: String, cwd: PathBuf) -> bool {
         let existing = {
             let registry = self.pane_registry.borrow();
             registry.chats.iter().find_map(|(&surface, pane_chat)| {
-                if pane_chat.history_id() != chat.id {
+                if pane_chat.history_id() != id {
                     return None;
                 }
                 let pane = registry.pane_for_surface(surface)?;
@@ -901,29 +930,20 @@ impl WindowController {
             if let Some(chat) = self.pane_registry.borrow().chats.get(&surface) {
                 chat.resume();
             }
-            return;
+            return true;
         }
         let Some(pane) = self.focused_pane.get().filter(|&pane| {
             !self.pane_registry.borrow().is_ssh_pane(pane) && self.pane_in_visible_workspace(pane)
         }) else {
-            panel
-                .status
-                .set_text("Focus a local pane to open this chat.");
-            return;
+            self.clipboard_toast
+                .show_with_message("Focus a local pane to open this chat.");
+            return false;
         };
-        panel.resume.set_sensitive(false);
-        let opened = self
-            .add_chat_surface(pane, chat.agent, chat.cwd, Some(chat.id))
-            .await;
-        if panel.generation.get() == generation {
-            if let Some(chat) = opened {
-                chat.resume();
-                panel.status.set_text("Opened saved chat.");
-            }
-            if panel.selection.borrow().as_deref() == Some(&format!("chat:{}", chat.id)) {
-                panel.resume.set_sensitive(true);
-            }
+        if let Some(chat) = self.add_chat_surface(pane, agent, cwd, Some(id)).await {
+            chat.resume();
+            return true;
         }
+        false
     }
 
     fn close_session_panel(&self) {

@@ -661,6 +661,17 @@ impl Store {
         )?)
     }
 
+    pub fn title(&self, id: SurfaceId) -> Result<Option<String>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT title FROM chats WHERE id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn list(&self, agent: Option<&str>) -> Result<Vec<Summary>, Error> {
         use std::os::unix::ffi::OsStringExt;
         let mut stmt = self.0.prepare(

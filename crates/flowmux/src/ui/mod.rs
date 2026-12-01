@@ -93,7 +93,7 @@ pub(crate) const HOSTED_AGENT_TOOLTIP: &str =
     "This agent keeps working in Background when its terminal tab or Flowmux closes.";
 
 pub(crate) const HOSTED_CHAT_TOOLTIP: &str =
-    "Choose Keep running when closing this chat tab to reopen it later from Agent sessions.";
+    "Choose Keep running when closing this chat tab to reopen it from Agents.";
 
 thread_local! {
     /// How agents in hosted surfaces can be reopened after their tabs close.

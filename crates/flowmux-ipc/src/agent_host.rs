@@ -545,6 +545,14 @@ pub struct TerminalFrame {
     pub data: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetachedChat {
+    pub id: SurfaceId,
+    pub agent: String,
+    pub cwd: PathBuf,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum HostResponse {
@@ -576,6 +584,9 @@ pub enum HostResponse {
         /// or the first entry of `agents` still means an agent.
         #[serde(default)]
         terminals: Vec<AgentInstance>,
+        /// Older Hosts expose only chat IDs through the Detached chat request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detached_chats: Option<Vec<DetachedChat>>,
     },
     Context {
         key: AttachmentKey,

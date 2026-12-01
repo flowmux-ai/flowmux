@@ -37,6 +37,7 @@ pub(super) struct ManagedAgents {
     stop_other_host: gtk::Button,
     live: gtk::Box,
     rows: Rc<RefCell<HashMap<(AgentInstanceId, uuid::Uuid), Row>>>,
+    chat_rows: Rc<RefCell<HashMap<flowmux_core::SurfaceId, gtk::Button>>>,
     attention: Rc<RefCell<Vec<AgentAttention>>>,
     #[cfg(target_os = "macos")]
     drag_registry: std::rc::Weak<RefCell<PaneRegistry>>,
@@ -87,6 +88,7 @@ impl ManagedAgents {
             notice,
             stop_other_host,
             live,
+            chat_rows: Default::default(),
             rows: Default::default(),
             attention: Default::default(),
             #[cfg(target_os = "macos")]
@@ -284,7 +286,52 @@ impl ManagedAgents {
         self.notice.set_visible(notice.is_some());
         self.stop_other_host
             .set_visible(!snapshot.other_hosts.is_empty());
-        self.root.set_visible(!rows.is_empty() || notice.is_some());
+        let mut chat_rows = self.chat_rows.borrow_mut();
+        chat_rows.retain(|id, row| {
+            let keep = snapshot.detached_chats.iter().any(|chat| chat.id == *id);
+            if !keep {
+                self.live.remove(row);
+            }
+            keep
+        });
+        for chat in &snapshot.detached_chats {
+            let id = chat.id;
+            let button = chat_rows.entry(id).or_insert_with(|| {
+                let button = gtk::Button::new();
+                button.add_css_class("flat");
+                let bridge = bridge.clone();
+                button.connect_clicked(move |_| {
+                    bridge.send_from_ui(GtkCommand::SessionPanel(
+                        super::session_panel::SessionPanelAction::OpenBackgroundChat(id),
+                    ));
+                });
+                self.live.append(&button);
+                button
+            });
+            let title = if chat.title.is_empty() {
+                chat.cwd
+                    .file_name()
+                    .unwrap_or(chat.cwd.as_os_str())
+                    .to_string_lossy()
+            } else {
+                std::borrow::Cow::Borrowed(chat.title.as_str())
+            };
+            let label = format!("{} · {title}\nBackground chat", chat.agent);
+            button.set_label(&label);
+            if let Some(text) = button.child().and_downcast::<gtk::Label>() {
+                text.set_xalign(0.0);
+                text.set_max_width_chars(40);
+                text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            }
+            button.set_tooltip_text(Some(&format!("Open chat\n{}\n{id}", chat.cwd.display())));
+            button.set_sensitive(snapshot.available);
+            if button.prev_sibling() != previous {
+                self.live.reorder_child_after(button, previous.as_ref());
+            }
+            previous = Some(button.clone().upcast());
+        }
+        self.root
+            .set_visible(!rows.is_empty() || !chat_rows.is_empty() || notice.is_some());
     }
 }
 

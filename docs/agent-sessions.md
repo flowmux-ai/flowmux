@@ -26,9 +26,9 @@ terminal in the agent's project directory, without taking focus.
 
 Closing a chat tab whose agent runs, with its close button or the close-tab
 shortcut, asks the same question. **Keep running** leaves the chat's agent, and
-any running turn, in the Agent Host; **Agent sessions** marks such a chat
-**Running**, and **Resume chat** shows it again. Kept chats are not listed under
-Agents. **Terminate agent** ends it at once. Closing a workspace asks about its
+any running turn, in the Agent Host. Select its **Background chat** row in
+**Agents** to reopen the conversation. Saved chats also appear as **Running**
+in **Agent sessions**, where **Resume chat** reopens them. **Terminate agent** ends it at once. Closing a workspace asks about its
 running chats together with its agents, and the answer applies to each chat as
 its tab closes. A chat closed by a CLI command or with its pane ends once its
 running turn ends.

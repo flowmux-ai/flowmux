@@ -2,8 +2,8 @@
 //! A GUI management connection, independent of any terminal view.
 
 use flowmux_ipc::agent_host::{
-    AgentInstance, AgentViewReport, ClientRole, HostClient, HostRequest, HostResponse,
-    IncompatibleHost,
+    AgentInstance, AgentViewReport, ClientRole, DetachedChat, HostClient, HostRequest,
+    HostResponse, IncompatibleHost,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -134,12 +134,55 @@ pub async fn lookup_running(
 #[derive(Clone, Debug, Default)]
 pub struct RegistrySnapshot {
     pub agents: Vec<AgentInstance>,
+    pub detached_chats: Vec<DetachedChat>,
     pub available: bool,
     pub epoch: Option<uuid::Uuid>,
     pub other_hosts: Vec<PathBuf>,
     pub notifications: Vec<flowmux_ipc::agent_host::ManagedNotification>,
     /// A running Host this version cannot manage; cleared once it is gone.
     pub incompatible: Option<IncompatibleHost>,
+}
+
+/// A Host kept alive across an upgrade can still identify its detached saved chats.
+async fn legacy_detached_chats(
+    client: &HostClient,
+    previous: &[DetachedChat],
+) -> anyhow::Result<Vec<DetachedChat>> {
+    use flowmux_daemon::agent_host::chat::{Request, Response};
+    let HostResponse::Chat { response } = client
+        .call(HostRequest::Chat {
+            request: serde_json::to_value(Request::Detached)?,
+        })
+        .await?
+    else {
+        anyhow::bail!("Unexpected Agent Host chat response");
+    };
+    let Response::Detached(mut ids) = serde_json::from_value(response)? else {
+        anyhow::bail!("Expected detached chats");
+    };
+    ids.sort_by_key(|id| id.0);
+    if ids.iter().copied().eq(previous.iter().map(|chat| chat.id)) {
+        return Ok(previous.to_vec());
+    }
+    tokio::task::spawn_blocking(move || {
+        let Some(store) = flowmux_state::chat_history::Store::existing()? else {
+            return Ok(Vec::new());
+        };
+        let mut chats: Vec<_> = store
+            .list(None)?
+            .into_iter()
+            .filter(|chat| ids.contains(&chat.id))
+            .map(|chat| DetachedChat {
+                id: chat.id,
+                agent: chat.agent,
+                cwd: chat.cwd,
+                title: chat.title,
+            })
+            .collect();
+        chats.sort_by_key(|chat| chat.id.0);
+        Ok(chats)
+    })
+    .await?
 }
 
 /// True only when nothing listens at `socket`: no Host, so none of its executions.
@@ -276,9 +319,34 @@ pub async fn start(
                         revision,
                         notifications,
                         terminals,
+                        detached_chats,
                     })) => {
+                        let detached_chats = match detached_chats {
+                            Some(chats) => chats,
+                            None => {
+                                let previous = registry.borrow().detached_chats.clone();
+                                match tokio::time::timeout(
+                                    RPC_TIMEOUT,
+                                    legacy_detached_chats(connected, &previous),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(chats)) => chats,
+                                    Ok(Err(error)) => {
+                                        tracing::debug!(%error, "could not list older Host chats");
+                                        previous
+                                    }
+                                    Err(_) => {
+                                        drop(client.take());
+                                        continue;
+                                    }
+                                }
+                            }
+                        };
                         agents.extend(terminals);
-                        if last_revision != Some((epoch, revision)) || !registry.borrow().available
+                        if last_revision != Some((epoch, revision))
+                            || !registry.borrow().available
+                            || registry.borrow().detached_chats != detached_chats
                         {
                             tracing::debug!(%epoch, revision, agents = agents.len(), "Agent Host registry updated");
                             // A terminal's shell is listed as the agent running in it.
@@ -292,6 +360,7 @@ pub async fn start(
                             }
                             registry.send_modify(|snapshot| {
                                 snapshot.agents = agents;
+                                snapshot.detached_chats = detached_chats;
                                 snapshot.available = true;
                                 snapshot.epoch = Some(epoch);
                                 snapshot.notifications = notifications;
@@ -420,6 +489,7 @@ mod tests {
                         revision: 1,
                         notifications: Vec::new(),
                         terminals: Vec::new(),
+                        detached_chats: Some(Vec::new()),
                     }
                 } else {
                     HostResponse::Ok
