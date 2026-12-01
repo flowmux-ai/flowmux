@@ -12,6 +12,7 @@ use super::runtime::SlashCommand;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Owner {
+    Flowmux,
     Agent,
     Skill,
     File,
@@ -46,11 +47,11 @@ pub(super) fn side_entry() -> Entry {
         name: "side".into(),
         description: "Ask in a copy of this conversation, in a new tab".into(),
         hint: "question".into(),
-        owner: Owner::Agent,
+        owner: Owner::Flowmux,
     }
 }
 
-/// The commands and skills the agent reported, once per name.
+/// Include the local reset even when the agent does not advertise a command for it.
 pub(super) fn entries(agent: &[SlashCommand]) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     for command in agent {
@@ -66,6 +67,14 @@ pub(super) fn entries(agent: &[SlashCommand]) -> Vec<Entry> {
                 },
             });
         }
+    }
+    if !entries.iter().any(|entry| entry.name == "clear") {
+        entries.push(Entry {
+            name: "clear".into(),
+            description: "Start a new conversation in this tab".into(),
+            hint: String::new(),
+            owner: Owner::Flowmux,
+        });
     }
     entries
 }
@@ -316,6 +325,7 @@ fn row(entry: &Entry, query: &str, agent: &str) -> gtk::ListBoxRow {
 
 fn badge<'a>(entry: &Entry, agent: &'a str) -> (&'a str, &'static str) {
     match entry.owner {
+        Owner::Flowmux => ("Flowmux", "agent"),
         Owner::Agent => (agent, "agent"),
         Owner::Skill => ("Skill", "skill"),
         Owner::File => ("File", "file"),
@@ -340,6 +350,7 @@ mod tests {
 
     #[test]
     fn agent_commands_rank_exact_then_prefix_matches() {
+        assert_eq!(filter(&entries(&[]), "clear")[0].owner, Owner::Flowmux);
         let all = entries(&[
             command("usage-credits", false),
             command("clear", false),

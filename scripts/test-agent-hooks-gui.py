@@ -24,8 +24,10 @@ def focus_gui(socket_path):
     # Workspace selection alone does not make the isolated GUI a foreground app.
     pid = int(Path(socket_path).stem.removeprefix("flowmux-"))
     if sys.platform == "darwin":
-        # The native main-thread harness activates AppKit before replay starts.
-        return
+        # A different window may have become active since the main-thread harness started.
+        subprocess.run(["osascript", "-l", "JavaScript", "-e",
+                        f'ObjC.import("AppKit"); $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid}).activateWithOptions(2)'],
+                       capture_output=True, check=True, timeout=5)
     else:
         from Xlib import X, display
         with closing(display.Display()) as connection:
@@ -152,7 +154,7 @@ int main(int argc, char **argv) {
                 assert time.monotonic() < deadline, f"{name} fixture did not start"
                 time.sleep(.05)
             pid = int(pid_file.read_text())
-            hook_env = dict(env, FLOWMUX_PANE_ID=pane, FLOWMUX_SURFACE_ID=surface,
+            hook_env = dict(env, FLOWMUX_SOCKET_PATH=args.socket, FLOWMUX_PANE_ID=pane, FLOWMUX_SURFACE_ID=surface,
                             FLOWMUX_WORKSPACE_ID=workspace, FLOWMUX_AGENT_PID=str(pid),
                             FLOWMUX_AGENT_NAME=name,
                             FLOWMUX_RUNTIME_DIR=str(Path(args.socket).parent))
@@ -436,6 +438,8 @@ int main(int argc, char **argv) {
                     for visible in (False, True):
                         if visible:
                             rpc("workspace_focus", workspace=workspace)
+                            rpc("surface_focus", pane=pane, surface=surface)
+                            focus_gui(args.socket)
                         else:
                             away = rpc("workspace_create", name="Other workspace", root=str(root))
                             rpc("workspace_focus", workspace=away["workspace_created"]["id"])

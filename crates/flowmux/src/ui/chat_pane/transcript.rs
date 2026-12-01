@@ -841,9 +841,12 @@ impl Transcript {
             });
         // Each turn's prompts and replies, lowercased, so a search finds words in either.
         let searched: Rc<RefCell<Vec<String>>> = Rc::default();
-        let filter = outline_search.clone();
+        let filter = outline_search.downgrade();
         let texts = searched.clone();
         outline_list.set_filter_func(move |row| {
+            let Some(filter) = filter.upgrade() else {
+                return true;
+            };
             let query = filter.text().to_lowercase();
             query.is_empty()
                 || texts
@@ -867,9 +870,11 @@ impl Transcript {
             }
         });
         let weak = Rc::downgrade(&view);
-        let popover = outline_popover.clone();
+        let popover = outline_popover.downgrade();
         outline_list.connect_row_activated(move |_, row| {
-            popover.popdown();
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
             if let Some(view) = weak.upgrade() {
                 let index = row.index() as usize;
                 let pending = view

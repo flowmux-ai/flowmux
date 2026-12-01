@@ -43,6 +43,10 @@ for line in sys.stdin:
             if not (bin / "allow-project").exists(): sys.exit(1)
             label = "Project model"
         result = {"sessionId":"test", "models":{"availableModels":[{"modelId":"other", "name":label}]}}
+    elif method == "session/prompt":
+        text = "".join(part.get("text", "") for part in msg["params"]["prompt"])
+        (bin / "received-prompt").write_text(text)
+        result = {"stopReason": "end_turn"}
     print(json.dumps({"jsonrpc":"2.0", "id":msg["id"], "result":result}), flush=True)
 "#;
 
@@ -137,6 +141,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, bin: &std
     .unwrap();
     let project = bin.join("other-project");
     std::fs::create_dir(&project).unwrap();
+    let project = project.canonicalize().unwrap();
     directory.set_text(project.to_str().unwrap());
     let retry = find_button(dialog.upcast_ref(), "Retry loading settings").unwrap();
     wait_until("new directory's probe failed", || retry.is_mapped()).await;
@@ -152,10 +157,57 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, bin: &std
         std::fs::read_to_string(bin.join("codex.checks")).unwrap(),
         "help\n"
     );
-    dialog.close();
+    start.emit_clicked();
     wait_until("Add Chat closed", || {
         controller.window.visible_dialog().is_none()
     })
     .await;
     println!("MACOS_CHAT_PROGRESSIVE_SETUP_OK");
+    wait_until("Start Chat opens selected agent and directory", || {
+        controller
+            .pane_registry
+            .borrow()
+            .chats
+            .values()
+            .any(|chat| {
+                chat.agent_name() == Some("OpenCode")
+                    && chat.cwd() == project
+                    && chat.control_state() == "ready"
+            })
+    })
+    .await;
+    let target = only_chat(controller);
+    let sender = controller
+        .add_chat_surface(pane, Provider::Gemini.name().into(), project, None)
+        .await
+        .unwrap();
+    sender.connect_started(Catalog::default(), Settings::default());
+    wait_until("mention sender ready", || sender.control_state() == "ready").await;
+    let composer = find(sender.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-composer"
+    })
+    .and_downcast::<gtk::TextView>()
+    .unwrap();
+    composer.buffer().set_text("@opencode verify routing");
+    let send = find(sender.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-send"
+    })
+    .and_downcast::<gtk::Button>()
+    .unwrap();
+    send.emit_clicked();
+    let received = bin.join("received-prompt");
+    wait_until(
+        "mentioned agent received the sender and return address",
+        || {
+            std::fs::read_to_string(&received).is_ok_and(|text| {
+                text.starts_with("@opencode verify routing\n")
+                    && text.contains(&format!("--surface {}", sender.history_id()))
+            })
+        },
+    )
+    .await;
+    assert_eq!(sender.control_state(), "ready");
+    close_chat_with_choice(controller, pane, sender.history_id(), "stop").await;
+    close_chat_with_choice(controller, pane, target, "stop").await;
+    println!("MACOS_CHAT_START_AND_PEER_MENTION_OK");
 }

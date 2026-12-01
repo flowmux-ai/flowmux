@@ -841,7 +841,12 @@ impl WindowController {
         });
         let windows = Rc::downgrade(&self.detached_workspaces);
         let bridge = self.bridge.clone();
-        window.connect_destroy(move |window| {
+        // gtk_window_destroy removes the application before unrealizing the window.
+        // Our workspace still holds a strong reference, so widget disposal can be much later.
+        window.connect_unrealize(move |window| {
+            if window.application().is_some() {
+                return;
+            }
             if let Some(windows) = windows.upgrade() {
                 let workspaces = windows
                     .borrow()

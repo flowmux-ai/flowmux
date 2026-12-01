@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native checks of a chat tab, using a fake ACP agent.
+mod controls;
 mod setup;
 use super::*;
 use crate::ui::chat_runtime::{Catalog, Provider, Settings};
@@ -38,6 +39,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     ));
     std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
 
+    controls::check(controller, pane, root).await;
     setup::check(controller, pane, &bin).await;
 
     let chat = controller
@@ -605,6 +607,10 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     let first: usize = count.label().split(' ').next().unwrap().parse().unwrap();
     entry.emit_by_name::<()>("next-match", &[]);
     assert_eq!(count.label(), format!("{} of 3", first % 3 + 1));
+    tip_button(chat.root.upcast_ref(), "Previous match").emit_clicked();
+    assert_eq!(count.label(), format!("{first} of 3"));
+    tip_button(chat.root.upcast_ref(), "Next match").emit_clicked();
+    assert_eq!(count.label(), format!("{} of 3", first % 3 + 1));
     // Text that arrives while the bar is open is found too, without moving the reader.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Text {
         id: "answer".into(),
@@ -627,6 +633,9 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     entry.emit_by_name::<()>("stop-search", &[]);
     assert!(!entry.is_mapped(), "find bar closes");
     assert!(answer.attributes().is_none(), "marks are cleared");
+    assert!(chat.find_for_test());
+    tip_button(chat.root.upcast_ref(), "Close find").emit_clicked();
+    assert!(!entry.is_mapped());
     println!("MACOS_CHAT_FIND_OK");
 
     // A Mermaid block opens in the Markdown viewer, which draws it.
@@ -1085,6 +1094,31 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     wait_until("viewer opens", || window.visible_dialog().is_some()).await;
     let viewer = window.visible_dialog().unwrap();
     assert_eq!(viewer.title(), "first");
+    wait_for_paint(&viewer).await;
+    let zoom_in = tip_button(viewer.upcast_ref(), "Zoom in");
+    let zoom_out = tip_button(viewer.upcast_ref(), "Zoom out");
+    let level = tip_button(viewer.upcast_ref(), "Switch between fit and actual size");
+    wait_until("viewer zoom control ready", || {
+        zoom_in.is_mapped() && zoom_in.is_sensitive()
+    })
+    .await;
+    zoom_in.emit_clicked();
+    assert_ne!(level.label().as_deref(), Some("Fit"));
+    assert!(zoom_out.is_sensitive());
+    zoom_out.emit_clicked();
+    assert_eq!(level.label().as_deref(), Some("Fit"));
+    assert!(!zoom_out.is_sensitive());
+    zoom_in.emit_clicked();
+    level.emit_clicked();
+    assert_eq!(level.label().as_deref(), Some("Fit"));
+    tip_button(viewer.upcast_ref(), "Copy image").emit_clicked();
+    let copied = viewer
+        .clipboard()
+        .read_texture_future()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((copied.width(), copied.height()), (2, 2));
     assert!(find_button(viewer.upcast_ref(), "‹").is_none());
     find_button(viewer.upcast_ref(), "›")
         .expect("Next image")
@@ -1093,6 +1127,16 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         window
             .visible_dialog()
             .is_some_and(|dialog| dialog.title() == "second")
+    })
+    .await;
+    let second_viewer = window.visible_dialog().unwrap();
+    find_button(second_viewer.upcast_ref(), "‹")
+        .unwrap()
+        .emit_clicked();
+    wait_until("previous image shown", || {
+        window
+            .visible_dialog()
+            .is_some_and(|dialog| dialog.title() == "first")
     })
     .await;
     window.visible_dialog().unwrap().close();
@@ -1267,6 +1311,37 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     assert!(changed.is_expanded(), "changed files open after the turn");
     assert!(expander_titled("Diff · +1 −1").is_some_and(|diff| diff.is_expanded()));
     assert!(expander_titled("Diff · +60 −0").is_some_and(|diff| !diff.is_expanded()));
+    let file = root.join("small.rs");
+    std::fs::write(&file, "new\n").unwrap();
+    let row = tip_button(changed.upcast_ref(), "small.rs")
+        .parent()
+        .unwrap();
+    tip_button(&row, "Add this file to the message").emit_clicked();
+    assert_eq!(written().trim(), "@small.rs");
+    buffer.set_text("");
+    let item = row.parent().unwrap();
+    find_button(&item, "Comment").unwrap().emit_clicked();
+    assert!(written().contains("small.rs") && written().contains("-old\n+new"));
+    buffer.set_text("");
+    let undo = tip_button(&row, "Undo these changes to the file");
+    for (response, expected) in [("cancel", "new\n"), ("undo", "old\n")] {
+        undo.emit_clicked();
+        let dialog = controller
+            .window
+            .visible_dialog()
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        dialog.emit_by_name::<()>("response", &[&response]);
+        dialog.close();
+        wait_until("undo dialog closed", || {
+            controller.window.visible_dialog().is_none()
+        })
+        .await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+    }
+    assert!(!undo.is_sensitive());
+    println!("MACOS_CHAT_CHANGE_ACTIONS_OK");
     println!("MACOS_CHAT_CHANGED_FILES_OPEN_OK");
 
     // Copy message puts the prompt on the system pasteboard other apps read.
@@ -2291,6 +2366,29 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         queued() == ["Second message", "Third message"]
     })
     .await;
+    let draft = composer.buffer();
+    let draft_text = || draft.text(&draft.start_iter(), &draft.end_iter(), false);
+    draft.set_text("Unsent draft");
+    tip_button(chat.root.upcast_ref(), "Edit queued message").emit_clicked();
+    assert_eq!(draft_text(), "Second message");
+    draft.set_text("Discard this edit");
+    tip_button(chat.root.upcast_ref(), "Cancel queued edit").emit_clicked();
+    assert_eq!(draft_text(), "Unsent draft");
+    assert_eq!(queued(), ["Second message", "Third message"]);
+    tip_button(chat.root.upcast_ref(), "Edit queued message").emit_clicked();
+    draft.set_text("Edited message");
+    send.emit_clicked();
+    assert_eq!(draft_text(), "Unsent draft");
+    tip_button(chat.root.upcast_ref(), "Edit queued message").emit_clicked();
+    assert_eq!(draft_text(), "Edited message");
+    draft.set_text("Second message");
+    send.emit_clicked();
+    draft.set_text("");
+    tip_button(chat.root.upcast_ref(), "Move queued message down").emit_clicked();
+    assert_eq!(queued(), ["Third message", "Second message"]);
+    tip_button(chat.root.upcast_ref(), "Move queued message down").emit_clicked();
+    assert_eq!(queued(), ["Second message", "Third message"]);
+    println!("MACOS_CHAT_QUEUE_EDIT_OK");
     find(chat.root.upcast_ref(), &|widget| {
         widget.tooltip_text().as_deref() == Some("Move queued message up") && widget.is_sensitive()
     })
@@ -2963,6 +3061,16 @@ async fn check_background_chat(
     chat.control_send("Kept conversation".into()).unwrap();
     wait_until("turn running", || chat.control_state() == "working").await;
     let history = chat.history_id();
+    let closed_root = chat.root.downgrade();
+    let outline_search = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::SearchEntry>()
+            .is_some_and(|entry| {
+                entry.placeholder_text().as_deref() == Some("Search the conversation")
+            })
+    })
+    .expect("outline search")
+    .downgrade();
     drop(chat);
     close_chat_with_choice(controller, pane, only_chat(controller), "keep").await;
     let row = || {
@@ -2976,6 +3084,10 @@ async fn check_background_chat(
     };
     wait_until("kept conversation in Agents", || row().is_some()).await;
     assert!(controller.pane_registry.borrow().chats.is_empty());
+    wait_until("background chat released the old tab widget", || {
+        closed_root.upgrade().is_none() && outline_search.upgrade().is_none()
+    })
+    .await;
     row().unwrap().emit_clicked();
     wait_until("same running turn reopened", || {
         controller
@@ -3044,6 +3156,14 @@ async fn open_new_conversation_prompt(
     );
     assert_eq!(dialog.response_label("clear"), "Clear");
     dialog
+}
+
+fn tip_button(widget: &gtk::Widget, tip: &str) -> gtk::Button {
+    find(widget, &|child| {
+        child.is::<gtk::Button>() && child.tooltip_text().as_deref() == Some(tip)
+    })
+    .and_downcast::<gtk::Button>()
+    .unwrap_or_else(|| panic!("missing button: {tip}"))
 }
 
 fn find_button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {

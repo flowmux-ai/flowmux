@@ -558,6 +558,9 @@ impl ChatPane {
         options.append(&end);
         let popover = gtk::Popover::new();
         popover.set_child(Some(&options));
+        // GDK macOS thaws a reused popup surface twice when this menu reopens.
+        #[cfg(target_os = "macos")]
+        popover.connect_closed(|popover| gtk::prelude::WidgetExt::unrealize(popover));
         // The current settings are the button, so the summary also opens them.
         let settings_summary = label("Settings");
         settings_summary.set_wrap(false);
@@ -2305,7 +2308,8 @@ impl ChatUi {
         self.refresh_controls();
         let revision = self.pastes.revision.get();
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
+        // AppKit can dispatch a drop on a temporary GLib context that ends with the drag.
+        glib::MainContext::default().spawn_local(async move {
             let results = read.await;
             let Some(ui) = weak.upgrade() else { return };
             ui.pasting_image.set(false);

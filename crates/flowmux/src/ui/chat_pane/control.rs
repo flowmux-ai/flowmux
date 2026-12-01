@@ -44,7 +44,7 @@ impl ChatPane {
     }
 
     /// Stands in for the Host relay: what the chat sends its agent arrives on the receiver.
-    #[cfg(all(test, not(target_os = "macos")))]
+    #[cfg(all(test, any(not(target_os = "macos"), feature = "native-smoke")))]
     pub(crate) fn connect_for_test(&self) -> async_channel::Receiver<runtime::Input> {
         let (input, sent) = async_channel::unbounded();
         *self.ui.commands.borrow_mut() = Some(input);
