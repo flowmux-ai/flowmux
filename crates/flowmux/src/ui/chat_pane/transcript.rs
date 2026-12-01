@@ -22,7 +22,7 @@ mod tex;
 mod undo;
 mod viewer;
 
-type OpenFile = dyn Fn(&str);
+type OpenFile = dyn Fn(&str, Option<u32>);
 type OpenLink = dyn Fn(&str);
 type Respond = dyn Fn(String, usize, Vec<String>) -> bool;
 type StopAgent = dyn Fn(&str);
@@ -267,8 +267,9 @@ fn text_label(text: &str) -> gtk::Label {
     });
     label.connect_activate_link(move |label, uri| {
         let system = system_browser.replace(false);
-        if let Some(path) = uri.strip_prefix(FILE_LINK) {
-            let _ = label.activate_action("chat.open-file", Some(&path.to_variant()));
+        if let Some(target) = uri.strip_prefix(FILE_LINK) {
+            let file = linked_file(target);
+            let _ = label.activate_action("chat.open-file", Some(&file.to_variant()));
             return glib::Propagation::Stop;
         }
         // A web link opens in Flowmux's browser; Ctrl+click, or Cmd+click on macOS, opens it
@@ -290,7 +291,7 @@ fn text_label(text: &str) -> gtk::Label {
 
 /// Splits the `#L12` or `:12:3` position agents append to file links into the path and its
 /// line, counted from one.
-pub(super) fn file_line(target: &str) -> (&str, Option<u32>) {
+fn file_line(target: &str) -> (&str, Option<u32>) {
     let (mut path, anchor) = target.split_once('#').unwrap_or((target, ""));
     let mut line = anchor
         .strip_prefix('L')
@@ -312,6 +313,17 @@ pub(super) fn file_line(target: &str) -> (&str, Option<u32>) {
     (path, line.filter(|line| *line > 0))
 }
 
+fn escape_file_path(path: &str) -> glib::GString {
+    glib::Uri::escape_string(path, Some("/"), true)
+}
+
+fn linked_file(target: &str) -> (String, Option<u32>) {
+    let (path, line) = file_line(target);
+    let path =
+        glib::uri_unescape_string(path, None::<&str>).map_or_else(|| path.to_owned(), String::from);
+    (path, line)
+}
+
 /// The file a tool call names in its input, such as Read's or Edit's `file_path`, when it
 /// exists.
 fn tool_file(detail: &str, base: &std::path::Path) -> Option<String> {
@@ -324,7 +336,7 @@ fn tool_file(detail: &str, base: &std::path::Path) -> Option<String> {
 
 #[cfg(test)]
 mod file_line_tests {
-    use super::{file_line, tool_file};
+    use super::{file_line, linked_file, tool_file};
 
     #[test]
     fn a_step_names_the_file_it_reads() {
@@ -342,6 +354,16 @@ mod file_line_tests {
         assert_eq!(tool_file("{\"file_path\":\"b.rs\"}", base), None);
         assert_eq!(tool_file("{\"command\":\"ls\"}", base), None);
         assert_eq!(tool_file("ls -la", base), None);
+    }
+
+    #[test]
+    fn encoded_delimiters_belong_to_the_filename() {
+        assert_eq!(
+            linked_file("notes%231.md#L2"),
+            ("notes#1.md".into(), Some(2))
+        );
+        assert_eq!(linked_file("a%20b%23L3"), ("a b#L3".into(), None));
+        assert_eq!(linked_file("a%2523%3A4"), ("a%23:4".into(), None));
     }
 
     #[test]
@@ -679,7 +701,7 @@ impl Transcript {
             replaying: Cell::new(false),
             defer_below: Cell::new(0),
             rail_buttons: RefCell::new(Vec::new()),
-            open_file: RefCell::new(Rc::new(|_| {})),
+            open_file: RefCell::new(Rc::new(|_, _| {})),
             open_link: RefCell::new(Rc::new(|_| {})),
             add_text: RefCell::new(Rc::new(|_| {})),
             review: RefCell::new(Rc::new(|| {})),
@@ -718,13 +740,18 @@ impl Transcript {
         }
         // File links in answers open through the chat's own file handler.
         let actions = gtk::gio::SimpleActionGroup::new();
-        let open = gtk::gio::SimpleAction::new("open-file", Some(glib::VariantTy::STRING));
+        let open = gtk::gio::SimpleAction::new(
+            "open-file",
+            Some(&<(String, Option<u32>)>::static_variant_type()),
+        );
         let weak = Rc::downgrade(&view);
-        open.connect_activate(move |_, path| {
-            if let (Some(view), Some(path)) = (weak.upgrade(), path.and_then(|p| p.get::<String>()))
-            {
+        open.connect_activate(move |_, file| {
+            if let (Some(view), Some((path, line))) = (
+                weak.upgrade(),
+                file.and_then(|p| p.get::<(String, Option<u32>)>()),
+            ) {
                 let open_file = view.open_file.borrow().clone();
-                open_file(&path);
+                open_file(&path, line);
             }
         });
         actions.add_action(&open);
@@ -961,7 +988,7 @@ impl Transcript {
         &self.view.turn_time
     }
 
-    pub fn set_open_file(&self, callback: impl Fn(&str) + 'static) {
+    pub fn set_open_file(&self, callback: impl Fn(&str, Option<u32>) + 'static) {
         *self.view.open_file.borrow_mut() = Rc::new(callback);
     }
 
@@ -1589,7 +1616,7 @@ impl Transcript {
                         .build();
                     open.add_css_class("flat");
                     open.set_action_name(Some("chat.open-file"));
-                    open.set_action_target_value(Some(&path.to_variant()));
+                    open.set_action_target_value(Some(&(path, None::<u32>).to_variant()));
                     body.append(&open);
                 }
                 body.append(&stop);
@@ -2197,7 +2224,7 @@ impl Turn {
                 button.add_css_class("flat");
                 let file = path.to_owned();
                 let open_file = open_file.clone();
-                button.connect_clicked(move |_| open_file(&file));
+                button.connect_clicked(move |_| open_file(&file, None));
                 row.append(&button);
                 let mention = format!("@{} ", file_mention(path, base));
                 row.append(&change_button(

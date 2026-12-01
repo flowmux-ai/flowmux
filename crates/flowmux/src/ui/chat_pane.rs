@@ -744,10 +744,9 @@ impl ChatPane {
         });
         let file = callbacks.on_chat_open_file.clone();
         let weak = Rc::downgrade(&ui);
-        ui.transcript.set_open_file(move |target| {
+        ui.transcript.set_open_file(move |name, line| {
             if let Some(ui) = weak.upgrade() {
                 // A link's line opens the file there, counted from zero by the editor.
-                let (name, line) = transcript::file_line(target);
                 if let Some(path) = chat_file(&ui.cwd, name) {
                     (file.borrow_mut())(ui.pane.get(), path, line.map(|line| line - 1));
                 } else {

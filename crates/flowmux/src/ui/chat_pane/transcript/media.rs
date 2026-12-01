@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gtk::{gdk, gio, glib, prelude::*};
 
 use super::viewer::{self, Content};
-use super::{text_label, FILE_LINK};
+use super::{escape_file_path, text_label, FILE_LINK};
 
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
@@ -80,7 +80,7 @@ pub(super) fn media(src: &str, alt: &str, base: &Path) -> gtk::Widget {
         Some(Source::Video(path)) => video(alt, &path),
         Some(Source::Remote(url)) => link(alt, &url, &url).upcast(),
         Some(Source::File(path)) => {
-            let target = format!("{FILE_LINK}{}", path.display());
+            let target = format!("{FILE_LINK}{}", escape_file_path(&path.to_string_lossy()));
             link(alt, &target, &path.display().to_string()).upcast()
         }
         None => text_label(alt).upcast(),
@@ -246,7 +246,7 @@ fn video(alt: &str, path: &Path) -> gtk::Widget {
     show_errors(&video, &error);
     let link = link(
         &name,
-        &format!("{FILE_LINK}{}", path.display()),
+        &format!("{FILE_LINK}{}", escape_file_path(&path.to_string_lossy())),
         &path.display().to_string(),
     );
     link.set_hexpand(true);

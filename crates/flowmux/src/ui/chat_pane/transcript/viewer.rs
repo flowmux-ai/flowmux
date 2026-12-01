@@ -44,7 +44,8 @@ pub(super) fn show(origin: &gtk::Widget, title: &str, content: Content) {
             }
             if let Some(origin) = origin.upgrade() {
                 let path = path.display().to_string();
-                let _ = origin.activate_action("chat.open-file", Some(&path.to_variant()));
+                let _ = origin
+                    .activate_action("chat.open-file", Some(&(path, None::<u32>).to_variant()));
             }
         });
         header.pack_end(&open);

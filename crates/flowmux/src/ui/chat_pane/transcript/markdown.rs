@@ -142,7 +142,7 @@ fn inline<'a>(node: &'a AstNode<'a>, depth: u16, keep_line_breaks: bool, base: &
                 Some(target) => format!(
                     "<a href=\"{}{}\">{span}</a>",
                     super::FILE_LINK,
-                    escape(target)
+                    escape(&target)
                 ),
                 None => span,
             }
@@ -167,18 +167,29 @@ fn inline<'a>(node: &'a AstNode<'a>, depth: u16, keep_line_breaks: bool, base: &
 
 /// The code's text when it names a file that exists, relative to the chat's folder or
 /// absolute, with or without a line.
-fn code_path<'a>(code: &'a str, base: &Path) -> Option<&'a str> {
+fn code_path(code: &str, base: &Path) -> Option<String> {
     let code = code.trim();
-    let (path, _) = super::file_line(code);
-    let plausible = !path.is_empty()
-        && path.len() < 512
-        && !path.starts_with('-')
-        && !path.contains(char::is_whitespace)
-        && (path.contains('/') || path.contains('.'));
-    plausible
-        .then(|| base.join(path))
-        .filter(|file| file.is_file())?;
-    Some(code)
+    if code.len() >= 512
+        || code.starts_with('-')
+        || code.contains(char::is_whitespace)
+        || !code.contains(['/', '.'])
+    {
+        return None;
+    }
+    let path = if base.join(code).is_file() {
+        code
+    } else {
+        let (path, _) = super::file_line(code);
+        if path == code || !base.join(path).is_file() {
+            return None;
+        }
+        path
+    };
+    Some(format!(
+        "{}{}",
+        super::escape_file_path(path),
+        &code[path.len()..]
+    ))
 }
 
 /// Web links open in the browser; paths open in Flowmux through the transcript's `chat.open-file`.
@@ -198,11 +209,7 @@ fn link_target(url: &str) -> Option<String> {
     if path.is_empty() || path.starts_with('#') || scheme {
         return None;
     }
-    // A link's path is URL-encoded, such as `a%20b.rs`; its `#L12` stays as written.
-    let (file, fragment) = path.split_at(path.find('#').unwrap_or(path.len()));
-    let file = gtk::glib::uri_unescape_string(file, None::<&str>)
-        .map_or_else(|| file.to_owned(), String::from);
-    Some(format!("{}{file}{fragment}", super::FILE_LINK))
+    Some(format!("{}{path}", super::FILE_LINK))
 }
 
 /// The text of an image's alt description.
@@ -623,11 +630,11 @@ mod tests {
         );
         assert_eq!(
             link_target("a%20b.rs#L1").as_deref(),
-            Some("flowmux-file:a b.rs#L1")
+            Some("flowmux-file:a%20b.rs#L1")
         );
         assert_eq!(
             link_target("file:///repo/a%20b.rs").as_deref(),
-            Some("flowmux-file:/repo/a b.rs")
+            Some("flowmux-file:/repo/a%20b.rs")
         );
         assert_eq!(link_target("mailto:me@example.com"), None);
         assert_eq!(link_target("#section"), None);
@@ -793,8 +800,16 @@ mod code_path_tests {
         std::fs::create_dir(folder.path().join("src")).unwrap();
         std::fs::write(folder.path().join("src/main.rs"), "").unwrap();
         let base = folder.path();
-        assert_eq!(code_path("src/main.rs", base), Some("src/main.rs"));
-        assert_eq!(code_path("src/main.rs:12", base), Some("src/main.rs:12"));
+        assert_eq!(
+            code_path("src/main.rs", base).as_deref(),
+            Some("src/main.rs")
+        );
+        assert_eq!(
+            code_path("src/main.rs:12", base).as_deref(),
+            Some("src/main.rs:12")
+        );
+        std::fs::write(base.join("a#L3.txt"), "").unwrap();
+        assert_eq!(code_path("a#L3.txt", base).as_deref(), Some("a%23L3.txt"));
         // Commands, missing files and folders stay code.
         assert_eq!(code_path("cargo build", base), None);
         assert_eq!(code_path("src/lib.rs", base), None);
