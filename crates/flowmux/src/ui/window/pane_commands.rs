@@ -791,31 +791,27 @@ impl WindowController {
             }
             GtkCommand::CloseSurfaceButton { pane, surface, ack } => {
                 // Only the tab's own close button asks; CLI closes keep detaching silently.
-                if let Some(binding) = self.surface_agent_execution(pane, surface, &mut None).await
-                {
-                    let title = self.store.surface_title(pane, surface).await;
-                    if !self
-                        .confirm_close_agent_tab(binding, title.as_deref().unwrap_or("Agent"))
-                        .await
-                    {
+                match self.confirm_close_running_tab(pane, surface).await {
+                    Some(false) => {
                         let _ = ack.send(Err("Tab close cancelled".into()));
-                        return;
                     }
                     // The agent prompt was the confirmation, also for a workspace's only tab.
-                    self.close_surface_command(pane, surface, false, ack).await;
-                    return;
+                    Some(true) => self.close_surface_command(pane, surface, false, ack).await,
+                    None => self.close_surface_command(pane, surface, true, ack).await,
                 }
-                self.close_surface_command(pane, surface, true, ack).await;
             }
             GtkCommand::CloseMovedAgentView { pane, surface, .. } => {
                 let (ack, _) = oneshot::channel();
                 self.close_surface(pane, surface, false, false, ack).await;
             }
             GtkCommand::ConfirmCloseSurface { pane, surface, ack } => {
-                // An agent tab asks once, about the agent; nothing else follows it.
-                let agent = self.surface_agent_execution(pane, surface, &mut None).await;
-                if self.confirm_close_tab(pane, surface, agent).await {
-                    self.close_surface_command(pane, surface, agent.is_none(), ack)
+                // An agent or chat tab asks once, about the agent; nothing else follows it.
+                let (close, confirm) = match self.confirm_close_running_tab(pane, surface).await {
+                    Some(close) => (close, false),
+                    None => (self.confirm_close_tab(pane, surface).await, true),
+                };
+                if close {
+                    self.close_surface_command(pane, surface, confirm, ack)
                         .await;
                 } else {
                     let _ = ack.send(Err("Tab close cancelled".into()));
@@ -1246,18 +1242,20 @@ impl WindowController {
             .then_some(binding)
     }
 
-    async fn confirm_close_tab(
-        &self,
-        pane: PaneId,
-        surface: SurfaceId,
-        agent: Option<flowmux_core::AgentViewBinding>,
-    ) -> bool {
+    /// A tab whose agent runs, a Host agent's or a chat's, asks once about that agent.
+    /// Returns whether the tab should close, or `None` when no agent runs in it.
+    async fn confirm_close_running_tab(&self, pane: PaneId, surface: SurfaceId) -> Option<bool> {
+        let title = self.store.surface_title(pane, surface).await?;
+        if let Some(binding) = self.surface_agent_execution(pane, surface, &mut None).await {
+            return Some(self.confirm_close_agent_tab(binding, &title).await);
+        }
+        self.confirm_close_chat_tab(surface, &title).await
+    }
+
+    async fn confirm_close_tab(&self, pane: PaneId, surface: SurfaceId) -> bool {
         let Some(title) = self.store.surface_title(pane, surface).await else {
             return false;
         };
-        if let Some(binding) = agent {
-            return self.confirm_close_agent_tab(binding, &title).await;
-        }
         let last_tab = self.store.tab_count_in_pane(pane).await == Some(1);
         if last_tab
             && matches!(

@@ -315,6 +315,35 @@ impl WindowController {
         }
     }
 
+    /// A chat's agent runs in the Host, which can keep it after its tab closes, so ask
+    /// whether it should keep running. Returns whether the tab should close, or `None`
+    /// when no agent runs the tab's chat.
+    pub(super) async fn confirm_close_chat_tab(
+        &self,
+        surface: SurfaceId,
+        title: &str,
+    ) -> Option<bool> {
+        // A clone held past the close would keep the chat attached to this window.
+        let chat = self
+            .pane_registry
+            .borrow()
+            .chats
+            .get(&surface)
+            .filter(|chat| chat.runs())
+            .cloned()?;
+        let dialog = close_chat_tab_dialog(title);
+        let _native_view_suspend = crate::ui::browser_pane::suspend_native_browser_views_for_window(
+            self.window.upcast_ref(),
+        );
+        let end = match dialog.choose_future(&self.window).await.as_str() {
+            "keep" => false,
+            "stop" => true,
+            _ => return Some(false),
+        };
+        chat.release_with_tab(end);
+        Some(true)
+    }
+
     /// Closing a workspace only detaches its agents, so ask whether they should keep running.
     /// Returns whether the workspace should close.
     pub(super) async fn confirm_close_workspace_agents(
@@ -363,6 +392,22 @@ fn close_workspace_with_agents_dialog(title: &str, count: usize) -> adw::AlertDi
     );
     dialog.add_response("cancel", "Cancel");
     dialog.add_response("stop", stop);
+    dialog.add_response("keep", "Keep running");
+    dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("keep"));
+    dialog.set_close_response("cancel");
+    dialog
+}
+
+fn close_chat_tab_dialog(title: &str) -> adw::AlertDialog {
+    let dialog = adw::AlertDialog::new(
+        Some("Close chat tab?"),
+        Some(&format!(
+            "“{title}” is still running. Keep it running and reopen it later from Agent sessions, or terminate it. Terminating stops a running turn and may lose work in progress."
+        )),
+    );
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("stop", "Terminate agent");
     dialog.add_response("keep", "Keep running");
     dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("keep"));
@@ -468,6 +513,121 @@ mod tests {
             dialog.response_appearance("close"),
             adw::ResponseAppearance::Destructive
         );
+    }
+
+    #[gtk::test]
+    async fn closing_a_running_chat_tab_asks_whether_its_agent_keeps_running() {
+        use flowmux_daemon::chat_runtime::Input;
+        let (controller, _, pane) = super::super::tests::build_single_workspace_controller(
+            "com.flowmux.App.UiTest.CloseChatTab",
+        )
+        .await;
+        let (bridge, rx) = Bridge::new();
+        spawn_dispatch_loop(rx, controller.clone());
+        controller.window.present();
+        let previous: RefCell<Option<adw::AlertDialog>> = RefCell::default();
+        // Closes `surface` through the tab's button or the shortcut, answering any question.
+        let close = |surface: SurfaceId, button: bool, response: Option<&'static str>| {
+            let (bridge, controller, previous) = (&bridge, &controller, &previous);
+            async move {
+                let (ack, closed) = oneshot::channel();
+                bridge
+                    .tx
+                    .send(if button {
+                        GtkCommand::CloseSurfaceButton { pane, surface, ack }
+                    } else {
+                        GtkCommand::ConfirmCloseSurface { pane, surface, ack }
+                    })
+                    .await
+                    .unwrap();
+                if let Some(response) = response {
+                    let dialog = glib::future_with_timeout(Duration::from_secs(2), async {
+                        loop {
+                            // The answered dialog stays visible while it animates closed.
+                            if let Some(dialog) = controller
+                                .window
+                                .visible_dialog()
+                                .and_downcast::<adw::AlertDialog>()
+                                .filter(|dialog| previous.borrow().as_ref() != Some(dialog))
+                            {
+                                break dialog;
+                            }
+                            glib::timeout_future(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(dialog.heading().as_deref(), Some("Close chat tab?"));
+                    assert!(
+                        dialog.body().contains("Agent sessions"),
+                        "{}",
+                        dialog.body()
+                    );
+                    assert_eq!(dialog.default_response().as_deref(), Some("keep"));
+                    assert_eq!(dialog.close_response(), "cancel");
+                    dialog.emit_by_name::<()>("response", &[&response]);
+                    dialog.close();
+                    *previous.borrow_mut() = Some(dialog);
+                }
+                glib::future_with_timeout(Duration::from_secs(2), closed)
+                    .await
+                    .expect("the close finished without another question")
+                    .unwrap()
+            }
+        };
+        let open = || async {
+            let chat = controller
+                .add_chat_surface(pane, "Codex".into(), std::env::temp_dir(), None)
+                .await
+                .unwrap();
+            let surface = controller
+                .pane_registry
+                .borrow()
+                .active_surface(pane)
+                .unwrap();
+            (surface, chat.connect_for_test())
+        };
+        let shown = |surface| {
+            controller
+                .pane_registry
+                .borrow()
+                .chats
+                .contains_key(&surface)
+        };
+
+        let (surface, sent) = open().await;
+        assert!(close(surface, true, Some("cancel")).await.is_err());
+        assert!(shown(surface));
+        assert!(
+            sent.is_empty() && !sent.is_closed(),
+            "Cancel leaves the agent alone"
+        );
+        // Keep sends nothing and lets go of the chat, so the Host keeps it for Agent sessions.
+        assert!(close(surface, false, Some("keep")).await.is_ok());
+        assert!(!shown(surface));
+        assert!(sent.is_empty() && sent.is_closed(), "{:?}", sent.try_recv());
+
+        let (surface, sent) = open().await;
+        assert!(close(surface, true, Some("stop")).await.is_ok());
+        assert!(!shown(surface));
+        assert!(matches!(sent.try_recv(), Ok(Input::End)));
+        assert!(sent.is_empty(), "Terminate ends the chat once, now");
+
+        // A chat no agent runs closes without asking.
+        let chat = controller
+            .add_chat_surface(pane, "Codex".into(), std::env::temp_dir(), None)
+            .await
+            .unwrap();
+        assert!(!chat.runs());
+        drop(chat);
+        let surface = controller
+            .pane_registry
+            .borrow()
+            .active_surface(pane)
+            .unwrap();
+        assert!(close(surface, true, None).await.is_ok());
+        assert!(!shown(surface));
+        controller.window.destroy();
     }
 
     #[gtk::test]

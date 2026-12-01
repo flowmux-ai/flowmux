@@ -1396,16 +1396,37 @@ impl ChatPane {
         self.ui.refresh_controls();
     }
 
-    /// Ends the chat's agent as its tab closes: now when no turn runs, or once the running
-    /// turn ends. A closed tab's chat then no longer counts toward the running chats.
+    /// Ends the chat's agent as its tab closes without asking: now when no turn runs, or once
+    /// the running turn ends. A closed tab's chat then no longer counts toward the running chats.
     pub(crate) fn end_with_tab(&self) {
-        // A draft typed just before closing is saved now rather than after the tab is gone.
+        self.flush_draft();
+        if let Some(channel) = self.ui.commands.borrow().as_ref() {
+            let _ = channel.try_send(Input::EndAfterTurn);
+        }
+    }
+
+    /// Whether an agent runs this chat, so closing its tab has a choice to offer.
+    pub(crate) fn runs(&self) -> bool {
+        self.ui.commands.borrow().is_some()
+    }
+
+    /// Settles the chat's agent before its tab closes, as the user chose: `end` ends it now,
+    /// a running turn too; otherwise the Host keeps it running, to reopen from Agent sessions.
+    /// Either way the tab lets go of the chat, so its closing ends nothing more.
+    pub(crate) fn release_with_tab(&self, end: bool) {
+        self.flush_draft();
+        if let Some(channel) = self.ui.commands.borrow_mut().take() {
+            if end {
+                let _ = channel.try_send(Input::End);
+            }
+        }
+    }
+
+    /// A draft typed just before closing is saved now rather than after the tab is gone.
+    fn flush_draft(&self) {
         if let Some(save) = self.ui.draft_save.take() {
             save.remove();
             self.ui.save_draft();
-        }
-        if let Some(channel) = self.ui.commands.borrow().as_ref() {
-            let _ = channel.try_send(Input::EndAfterTurn);
         }
     }
 
