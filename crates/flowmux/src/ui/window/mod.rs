@@ -2547,29 +2547,56 @@ impl WindowController {
                     "state persistence worker panicked",
                 )))
             });
+        // A save that keeps failing, such as one refused by a newer Flowmux's session file,
+        // must not hold the window open for good once the user chose to stop its agents.
+        let unsaved = saved.is_err();
         if let Err(error) = saved {
             tracing::warn!(%error, "state save on close failed");
             self.window.set_sensitive(true);
-            show_error_dialog(
-                &self.window,
-                "Could not save session",
-                &format!("The window has been kept open. Resolve the save error and close it again to retry.\n\n{error}"),
-            )
-            .await;
-            self.window_close.prompting.set(false);
-            return;
+            let close = if agents_to_stop.is_empty() {
+                show_error_dialog(
+                    &self.window,
+                    "Could not save session",
+                    &format!("The window has been kept open. Resolve the save error and close it again to retry.\n\n{error}"),
+                )
+                .await;
+                false
+            } else {
+                let dialog = managed_agent_control::close_unsaved_with_agents_dialog(
+                    agents_to_stop.len(),
+                    &error,
+                );
+                let _native_view_suspend =
+                    crate::ui::browser_pane::suspend_native_browser_views_for_window(
+                        self.window.upcast_ref(),
+                    );
+                dialog.choose_future(&self.window).await == "close"
+            };
+            if !close {
+                self.window_close.prompting.set(false);
+                return;
+            }
+            self.window.set_sensitive(false);
         }
         if !agents_to_stop.is_empty() {
             if let Err(error) = self.stop_viewed_agents(agents_to_stop).await {
                 self.window.set_sensitive(true);
+                // Retrying could not save either, so the unsaved close goes on.
+                let next = if unsaved {
+                    "The window closes anyway; check Agents in another Flowmux window."
+                } else {
+                    "Check Agents before retrying."
+                };
                 show_error_dialog(
                     &self.window,
                     "Could not confirm agent shutdown",
-                    &format!("{error:#}. Check Agents before retrying."),
+                    &format!("{error:#}. {next}"),
                 )
                 .await;
-                self.window_close.prompting.set(false);
-                return;
+                if !unsaved {
+                    self.window_close.prompting.set(false);
+                    return;
+                }
             }
         }
         self.window_close.approved.set(true);

@@ -400,6 +400,31 @@ pub(super) fn close_with_agents_dialog(count: usize) -> adw::AlertDialog {
     dialog
 }
 
+/// Asked when the session cannot be saved after the user chose to stop this window's agents.
+/// Only the agents this window shows stop; the Host ignores ones another window holds.
+pub(super) fn close_unsaved_with_agents_dialog(
+    count: usize,
+    error: &impl std::fmt::Display,
+) -> adw::AlertDialog {
+    let (agents, stop) = if count == 1 {
+        ("its agent".to_owned(), "Stop agent and close")
+    } else {
+        (format!("its {count} agents"), "Stop agents and close")
+    };
+    let dialog = adw::AlertDialog::new(
+        Some("Could not save session"),
+        Some(&format!(
+            "Close this window without saving and stop {agents}? Workspace and layout changes since the last successful save will be lost. Stopping may lose work in progress.\n\n{error}"
+        )),
+    );
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("close", stop);
+    dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog
+}
+
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
@@ -425,6 +450,24 @@ mod tests {
         for response in ["cancel", "stop", "keep"] {
             assert!(dialog.has_response(response), "missing response {response}");
         }
+    }
+
+    #[gtk::test]
+    fn unsaved_close_offers_stopping_agents_with_cancel_as_default() {
+        adw::init().expect("libadwaita should initialize in GTK test");
+        let dialog = close_unsaved_with_agents_dialog(2, &"schema version 5 is newer");
+        assert_eq!(dialog.heading().as_deref(), Some("Could not save session"));
+        assert!(dialog.body().contains("stop its 2 agents"));
+        assert!(dialog.body().contains("schema version 5 is newer"));
+        assert!(close_unsaved_with_agents_dialog(1, &"e")
+            .body()
+            .contains("stop its agent?"));
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert_eq!(dialog.close_response(), "cancel");
+        assert_eq!(
+            dialog.response_appearance("close"),
+            adw::ResponseAppearance::Destructive
+        );
     }
 
     #[gtk::test]
