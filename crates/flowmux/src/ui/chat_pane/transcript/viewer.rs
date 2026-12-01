@@ -9,7 +9,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
-use super::media::{decode_pixels, show_errors, texture, Pixels};
+use super::media::{decode_pixels, playback_error, texture, Pixels};
 
 /// Large enough to zoom into, small enough for any GPU texture.
 pub(super) const FULL: (u32, u32) = (4096, 4096);
@@ -393,9 +393,7 @@ fn video(dialog: &adw::Dialog, path: &std::path::Path) -> gtk::Widget {
         .hexpand(true)
         .vexpand(true)
         .build();
-    let error = status("");
-    error.set_visible(false);
-    show_errors(&video, &error);
+    let error = playback_error(&video, path);
     // Closing the view stops playback instead of leaving the stream running.
     let playing = video.downgrade();
     dialog.connect_closed(move |_| {

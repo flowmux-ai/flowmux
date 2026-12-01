@@ -1063,7 +1063,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             flowmux_state::chat_history::Record::Text {
                 id: "answer".into(),
                 kind: flowmux_state::chat_history::TextKind::Answer,
-                text: "![first](first.png)\n\n![second](second.png)".into(),
+                text: "![first](first.png)\n\n![second](second.png)\n\n![clip](missing.mp4)".into(),
                 append: false,
                 parent: None,
             },
@@ -1073,6 +1073,19 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         native_id: None,
         settings: Settings::default(),
     });
+    let player = find_button(chat.root.upcast_ref(), "Open in video player").unwrap();
+    wait_until("unplayable video offers its fallback", || {
+        player.is_mapped()
+    })
+    .await;
+    player.emit_clicked();
+    assert!(find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.text() == "The video file is unavailable.")
+    })
+    .is_some());
+    println!("MACOS_CHAT_VIDEO_FALLBACK_OK");
     let previews = || {
         let mut found = Vec::new();
         fn walk(widget: &gtk::Widget, found: &mut Vec<gtk::Button>) {

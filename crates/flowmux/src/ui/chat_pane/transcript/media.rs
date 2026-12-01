@@ -241,9 +241,7 @@ fn video(alt: &str, path: &Path) -> gtk::Widget {
         .build();
     let name = title(alt, Some(path), "Video");
     video.update_property(&[gtk::accessible::Property::Label(&name)]);
-    let error = caption("");
-    error.set_visible(false);
-    show_errors(&video, &error);
+    let error = playback_error(&video, path);
     let link = link(
         &name,
         &format!("{FILE_LINK}{}", escape_file_path(&path.to_string_lossy())),
@@ -252,6 +250,10 @@ fn video(alt: &str, path: &Path) -> gtk::Widget {
     link.set_hexpand(true);
     let expand = gtk::Button::from_icon_name("view-fullscreen-symbolic");
     expand.add_css_class("flat");
+    video
+        .bind_property("visible", &expand, "visible")
+        .sync_create()
+        .build();
     expand.set_tooltip_text(Some("View larger"));
     expand.update_property(&[gtk::accessible::Property::Label(&format!(
         "View {name} larger"
@@ -281,29 +283,55 @@ fn video(alt: &str, path: &Path) -> gtk::Widget {
     frame.upcast()
 }
 
-/// Replaces `video` with the stream's error, which would otherwise leave an empty box.
-pub(super) fn show_errors(video: &gtk::Video, status: &gtk::Label) {
-    let Some(stream) = video.media_stream() else {
-        return;
-    };
+/// A system player can still open a local video when GTK lacks a media backend or codec.
+pub(super) fn playback_error(video: &gtk::Video, path: &Path) -> gtk::Box {
+    let message = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    message.set_visible(false);
+    let status = caption("The video cannot play here.");
+    message.append(&status);
+    let player = gtk::Button::with_label("Open in video player");
+    player.set_halign(gtk::Align::Center);
+    message.append(&player);
+    let path = path.to_owned();
+    player.connect_clicked(move |_| {
+        if !path.is_file() {
+            status.set_text("The video file is unavailable.");
+            return;
+        }
+        let (kind, _) = gio::content_type_guess(Some(&path), &[]);
+        let app = gio::content_type_get_mime_type(&kind)
+            .filter(|mime| mime.starts_with("video/"))
+            .and_then(|_| gio::AppInfo::default_for_type(&kind, false));
+        let Some(app) = app else {
+            status.set_text("No video player is registered for this format.");
+            return;
+        };
+        if let Err(error) = app.launch(
+            &[gio::File::for_path(&path)],
+            None::<&gio::AppLaunchContext>,
+        ) {
+            status.set_text(&format!("Could not open the video: {error}"));
+        }
+    });
+
     let show = {
         let video = video.downgrade();
-        let status = status.downgrade();
+        let message = message.downgrade();
         move |stream: &gtk::MediaStream| {
-            let (Some(video), Some(status), Some(error)) =
-                (video.upgrade(), status.upgrade(), stream.error())
-            else {
-                return;
-            };
-            video.set_visible(false);
-            // GStreamer messages carry element paths and source lines; keep them for the tooltip.
-            status.set_label("The video cannot play.");
-            status.set_tooltip_text(Some(error.message()));
-            status.set_visible(true);
+            if let (Some(video), Some(message), Some(error)) =
+                (video.upgrade(), message.upgrade(), stream.error())
+            {
+                video.set_visible(false);
+                message.set_tooltip_text(Some(error.message()));
+                message.set_visible(true);
+            }
         }
     };
-    show(&stream);
-    stream.connect_error_notify(show);
+    if let Some(stream) = video.media_stream() {
+        show(&stream);
+        stream.connect_error_notify(show);
+    }
+    message
 }
 
 /// A link that opens on request: remote media in the browser, local files in Flowmux.
@@ -322,6 +350,59 @@ fn link(alt: &str, target: &str, tooltip: &str) -> gtk::Label {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    async fn local_video_plays_pauses_and_seeks_or_offers_a_player() {
+        use adw::prelude::*;
+        use std::time::Duration;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/fixtures/browser-control.mp4");
+        let frame = video("Clip", &path);
+        let clamp = frame
+            .first_child()
+            .unwrap()
+            .downcast::<adw::Clamp>()
+            .unwrap();
+        let video = clamp.child().unwrap().downcast::<gtk::Video>().unwrap();
+        let stream = video.media_stream().unwrap();
+        let error = clamp.next_sibling().unwrap();
+        let window = gtk::Window::builder().child(&frame).build();
+        window.present();
+        stream.play();
+        glib::future_with_timeout(Duration::from_secs(10), async {
+            while stream.timestamp() == 0 && stream.error().is_none() {
+                glib::timeout_future(Duration::from_millis(20)).await;
+            }
+            if let Some(problem) = stream.error() {
+                assert!(error.is_visible() && !video.is_visible(), "{problem}");
+                assert_eq!(
+                    error
+                        .last_child()
+                        .unwrap()
+                        .downcast::<gtk::Button>()
+                        .unwrap()
+                        .label()
+                        .as_deref(),
+                    Some("Open in video player")
+                );
+                // Developer installations may omit the optional GTK media module.
+                assert!(problem.matches(gio::IOErrorEnum::NotSupported), "{problem}");
+                return;
+            }
+            stream.pause();
+            assert!(!stream.is_playing() && stream.is_seekable());
+            stream.seek(2_000_000);
+            while stream.is_seeking() || stream.timestamp() < 1_500_000 {
+                glib::timeout_future(Duration::from_millis(20)).await;
+            }
+            assert!(!error.is_visible());
+            println!("CHAT_VIDEO_PLAY_PAUSE_SEEK_OK");
+        })
+        .await
+        .expect("video controls timed out");
+        window.destroy();
+    }
 
     #[test]
     fn sources_resolve_against_the_chat_directory() {
