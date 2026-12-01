@@ -2251,8 +2251,14 @@ impl ChatUi {
             if before.backward_char() && !before.char().is_whitespace() {
                 text.push(' ');
             }
+            // Native file pickers can return the physical path of a symlinked chat folder.
+            let physical_cwd = std::cell::LazyCell::new(|| self.cwd.canonicalize().ok());
             for path in &paths {
-                let shown = path.strip_prefix(&self.cwd).unwrap_or(path);
+                let shown = path
+                    .strip_prefix(&self.cwd)
+                    .ok()
+                    .or_else(|| path.strip_prefix(physical_cwd.as_ref()?).ok())
+                    .unwrap_or(path);
                 text.push_str(&format!("@{} ", shown.display()));
             }
             buffer.insert(&mut caret, &text);

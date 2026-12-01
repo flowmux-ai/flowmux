@@ -46,7 +46,11 @@ def exercise(h):
     def chat(op, **fields):
         return h.rpc(socket, "chat", request={"op": op, **fields})["chat"]["value"]
 
-    surface = chat("new", pane=pane, agent="Gemini", cwd=str(h.root))["surface"]
+    project = h.root / "project"
+    project.mkdir()
+    alias = h.root / "project-link"
+    alias.symlink_to(project, target_is_directory=True)
+    surface = chat("new", pane=pane, agent="Gemini", cwd=str(alias))["surface"]
     target = {"surface": surface}
     fixture.wait_for(lambda: chat("status", target=target)["state"] == "ready", "chat ready")
 
@@ -74,7 +78,7 @@ def exercise(h):
     press("Cancel")
     assert Atspi.Text.get_text(composer, 0, -1) == "Draft "
 
-    document = h.root / "attachment.txt"
+    document = project / "attachment.txt"
     document.write_text("Attachment fixture")
     press("Attach files")
     named("Cancel")
