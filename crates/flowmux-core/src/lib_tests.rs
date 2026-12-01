@@ -4844,6 +4844,31 @@ fn cwd_for_new_terminal_uses_prior_terminal_when_editor_is_active() {
     );
 }
 
+#[test]
+fn cwd_for_new_terminal_uses_the_chats_directory() {
+    let terminal = PaneSurface::terminal("shell", Some("/tmp/work".into()));
+    let chat = PaneSurface::chat("Claude".into(), "/tmp/project".into());
+    let chat_id = chat.id;
+    let browser = PaneSurface::browser("docs", "https://docs.test".into());
+    let browser_id = browser.id;
+    let mut content = PaneContent::Tabs {
+        active: chat_id,
+        surfaces: vec![terminal, chat, browser],
+    };
+    // An active chat wins over an earlier terminal, and a browser after it inherits it.
+    assert_eq!(
+        content.cwd_for_new_terminal(),
+        Some(PathBuf::from("/tmp/project"))
+    );
+    if let PaneContent::Tabs { active, .. } = &mut content {
+        *active = browser_id;
+    }
+    assert_eq!(
+        content.cwd_for_new_terminal(),
+        Some(PathBuf::from("/tmp/project"))
+    );
+}
+
 // ---- tab move (take / insert) ----
 
 fn leaf_with_tabs(pane_id: PaneId, titles: &[&str]) -> (Pane, Vec<SurfaceId>) {

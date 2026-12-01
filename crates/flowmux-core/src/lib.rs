@@ -2205,10 +2205,10 @@ impl PaneContent {
         }
     }
 
-    /// cwd to seed a new terminal spawned inside this pane. Active terminal's
-    /// cwd wins. If the active surface is a browser or editor, walks earlier tabs and
-    /// returns the most recent terminal's cwd so the new terminal opens in
-    /// the user's last directory rather than the workspace root.
+    /// cwd to seed a new terminal spawned inside this pane. The active terminal's
+    /// or chat's cwd wins. If the active surface is a browser or editor, walks earlier
+    /// tabs and returns the most recent terminal's or chat's cwd so the new terminal
+    /// opens in the user's last directory rather than the workspace root.
     pub fn cwd_for_new_terminal(&self) -> Option<PathBuf> {
         let PaneContent::Tabs { active, surfaces } = self else {
             return None;
@@ -2221,15 +2221,15 @@ impl PaneContent {
         match &active_surface.kind {
             SurfaceKind::SshTerminal { .. } => None,
             SurfaceKind::Terminal { cwd, .. } => cwd.clone(),
-            SurfaceKind::Browser { .. } | SurfaceKind::Editor { .. } | SurfaceKind::Chat { .. } => {
-                surfaces[..active_idx]
-                    .iter()
-                    .rev()
-                    .find_map(|surface| match &surface.kind {
-                        SurfaceKind::Terminal { cwd: Some(cwd), .. } => Some(cwd.clone()),
-                        _ => None,
-                    })
-            }
+            SurfaceKind::Chat { cwd, .. } => Some(cwd.clone()),
+            SurfaceKind::Browser { .. } | SurfaceKind::Editor { .. } => surfaces[..active_idx]
+                .iter()
+                .rev()
+                .find_map(|surface| match &surface.kind {
+                    SurfaceKind::Terminal { cwd: Some(cwd), .. }
+                    | SurfaceKind::Chat { cwd, .. } => Some(cwd.clone()),
+                    _ => None,
+                }),
         }
     }
 
