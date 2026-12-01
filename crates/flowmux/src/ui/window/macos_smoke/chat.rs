@@ -3158,8 +3158,15 @@ async fn native_file_drop(
     glib::timeout_future(Duration::from_millis(100)).await;
     let updated: usize = unsafe { msg_send![window, draggingUpdated: &*info] };
     glib::timeout_future(Duration::from_millis(100)).await;
-    let performed: bool = unsafe { msg_send![window, performDragOperation: &*info] };
-    let _: () = unsafe { msg_send![window, draggingEnded: &*info] };
+    // AppKit runs a nested GLib loop during the drop. Deliver it outside the polled future.
+    let (done, result) = oneshot::channel();
+    let window = objc2::Message::retain(window);
+    glib::idle_add_local_once(move || {
+        let performed: bool = unsafe { msg_send![&*window, performDragOperation: &*info] };
+        let _: () = unsafe { msg_send![&*window, draggingEnded: &*info] };
+        let _ = done.send(performed);
+    });
+    let performed = result.await.unwrap();
     println!("MACOS_CHAT_FINDER_DROP entered={entered} updated={updated} performed={performed}");
 }
 
