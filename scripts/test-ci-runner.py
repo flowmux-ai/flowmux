@@ -688,7 +688,7 @@ time.sleep(60)
             'test-skills-gui.py', 'test-notifications-gui.py',
             'test-team-pingpong-gui.py', 'test-team-recovery-gui.py',
             'test-team-reuse-gui.py', 'test-team-usage-gui.py',
-            'test-session-save-gui.py', 'test-session-flow-gui.py',
+            'test-session-save-gui.py', 'test-session-flow-gui.py', 'test-chat-attachments-gui.py',
             'test-pty-spawn-failure-gui.py', 'test-tab-windows-gui.py',
             'test-agent-host-gui.py', 'test-agent-containment.py', 'test-agent-root-exit-gui.py',
             'test-agent-terminal-budget.py', 'test-hosted-terminal-gui.py',
@@ -717,7 +717,7 @@ time.sleep(60)
                                          '--', '--nocapture']])
                 timings = [json.loads(line.split('=', 1)[1]) for line in result.stdout.splitlines()
                            if line.startswith('CI_TEST_RESULT=')]
-                self.assertEqual(len(timings), 55 if suite == 'extended' else 52)
+                self.assertEqual(len(timings), 56 if suite == 'extended' else 53)
                 self.assertLessEqual({'agent-session-tab-fallback', 'session-flow-tab-fallback',
                                       'managed-codex-flow-background', 'managed-codex-flow-restore'},
                                      {row['test'] for row in timings})
