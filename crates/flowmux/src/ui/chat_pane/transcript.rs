@@ -3659,6 +3659,7 @@ mod tests {
             ],
             questions: Vec::new(),
             markdown: false,
+            allow_once: None,
         });
         let mut changed = work("c", "File changes", false);
         changed.changes.push(Change {
@@ -3721,6 +3722,7 @@ mod tests {
             choices: vec!["Approve".into()],
             questions: Vec::new(),
             markdown: true,
+            allow_once: None,
         });
         let mut blocks = Vec::new();
         code(transcript.view.history.upcast_ref(), &mut blocks);
@@ -3789,6 +3791,7 @@ mod tests {
             choices: vec!["Allow once".into(), "Always allow".into(), "Deny".into()],
             questions: Vec::new(),
             markdown: false,
+            allow_once: None,
         });
         let turns = transcript.view.turns.borrow();
         let actions = turns[0].pending["1"]

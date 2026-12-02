@@ -344,6 +344,7 @@ struct ChatUi {
     catalog: RefCell<Catalog>,
     updating_options: Cell<bool>,
     focus_cb: Rc<RefCell<dyn FnMut(PaneId)>>,
+    read_options: Rc<dyn Fn() -> flowmux_config::options::Options>,
     restart_cb: Rc<RefCell<dyn FnMut(super::pane_terminal::ChatRestart)>>,
     titled_cb: Rc<RefCell<dyn FnMut(PaneId, SurfaceId, String)>>,
     /// The window's other agents, for `@` mentions, and when they were listed.
@@ -695,6 +696,7 @@ impl ChatPane {
             catalog: RefCell::new(Catalog::default()),
             updating_options: Cell::new(false),
             focus_cb: callbacks.on_focus.clone(),
+            read_options: callbacks.read_options.clone(),
             restart_cb: callbacks.on_chat_restart.clone(),
             titled_cb: callbacks.on_chat_titled.clone(),
             peers: RefCell::default(),
@@ -805,6 +807,7 @@ impl ChatPane {
                 id,
                 selected,
                 answers,
+                automatic: false,
             })
         });
         let weak = Rc::downgrade(&ui);
@@ -3014,6 +3017,32 @@ impl ChatUi {
         }
     }
 
+    /// The choice that allows a permission request once, when the experimental option allows
+    /// this agent's requests without asking. A question or a plan always waits for the user.
+    fn automatic_allow(&self, prompt: &runtime::Prompt) -> Option<(usize, String)> {
+        // An Agent Host from an earlier build leaves the choice unmarked; a chat keeps its Host
+        // across Flowmux updates. Its permission requests offer "Allow once" first.
+        let index = prompt.allow_once.or_else(|| {
+            (prompt.questions.is_empty()
+                && !prompt.markdown
+                && prompt
+                    .choices
+                    .first()
+                    .is_some_and(|choice| choice == "Allow once"))
+            .then_some(0)
+        })?;
+        let label = prompt.choices.get(index)?.clone();
+        let agent = self.provider?.name();
+        let options = (self.read_options)();
+        (options.chat_auto_allow
+            && !self.stopping.get()
+            && options
+                .chat_auto_allow_agents
+                .iter()
+                .any(|name| name == agent))
+        .then_some((index, label))
+    }
+
     fn try_input(&self, command: Input) -> bool {
         if self
             .commands
@@ -3922,8 +3951,25 @@ impl ChatUi {
             }
             Event::Began { .. } => {}
             Event::Prompt(prompt) => {
+                let automatic = self.automatic_allow(&prompt);
+                let id = prompt.id.clone();
                 self.status.set_label("Waiting for input");
                 self.transcript.prompt(prompt);
+                // Answered here, so the chat never shows as waiting for the user.
+                if let Some((selected, label)) = automatic {
+                    if self.try_input(Input::Respond {
+                        id: id.clone(),
+                        selected,
+                        answers: Vec::new(),
+                        automatic: true,
+                    }) && self.transcript.resolve(
+                        &id,
+                        &runtime::resolved_label(&label, true),
+                        &[],
+                    ) {
+                        self.status.set_label("Working…");
+                    }
+                }
             }
             Event::PromptResolved { id, label, answers } => {
                 if self.transcript.resolve(&id, &label, &answers) {
@@ -4117,6 +4163,7 @@ mod tests {
             detail: String::new(),
             choices: vec!["Approve".into()],
             markdown: false,
+            allow_once: None,
             questions: Vec::new(),
         }));
         assert_eq!(
@@ -4146,6 +4193,130 @@ mod tests {
         assert_eq!(changed.get(), 4);
         chat.ui.handle(Event::Detached);
         assert!(chat.activity_presence().is_none());
+    }
+
+    /// The experimental option answers a checked agent's permission request with its
+    /// allow-once choice, so the chat never waits; anything else still waits for the user.
+    #[gtk::test]
+    fn the_experimental_option_allows_only_checked_agents_permission_requests() {
+        fn texts(widget: &gtk::Widget, found: &mut Vec<String>) {
+            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                found.push(label.text().to_string());
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                texts(&next, found);
+                child = next.next_sibling();
+            }
+        }
+        adw::init().unwrap();
+        let options = Rc::new(RefCell::new(flowmux_config::options::Options::default()));
+        let changed = Rc::new(Cell::new(0));
+        let mut callbacks = PaneCallbacks::noop_for_test();
+        callbacks.read_options = Rc::new({
+            let options = options.clone();
+            move || options.borrow().clone()
+        });
+        callbacks.on_chat_activity_changed = Rc::new(RefCell::new({
+            let changed = changed.clone();
+            move |_| changed.set(changed.get() + 1)
+        }));
+        let chat = ChatPane::new(
+            PaneId::new(),
+            SurfaceId::new(),
+            "Claude",
+            std::env::temp_dir(),
+            &callbacks,
+        );
+        let (input, requests) = async_channel::bounded(4);
+        chat.ui.ready.set(true);
+        *chat.ui.commands.borrow_mut() = Some(input);
+        assert!(chat
+            .ui
+            .send_message(Message::default(), Settings::default()));
+        requests.try_recv().unwrap();
+        let prompt = |id: &str, allow_once| {
+            Event::Prompt(runtime::Prompt {
+                id: id.into(),
+                title: "Allow Bash?".into(),
+                detail: String::new(),
+                choices: vec!["Allow".into(), "Deny".into()],
+                markdown: false,
+                allow_once,
+                questions: Vec::new(),
+            })
+        };
+        let waits = |id: &str| {
+            assert_eq!(
+                chat.activity_presence().unwrap().activity,
+                AgentActivity::NeedsInput
+            );
+            assert!(requests.try_recv().is_err(), "{id} was answered");
+            chat.ui.handle(Event::PromptResolved {
+                id: id.into(),
+                label: "Deny".into(),
+                answers: Vec::new(),
+            });
+        };
+        chat.ui.handle(prompt("off", Some(0)));
+        waits("off");
+        {
+            let mut options = options.borrow_mut();
+            options.chat_auto_allow = true;
+            options.chat_auto_allow_agents = vec!["Codex".into()];
+        }
+        chat.ui.handle(prompt("unchecked", Some(0)));
+        waits("unchecked");
+        options.borrow_mut().chat_auto_allow_agents = vec!["Claude".into()];
+        // A question or a plan has no allow-once choice.
+        chat.ui.handle(prompt("question", None));
+        waits("question");
+
+        let ticks = changed.get();
+        chat.ui.handle(prompt("permission", Some(0)));
+        assert_eq!(
+            chat.activity_presence().unwrap().activity,
+            AgentActivity::Running
+        );
+        assert_eq!(changed.get(), ticks, "the chat showed as waiting");
+        assert_eq!(chat.ui.status.label(), "Working…");
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Input::Respond { id, selected: 0, automatic: true, .. }) if id == "permission"
+        ));
+        let mut shown = Vec::new();
+        texts(chat.root.upcast_ref(), &mut shown);
+        assert!(shown
+            .iter()
+            .any(|text| text == "Allow · Allowed automatically by an experimental option"));
+        // The Agent Host's own answer finds the request already resolved.
+        chat.ui.handle(Event::PromptResolved {
+            id: "permission".into(),
+            label: "Allow · Allowed automatically by an experimental option".into(),
+            answers: Vec::new(),
+        });
+        let mut again = Vec::new();
+        texts(chat.root.upcast_ref(), &mut again);
+        assert_eq!(again.len(), shown.len());
+
+        // An Agent Host from an earlier build leaves "Allow once" unmarked.
+        chat.ui.handle(Event::Prompt(runtime::Prompt {
+            id: "earlier host".into(),
+            title: "Allow Bash".into(),
+            detail: String::new(),
+            choices: vec!["Allow once".into(), "Deny".into()],
+            markdown: false,
+            allow_once: None,
+            questions: Vec::new(),
+        }));
+        assert_eq!(
+            chat.activity_presence().unwrap().activity,
+            AgentActivity::Running
+        );
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Input::Respond { id, selected: 0, automatic: true, .. }) if id == "earlier host"
+        ));
     }
 
     /// A click in a chat whose focus is in another pane focuses the composer.

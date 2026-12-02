@@ -1283,6 +1283,7 @@ async fn request(
             "",
             vec!["Answer".into()],
             questions,
+            None,
             Reply::CodexQuestions(ids),
         )
         .await;
@@ -1335,6 +1336,8 @@ async fn request(
                 labels.insert(0, "Allow for this turn".into());
                 responses.insert(0, json!({"permissions": requested, "scope":"turn"}));
             }
+            // "Allow for this turn", when offered, comes first.
+            let allow_once = (labels.len() > 1).then_some(0);
             return register_prompt(
                 turn,
                 events,
@@ -1343,6 +1346,7 @@ async fn request(
                 &detail,
                 labels,
                 Vec::new(),
+                allow_once,
                 Reply::Rpc(responses),
             )
             .await;
@@ -1365,6 +1369,8 @@ async fn request(
             responses.insert(1, json!({"decision":"acceptForSession"}));
         }
     }
+    // "Allow once", when offered, comes first.
+    let allow_once = (labels.len() > 1).then_some(0);
     register_prompt(
         turn,
         events,
@@ -1373,6 +1379,7 @@ async fn request(
         &detail,
         labels,
         Vec::new(),
+        allow_once,
         Reply::Rpc(responses),
     )
     .await
@@ -1620,7 +1627,11 @@ mod tests {
             }
             json!({"id":id,"method":"item/commandExecution/requestApproval","params":params})
         };
-        for input in [ask(1, Value::Null), ask(2, json!(["accept", "decline"]))] {
+        for input in [
+            ask(1, Value::Null),
+            ask(2, json!(["accept", "decline"])),
+            ask(3, json!(["decline"])),
+        ] {
             session.active = Some(Turn {
                 remote_id: Some("t1".into()),
                 ..Turn::default()
@@ -1633,14 +1644,24 @@ mod tests {
         let mut choices = Vec::new();
         while let Ok(event) = received.recv().await {
             if let Event::Prompt(prompt) = event {
-                choices.push(prompt.choices);
+                choices.push((
+                    prompt
+                        .choices
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join("|"),
+                    prompt.allow_once,
+                ));
             }
         }
+        // Allowing without asking takes "Allow once", never the whole session.
         assert_eq!(
             choices,
             [
-                vec!["Allow once", "Allow for this session", "Deny"],
-                vec!["Allow once", "Deny"],
+                ("Allow once|Allow for this session|Deny".to_owned(), Some(0)),
+                ("Allow once|Deny".to_owned(), Some(0)),
+                ("Deny".to_owned(), None),
             ]
         );
     }
@@ -2204,6 +2225,7 @@ mod tests {
             prompt.id,
             0,
             vec!["s3cret".into(), "Ann".into()],
+            false,
         )
         .await
         .unwrap();

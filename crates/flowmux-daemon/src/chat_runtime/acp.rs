@@ -380,6 +380,9 @@ pub(super) async fn frame(
             .iter()
             .map(|option| str_at(option, "optionId").to_owned())
             .collect();
+        let allow_once = options
+            .iter()
+            .position(|option| str_at(option, "kind") == "allow_once");
         register_prompt(
             turn,
             events,
@@ -388,6 +391,7 @@ pub(super) async fn frame(
             &detail,
             labels,
             Vec::new(),
+            allow_once,
             Reply::Acp(ids),
         )
         .await?;

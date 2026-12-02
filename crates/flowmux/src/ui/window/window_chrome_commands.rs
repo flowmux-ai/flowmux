@@ -31,6 +31,22 @@ impl WindowController {
                 let update_check_banner = update_banner.clone();
                 let install_origin = update_banner.install_origin();
                 let update_state = update_banner.state();
+                // The agents a chat can start with, for the experimental auto-allow option.
+                let chat_agents = {
+                    let availability = self.chat_availability.clone();
+                    let runtime = self.tokio_handle.clone();
+                    async move {
+                        let mut names = Vec::new();
+                        if let Some(runtime) = &runtime {
+                            for provider in crate::ui::chat_runtime::Provider::ALL {
+                                if availability.supports(runtime, provider).await {
+                                    names.push(provider.name().to_owned());
+                                }
+                            }
+                        }
+                        names
+                    }
+                };
                 crate::ui::options_dialog::present(
                     &self.window,
                     current,
@@ -113,6 +129,7 @@ impl WindowController {
                     update_state,
                     move |on_complete| update_check_banner.check_now(on_complete),
                     move |version| update_banner.start_install(version),
+                    chat_agents,
                 );
             }
             GtkCommand::ShowCommandPalette => {

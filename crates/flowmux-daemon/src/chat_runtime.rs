@@ -302,6 +302,9 @@ pub enum Input {
         id: String,
         selected: usize,
         answers: Vec<String>,
+        /// Chosen by the experimental option that allows permission requests without asking.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        automatic: bool,
     },
     /// Rewinds the files Claude changed since one of the user's messages.
     RewindFiles {
@@ -1033,7 +1036,7 @@ async fn run(
                         if let Some(turn) = session.active.as_mut() {
                             for id in turn.pending.keys().cloned().collect::<Vec<_>>() {
                                 let choice = turn.pending.get(&id).map_or(0, |pending| declining(&pending.labels));
-                                respond(&mut wire, turn, events, id, choice, Vec::new()).await?;
+                                respond(&mut wire, turn, events, id, choice, Vec::new(), false).await?;
                             }
                         }
                         settle(&mut session, events, "Stopped", None).await?;
@@ -1104,9 +1107,9 @@ async fn run(
                             emit(events, Event::Notice("This agent has already ended.".into())).await?;
                         }
                     }
-                    Ok(Input::Respond { id, selected, answers }) => {
+                    Ok(Input::Respond { id, selected, answers, automatic }) => {
                         if let Some(turn) = session.active.as_mut().filter(|turn| !turn.stop) {
-                            respond(&mut wire, turn, events, id, selected, answers).await?;
+                            respond(&mut wire, turn, events, id, selected, answers, automatic).await?;
                             if turn.approvals && turn.pending.is_empty() {
                                 settle(&mut session, events, "Completed", None).await?;
                             }
@@ -1159,6 +1162,7 @@ async fn respond(
     id: String,
     selected: usize,
     answers: Vec<String>,
+    automatic: bool,
 ) -> Result<()> {
     let Some(pending) = turn.pending.get(&id) else {
         return Ok(());
@@ -1166,6 +1170,7 @@ async fn respond(
     let Some(label) = pending.labels.get(selected) else {
         return Ok(());
     };
+    let shown = resolved_label(label, automatic);
     // Skipping Claude's questions declines them; Claude goes on without the answers.
     if label == SKIP {
         if let Reply::ClaudeQuestions(..) = &pending.reply {
@@ -1227,14 +1232,20 @@ async fn respond(
                 _ => json!({"behavior":"deny","message":"The user declined the request."}),
             };
             wire.write(json!({"type":"control_response","response":{"subtype":"success","request_id":pending.wire_id,"response":response}})).await?;
-            let label = label.clone();
             turn.pending.remove(&id);
-            return emit(events, Event::PromptResolved { id, label, answers }).await;
+            return emit(
+                events,
+                Event::PromptResolved {
+                    id,
+                    label: shown,
+                    answers,
+                },
+            )
+            .await;
         }
     };
     wire.write(json!({"jsonrpc":"2.0","id":pending.wire_id,"result":result}))
         .await?;
-    let label = label.clone();
     // A secret answer goes to the agent only; the chat shows and saves it hidden.
     let answers = match &pending.reply {
         Reply::CodexQuestions(ids) => answers
@@ -1251,7 +1262,24 @@ async fn respond(
         _ => answers,
     };
     turn.pending.remove(&id);
-    emit(events, Event::PromptResolved { id, label, answers }).await
+    emit(
+        events,
+        Event::PromptResolved {
+            id,
+            label: shown,
+            answers,
+        },
+    )
+    .await
+}
+
+/// The chosen label, with a note when the experimental option chose it.
+pub fn resolved_label(label: &str, automatic: bool) -> String {
+    if automatic {
+        format!("{label} · Allowed automatically by an experimental option")
+    } else {
+        label.to_owned()
+    }
 }
 
 /// Allows a Claude request together with the rules Claude suggested for it.
@@ -1477,6 +1505,7 @@ async fn register_prompt(
     detail: &str,
     labels: Vec<String>,
     questions: Vec<Question>,
+    allow_once: Option<usize>,
     reply: Reply,
 ) -> Result<()> {
     let prompt = Prompt {
@@ -1486,6 +1515,7 @@ async fn register_prompt(
         choices: labels.clone(),
         questions,
         markdown: false,
+        allow_once,
     };
     register(turn, events, wire_id, prompt, labels, reply).await
 }

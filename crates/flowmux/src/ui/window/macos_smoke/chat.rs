@@ -2007,6 +2007,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             choices: vec!["Approve plan".into(), "Keep planning".into()],
             questions: Vec::new(),
             markdown: true,
+            allow_once: None,
         },
     ));
     let plan = find(chat.root.upcast_ref(), &|widget| {
@@ -2057,6 +2058,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 multiple: true,
             }],
             markdown: false,
+            allow_once: None,
         },
     ));
     for option in ["Red", "Blue"] {
@@ -2126,6 +2128,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 multiple: false,
             }],
             markdown: false,
+            allow_once: None,
         },
     ));
     let skipped = options(&["Small", "Large"]);

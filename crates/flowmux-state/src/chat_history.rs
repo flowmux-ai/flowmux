@@ -97,6 +97,10 @@ pub struct Prompt {
     /// The detail is Markdown, such as a plan, rather than a command or input.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub markdown: bool,
+    /// The choice that allows this permission request once; none for a question, a plan,
+    /// or a request that cannot be allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_once: Option<usize>,
 }
 
 /// The tokens a turn read and wrote, and what it cost, as its agent reported them.

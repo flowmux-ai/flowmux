@@ -313,6 +313,7 @@ mod tests {
             choices: Vec::new(),
             questions: Vec::new(),
             markdown: false,
+            allow_once: None,
         });
         let turns = summarize(vec![
             begin("first"),

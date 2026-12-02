@@ -167,6 +167,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             title: "Fixture request".into(),
             detail: String::new(),
             markdown: false,
+            allow_once: None,
             choices: vec!["Allow once".into(), "Deny".into()],
             questions: vec![],
         }));

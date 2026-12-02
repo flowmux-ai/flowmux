@@ -25,7 +25,7 @@ directory when `XDG_STATE_HOME` is unset, including an `XDG_DATA_HOME` override.
 `usage_bar_enabled`, `usage_bar_pins`, `cursor_blink`,
 `cursor_blink_interval_ms`, `font_family`, `font_size`,
 `editor_minimap_enabled`, `agent_notification_target`, `theme`, `theme_overrides`,
-and `keybindings`.
+`keybindings`, `chat_auto_allow`, and `chat_auto_allow_agents`.
 `focus_border_auto` follows theme brightness: light themes use an opaque blue
 focus indicator; dark themes use the default pale yellow at 30% opacity.
 Turn off **Automatic focus colors** to use the saved color and opacity.
@@ -72,6 +72,18 @@ open terminals and are saved for new tabs and future launches. VTE still handles
 scrollback and terminal-app mouse input; fractional wheel input accumulates in
 apps that accept whole wheel events. Precise trackpad scrolling, browser pages,
 and the minimap keep their existing behavior.
+
+**Options → General → Experimental → Allow All Agent Permission Request (Chat
+mode)** is a dangerous option that is off by default. Flowmux takes no
+responsibility for its results. `chat_auto_allow` turns it on, and
+`chat_auto_allow_agents` lists the agent names it applies to, such as
+`"Claude"` or `"Codex"`. Options lists the agents that can start a chat, and a
+saved agent that is unavailable. In a chat tab with a listed agent, each new
+permission request is answered with its allow-once choice, never with a choice
+that keeps allowing. Its card reads, for example, **Allow once · Allowed
+automatically by an experimental option**. Questions and plan approvals still
+wait for the user. So does a request that was already waiting when the option
+was turned on or the chat tab reconnected. **Reset to defaults** turns the option off.
 
 `process_isolation` defaults to `auto`: each terminal tab uses its own systemd
 scope on Linux when the user service manager is available. `off` disables it;

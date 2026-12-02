@@ -307,6 +307,13 @@ pub struct Options {
     /// rest of the config.
     #[serde(default)]
     pub keybindings: KeybindingOverrides,
+    /// Experimental: chat tabs answer permission requests from the listed agents with their
+    /// allow-once choice, without asking. Questions and plans still wait for the user.
+    #[serde(default)]
+    pub chat_auto_allow: bool,
+    /// Agent names, as chat tabs name them, whose permission requests the option allows.
+    #[serde(default)]
+    pub chat_auto_allow_agents: Vec<String>,
 }
 
 fn default_zoom() -> u16 {
@@ -413,6 +420,8 @@ impl Default for Options {
             theme: None,
             theme_overrides: ThemeOverrides::default(),
             keybindings: KeybindingOverrides::default(),
+            chat_auto_allow: false,
+            chat_auto_allow_agents: Vec::new(),
         }
     }
 }

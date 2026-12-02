@@ -124,9 +124,12 @@ pub(super) async fn run(
                 }
             }
             Step::Input(Input::Stop) if chat.running => chat.stop(events).await?,
-            Step::Input(Input::Respond { id, selected, .. }) => {
-                chat.respond(events, &id, selected).await?
-            }
+            Step::Input(Input::Respond {
+                id,
+                selected,
+                automatic,
+                ..
+            }) => chat.respond(events, &id, selected, automatic).await?,
             Step::Input(_) => {}
             Step::Feed(Feed::Event(event)) => emit(events, event).await?,
             Step::Feed(Feed::Prompt {
@@ -283,6 +286,7 @@ impl Chat {
         events: &async_channel::Sender<Event>,
         id: &str,
         selected: usize,
+        automatic: bool,
     ) -> Result<()> {
         let Some(pending) = self.pending.remove(id) else {
             return Ok(());
@@ -295,7 +299,7 @@ impl Chat {
             events,
             Event::PromptResolved {
                 id: id.into(),
-                label,
+                label: super::resolved_label(&label, automatic),
                 answers: Vec::new(),
             },
         )
@@ -384,6 +388,7 @@ fn approval_prompt(request: &Value) -> (Event, Vec<String>, bool) {
             choices: vec!["Allow".into(), "Deny".into()],
             questions: Vec::new(),
             markdown: false,
+            allow_once: Some(0),
         }),
         vec!["Allow".into(), "Deny".into()],
         false,
@@ -416,6 +421,7 @@ fn question_prompt(request: &Value) -> (Event, Vec<String>, bool) {
             choices: labels.clone(),
             questions: Vec::new(),
             markdown: false,
+            allow_once: None,
         }),
         labels,
         true,

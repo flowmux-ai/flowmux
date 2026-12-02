@@ -32,6 +32,7 @@ pub fn present(
     update_state: BannerState,
     on_check_update: impl Fn(UpdateCheckCompletion) -> bool + 'static,
     on_update: impl Fn(Version) -> bool + 'static,
+    chat_agents: impl std::future::Future<Output = Vec<String>> + 'static,
 ) {
     let dialog = build_dialog(
         parent,
@@ -43,6 +44,7 @@ pub fn present(
         update_state,
         on_check_update,
         on_update,
+        chat_agents,
     );
     dialog.present();
 }
@@ -81,6 +83,7 @@ fn build_dialog(
     update_state: BannerState,
     on_check_update: impl Fn(UpdateCheckCompletion) -> bool + 'static,
     on_update: impl Fn(Version) -> bool + 'static,
+    chat_agents: impl std::future::Future<Output = Vec<String>> + 'static,
 ) -> adw::Window {
     // Intentionally NOT modal. A modal transient dialog gets attached to its
     // parent's titlebar by window managers that honour the "attach modal
@@ -132,6 +135,7 @@ fn build_dialog(
     let editor_minimap_switch = build_toggle_switch(current.editor_minimap_enabled);
     let cursor_blink_switch = build_toggle_switch(current.cursor_blink);
     let blink_interval_spin = build_blink_interval_spin(current.cursor_blink_interval_ms);
+    let auto_allow = AutoAllow::new(current.chat_auto_allow);
 
     let general = gtk::Box::new(gtk::Orientation::Vertical, 24);
     general.set_widget_name("flowmux-general-preferences");
@@ -198,6 +202,17 @@ fn build_dialog(
             row("Cursor blink interval (ms)", &blink_interval_spin),
         ],
     ));
+    general.append(&preference_group(
+        "Experimental",
+        &[
+            row(
+                "Allow All Agent Permission Request (Chat mode)",
+                &auto_allow.switch,
+            ),
+            auto_allow.warning.clone(),
+            auto_allow.agents.clone(),
+        ],
+    ));
 
     // Keep the footer actions reachable when the compositor gives the window
     // less vertical space than requested. The General page is the only page
@@ -250,6 +265,7 @@ fn build_dialog(
         let agent_notification_target = current.agent_notification_target;
         let agent_sort_mode = current.agent_sort_mode;
         let current = current.clone();
+        let auto_allow = auto_allow.clone();
         Rc::new(move || {
             let kb = kb_state.borrow().clone();
             let conflicts = crate::ui::keybindings_panel::detect_conflicts(&kb);
@@ -259,7 +275,7 @@ fn build_dialog(
                     "saving keybindings with overlapping accels — last writer wins at install time"
                 );
             }
-            on_apply(collect_options(
+            let mut options = collect_options(
                 &current,
                 &zoom_picker,
                 &browser_engine,
@@ -291,7 +307,9 @@ fn build_dialog(
                 agent_sort_mode,
                 &kb,
                 &theme_state.borrow(),
-            ));
+            );
+            auto_allow.apply(&mut options);
+            on_apply(options);
         })
     };
     let apply_slot = Rc::new(RefCell::new(Some(apply_options)));
@@ -368,6 +386,24 @@ fn build_dialog(
     connect_active_notify(&editor_minimap_switch, apply_current.clone());
     connect_active_notify(&cursor_blink_switch, apply_current.clone());
     connect_value_changed(&blink_interval_spin, apply_current.clone());
+    auto_allow.list(None, &current.chat_auto_allow_agents, &apply_current);
+    {
+        let apply_current = apply_current.clone();
+        let agents = auto_allow.agents.clone();
+        auto_allow.switch.connect_active_notify(move |switch| {
+            agents.set_visible(switch.is_active());
+            apply_current();
+        });
+    }
+    {
+        let auto_allow = auto_allow.clone();
+        let apply_current = apply_current.clone();
+        gtk::glib::spawn_future_local(async move {
+            let available = chat_agents.await;
+            let chosen = auto_allow.chosen();
+            auto_allow.list(Some(&available), &chosen, &apply_current);
+        });
+    }
     let update_tab = build_update_tab(
         &dialog,
         env!("CARGO_PKG_VERSION"),
@@ -939,6 +975,100 @@ fn about_body_with_version(version: &str) -> String {
          Version: v{}",
         version
     )
+}
+
+const AUTO_ALLOW_WARNING: &str = "Warning: this is a very dangerous option. In chat tabs, every \
+    permission request from the checked agents is allowed without asking, so they can run \
+    commands and change or delete files on their own. Questions and plans still wait for you. \
+    Flowmux takes no responsibility for anything that results from this option; you use it \
+    entirely at your own risk.";
+
+/// The experimental option that allows the checked agents' chat permission requests without
+/// asking. A saved agent stays listed while it is unavailable, so it can be unchecked.
+#[derive(Clone)]
+struct AutoAllow {
+    switch: gtk::Switch,
+    warning: gtk::Box,
+    agents: gtk::Box,
+    checks: Rc<RefCell<Vec<(String, gtk::CheckButton)>>>,
+}
+
+impl AutoAllow {
+    fn new(active: bool) -> Self {
+        let switch = build_toggle_switch(active);
+        switch.set_widget_name("flowmux-chat-auto-allow");
+        let text = gtk::Label::new(Some(AUTO_ALLOW_WARNING));
+        text.set_wrap(true);
+        text.set_xalign(0.0);
+        text.add_css_class("warning");
+        let warning = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        warning.add_css_class("flowmux-preference-row");
+        warning.append(&text);
+        let agents = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        agents.add_css_class("flowmux-preference-row");
+        agents.set_widget_name("flowmux-chat-auto-allow-agents");
+        agents.set_visible(active);
+        Self {
+            switch,
+            warning,
+            agents,
+            checks: Rc::default(),
+        }
+    }
+
+    fn chosen(&self) -> Vec<String> {
+        self.checks
+            .borrow()
+            .iter()
+            .filter(|(_, check)| check.is_active())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// Lists the available agents, or only the chosen ones until availability is known.
+    fn list(&self, available: Option<&[String]>, chosen: &[String], on_change: &Rc<dyn Fn()>) {
+        while let Some(child) = self.agents.first_child() {
+            self.agents.remove(&child);
+        }
+        let heading = gtk::Label::new(Some("Allow permission requests from:"));
+        heading.set_xalign(0.0);
+        self.agents.append(&heading);
+        let mut names = available.unwrap_or_default().to_vec();
+        for name in chosen {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        let mut checks = Vec::new();
+        for name in names {
+            let title = match available {
+                Some(available) if !available.contains(&name) => format!("{name} (not available)"),
+                _ => name.clone(),
+            };
+            let check = gtk::CheckButton::with_label(&title);
+            check.set_active(chosen.contains(&name));
+            connect_toggled(&check, on_change.clone());
+            self.agents.append(&check);
+            checks.push((name, check));
+        }
+        let note = match available {
+            None => Some("Checking which agents are available…"),
+            Some(_) if checks.is_empty() => Some("No agents are available for chat."),
+            Some(_) => None,
+        };
+        if let Some(note) = note {
+            let note = gtk::Label::new(Some(note));
+            note.set_xalign(0.0);
+            note.add_css_class("dim-label");
+            self.agents.append(&note);
+        }
+        *self.checks.borrow_mut() = checks;
+    }
+
+    fn apply(&self, options: &mut Options) {
+        options.chat_auto_allow = self.switch.is_active();
+        options.chat_auto_allow_agents = self.chosen();
+    }
 }
 
 fn preference_group(title: &str, rows: &[gtk::Box]) -> adw::PreferencesGroup {
@@ -1542,6 +1672,7 @@ mod tests {
             BannerState::Hidden,
             |_| false,
             |_| false,
+            std::future::ready(Vec::new()),
         );
         let widgets = widget_tree(dialog.upcast_ref());
         let browser_label = widgets
@@ -1632,6 +1763,86 @@ mod tests {
         );
     }
 
+    /// The experimental option warns, lists the available agents and the saved ones, and
+    /// saves which of them it covers.
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn experimental_auto_allow_lists_agents_and_saves_the_checked_ones() {
+        let app = adw::Application::builder()
+            .application_id("com.flowmux.App.UiTest.OptionsAutoAllow")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let parent = adw::ApplicationWindow::builder().application(&app).build();
+        let applied = Rc::new(RefCell::new(Vec::<Options>::new()));
+        let current = Options {
+            chat_auto_allow: true,
+            chat_auto_allow_agents: vec!["Gemini".into()],
+            ..Options::default()
+        };
+        let dialog = build_dialog(
+            &parent,
+            &current,
+            "monospace".into(),
+            12.0,
+            {
+                let applied = applied.clone();
+                move |opts| applied.borrow_mut().push(opts)
+            },
+            InstallOrigin::Source,
+            BannerState::Hidden,
+            |_| false,
+            |_| false,
+            std::future::ready(vec!["Codex".to_owned(), "Claude".to_owned()]),
+        );
+        let context = gtk::glib::MainContext::default();
+        while context.iteration(false) {}
+        let widgets = widget_tree(dialog.upcast_ref());
+        assert!(widgets.iter().any(|widget| {
+            widget.downcast_ref::<gtk::Label>().is_some_and(|label| {
+                label.text() == "Allow All Agent Permission Request (Chat mode)"
+            })
+        }));
+        assert!(widgets.iter().any(|widget| widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.text().contains("entirely at your own risk"))));
+        let switch = widgets
+            .iter()
+            .find(|widget| widget.widget_name() == "flowmux-chat-auto-allow")
+            .and_then(|widget| widget.clone().downcast::<gtk::Switch>().ok())
+            .unwrap();
+        let agents = widgets
+            .iter()
+            .find(|widget| widget.widget_name() == "flowmux-chat-auto-allow-agents")
+            .unwrap()
+            .clone();
+        let checks: Vec<_> = widget_tree(&agents)
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::CheckButton>().ok())
+            .collect();
+        let shown: Vec<_> = checks
+            .iter()
+            .map(|check| (check.label().unwrap().to_string(), check.is_active()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Codex".to_owned(), false),
+                ("Claude".to_owned(), false),
+                ("Gemini (not available)".to_owned(), true),
+            ]
+        );
+        checks[1].set_active(true);
+        let last = applied.borrow().last().cloned().unwrap();
+        assert!(last.chat_auto_allow);
+        assert_eq!(last.chat_auto_allow_agents, ["Claude", "Gemini"]);
+        switch.set_active(false);
+        assert!(!agents.is_visible());
+        let last = applied.borrow().last().cloned().unwrap();
+        assert!(!last.chat_auto_allow);
+        assert_eq!(last.chat_auto_allow_agents, ["Claude", "Gemini"]);
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[gtk::test]
     async fn closing_dialog_releases_widget_graph() {
@@ -1651,6 +1862,7 @@ mod tests {
             BannerState::Hidden,
             |_| false,
             |_| false,
+            std::future::ready(Vec::new()),
         );
         let widgets: Vec<_> = widget_tree(dialog.upcast_ref())
             .into_iter()

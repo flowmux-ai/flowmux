@@ -447,6 +447,7 @@ pub(super) async fn frame(
                     "",
                     vec!["Answer".into(), SKIP.into()],
                     questions,
+                    None,
                     Reply::ClaudeQuestions(input, keys),
                 )
                 .await;
@@ -462,6 +463,7 @@ pub(super) async fn frame(
                 choices: labels.clone(),
                 questions: Vec::new(),
                 markdown: true,
+                allow_once: None,
             };
             let wire_id = frame["request_id"].clone();
             return register(
@@ -494,6 +496,7 @@ pub(super) async fn frame(
             &detail,
             choices,
             Vec::new(),
+            Some(0),
             Reply::Claude(input, rules),
         )
         .await;
@@ -2482,13 +2485,24 @@ for line in sys.stdin:
         assert_eq!(prompts[1].detail, "1. Paint it blue");
         assert_eq!(prompts[1].choices, ["Approve plan", "Keep planning"]);
         assert_eq!(prompts[2].choices, ["Allow once", "Always allow", "Deny"]);
+        // Only the tool request can be allowed without asking; questions and plans cannot.
+        let allow: Vec<_> = prompts.iter().map(|prompt| prompt.allow_once).collect();
+        assert_eq!(allow, [None, None, Some(0), None]);
 
         let turn = session.active.as_mut().unwrap();
         let (question, plan) = (prompts[0].id.clone(), prompts[1].id.clone());
-        respond(&mut wire, turn, &events, question, 0, vec!["Blue".into()])
-            .await
-            .unwrap();
-        respond(&mut wire, turn, &events, plan, 1, Vec::new())
+        respond(
+            &mut wire,
+            turn,
+            &events,
+            question,
+            0,
+            vec!["Blue".into()],
+            false,
+        )
+        .await
+        .unwrap();
+        respond(&mut wire, turn, &events, plan, 1, Vec::new(), false)
             .await
             .unwrap();
         respond(
@@ -2498,6 +2512,7 @@ for line in sys.stdin:
             prompts[2].id.clone(),
             1,
             Vec::new(),
+            false,
         )
         .await
         .unwrap();
@@ -2509,6 +2524,7 @@ for line in sys.stdin:
             prompts[3].id.clone(),
             1,
             Vec::new(),
+            false,
         )
         .await
         .unwrap();
