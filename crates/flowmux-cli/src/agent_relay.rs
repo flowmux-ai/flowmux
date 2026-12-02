@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::unix::AsyncFd;
 use tokio::signal::unix::{signal, SignalKind};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 #[derive(clap::Args)]
@@ -239,6 +239,18 @@ async fn send_input(
     }
 }
 
+// Protocol v20 reports a contended state lock as an I/O error from the Host.
+fn view_state_locked(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<HostRpcError>(),
+        Some(HostRpcError(RpcError::Io(message)))
+            if message == &format!(
+                "unable to persist Agent view ownership: io: {}",
+                io::Error::from_raw_os_error(libc::EWOULDBLOCK)
+            )
+    )
+}
+
 async fn acknowledge_snapshot(
     client: &HostClient,
     key: AttachmentKey,
@@ -271,10 +283,18 @@ async fn acknowledge_snapshot(
             );
             return Ok(());
         }
-        let response = tokio::time::timeout(
-            Duration::from_secs(3),
-            client.call(HostRequest::ViewReady { key, sequence }),
-        )
+        let response = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match client.call(HostRequest::ViewReady { key, sequence }).await {
+                    // Lock acquisition failed before ownership changed. A lost ACK goes to
+                    // the read-only lease check below, even if an earlier call was refused.
+                    Err(error) if view_state_locked(&error) => {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    response => return response,
+                }
+            }
+        })
         .await
         .context("Agent view ready acknowledgement timed out; not retried")??;
         anyhow::ensure!(
@@ -345,21 +365,8 @@ pub async fn run_shell(
     // Showing again a shell that still runs after its view was lost.
     let mut reattaching = false;
     // A terminal closed between views must not get another shell.
-    let closing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    for kind in [
-        SignalKind::hangup(),
-        SignalKind::terminate(),
-        SignalKind::interrupt(),
-    ] {
-        let mut stream = signal(kind)?;
-        let closing = closing.clone();
-        tokio::spawn(async move {
-            if stream.recv().await.is_some() {
-                closing.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-        });
-    }
-    let closed = || closing.load(std::sync::atomic::Ordering::Relaxed) || !terminal_open();
+    let closing = terminal_closing()?;
+    let closed = || *closing.borrow() || !terminal_open();
     loop {
         let started = tokio::time::Instant::now();
         let end = ViewEnd::default();
@@ -374,6 +381,7 @@ pub async fn run_shell(
                 ready_token,
                 colors,
                 argv: &argv,
+                closing: closing.clone(),
                 end: &end,
                 bound: &bound,
                 launched: &launched,
@@ -473,6 +481,7 @@ struct ShellView<'a> {
     ready_token: Option<Uuid>,
     colors: Option<&'a str>,
     argv: &'a [String],
+    closing: watch::Receiver<bool>,
     end: &'a ViewEnd,
     /// The shell this view showed or was about to show.
     bound: &'a std::sync::Mutex<Option<(AgentInstanceId, Uuid)>>,
@@ -488,6 +497,7 @@ async fn shell_view(socket: &Path, shell_view: ShellView<'_>) -> anyhow::Result<
         ready_token,
         colors,
         argv,
+        mut closing,
         end,
         bound,
         launched,
@@ -560,7 +570,7 @@ async fn shell_view(socket: &Path, shell_view: ShellView<'_>) -> anyhow::Result<
             }
         }));
     }
-    bind_shell(
+    let bind = bind_shell(
         &window,
         flowmux_ipc::Request::ShellBind {
             surface,
@@ -574,8 +584,12 @@ async fn shell_view(socket: &Path, shell_view: ShellView<'_>) -> anyhow::Result<
         } else {
             NEW_SHELL_BIND_WAIT
         },
-    )
-    .await?;
+    );
+    tokio::select! {
+        biased;
+        _ = closing.changed(), if previous.is_some() => return Ok(()),
+        result = bind => result?,
+    }
     view(
         socket,
         instance,
@@ -586,6 +600,7 @@ async fn shell_view(socket: &Path, shell_view: ShellView<'_>) -> anyhow::Result<
         colors,
         end,
         Duration::ZERO,
+        closing,
     )
     .await
 }
@@ -618,6 +633,22 @@ async fn bind_shell(
     })
     .await
     .context("terminal window did not accept its shell")?
+}
+
+fn terminal_closing() -> io::Result<watch::Receiver<bool>> {
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let (signal, closing) = watch::channel(false);
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = hangup.recv() => {}
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        signal.send_replace(true);
+    });
+    Ok(closing)
 }
 
 /// Whether this process's terminal is still open, so a new shell would be seen.
@@ -753,6 +784,7 @@ pub async fn run(
         colors,
         &ViewEnd::default(),
         AGENT_FRAME_INTERVAL,
+        terminal_closing()?,
     )
     .await
 }
@@ -777,10 +809,8 @@ async fn view(
     colors: Option<&str>,
     end: &ViewEnd,
     frame_interval: Duration,
+    mut closing: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
-    let mut hangup = signal(SignalKind::hangup())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
     let mut resize = signal(SignalKind::window_change())?;
     let control = Arc::new(
         HostClient::connect(socket, ClientRole::Relay)
@@ -824,9 +854,7 @@ async fn view(
         }
     };
     let response = tokio::select! {
-        _ = hangup.recv() => return Ok(()),
-        _ = terminate.recv() => return Ok(()),
-        _ = interrupt.recv() => return Ok(()),
+        _ = closing.changed() => return Ok(()),
         response = tokio::time::timeout(Duration::from_secs(5), prepare) =>
             response.context("Cannot reconnect Agent: GUI management or attachment remained unavailable")??,
     };
@@ -882,9 +910,7 @@ async fn view(
         let grace = || tokio::time::Instant::now() + Duration::from_secs(2);
         loop {
             tokio::select! {
-                _ = hangup.recv() => break,
-                _ = terminate.recv() => break,
-                _ = interrupt.recv() => break,
+                _ = closing.changed() => break,
                 _ = async {tokio::time::sleep_until(failed.as_ref().unwrap().1).await}, if failed.is_some() => {
                     return Err(failed.unwrap().0);
                 }
@@ -919,9 +945,7 @@ async fn view(
                         if frame.ended {*end.status.lock().unwrap() = frame.exit_status; let _ = control.call(HostRequest::Detach {key}).await; break;}
                         if !initialized && frame.next_offset.is_none() {
                             tokio::select! {
-                                _ = hangup.recv() => break,
-                                _ = terminate.recv() => break,
-                                _ = interrupt.recv() => break,
+                                _ = closing.changed() => break,
                                 result = acknowledge_snapshot(&control, key, frame.sequence, ready_token) => result?,
                             }
                             initialized = true;
@@ -948,9 +972,7 @@ async fn view(
                                     if frame.ended {*end.status.lock().unwrap() = frame.exit_status; let _ = control.call(HostRequest::Detach {key}).await; break;}
                                     if !initialized {
                                         tokio::select! {
-                                            _ = hangup.recv() => break,
-                                            _ = terminate.recv() => break,
-                                            _ = interrupt.recv() => break,
+                                            _ = closing.changed() => break,
                                             result = acknowledge_snapshot(&control, key, frame.sequence, ready_token) => result?,
                                         }
                                         initialized = true;
@@ -1146,6 +1168,8 @@ mod tests {
 
         for outcome in [
             "committed",
+            "refused",
+            "other_io",
             "fragmented",
             "query_timeout",
             "query_busy",
@@ -1184,6 +1208,39 @@ mod tests {
                             epoch: key.epoch,
                             connection: 1,
                         },
+                        HostRequest::ViewReady {
+                            key: received,
+                            sequence: 7,
+                        } if requests == 2 && matches!(outcome, "refused" | "other_io") => {
+                            assert_eq!(received, key);
+                            let message = if outcome == "refused" {
+                                format!(
+                                    "unable to persist Agent view ownership: io: {}",
+                                    io::Error::from_raw_os_error(libc::EWOULDBLOCK)
+                                )
+                            } else {
+                                "Agent terminal connection ended".into()
+                            };
+                            let response = Envelope {
+                                id: envelope.id,
+                                payload: Payload::Response(Response::Error(RpcError::Io(message))),
+                            };
+                            write
+                                .write_all(
+                                    format!("{}\n", serde_json::to_string(&response).unwrap())
+                                        .as_bytes(),
+                                )
+                                .await
+                                .unwrap();
+                            continue;
+                        }
+                        HostRequest::ViewReady {
+                            key: received,
+                            sequence: 7,
+                        } if requests == 3 && outcome == "refused" => {
+                            assert_eq!(received, key);
+                            HostResponse::Ok
+                        }
                         HostRequest::ViewReady {
                             key: received,
                             sequence: 7,
@@ -1261,7 +1318,8 @@ mod tests {
                                     } else {
                                         key
                                     },
-                                    ready: outcome != "pending",
+                                    // A refused view is not ready: only asking again admits it.
+                                    ready: !matches!(outcome, "pending" | "refused" | "other_io"),
                                     relay_pid: None,
                                     relay_start: None,
                                 }),
@@ -1312,7 +1370,7 @@ mod tests {
                 result.is_ok(),
                 matches!(
                     outcome,
-                    "committed" | "fragmented" | "query_timeout" | "query_busy"
+                    "committed" | "refused" | "fragmented" | "query_timeout" | "query_busy"
                 ),
                 "{outcome}: {result:?}"
             );
