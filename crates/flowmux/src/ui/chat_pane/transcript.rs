@@ -38,6 +38,7 @@ const RAIL_LIMIT: usize = 30;
 // Narrower conversations keep their width for messages; the outline still navigates.
 const RAIL_MIN_WIDTH: i32 = 512;
 const TEXT_LIMIT: usize = 192 * 1024;
+const TRUNCATED: &str = "\n… (truncated)";
 
 pub(super) struct Transcript {
     pub root: gtk::Box,
@@ -1433,7 +1434,28 @@ impl Transcript {
         let Some(turn) = turns.last_mut() else {
             return;
         };
-        let key = format!("text:{id}");
+        let mut key = format!("text:{id}");
+        // Agent Hosts before 9b7820db, and the history they saved, repeat Claude's streamed
+        // text under another block index of the same message; the same words are one row.
+        if let Some((message, _)) = id.rsplit_once(':').filter(|_| !append) {
+            let prefix = format!("text:{message}:");
+            if let Some(same) = turn.rows.iter().find_map(|(other, row)| match row {
+                Row::Text(row)
+                    if message.starts_with("msg_")
+                        && other.starts_with(&prefix)
+                        && row.kind == kind
+                        && row
+                            .text
+                            .strip_suffix(TRUNCATED)
+                            .map_or(row.text == text, |kept| text.starts_with(kept)) =>
+                {
+                    Some(other.clone())
+                }
+                _ => None,
+            }) {
+                key = same;
+            }
+        }
         let position = turn.rows.len();
         let row = turn.rows.entry(key).or_insert_with(|| {
             turn.open_run = None;
@@ -1471,7 +1493,7 @@ impl Transcript {
                 }
                 row.text.push_str(&text[..len]);
                 if len < text.len() {
-                    row.text.push_str("\n… (truncated)");
+                    row.text.push_str(TRUNCATED);
                 }
                 row.dirty = true;
             }
@@ -3738,6 +3760,53 @@ mod tests {
         assert!(visible("text:last"));
         transcript.view.turns.borrow()[0].activity.set_active(true);
         assert!(visible("text:first"));
+    }
+
+    /// An older Agent Host streamed Claude's answer at block 1 and repeated it whole at
+    /// block 0, where the reasoning summary streamed; the answer shows once, apart from it.
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn claude_text_repeated_under_another_block_shows_once() {
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        transcript.begin(Message::default());
+        let long = "x".repeat(TEXT_LIMIT + 1);
+        for (id, kind, text, append) in [
+            ("msg_1:0", TextKind::Reasoning, "Adding.", true),
+            ("msg_1:1", TextKind::Answer, "It is ", true),
+            ("msg_1:1", TextKind::Answer, "391.", true),
+            ("msg_1:0", TextKind::Reasoning, "Adding.", false),
+            ("msg_1:0", TextKind::Answer, "It is 391.", false),
+            // A streamed answer past the limit keeps its start.
+            ("msg_3:1", TextKind::Answer, &long, true),
+            ("msg_3:0", TextKind::Answer, &long, false),
+            // Another message saying the same is still its own row.
+            ("msg_2:0", TextKind::Answer, "It is 391.", false),
+        ] {
+            transcript.text(id.into(), kind, text.into(), append);
+        }
+        transcript.finish("Completed", None, 1);
+        let turns = transcript.view.turns.borrow();
+        let mut rows: Vec<_> = turns[0]
+            .rows
+            .iter()
+            .filter_map(|(key, row)| match row {
+                Row::Text(row) => {
+                    Some((key.as_str(), row.kind, &row.text[..row.text.len().min(10)]))
+                }
+                Row::Work(_) => None,
+            })
+            .collect();
+        rows.sort_by_key(|(key, ..)| *key);
+        assert_eq!(
+            rows,
+            [
+                ("text:msg_1:0", TextKind::Reasoning, "Adding."),
+                ("text:msg_1:1", TextKind::Answer, "It is 391."),
+                ("text:msg_2:0", TextKind::Answer, "It is 391."),
+                ("text:msg_3:1", TextKind::Answer, "xxxxxxxxxx"),
+            ]
+        );
     }
 
     #[test]
