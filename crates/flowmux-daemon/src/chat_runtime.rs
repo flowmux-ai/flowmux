@@ -331,9 +331,11 @@ const MAX_ANSWER: usize = 1024 * 1024;
 struct LaunchOptions {
     summaries: bool,
     skip_permissions: bool,
+    probe: bool,
 }
 
 struct Wire {
+    provider: Provider,
     child: Child,
     stdout: BufReader<ChildStdout>,
     stdin: Option<ChildStdin>,
@@ -414,7 +416,7 @@ impl Wire {
                 }
             }
         }
-        let mut child = command
+        command
             .current_dir(cwd)
             .env_clear()
             .envs(environment.iter().map(|(key, value)| (key, value)))
@@ -431,7 +433,18 @@ impl Wire {
             .env_remove("FLOWMUX_SOCKET_PATH")
             .env_remove("FLOWMUX_TEAM_JOB")
             .env_remove("FLOWMUX_AGENT_INSTANCE_ID")
-            .env_remove("FLOWMUX_AGENT_HOST_EPOCH")
+            .env_remove("FLOWMUX_AGENT_HOST_EPOCH");
+        if options.probe || provider == Provider::Gemini {
+            // ponytail: headless ACP pipes cannot complete OAuth browser callbacks before rpc() times out.
+            command.env("NO_BROWSER", "true");
+        }
+        if options.probe {
+            command
+                .env("BROWSER", "/usr/bin/false")
+                .env_remove("DISPLAY")
+                .env_remove("WAYLAND_DISPLAY");
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -459,6 +472,7 @@ impl Wire {
             });
         }
         Ok(Self {
+            provider,
             child,
             stdout,
             stdin: Some(stdin),
@@ -496,10 +510,22 @@ impl Wire {
                 bail!("The agent sent an oversized message.");
             }
             let value = serde_json::from_slice::<Value>(&self.read_buffer);
-            self.read_buffer.clear();
             if let Ok(value) = value {
+                self.read_buffer.clear();
                 if value.is_object() {
                     return Ok(Some(value));
+                }
+            } else {
+                let text = String::from_utf8_lossy(&self.read_buffer);
+                let login = text.contains("authorize the application")
+                    || text.contains("authorization code")
+                    || text.contains("How would you like to authenticate");
+                self.read_buffer.clear();
+                if login {
+                    bail!(
+                        "Sign in to {} in a terminal before starting a chat.",
+                        self.provider.name()
+                    );
                 }
             }
         }
@@ -864,7 +890,8 @@ async fn run(
     }
     let default_fork = Fork::default();
     let (native_id, fork) = chat.map_or((None, &default_fork), |(id, fork)| (id.as_deref(), fork));
-    let launch = |options| {
+    let launch = |mut options: LaunchOptions| {
+        options.probe = chat.is_none();
         Wire::launch(
             provider,
             program,
@@ -882,7 +909,7 @@ async fn run(
     }
     let mut wire = launch(LaunchOptions {
         summaries: true,
-        skip_permissions: false,
+        ..LaunchOptions::default()
     })?;
     let mut session = Session::new();
     match provider {
@@ -981,6 +1008,7 @@ async fn run(
                                 let mut next_wire = launch(LaunchOptions {
                                     summaries: true,
                                     skip_permissions: want_full_access,
+                                    ..LaunchOptions::default()
                                 })?;
                                 let mut next_session = Session::new();
                                 next_session.antigravity_full_access = want_full_access;
@@ -2455,6 +2483,54 @@ for line in sys.stdin:
             offline.ends_with("Agent output:\nstarting\nPlease run: agent login"),
             "{offline}"
         );
+    }
+
+    #[tokio::test]
+    async fn catalog_probe_suppresses_browser_login_and_fails_fast_on_auth_prompt() {
+        let directory = tempfile::tempdir().unwrap();
+        let browser_log = directory.path().join("browser.log");
+        let program = script(
+            directory.path(),
+            &format!(
+                r#"#!/usr/bin/env python3
+import json, os, sys
+
+if os.environ.get("NO_BROWSER") != "true" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or os.environ.get("BROWSER") != "/usr/bin/false":
+    with open({browser_log:?}, "w") as f:
+        f.write("opened\n")
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"protocolVersion": 1}}}}), flush=True)
+    elif msg.get("method") == "session/new":
+        print("Please visit the following URL to authorize the application:", flush=True)
+        sys.stdin.read()
+"#
+            ),
+        );
+        let events = probe_catalog(
+            &tokio::runtime::Handle::current(),
+            Provider::Gemini,
+            program,
+            directory.path().into(),
+            vec![
+                ("DISPLAY".into(), ":0".into()),
+                ("WAYLAND_DISPLAY".into(), "wayland-0".into()),
+            ],
+        );
+        let event = tokio::time::timeout(Duration::from_secs(3), events.recv())
+            .await
+            .expect("probe fails fast without waiting for rpc timeout")
+            .unwrap();
+        match event {
+            Event::Offline(error) => assert!(
+                error.contains("Sign in to Gemini in a terminal before starting a chat."),
+                "{error}"
+            ),
+            other => panic!("expected Offline, got {other:?}"),
+        }
+        assert!(!browser_log.exists());
     }
 
     fn mock_antigravity_acp(directory: &Path, args_log: &Path, rpc_log: &Path) -> PathBuf {

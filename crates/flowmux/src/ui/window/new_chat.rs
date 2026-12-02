@@ -11,6 +11,7 @@ type CatalogUpdate = Option<Result<Rc<Catalog>, String>>;
 #[derive(Default)]
 struct CatalogSlot {
     last: Option<(Instant, Rc<Catalog>)>,
+    probed: Option<Instant>,
     active: std::rc::Weak<watch::Sender<CatalogUpdate>>,
 }
 
@@ -57,10 +58,12 @@ impl DirectoryCatalogs {
                     }
                     Ok(_) => continue,
                 };
-                directory.agents[provider as usize].borrow_mut().last = result
-                    .as_ref()
-                    .ok()
-                    .map(|catalog| (Instant::now(), catalog.clone()));
+                let now = Instant::now();
+                {
+                    let mut slot = directory.agents[provider as usize].borrow_mut();
+                    slot.probed = Some(now);
+                    slot.last = result.as_ref().ok().map(|catalog| (now, catalog.clone()));
+                }
                 let failed = result.is_err();
                 updates.send_replace(Some(result));
                 if failed {
@@ -102,9 +105,8 @@ impl WindowController {
             if let Some(directory) = directory {
                 if directory.agents[provider as usize]
                     .borrow()
-                    .last
-                    .as_ref()
-                    .is_none_or(|(at, _)| *at < since)
+                    .probed
+                    .is_none_or(|at| at < since)
                 {
                     let mut updates = directory.probe(runtime, provider);
                     let _ = updates.wait_for(Option::is_some).await;
@@ -671,5 +673,29 @@ mod tests {
         );
         assert_eq!(chat_directory("missing", Some(root.path())), None);
         assert_eq!(chat_directory("", Some(root.path())), None);
+    }
+
+    #[test]
+    fn failed_background_probe_sets_probed_timestamp_without_caching_catalog() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("nonexistent-directory");
+        let opened = Instant::now();
+        gtk::glib::MainContext::default().block_on(async {
+            let catalogs = Rc::new(DirectoryCatalogs {
+                cwd: missing,
+                agents: Default::default(),
+            });
+            let mut updates = catalogs.probe(rt.handle(), Provider::Gemini);
+            let result = updates.wait_for(Option::is_some).await.unwrap().clone();
+            assert!(result.unwrap().is_err());
+            let slot = catalogs.agents[Provider::Gemini as usize].borrow();
+            assert!(slot.last.is_none());
+            assert!(slot.probed.is_some_and(|at| at >= opened));
+        });
     }
 }
