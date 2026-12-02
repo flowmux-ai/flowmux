@@ -1994,6 +1994,7 @@ impl ChatUi {
             .borrow()
             .speeds_for(self.model.selected().as_deref());
         self.speed.fill(&menu, retain);
+        self.update_settings_summary();
     }
 
     fn update_effort(&self, retain: Option<&str>) {
@@ -4130,6 +4131,45 @@ mod tests {
         assert_eq!(changed.get(), 4);
         chat.ui.handle(Event::Detached);
         assert!(chat.activity_presence().is_none());
+    }
+
+    /// The settings button names the agent's current model, effort and speed.
+    #[gtk::test]
+    fn settings_summary_shows_the_current_effort_and_speed() {
+        adw::init().unwrap();
+        let chat = ChatPane::new(
+            PaneId::new(),
+            SurfaceId::new(),
+            "Codex",
+            std::env::temp_dir(),
+            &PaneCallbacks::noop_for_test(),
+        );
+        let menu = |choices: &[(&str, &str)], current: &str| Menu {
+            choices: choices
+                .iter()
+                .map(|(id, label)| runtime::Choice {
+                    id: (*id).into(),
+                    label: (*label).into(),
+                    description: String::new(),
+                })
+                .collect(),
+            current: Some(current.into()),
+        };
+        chat.ui.handle(Event::Ready(Catalog {
+            models: menu(&[("gpt", "GPT")], "gpt"),
+            model_efforts: [(
+                "gpt".into(),
+                menu(&[("low", "low"), ("xhigh", "xhigh")], "xhigh"),
+            )]
+            .into(),
+            model_speeds: [(
+                "gpt".into(),
+                menu(&[("default", "Standard"), ("priority", "Fast")], "priority"),
+            )]
+            .into(),
+            ..Catalog::default()
+        }));
+        assert_eq!(chat.ui.settings_summary.label(), "GPT · xhigh · Fast");
     }
 
     #[gtk::test]
