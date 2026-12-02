@@ -439,13 +439,20 @@ fn bubble(text: &str, base: &std::path::Path) -> gtk::Box {
     let original = text.to_owned();
     copy.connect_clicked(move |button| button.clipboard().set_text(&original));
     row.append(&copy);
-    row.append(
-        &adw::Clamp::builder()
-            .child(&bubble)
-            .maximum_size(560)
-            .tightening_threshold(560)
-            .build(),
-    );
+    // A clamp asks for its whole maximum width, which left a short message in a wide, mostly
+    // empty bubble; only a message wider than the maximum gets one.
+    const MAX_WIDTH: i32 = 560;
+    if bubble.measure(gtk::Orientation::Horizontal, -1).1 > MAX_WIDTH {
+        row.append(
+            &adw::Clamp::builder()
+                .child(&bubble)
+                .maximum_size(MAX_WIDTH)
+                .tightening_threshold(MAX_WIDTH)
+                .build(),
+        );
+    } else {
+        row.append(&bubble);
+    }
     row
 }
 
@@ -3760,6 +3767,21 @@ mod tests {
         assert!(visible("text:last"));
         transcript.view.turns.borrow()[0].activity.set_active(true);
         assert!(visible("text:first"));
+    }
+
+    /// A short message's bubble is as wide as its words; a long one stops at the maximum.
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn message_bubbles_fit_short_text() {
+        adw::init().unwrap();
+        let width = |text: &str| {
+            bubble(text, &std::env::temp_dir())
+                .measure(gtk::Orientation::Horizontal, -1)
+                .1
+        };
+        assert!(width("hi") < 200, "{}", width("hi"));
+        let long = width(&"word ".repeat(300));
+        assert!((560..700).contains(&long), "{long}");
     }
 
     /// An older Agent Host streamed Claude's answer at block 1 and repeated it whole at
