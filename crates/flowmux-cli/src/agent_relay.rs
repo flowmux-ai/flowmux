@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::unix::AsyncFd;
 use tokio::signal::unix::{signal, SignalKind};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 #[derive(clap::Args)]
@@ -239,6 +239,18 @@ async fn send_input(
     }
 }
 
+// Protocol v20 reports a contended state lock as an I/O error from the Host.
+fn view_state_locked(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<HostRpcError>(),
+        Some(HostRpcError(RpcError::Io(message)))
+            if message == &format!(
+                "unable to persist Agent view ownership: io: {}",
+                io::Error::from_raw_os_error(libc::EWOULDBLOCK)
+            )
+    )
+}
+
 async fn acknowledge_snapshot(
     client: &HostClient,
     key: AttachmentKey,
@@ -271,10 +283,18 @@ async fn acknowledge_snapshot(
             );
             return Ok(());
         }
-        let response = tokio::time::timeout(
-            Duration::from_secs(3),
-            client.call(HostRequest::ViewReady { key, sequence }),
-        )
+        let response = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match client.call(HostRequest::ViewReady { key, sequence }).await {
+                    // Lock acquisition failed before ownership changed. A lost ACK goes to
+                    // the read-only lease check below, even if an earlier call was refused.
+                    Err(error) if view_state_locked(&error) => {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    response => return response,
+                }
+            }
+        })
         .await
         .context("Agent view ready acknowledgement timed out; not retried")??;
         anyhow::ensure!(
@@ -345,21 +365,8 @@ pub async fn run_shell(
     // Showing again a shell that still runs after its view was lost.
     let mut reattaching = false;
     // A terminal closed between views must not get another shell.
-    let closing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    for kind in [
-        SignalKind::hangup(),
-        SignalKind::terminate(),
-        SignalKind::interrupt(),
-    ] {
-        let mut stream = signal(kind)?;
-        let closing = closing.clone();
-        tokio::spawn(async move {
-            if stream.recv().await.is_some() {
-                closing.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-        });
-    }
-    let closed = || closing.load(std::sync::atomic::Ordering::Relaxed) || !terminal_open();
+    let closing = terminal_closing()?;
+    let closed = || *closing.borrow() || !terminal_open();
     loop {
         let started = tokio::time::Instant::now();
         let end = ViewEnd::default();
@@ -374,6 +381,7 @@ pub async fn run_shell(
                 ready_token,
                 colors,
                 argv: &argv,
+                closing: closing.clone(),
                 end: &end,
                 bound: &bound,
                 launched: &launched,
@@ -473,6 +481,7 @@ struct ShellView<'a> {
     ready_token: Option<Uuid>,
     colors: Option<&'a str>,
     argv: &'a [String],
+    closing: watch::Receiver<bool>,
     end: &'a ViewEnd,
     /// The shell this view showed or was about to show.
     bound: &'a std::sync::Mutex<Option<(AgentInstanceId, Uuid)>>,
@@ -488,6 +497,7 @@ async fn shell_view(socket: &Path, shell_view: ShellView<'_>) -> anyhow::Result<
         ready_token,
         colors,
         argv,
+        mut closing,
         end,
         bound,
         launched,
@@ -560,21 +570,26 @@ async fn shell_view(socket: &Path, shell_view: ShellView<'_>) -> anyhow::Result<
             }
         }));
     }
-    let response = tokio::time::timeout(
-        Duration::from_secs(5),
-        window.call(flowmux_ipc::Request::ShellBind {
+    let bind = bind_shell(
+        &window,
+        flowmux_ipc::Request::ShellBind {
             surface,
             instance,
             epoch,
             pid: shell,
-        }),
-    )
-    .await
-    .context("terminal window did not accept its shell")??;
-    anyhow::ensure!(
-        matches!(response, flowmux_ipc::Response::Ok),
-        "terminal window rejected its shell: {response:?}"
+        },
+        previous.is_some(),
+        if previous.is_some() {
+            KEPT_SHELL_BIND_WAIT
+        } else {
+            NEW_SHELL_BIND_WAIT
+        },
     );
+    tokio::select! {
+        biased;
+        _ = closing.changed(), if previous.is_some() => return Ok(()),
+        result = bind => result?,
+    }
     view(
         socket,
         instance,
@@ -585,8 +600,55 @@ async fn shell_view(socket: &Path, shell_view: ShellView<'_>) -> anyhow::Result<
         colors,
         end,
         Duration::ZERO,
+        closing,
     )
     .await
+}
+
+/// A new shell that its window does not accept in time runs in the window instead.
+const NEW_SHELL_BIND_WAIT: Duration = Duration::from_secs(5);
+/// Nothing else shows a kept shell in its tab, and a starting window can take longer than a new
+/// shell waits before it answers. The bound ends a relay whose window never answers.
+const KEPT_SHELL_BIND_WAIT: Duration = Duration::from_secs(120);
+
+/// Ask the window to show a shell in its tab, for as long as `wait`.
+async fn bind_shell(
+    window: &flowmux_ipc::client::Client,
+    bind: flowmux_ipc::Request,
+    kept: bool,
+    wait: Duration,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(wait, async {
+        loop {
+            match window.call(bind.clone()).await? {
+                flowmux_ipc::Response::Ok => return Ok(()),
+                // Not started: a busy window admits only so many requests at a time. A kept
+                // shell asks again; a new one runs in the window.
+                flowmux_ipc::Response::Error(RpcError::Busy(_)) if kept => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                response => bail!("terminal window rejected its shell: {response:?}"),
+            }
+        }
+    })
+    .await
+    .context("terminal window did not accept its shell")?
+}
+
+fn terminal_closing() -> io::Result<watch::Receiver<bool>> {
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let (signal, closing) = watch::channel(false);
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = hangup.recv() => {}
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        signal.send_replace(true);
+    });
+    Ok(closing)
 }
 
 /// Whether this process's terminal is still open, so a new shell would be seen.
@@ -722,6 +784,7 @@ pub async fn run(
         colors,
         &ViewEnd::default(),
         AGENT_FRAME_INTERVAL,
+        terminal_closing()?,
     )
     .await
 }
@@ -746,10 +809,8 @@ async fn view(
     colors: Option<&str>,
     end: &ViewEnd,
     frame_interval: Duration,
+    mut closing: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
-    let mut hangup = signal(SignalKind::hangup())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
     let mut resize = signal(SignalKind::window_change())?;
     let control = Arc::new(
         HostClient::connect(socket, ClientRole::Relay)
@@ -793,9 +854,7 @@ async fn view(
         }
     };
     let response = tokio::select! {
-        _ = hangup.recv() => return Ok(()),
-        _ = terminate.recv() => return Ok(()),
-        _ = interrupt.recv() => return Ok(()),
+        _ = closing.changed() => return Ok(()),
         response = tokio::time::timeout(Duration::from_secs(5), prepare) =>
             response.context("Cannot reconnect Agent: GUI management or attachment remained unavailable")??,
     };
@@ -851,9 +910,7 @@ async fn view(
         let grace = || tokio::time::Instant::now() + Duration::from_secs(2);
         loop {
             tokio::select! {
-                _ = hangup.recv() => break,
-                _ = terminate.recv() => break,
-                _ = interrupt.recv() => break,
+                _ = closing.changed() => break,
                 _ = async {tokio::time::sleep_until(failed.as_ref().unwrap().1).await}, if failed.is_some() => {
                     return Err(failed.unwrap().0);
                 }
@@ -888,9 +945,7 @@ async fn view(
                         if frame.ended {*end.status.lock().unwrap() = frame.exit_status; let _ = control.call(HostRequest::Detach {key}).await; break;}
                         if !initialized && frame.next_offset.is_none() {
                             tokio::select! {
-                                _ = hangup.recv() => break,
-                                _ = terminate.recv() => break,
-                                _ = interrupt.recv() => break,
+                                _ = closing.changed() => break,
                                 result = acknowledge_snapshot(&control, key, frame.sequence, ready_token) => result?,
                             }
                             initialized = true;
@@ -917,9 +972,7 @@ async fn view(
                                     if frame.ended {*end.status.lock().unwrap() = frame.exit_status; let _ = control.call(HostRequest::Detach {key}).await; break;}
                                     if !initialized {
                                         tokio::select! {
-                                            _ = hangup.recv() => break,
-                                            _ = terminate.recv() => break,
-                                            _ = interrupt.recv() => break,
+                                            _ = closing.changed() => break,
                                             result = acknowledge_snapshot(&control, key, frame.sequence, ready_token) => result?,
                                         }
                                         initialized = true;
@@ -1031,6 +1084,75 @@ mod tests {
         ))));
     }
 
+    #[tokio::test]
+    async fn a_kept_shell_waits_for_a_busy_window() {
+        use flowmux_ipc::protocol::{Envelope, Payload, Request, Response};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = root.path().join("window.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        // A busy window: at capacity for the first bind of a connection, late with its answer
+        // to the second.
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                let mut binds = 0;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let envelope: Envelope = serde_json::from_str(&line).unwrap();
+                    assert!(matches!(
+                        envelope.payload,
+                        Payload::Request(Request::ShellBind { .. })
+                    ));
+                    binds += 1;
+                    let response = if binds == 1 {
+                        Response::Error(RpcError::Busy("fixture at capacity".into()))
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        Response::Ok
+                    };
+                    let reply = Envelope {
+                        id: envelope.id,
+                        payload: Payload::Response(response),
+                    };
+                    let reply = format!("{}\n", serde_json::to_string(&reply).unwrap());
+                    if write.write_all(reply.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let bind = |kept, wait| {
+            let socket = socket.clone();
+            async move {
+                let window = flowmux_ipc::client::Client::connect(&socket).await.unwrap();
+                let bind = Request::ShellBind {
+                    surface: flowmux_core::SurfaceId::new(),
+                    instance: AgentInstanceId::new(),
+                    epoch: Uuid::new_v4(),
+                    pid: None,
+                };
+                bind_shell(&window, bind, kept, wait).await
+            }
+        };
+        // Its tab shows the kept shell once the window gets to it.
+        bind(true, Duration::from_secs(30)).await.unwrap();
+        // A window that never gets to it ends the wait.
+        let unanswered = bind(true, Duration::from_millis(100)).await.unwrap_err();
+        assert!(
+            format!("{unanswered:#}").contains("did not accept its shell"),
+            "{unanswered:#}"
+        );
+        // A new shell does not wait for capacity: it runs in the window.
+        let rejected = bind(false, Duration::from_secs(30)).await.unwrap_err();
+        assert!(
+            format!("{rejected:#}").contains("rejected its shell"),
+            "{rejected:#}"
+        );
+    }
+
     use clap::Parser;
 
     #[derive(Parser)]
@@ -1046,6 +1168,8 @@ mod tests {
 
         for outcome in [
             "committed",
+            "refused",
+            "other_io",
             "fragmented",
             "query_timeout",
             "query_busy",
@@ -1084,6 +1208,39 @@ mod tests {
                             epoch: key.epoch,
                             connection: 1,
                         },
+                        HostRequest::ViewReady {
+                            key: received,
+                            sequence: 7,
+                        } if requests == 2 && matches!(outcome, "refused" | "other_io") => {
+                            assert_eq!(received, key);
+                            let message = if outcome == "refused" {
+                                format!(
+                                    "unable to persist Agent view ownership: io: {}",
+                                    io::Error::from_raw_os_error(libc::EWOULDBLOCK)
+                                )
+                            } else {
+                                "Agent terminal connection ended".into()
+                            };
+                            let response = Envelope {
+                                id: envelope.id,
+                                payload: Payload::Response(Response::Error(RpcError::Io(message))),
+                            };
+                            write
+                                .write_all(
+                                    format!("{}\n", serde_json::to_string(&response).unwrap())
+                                        .as_bytes(),
+                                )
+                                .await
+                                .unwrap();
+                            continue;
+                        }
+                        HostRequest::ViewReady {
+                            key: received,
+                            sequence: 7,
+                        } if requests == 3 && outcome == "refused" => {
+                            assert_eq!(received, key);
+                            HostResponse::Ok
+                        }
                         HostRequest::ViewReady {
                             key: received,
                             sequence: 7,
@@ -1161,7 +1318,8 @@ mod tests {
                                     } else {
                                         key
                                     },
-                                    ready: outcome != "pending",
+                                    // A refused view is not ready: only asking again admits it.
+                                    ready: !matches!(outcome, "pending" | "refused" | "other_io"),
                                     relay_pid: None,
                                     relay_start: None,
                                 }),
@@ -1212,7 +1370,7 @@ mod tests {
                 result.is_ok(),
                 matches!(
                     outcome,
-                    "committed" | "fragmented" | "query_timeout" | "query_busy"
+                    "committed" | "refused" | "fragmented" | "query_timeout" | "query_busy"
                 ),
                 "{outcome}: {result:?}"
             );
