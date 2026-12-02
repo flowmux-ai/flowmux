@@ -557,7 +557,31 @@ impl ChatPane {
         end.add_css_class("destructive-action");
         options.append(&end);
         let popover = gtk::Popover::new();
-        popover.set_child(Some(&options));
+        // Natural height keeps each list whole; the settings scroll together instead.
+        let viewport = gtk::Viewport::builder()
+            .child(&options)
+            .vscroll_policy(gtk::ScrollablePolicy::Natural)
+            .build();
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&viewport)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .build();
+        popover.set_child(Some(&scroller));
+        // A popover taller than the room above and below its button does not open, so the
+        // settings scroll within the larger room instead.
+        popover.connect_show(move |popover| {
+            let (Some(button), Some(window)) = (popover.parent(), popover.root()) else {
+                return;
+            };
+            let top = button
+                .compute_point(&window, &gtk::graphene::Point::zero())
+                .map_or(0, |point| point.y() as i32);
+            let room = top.max(window.height() - top - button.height());
+            // Leaves space for the popover's arrow, padding and shadow.
+            scroller.set_max_content_height((room - 96).max(160));
+        });
         // GDK macOS thaws a reused popup surface twice when this menu reopens.
         #[cfg(target_os = "macos")]
         popover.connect_closed(|popover| gtk::prelude::WidgetExt::unrealize(popover));
