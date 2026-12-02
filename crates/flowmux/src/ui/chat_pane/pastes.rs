@@ -21,8 +21,64 @@ pub(super) struct Pastes {
 
 struct Paste {
     at: gtk::TextMark,
-    content: Content,
+    body: Body,
     chip: gtk::Box,
+}
+
+enum Body {
+    Text(Fold),
+    Image(String),
+}
+
+struct Fold {
+    end: gtk::TextMark,
+    preview: gtk::TextTag,
+    hidden: gtk::TextTag,
+}
+
+impl Fold {
+    fn insert(
+        buffer: &gtk::TextBuffer,
+        cursor: &gtk::TextIter,
+        text: &str,
+    ) -> (gtk::TextMark, Self) {
+        // Each fold owns its tags so text typed between adjacent folds stays visible.
+        let preview = gtk::TextTag::builder()
+            .weight(600)
+            .background_rgba(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.25))
+            .build();
+        let hidden = gtk::TextTag::builder().invisible(true).build();
+        let tags = buffer.tag_table();
+        tags.add(&preview);
+        tags.add(&hidden);
+        let offset = cursor.offset();
+        let mut finish = *cursor;
+        // The real text participates in GTK's undo history. Folding only changes its display.
+        buffer.insert(&mut finish, text);
+        let start = buffer.iter_at_offset(offset);
+        let trimmed = text.trim_start();
+        let leading = text[..text.len() - trimmed.len()].chars().count() as i32;
+        let first = buffer.iter_at_offset(offset + leading);
+        let mut last = first;
+        for _ in 0..32 {
+            if last >= finish || last.ends_line() || !last.forward_cursor_position() {
+                break;
+            }
+        }
+        let last = last.min(finish);
+        buffer.apply_tag(&hidden, &start, &first);
+        buffer.apply_tag(&preview, &first, &last);
+        buffer.apply_tag(&hidden, &last, &finish);
+        let end = buffer.create_mark(None, &finish, true);
+        (
+            buffer.create_mark(None, &start, false),
+            Self {
+                end,
+                preview,
+                hidden,
+            },
+        )
+    }
 }
 
 impl Pastes {
@@ -52,37 +108,68 @@ impl Pastes {
 
     pub fn push(
         &self,
-        buffer: &gtk::TextBuffer,
+        view: &gtk::TextView,
         cursor: &gtk::TextIter,
         content: Content,
         remove: impl Fn(&gtk::TextMark) + 'static,
     ) {
-        let at = buffer.create_mark(None, cursor, true);
+        let buffer = view.buffer();
+        let offset = cursor.offset();
         let name = match &content {
             Content::Text(text) => format!("Pasted text · {} lines", text.lines().count()),
             Content::Image(_) => "Pasted image".into(),
         };
         let chip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         chip.add_css_class("flowmux-chat-paste");
-        if let Content::Image(id) = &content {
-            chip.append(&super::transcript::attachment_thumbnail(id));
-        }
-        chip.append(&gtk::Label::new(Some(&name)));
+        let (at, body) = match content {
+            Content::Text(text) => {
+                let (at, fold) = Fold::insert(&buffer, cursor, &text);
+                let location = gtk::Button::with_label(&name);
+                location.add_css_class("flat");
+                location.set_tooltip_text(Some("Select pasted text"));
+                location.connect_clicked({
+                    let view = view.downgrade();
+                    let (at, end) = (at.clone(), fold.end.clone());
+                    move |_| {
+                        if let Some(view) = view.upgrade() {
+                            let buffer = view.buffer();
+                            view.grab_focus();
+                            buffer.select_range(
+                                &buffer.iter_at_mark(&at),
+                                &buffer.iter_at_mark(&end),
+                            );
+                            view.scroll_mark_onscreen(&at);
+                        }
+                    }
+                });
+                chip.append(&location);
+                (at, Body::Text(fold))
+            }
+            Content::Image(id) => {
+                self.unfold_edited(&buffer, cursor, cursor);
+                chip.append(&super::transcript::attachment_thumbnail(&id));
+                chip.append(&gtk::Label::new(Some(&name)));
+                (buffer.create_mark(None, cursor, true), Body::Image(id))
+            }
+        };
         let button = gtk::Button::from_icon_name("window-close-symbolic");
         button.add_css_class("flat");
         button.update_property(&[gtk::accessible::Property::Label(&format!("Remove {name}"))]);
-        button.set_tooltip_text(Some(match &content {
-            Content::Text(_) => "Remove pasted text",
-            Content::Image(_) => "Remove pasted image",
+        button.set_tooltip_text(Some(match &body {
+            Body::Text(_) => "Remove pasted text",
+            Body::Image(_) => "Remove pasted image",
         }));
         let mark = at.clone();
         button.connect_clicked(move |_| remove(&mark));
         chip.append(&button);
         let mut items = self.items.borrow_mut();
-        let index = items.partition_point(|item| buffer.iter_at_mark(&item.at) <= *cursor);
+        let index = items.partition_point(|item| {
+            let position = buffer.iter_at_mark(&item.at).offset();
+            position < offset || (position == offset && matches!(item.body, Body::Image(_)))
+        });
         let previous = index.checked_sub(1).map(|index| &items[index].chip);
         self.row.insert_child_after(&chip, previous);
-        items.insert(index, Paste { at, content, chip });
+        items.insert(index, Paste { at, body, chip });
         self.root.set_visible(true);
     }
 
@@ -92,47 +179,140 @@ impl Pastes {
             return false;
         };
         let item = items.remove(index);
-        buffer.delete_mark(&item.at);
-        self.row.remove(&item.chip);
         self.root.set_visible(!items.is_empty());
+        drop(items);
+        let mut start = buffer.iter_at_mark(&item.at);
+        let end = match &item.body {
+            Body::Text(fold) => Some(buffer.iter_at_mark(&fold.end)),
+            Body::Image(_) => None,
+        };
+        self.forget(buffer, item);
+        if let Some(mut end) = end {
+            buffer.begin_user_action();
+            buffer.delete(&mut start, &mut end);
+            buffer.end_user_action();
+        }
         true
     }
 
-    pub fn at_cursor(&self, buffer: &gtk::TextBuffer) -> Option<gtk::TextMark> {
-        if buffer.has_selection() {
-            return None;
+    fn forget(&self, buffer: &gtk::TextBuffer, item: Paste) {
+        if let Body::Text(fold) = item.body {
+            let tags = buffer.tag_table();
+            tags.remove(&fold.preview);
+            tags.remove(&fold.hidden);
+            buffer.delete_mark(&fold.end);
         }
+        buffer.delete_mark(&item.at);
+        self.row.remove(&item.chip);
+    }
+
+    // Editing inside a preview unfolds the remaining text. An edit outside it moves its marks.
+    pub fn unfold_edited(
+        &self,
+        buffer: &gtk::TextBuffer,
+        from: &gtk::TextIter,
+        to: &gtk::TextIter,
+    ) {
+        let mut items = self.items.borrow_mut();
+        for item in items.extract_if(.., |item| {
+            matches!(&item.body, Body::Text(fold)
+                if *from < buffer.iter_at_mark(&fold.end) && *to > buffer.iter_at_mark(&item.at))
+        }) {
+            self.forget(buffer, item);
+        }
+        self.root.set_visible(!items.is_empty());
+    }
+
+    pub fn at_cursor(&self, buffer: &gtk::TextBuffer, forward: bool) -> Option<gtk::TextMark> {
+        let cursor = buffer.cursor_position();
         self.items
             .borrow()
             .iter()
-            .rfind(|item| buffer.iter_at_mark(&item.at).offset() == buffer.cursor_position())
+            .rev()
+            .find(|item| {
+                let start = buffer.iter_at_mark(&item.at).offset();
+                match &item.body {
+                    Body::Text(fold) => {
+                        let end = buffer.iter_at_mark(&fold.end).offset();
+                        if forward {
+                            start <= cursor && cursor < end
+                        } else {
+                            start < cursor && cursor <= end
+                        }
+                    }
+                    Body::Image(_) => !forward && start == cursor,
+                }
+            })
             .map(|item| item.at.clone())
+    }
+
+    pub fn selection(&self, buffer: &gtk::TextBuffer) -> Option<(gtk::TextIter, gtk::TextIter)> {
+        let (mut start, mut end) = buffer.selection_bounds()?;
+        let mut includes_paste = false;
+        for item in self.items.borrow().iter() {
+            if let Body::Text(fold) = &item.body {
+                let (a, b) = (
+                    buffer.iter_at_mark(&item.at),
+                    buffer.iter_at_mark(&fold.end),
+                );
+                if start < b && end > a {
+                    start = start.min(a);
+                    end = end.max(b);
+                    includes_paste = true;
+                }
+            }
+        }
+        includes_paste.then_some((start, end))
+    }
+
+    pub fn expand_selection(&self, buffer: &gtk::TextBuffer) {
+        if let Some((start, end)) = self.selection(buffer) {
+            buffer.select_range(&end, &start);
+        }
     }
 
     pub fn clear(&self, buffer: &gtk::TextBuffer) {
         self.revision.set(self.revision.get().wrapping_add(1));
-        for item in self.items.borrow_mut().drain(..) {
-            buffer.delete_mark(&item.at);
-            self.row.remove(&item.chip);
+        for item in self.items.take() {
+            self.forget(buffer, item);
         }
         self.root.set_visible(false);
     }
 
-    pub fn snapshot(&self, buffer: &gtk::TextBuffer) -> Vec<(i32, Content)> {
-        self.items
-            .borrow()
-            .iter()
-            .map(|item| (buffer.iter_at_mark(&item.at).offset(), item.content.clone()))
-            .collect()
+    pub fn composed(&self, buffer: &gtk::TextBuffer) -> super::Composed {
+        let mut draft = super::Composed::default();
+        let mut previous = buffer.start_iter();
+        let mut paste_chars = 0;
+        for item in self.items.borrow().iter() {
+            let start = buffer.iter_at_mark(&item.at);
+            draft.text.push_str(&buffer.text(&previous, &start, true));
+            let offset = start.offset() - paste_chars;
+            let content = match &item.body {
+                Body::Text(fold) => {
+                    previous = buffer.iter_at_mark(&fold.end);
+                    paste_chars += previous.offset() - start.offset();
+                    Content::Text(buffer.text(&start, &previous, true).into())
+                }
+                Body::Image(id) => {
+                    previous = start;
+                    Content::Image(id.clone())
+                }
+            };
+            draft.pastes.push((offset, content));
+        }
+        draft
+            .text
+            .push_str(&buffer.text(&previous, &buffer.end_iter(), true));
+        draft
     }
 
     pub fn images(&self) -> Vec<String> {
         self.items
             .borrow()
             .iter()
-            .filter_map(|item| match &item.content {
-                Content::Image(id) => Some(id.clone()),
-                Content::Text(_) => None,
+            .filter_map(|item| match &item.body {
+                Body::Image(id) => Some(id.clone()),
+                Body::Text(_) => None,
             })
             .collect()
     }
@@ -144,22 +324,6 @@ impl Pastes {
             .filter_map(|id| super::runtime::pasted_image_path(id)?.metadata().ok())
             .map(|info| info.len())
             .sum()
-    }
-
-    pub fn text(&self, buffer: &gtk::TextBuffer) -> String {
-        let mut text = String::new();
-        let mut previous = buffer.start_iter();
-        for item in self.items.borrow().iter() {
-            let Content::Text(value) = &item.content else {
-                continue;
-            };
-            let at = buffer.iter_at_mark(&item.at);
-            text.push_str(&buffer.text(&previous, &at, false));
-            text.push_str(value);
-            previous = at;
-        }
-        text.push_str(&buffer.text(&previous, &buffer.end_iter(), false));
-        text
     }
 }
 

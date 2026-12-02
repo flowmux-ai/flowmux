@@ -285,9 +285,8 @@ impl Composed {
 
 struct PromptRecall {
     position: transcript::PromptPosition,
-    draft: String,
+    draft: Composed,
     cursor: i32,
-    pastes: Vec<(i32, pastes::Content)>,
     menu_dismissed: bool,
 }
 
@@ -1319,11 +1318,17 @@ impl ChatPane {
                     return glib::Propagation::Stop;
                 }
             }
-            if plain_edit && key == Key::BackSpace {
+            if !preedit.get() && matches!(key, Key::BackSpace | Key::Delete | Key::KP_Delete) {
                 if let Some(ui) = weak.upgrade() {
-                    if let Some(mark) = ui.pastes.at_cursor(&ui.composer.buffer()) {
-                        ui.remove_paste(&mark);
-                        return glib::Propagation::Stop;
+                    let buffer = ui.composer.buffer();
+                    if buffer.has_selection() {
+                        // GTK computes the deletion range before it begins the user action.
+                        ui.pastes.expand_selection(&buffer);
+                    } else if plain_edit {
+                        if let Some(mark) = ui.pastes.at_cursor(&buffer, key != Key::BackSpace) {
+                            ui.remove_paste(&mark);
+                            return glib::Propagation::Stop;
+                        }
                     }
                 }
             }
@@ -1385,6 +1390,51 @@ impl ChatPane {
             if let Some(ui) = weak.upgrade().filter(|ui| !ui.updating_options.get()) {
                 ui.confirmed_access.borrow_mut().take();
                 ui.update_settings_summary();
+            }
+        });
+        let buffer = ui.composer.buffer();
+        let weak = Rc::downgrade(&ui);
+        buffer.connect_insert_text(move |buffer, at, _| {
+            if let Some(ui) = weak.upgrade() {
+                ui.pastes.unfold_edited(buffer, at, at);
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        buffer.connect_delete_range(move |buffer, start, end| {
+            if let Some(ui) = weak.upgrade() {
+                ui.pastes.unfold_edited(buffer, start, end);
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        buffer.connect_begin_user_action(move |buffer| {
+            if let Some(ui) = weak.upgrade() {
+                ui.pastes.expand_selection(buffer);
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.composer.connect_copy_clipboard(move |view| {
+            if let Some((start, end)) = weak
+                .upgrade()
+                .and_then(|ui| ui.pastes.selection(&view.buffer()))
+            {
+                view.stop_signal_emission_by_name("copy-clipboard");
+                view.clipboard()
+                    .set_text(&view.buffer().text(&start, &end, true));
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.composer.connect_cut_clipboard(move |view| {
+            let buffer = view.buffer();
+            if let Some((mut start, mut end)) =
+                weak.upgrade().and_then(|ui| ui.pastes.selection(&buffer))
+            {
+                view.stop_signal_emission_by_name("cut-clipboard");
+                view.clipboard().set_text(&buffer.text(&start, &end, true));
+                if view.is_editable() {
+                    buffer.begin_user_action();
+                    buffer.delete(&mut start, &mut end);
+                    buffer.end_user_action();
+                }
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -2197,7 +2247,7 @@ impl ChatUi {
         let buffer = self.composer.buffer();
         let cursor = buffer.end_iter();
         for id in &message.images {
-            self.add_paste(&buffer, &cursor, pastes::Content::Image(id.clone()));
+            self.add_paste(&cursor, pastes::Content::Image(id.clone()));
         }
         if !message.images.is_empty() {
             self.refresh_controls();
@@ -2234,15 +2284,13 @@ impl ChatUi {
             .adjacent_prompt(recall.as_ref().map(|state| state.position), older)
         {
             let mut state = recall.unwrap_or_else(|| {
-                let draft = buffer
-                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                    .to_string();
+                let draft = self.composed();
                 PromptRecall {
                     position,
-                    menu_dismissed: self.menu_dismissed.borrow().as_deref() == Some(draft.as_str()),
+                    menu_dismissed: self.menu_dismissed.borrow().as_deref()
+                        == Some(draft.text.as_str()),
                     draft,
                     cursor: caret.offset(),
-                    pastes: self.pastes.snapshot(&buffer),
                 }
             });
             state.position = position;
@@ -2255,14 +2303,10 @@ impl ChatUi {
             *self.recall.borrow_mut() = Some(state);
         } else if !older {
             let Some(state) = recall else { return false };
-            self.set_draft(&state.draft);
-            for (offset, content) in state.pastes {
-                self.add_paste(&buffer, &buffer.iter_at_offset(offset), content);
-            }
+            let dismissed = state.menu_dismissed.then(|| state.draft.text.clone());
+            self.restore_composed(state.draft);
             buffer.place_cursor(&buffer.iter_at_offset(state.cursor));
-            if state.menu_dismissed {
-                *self.menu_dismissed.borrow_mut() = Some(state.draft);
-            }
+            *self.menu_dismissed.borrow_mut() = dismissed;
             self.refresh_controls();
             self.update_menu();
         } else {
@@ -2280,7 +2324,7 @@ impl ChatUi {
         buffer.delete_selection(true, true);
         if text.lines().nth(1).is_some() && !text.trim().is_empty() {
             let cursor = buffer.iter_at_mark(&buffer.get_insert());
-            self.add_paste(&buffer, &cursor, pastes::Content::Text(text.to_owned()));
+            self.add_paste(&cursor, pastes::Content::Text(text.to_owned()));
             self.refresh_controls();
             self.update_menu();
         } else {
@@ -2398,7 +2442,7 @@ impl ChatUi {
                             ui.recall.borrow_mut().take();
                             let buffer = ui.composer.buffer();
                             let cursor = buffer.iter_at_mark(&buffer.get_insert());
-                            ui.add_paste(&buffer, &cursor, pastes::Content::Image(id));
+                            ui.add_paste(&cursor, pastes::Content::Image(id));
                         }
                         Err(error) => {
                             let error = error.to_string();
@@ -2417,19 +2461,15 @@ impl ChatUi {
         true
     }
 
-    fn add_paste(
-        self: &Rc<Self>,
-        buffer: &gtk::TextBuffer,
-        cursor: &gtk::TextIter,
-        content: pastes::Content,
-    ) {
+    fn add_paste(self: &Rc<Self>, cursor: &gtk::TextIter, content: pastes::Content) {
         let weak = Rc::downgrade(self);
-        self.pastes.push(buffer, cursor, content, move |mark| {
-            if let Some(ui) = weak.upgrade() {
-                ui.remove_paste(mark);
-                ui.composer.grab_focus();
-            }
-        });
+        self.pastes
+            .push(&self.composer, cursor, content, move |mark| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.remove_paste(mark);
+                    ui.composer.grab_focus();
+                }
+            });
         self.save_draft();
     }
     fn remove_paste(&self, mark: &gtk::TextMark) {
@@ -2450,10 +2490,7 @@ impl ChatUi {
         let draft = if let Some(edit) = self.queue_edit.borrow().as_ref() {
             edit.draft.clone()
         } else if let Some(recall) = self.recall.borrow().as_ref() {
-            Composed {
-                text: recall.draft.clone(),
-                pastes: recall.pastes.clone(),
-            }
+            recall.draft.clone()
         } else {
             self.composed()
         };
@@ -2778,7 +2815,10 @@ impl ChatUi {
     }
 
     fn draft(&self) -> String {
-        self.pastes.text(&self.composer.buffer())
+        let buffer = self.composer.buffer();
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), true)
+            .into()
     }
 
     fn message(&self) -> Message {
@@ -2789,13 +2829,7 @@ impl ChatUi {
     }
 
     fn composed(&self) -> Composed {
-        let buffer = self.composer.buffer();
-        Composed {
-            text: buffer
-                .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                .into(),
-            pastes: self.pastes.snapshot(&buffer),
-        }
+        self.pastes.composed(&self.composer.buffer())
     }
 
     /// Fills the composer with `composed`, its pasted text as chips again.
@@ -2803,8 +2837,14 @@ impl ChatUi {
         self.set_draft(&composed.text);
         let buffer = self.composer.buffer();
         let had_pastes = !composed.pastes.is_empty();
+        let mut inserted = 0;
         for (offset, content) in composed.pastes {
-            self.add_paste(&buffer, &buffer.iter_at_offset(offset), content);
+            let size = buffer.char_count();
+            self.add_paste(
+                &buffer.iter_at_offset(offset.saturating_add(inserted)),
+                content,
+            );
+            inserted += buffer.char_count() - size;
         }
         buffer.place_cursor(&buffer.end_iter());
         if had_pastes {
@@ -4616,7 +4656,7 @@ mod tests {
         assert!(ui.pastes.root.is_visible());
         assert_eq!(
             buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
-            "draft "
+            "draft one"
         );
         // An unsent message goes back before the draft, which keeps its chip.
         let mut composed = ui.composed();
@@ -4627,6 +4667,67 @@ mod tests {
         ui.restore_composed(composed);
         assert_eq!(ui.draft(), format!("unsent\n\n{original}"));
         assert!(ui.pastes.root.is_visible());
+    }
+
+    #[gtk::test]
+    fn adjacent_pastes_keep_their_offsets_when_the_draft_is_edited_and_restored() {
+        adw::init().unwrap();
+        let chat = ChatPane::new(
+            PaneId::new(),
+            SurfaceId::new(),
+            "Codex",
+            std::env::temp_dir(),
+            &PaneCallbacks::noop_for_test(),
+        );
+        let ui = &chat.ui;
+        let buffer = ui.composer.buffer();
+        let visible = || buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        let first = "하나\n둘";
+        let second = "\n셋\n넷";
+        ui.set_draft("앞뒤");
+        buffer.place_cursor(&buffer.iter_at_offset(1));
+        ui.insert_paste(first);
+        ui.insert_paste(second);
+        let saved = ui.composed();
+        assert_eq!(saved.text, "앞뒤");
+        assert!(matches!(&saved.pastes[..], [(1, _), (1, _)]));
+        ui.restore_composed(saved);
+        assert_eq!(visible(), "앞하나셋뒤");
+        assert_eq!(ui.draft(), format!("앞{first}{second}뒤"));
+
+        let between = 1 + first.chars().count() as i32;
+        buffer.place_cursor(&buffer.iter_at_offset(between));
+        ui.insert_paste("🌱");
+        let saved = ui.composed();
+        assert_eq!(saved.text, "앞🌱뒤");
+        assert!(matches!(&saved.pastes[..], [(1, _), (2, _)]));
+        ui.restore_composed(saved);
+        assert_eq!(visible(), "앞하나🌱셋뒤");
+
+        // A selection ending inside the preview replaces the entire first paste.
+        buffer.select_range(&buffer.iter_at_offset(1), &buffer.iter_at_offset(2));
+        ui.insert_paste("새");
+        let saved = ui.composed();
+        assert_eq!(saved.text, "앞새🌱뒤");
+        assert!(matches!(&saved.pastes[..], [(3, pastes::Content::Text(text))] if text == second));
+        ui.restore_composed(saved);
+        assert_eq!(ui.message().text, format!("앞새🌱{second}뒤"));
+
+        ui.add_paste(
+            &buffer.iter_at_offset(3),
+            pastes::Content::Image("photo".into()),
+        );
+        let saved = ui.composed();
+        assert!(matches!(
+            &saved.pastes[..],
+            [
+                (3, pastes::Content::Image(_)),
+                (3, pastes::Content::Text(_))
+            ]
+        ));
+        ui.restore_composed(saved);
+        assert_eq!(ui.message().images, ["photo"]);
+        assert_eq!(ui.message().text, format!("앞새🌱{second}뒤"));
     }
 
     #[gtk::test]
@@ -4648,10 +4749,10 @@ mod tests {
         assert!(ui.pastes.root.is_visible());
         assert_eq!(
             buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
-            "before after"
+            "before 첫 줄after"
         );
         assert_eq!(ui.draft(), format!("before {pasted}after"));
-        let chip = ui.pastes.at_cursor(&buffer).unwrap();
+        let chip = ui.pastes.at_cursor(&buffer, false).unwrap();
         ui.remove_paste(&chip);
         assert_eq!(ui.draft(), "before after");
         assert!(!ui.pastes.root.is_visible());
@@ -4662,7 +4763,8 @@ mod tests {
         ui.insert_paste(pasted);
         assert_eq!(ui.draft(), format!("{pasted}before {second}after"));
         buffer.delete(&mut buffer.start_iter(), &mut buffer.end_iter());
-        assert_eq!(ui.draft(), format!("{pasted}{second}"));
+        assert!(ui.draft().is_empty());
+        assert!(ui.pastes.is_empty());
 
         ui.set_draft("");
         ui.insert_paste(pasted);
