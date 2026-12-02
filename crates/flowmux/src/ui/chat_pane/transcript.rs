@@ -1874,8 +1874,10 @@ impl Transcript {
             controls.push(input.clone().upcast());
             inputs.push(input);
         }
-        // Choices wrap onto more lines in a narrow chat.
+        // Choices wrap onto more lines in a narrow chat. Uneven choices would ask for only the
+        // widest one's width, so they would stack even in a wide chat.
         let actions = gtk::FlowBox::new();
+        actions.set_homogeneous(true);
         actions.set_selection_mode(gtk::SelectionMode::None);
         actions.set_halign(gtk::Align::Start);
         actions.set_column_spacing(6);
@@ -3770,6 +3772,46 @@ mod tests {
     }
 
     /// A short message's bubble is as wide as its words; a long one stops at the maximum.
+    /// A prompt's choices sit side by side when they fit and wrap in a narrow chat.
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn prompt_choices_sit_side_by_side() {
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        transcript.begin(Message {
+            text: "Go".into(),
+            ..Message::default()
+        });
+        transcript.prompt(Prompt {
+            id: "1".into(),
+            title: "Allow AskUserQuestion".into(),
+            detail: String::new(),
+            choices: vec!["Allow once".into(), "Always allow".into(), "Deny".into()],
+            questions: Vec::new(),
+            markdown: false,
+        });
+        let turns = transcript.view.turns.borrow();
+        let actions = turns[0].pending["1"]
+            .last_child()
+            .and_downcast::<gtk::FlowBox>()
+            .unwrap();
+        let widths: Vec<_> = (0..3)
+            .map(|index| {
+                let choice = actions.child_at_index(index).unwrap();
+                choice.measure(gtk::Orientation::Horizontal, -1).1
+            })
+            .collect();
+        let (minimum, natural, ..) = actions.measure(gtk::Orientation::Horizontal, -1);
+        assert!(
+            natural >= widths.iter().sum::<i32>(),
+            "{natural} for {widths:?}"
+        );
+        assert!(
+            minimum <= *widths.iter().max().unwrap(),
+            "{minimum} for {widths:?}"
+        );
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[gtk::test]
     fn message_bubbles_fit_short_text() {
