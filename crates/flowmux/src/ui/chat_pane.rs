@@ -743,6 +743,21 @@ impl ChatPane {
             }
         });
         root.add_controller(focus);
+        // The conversation takes no focus, so a click there left focus, and typing, in another
+        // pane. Such a click focuses the composer, as a click in a terminal focuses it.
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&ui);
+        click.connect_pressed(move |click, _, _, _| {
+            let outside = click
+                .widget()
+                .is_some_and(|root| !root.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN));
+            if let Some(ui) = weak.upgrade().filter(|_| outside) {
+                ui.composer.grab_focus();
+            }
+        });
+        root.add_controller(click);
         let link = callbacks.on_chat_open_link.clone();
         let weak = Rc::downgrade(&ui);
         ui.transcript.set_open_link(move |url| {
@@ -4131,6 +4146,39 @@ mod tests {
         assert_eq!(changed.get(), 4);
         chat.ui.handle(Event::Detached);
         assert!(chat.activity_presence().is_none());
+    }
+
+    /// A click in a chat whose focus is in another pane focuses the composer.
+    #[gtk::test]
+    fn a_click_in_the_chat_takes_focus_from_another_pane() {
+        adw::init().unwrap();
+        let chat = ChatPane::new(
+            PaneId::new(),
+            SurfaceId::new(),
+            "Codex",
+            std::env::temp_dir(),
+            &PaneCallbacks::noop_for_test(),
+        );
+        let other = gtk::Entry::new();
+        let panes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        panes.append(&other);
+        panes.append(&chat.root);
+        let window = gtk::Window::new();
+        window.set_child(Some(&panes));
+        window.present();
+        assert!(other.grab_focus());
+        let click = chat
+            .root
+            .observe_controllers()
+            .into_iter()
+            .find_map(|controller| controller.ok()?.downcast::<gtk::GestureClick>().ok())
+            .unwrap();
+        click.emit_by_name::<()>("pressed", &[&1i32, &10f64, &10f64]);
+        assert_eq!(
+            GtkWindowExt::focus(&window),
+            Some(chat.ui.composer.clone().upcast())
+        );
+        window.destroy();
     }
 
     /// The settings button names the agent's current model, effort and speed.
