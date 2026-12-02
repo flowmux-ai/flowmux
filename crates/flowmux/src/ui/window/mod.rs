@@ -6046,7 +6046,7 @@ mod tests {
             let expected = if session_id == Some("session-to-copy") {
                 "Copied session ID: session-to-copy"
             } else {
-                "No agent"
+                "Run /status in this Codex tab, then copy the session ID again."
             };
             assert_eq!(controller.clipboard_toast.current_message(), expected);
             assert!(controller.clipboard_toast.widget().reveals_child());

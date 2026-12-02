@@ -3,6 +3,39 @@
 
 use super::*;
 
+/// Read the Session field of a visible Codex /status card. Conversation text
+/// or a UUID elsewhere in the terminal is not a session binding.
+fn displayed_codex_session(screen: &str) -> Option<uuid::Uuid> {
+    let mut saw_model = false;
+    let mut in_status_fields = false;
+    let mut displayed = None;
+    for line in screen.lines() {
+        let line = line.trim().trim_matches('│').trim();
+        let Some((field, value)) = line.split_once(':') else {
+            saw_model = false;
+            in_status_fields = false;
+            continue;
+        };
+        match field {
+            "Model" => {
+                saw_model = true;
+                in_status_fields = false;
+            }
+            "Directory" => in_status_fields = saw_model,
+            // A short pane may show only the last fields of the card.
+            "Collaboration mode" => in_status_fields = true,
+            "Session" if in_status_fields => {
+                let id = uuid::Uuid::parse_str(value.trim()).ok()?;
+                if displayed.replace(id).is_some_and(|previous| previous != id) {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    displayed
+}
+
 impl WindowController {
     pub(super) async fn dispatch_window_chrome_command(&self, cmd: GtkCommand) {
         match cmd {
@@ -261,31 +294,7 @@ impl WindowController {
                 }
             }
             GtkCommand::CopySurfaceSessionId { pane, surface } => {
-                // A chat keeps its agent's session ID itself.
-                let chat = self
-                    .pane_registry
-                    .borrow()
-                    .chats
-                    .get(&surface)
-                    .map(|chat| chat.native_session_id());
-                let session_id = match chat {
-                    Some(id) => id,
-                    None => self
-                        .store
-                        .located_agent_presence(surface)
-                        .await
-                        .filter(|agent| agent.pane == pane)
-                        .and_then(|agent| agent.presence.session_id),
-                }
-                .filter(|id| !id.trim().is_empty());
-                match session_id {
-                    Some(id) => {
-                        self.window.clipboard().set_text(&id);
-                        self.clipboard_toast
-                            .show_with_message(&format!("Copied session ID: {id}"));
-                    }
-                    None => self.clipboard_toast.show_with_message("No agent"),
-                }
+                self.copy_surface_session_id(pane, surface).await;
             }
             GtkCommand::CopyFocusedPaneText { workspace } => {
                 let ws = self.store.get_workspace(workspace).await;
@@ -368,6 +377,68 @@ impl WindowController {
         }
     }
 
+    async fn copy_surface_session_id(&self, pane: PaneId, surface: SurfaceId) {
+        let chat = self.pane_registry.borrow().chats.get(&surface).cloned();
+        let id = if let Some(chat) = chat {
+            chat.native_session_id()
+        } else {
+            let Some(agent) = self
+                .store
+                .located_agent_presence(surface)
+                .await
+                .filter(|a| a.pane == pane)
+            else {
+                self.clipboard_toast.show_with_message("No agent");
+                return;
+            };
+            let id = agent.presence.session_id.filter(|id| !id.trim().is_empty());
+            if id.is_none() && agent.presence.name.eq_ignore_ascii_case("codex") {
+                self.offer_codex_status_id(pane, surface);
+                return;
+            }
+            id
+        };
+        if let Some(id) = id.filter(|id| !id.trim().is_empty()) {
+            self.window.clipboard().set_text(&id);
+            self.clipboard_toast
+                .show_with_message(&format!("Copied session ID: {id}"));
+        } else {
+            self.clipboard_toast
+                .show_with_message("Session ID unavailable");
+        }
+    }
+
+    fn offer_codex_status_id(&self, pane: PaneId, surface: SurfaceId) {
+        let terminal = self.pane_registry.borrow().terminals.get(&surface).cloned();
+        let terminal = terminal.filter(|t| t.id() == pane && t.widget.is_mapped());
+        let id = terminal
+            .as_ref()
+            .and_then(|t| displayed_codex_session(&t.screen_text()?));
+        let (Some(terminal), Some(id)) = (terminal, id) else {
+            self.clipboard_toast.show_with_message_for(
+                "Run /status in this Codex tab, then copy the session ID again.",
+                Duration::from_secs(5),
+            );
+            return;
+        };
+        // A visible /status can predate a fork, so let the user copy that specific ID.
+        let dialog = adw::AlertDialog::new(
+            Some("Copy session ID from /status?"),
+            Some(&format!("{id}\n\nThis ID is visible in this tab. If you switched conversations, run /status again to see the current ID.")),
+        );
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("copy", "Copy displayed ID");
+        dialog.set_close_response("cancel");
+        dialog.set_default_response(Some("copy"));
+        let clipboard = terminal.widget.clipboard();
+        let toast = self.clipboard_toast.clone();
+        dialog.connect_response(Some("copy"), move |_, _| {
+            clipboard.set_text(&id.to_string());
+            toast.show_with_message(&format!("Copied session ID from /status: {id}"));
+        });
+        dialog.present(Some(&terminal.widget));
+    }
+
     fn close_worktree_panel_and_restore_focus(&self) {
         self.worktrees
             .generation
@@ -384,5 +455,34 @@ impl WindowController {
             self.focused_pane.set(Some(pane));
             self.focus_pane(pane);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::displayed_codex_session;
+
+    #[test]
+    fn displayed_codex_id_requires_unambiguous_status_fields() {
+        let id = uuid::Uuid::new_v4();
+        let card = format!("│ >_ OpenAI Codex (v0.173.0) │\n\n│ Model: GPT │\n│ Directory: /work │\n│ Session: {id} │");
+        assert_eq!(displayed_codex_session(&card), Some(id));
+        assert_eq!(displayed_codex_session(&format!("Session: {id}")), None);
+        assert_eq!(
+            displayed_codex_session(&card.replace("Directory:", "Prompt:")),
+            None
+        );
+        assert_eq!(
+            displayed_codex_session(&card.replace(&id.to_string(), "unknown")),
+            None
+        );
+        let clipped = format!("Collaboration mode: Default\nSession: {id}");
+        assert_eq!(displayed_codex_session(&clipped), Some(id));
+        assert_eq!(
+            displayed_codex_session(&format!("{card}\n{clipped}")),
+            Some(id)
+        );
+        let other = clipped.replace(&id.to_string(), &uuid::Uuid::new_v4().to_string());
+        assert_eq!(displayed_codex_session(&format!("{card}\n{other}")), None);
     }
 }
