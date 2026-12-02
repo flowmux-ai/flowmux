@@ -7890,6 +7890,7 @@ for line in sys.stdin:
     async fn closed_terminal_leaves_a_process_that_left_its_session() {
         let fixture = Fixture::new().await;
         let gui = fixture.client(ClientRole::Gui).await;
+        let relay = fixture.client(ClientRole::Relay).await;
         let pid_file = fixture._directory.path().join("detached");
         let mut launch = fixture.launch(
             "python3 -c 'import os, time; os.setsid(); open(\"detached\", \"w\").write(str(os.getpid())); time.sleep(30)' & sleep 30",
@@ -7900,7 +7901,24 @@ for line in sys.stdin:
         else {
             panic!("expected launch")
         };
-        // Nobody views the shell: it is closed, and ends although the daemon still runs.
+        // A view keeps the shell open until its child has left the session: python can take
+        // longer than the unviewed-shell grace to start.
+        let key = attach(&relay, &agent).await;
+        let detached: i32 = timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(pid) = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|pid| pid.parse().ok())
+                {
+                    break pid;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the detached process must start");
+        relay.call(HostRequest::Detach { key }).await.unwrap();
+        // Nobody views the shell now: it is closed, and ends although the daemon still runs.
         timeout(Duration::from_secs(20), async {
             while fixture.host.registry().entries[&agent.instance].agent.state
                 != ProcessState::Exited
@@ -7910,7 +7928,6 @@ for line in sys.stdin:
         })
         .await
         .expect("a closed terminal must not wait for a detached process");
-        let detached: i32 = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
         assert_eq!(
             unsafe { libc::kill(detached, 0) },
             0,
