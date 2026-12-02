@@ -2,6 +2,7 @@
 
 mod acp;
 mod claude;
+mod cline;
 mod codex;
 mod commands;
 mod images;
@@ -58,7 +59,9 @@ impl Provider {
             Self::Codex => &["app-server"],
             Self::Claude => claude::ARGS,
             Self::OpenCode | Self::Antigravity => &["acp"],
-            Self::Gemini | Self::Cline => &["--acp"],
+            Self::Gemini => &["--acp"],
+            // Cline has no ACP mode; it runs one `cline --json <prompt>` per turn.
+            Self::Cline => &["--json"],
         }
     }
 }
@@ -867,6 +870,10 @@ async fn run(
             stderr.clone(),
         )
     };
+    // The cline-sr CLI has no ACP mode; it runs one one-shot process per turn.
+    if provider == Provider::Cline {
+        return cline::run(program, cwd, native_id, environment, stderr, input, events).await;
+    }
     let mut wire = launch(LaunchOptions {
         summaries: true,
         skip_permissions: false,

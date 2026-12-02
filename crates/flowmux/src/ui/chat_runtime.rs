@@ -70,7 +70,9 @@ async fn supports_chat(provider: Provider, executable: &std::path::Path) -> Opti
         Provider::Codex => (&["app-server", "--help"], "app-server"),
         Provider::Claude => (&["--help"], "stream-json"),
         Provider::OpenCode => (&["acp", "--help"], "opencode acp"),
-        Provider::Gemini | Provider::Cline => (&["--help"], "--acp"),
+        Provider::Gemini => (&["--help"], "--acp"),
+        // cline-sr documents no `--acp`; a successful `--version` is the marker.
+        Provider::Cline => (&["--version"], ""),
         Provider::Antigravity => (&["help", "acp"], "acp"),
     };
     let mut command = Command::new(executable);
