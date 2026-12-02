@@ -685,17 +685,24 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let missing = root.path().join("nonexistent-directory");
         let opened = Instant::now();
-        gtk::glib::MainContext::default().block_on(async {
-            let catalogs = Rc::new(DirectoryCatalogs {
-                cwd: missing,
-                agents: Default::default(),
-            });
-            let mut updates = catalogs.probe(rt.handle(), Provider::Gemini);
-            let result = updates.wait_for(Option::is_some).await.unwrap().clone();
-            assert!(result.unwrap().is_err());
-            let slot = catalogs.agents[Provider::Gemini as usize].borrow();
-            assert!(slot.last.is_none());
-            assert!(slot.probed.is_some_and(|at| at >= opened));
-        });
+        // GTK tests run the default context on another thread; a future of this thread there
+        // would be polled by theirs. The probe's task goes to a context of this test.
+        let context = gtk::glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    let catalogs = Rc::new(DirectoryCatalogs {
+                        cwd: missing,
+                        agents: Default::default(),
+                    });
+                    let mut updates = catalogs.probe(rt.handle(), Provider::Gemini);
+                    let result = updates.wait_for(Option::is_some).await.unwrap().clone();
+                    assert!(result.unwrap().is_err());
+                    let slot = catalogs.agents[Provider::Gemini as usize].borrow();
+                    assert!(slot.last.is_none());
+                    assert!(slot.probed.is_some_and(|at| at >= opened));
+                })
+            })
+            .unwrap();
     }
 }
