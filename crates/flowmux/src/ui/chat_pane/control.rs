@@ -23,7 +23,7 @@ impl ChatPane {
             }
         } else if ui.stopping.get() {
             "stopping"
-        } else if ui.transcript.has_pending_input() {
+        } else if ui.waiting() > 0 {
             "waiting_input"
         } else {
             "working"

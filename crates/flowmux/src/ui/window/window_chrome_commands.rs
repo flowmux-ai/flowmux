@@ -125,7 +125,11 @@ impl WindowController {
                         for browser in registry.browsers.values() {
                             browser.set_zoom_level(opts.zoom_factor());
                         }
+                        let chats: Vec<_> = registry.chats.values().cloned().collect();
                         drop(registry);
+                        for chat in chats {
+                            chat.options_changed();
+                        }
                         // Re-install keybindings so the user does not have to
                         // restart for shortcut edits to take effect.
                         // set_accels_for_action overwrites the same keys so a
