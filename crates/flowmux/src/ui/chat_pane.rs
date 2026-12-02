@@ -1976,6 +1976,14 @@ impl ChatUi {
         let model = self.model.selected();
         let menu = catalog.efforts_for(model.as_deref());
         self.effort.fill(menu, retain);
+        // A level the agent did not report stays unchosen, so sending keeps the agent's own.
+        if !retain
+            .into_iter()
+            .chain(menu.current.as_deref())
+            .any(|id| menu.choices.iter().any(|choice| choice.id == id))
+        {
+            self.effort.list.unselect_all();
+        }
         self.plan.set_visible(catalog.plan);
         if !catalog.plan {
             self.plan.set_active(false);

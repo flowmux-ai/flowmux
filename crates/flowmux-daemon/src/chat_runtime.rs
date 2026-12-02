@@ -666,6 +666,8 @@ struct Session {
     model_option: Option<String>,
     access_option: Option<String>,
     effort_option: Option<String>,
+    /// Claude's reasoning effort, which applies to the whole session whatever the model.
+    effort: Option<String>,
     /// A steer whose turn ended before Codex answered; the answer still decides its fate.
     late_steer: Option<(u64, Message)>,
     /// Codex's conversation token totals (input, output); unknown until it reports them.
@@ -710,6 +712,7 @@ impl Session {
             model_option: None,
             access_option: None,
             effort_option: None,
+            effort: None,
             late_steer: None,
             cost_total: 0.0,
             usage_total: None,

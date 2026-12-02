@@ -88,6 +88,39 @@ pub(super) async fn boot(wire: &mut Wire, session: &mut Session) -> Result<()> {
         .iter()
         .find(|choice| choice.id == "default")
         .map(|choice| choice.id.clone());
+    for model in values(&result["models"]) {
+        let levels: Vec<_> = values(&model["supportedEffortLevels"])
+            .filter_map(Value::as_str)
+            .map(|level| Choice::new(level, level, ""))
+            .collect();
+        if let (Some(id), false) = (model["value"].as_str(), levels.is_empty()) {
+            session.catalog.model_efforts.insert(
+                id.into(),
+                Menu {
+                    choices: levels,
+                    current: None,
+                },
+            );
+        }
+    }
+    // Effort is the session's, whatever the model; Claude reports the level it applies.
+    if !session.catalog.model_efforts.is_empty() {
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            control(wire, json!({"subtype":"get_settings"})),
+        )
+        .await
+        {
+            Ok(Ok(settings)) => {
+                session.effort = settings["applied"]["effort"].as_str().map(str::to_owned);
+                for menu in session.catalog.model_efforts.values_mut() {
+                    menu.current.clone_from(&session.effort);
+                }
+            }
+            // Without its settings no level could be confirmed; effort stays Claude's own.
+            _ => session.catalog.model_efforts.clear(),
+        }
+    }
     session.catalog.access = Menu {
         current: Some("default".into()),
         choices: vec![
@@ -148,6 +181,23 @@ pub(super) async fn send(
     {
         control(wire, json!({"subtype":"set_model","model":model})).await?;
         session.catalog.models.current = Some(model.clone());
+    }
+    if let Some(effort) = settings
+        .effort
+        .as_ref()
+        .filter(|effort| Some(*effort) != session.effort.as_ref())
+    {
+        control(
+            wire,
+            json!({"subtype":"apply_flag_settings","settings":{"effortLevel":effort}}),
+        )
+        .await?;
+        // Claude answers success even for a level it does not apply.
+        let applied = control(wire, json!({"subtype":"get_settings"})).await?;
+        if applied["applied"]["effort"].as_str() != Some(effort) {
+            bail!("Claude did not apply the selected reasoning effort.");
+        }
+        session.effort = Some(effort.clone());
     }
     let mode = settings.access.as_deref().unwrap_or("default");
     let applied = control(wire, json!({"subtype":"set_permission_mode","mode":mode})).await?;
@@ -2273,6 +2323,100 @@ for line in sys.stdin:
         assert_eq!(kept["tool_use_id"], "bg");
         let asked = wire.read().await.unwrap().expect("the deferred approval");
         assert_eq!(asked["request_id"], "ask");
+    }
+
+    /// Each model's effort levels come from Claude, which starts at the level it reports. A
+    /// chosen level is applied once, before the message, and only when Claude confirms it.
+    #[tokio::test]
+    async fn claude_effort_is_offered_and_applied_before_the_message() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let agent = directory.path().join("claude");
+        let log = directory.path().join("log");
+        std::fs::write(
+            &agent,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, sys
+effort = "high"
+def log(text):
+    open({log:?}, "a").write(text + "\n")
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame["type"] == "user":
+        log("user")
+        continue
+    request = frame["request"]
+    log(request["subtype"])
+    body = {{}}
+    if request["subtype"] == "initialize":
+        body = {{"models": [{{"value": "default", "supportedEffortLevels": ["low", "high", "max"]}},
+                            {{"value": "haiku"}}]}}
+    elif request["subtype"] == "get_settings":
+        body = {{"applied": {{"effort": effort}}}}
+    elif request["subtype"] == "apply_flag_settings":
+        level = request["settings"]["effortLevel"]
+        effort = level if level != "ignored" else effort
+    elif request["subtype"] == "set_permission_mode":
+        body = {{"mode": request["mode"]}}
+    print(json.dumps({{"type": "control_response", "response": {{"subtype": "success",
+        "request_id": frame["request_id"], "response": body}}}}), flush=True)
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut wire = Wire::start(
+            Provider::Claude,
+            &agent,
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        boot(&mut wire, &mut session).await.unwrap();
+        let menu = session.catalog.efforts_for(Some("default"));
+        let levels: Vec<_> = menu.choices.iter().map(|choice| &choice.id[..]).collect();
+        assert_eq!(levels, ["low", "high", "max"]);
+        assert_eq!(menu.current.as_deref(), Some("high"));
+        assert!(session
+            .catalog
+            .efforts_for(Some("haiku"))
+            .choices
+            .is_empty());
+        let chosen = |effort: &str| Settings {
+            effort: Some(effort.into()),
+            ..Settings::default()
+        };
+        for _ in 0..2 {
+            send(&mut wire, &mut session, "hi", &chosen("max"), &[])
+                .await
+                .unwrap();
+        }
+        let error = send(&mut wire, &mut session, "hi", &chosen("ignored"), &[])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("reasoning effort"), "{error}");
+        drop(wire);
+        let log = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            [
+                "initialize",
+                "get_settings",
+                "get_context_usage",
+                "apply_flag_settings",
+                "get_settings",
+                "set_permission_mode",
+                "user",
+                "set_permission_mode",
+                "user",
+                "apply_flag_settings",
+                "get_settings",
+            ]
+        );
     }
 
     /// A stand-in for Claude that echoes what it is sent, whatever its arguments.
