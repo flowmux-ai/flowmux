@@ -383,6 +383,10 @@ pub(super) fn hosted(
                             let send = matches!(next, Input::Send { .. });
                             let stop = matches!(next, Input::Stop);
                             let steer = matches!(next, Input::Steer { .. });
+                            let answered = match &next {
+                                Input::Respond { id, .. } => Some(id.clone()),
+                                _ => None,
+                            };
                             if let Err(error) = request(&client, Request::Input { id, input: next }).await {
                                 if error.downcast_ref::<flowmux_ipc::agent_host::HostRpcError>().is_none() {
                                     return Err(error.context("Could not confirm the chat command; check the saved conversation"));
@@ -390,7 +394,9 @@ pub(super) fn hosted(
                                 let detail = format!("{error:#}");
                                 output.send(if send { Event::Rejected(detail) }
                                     else if stop { Event::StopFailed(detail) }
-                                    else if steer { Event::SteerRejected(detail) } else { Event::Notice(detail) }).await?;
+                                    else if steer { Event::SteerRejected(detail) }
+                                    else if let Some(id) = answered { Event::RespondFailed { id, detail } }
+                                    else { Event::Notice(detail) }).await?;
                             }
                         }
                         _ = tick.tick() => {

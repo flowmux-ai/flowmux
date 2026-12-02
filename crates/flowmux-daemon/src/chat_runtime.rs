@@ -251,6 +251,11 @@ pub enum Event {
     },
     SteerRejected(String),
     Notice(String),
+    /// An answer to a request did not reach the agent; the chat's window reports it.
+    RespondFailed {
+        id: String,
+        detail: String,
+    },
     StopFailed(String),
     Offline(String),
     /// Tokens in the agent's context and the model's context window.

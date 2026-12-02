@@ -78,12 +78,14 @@ mode)** is a dangerous option that is off by default. Flowmux takes no
 responsibility for its results. `chat_auto_allow` turns it on, and
 `chat_auto_allow_agents` lists the agent names it applies to, such as
 `"Claude"` or `"Codex"`. Options lists the agents that can start a chat, and a
-saved agent that is unavailable. In a chat tab with a listed agent, each new
-permission request is answered with its allow-once choice, never with a choice
-that keeps allowing. Its card reads, for example, **Allow once · Allowed
-automatically by an experimental option**. Questions and plan approvals still
-wait for the user. So does a request that was already waiting when the option
-was turned on or the chat tab reconnected. **Reset to defaults** turns the option off.
+saved agent that is unavailable. In a chat tab with a listed agent, each
+permission request is answered with its allow-once choice, as a click on it
+would, never with a choice that keeps allowing. Once the agent's session takes
+the answer, the card reads, for example, **Allow once · Allowed automatically
+by an experimental option**. A request that was already waiting is answered
+when the option is turned on for its agent or its chat tab reconnects.
+Questions and plan approvals still wait for the user, and so does a request
+whose answer did not reach the agent. **Reset to defaults** turns the option off.
 
 `process_isolation` defaults to `auto`: each terminal tab uses its own systemd
 scope on Linux when the user service manager is available. `off` disables it;

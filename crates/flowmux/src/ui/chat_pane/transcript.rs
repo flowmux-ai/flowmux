@@ -125,7 +125,7 @@ struct Turn {
     spent: Option<(u64, u64, Option<f64>)>,
     rows: HashMap<String, Row>,
     open: Cell<bool>,
-    pending: HashMap<String, gtk::Box>,
+    pending: HashMap<String, Waiting>,
     runs: Vec<Run>,
     open_run: Option<usize>,
     explicit_open: Cell<Option<bool>>,
@@ -133,6 +133,29 @@ struct Turn {
     own: bool,
     /// Replayed out of sight: its text is drawn once the turn is shown.
     deferred: bool,
+}
+
+/// A request that waits for an answer.
+struct Waiting {
+    card: gtk::Box,
+    /// A permission request's choice that allows it once: its place and its label.
+    allow: Option<(usize, String)>,
+}
+
+/// The choice that allows a permission request once. A question or a plan has none.
+fn allow_once(prompt: &Prompt) -> Option<(usize, String)> {
+    // An Agent Host from an earlier build leaves the choice unmarked; a chat keeps its Host
+    // across Flowmux updates. Its permission requests offer "Allow once" first.
+    let index = prompt.allow_once.or_else(|| {
+        (prompt.questions.is_empty()
+            && !prompt.markdown
+            && prompt
+                .choices
+                .first()
+                .is_some_and(|choice| choice == "Allow once"))
+        .then_some(0)
+    })?;
+    Some((index, prompt.choices.get(index)?.clone()))
 }
 
 impl Turn {
@@ -1794,6 +1817,7 @@ impl Transcript {
             return;
         };
         turn.open_run = None;
+        let allow = allow_once(&prompt);
         let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
         card.add_css_class("card");
         card.set_widget_name("flowmux-chat-approval");
@@ -1914,7 +1938,7 @@ impl Transcript {
         }
         card.append(&actions);
         turn.entries.append(&card);
-        turn.pending.insert(prompt.id, card);
+        turn.pending.insert(prompt.id, Waiting { card, allow });
         turn.status = "Waiting for input".into();
         turn.update_status();
         drop(turns);
@@ -1971,13 +1995,15 @@ impl Transcript {
         Some((input, output, cost))
     }
 
-    /// How many requests of the last turn wait for the user.
-    pub fn pending_count(&self) -> usize {
-        self.view
-            .turns
-            .borrow()
-            .last()
-            .map_or(0, |turn| turn.pending.len())
+    /// The last turn's waiting requests by ID, each with the choice that allows it once when it
+    /// is a permission request.
+    pub fn waiting(&self) -> Vec<(String, Option<(usize, String)>)> {
+        self.view.turns.borrow().last().map_or(Vec::new(), |turn| {
+            turn.pending
+                .iter()
+                .map(|(id, waiting)| (id.clone(), waiting.allow.clone()))
+                .collect()
+        })
     }
 
     /// The last turn's plan, one step a line.
@@ -2003,21 +2029,13 @@ impl Transcript {
         }
     }
 
-    pub fn has_pending_input(&self) -> bool {
-        self.view
-            .turns
-            .borrow()
-            .last()
-            .is_some_and(|turn| !turn.pending.is_empty())
-    }
-
     pub fn resolve(&self, id: &str, result: &str, answers: &[String]) -> bool {
         let mut turns = self.view.turns.borrow_mut();
         let Some(turn) = turns.last_mut() else {
             return false;
         };
-        if let Some(card) = turn.pending.remove(id) {
-            receipt(&card, result, answers, &self.view.base);
+        if let Some(waiting) = turn.pending.remove(id) {
+            receipt(&waiting.card, result, answers, &self.view.base);
         }
         let ready = turn.pending.is_empty();
         if ready {
@@ -2045,8 +2063,8 @@ impl Transcript {
         if !self.view.replaying.get() {
             self.view.update_turn_time(Some(turn));
         }
-        for card in turn.pending.drain().map(|(_, card)| card) {
-            receipt(&card, "Request closed", &[], &self.view.base);
+        for (_, waiting) in turn.pending.drain() {
+            receipt(&waiting.card, "Request closed", &[], &self.view.base);
         }
         // A background agent works on after its turn; its own report ends it.
         let live = !self.view.replaying.get() && !turn.failed();
@@ -3100,7 +3118,7 @@ impl View {
                     turn.pending
                         .values()
                         .next()
-                        .cloned()
+                        .map(|waiting| waiting.card.clone())
                         .or_else(|| Some(turn.root.clone()))
                 } else {
                     Some(turn.root.clone())
@@ -3795,6 +3813,7 @@ mod tests {
         });
         let turns = transcript.view.turns.borrow();
         let actions = turns[0].pending["1"]
+            .card
             .last_child()
             .and_downcast::<gtk::FlowBox>()
             .unwrap();
