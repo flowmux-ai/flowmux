@@ -560,21 +560,22 @@ async fn shell_view(socket: &Path, shell_view: ShellView<'_>) -> anyhow::Result<
             }
         }));
     }
-    let response = tokio::time::timeout(
-        Duration::from_secs(5),
-        window.call(flowmux_ipc::Request::ShellBind {
+    bind_shell(
+        &window,
+        flowmux_ipc::Request::ShellBind {
             surface,
             instance,
             epoch,
             pid: shell,
-        }),
+        },
+        previous.is_some(),
+        if previous.is_some() {
+            KEPT_SHELL_BIND_WAIT
+        } else {
+            NEW_SHELL_BIND_WAIT
+        },
     )
-    .await
-    .context("terminal window did not accept its shell")??;
-    anyhow::ensure!(
-        matches!(response, flowmux_ipc::Response::Ok),
-        "terminal window rejected its shell: {response:?}"
-    );
+    .await?;
     view(
         socket,
         instance,
@@ -587,6 +588,36 @@ async fn shell_view(socket: &Path, shell_view: ShellView<'_>) -> anyhow::Result<
         Duration::ZERO,
     )
     .await
+}
+
+/// A new shell that its window does not accept in time runs in the window instead.
+const NEW_SHELL_BIND_WAIT: Duration = Duration::from_secs(5);
+/// Nothing else shows a kept shell in its tab, and a starting window can take longer than a new
+/// shell waits before it answers. The bound ends a relay whose window never answers.
+const KEPT_SHELL_BIND_WAIT: Duration = Duration::from_secs(120);
+
+/// Ask the window to show a shell in its tab, for as long as `wait`.
+async fn bind_shell(
+    window: &flowmux_ipc::client::Client,
+    bind: flowmux_ipc::Request,
+    kept: bool,
+    wait: Duration,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(wait, async {
+        loop {
+            match window.call(bind.clone()).await? {
+                flowmux_ipc::Response::Ok => return Ok(()),
+                // Not started: a busy window admits only so many requests at a time. A kept
+                // shell asks again; a new one runs in the window.
+                flowmux_ipc::Response::Error(RpcError::Busy(_)) if kept => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                response => bail!("terminal window rejected its shell: {response:?}"),
+            }
+        }
+    })
+    .await
+    .context("terminal window did not accept its shell")?
 }
 
 /// Whether this process's terminal is still open, so a new shell would be seen.
@@ -1029,6 +1060,75 @@ mod tests {
         assert!(!host_absent(&anyhow::anyhow!(HostRpcError(
             RpcError::Busy("stopping".into())
         ))));
+    }
+
+    #[tokio::test]
+    async fn a_kept_shell_waits_for_a_busy_window() {
+        use flowmux_ipc::protocol::{Envelope, Payload, Request, Response};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = root.path().join("window.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        // A busy window: at capacity for the first bind of a connection, late with its answer
+        // to the second.
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                let mut binds = 0;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let envelope: Envelope = serde_json::from_str(&line).unwrap();
+                    assert!(matches!(
+                        envelope.payload,
+                        Payload::Request(Request::ShellBind { .. })
+                    ));
+                    binds += 1;
+                    let response = if binds == 1 {
+                        Response::Error(RpcError::Busy("fixture at capacity".into()))
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        Response::Ok
+                    };
+                    let reply = Envelope {
+                        id: envelope.id,
+                        payload: Payload::Response(response),
+                    };
+                    let reply = format!("{}\n", serde_json::to_string(&reply).unwrap());
+                    if write.write_all(reply.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let bind = |kept, wait| {
+            let socket = socket.clone();
+            async move {
+                let window = flowmux_ipc::client::Client::connect(&socket).await.unwrap();
+                let bind = Request::ShellBind {
+                    surface: flowmux_core::SurfaceId::new(),
+                    instance: AgentInstanceId::new(),
+                    epoch: Uuid::new_v4(),
+                    pid: None,
+                };
+                bind_shell(&window, bind, kept, wait).await
+            }
+        };
+        // Its tab shows the kept shell once the window gets to it.
+        bind(true, Duration::from_secs(30)).await.unwrap();
+        // A window that never gets to it ends the wait.
+        let unanswered = bind(true, Duration::from_millis(100)).await.unwrap_err();
+        assert!(
+            format!("{unanswered:#}").contains("did not accept its shell"),
+            "{unanswered:#}"
+        );
+        // A new shell does not wait for capacity: it runs in the window.
+        let rejected = bind(false, Duration::from_secs(30)).await.unwrap_err();
+        assert!(
+            format!("{rejected:#}").contains("rejected its shell"),
+            "{rejected:#}"
+        );
     }
 
     use clap::Parser;
