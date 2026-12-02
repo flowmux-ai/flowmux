@@ -2192,7 +2192,8 @@ for line in sys.stdin:
         task.await.unwrap();
     }
 
-    /// Codex's service tiers are a model's speeds, and the chosen one goes with the turn.
+    /// Codex's service tiers are a model's speeds, and the chosen one goes with the turn. The
+    /// configured model, effort and speed start current, as in Codex's own CLI.
     #[tokio::test]
     async fn a_codex_turn_takes_the_chosen_speed() {
         let directory = tempfile::tempdir().unwrap();
@@ -2200,6 +2201,8 @@ for line in sys.stdin:
             directory.path(),
             r#"#!/usr/bin/env python3
 import json, sys
+efforts = [{"reasoningEffort": "low"}, {"reasoningEffort": "xhigh"}]
+tiers = [{"id": "priority", "name": "Fast", "description": "Faster"}]
 for line in sys.stdin:
     message = json.loads(line)
     if "id" not in message:
@@ -2207,15 +2210,16 @@ for line in sys.stdin:
     method = message["method"]
     result = {}
     if method == "model/list":
-        result = {"data": [{"model": "gpt", "displayName": "GPT", "description": "", "isDefault": True,
-            "supportedReasoningEfforts": [], "serviceTiers": [{"id": "fast", "name": "Fast",
-            "description": "Faster"}], "defaultServiceTier": None}], "nextCursor": None}
+        result = {"data": [{"model": model, "displayName": model, "description": "",
+            "isDefault": model == "gpt", "supportedReasoningEfforts": efforts,
+            "defaultReasoningEffort": "low", "serviceTiers": tiers, "defaultServiceTier": None}
+            for model in ("gpt", "astra")], "nextCursor": None}
+    elif method == "config/read":
+        result = {"config": {"model": "astra", "model_reasoning_effort": "xhigh", "service_tier": "fast"}}
     elif method == "thread/start":
         result = {"thread": {"id": "thread-1"}}
     elif method == "turn/start":
-        if message["params"].get("serviceTier") != "fast":
-            sys.exit(1)
-        result = {"turn": {"id": "turn-1"}}
+        result = {"turn": {"id": "turn-1", "tier": message["params"].get("serviceTier", "absent")}}
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
 "#,
         );
@@ -2238,20 +2242,27 @@ for line in sys.stdin:
         )
         .await
         .unwrap();
-        let speeds = session.catalog.speeds_for(Some("gpt"));
-        assert_eq!(speeds.choices[0].label, "Fast");
-        let settings = Settings {
-            model: Some("gpt".into()),
-            speed: Some("fast".into()),
-            ..Settings::default()
-        };
-        assert!(session.accepts_settings(&settings));
-        codex::send(&mut wire, &session, directory.path(), "Go", &settings, &[])
-            .await
-            .unwrap();
-        // Codex answers the turn only when it carried the speed.
-        let reply = wire.read().await.unwrap().unwrap();
-        assert_eq!(reply["result"]["turn"]["id"], "turn-1");
+        assert_eq!(session.catalog.models.current.as_deref(), Some("astra"));
+        let efforts = session.catalog.efforts_for(Some("astra"));
+        assert_eq!(efforts.current.as_deref(), Some("xhigh"));
+        let speeds = session.catalog.speeds_for(Some("astra"));
+        let labels: Vec<_> = speeds.choices.iter().map(|choice| &choice.label).collect();
+        assert_eq!(labels, ["Standard", "Fast"]);
+        assert_eq!(speeds.current.as_deref(), Some("priority"));
+        for (speed, sent) in [("priority", json!("priority")), ("default", Value::Null)] {
+            let settings = Settings {
+                model: Some("astra".into()),
+                speed: Some(speed.into()),
+                ..Settings::default()
+            };
+            assert!(session.accepts_settings(&settings));
+            codex::send(&mut wire, &session, directory.path(), "Go", &settings, &[])
+                .await
+                .unwrap();
+            // Standard clears a tier an earlier turn chose.
+            let reply = wire.read().await.unwrap().unwrap();
+            assert_eq!(reply["result"]["turn"]["tier"], sent);
+        }
     }
 
     /// Claude Code before thinking summaries refuses their option; the chat starts without it.

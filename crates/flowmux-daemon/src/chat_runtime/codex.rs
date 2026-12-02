@@ -69,21 +69,31 @@ pub(super) async fn read_catalog(wire: &mut Wire, session: &mut Session, cwd: &P
                     current: model["defaultReasoningEffort"].as_str().map(str::to_owned),
                 },
             );
-            let speeds: Vec<_> = values(&model["serviceTiers"])
-                .map(|tier| {
-                    Choice::new(
-                        str_at(tier, "id"),
-                        str_at(tier, "name"),
-                        str_at(tier, "description"),
-                    )
-                })
-                .collect();
-            if !speeds.is_empty() {
+            let tiers = values(&model["serviceTiers"]).map(|tier| {
+                Choice::new(
+                    str_at(tier, "id"),
+                    str_at(tier, "name"),
+                    str_at(tier, "description"),
+                )
+            });
+            let speeds: Vec<_> = std::iter::once(Choice::new(
+                STANDARD_SPEED,
+                "Standard",
+                "Codex's standard service tier.",
+            ))
+            .chain(tiers)
+            .collect();
+            if speeds.len() > 1 {
                 session.catalog.model_speeds.insert(
                     id.into(),
                     Menu {
                         choices: speeds,
-                        current: model["defaultServiceTier"].as_str().map(str::to_owned),
+                        current: Some(
+                            model["defaultServiceTier"]
+                                .as_str()
+                                .unwrap_or(STANDARD_SPEED)
+                                .into(),
+                        ),
                     },
                 );
             }
@@ -93,6 +103,10 @@ pub(super) async fn read_catalog(wire: &mut Wire, session: &mut Session, cwd: &P
             break;
         }
         cursor = next;
+    }
+    // Codex's own CLI starts with the configured model, effort and speed.
+    if let Ok(read) = wire.rpc("config/read", json!({"cwd":cwd})).await {
+        apply_config(&mut session.catalog, &read["config"]);
     }
     session.catalog.access = Menu {
         current: Some("workspace".into()),
@@ -154,6 +168,38 @@ pub(super) async fn boot(
         .context("Missing Codex thread ID")?
         .into();
     Ok(())
+}
+
+/// The speed without a service tier; a turn clears an earlier tier with null.
+const STANDARD_SPEED: &str = "default";
+
+/// Makes the configured model, effort and speed current where the models offer them.
+fn apply_config(catalog: &mut Catalog, config: &Value) {
+    let offered = |menu: &Menu, id: &str| menu.choices.iter().any(|choice| choice.id == id);
+    if let Some(model) = config["model"].as_str() {
+        if offered(&catalog.models, model) {
+            catalog.models.current = Some(model.into());
+        }
+    }
+    if let Some(effort) = config["model_reasoning_effort"].as_str() {
+        for menu in catalog.model_efforts.values_mut() {
+            if offered(menu, effort) {
+                menu.current = Some(effort.into());
+            }
+        }
+    }
+    if let Some(tier) = config["service_tier"].as_str() {
+        for menu in catalog.model_speeds.values_mut() {
+            // The config can name a tier as its label does, such as `fast` for `priority`.
+            if let Some(choice) = menu
+                .choices
+                .iter()
+                .find(|choice| choice.id == tier || choice.label.eq_ignore_ascii_case(tier))
+            {
+                menu.current = Some(choice.id.clone());
+            }
+        }
+    }
 }
 
 fn turn_settings(settings: &Settings, cwd: &Path) -> (Value, &'static str) {
@@ -254,7 +300,7 @@ pub(super) async fn send(
         "sandboxPolicy":sandbox, "approvalPolicy":approval, "approvalsReviewer":"user",
     });
     if let Some(speed) = &settings.speed {
-        request["serviceTier"] = json!(speed);
+        request["serviceTier"] = json!((speed != STANDARD_SPEED).then_some(speed));
     }
     wire.request("turn/start", request).await
 }
