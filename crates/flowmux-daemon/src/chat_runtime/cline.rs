@@ -364,7 +364,10 @@ fn write_decision(path: &Path, approved: bool, reason: Option<&str>) {
 }
 
 fn request_id(request: &Value) -> String {
-    request["requestId"].as_str().unwrap_or("unknown").to_owned()
+    request["requestId"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_owned()
 }
 
 fn approval_prompt(request: &Value) -> (Event, Vec<String>, bool) {
@@ -389,7 +392,9 @@ fn approval_prompt(request: &Value) -> (Event, Vec<String>, bool) {
 
 fn question_prompt(request: &Value) -> (Event, Vec<String>, bool) {
     let input = &request["input"];
-    let question = input["question"].as_str().unwrap_or("The agent has a question.");
+    let question = input["question"]
+        .as_str()
+        .unwrap_or("The agent has a question.");
     let mut labels: Vec<String> = input["options"]
         .as_array()
         .map(|options| {
@@ -447,7 +452,9 @@ impl Parse {
                 feeds.push(Feed::Event(Event::Spent {
                     input: value["usage"]["inputTokens"].as_u64().unwrap_or(0),
                     output: value["usage"]["outputTokens"].as_u64().unwrap_or(0),
-                    cost: value["usage"]["totalCost"].as_f64().filter(|cost| *cost > 0.0),
+                    cost: value["usage"]["totalCost"]
+                        .as_f64()
+                        .filter(|cost| *cost > 0.0),
                 }));
             }
             Some("run_aborted") => self.aborted = true,
@@ -532,7 +539,9 @@ impl Parse {
             }
             Some("error") if event["recoverable"] == true => {
                 let message = event["error"].as_str().unwrap_or("A request failed.");
-                vec![Feed::Event(Event::Notice(format!("Recoverable: {message}")))]
+                vec![Feed::Event(Event::Notice(format!(
+                    "Recoverable: {message}"
+                )))]
             }
             _ => Vec::new(),
         }
@@ -612,7 +621,10 @@ mod tests {
         ));
         assert!(matches!(
             feeds.as_slice(),
-            [Feed::Event(Event::Text { kind: TextKind::Reasoning, .. })]
+            [Feed::Event(Event::Text {
+                kind: TextKind::Reasoning,
+                ..
+            })]
         ));
         let feeds = parse.line(concat!(
             r#"{"ts":"2026-12-01T04:55:44.768Z","sessionId":"1796100943648_p1i5s","type":"agent_event","event":{"type":"done","reason":"completed","text":"pong"}}"#,
@@ -623,7 +635,11 @@ mod tests {
         ));
         assert!(matches!(
             feeds.as_slice(),
-            [Feed::Event(Event::Spent { input: 16031, output: 2, cost: None })]
+            [Feed::Event(Event::Spent {
+                input: 16031,
+                output: 2,
+                cost: None
+            })]
         ));
         assert_eq!(parse.done(), ("Completed".to_owned(), None));
     }
