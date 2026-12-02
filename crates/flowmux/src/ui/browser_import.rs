@@ -193,6 +193,7 @@ async fn run(
         .map(|profile| profile.name.as_str())
         .collect();
     let dropdown = gtk::DropDown::from_strings(&choices);
+    crate::ui::popover_pos::release_list_after_close(&dropdown);
     dropdown.set_widget_name("flowmux-import-source");
     let source = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let label = gtk::Label::new(Some("Import from"));

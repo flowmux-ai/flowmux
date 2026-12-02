@@ -122,6 +122,7 @@ impl WindowController {
         let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let providers: Vec<_> = PROVIDERS.iter().map(|agent| agent.name()).collect();
         let provider = gtk::DropDown::from_strings(&providers);
+        crate::ui::popover_pos::release_list_after_close(&provider);
         provider.update_property(&[gtk::accessible::Property::Label("Agent provider")]);
         let installed = installed_providers(flowmux_cli::hook_install::agent_has_real_binary);
         // A provider without its CLI stays listed, but cannot be chosen.

@@ -982,6 +982,7 @@ impl ZoomPicker {
             values: Rc::new(RefCell::new(Vec::new())),
             syncing: Rc::new(Cell::new(false)),
         };
+        crate::ui::popover_pos::release_list_after_close(&picker.drop);
         picker.rebuild_with_current(font_size, initial);
         picker
     }
@@ -1190,6 +1191,7 @@ fn build_font_widgets(
 
     let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
     let family_drop = gtk::DropDown::from_strings(&label_refs);
+    crate::ui::popover_pos::release_list_after_close(&family_drop);
     let selected = current
         .font_family
         .as_deref()

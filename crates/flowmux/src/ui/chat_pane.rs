@@ -1636,6 +1636,7 @@ pub(super) struct Picker {
 
 pub(super) fn picker(name: &str) -> Picker {
     let widget = gtk::DropDown::from_strings(&[]);
+    crate::ui::popover_pos::release_list_after_close(&widget);
     widget.update_property(&[gtk::accessible::Property::Label(name)]);
     widget.set_tooltip_text(Some(name));
     // Keep the default full-width rows when the button uses a compact label.

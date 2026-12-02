@@ -291,6 +291,7 @@ impl WindowController {
         }
         let names = gtk::StringList::new(&[first.name()]);
         let agent = gtk::DropDown::new(Some(names.clone()), None::<gtk::Expression>);
+        crate::ui::popover_pos::release_list_after_close(&agent);
         agent.update_property(&[gtk::accessible::Property::Label("AI agent")]);
         fields.insert_child_after(&agent, Some(&status));
         agent.connect_selected_notify(move |_| changed());

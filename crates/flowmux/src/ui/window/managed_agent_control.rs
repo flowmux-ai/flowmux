@@ -43,6 +43,7 @@ impl WindowController {
         let picker = gtk::DropDown::from_strings(
             &paths.iter().map(|path| path.as_ref()).collect::<Vec<_>>(),
         );
+        crate::ui::popover_pos::release_list_after_close(&picker);
         if hosts.len() > 1 {
             picker.update_property(&[gtk::accessible::Property::Label("Agent Host socket")]);
             dialog.set_extra_child(Some(&picker));

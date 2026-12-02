@@ -149,6 +149,30 @@ fn dismiss_outside_press(
     }
 }
 
+/// Choosing a row redraws a `gtk::DropDown` list, so GTK 4.14 queues a synthetic
+/// motion on the list's popup surface. That motion runs after the list closes and
+/// makes the hidden list the pointer target again: on X11 the next click, on
+/// whatever now lies under the unmoved pointer, is lost. Destroying the closed
+/// popup's surface drops the queued motion; GTK recreates it on the next open.
+pub fn release_list_after_close(dropdown: &gtk::DropDown) {
+    let mut child = dropdown.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
+            popover.connect_closed(|popover| {
+                let popover = popover.downgrade();
+                // After the closing click is handled, before the next frame.
+                gtk::glib::idle_add_local_full(gtk::glib::Priority::HIGH, move || {
+                    if let Some(popover) = popover.upgrade().filter(|p| !p.is_visible()) {
+                        gtk::prelude::WidgetExt::unrealize(&popover);
+                    }
+                    gtk::glib::ControlFlow::Break
+                });
+            });
+        }
+    }
+}
+
 /// Detach a one-shot menu after GTK finishes hiding it. Clear its focus
 /// first: GTK 4.14 defers focus movement until after paint, and hiding then
 /// unparenting a focused widget can overwrite (and leak) that pending reference.
@@ -341,4 +365,33 @@ pub(crate) async fn menu_toggle_smoke() {
 #[gtk::test]
 async fn menu_buttons_toggle_without_reopening_or_retaining_controllers() {
     menu_toggle_smoke().await;
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[gtk::test]
+async fn a_closed_drop_down_list_releases_its_popup_surface() {
+    use std::time::Duration;
+    async fn ready(predicate: impl Fn() -> bool) {
+        gtk::glib::future_with_timeout(Duration::from_secs(10), async {
+            while !predicate() {
+                gtk::glib::timeout_future(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("list state did not settle");
+    }
+    let dropdown = gtk::DropDown::from_strings(&["One", "Two"]);
+    release_list_after_close(&dropdown);
+    let window = gtk::Window::builder().child(&dropdown).build();
+    window.present();
+    let popover = std::iter::successors(dropdown.first_child(), |w| w.next_sibling())
+        .find_map(|w| w.downcast::<gtk::Popover>().ok())
+        .unwrap();
+    for _ in 0..2 {
+        popover.popup();
+        ready(|| popover.is_mapped()).await;
+        popover.popdown();
+        ready(|| !popover.is_realized()).await;
+    }
+    window.destroy();
 }

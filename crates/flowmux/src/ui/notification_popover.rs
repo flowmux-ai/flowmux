@@ -186,6 +186,7 @@ impl NotificationPopover {
             "Errors",
             "Completed",
         ]);
+        crate::ui::popover_pos::release_list_after_close(&kind);
         kind.update_property(&[gtk::accessible::Property::Label(
             "Filter by notification type",
         )]);
@@ -193,6 +194,7 @@ impl NotificationPopover {
         kind.set_hexpand(true);
         selectors.append(&kind);
         let workspace = gtk::DropDown::from_strings(&["All workspaces"]);
+        crate::ui::popover_pos::release_list_after_close(&workspace);
         workspace.update_property(&[gtk::accessible::Property::Label("Filter by workspace")]);
         workspace.set_tooltip_text(Some("Filter by workspace"));
         workspace.set_hexpand(true);
