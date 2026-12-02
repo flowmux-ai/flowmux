@@ -4380,7 +4380,7 @@ mod tests {
         let earlier = runtime::Prompt {
             id: "earlier host".into(),
             title: "Allow Bash".into(),
-            detail: String::new(),
+            detail: "$ ls".into(),
             choices: vec!["Allow once".into(), "Deny".into()],
             markdown: false,
             allow_once: None,

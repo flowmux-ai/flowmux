@@ -144,16 +144,26 @@ struct Waiting {
 
 /// The choice that allows a permission request once. A question or a plan has none.
 fn allow_once(prompt: &Prompt) -> Option<(usize, String)> {
-    // An Agent Host from an earlier build leaves the choice unmarked; a chat keeps its Host
-    // across Flowmux updates. Its permission requests offer "Allow once" first.
+    if prompt.markdown || !prompt.questions.is_empty() {
+        return None;
+    }
     let index = prompt.allow_once.or_else(|| {
-        (prompt.questions.is_empty()
-            && !prompt.markdown
-            && prompt
-                .choices
-                .first()
-                .is_some_and(|choice| choice == "Allow once"))
-        .then_some(0)
+        // Older Hosts sent only display labels. Cline questions can supply their own
+        // title and choices, but only its tool approvals have a detail.
+        if prompt.detail.is_empty()
+            || !(prompt.title.starts_with("Allow ")
+                || matches!(
+                    prompt.title.as_str(),
+                    "Agent permission request" | "Permissions request"
+                ))
+        {
+            return None;
+        }
+        prompt.choices.iter().position(|choice| {
+            ["Allow", "Allow once", "Allow for this turn"]
+                .iter()
+                .any(|label| choice.trim().eq_ignore_ascii_case(label))
+        })
     })?;
     Some((index, prompt.choices.get(index)?.clone()))
 }
@@ -3539,6 +3549,34 @@ fn rail_indices(count: usize, active: Option<usize>, focused: Option<usize>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_hosts_permission_choices_can_have_different_labels_and_order() {
+        let mut prompt = Prompt {
+            id: "request".into(),
+            title: "Agent permission request".into(),
+            detail: "Read sample.txt".into(),
+            choices: vec!["Deny".into(), "Allow".into()],
+            questions: Vec::new(),
+            markdown: false,
+            allow_once: None,
+        };
+        assert_eq!(allow_once(&prompt), Some((1, "Allow".into())));
+        prompt.title = "Permissions request".into();
+        prompt.choices = vec![
+            "Allow for this session".into(),
+            "Allow for this turn".into(),
+            "Deny".into(),
+        ];
+        assert_eq!(allow_once(&prompt), Some((1, "Allow for this turn".into())));
+        prompt.choices.remove(1);
+        assert_eq!(allow_once(&prompt), None);
+        // A Cline follow-up can use the very same text for its title and buttons.
+        prompt.title = "Allow this tool?".into();
+        prompt.choices = vec!["Allow once".into(), "Deny".into()];
+        prompt.detail.clear();
+        assert_eq!(allow_once(&prompt), None);
+    }
 
     #[test]
     fn diff_counts_count_content_lines_that_look_like_headers() {
