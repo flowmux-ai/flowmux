@@ -58,7 +58,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, bin: &std
             if matches!(name, "codex" | "opencode") {
                 AGENT
             } else {
-                "#!/bin/sh\nexit 0\n"
+                // A failing CLI: a successful `cline --version` alone makes Cline available.
+                "#!/bin/sh\nexit 1\n"
             },
         )
         .unwrap();
