@@ -1184,13 +1184,14 @@ impl Transcript {
         activity.add_css_class("dim-label");
         activity.add_css_class("flowmux-chat-activity");
         activity.update_property(&[gtk::accessible::Property::Label("Show work in this turn")]);
-        root.append(&activity);
         let entries = gtk::Box::new(gtk::Orientation::Vertical, 6);
         root.append(&entries);
         let result = gtk::Box::new(gtk::Orientation::Vertical, 5);
         let summary = gtk::Box::new(gtk::Orientation::Vertical, 5);
         result.append(&summary);
         root.append(&result);
+        // Below the response, so a long answer does not scroll the turn's time out of view.
+        root.append(&activity);
         let weak = Rc::downgrade(&self.view);
         activity.connect_toggled(move |button| {
             if let Some(view) = weak.upgrade() {
@@ -2355,8 +2356,8 @@ impl Turn {
     }
 
     fn update_status(&self) {
-        let elapsed = self.elapsed();
-        let mut label = format!("{} · {elapsed}s", self.status);
+        let elapsed = duration_label(Duration::from_secs(self.elapsed()));
+        let mut label = format!("{} · {elapsed}", self.status);
         if let Some((input, output, cost)) = self.spent {
             label.push_str(&format!(" · {} in · {} out", tokens(input), tokens(output)));
             if let Some(cost) = cost {
@@ -3715,7 +3716,17 @@ mod tests {
         transcript.text("first".into(), TextKind::Answer, "Checking.".into(), false);
         transcript.work(work("a", "Command · ls", false));
         transcript.text("last".into(), TextKind::Answer, "Done.".into(), false);
-        transcript.finish("Completed", None, 1);
+        transcript.finish("Completed", None, 90);
+        {
+            let turns = transcript.view.turns.borrow();
+            let activity = &turns[0].activity;
+            assert_eq!(activity.label().as_deref(), Some("Completed · 1m 30s"));
+            // The turn's time stays below its response.
+            assert_eq!(
+                turns[0].root.last_child().as_ref(),
+                Some(activity.upcast_ref())
+            );
+        }
         let visible = |key: &str| {
             let turns = transcript.view.turns.borrow();
             let Some(Row::Text(row)) = turns[0].rows.get(key) else {

@@ -1717,10 +1717,10 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .and_then(|button| button.label())
         .map(|label| label.to_string())
     };
-    assert_eq!(timer().as_deref(), Some("Working · 90s"));
+    assert_eq!(timer().as_deref(), Some("Working · 1m 30s"));
     assert_eq!(turn_time.label(), "1m 30s");
     wait_until("reattached turn's time advances", || {
-        timer().is_some_and(|label| label != "Working · 90s")
+        timer().is_some_and(|label| label != "Working · 1m 30s")
             && turn_time.is_mapped()
             && turn_time.label() != "1m 30s"
     })
