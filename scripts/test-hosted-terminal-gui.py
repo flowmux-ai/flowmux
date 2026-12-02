@@ -10,6 +10,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -76,7 +77,7 @@ def main():
         config.mkdir(parents=True, exist_ok=True)
         (config / "options.json").write_text(json.dumps({"default_shell": "/bin/sh"}))
         with (h.root / "host.log").open("w") as log:
-            h.spawn([args.host, "--agent-host", "--socket", str(host_socket)], stdout=log, stderr=log)
+            host = h.spawn([args.host, "--agent-host", "--socket", str(host_socket)], stdout=log, stderr=log)
         gui.wait_for(host_socket.exists, "isolated Host")
         process, socket = h.window("hosted")
         workspace = h.rpc(socket, "workspace_create", name="Hosted", root=str(h.root))["workspace_created"]["id"]
@@ -91,12 +92,14 @@ def main():
         assert not agents(), "a shell without an agent is not an agent"
         h.pass_check("a terminal's shell runs in the Host, types, and reports its directory like a local one")
 
-        h.rpc(socket, "surface_create", workspace=workspace, cwd=str(h.root))
+        plain_dir = h.root / "plain"
+        plain_dir.mkdir()
+        h.rpc(socket, "surface_create", workspace=workspace, cwd=str(plain_dir))
         gui.wait_for(lambda: len(hosted()) == 2, "second hosted terminal")
         # The new tab stays a plain terminal and reports its shell.
         second = next(tab["id"] for tab in h.workspace(socket, workspace)["panes"][0]["tabs"] if tab["id"] != first)
         h.send(socket, pane, "echo $$ > plain.pid", tab=second)
-        plain = h.root / "plain.pid"
+        plain = plain_dir / "plain.pid"
         gui.wait_for(lambda: plain.exists() and plain.read_text().strip(), "plain terminal's shell")
         plain_pid = int(plain.read_text())
         fake = h.root / "claude"
@@ -213,7 +216,34 @@ def main():
         gui.wait_for(lambda: int(ticks.read_text() or 0) > before, "the agent keeps working without a window")
         h.pass_check("closing the window ends the plain terminal and leaves the agent's terminal working")
 
-        process, socket = h.window("reopened")
+        # Restore the plain tab before the GUI has its first Host process list.
+        host.send_signal(signal.SIGSTOP)
+        try:
+            process, socket = h.window("reopened")
+            h.rpc(socket, "workspace_focus", workspace=workspace)
+            h.rpc(socket, "surface_focus", pane=pane, surface=second)
+            h.wait_active(socket, pane, second)
+        finally:
+            host.send_signal(signal.SIGCONT)
+
+        def check_plain(tab_socket, marker):
+            h.rpc(tab_socket, "workspace_focus", workspace=workspace)
+            h.rpc(tab_socket, "surface_focus", pane=pane, surface=second)
+            output = h.root / marker
+
+            def answered():
+                if output.exists():
+                    return output.read_text().strip()
+                h.send(tab_socket, pane, f'echo "$$:$PWD" > {output}', tab=second)
+                return None
+
+            answer = gui.wait_for(answered, "the restored plain tab executes a command")
+            pid, cwd = answer.split(":", 1)
+            assert int(pid) != plain_pid and Path(cwd) == plain_dir, answer
+
+        check_plain(socket, "reopened.pid")
+        h.pass_check("the retired plain shell reopens in its original tab and directory")
+        h.rpc(socket, "surface_focus", pane=pane, surface=first)
         gui.wait_for(lambda: "FAKE_AGENT" in h.screen(socket, pane), "restored tab shows the same agent")
         assert kept["instance"] in hosted()
         assert next(a for a in agents() if a["instance"] == kept["instance"])["pid"] == kept["pid"]
@@ -238,6 +268,10 @@ def main():
                        check=True, capture_output=True, timeout=20)
         gui.wait_for(lambda: not host_socket.exists(), "the Agent runtime exits with its last agent", timeout=40)
         h.pass_check("the Agent runtime exits after its final execution ends")
+        process, socket = h.window("reopened-without-host")
+        check_plain(socket, "cold.pid")
+        h.close_window(process)
+        h.pass_check("the plain tab accepts input after the previous Host has exited")
         print("HOSTED_TERMINAL_OK", flush=True)
     finally:
         if host_socket.exists():

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A GUI management connection, independent of any terminal view.
 
+pub use flowmux_cli::agent_host::other_live_hosts;
 use flowmux_ipc::agent_host::{
     AgentInstance, AgentViewReport, ClientRole, DetachedChat, HostClient, HostRequest,
     HostResponse, IncompatibleHost,
@@ -195,21 +196,6 @@ pub fn host_absent(socket: &Path) -> bool {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
         )
     )
-}
-
-pub async fn other_live_hosts(current: &Path) -> Vec<PathBuf> {
-    let mut live = Vec::new();
-    for socket in flowmux_config::paths::other_agent_host_sockets(current) {
-        let result =
-            tokio::time::timeout(RPC_TIMEOUT, tokio::net::UnixStream::connect(&socket)).await;
-        if !matches!(result, Ok(Err(error)) if matches!(
-            error.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-        )) {
-            live.push(socket);
-        }
-    }
-    live
 }
 
 /// Whether the Host runs `binding`. `None` when a Host is there but cannot be asked: its

@@ -393,6 +393,13 @@ pub async fn run_shell(
             follow.abort();
         }
         let shown = end.shown.load(std::sync::atomic::Ordering::Relaxed);
+        // An explicit Agent open names an execution. A startup command must not be replayed.
+        let restoring_prompt = previous.is_some()
+            && !reattaching
+            && replace.is_none()
+            && ready_token.is_none()
+            && (matches!(argv.as_slice(), [_])
+                || matches!(argv.as_slice(), [_, arg] if arg == "-l"));
         let error = match hosted {
             // Once the shell was shown, this terminal ends when and how the shell did.
             Ok(()) if shown => {
@@ -405,12 +412,22 @@ pub async fn run_shell(
                 }
                 return Ok(());
             }
+            Ok(()) if restoring_prompt && end.status.lock().unwrap().is_some() => {
+                anyhow::anyhow!("the saved shell exited before its view was ready")
+            }
             Ok(()) => return Ok(()),
             Err(error) => error,
         };
         if !shown && !reattaching {
-            // The shell an agent kept alive still runs; another shell here would not be it.
-            if previous.is_some() {
+            if let Some((instance, epoch)) = previous {
+                if restoring_prompt
+                    && !closed()
+                    && saved_shell_ended(socket, instance, epoch).await
+                    && !closed()
+                {
+                    previous = None;
+                    continue;
+                }
                 return Err(error.context("cannot show this terminal's shell; open it from Agents"));
             }
             // A shell started in the Host that this tab cannot show ends now, not after its
@@ -674,6 +691,17 @@ enum ShellFate {
     HostGone,
     /// A Host answers too slowly or refuses to say.
     Unknown,
+}
+
+async fn saved_shell_ended(socket: &Path, instance: AgentInstanceId, epoch: Uuid) -> bool {
+    match shell_fate(socket, instance, epoch).await {
+        ShellFate::Ended => true,
+        // A saved binding can predate an upgrade to a different Host socket.
+        ShellFate::HostGone => flowmux_cli::agent_host::other_live_hosts(socket)
+            .await
+            .is_empty(),
+        ShellFate::Running | ShellFate::Unknown => false,
+    }
 }
 
 async fn shell_fate(socket: &Path, instance: AgentInstanceId, epoch: Uuid) -> ShellFate {
@@ -1022,6 +1050,23 @@ async fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_saved_shell_may_still_belong_to_an_older_host() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let default = flowmux_config::paths::agent_host_socket();
+        let name = default.file_name().unwrap().to_str().unwrap();
+        let socket = dir.path().join(name);
+        let legacy = dir
+            .path()
+            .join(name.replace(&format!(".v{PROTOCOL_VERSION}"), ""));
+        let host = std::os::unix::net::UnixListener::bind(legacy).unwrap();
+        let instance = AgentInstanceId::new();
+        let epoch = Uuid::new_v4();
+        assert!(!saved_shell_ended(&socket, instance, epoch).await);
+        drop(host);
+        assert!(saved_shell_ended(&socket, instance, epoch).await);
+    }
 
     #[test]
     fn a_lost_shell_is_replaced_only_when_its_host_is_gone() {

@@ -7,11 +7,30 @@ use flowmux_ipc::agent_host::{
     TerminateMode,
 };
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[cfg(any(target_os = "macos", test))]
 mod launchd;
+
+/// Other builds' Host sockets which may still own a saved execution.
+pub async fn other_live_hosts(current: &Path) -> Vec<PathBuf> {
+    let mut live = Vec::new();
+    for socket in flowmux_config::paths::other_agent_host_sockets(current) {
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            tokio::net::UnixStream::connect(&socket),
+        )
+        .await;
+        if !matches!(result, Ok(Err(error)) if matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+        )) {
+            live.push(socket);
+        }
+    }
+    live
+}
 
 const HOST_ENVIRONMENT_KEYS: &[&str] = &[
     "HOME",
