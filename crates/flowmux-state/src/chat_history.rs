@@ -170,6 +170,15 @@ pub enum Record {
     },
 }
 
+/// The chosen label, with a note when the experimental option chose it.
+pub fn resolved_label(label: &str, automatic: bool) -> String {
+    if automatic {
+        format!("{label} · Allowed automatically by an experimental option")
+    } else {
+        label.to_owned()
+    }
+}
+
 /// A saved conversation's messages as a chat's history: each user message begins a turn that
 /// ends with the replies after it. Claude's message IDs mark where each turn can be rewound or
 /// forked; other agents' earlier turns cannot be.
@@ -517,14 +526,35 @@ impl Store {
             records: Vec::new(),
         };
         let mut statement = self.0.prepare(
-            "SELECT payload FROM chat_records
+            "SELECT payload, CASE WHEN payload LIKE '{\"type\":\"prompt\"%'
+                             THEN json_extract(payload, '$.automatic_choice') END
+             FROM chat_records
              WHERE chat_id = ?1 AND (?2 IS NULL OR rowid <= ?2) AND (?3 IS NULL OR rowid >= ?3)
              ORDER BY rowid",
         )?;
         let mut rows = statement.query(params![id.to_string(), through, from])?;
+        // An older Host confirms only the label. Match the saved choice to that confirmation.
+        let mut automatic = std::collections::HashMap::new();
         while let Some(row) = rows.next()? {
             let payload: String = row.get(0)?;
-            history.records.push(serde_json::from_str(&payload)?);
+            let mut record = serde_json::from_str(&payload)?;
+            match &mut record {
+                Record::Begin { steer: false, .. } | Record::Finished { .. } => automatic.clear(),
+                Record::Prompt(prompt) => {
+                    automatic.remove(&prompt.id);
+                    let choice: Option<usize> = row.get(1)?;
+                    if let Some(label) = choice.and_then(|index| prompt.choices.get(index)) {
+                        automatic.insert(prompt.id.clone(), label.clone());
+                    }
+                }
+                Record::Resolved { id, label, .. }
+                    if automatic.remove(id).as_ref() == Some(label) =>
+                {
+                    *label = resolved_label(label, true);
+                }
+                _ => {}
+            }
+            history.records.push(record);
         }
         drop_repeated_final_text(&mut history.records);
         Ok(history)
@@ -654,6 +684,38 @@ impl Store {
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Finds the exact outstanding request before the reply is sent. Providers can reuse
+    /// request IDs in later turns. Current Hosts already save the origin of their replies.
+    pub fn pending_legacy_permission(
+        &self,
+        chat: SurfaceId,
+        request: &str,
+    ) -> Result<Option<i64>, Error> {
+        Ok(self.0.query_row(
+            "SELECT CASE WHEN kind = 'prompt' AND payload ->> '$.allow_once' IS NULL THEN rowid END
+             FROM (SELECT rowid, payload, payload ->> '$.type' AS kind FROM chat_records WHERE chat_id = ?1)
+             WHERE (kind = 'begin' AND NOT coalesce(payload ->> '$.steer', 0)) OR kind = 'finished'
+                OR (kind IN ('prompt', 'resolved') AND payload ->> '$.id' = ?2)
+             ORDER BY rowid DESC LIMIT 1",
+            params![chat.to_string(), request],
+            |row| row.get(0),
+        ).optional()?.flatten())
+    }
+
+    pub fn save_automatic_choice(
+        &self,
+        chat: SurfaceId,
+        row: i64,
+        selected: usize,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE chat_records SET payload = json_set(payload, '$.automatic_choice', ?3)
+             WHERE chat_id = ?1 AND rowid = ?2",
+            params![chat.to_string(), row, selected],
+        )?;
         Ok(())
     }
 
@@ -1095,6 +1157,68 @@ mod tests {
         // With every writer closed, a read-only open still reads the history.
         drop(store);
         assert_eq!(read_only().load(id).unwrap().records.len(), 2);
+    }
+
+    #[test]
+    fn replay_marks_only_the_matching_legacy_automatic_approval() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.sqlite3");
+        let chat = SurfaceId::new();
+        let mut store = Store::open_at(&path).unwrap();
+        let begin: Record = serde_json::from_str(r#"{"type":"begin","prompt":"test"}"#).unwrap();
+        let prompt: Record = serde_json::from_str(
+            r#"{"type":"prompt","id":"p","title":"Allow?","detail":"ls","choices":["Deny","Allow"],"questions":[]}"#,
+        ).unwrap();
+        let resolved = |label: &str| Record::Resolved {
+            id: "p".into(),
+            label: label.into(),
+            answers: Vec::new(),
+        };
+        let append = |store: &mut Store, records: &[Record]| {
+            store
+                .append(chat, "Claude", directory.path(), records)
+                .unwrap();
+        };
+
+        append(&mut store, &[begin.clone(), prompt.clone()]);
+        let original = store.pending_legacy_permission(chat, "p").unwrap().unwrap();
+        append(&mut store, &[resolved("Allow")]);
+        assert!(store
+            .pending_legacy_permission(chat, "p")
+            .unwrap()
+            .is_none());
+        // The Host may have already confirmed the choice or reused the request ID.
+        append(
+            &mut store,
+            &[begin.clone(), prompt.clone(), resolved("Allow")],
+        );
+        store.save_automatic_choice(chat, original, 1).unwrap();
+        append(&mut store, &[begin, prompt]);
+        let cancelled = store.pending_legacy_permission(chat, "p").unwrap().unwrap();
+        store.save_automatic_choice(chat, cancelled, 1).unwrap();
+        append(&mut store, &[resolved("Cancelled")]);
+        drop(store);
+
+        let store = Store::existing_at(&path).unwrap().unwrap();
+        let labels: Vec<_> = store
+            .load_tail(chat, None, 3)
+            .unwrap()
+            .history
+            .records
+            .into_iter()
+            .filter_map(|record| match record {
+                Record::Resolved { label, .. } => Some(label),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Allow · Allowed automatically by an experimental option",
+                "Allow",
+                "Cancelled"
+            ]
+        );
     }
 
     #[test]

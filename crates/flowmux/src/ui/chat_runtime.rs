@@ -223,6 +223,38 @@ fn environment() -> Vec<(String, String)> {
     environment
 }
 
+/// An older Host stores only the selected label. Bind the outgoing reply to its saved
+/// request before sending, so a later request with the same provider ID is never marked.
+async fn legacy_permission(chat: flowmux_core::SurfaceId, input: &Input) -> Option<(i64, usize)> {
+    let Input::Respond {
+        id,
+        selected,
+        automatic: true,
+        ..
+    } = input
+    else {
+        return None;
+    };
+    let request = id.clone();
+    match tokio::task::spawn_blocking(move || {
+        let Some(store) = flowmux_state::chat_history::Store::existing()? else {
+            return Ok(None);
+        };
+        store.pending_legacy_permission(chat, &request)
+    })
+    .await
+    {
+        Ok(Ok(row)) => row.map(|row| (row, *selected)),
+        error => {
+            tracing::warn!(
+                ?error,
+                "unable to locate the chat's saved permission request"
+            );
+            None
+        }
+    }
+}
+
 pub(super) fn hosted(
     runtime: &tokio::runtime::Handle,
     id: flowmux_core::SurfaceId,
@@ -387,6 +419,7 @@ pub(super) fn hosted(
                                 Input::Respond { id, .. } => Some(id.clone()),
                                 _ => None,
                             };
+                            let legacy = legacy_permission(id, &next).await;
                             if let Err(error) = request(&client, Request::Input { id, input: next }).await {
                                 if error.downcast_ref::<flowmux_ipc::agent_host::HostRpcError>().is_none() {
                                     return Err(error.context("Could not confirm the chat command; check the saved conversation"));
@@ -397,6 +430,13 @@ pub(super) fn hosted(
                                     else if steer { Event::SteerRejected(detail) }
                                     else if let Some(id) = answered { Event::RespondFailed { id, detail } }
                                     else { Event::Notice(detail) }).await?;
+                            } else if let Some((row, selected)) = legacy {
+                                let saved = tokio::task::spawn_blocking(move || {
+                                    flowmux_state::chat_history::Store::open()?.save_automatic_choice(id, row, selected)
+                                }).await;
+                                if !matches!(saved, Ok(Ok(()))) {
+                                    output.send(Event::Notice("Could not save the automatic approval to chat history.".into())).await?;
+                                }
                             }
                         }
                         _ = tick.tick() => {

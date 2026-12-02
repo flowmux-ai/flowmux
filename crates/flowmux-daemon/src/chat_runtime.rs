@@ -188,7 +188,9 @@ pub struct Settings {
     pub confirmed_access: bool,
 }
 
-pub use flowmux_state::chat_history::{Change, Prompt, Question, Subagent, TextKind, Work};
+pub use flowmux_state::chat_history::{
+    resolved_label, Change, Prompt, Question, Subagent, TextKind, Work,
+};
 pub use images::{pasted_image_path, save_pasted_image, MAX_PASTED_BYTES, MAX_PASTED_IMAGES};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1304,15 +1306,6 @@ async fn respond(
         },
     )
     .await
-}
-
-/// The chosen label, with a note when the experimental option chose it.
-pub fn resolved_label(label: &str, automatic: bool) -> String {
-    if automatic {
-        format!("{label} · Allowed automatically by an experimental option")
-    } else {
-        label.to_owned()
-    }
 }
 
 /// Allows a Claude request together with the rules Claude suggested for it.
