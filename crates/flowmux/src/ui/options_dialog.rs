@@ -1674,6 +1674,10 @@ mod tests {
             |_| false,
             std::future::ready(Vec::new()),
         );
+        // The dialog lists the chat agents from a local future. A later test can run on
+        // another thread and must not find it still pending.
+        let context = gtk::glib::MainContext::default();
+        while context.iteration(false) {}
         let widgets = widget_tree(dialog.upcast_ref());
         let browser_label = widgets
             .iter()
