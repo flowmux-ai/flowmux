@@ -16,6 +16,7 @@ and paste, they can be changed under Options → Keybindings. Action names are t
 | workspace-1 … workspace-8 | Alt+1 … Alt+8 | same |
 | copy / paste | Ctrl+Shift+C / Ctrl+Shift+V | Cmd+C / Cmd+V |
 | new-surface / new-browser-surface | Ctrl+Shift+T / B | Cmd+Shift+T / B |
+| new-chat-surface | Ctrl+Shift+H | Cmd+Shift+H |
 | new-workspace / new-window | Ctrl+N / Ctrl+Shift+N | Cmd+N / Cmd+Shift+N |
 | rename-active-workspace | Ctrl+Alt+R | Ctrl+Alt+R |
 | command-palette | Ctrl+Shift+P | Cmd+Shift+P |

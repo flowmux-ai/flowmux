@@ -398,6 +398,14 @@ pub(crate) fn install_actions_for_window(
             }
         }),
     );
+    let new_chat_surface = make_pane_action(
+        "new-chat-surface",
+        focused.clone(),
+        Box::new({
+            let bridge = bridge.clone();
+            move |pane| bridge.send_from_ui(GtkCommand::NewChatSurface { pane })
+        }),
+    );
     let next_surface = make_surface_nav_action(
         "next-surface",
         focused.clone(),
@@ -563,6 +571,7 @@ pub(crate) fn install_actions_for_window(
         new_surface,
         open_tig,
         new_browser_surface,
+        new_chat_surface,
         next_surface,
         prev_surface,
         new_workspace,
@@ -1741,6 +1750,17 @@ mod tests {
         };
         assert_eq!(default_for(ActionId::NewSurface), vec![new_tab]);
         assert_eq!(default_for(ActionId::NewBrowserSurface), vec![new_browser]);
+    }
+
+    #[test]
+    fn primary_shift_h_opens_new_chat_surface() {
+        let new_chat = if cfg!(target_os = "macos") {
+            "<Meta><Shift>h"
+        } else {
+            "<Ctrl><Shift>h"
+        };
+        assert_eq!(default_for(ActionId::NewChatSurface), vec![new_chat]);
+        assert_eq!(ActionId::NewChatSurface.as_str(), "new-chat-surface");
     }
 
     /// Every macOS default must be a unique accelerator. The Ctrl→Command

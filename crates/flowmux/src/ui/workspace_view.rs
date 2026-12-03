@@ -2134,6 +2134,7 @@ fn build_leaf_pane(
         r.register_pane_tool_button(pane_id, ActionId::SplitRight, "Split right", split_right);
         r.register_pane_tool_button(pane_id, ActionId::SplitDown, "Split down", split_down);
         r.register_pane_tool_button(pane_id, ActionId::NewSurface, "Add tab", add);
+        r.register_pane_tool_button(pane_id, ActionId::NewChatSurface, "Add chat", add_chat);
         r.register_pane_tool_button(
             pane_id,
             ActionId::NewBrowserSurface,

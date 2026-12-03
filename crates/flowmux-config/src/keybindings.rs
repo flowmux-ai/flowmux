@@ -90,6 +90,8 @@ pub enum ActionId {
     RenameActiveWorkspace,
     /// Toggle the AgentOffice view.
     ToggleAgentOffice,
+    /// Open the Add Chat dialog for the focused pane.
+    NewChatSurface,
 }
 
 impl ActionId {
@@ -136,6 +138,7 @@ impl ActionId {
             Self::OpenTig => "open-tig",
             Self::RenameActiveWorkspace => "rename-active-workspace",
             Self::ToggleAgentOffice => "toggle-agent-office",
+            Self::NewChatSurface => "new-chat-surface",
         }
     }
 
@@ -183,6 +186,7 @@ impl ActionId {
             Self::OpenTig => "Open tig",
             Self::RenameActiveWorkspace => "Rename workspace",
             Self::ToggleAgentOffice => "Toggle AgentOffice",
+            Self::NewChatSurface => "New chat tab",
         }
     }
 
@@ -235,6 +239,7 @@ impl ActionId {
             // for a duplicated accel, so existing overrides keep their chord.
             Self::RenameActiveWorkspace,
             Self::ToggleAgentOffice,
+            Self::NewChatSurface,
         ]
     }
 
@@ -299,6 +304,7 @@ const DEFAULTS: &[(ActionId, &[&str])] = &[
     (ActionId::OpenTig, &["<Ctrl><Alt>g"]),
     (ActionId::RenameActiveWorkspace, &["<Ctrl><Alt>r"]),
     (ActionId::ToggleAgentOffice, &["<Ctrl><Alt>o"]),
+    (ActionId::NewChatSurface, &["<Ctrl><Shift>h"]),
 ];
 
 /// macOS uses Command for most app actions. Workspace cycling keeps Control
@@ -347,6 +353,7 @@ const DEFAULTS: &[(ActionId, &[&str])] = &[
     (ActionId::OpenTig, &["<Meta><Alt>g"]),
     (ActionId::RenameActiveWorkspace, &["<Ctrl><Alt>r"]),
     (ActionId::ToggleAgentOffice, &["<Ctrl><Alt>o"]),
+    (ActionId::NewChatSurface, &["<Meta><Shift>h"]),
 ];
 
 /// Built-in default accelerators. The first install path reads this and
