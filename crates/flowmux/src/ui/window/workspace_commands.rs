@@ -55,10 +55,10 @@ impl WindowController {
                     tracing::warn!(?window_id, "workspace creation window no longer exists");
                     return;
                 }
-                // Prefer the focused pane's cwd so a new tab opens
-                // where the user was working, falling back to the
-                // root the caller suggested (typically the daemon's
-                // own current_dir) and finally to "/".
+                // Prefer the focused pane's folder (its chat's or its
+                // terminal's) so a new tab opens where the user was working,
+                // falling back to the root the caller suggested (typically
+                // the daemon's own current_dir) and finally to "/".
                 let requesting_window = host
                     .as_ref()
                     .map(|host| &host.window)
@@ -68,9 +68,10 @@ impl WindowController {
                     .and_then(|id| self.remembered_pane(id))
                     .and_then(|id| {
                         let r = self.pane_registry.borrow();
-                        r.active_terminal(id).cloned()
+                        r.active_chat(id)
+                            .map(|chat| chat.cwd().to_path_buf())
+                            .or_else(|| r.active_terminal(id).and_then(|p| p.current_dir()))
                     })
-                    .and_then(|p| p.current_dir())
                     .unwrap_or(root);
                 let id = self.store.create_workspace_kind(None, resolved, team).await;
                 if let Some(host) = host {

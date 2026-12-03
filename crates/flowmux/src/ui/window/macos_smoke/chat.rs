@@ -2643,6 +2643,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_NEW_CONVERSATION_OK");
+    check_new_workspace_folder(controller, pane, root).await;
     check_background_chat(controller, pane, root).await;
 
     // Continue in a terminal opens the chat's session in a terminal tab of the same pane.
@@ -3062,6 +3063,56 @@ fn prompt_labels(bubble: &gtk::Widget) -> Vec<gtk::Label> {
         }
     }
     found
+}
+
+/// A new workspace opens in the folder of the focused pane's chat tab.
+async fn check_new_workspace_folder(
+    controller: &WindowController,
+    pane: PaneId,
+    root: &std::path::Path,
+) {
+    let folder = root.join("chat-new-workspace");
+    std::fs::create_dir_all(&folder).unwrap();
+    let chat = controller
+        .add_chat_surface(pane, Provider::Gemini.name().into(), folder.clone(), None)
+        .await
+        .expect("chat tab");
+    let surface = only_chat(controller);
+    let workspace = controller
+        .pane_registry
+        .borrow()
+        .workspace_of_pane(pane)
+        .unwrap();
+    controller.remember_pane_focus(workspace, pane);
+    controller
+        .dispatch(GtkCommand::NewWorkspace {
+            window_id: None,
+            root: "/".into(),
+            team: false,
+        })
+        .await;
+    let created = controller.store.active_workspace().await.unwrap();
+    assert_ne!(created, workspace);
+    let created_root = controller
+        .store
+        .get_workspace(created)
+        .await
+        .and_then(|ws| ws.local_root().map(std::path::Path::to_path_buf));
+    controller.store.remove_workspace(created).await;
+    controller.drop_workspace(created);
+    controller.activate_workspace(workspace).await;
+    assert_eq!(created_root.as_deref(), Some(folder.as_path()));
+    drop(chat);
+    let (ack, rx) = oneshot::channel();
+    controller
+        .dispatch(GtkCommand::CloseSurface { pane, surface, ack })
+        .await;
+    rx.await.unwrap().unwrap();
+    wait_for_agents(controller, "closed chat removed", |agents| {
+        agents.is_empty()
+    })
+    .await;
+    println!("MACOS_CHAT_NEW_WORKSPACE_FOLDER_OK");
 }
 
 async fn check_background_chat(
