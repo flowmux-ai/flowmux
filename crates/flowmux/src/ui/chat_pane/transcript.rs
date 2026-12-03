@@ -2526,18 +2526,12 @@ impl Turn {
                 self.open.get() || group.has_css_class("error") || group.has_css_class(AGENT_GROUP),
             );
         }
-        let last = self.final_answer().map(|(key, _)| key.to_owned());
-        for (key, row) in &self.rows {
+        // What the agent says between tool calls tells how the work went, so it stays in view
+        // with the answer. Only the tools and the reasoning fold.
+        for row in self.rows.values() {
             match row {
                 Row::Text(row) if row.kind == TextKind::Reasoning => {
                     row.root.set_visible(self.open.get())
-                }
-                // Text between tool calls is part of the work; the last answer stays in view.
-                Row::Text(row)
-                    if row.kind == TextKind::Answer && !key.starts_with("text:image:") =>
-                {
-                    row.root
-                        .set_visible(self.open.get() || last.as_deref() == Some(key.as_str()))
                 }
                 Row::Work(row) => row.root.set_visible(
                     self.open.get() || row.work.failed || row.inside || row.agent.is_some(),
@@ -3798,7 +3792,7 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[gtk::test]
-    fn finished_turn_folds_text_between_tool_calls_into_the_work() {
+    fn finished_turn_folds_its_tools_and_keeps_the_text_between_them() {
         adw::init().unwrap();
         let transcript = Transcript::new(std::env::temp_dir());
         transcript.begin(Message::default());
@@ -3818,15 +3812,17 @@ mod tests {
         }
         let visible = |key: &str| {
             let turns = transcript.view.turns.borrow();
-            let Some(Row::Text(row)) = turns[0].rows.get(key) else {
-                panic!("missing {key}");
-            };
-            row.root.is_visible()
+            match turns[0].rows.get(key) {
+                Some(Row::Text(row)) => row.root.is_visible(),
+                Some(Row::Work(row)) => row.root.is_visible(),
+                None => panic!("missing {key}"),
+            }
         };
-        assert!(!visible("text:first"));
-        assert!(visible("text:last"));
-        transcript.view.turns.borrow()[0].activity.set_active(true);
         assert!(visible("text:first"));
+        assert!(visible("text:last"));
+        assert!(!visible("work:a"));
+        transcript.view.turns.borrow()[0].activity.set_active(true);
+        assert!(visible("work:a"));
     }
 
     /// A short message's bubble is as wide as its words; a long one stops at the maximum.
