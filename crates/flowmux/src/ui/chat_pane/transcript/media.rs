@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gtk::{gdk, gio, glib, prelude::*};
 
 use super::viewer::{self, Content};
-use super::{escape_file_path, text_label, FILE_LINK};
+use super::{escape_file_path, text_label, unescape, FILE_LINK};
 
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
@@ -44,10 +44,7 @@ pub(super) fn classify(src: &str, base: &Path) -> Option<Source> {
     let path = if src.starts_with("file://") {
         gtk::gio::File::for_uri(src).path()?
     } else {
-        gtk::glib::uri_unescape_string(src, None::<&str>).map_or_else(
-            || src.into(),
-            |path| std::path::PathBuf::from(path.as_str()),
-        )
+        unescape(src).map_or_else(|| src.into(), PathBuf::from)
     };
     let path = if path.is_absolute() {
         path.to_path_buf()
@@ -426,6 +423,11 @@ mod tests {
         assert_eq!(
             classify("100%.png", base),
             Some(Source::Image("/work/100%.png".into()))
+        );
+        // Escapes that name bytes other than text are not escapes.
+        assert_eq!(
+            classify("a%FFb.png", base),
+            Some(Source::Image("/work/a%FFb.png".into()))
         );
         assert_eq!(
             classify("https://x.dev/a.png", base),

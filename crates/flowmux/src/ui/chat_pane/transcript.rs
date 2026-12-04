@@ -353,9 +353,17 @@ fn escape_file_path(path: &str) -> glib::GString {
 
 fn linked_file(target: &str) -> (String, Option<u32>) {
     let (path, line) = file_line(target);
-    let path =
-        glib::uri_unescape_string(path, None::<&str>).map_or_else(|| path.to_owned(), String::from);
-    (path, line)
+    (unescape(path).unwrap_or_else(|| path.to_owned()), line)
+}
+
+/// The text a percent-escaped path stands for. `None` when an escape is malformed or names
+/// bytes that are not text, such as `%FF`: GLib's string unescaping returns those bytes as a
+/// string, and an action given that string crashes.
+fn unescape(escaped: &str) -> Option<String> {
+    let bytes = glib::Uri::unescape_bytes(escaped, None).ok()?;
+    String::from_utf8(bytes.to_vec())
+        .ok()
+        .filter(|text| !text.contains('\0'))
 }
 
 /// The file a tool call names in its input, such as Read's or Edit's `file_path`, when it
@@ -398,6 +406,14 @@ mod file_line_tests {
         );
         assert_eq!(linked_file("a%20b%23L3"), ("a b#L3".into(), None));
         assert_eq!(linked_file("a%2523%3A4"), ("a%23:4".into(), None));
+    }
+
+    #[test]
+    fn escapes_that_are_not_text_stay_as_written() {
+        assert_eq!(linked_file("a%FFb.md"), ("a%FFb.md".into(), None));
+        assert_eq!(linked_file("%C7%D1.md:3"), ("%C7%D1.md".into(), Some(3)));
+        assert_eq!(linked_file("a%00b.md"), ("a%00b.md".into(), None));
+        assert_eq!(linked_file("100%.md"), ("100%.md".into(), None));
     }
 
     #[test]
