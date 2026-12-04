@@ -2286,8 +2286,7 @@ impl Turn {
                 Some((added, removed)) => format!("Changed files · {files} · +{added} −{removed}"),
                 None => format!("Changed files · {files}"),
             };
-            // What the turn changed stays in sight with its answer; a small diff shows at once,
-            // a large one stays a line to open.
+            // What the turn changed stays in sight with its answer; each diff is a line to open.
             let heading = expander(&title);
             heading.set_expanded(true);
             let list = gtk::Box::new(gtk::Orientation::Vertical, 5);
@@ -2349,7 +2348,6 @@ impl Turn {
                     });
                     body.append(&comment);
                     diff.set_child(Some(&body));
-                    diff.set_expanded(edit.diff.lines().count() <= SHOWN_DIFF_LINES);
                     item.append(&diff);
                 }
                 list.append(&item);
@@ -3441,9 +3439,6 @@ fn preview(text: &str, limit: usize) -> String {
     first.chars().take(limit).collect()
 }
 
-/// A diff this long or shorter shows open in the turn's changed files.
-const SHOWN_DIFF_LINES: usize = 40;
-
 /// A flat icon button in a changed file's row.
 fn change_button(icon: &str, label: &str, clicked: impl Fn(&gtk::Button) + 'static) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
@@ -3742,6 +3737,20 @@ mod tests {
 
         // Both tool calls share one summary row; the edit started a new row after the prompt.
         let turns = transcript.view.turns.borrow();
+        // The changed files show with the answer, each diff closed.
+        let changed = turns[0]
+            .summary
+            .first_child()
+            .and_downcast::<gtk::Expander>()
+            .unwrap();
+        assert!(changed.is_expanded());
+        let diff = changed
+            .child()
+            .and_then(|list| list.last_child())
+            .and_then(|item| item.last_child())
+            .and_downcast::<gtk::Expander>()
+            .unwrap();
+        assert!(!diff.is_expanded());
         let groups = turns[0]
             .runs
             .iter()

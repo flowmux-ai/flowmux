@@ -1264,7 +1264,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     }
     println!("MACOS_CHAT_PLAN_PER_TURN_OK");
 
-    // A finished turn keeps its changed files in sight: a small diff open, a large one a line.
+    // A finished turn keeps its changed files in sight, each diff a line to open.
     let edit = |id: &str, path: &str, diff: String| {
         flowmux_state::chat_history::Record::Work(flowmux_state::chat_history::Work {
             id: id.into(),
@@ -1322,7 +1322,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     };
     let changed = expander_titled("Changed files · 2 · +61 −1").expect("changed files");
     assert!(changed.is_expanded(), "changed files open after the turn");
-    assert!(expander_titled("Diff · +1 −1").is_some_and(|diff| diff.is_expanded()));
+    let small = expander_titled("Diff · +1 −1").expect("small diff");
+    assert!(!small.is_expanded());
     assert!(expander_titled("Diff · +60 −0").is_some_and(|diff| !diff.is_expanded()));
     let file = root.join("small.rs");
     std::fs::write(&file, "new\n").unwrap();
@@ -1333,6 +1334,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     assert_eq!(written().trim(), "@small.rs");
     buffer.set_text("");
     let item = row.parent().unwrap();
+    // A closed expander keeps its child out of the widget tree.
+    small.set_expanded(true);
     find_button(&item, "Comment").unwrap().emit_clicked();
     assert!(written().contains("small.rs") && written().contains("-old\n+new"));
     buffer.set_text("");
