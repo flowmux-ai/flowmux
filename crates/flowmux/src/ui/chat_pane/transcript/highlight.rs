@@ -392,7 +392,29 @@ fn paint(table: &gtk::TextTagTable, dark: bool) {
 /// A buffer holding `code` with its colors; the tags follow light and dark styles.
 pub(super) fn buffer(language: &str, code: &str) -> gtk::TextBuffer {
     let buffer = TAGS.with(|table| gtk::TextBuffer::new(Some(table)));
-    buffer.set_text(code);
+    update(&buffer, language, code);
+    buffer
+}
+
+/// Makes `buffer` hold `code` with its colors. Only the text after what both share is written,
+/// so a view keeps the lines it already laid out while code streams in.
+pub(super) fn update(buffer: &gtk::TextBuffer, language: &str, code: &str) {
+    let (mut start, mut end) = buffer.bounds();
+    let old = buffer.text(&start, &end, true);
+    if old == code {
+        return;
+    }
+    let same = old
+        .chars()
+        .zip(code.chars())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let kept: usize = code.chars().take(same).map(char::len_utf8).sum();
+    start = buffer.iter_at_offset(same as i32);
+    buffer.delete(&mut start, &mut end);
+    buffer.insert(&mut start, &code[kept..]);
+    let (start, end) = buffer.bounds();
+    buffer.remove_all_tags(&start, &end);
     for (kind, start, end) in spans(language, code) {
         buffer.apply_tag_by_name(
             kind.tag(),
@@ -400,7 +422,6 @@ pub(super) fn buffer(language: &str, code: &str) -> gtk::TextBuffer {
             &buffer.iter_at_offset(end as i32),
         );
     }
-    buffer
 }
 
 #[cfg(test)]

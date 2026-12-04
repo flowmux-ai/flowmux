@@ -14,6 +14,40 @@ pub(super) struct Blocks(Vec<RenderedBlock>);
 struct RenderedBlock {
     widget: gtk::Box,
     tree: Vec<Option<NodeValue>>,
+    /// The code blocks inside `widget`, in order, which its next drawing takes over.
+    codes: Vec<Code>,
+}
+
+/// A code block and what its text can change through.
+struct Code {
+    root: gtk::Box,
+    buffer: gtk::TextBuffer,
+    language: String,
+}
+
+/// Code blocks passed from one drawing of a block to the next. A new text view learns its
+/// lines' heights in idle time, so a block drawn again for each streamed word would lose its
+/// height and get it back each time, and the transcript would jump with it.
+#[derive(Default)]
+struct Codes {
+    spare: std::vec::IntoIter<Code>,
+    drawn: Vec<Code>,
+}
+
+impl Codes {
+    fn take(&mut self, language: &str, text: &str) -> gtk::Box {
+        let code = match self.spare.next().filter(|old| old.language == language) {
+            Some(old) => {
+                old.root.unparent();
+                highlight::update(&old.buffer, language, text);
+                old
+            }
+            None => code_block(language, text),
+        };
+        let root = code.root.clone();
+        self.drawn.push(code);
+        root
+    }
 }
 
 impl Blocks {
@@ -24,7 +58,7 @@ impl Blocks {
         let mut count = 0;
         for (index, node) in document.children().enumerate() {
             count = index + 1;
-            let existing = self.0.get_mut(index);
+            let mut existing = self.0.get_mut(index);
             // Compare parsed blocks so a late reference definition can also update earlier text.
             let edges = || {
                 node.traverse().map(|edge| match edge {
@@ -45,7 +79,15 @@ impl Blocks {
                 }
             }
             let widget = gtk::Box::new(gtk::Orientation::Vertical, 6);
-            block(&widget, node, 0, base, false);
+            let mut codes = Codes {
+                spare: existing
+                    .as_mut()
+                    .map(|old| std::mem::take(&mut old.codes))
+                    .unwrap_or_default()
+                    .into_iter(),
+                drawn: Vec::new(),
+            };
+            block(&widget, node, 0, base, false, &mut codes);
             let tree = if live {
                 edges()
                     .map(|node| node.map(|n| n.data().value.clone()))
@@ -56,6 +98,7 @@ impl Blocks {
             let rendered = RenderedBlock {
                 widget: widget.clone(),
                 tree,
+                codes: codes.drawn,
             };
             if let Some(old) = existing {
                 parent.remove(&old.widget);
@@ -77,6 +120,7 @@ impl Blocks {
     pub fn settle(&mut self) {
         for block in &mut self.0 {
             block.tree = Vec::new();
+            block.codes = Vec::new();
         }
     }
 }
@@ -96,7 +140,7 @@ pub(super) fn message(markdown: &str, base: &Path) -> gtk::Box {
     let contents = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let arena = Arena::new();
     for node in parse_document(&arena, markdown, &options()).children() {
-        block(&contents, node, 0, base, true);
+        block(&contents, node, 0, base, true, &mut Codes::default());
     }
     if contents.first_child().is_none() {
         contents.append(&text_label(markdown));
@@ -229,6 +273,7 @@ fn block<'a>(
     depth: u16,
     base: &Path,
     keep_line_breaks: bool,
+    codes: &mut Codes,
 ) {
     if depth > 32 {
         return;
@@ -245,7 +290,7 @@ fn block<'a>(
                 formula.set_xalign(0.5);
                 box_.append(&formula);
             } else {
-                box_.append(&code(language, &code_block.literal));
+                box_.append(&codes.take(language, &code_block.literal));
             }
         }
         NodeValue::HtmlBlock(html) => box_.append(&text_label(&html.literal)),
@@ -256,7 +301,7 @@ fn block<'a>(
             quoted.add_css_class("dim-label");
             quoted.add_css_class("flowmux-chat-quote");
             for child in node.children() {
-                block(&quoted, child, depth + 1, base, keep_line_breaks);
+                block(&quoted, child, depth + 1, base, keep_line_breaks, codes);
             }
             box_.append(&quoted);
         }
@@ -285,7 +330,7 @@ fn block<'a>(
                 let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
                 text.set_hexpand(true);
                 for child in item.children() {
-                    block(&text, child, depth + 1, base, keep_line_breaks);
+                    block(&text, child, depth + 1, base, keep_line_breaks, codes);
                 }
                 row.append(&text);
                 box_.append(&row);
@@ -378,6 +423,15 @@ fn render_table<'a>(box_: &gtk::Box, node: &'a AstNode<'a>, table: &NodeTable, b
 }
 
 pub(super) fn code(language: &str, code: &str) -> gtk::Box {
+    code_block(language, code).root
+}
+
+fn buffer_text(buffer: &gtk::TextBuffer) -> gtk::glib::GString {
+    buffer.text(&buffer.start_iter(), &buffer.end_iter(), true)
+}
+
+fn code_block(language: &str, code: &str) -> Code {
+    let buffer = highlight::buffer(language, code);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 3);
     root.add_css_class("card");
     root.set_overflow(gtk::Overflow::Hidden);
@@ -387,14 +441,15 @@ pub(super) fn code(language: &str, code: &str) -> gtk::Box {
     name.set_hexpand(true);
     name.add_css_class("dim-label");
     toolbar.append(&name);
+    // The buttons act on the text shown when they are pressed; it grows while it streams.
     let copy = copy_button("Copy code");
-    let raw = code.to_owned();
-    copy.connect_clicked(move |button| button.clipboard().set_text(&raw));
+    let shown = buffer.clone();
+    copy.connect_clicked(move |button| button.clipboard().set_text(&buffer_text(&shown)));
     if language.eq_ignore_ascii_case("mermaid") {
-        toolbar.append(&diagram_button(code));
+        toolbar.append(&diagram_button(&buffer));
     }
     if let Some(extension) = preview_extension(language) {
-        toolbar.append(&preview_button(extension, code));
+        toolbar.append(&preview_button(extension, &buffer));
     }
     // Long lines scroll sideways by default; Wrap fits them to the chat's width.
     let wrap = gtk::ToggleButton::with_label("Wrap");
@@ -404,7 +459,7 @@ pub(super) fn code(language: &str, code: &str) -> gtk::Box {
     toolbar.append(&copy);
     root.append(&toolbar);
     let view = gtk::TextView::builder()
-        .buffer(&highlight::buffer(language, code))
+        .buffer(&buffer)
         .editable(false)
         .cursor_visible(false)
         .monospace(true)
@@ -435,7 +490,11 @@ pub(super) fn code(language: &str, code: &str) -> gtk::Box {
         });
     });
     root.append(&scroller);
-    root
+    Code {
+        root,
+        buffer,
+        language: language.into(),
+    }
 }
 
 /// The file type a code block's page or drawing previews as; `None` for other code.
@@ -449,14 +508,14 @@ fn preview_extension(language: &str) -> Option<&'static str> {
 
 /// Shows an answer's HTML page or SVG drawing in Flowmux's browser, beside the chat. Outside
 /// a conversation, such as in an agent's full view, the system browser shows it.
-fn preview_button(extension: &'static str, code: &str) -> gtk::Button {
+fn preview_button(extension: &'static str, code: &gtk::TextBuffer) -> gtk::Button {
     let button = gtk::Button::from_icon_name("web-browser-symbolic");
     button.add_css_class("flat");
     button.set_tooltip_text(Some("Preview in the browser"));
     button.update_property(&[gtk::accessible::Property::Label("Preview in the browser")]);
-    let page = code.to_owned();
+    let page = code.clone();
     button.connect_clicked(move |button| {
-        let uri = match preview_file(extension, &page) {
+        let uri = match preview_file(extension, &buffer_text(&page)) {
             Ok(path) => gtk::gio::File::for_path(path).uri(),
             Err(error) => {
                 tracing::warn!(%error, "unable to write the preview");
@@ -501,13 +560,14 @@ fn preview_file(extension: &str, page: &str) -> std::io::Result<std::path::PathB
 
 /// Draws a Mermaid diagram in the Markdown viewer, which renders Mermaid.
 // ponytail: the chat does not draw diagrams itself; that needs a web view per diagram.
-fn diagram_button(code: &str) -> gtk::Button {
+fn diagram_button(code: &gtk::TextBuffer) -> gtk::Button {
     let button = gtk::Button::from_icon_name("image-x-generic-symbolic");
     button.add_css_class("flat");
     button.set_tooltip_text(Some("Open diagram"));
     button.update_property(&[gtk::accessible::Property::Label("Open diagram")]);
-    let document = format!("```mermaid\n{}\n```\n", code.trim_end());
+    let code = code.clone();
     button.connect_clicked(move |_| {
+        let document = format!("```mermaid\n{}\n```\n", buffer_text(&code).trim_end());
         let opened = preview_file("md", &document)
             .and_then(|path| crate::ui::file_browser::launch_markdown_viewer(&path));
         if let Err(error) = opened {

@@ -3842,6 +3842,76 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[gtk::test]
+    fn a_streaming_code_block_keeps_its_height() {
+        fn copy(widget: &gtk::Widget, found: &mut Vec<gtk::Button>) {
+            if widget.tooltip_text().as_deref() == Some("Copy code") {
+                found.extend(widget.clone().downcast::<gtk::Button>());
+            }
+            let mut child = widget.first_child();
+            while let Some(widget) = child {
+                copy(&widget, found);
+                child = widget.next_sibling();
+            }
+        }
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        transcript.begin(Message::default());
+        let context = glib::MainContext::default();
+        // The transcript's height in the frame after `text` arrives, then once idle work is done.
+        let heights = |id: &str, text: String| {
+            transcript.text(id.into(), TextKind::Answer, text, true);
+            if let Some(turn) = transcript.view.turns.borrow_mut().last_mut() {
+                turn.flush(false, &transcript.view.base);
+            }
+            let scroller = &transcript.view.scroller;
+            let frame = || {
+                scroller.measure(gtk::Orientation::Horizontal, -1);
+                scroller.allocate(480, 200, -1, None);
+                transcript.view.history.height()
+            };
+            let drawn = frame();
+            // A text view learns its lines' heights in idle time.
+            for _ in 0..3 {
+                while context.iteration(false) {}
+                frame();
+            }
+            (drawn, frame())
+        };
+        for (id, lead, indent) in [
+            ("plain", "Run:\n\n", ""),
+            ("listed", "1. Run:\n\n   ", "   "),
+        ] {
+            let line = |word: &str| format!("{indent}echo {word}\n");
+            let (_, mut settled) =
+                heights(id, format!("{lead}```bash\n{}", line("one").repeat(10)));
+            for text in [
+                line("two"),
+                line("three"),
+                format!("{indent}```\n\nDone.\n"),
+            ] {
+                let (drawn, after) = heights(id, text);
+                assert!(drawn >= settled, "{id}: {settled}px fell to {drawn}px");
+                assert!(after > settled, "{id}: {settled}px stayed {after}px");
+                settled = after;
+            }
+        }
+        // Copy takes the code as it is now, not as it was when the block first showed.
+        let mut buttons = Vec::new();
+        copy(transcript.view.history.upcast_ref(), &mut buttons);
+        assert_eq!(buttons.len(), 2);
+        for (button, indent) in buttons.iter().zip(["", "   "]) {
+            button.emit_clicked();
+            let copied = button.clipboard().content().unwrap();
+            assert_eq!(
+                copied.value(String::static_type()).unwrap().get::<String>(),
+                Ok(format!("{}echo two\necho three\n", "echo one\n".repeat(10))),
+                "{indent:?}"
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
     fn finished_turn_folds_its_tools_and_keeps_the_text_between_them() {
         adw::init().unwrap();
         let transcript = Transcript::new(std::env::temp_dir());
