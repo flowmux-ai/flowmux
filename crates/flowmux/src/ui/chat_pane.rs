@@ -3290,8 +3290,15 @@ impl ChatUi {
         // While the confirmation is open, Add to Chat or a drop can still add to the composer;
         // that stays for the next message.
         self.authorize(settings, move |ui, settings| {
-            if ui.submit(message.clone(), settings, false).is_ok() && ui.message() == message {
-                ui.set_draft("");
+            if ui.submit(message.clone(), settings, false).is_ok() {
+                // What the reader sends shows at the end, wherever they had scrolled; a side
+                // question opens beside this chat and leaves their place.
+                if side_question(&message).is_none() {
+                    ui.transcript.show_latest();
+                }
+                if ui.message() == message {
+                    ui.set_draft("");
+                }
             }
         });
     }

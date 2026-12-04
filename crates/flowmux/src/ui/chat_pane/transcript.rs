@@ -973,11 +973,7 @@ impl Transcript {
         let weak = Rc::downgrade(&view);
         view.latest.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
-                view.jump_target.set(None);
-                view.follow.set(true);
-                view.mark_read();
-                view.collapse();
-                view.schedule_adjustment();
+                view.to_latest();
             }
         });
         let weak = Rc::downgrade(&view);
@@ -1162,6 +1158,11 @@ impl Transcript {
 
     pub fn set_stop_agent(&self, callback: impl Fn(&str) + 'static) {
         *self.view.stop_agent.borrow_mut() = Rc::new(callback);
+    }
+
+    /// Goes to the end of the conversation and follows it, as **Jump to latest** does.
+    pub fn show_latest(&self) {
+        self.view.to_latest();
     }
 
     pub fn begin(&self, prompt: Message) {
@@ -3054,6 +3055,14 @@ impl View {
         ));
     }
 
+    fn to_latest(self: &Rc<Self>) {
+        self.jump_target.set(None);
+        self.follow.set(true);
+        self.mark_read();
+        self.collapse();
+        self.schedule_adjustment();
+    }
+
     fn mark_read(&self) {
         if !self.latest.has_css_class("unread") {
             return;
@@ -3758,6 +3767,22 @@ mod tests {
             .count();
         assert_eq!(groups, 1);
         assert_eq!(turns[0].run_title(0), "1 read · 1 command");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn showing_the_latest_follows_the_conversation_again() {
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        transcript.begin(Message::default());
+        transcript.finish("Completed", None, 1);
+        // A reader scrolled up is told of a new message and stays in place.
+        transcript.view.follow.set(false);
+        transcript.begin(Message::default());
+        assert!(transcript.view.latest.has_css_class("unread"));
+        transcript.show_latest();
+        assert!(transcript.view.follow.get());
+        assert!(!transcript.view.latest.has_css_class("unread"));
     }
 
     #[cfg(not(target_os = "macos"))]
