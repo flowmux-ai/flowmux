@@ -119,10 +119,11 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    // Keep WebKitGTK's DMA-BUF renderer enabled by default. Its SHM fallback
-    // makes Monaco cursor repaints several times slower on scaled displays.
-    // Hosts with a broken DMA-BUF/EGL stack can still opt out before launch
-    // with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+    // Keep WebKitGTK's DMA-BUF renderer enabled when GTK GL works. Its SHM
+    // fallback makes Monaco cursor repaints several times slower on scaled
+    // displays. When GTK cannot initialize GL, `install_webkit_dmabuf_workaround`
+    // below falls back to `WEBKIT_DISABLE_DMABUF_RENDERER=1` so WebKitGTK does
+    // not abort while probing GBM EGL. Explicit overrides always win.
 
     // CJK preedit — the "composing" text shown while a Hangul / Kana /
     // Pinyin syllable is still being assembled — is drawn by VTE's own
@@ -186,6 +187,9 @@ fn main() -> anyhow::Result<()> {
             std::env::set_var("IBUS_ENABLE_SYNC_MODE", "1");
         }
     }
+
+    #[cfg(target_os = "linux")]
+    install_webkit_dmabuf_workaround();
 
     // One socket per GUI process so several flowmux windows can run
     // side-by-side without their notifications crossing over. The
@@ -617,6 +621,44 @@ fn needs_x11_workaround(
     matches!(gtk_version, (4, 12.., _)) && !backend_overridden && wayland_available && x11_available
 }
 
+/// WebKitGTK's DMA-BUF renderer aborts the UI process (`Could not create GBM
+/// EGL display: EGL_NOT_INITIALIZED`) before reaching its GL fallback when GTK
+/// itself cannot initialize GL (for example after an NVIDIA driver upgrade
+/// before reboot, or on broken EGL/GLX stacks). Probe GTK GL before spawning
+/// worker threads or any WebView so healthy GPUs keep DMA-BUF while broken GL
+/// hosts fall back to SHM cleanly. Explicit `WEBKIT_DISABLE_DMABUF_RENDERER`
+/// values remain authoritative.
+#[cfg(target_os = "linux")]
+fn install_webkit_dmabuf_workaround() {
+    let dmabuf_overridden =
+        std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some_and(|value| !value.is_empty());
+    if dmabuf_overridden {
+        return;
+    }
+    if let Err(error) = gtk::init() {
+        tracing::debug!(%error, "skipping WebKit DMA-BUF GL probe; GTK init failed");
+        return;
+    }
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    let gl_error = display.prepare_gl().err();
+    if should_disable_webkit_dmabuf(dmabuf_overridden, gl_error.is_none()) {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        if let Some(error) = gl_error {
+            tracing::warn!(
+                %error,
+                "GTK GL initialization failed; disabling WebKit DMA-BUF renderer"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn should_disable_webkit_dmabuf(dmabuf_overridden: bool, gl_ready: bool) -> bool {
+    !dmabuf_overridden && !gl_ready
+}
+
 /// Cairo's partial redraws on macOS can briefly lose unchanged terminal text
 /// while an agent TUI repaints. Default to GL, preserving an explicit renderer
 /// override (including Cairo for low memory).
@@ -1006,6 +1048,15 @@ mod tests {
         assert!(!needs_x11_workaround((4, 14, 5), true, true, true));
         assert!(!needs_x11_workaround((4, 10, 5), false, true, true));
         assert!(!needs_x11_workaround((4, 14, 5), false, true, false));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn webkit_dmabuf_workaround_only_disables_when_gl_fails_without_override() {
+        assert!(should_disable_webkit_dmabuf(false, false));
+        assert!(!should_disable_webkit_dmabuf(false, true));
+        assert!(!should_disable_webkit_dmabuf(true, false));
+        assert!(!should_disable_webkit_dmabuf(true, true));
     }
 
     #[test]

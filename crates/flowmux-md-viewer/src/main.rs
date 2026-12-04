@@ -214,6 +214,7 @@ fn render_png(input: &Path, output: &Path, options: &RenderOptions) -> ExitCode 
         eprintln!("initialize GTK/WebKit: {err}");
         return ExitCode::from(1);
     }
+    install_webkit_dmabuf_workaround();
 
     let web_view = markdown_web_view(options);
     web_view.set_size_request(options.normalized_width() as i32, 1);
@@ -311,6 +312,9 @@ fn render_png(_input: &Path, _output: &Path, _options: &RenderOptions) -> ExitCo
 
 #[cfg(target_os = "linux")]
 fn run_app(args: Args) {
+    if gtk::init().is_ok() {
+        install_webkit_dmabuf_workaround();
+    }
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -322,6 +326,27 @@ fn run_app(args: Args) {
     });
     app.connect_activate(move |app| build_window(app, args.clone()));
     app.run_with_args(&[APP_ID]);
+}
+
+#[cfg(target_os = "linux")]
+fn install_webkit_dmabuf_workaround() {
+    let dmabuf_overridden =
+        std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some_and(|value| !value.is_empty());
+    if dmabuf_overridden {
+        return;
+    }
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let gl_ready = display.prepare_gl().is_ok();
+    if should_disable_webkit_dmabuf(dmabuf_overridden, gl_ready) {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn should_disable_webkit_dmabuf(dmabuf_overridden: bool, gl_ready: bool) -> bool {
+    !dmabuf_overridden && !gl_ready
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -896,6 +921,15 @@ mod tests {
         let args = parse_args(&["--render-png", "out.png", "doc.md"]);
         assert_eq!(args.render_png.as_deref(), Some(Path::new("out.png")));
         assert_eq!(args.path, PathBuf::from("doc.md"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn webkit_dmabuf_workaround_only_disables_when_gl_fails_without_override() {
+        assert!(should_disable_webkit_dmabuf(false, false));
+        assert!(!should_disable_webkit_dmabuf(false, true));
+        assert!(!should_disable_webkit_dmabuf(true, false));
+        assert!(!should_disable_webkit_dmabuf(true, true));
     }
 
     #[test]
