@@ -1,12 +1,22 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
-#flowmux-chat {
-    font-size: 0.9em;
+/* Values come from the tokens in theme.rs (CHAT_TOKENS); see docs/chat-design.md. */
+
+/* Secondary text keeps a 4.5:1 contrast with the chat's background. */
+#flowmux-chat label.dim-label,
+#flowmux-chat label.subtitle {
+    opacity: 1;
+    color: $faint;
+}
+
+/* libadwaita gives monospace text a fixed size; a chat's commands and code follow its text. */
+#flowmux-chat .monospace {
+    font-size: $text-body;
 }
 
 .flowmux-chat-header {
     padding-bottom: 4px;
-    border-bottom: 1px solid alpha(currentColor, 0.1);
+    border-bottom: 1px solid $line;
 }
 
 .flowmux-chat-activity {
@@ -15,16 +25,16 @@
 
 #flowmux-chat .flowmux-chat-prompt {
     padding: 8px 13px;
-    border-radius: 12px;
-    background: mix(@view_bg_color, @view_fg_color, 0.09);
+    border-radius: $radius-m;
+    background: $surface-2;
     box-shadow: none;
 }
 
 .flowmux-chat-final-answer {
     padding: 10px 12px;
-    border: 1px solid alpha(currentColor, 0.12);
-    border-radius: 12px;
-    background: alpha(currentColor, 0.055);
+    border: 1px solid $line;
+    border-radius: $radius-m;
+    background: $surface-1;
 }
 
 button.flowmux-chat-copy-message {
@@ -38,7 +48,7 @@ button.flowmux-chat-copy-message {
 }
 
 .flowmux-chat-copy-response label {
-    font-size: 0.85em;
+    font-size: $text-small;
 }
 
 .flowmux-chat-activity {
@@ -58,24 +68,24 @@ button.flowmux-chat-copy-message {
 }
 
 .flowmux-chat-table {
-    border-top: 1px solid alpha(currentColor, 0.14);
-    border-left: 1px solid alpha(currentColor, 0.14);
+    border-top: 1px solid $line;
+    border-left: 1px solid $line;
 }
 
 .flowmux-chat-table-cell {
     padding: 4px 8px;
-    border-right: 1px solid alpha(currentColor, 0.14);
-    border-bottom: 1px solid alpha(currentColor, 0.14);
+    border-right: 1px solid $line;
+    border-bottom: 1px solid $line;
 }
 
 .flowmux-chat-table-cell.heading {
-    background: alpha(currentColor, 0.06);
+    background: $surface-1;
 }
 
 .flowmux-chat-input {
-    border: 1px solid alpha(currentColor, 0.17);
-    border-radius: 16px;
-    background: alpha(currentColor, 0.035);
+    border: 1px solid $line;
+    border-radius: $radius-l;
+    background: $surface-1;
 }
 
 .flowmux-chat-input:focus-within {
@@ -84,7 +94,7 @@ button.flowmux-chat-copy-message {
 
 .flowmux-chat-input:drop(active) {
     border-color: @accent_bg_color;
-    background: alpha(@accent_bg_color, 0.08);
+    background: $accent-tint;
     box-shadow: none;
 }
 
@@ -117,8 +127,8 @@ button.flowmux-chat-copy-message {
 
 .flowmux-chat-paste {
     padding: 1px 3px 1px 8px;
-    border-radius: 8px;
-    background: alpha(currentColor, 0.09);
+    border-radius: $radius-s;
+    background: $surface-2;
 }
 
 .flowmux-chat-paste button {
@@ -129,8 +139,8 @@ button.flowmux-chat-copy-message {
 
 .flowmux-chat-rail {
     padding: 2px 0;
-    border-radius: 10px;
-    background: alpha(currentColor, 0.035);
+    border-radius: $radius-s;
+    background: $surface-1;
     opacity: 0.45;
     transition: opacity 180ms ease-out;
 }
@@ -146,7 +156,7 @@ button.flowmux-chat-copy-message {
     min-height: 15px;
     padding: 0;
     border: 0;
-    border-radius: 7px;
+    border-radius: $radius-s;
     outline-offset: -1px;
     box-shadow: none;
 }
@@ -154,28 +164,28 @@ button.flowmux-chat-copy-message {
 .flowmux-chat-rail-mark {
     min-width: 7px;
     min-height: 2px;
-    border-radius: 3px;
-    background: alpha(currentColor, 0.32);
+    border-radius: $radius-xs;
+    background: $line-strong;
 }
 
 .flowmux-chat-rail-gap {
     min-height: 9px;
-    font-size: 8px;
+    font-size: $text-tiny;
     line-height: 1;
-    opacity: 0.55;
+    color: $faint;
 }
 
 .flowmux-chat-rail-preview {
     padding: 5px 9px;
-    border: 1px solid alpha(currentColor, 0.16);
-    border-radius: 8px;
+    border: 1px solid $line;
+    border-radius: $radius-s;
     background: @popover_bg_color;
     color: @popover_fg_color;
-    box-shadow: 0 2px 8px alpha(black, 0.20);
+    box-shadow: $shadow-s;
 }
 
 .flowmux-chat-rail .in-view .flowmux-chat-rail-mark {
-    background: alpha(currentColor, 0.63);
+    background: $faint;
 }
 
 .flowmux-chat-rail .current .flowmux-chat-rail-mark {
@@ -185,7 +195,7 @@ button.flowmux-chat-copy-message {
 }
 
 .flowmux-chat-rail .turn-focused {
-    background: alpha(@accent_color, 0.17);
+    background: $accent-tint;
 }
 
 .flowmux-chat-rail .waiting .flowmux-chat-rail-mark {
@@ -197,32 +207,32 @@ button.flowmux-chat-copy-message {
 }
 
 #flowmux-chat .flowmux-chat-h1 {
-    font-size: 1.29em;
+    font-size: $text-h1;
     margin-top: 4px;
 }
 
 #flowmux-chat .flowmux-chat-h2 {
-    font-size: 1.14em;
+    font-size: $text-h2;
     margin-top: 2px;
 }
 
 #flowmux-chat .flowmux-chat-h3 {
-    font-size: 1.07em;
+    font-size: $text-h3;
 }
 
 .flowmux-chat-quote {
     padding-left: 10px;
-    border-left: 3px solid alpha(currentColor, 0.25);
+    border-left: 3px solid $line-strong;
 }
 
 .flowmux-chat-commands {
     margin: 0 8px 6px;
     padding: 4px;
-    border: 1px solid alpha(currentColor, 0.12);
-    border-radius: 12px;
+    border: 1px solid $line;
+    border-radius: $radius-m;
     background: @popover_bg_color;
     color: @popover_fg_color;
-    box-shadow: 0 8px 28px alpha(black, 0.30), 0 1px 3px alpha(black, 0.18);
+    box-shadow: $shadow-l;
 }
 
 .flowmux-chat-commands-header {
@@ -236,16 +246,16 @@ button.flowmux-chat-copy-message {
 .flowmux-chat-commands row {
     min-height: 0;
     padding: 5px 8px;
-    border-radius: 8px;
+    border-radius: $radius-s;
 }
 
 .flowmux-chat-commands row:selected {
-    background: alpha(@accent_bg_color, 0.22);
+    background: $accent-tint;
     color: inherit;
 }
 
 .flowmux-chat-commands row:hover:not(:selected) {
-    background: alpha(currentColor, 0.06);
+    background: $surface-1;
 }
 
 .flowmux-chat-command-name {
@@ -254,32 +264,36 @@ button.flowmux-chat-copy-message {
 
 .flowmux-chat-command-hint {
     font-family: monospace;
-    opacity: 0.55;
+    color: $faint;
 }
 
 .flowmux-chat-command-badge {
     padding: 0 7px;
-    border-radius: 99px;
-    font-size: 0.78em;
+    border-radius: $radius-pill;
+    font-size: $text-small;
     font-weight: 600;
-    background: alpha(currentColor, 0.09);
+    background: $surface-2;
 }
 
 .flowmux-chat-command-badge.flowmux {
     color: @accent_color;
-    background: alpha(@accent_bg_color, 0.18);
+    background: $accent-tint;
 }
 
 .flowmux-chat-command-badge.skill {
-    color: #a371f7;
-    background: alpha(#a371f7, 0.16);
+    color: $skill;
+    background: $skill-tint;
 }
 
 #flowmux-chat .flowmux-chat-prompt.flowmux-chat-command-bubble {
     font-family: monospace;
-    background: alpha(@accent_bg_color, 0.16);
+    background: $accent-tint;
 }
 
 .flowmux-chat-media-open {
     padding: 0;
+}
+
+.flowmux-chat-hint {
+    padding: 0 24px;
 }

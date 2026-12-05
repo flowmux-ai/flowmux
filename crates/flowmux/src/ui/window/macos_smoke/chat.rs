@@ -90,6 +90,54 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     })
     .await;
     println!("MACOS_CHAT_ZOOM_OK");
+    // The options set every chat's text size; a chat's own zoom steps from it.
+    let hint = find(chat.root.upcast_ref(), &|widget| {
+        widget.has_css_class("flowmux-chat-hint")
+    })
+    .expect("hint of a chat with no messages");
+    assert!(hint.is_visible(), "a new chat says how to write a message");
+    // Secondary text is drawn by color alone, strong enough to read on the chat's background.
+    let faint = find(hint.upcast_ref(), &|widget| {
+        widget.has_css_class("dim-label")
+    })
+    .expect("secondary text");
+    assert_eq!(faint.opacity(), 1.0);
+    let alpha = faint.color().alpha();
+    assert!((0.7..1.0).contains(&alpha), "secondary text alpha {alpha}");
+    controller.apply_runtime_theme(&flowmux_config::options::Options {
+        chat_text_percent: 125,
+        chat_line_height_percent: Some(160),
+        ..controller.options.borrow().clone()
+    });
+    wait_until("chat text follows the options", || {
+        (size(&composer) - expected * 1.25).abs() < 0.05
+    })
+    .await;
+    controller.apply_runtime_theme(&controller.options.borrow().clone());
+    wait_until("chat text back at the usual size", || {
+        (size(&composer) - expected).abs() < 0.05
+    })
+    .await;
+    println!("MACOS_CHAT_TEXT_OPTIONS_OK");
+    // A draft's command, mentions and code read apart from the message around them.
+    {
+        let buffer = composer
+            .downcast_ref::<gtk::TextView>()
+            .expect("composer text view")
+            .buffer();
+        buffer.set_text("see @src/main.rs and `cargo test`");
+        let tagged = |offset: i32, name: &str| {
+            let tag = buffer.tag_table().lookup(name).expect("draft tag");
+            buffer.iter_at_offset(offset).has_tag(&tag)
+        };
+        assert!(tagged(4, "flowmux-chat-draft-reference"));
+        assert!(tagged(22, "flowmux-chat-draft-code"));
+        assert!(!tagged(0, "flowmux-chat-draft-reference"));
+        wait_for_paint(&chat.root).await;
+        save_theme_snapshot(chat.root.upcast_ref(), "chat-empty");
+        buffer.set_text("");
+    }
+    println!("MACOS_CHAT_DRAFT_MARKS_OK");
     // Every icon the chat uses must resolve without a desktop icon theme.
     {
         let theme = gtk::IconTheme::for_display(&chat.root.display());
@@ -1056,6 +1104,102 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     });
     assert!(!dock.is_visible(), "a finished turn leaves the dock");
     println!("MACOS_CHAT_DOCK_OK");
+
+    // A lone permission request can be allowed from the dock, without scrolling to its card.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        skipped: 0,
+        skipped_spent: Default::default(),
+        records: vec![flowmux_state::chat_history::Record::Begin {
+            prompt: "Run the tests".into(),
+            images: Vec::new(),
+            steer: false,
+            at: None,
+            own: false,
+        }],
+        busy: true,
+        elapsed: Some(1),
+        native_id: None,
+        settings: Settings::default(),
+    });
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Prompt(
+        crate::ui::chat_runtime::Prompt {
+            id: "dock-allow".into(),
+            title: "Allow Bash?".into(),
+            detail: "cargo test\n--workspace".into(),
+            choices: vec!["Allow once".into(), "Deny".into()],
+            questions: Vec::new(),
+            markdown: false,
+            allow_once: Some(0),
+        },
+    ));
+    let allow = find_button(dock.upcast_ref(), "Allow once").expect("Allow once in the dock");
+    assert!(dock.is_visible() && allow.is_visible());
+    // The dock shows all of what is allowed, at a size that follows the chat's text.
+    let detail = find(dock.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.label() == "cargo test\n--workspace")
+    })
+    .expect("the request's command in the dock");
+    assert!(detail.is_visible());
+    let points = |widget: &gtk::Widget| {
+        widget
+            .pango_context()
+            .font_description()
+            .map_or(0.0, |font| font.size() as f64 / gtk::pango::SCALE as f64)
+    };
+    let composer = find(chat.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-composer"
+    })
+    .expect("composer");
+    assert!(
+        (points(&detail) - points(&composer)).abs() < 0.05,
+        "command text {} beside chat text {}",
+        points(&detail),
+        points(&composer)
+    );
+    let card = find(chat.root.upcast_ref(), &|widget| {
+        widget.widget_name() == "flowmux-chat-approval" && widget.is_sensitive()
+    })
+    .expect("the request's card");
+    let on_card = find_button(&card, "Allow once").expect("Allow once on the card");
+    wait_for_paint(&chat.root).await;
+    save_theme_snapshot(chat.root.upcast_ref(), "chat-dock");
+    allow.emit_clicked();
+    assert!(!on_card.is_sensitive(), "the card's choice was taken");
+    assert!(
+        !allow.is_visible(),
+        "an answered request is not asked again"
+    );
+    chat.handle_for_test(crate::ui::chat_runtime::Event::PromptResolved {
+        id: "dock-allow".into(),
+        label: "Allow once".into(),
+        answers: Vec::new(),
+    });
+    // A command too long to show whole is answered on its card.
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Prompt(
+        crate::ui::chat_runtime::Prompt {
+            id: "dock-long".into(),
+            title: "Allow Bash?".into(),
+            detail: "make one\nmake two\nmake three\nmake four\nrm -rf build".into(),
+            choices: vec!["Allow once".into(), "Deny".into()],
+            questions: Vec::new(),
+            markdown: false,
+            allow_once: Some(0),
+        },
+    ));
+    assert!(dock.is_visible() && !allow.is_visible());
+    assert!(find_button(dock.upcast_ref(), "Show").is_some_and(|show| show.is_visible()));
+    chat.handle_for_test(crate::ui::chat_runtime::Event::PromptResolved {
+        id: "dock-long".into(),
+        label: "Deny".into(),
+        answers: Vec::new(),
+    });
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Finished {
+        status: "Completed".into(),
+        detail: None,
+    });
+    println!("MACOS_CHAT_DOCK_ALLOW_OK");
 
     // The context gauge also tells what the whole chat read, wrote and cost, saved per turn.
     let turn = |prompt: &str, input: u64, output: u64, cost: f64| {

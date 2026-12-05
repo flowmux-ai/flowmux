@@ -25,7 +25,8 @@ directory when `XDG_STATE_HOME` is unset, including an `XDG_DATA_HOME` override.
 `usage_bar_enabled`, `usage_bar_pins`, `cursor_blink`,
 `cursor_blink_interval_ms`, `font_family`, `font_size`,
 `editor_minimap_enabled`, `agent_notification_target`, `theme`, `theme_overrides`,
-`keybindings`, `chat_auto_allow`, and `chat_auto_allow_agents`.
+`keybindings`, `chat_auto_allow`, `chat_auto_allow_agents`, `chat_text_percent`,
+and `chat_line_height_percent`.
 `focus_border_auto` follows theme brightness: light themes use an opaque blue
 focus indicator; dark themes use the default pale yellow at 30% opacity.
 Turn off **Automatic focus colors** to use the saved color and opacity.
@@ -109,6 +110,14 @@ its history; the scrollbar cannot navigate history that VTE does not retain.
 `terminal_minimap_width` defaults to `40` pixels and is
 clamped to `12..=96`. `terminal_minimap_opacity` defaults to `50` percent and
 is clamped to `0..=100`. All three settings apply to open and new tabs.
+
+`chat_text_percent` sets the text size of every chat tab, from `80` to `200`
+with `100` as the default; **Options → Chat → Text size** offers the same steps
+a chat's own zoom takes, and that zoom steps from the chosen size.
+`chat_line_height_percent` sets the line height of chat text as a percentage of
+its size, clamped to `100..=200`; leave it unset, or choose **Default**, for the
+font's own line height. Both apply to open chat tabs at once. The rules the chat
+tab's styles follow are in [chat design rules](chat-design.md).
 
 `zoom_percent` applies to terminal and browser surfaces. Terminal zoom is
 rounded to a whole-point font size instead of using VTE's fractional font

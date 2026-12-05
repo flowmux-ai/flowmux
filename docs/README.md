@@ -23,6 +23,7 @@
 ## Development
 
 - [Development guide](../CLAUDE.md)
+- [Chat tab design rules](chat-design.md)
 - [Contributing](../.github/CONTRIBUTING.md)
 - [Release history](https://github.com/flowmux-ai/flowmux/releases)
 

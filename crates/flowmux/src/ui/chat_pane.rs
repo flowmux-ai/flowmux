@@ -3,6 +3,7 @@
 mod commands;
 mod context;
 mod control;
+mod decorate;
 mod drafts;
 mod mentions;
 mod pastes;
@@ -1042,6 +1043,15 @@ impl ChatPane {
             }
         });
         let weak = Rc::downgrade(&ui);
+        ui.dock.allow.connect_clicked(move |_| {
+            let Some(ui) = weak.upgrade() else { return };
+            let request = ui.dock.request.borrow().clone();
+            if let Some(id) = request {
+                ui.transcript.allow_once(&id);
+                ui.refresh_dock();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
         let handed = callbacks.on_chat_hand_off.clone();
         hand_off.connect_clicked(move |_| {
             let Some(ui) = weak.upgrade() else { return };
@@ -1446,6 +1456,7 @@ impl ChatPane {
         let weak = Rc::downgrade(&ui);
         ui.composer.buffer().connect_changed(move |buffer| {
             placeholder.set_visible(buffer.char_count() == 0);
+            decorate::apply(buffer);
             if let Some(ui) = weak.upgrade() {
                 ui.recall.borrow_mut().take();
                 ui.refresh_controls();
@@ -1478,6 +1489,7 @@ impl ChatPane {
 
     pub(super) fn connect_started(&self, catalog: Catalog, settings: Settings) {
         self.ui.loading_history.set(false);
+        self.ui.transcript.show_hint();
         self.ui.set_catalog(catalog, &settings);
         *self.ui.startup_settings.borrow_mut() = Some(settings);
         self.ui.connect();
@@ -1648,10 +1660,19 @@ impl ChatPane {
 
 /// What stays above the composer while a turn runs: a request waiting for the user, and the
 /// turn's plan.
+/// The most of a permission request's command or input the dock shows whole.
+const DOCK_DETAIL_LINES: usize = 4;
+const DOCK_DETAIL_CHARS: usize = 240;
+
 struct Dock {
     root: gtk::Box,
     waiting: gtk::Box,
     waiting_text: gtk::Label,
+    /// What a lone permission request asks about, so it can be allowed from here.
+    detail: gtk::Label,
+    allow: gtk::Button,
+    /// The request `allow` answers.
+    request: RefCell<Option<String>>,
     show: gtk::Button,
     plan: gtk::Expander,
     plan_text: gtk::Label,
@@ -1667,12 +1688,22 @@ impl Dock {
         waiting.set_margin_start(8);
         waiting.set_margin_end(4);
         let waiting_text = label("");
-        waiting_text.set_hexpand(true);
         waiting_text.add_css_class("warning");
+        let detail = label("");
+        detail.add_css_class("monospace");
+        let asked = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        asked.set_hexpand(true);
+        asked.set_valign(gtk::Align::Center);
+        asked.append(&waiting_text);
+        asked.append(&detail);
+        let allow = gtk::Button::new();
+        allow.set_valign(gtk::Align::Center);
         let show = gtk::Button::with_label("Show");
         show.add_css_class("flat");
+        show.set_valign(gtk::Align::Center);
         show.set_tooltip_text(Some("Scroll to the request"));
-        waiting.append(&waiting_text);
+        waiting.append(&asked);
+        waiting.append(&allow);
         waiting.append(&show);
         let plan = gtk::Expander::new(Some("Plan"));
         plan.set_margin_start(8);
@@ -1686,6 +1717,9 @@ impl Dock {
             root,
             waiting,
             waiting_text,
+            detail,
+            allow,
+            request: RefCell::new(None),
             show,
             plan,
             plan_text,
@@ -3916,11 +3950,36 @@ impl ChatUi {
     /// Shows above the composer what the running turn waits on and its plan.
     fn refresh_dock(&self) {
         let waiting = self.waiting();
-        self.dock.waiting_text.set_label(match waiting {
-            0 => "",
-            1 => "The agent is waiting for your answer.",
-            _ => "The agent is waiting for your answers.",
-        });
+        // A lone permission request can be allowed from here, when all of what it asks about
+        // fits: a longer command is read and answered on its card.
+        let request = self
+            .transcript
+            .sole_permission()
+            .filter(|(id, _, detail, _)| {
+                waiting == 1
+                    && !self.allowed.borrow().contains_key(id)
+                    && detail.lines().count() <= DOCK_DETAIL_LINES
+                    && detail.chars().count() <= DOCK_DETAIL_CHARS
+            });
+        match &request {
+            Some((_, title, detail, allow)) => {
+                self.dock.waiting_text.set_label(title);
+                self.dock.detail.set_label(detail);
+                self.dock.allow.set_label(allow);
+            }
+            None => self.dock.waiting_text.set_label(match waiting {
+                0 => "",
+                1 => "The agent is waiting for your answer.",
+                _ => "The agent is waiting for your answers.",
+            }),
+        }
+        self.dock.detail.set_visible(
+            request
+                .as_ref()
+                .is_some_and(|request| !request.2.is_empty()),
+        );
+        self.dock.allow.set_visible(request.is_some());
+        *self.dock.request.borrow_mut() = request.map(|request| request.0);
         self.dock.waiting.set_visible(waiting > 0);
         let plan = self.transcript.plan().filter(|_| self.busy.get());
         if let Some(plan) = &plan {

@@ -7,8 +7,9 @@ use crate::update::{check::Version, BannerState, Stage};
 use adw::prelude::*;
 use flowmux_config::keybindings::KeybindingOverrides;
 use flowmux_config::options::{
-    BrowserEngine, Options, CURSOR_BLINK_INTERVAL_MAX, CURSOR_BLINK_INTERVAL_MIN,
-    FOCUS_BORDER_OPACITY_MAX, FOCUS_BORDER_OPACITY_MIN, SCROLLBACK_LINES_MAX, SCROLLBACK_LINES_MIN,
+    BrowserEngine, Options, CHAT_LINE_HEIGHTS, CHAT_TEXT_DEFAULT, CHAT_TEXT_STEPS,
+    CURSOR_BLINK_INTERVAL_MAX, CURSOR_BLINK_INTERVAL_MIN, FOCUS_BORDER_OPACITY_MAX,
+    FOCUS_BORDER_OPACITY_MIN, SCROLLBACK_LINES_MAX, SCROLLBACK_LINES_MIN,
     TERMINAL_MINIMAP_OPACITY_MAX, TERMINAL_MINIMAP_OPACITY_MIN, TERMINAL_MINIMAP_WIDTH_MAX,
     TERMINAL_MINIMAP_WIDTH_MIN, ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN,
 };
@@ -136,6 +137,7 @@ fn build_dialog(
     let cursor_blink_switch = build_toggle_switch(current.cursor_blink);
     let blink_interval_spin = build_blink_interval_spin(current.cursor_blink_interval_ms);
     let auto_allow = AutoAllow::new(current.chat_auto_allow);
+    let chat_text = ChatText::new(current);
 
     let general = gtk::Box::new(gtk::Orientation::Vertical, 24);
     general.set_widget_name("flowmux-general-preferences");
@@ -150,6 +152,13 @@ fn build_dialog(
             row("Terminal font", &font_widgets.family_drop),
             row("Font size (pt)", &font_widgets.size_spin),
             row("Browser web view", &gtk::Label::new(Some("WebKit"))),
+        ],
+    ));
+    general.append(&preference_group(
+        "Chat",
+        &[
+            row("Text size", &chat_text.size),
+            row("Line height", &chat_text.line_height),
         ],
     ));
     general.append(&preference_group(
@@ -266,6 +275,7 @@ fn build_dialog(
         let agent_sort_mode = current.agent_sort_mode;
         let current = current.clone();
         let auto_allow = auto_allow.clone();
+        let chat_text = chat_text.clone();
         Rc::new(move || {
             let kb = kb_state.borrow().clone();
             let conflicts = crate::ui::keybindings_panel::detect_conflicts(&kb);
@@ -309,6 +319,7 @@ fn build_dialog(
                 &theme_state.borrow(),
             );
             auto_allow.apply(&mut options);
+            chat_text.apply(&mut options);
             on_apply(options);
         })
     };
@@ -386,6 +397,8 @@ fn build_dialog(
     connect_active_notify(&editor_minimap_switch, apply_current.clone());
     connect_active_notify(&cursor_blink_switch, apply_current.clone());
     connect_value_changed(&blink_interval_spin, apply_current.clone());
+    connect_selected_notify(&chat_text.size, apply_current.clone());
+    connect_selected_notify(&chat_text.line_height, apply_current.clone());
     auto_allow.list(None, &current.chat_auto_allow_agents, &apply_current);
     {
         let apply_current = apply_current.clone();
@@ -1068,6 +1081,62 @@ impl AutoAllow {
     fn apply(&self, options: &mut Options) {
         options.chat_auto_allow = self.switch.is_active();
         options.chat_auto_allow_agents = self.chosen();
+    }
+}
+
+/// The text size and line height of every chat tab. A chat's own zoom steps from the size.
+#[derive(Clone)]
+struct ChatText {
+    size: gtk::DropDown,
+    line_height: gtk::DropDown,
+}
+
+impl ChatText {
+    fn new(current: &Options) -> Self {
+        let sizes: Vec<String> = CHAT_TEXT_STEPS
+            .iter()
+            .map(|percent| format!("{percent}%"))
+            .collect();
+        let size =
+            gtk::DropDown::from_strings(&sizes.iter().map(String::as_str).collect::<Vec<_>>());
+        size.set_widget_name("flowmux-chat-text-size");
+        // A size between two choices shows as the next one up.
+        size.set_selected(
+            CHAT_TEXT_STEPS
+                .iter()
+                .position(|percent| *percent >= current.chat_text_percent)
+                .unwrap_or(CHAT_TEXT_STEPS.len() - 1) as u32,
+        );
+        let mut heights = vec!["Default".to_string()];
+        heights.extend(
+            CHAT_LINE_HEIGHTS
+                .iter()
+                .map(|percent| format!("{:.1}", f64::from(*percent) / 100.0)),
+        );
+        let line_height =
+            gtk::DropDown::from_strings(&heights.iter().map(String::as_str).collect::<Vec<_>>());
+        line_height.set_widget_name("flowmux-chat-line-height");
+        line_height.set_selected(current.chat_line_height_percent.map_or(0, |chosen| {
+            CHAT_LINE_HEIGHTS
+                .iter()
+                .position(|percent| *percent >= chosen)
+                .unwrap_or(CHAT_LINE_HEIGHTS.len() - 1)
+                + 1
+        }) as u32);
+        for drop in [&size, &line_height] {
+            crate::ui::popover_pos::release_list_after_close(drop);
+        }
+        Self { size, line_height }
+    }
+
+    fn apply(&self, options: &mut Options) {
+        options.chat_text_percent = CHAT_TEXT_STEPS
+            .get(self.size.selected() as usize)
+            .copied()
+            .unwrap_or(CHAT_TEXT_DEFAULT);
+        options.chat_line_height_percent = (self.line_height.selected() as usize)
+            .checked_sub(1)
+            .and_then(|index| CHAT_LINE_HEIGHTS.get(index).copied());
     }
 }
 

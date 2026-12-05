@@ -10,6 +10,12 @@ use std::path::{Path, PathBuf};
 pub const ZOOM_MIN: u16 = 50;
 pub const ZOOM_MAX: u16 = 200;
 pub const ZOOM_DEFAULT: u16 = 100;
+/// The chat text sizes, in percent of the usual size: the option's choices, and the steps a
+/// chat's own zoom takes.
+pub const CHAT_TEXT_STEPS: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+pub const CHAT_TEXT_DEFAULT: u16 = 100;
+/// The chat line heights the options offer, in percent of the text size.
+pub const CHAT_LINE_HEIGHTS: [u16; 5] = [130, 140, 150, 160, 180];
 
 pub const FOCUS_BORDER_COLOR_DEFAULT: &str = "#fff4b3";
 
@@ -314,6 +320,16 @@ pub struct Options {
     /// Agent names, as chat tabs name them, whose permission requests the option allows.
     #[serde(default)]
     pub chat_auto_allow_agents: Vec<String>,
+    /// Chat text size in percent of its usual size. A chat's own zoom steps from it.
+    #[serde(default = "default_chat_text")]
+    pub chat_text_percent: u16,
+    /// Chat line height in percent of the text size; unset keeps the font's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_line_height_percent: Option<u16>,
+}
+
+fn default_chat_text() -> u16 {
+    CHAT_TEXT_DEFAULT
 }
 
 fn default_zoom() -> u16 {
@@ -422,6 +438,8 @@ impl Default for Options {
             keybindings: KeybindingOverrides::default(),
             chat_auto_allow: false,
             chat_auto_allow_agents: Vec::new(),
+            chat_text_percent: CHAT_TEXT_DEFAULT,
+            chat_line_height_percent: None,
         }
     }
 }
@@ -504,6 +522,19 @@ impl Options {
     /// Percentage clamped to `[ZOOM_MIN, ZOOM_MAX]`.
     pub fn clamp_zoom(p: u16) -> u16 {
         p.clamp(ZOOM_MIN, ZOOM_MAX)
+    }
+
+    /// Chat text size clamped to the smallest and largest of [`CHAT_TEXT_STEPS`].
+    pub fn clamp_chat_text(percent: u16) -> u16 {
+        percent.clamp(
+            CHAT_TEXT_STEPS[0],
+            CHAT_TEXT_STEPS[CHAT_TEXT_STEPS.len() - 1],
+        )
+    }
+
+    /// Chat line height clamped to `100..=200` percent of the text size.
+    pub fn clamp_chat_line_height(percent: u16) -> u16 {
+        percent.clamp(100, 200)
     }
 
     /// Blink interval clamped to
@@ -713,6 +744,10 @@ fn normalize_options(opts: Options) -> Options {
             opts.terminal_minimap_opacity,
         ),
         default_shell: Options::normalize_default_shell(opts.default_shell),
+        chat_text_percent: Options::clamp_chat_text(opts.chat_text_percent),
+        chat_line_height_percent: opts
+            .chat_line_height_percent
+            .map(Options::clamp_chat_line_height),
         ..opts
     }
 }

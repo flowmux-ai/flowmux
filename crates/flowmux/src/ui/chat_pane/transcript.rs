@@ -64,6 +64,8 @@ struct View {
     agents_list: gtk::Box,
     rail: gtk::Box,
     rail_preview: gtk::Label,
+    /// What a chat with no messages yet says about writing one.
+    hint: gtk::Box,
     rail_fade: RefCell<Option<glib::SourceId>>,
     track: gtk::ScrolledWindow,
     turns: RefCell<Vec<Turn>>,
@@ -140,6 +142,11 @@ struct Waiting {
     card: gtk::Box,
     /// A permission request's choice that allows it once: its place and its label.
     allow: Option<(usize, String)>,
+    /// What the request asks, and the command or input it asks about.
+    title: String,
+    detail: String,
+    /// The card's choices, in order.
+    choices: Vec<gtk::Button>,
 }
 
 /// The choice that allows a permission request once. A question or a plan has none.
@@ -693,6 +700,27 @@ impl Transcript {
         rail_preview.set_can_target(false);
         rail_preview.set_visible(false);
         overlay.add_overlay(&rail_preview);
+        let hint = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        hint.add_css_class("flowmux-chat-hint");
+        hint.set_halign(gtk::Align::Center);
+        hint.set_valign(gtk::Align::Center);
+        hint.set_can_target(false);
+        hint.set_visible(false);
+        for (text, class) in [
+            ("Ask about this folder, or say what to change.", "heading"),
+            (
+                "/ for commands  ·  @ for files and agents  ·  ↑ for earlier messages",
+                "dim-label",
+            ),
+            ("Enter sends  ·  Shift+Enter starts a new line", "dim-label"),
+        ] {
+            let line = label(text);
+            line.set_justify(gtk::Justification::Center);
+            line.set_halign(gtk::Align::Center);
+            line.add_css_class(class);
+            hint.append(&line);
+        }
+        overlay.add_overlay(&hint);
         root.append(&overlay);
 
         let rail = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -753,6 +781,7 @@ impl Transcript {
             agents_list,
             rail,
             rail_preview,
+            hint,
             rail_fade: RefCell::new(None),
             track,
             turns: RefCell::new(Vec::new()),
@@ -1948,6 +1977,7 @@ impl Transcript {
         actions.set_row_spacing(6);
         actions.set_max_children_per_line(prompt.choices.len().max(1) as u32);
         controls.push(actions.clone().upcast());
+        let mut choices = Vec::new();
         for (index, title) in prompt.choices.iter().enumerate() {
             let button = gtk::Button::with_label(title);
             let id = prompt.id.clone();
@@ -1975,10 +2005,20 @@ impl Transcript {
                 }
             });
             actions.append(&button);
+            choices.push(button);
         }
         card.append(&actions);
         turn.entries.append(&card);
-        turn.pending.insert(prompt.id, Waiting { card, allow });
+        turn.pending.insert(
+            prompt.id,
+            Waiting {
+                card,
+                allow,
+                title: prompt.title,
+                detail: prompt.detail,
+                choices,
+            },
+        );
         turn.status = "Waiting for input".into();
         turn.update_status();
         drop(turns);
@@ -2044,6 +2084,42 @@ impl Transcript {
                 .map(|(id, waiting)| (id.clone(), waiting.allow.clone()))
                 .collect()
         })
+    }
+
+    /// The last turn's only waiting request, when it is a permission request still to answer:
+    /// its ID, what it asks, what it asks about, and the label of the choice that allows it once.
+    pub fn sole_permission(&self) -> Option<(String, String, String, String)> {
+        let turns = self.view.turns.borrow();
+        let pending = &turns.last()?.pending;
+        let (id, waiting) = pending.iter().next().filter(|_| pending.len() == 1)?;
+        let (index, label) = waiting.allow.as_ref()?;
+        waiting.choices.get(*index)?.is_sensitive().then(|| {
+            (
+                id.clone(),
+                waiting.title.clone(),
+                waiting.detail.clone(),
+                label.clone(),
+            )
+        })
+    }
+
+    /// Answers a waiting permission request with its allow-once choice, as its card does.
+    pub fn allow_once(&self, id: &str) {
+        let choice = self.view.turns.borrow().last().and_then(|turn| {
+            let waiting = turn.pending.get(id)?;
+            waiting.choices.get(waiting.allow.as_ref()?.0).cloned()
+        });
+        // Pressed with the turns released: answering reads them again.
+        if let Some(choice) = choice.filter(|choice| choice.is_sensitive()) {
+            choice.emit_clicked();
+        }
+    }
+
+    /// Says how to write a message once a chat with none yet has loaded; a first turn hides it.
+    pub fn show_hint(&self) {
+        self.view
+            .hint
+            .set_visible(self.view.turns.borrow().is_empty());
     }
 
     /// The last turn's plan, one step a line.
@@ -3186,6 +3262,7 @@ impl View {
         }
         let turns = self.turns.borrow();
         let count = turns.len();
+        self.hint.set_visible(count == 0);
         let focused = self
             .rail_buttons
             .borrow()

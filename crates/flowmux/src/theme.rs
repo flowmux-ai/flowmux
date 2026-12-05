@@ -23,7 +23,62 @@ use gtk::gdk;
 use gtk::pango;
 
 /// The text sizes a chat steps through, in percent of its usual size.
-pub(crate) const CHAT_ZOOM_STEPS: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+pub(crate) const CHAT_ZOOM_STEPS: [u16; 8] = flowmux_config::options::CHAT_TEXT_STEPS;
+
+/// The values `chat.css` takes its radii, lines, fills, shadows and text steps from; see
+/// docs/chat-design.md. A name that begins another comes after it.
+const CHAT_TOKENS: &[(&str, &str)] = &[
+    ("$radius-xs", "3px"),
+    ("$radius-s", "8px"),
+    ("$radius-m", "12px"),
+    ("$radius-l", "16px"),
+    ("$radius-pill", "99px"),
+    ("$line-strong", "alpha(currentColor, 0.28)"),
+    ("$line", "alpha(currentColor, 0.14)"),
+    ("$surface-1", "alpha(currentColor, 0.045)"),
+    ("$surface-2", "alpha(currentColor, 0.09)"),
+    ("$accent-tint", "alpha(@accent_bg_color, 0.18)"),
+    ("$skill-tint", "alpha(#a371f7, 0.16)"),
+    ("$skill", "#a371f7"),
+    ("$shadow-s", "0 2px 8px alpha(black, 0.2)"),
+    (
+        "$shadow-l",
+        "0 8px 28px alpha(black, 0.3), 0 1px 3px alpha(black, 0.18)",
+    ),
+    ("$text-body", "1em"),
+    ("$text-h1", "1.29em"),
+    ("$text-h2", "1.14em"),
+    ("$text-h3", "1.07em"),
+    ("$text-small", "0.85em"),
+    ("$text-tiny", "8px"),
+];
+
+/// The chat's base text size and line height, and the sizes its own zoom steps to.
+fn chat_scale_css(text_percent: u16, line_height_percent: Option<u16>) -> String {
+    use flowmux_config::options::Options;
+    // macOS GTK's 12pt system font at 72 DPI renders 0.9em at 10.8px;
+    // 1.1em matches Linux's 13.2px chat text.
+    let base = if cfg!(target_os = "macos") { 1.1 } else { 0.9 }
+        * f64::from(Options::clamp_chat_text(text_percent))
+        / 100.0;
+    let line_height = line_height_percent
+        .map(|percent| {
+            format!(
+                " line-height: {:.2};",
+                f64::from(Options::clamp_chat_line_height(percent)) / 100.0
+            )
+        })
+        .unwrap_or_default();
+    let mut css = format!("#flowmux-chat {{ font-size: {base:.3}em;{line_height} }}\n");
+    // A chat's own text size, from Primary+Plus and Primary+Minus.
+    for percent in CHAT_ZOOM_STEPS {
+        css.push_str(&format!(
+            "#flowmux-chat.flowmux-chat-zoom-{percent} {{ font-size: {:.3}em; }}\n",
+            base * f64::from(percent) / 100.0
+        ));
+    }
+    css
+}
 
 pub struct ResolvedTheme {
     pub font: pango::FontDescription,
@@ -248,7 +303,32 @@ impl ResolvedTheme {
 
     pub(crate) fn css_for_options(&self, options: &flowmux_config::options::Options) -> String {
         let (color, alpha) = self.focus_style(options);
-        self.css(color, alpha, options.zoom_percent)
+        let mut css = self.css(color, alpha, options.zoom_percent);
+        // Later rules win, so the chat's chosen size and line height replace the usual ones.
+        css.push_str(&chat_scale_css(
+            options.chat_text_percent,
+            options.chat_line_height_percent,
+        ));
+        css
+    }
+
+    /// How opaque the chat's secondary text is: the app's usual dim text, or as much stronger
+    /// as a 4.5:1 contrast with the chat's background needs.
+    fn chat_faint_alpha(&self) -> f32 {
+        let text = self.chat_text();
+        (18..=25)
+            .map(|step| step as f32 * 0.04)
+            .find(|alpha| contrast_ratio(&over(&text, *alpha, &self.chat_bg), &self.chat_bg) >= 4.5)
+            .unwrap_or(1.0)
+    }
+
+    /// The chat's text color as drawn: libadwaita's view text over the chat's background.
+    fn chat_text(&self) -> gdk::RGBA {
+        if self.is_dark() {
+            gdk::RGBA::WHITE
+        } else {
+            over(&gdk::RGBA::new(0.0, 0.0, 0.024, 1.0), 0.8, &self.chat_bg)
+        }
     }
 
     pub(crate) fn editor_appearance(
@@ -323,28 +403,17 @@ impl ResolvedTheme {
             .replace("$hover", &control_hover_css)
             .replace("$accent", &focus_full_css);
         // The chat's `view` style would otherwise paint libadwaita's darker view color.
-        // macOS GTK's 12pt system font at 72 DPI renders 0.9em at 10.8px;
-        // 1.1em matches Linux's 13.2px chat text.
-        let chat_text = if cfg!(target_os = "macos") { 1.1 } else { 1.0 };
-        // A chat's own text size, from Primary+Plus and Primary+Minus.
-        let chat_zoom: String = CHAT_ZOOM_STEPS
-            .iter()
-            .map(|percent| {
-                format!(
-                    "#flowmux-chat.flowmux-chat-zoom-{percent} {{ font-size: {:.3}em; }}\n",
-                    chat_text * f64::from(*percent) / 100.0
-                )
-            })
-            .collect();
+        let mut chat_rules = include_str!("ui/chat_pane/chat.css").replace(
+            "$faint",
+            &format!("alpha(currentColor, {:.2})", self.chat_faint_alpha()),
+        );
+        for (token, value) in CHAT_TOKENS {
+            chat_rules = chat_rules.replace(token, value);
+        }
         let chat_css = format!(
-            "#flowmux-chat {{ background-color: {}; }}\n{}{}{chat_zoom}",
+            "#flowmux-chat {{ background-color: {}; }}\n{chat_rules}{}",
             rgba_css(&self.chat_bg),
-            include_str!("ui/chat_pane/chat.css"),
-            if cfg!(target_os = "macos") {
-                "#flowmux-chat { font-size: 1.1em; }\n"
-            } else {
-                ""
-            }
+            chat_scale_css(flowmux_config::options::CHAT_TEXT_DEFAULT, None),
         );
         // GTK uses 72 DPI on macOS and 96 DPI on Linux for point-sized sidebar text.
         let sidebar_font_scale = if cfg!(target_os = "macos") {
@@ -1171,6 +1240,37 @@ fn shift_lightness(c: &gdk::RGBA, delta: f32) -> gdk::RGBA {
     gdk::RGBA::new(f(c.red()), f(c.green()), f(c.blue()), c.alpha())
 }
 
+/// `top` drawn at `alpha` over the opaque `under`.
+fn over(top: &gdk::RGBA, alpha: f32, under: &gdk::RGBA) -> gdk::RGBA {
+    let mix = |top: f32, under: f32| top * alpha + under * (1.0 - alpha);
+    gdk::RGBA::new(
+        mix(top.red(), under.red()),
+        mix(top.green(), under.green()),
+        mix(top.blue(), under.blue()),
+        1.0,
+    )
+}
+
+// Linearize sRGB for contrast measurement; the UI's dark/light heuristic
+// above intentionally measures brightness rather than a contrast ratio.
+fn contrast_luminance(color: &gdk::RGBA) -> f64 {
+    let linear = |value: f32| {
+        let value = value as f64;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.red()) + 0.7152 * linear(color.green()) + 0.0722 * linear(color.blue())
+}
+
+fn contrast_ratio(a: &gdk::RGBA, b: &gdk::RGBA) -> f64 {
+    let a = contrast_luminance(a);
+    let b = contrast_luminance(b);
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1194,26 +1294,84 @@ mod tests {
         );
     }
 
-    // Linearize sRGB for contrast measurement; the UI's dark/light heuristic
-    // above intentionally measures brightness rather than a contrast ratio.
-    fn contrast_luminance(color: &gdk::RGBA) -> f64 {
-        let linear = |value: f32| {
-            let value = value as f64;
-            if value <= 0.04045 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
+    #[test]
+    fn chat_css_takes_its_values_from_the_tokens() {
+        let source = include_str!("ui/chat_pane/chat.css");
+        for (line, text) in source.lines().enumerate() {
+            let line = line + 1;
+            assert!(
+                !text.contains("alpha(") && !text.contains("mix("),
+                "chat.css:{line}: use a line, surface or tint token: {text}"
+            );
+            for property in ["border-radius:", "font-size:"] {
+                if let Some((_, value)) = text.split_once(property) {
+                    assert!(
+                        value.trim_start().starts_with('$'),
+                        "chat.css:{line}: use a token for {property} {text}"
+                    );
+                }
             }
-        };
-        0.2126 * linear(color.red())
-            + 0.7152 * linear(color.green())
-            + 0.0722 * linear(color.blue())
+            // An ID selector is no color: its name is not all hexadecimal digits.
+            for (at, _) in text.match_indices('#') {
+                let digits = text[at + 1..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                    .collect::<String>();
+                assert!(
+                    !matches!(digits.len(), 3 | 6 | 8)
+                        || !digits.chars().all(|c| c.is_ascii_hexdigit()),
+                    "chat.css:{line}: use a color token: {text}"
+                );
+            }
+        }
+        let css = sample_css();
+        let chat = &css[css.find("#flowmux-chat {").unwrap()..];
+        assert!(!chat.contains('$'), "a token chat.css uses has no value");
     }
 
-    fn contrast_ratio(a: &gdk::RGBA, b: &gdk::RGBA) -> f64 {
-        let a = contrast_luminance(a);
-        let b = contrast_luminance(b);
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    #[test]
+    fn chat_secondary_text_keeps_its_contrast_on_every_preset() {
+        for preset in flowmux_config::presets::PRESETS {
+            let theme =
+                ResolvedTheme::from_ghostty(&flowmux_config::presets::config(preset.id).unwrap());
+            let alpha = theme.chat_faint_alpha();
+            let faint = over(&theme.chat_text(), alpha, &theme.chat_bg);
+            let ratio = contrast_ratio(&faint, &theme.chat_bg);
+            assert!(
+                ratio >= 4.5,
+                "{}: secondary text contrast {ratio:.2} at {alpha}",
+                preset.id
+            );
+            // Never fainter than the app's dim text; f32 rounds 0.72 just under itself.
+            assert!(alpha > 0.71 && alpha <= 1.0, "{}: {alpha}", preset.id);
+        }
+    }
+
+    #[test]
+    fn chat_text_size_and_line_height_follow_the_options() {
+        let base = if cfg!(target_os = "macos") { 1.1 } else { 0.9 };
+        let usual = chat_scale_css(100, None);
+        assert!(usual.contains(&format!("#flowmux-chat {{ font-size: {base:.3}em; }}")));
+        // A chat zoomed back to 100% has the usual size.
+        assert!(usual.contains(&format!(
+            "#flowmux-chat.flowmux-chat-zoom-100 {{ font-size: {base:.3}em; }}"
+        )));
+        let large = chat_scale_css(150, Some(160));
+        assert!(large.contains(&format!(
+            "#flowmux-chat {{ font-size: {:.3}em; line-height: 1.60; }}",
+            base * 1.5
+        )));
+        assert!(large.contains(&format!(
+            "#flowmux-chat.flowmux-chat-zoom-200 {{ font-size: {:.3}em; }}",
+            base * 3.0
+        )));
+        let options = flowmux_config::options::Options {
+            chat_text_percent: 150,
+            chat_line_height_percent: Some(160),
+            ..Default::default()
+        };
+        let theme = ResolvedTheme::from_ghostty(&Default::default());
+        assert!(theme.css_for_options(&options).ends_with(&large));
     }
 
     #[test]
