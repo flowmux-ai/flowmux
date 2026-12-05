@@ -380,11 +380,24 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         let (text_width, text_height) = description.layout().pixel_size();
         assert!(description.width() + 1 >= text_width && description.height() + 1 >= text_height);
         if size == 600 {
-            narrow_cell = Some((description.width(), description.layout().line_count()));
+            narrow_cell = Some((
+                chat.root.width(),
+                description.width(),
+                description.layout().line_count(),
+            ));
         } else if size == 1300 {
-            let (width, lines) = narrow_cell.unwrap();
-            assert!(description.width() > width + 100);
-            assert!(description.layout().line_count() < lines);
+            // The window resizes only as far as the screen and its own minimum allow, so the
+            // cell is compared with the width the chat gained rather than with a fixed one.
+            let (chat_width, width, lines) = narrow_cell.unwrap();
+            let gained = chat.root.width() - chat_width;
+            assert!(
+                description.width() >= width + gained - 40,
+                "cell {} after {width}, chat gained {gained}",
+                description.width()
+            );
+            if gained > 100 {
+                assert!(description.layout().line_count() < lines);
+            }
         }
     }
     controller.window.set_default_size(width, height);
