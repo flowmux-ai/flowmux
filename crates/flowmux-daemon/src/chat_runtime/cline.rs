@@ -19,7 +19,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use super::{clip, emit, Catalog, Event, Input, Prompt, StderrTail, TextKind, Work};
+use super::{clip, emit, Catalog, Event, Input, Prompt, Question, StderrTail, TextKind, Work};
 
 /// Tools that only read the workspace or end the task, which run without asking.
 const AUTO_APPROVED: &[&str] = &[
@@ -62,7 +62,7 @@ enum Feed {
 struct Pending {
     decision: PathBuf,
     labels: Vec<String>,
-    /// A CLI question: every answer approves, and `reason` carries the choice.
+    /// A CLI question: every answer approves, and `reason` carries the answer.
     question: bool,
 }
 
@@ -127,9 +127,12 @@ pub(super) async fn run(
             Step::Input(Input::Respond {
                 id,
                 selected,
+                answers,
                 automatic,
-                ..
-            }) => chat.respond(events, &id, selected, automatic).await?,
+            }) => {
+                chat.respond(events, &id, selected, answers, automatic)
+                    .await?
+            }
             Step::Input(_) => {}
             Step::Feed(Feed::Event(event)) => emit(events, event).await?,
             Step::Feed(Feed::Prompt {
@@ -212,6 +215,8 @@ impl Chat {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            // The commands the CLI runs share its group, so stopping the turn ends them too.
+            .process_group(0)
             .kill_on_drop(true)
             .spawn()
             .context("Could not start cline")?;
@@ -245,7 +250,12 @@ impl Chat {
                 tokio::select! {
                     _ = kill_rx.recv(), if !killed => {
                         killed = true;
-                        parse.aborted |= child.start_kill().is_ok();
+                        if let Some(pid) = child.id() {
+                            unsafe {
+                                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+                            }
+                            parse.aborted = true;
+                        }
                     }
                     line = lines.next_line() => match line {
                         Ok(Some(line)) => {
@@ -312,21 +322,39 @@ impl Chat {
         events: &async_channel::Sender<Event>,
         id: &str,
         selected: usize,
+        answers: Vec<String>,
         automatic: bool,
     ) -> Result<()> {
+        let Some(question) = self.pending.get(id).map(|pending| pending.question) else {
+            return Ok(());
+        };
+        // Only a question has an answer field; what the user typed or chose goes to the CLI.
+        let answer = answers
+            .into_iter()
+            .next()
+            .filter(|answer| question && !answer.trim().is_empty());
+        if question && answer.is_none() {
+            return emit(
+                events,
+                Event::Notice("Answer every question before sending.".into()),
+            )
+            .await;
+        }
         let Some(pending) = self.pending.remove(id) else {
             return Ok(());
         };
         let label = pending.labels.get(selected).cloned().unwrap_or_default();
-        let approved = pending.question || selected == 0;
-        let reason = pending.question.then(|| label.clone());
-        write_decision(&pending.decision, approved, reason.as_deref());
+        write_decision(
+            &pending.decision,
+            question || selected == 0,
+            answer.as_deref(),
+        );
         emit(
             events,
             Event::PromptResolved {
                 id: id.into(),
                 label: super::resolved_label(&label, automatic),
-                answers: Vec::new(),
+                answers: answer.into_iter().collect(),
             },
         )
         .await
@@ -338,8 +366,9 @@ async fn watch_approvals(dir: PathBuf, feed: mpsc::Sender<Feed>) {
     let mut seen: HashSet<String> = HashSet::new();
     loop {
         tokio::time::sleep(Duration::from_millis(200)).await;
+        // The turn removes its folder when it ends.
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+            return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -426,7 +455,7 @@ fn question_prompt(request: &Value) -> (Event, Vec<String>, bool) {
     let question = input["question"]
         .as_str()
         .unwrap_or("The agent has a question.");
-    let mut labels: Vec<String> = input["options"]
+    let options: Vec<String> = input["options"]
         .as_array()
         .map(|options| {
             options
@@ -436,16 +465,22 @@ fn question_prompt(request: &Value) -> (Event, Vec<String>, bool) {
                 .collect()
         })
         .unwrap_or_default();
-    if labels.is_empty() {
-        labels.push("Continue".into());
-    }
+    // The options fill in an answer field, so an answer of the user's own can be typed too.
+    let labels = vec!["Answer".to_owned()];
     (
         Event::Prompt(Prompt {
             id: request_id(request),
-            title: clip(question, 200),
+            title: "Question from Cline".into(),
             detail: String::new(),
             choices: labels.clone(),
-            questions: Vec::new(),
+            questions: vec![Question {
+                id: String::new(),
+                title: clip(question, 1024),
+                options,
+                secret: false,
+                descriptions: Vec::new(),
+                multiple: false,
+            }],
             markdown: false,
             allow_once: None,
         }),
@@ -460,7 +495,7 @@ struct Parse {
     session: Option<String>,
     next_text: u64,
     last_kind: Option<&'static str>,
-    tools: HashMap<String, String>,
+    tools: HashMap<String, Work>,
     finish: Option<Value>,
     aborted: bool,
 }
@@ -535,9 +570,8 @@ impl Parse {
                 Some("tool") => {
                     let id = event["toolCallId"].as_str().unwrap_or("tool").to_owned();
                     let tool = event["toolName"].as_str().unwrap_or("tool");
-                    self.tools.insert(id.clone(), tool.to_owned());
-                    vec![Feed::Event(Event::Work(Work {
-                        id,
+                    let work = Work {
+                        id: id.clone(),
                         title: tool.into(),
                         detail: clip(&tool_detail(tool, &event["input"]), 512),
                         running: true,
@@ -547,27 +581,20 @@ impl Parse {
                         check: None,
                         parent: None,
                         agent: None,
-                    }))]
+                    };
+                    self.tools.insert(id, work.clone());
+                    vec![Feed::Event(Event::Work(work))]
                 }
                 _ => Vec::new(),
             },
             Some("content_end") if event["contentType"] == "tool" => {
                 let id = event["toolCallId"].as_str().unwrap_or("tool");
-                let Some(tool) = self.tools.remove(id) else {
+                // The finished row keeps what the tool ran or read.
+                let Some(mut work) = self.tools.remove(id) else {
                     return Vec::new();
                 };
-                vec![Feed::Event(Event::Work(Work {
-                    id: id.into(),
-                    title: tool,
-                    detail: String::new(),
-                    running: false,
-                    failed: false,
-                    read: false,
-                    changes: Vec::new(),
-                    check: None,
-                    parent: None,
-                    agent: None,
-                }))]
+                work.running = false;
+                vec![Feed::Event(Event::Work(work))]
             }
             Some("error") if event["recoverable"] == true => {
                 let message = event["error"].as_str().unwrap_or("A request failed.");
@@ -698,5 +725,35 @@ mod tests {
             parse.done(),
             ("Failed".to_owned(), Some("rate limited".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_finished_tool_keeps_what_it_ran() {
+        let mut parse = Parse::default();
+        parse.line(
+            r#"{"sessionId":"s","type":"agent_event","event":{"type":"content_start","contentType":"tool","toolCallId":"t1","toolName":"read_file","input":{"path":"a.rs"}}}"#,
+        );
+        let feeds = parse.line(
+            r#"{"sessionId":"s","type":"agent_event","event":{"type":"content_end","contentType":"tool","toolCallId":"t1"}}"#,
+        );
+        assert!(matches!(
+            feeds.as_slice(),
+            [Feed::Event(Event::Work(work))]
+                if !work.running && work.read && work.detail.contains("a.rs")
+        ));
+    }
+
+    #[test]
+    fn a_question_takes_a_typed_answer() {
+        let (event, labels, question) = question_prompt(&json!({
+            "requestId": "q1",
+            "input": {"question": "Which file?", "options": [{"label": "a.rs"}]}
+        }));
+        let Event::Prompt(prompt) = event else {
+            panic!("not a prompt");
+        };
+        assert!(question && labels == ["Answer"]);
+        assert_eq!(prompt.questions[0].title, "Which file?");
+        assert_eq!(prompt.questions[0].options, ["a.rs"]);
     }
 }
