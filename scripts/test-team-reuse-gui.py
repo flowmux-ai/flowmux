@@ -136,7 +136,15 @@ def main():
             fixture.wait_for(lambda: stopped(replacement_state['pid']), 'read-only worker stopped before authorized edit worker')
             unchanged_focus()
             h.pass_check('Changing edit authorization creates a replacement instead of changing the old conversation policy')
-            h.rpc(socket, 'pane_close', pane=editable['pane'])
+            final = command('followup', editable['job'], '--task-file', str(task), '--cli', args.cli)
+            final_state = finish(final)
+            closed = command('close', final['job'], '--cli', args.cli)
+            assert closed['state'] == 'closed' and closed['pane'] == editable['pane']
+            assert set(panes()) == {source}
+            fixture.wait_for(lambda: stopped(final_state['pid']), 'final provider stopped')
+            assert command('status', final['job'])['result'] == command('status', editable['job'])['result']
+            unchanged_focus()
+            h.pass_check('Final follow-up closes its worker and retains both reports and foreground focus')
 
             for activity in ('running', 'needs_input'):
                 receipt = start()

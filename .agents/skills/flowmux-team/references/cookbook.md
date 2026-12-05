@@ -49,6 +49,8 @@ Linux/macOS 설치 스크립트는 기존 wrapper를 자동 갱신합니다. 기
 이어지는 관련 요청에는 원래 job의 `followup`을 사용합니다. 자동 재사용 영수증에서는
 `job`이 이번 turn이고 `root_job`이 원래 worker입니다. 사용자 후속 메시지도 **같은 리드 대화**에 입력하세요.
 다른 Team workspace나 리드 pane에서 보낸 `followup`은 입력 전에 거부됩니다.
+결과를 확인하고 후속 요청이나 pane 확인 계획이 없으면 리드가 마지막 요청의
+`job`으로 `team.py close JOB`을 실행합니다. pane을 닫은 뒤에도 보고서를 읽을 수 있습니다.
 `wait`가 `waiting_input`(종료 코드 2)을 반환하면 `input_required`에 표시된
 worker pane에서 사용자가 승인 또는 입력을 처리한 뒤 같은 job을 다시 기다립니다.
 `input-required.json`은 이 기록을 보관하며, 작업의 최종 `blocked` 보고서와 구분됩니다.

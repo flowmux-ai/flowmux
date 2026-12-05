@@ -92,6 +92,7 @@ fn native_prompt_hooks_activate_only_installed_lead_skills() {
             assert!(context.contains("mode inline"));
             assert!(context.contains("default to the current agent"));
             assert!(context.contains("once per session"));
+            assert!(context.contains("close JOB"));
             assert!(context.contains("--fresh-session"));
             assert!(context.contains("--no-fallback"));
             assert_eq!(hook(home, agent, event, true, json!({})), empty);

@@ -233,8 +233,14 @@ For runnable multi-turn examples, expected evidence and troubleshooting, read th
 [communication cookbook](cookbook.md). The examples cover review and
 revision, missing input, and a real failing-check → correction → passing-check loop.
 
-Keep reports and artifacts for review. Completed worker panes are available for
-reuse or retirement on a later `start`; do not request a fresh pane for every task.
+After checking a worker's report, run `close JOB` as soon as its planned work is
+finished. Use the latest receipt's `job`, including for a follow-up. Keep the
+pane open for a planned correction, other reuse, or requested inspection.
+The original lead can close an idle worker with a verified completed, blocked
+or failed task report. The supervisor stops its owned processes before the
+helper closes the recorded tab and verifies the pane disappeared. The job
+directory and each turn's `result.md` remain readable. Older supervisors that
+support retirement can acknowledge closure only after a successful report.
 Infrastructure failures use the owned-pane cleanup policy above; never close
 the lead or another user's session. Restoring a launcher does not rerun its
 assignment. No automatic merge or push.

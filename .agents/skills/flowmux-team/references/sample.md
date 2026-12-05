@@ -152,4 +152,6 @@ assignment starts. Each launch diagnostic is printed on failure and saved in
 `ROLE-launch.log`, including the job path when dispatch is uncertain. Final
 status and blockers are saved in `ROLE-status.log`. Do not retry an uncertain
 launch automatically. A worker's declared completion still needs review against
-the source; it is not independent proof of correctness. Retain panes for inspection.
+the source; it is not independent proof of correctness. This transport test keeps
+both panes for visual inspection. After inspecting them, run `team.py close JOB`
+for each receipt.

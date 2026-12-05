@@ -32,6 +32,8 @@ class TeamTests(unittest.TestCase):
             for operation in (team.start, team.followup):
                 with self.assertRaisesRegex(ValueError, 'workers cannot delegate'):
                     operation(None)
+            with self.assertRaisesRegex(ValueError, 'workers cannot close'):
+                team.close(None)
 
     def setUp(self):
         clean = patch.dict(os.environ, {k: v for k, v in os.environ.items()
@@ -1257,6 +1259,39 @@ class AutomaticStartTests(unittest.TestCase):
         self.assertEqual((self.root / 'result.md').read_text(), 'original result')
         self.assertFalse(any(c[0].startswith('send-') for c in self.calls))
 
+    def test_close_requires_original_lead_latest_receipt_and_idle_pane(self):
+        self.args.job = self.state
+        with self.assertRaisesRegex(ValueError, 'managed Team job receipt'):
+            team.close(self.args)
+        self.args.job = self.root
+        for key in ('pane', 'workspace', 'socket', 'mode'):
+            with patch.dict(self.origin, {key: 'other'}), self.assertRaisesRegex(ValueError, 'original lead pane'):
+                team.close(self.args)
+        turn = Path(self.launch()['job'])
+        with self.assertRaisesRegex(ValueError, 'newer assignment'):
+            team.close(self.args)
+        self.args.job = turn
+        with self.assertRaisesRegex(ValueError, 'confirmed completed assignment'):
+            team.close(self.args)
+        team.write_json(turn / 'status.json', dict(state='completed', task_status='completed',
+                        received=True, session_id='session', transcript=str(self.transcript)))
+        with patch.dict(self.tab['agent'], activity='needs_input'), self.assertRaisesRegex(ValueError, 'needs input'):
+            team.close(self.args)
+        self.extra_tabs.append(dict(id='user-tab', kind='terminal'))
+        with self.assertRaisesRegex(ValueError, 'pane is missing or has changed'):
+            team.close(self.args)
+        self.assertFalse((self.root / 'retirement.json').exists())
+        self.assertFalse(any(c[0] == 'close-tab' for c in self.calls))
+
+    def test_close_acknowledges_repeated_receipt_without_closing_again(self):
+        self.args.job = self.root
+        receipt = dict(state='closed', job=str(self.root), pane='worker', surface='tab')
+        team.write_json(self.root / 'retirement.json', receipt)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(team.close(self.args), 0)
+        self.assertEqual(json.loads(out.getvalue()), receipt)
+        self.assertFalse(self.calls)
+
     def test_uncertain_retirement_preserves_pane_and_prevents_launch(self):
         self.args.model = 'different'
         def reject(_):
@@ -1352,9 +1387,11 @@ class ManagedTests(unittest.TestCase):
                         executable='/codex', cwd=str(self.job), cli='/flowmux')
         (self.job / 'task.txt').write_text('test')
         process = unittest.mock.Mock(pid=123)
-        for scenario in ('stopped', 'changed-session', 'busy', 'shutdown-failed', 'stream-pid-reused', 'stream-child-alive'):
+        for scenario in ('stopped', 'blocked', 'failed', 'stale-close', 'changed-session', 'busy',
+                         'shutdown-failed', 'stream-pid-reused', 'stream-child-alive'):
             with self.subTest(scenario=scenario):
                 streamed = scenario.startswith('stream-')
+                accepted = scenario in ('stopped', 'blocked', 'failed', 'stream-pid-reused')
                 manifest['agent'] = 'gemini' if streamed else 'codex'
                 process.poll.return_value = 0 if streamed else None
                 shutil.rmtree(self.job / 'attempt-1', ignore_errors=True)
@@ -1365,8 +1402,11 @@ class ManagedTests(unittest.TestCase):
                         args[4].update({123: 'original start', 456: 'owned start'})
                     request = {key: manifest[key] for key in ('generation', 'pane', 'surface')}
                     request.update(state='requested', session_id='wrong' if scenario == 'changed-session' else 'exact')
+                    outcome = scenario if scenario in ('blocked', 'failed') else 'completed'
+                    if outcome != 'completed' or scenario == 'stale-close':
+                        request['job'] = str(self.job) if scenario != 'stale-close' else 'previous job'
                     team.write_json(self.job / 'retirement.json', request)
-                    return dict(state='completed', task_status='completed', session_id='exact')
+                    return dict(state=outcome, task_status=outcome, session_id='exact')
                 with patch.dict(os.environ, FLOWMUX_PANE_ID='worker', FLOWMUX_SOCKET_PATH=manifest['socket']), \
                         patch.object(team.subprocess, 'Popen', return_value=process) as launch, \
                         patch.object(team, 'monitor_managed', side_effect=complete), \
@@ -1375,7 +1415,7 @@ class ManagedTests(unittest.TestCase):
                                      456: (123, 123, 'owned start' if scenario == 'stream-child-alive' else 'reused child', 'S')}), \
                         patch.object(team, 'idle_worker', side_effect=ValueError('busy') if scenario == 'busy' else None), \
                         patch.object(team, 'stop_owned', side_effect=RuntimeError('alive') if scenario == 'shutdown-failed' else None) as stop:
-                    if scenario in ('stopped', 'stream-pid-reused'):
+                    if accepted:
                         self.assertEqual(team.managed_worker(self.job), 0)
                         if streamed:
                             stop.assert_not_called()
@@ -1384,10 +1424,10 @@ class ManagedTests(unittest.TestCase):
                     else:
                         with self.assertRaises((ValueError, RuntimeError)):
                             team.managed_worker(self.job)
-                        if scenario in ('busy', 'changed-session'):
+                        if scenario in ('busy', 'changed-session', 'stale-close'):
                             stop.assert_not_called()
                 self.assertEqual(json.loads((self.job / 'retirement.json').read_text())['state'],
-                                 'stopped' if scenario in ('stopped', 'stream-pid-reused') else 'blocked')
+                                 'stopped' if accepted else 'blocked')
                 self.assertEqual(launch.call_args.kwargs['env']['FLOWMUX_TEAM_WORKER'], '1')
 
     def test_worker_exception_preserves_recovery_diagnostics_and_history(self):

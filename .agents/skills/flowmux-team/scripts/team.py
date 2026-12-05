@@ -19,7 +19,8 @@ import time
 import uuid
 
 
-TERMINAL = {"completed", "blocked", "failed", "timed_out"}
+TASK_OUTCOMES = ("completed", "blocked", "failed")
+TERMINAL = {*TASK_OUTCOMES, "timed_out"}
 MODEL_ROUTES = {
     "codex": {"simple": ("gpt-6-luna", "high"),
               "standard": ("gpt-6.1-sol", "medium"),
@@ -338,7 +339,7 @@ def start_locked(args, origin, jobs):
                                                          ("GEMINI_CLI_HOME", "."))}},
                 "executables": {agent: shutil.which(agent) for agent in MODEL_ROUTES},
                 "fallback_on_quota": not args.no_fallback,
-                "routes": route_plan(args), "routing_usage": usage, "generation": 1, "reuse_policy": 1,
+                "routes": route_plan(args), "routing_usage": usage, "generation": 1, "reuse_policy": 2,
                 "max_attempts": getattr(args, "max_attempts", 4),
                 "stall_timeout": getattr(args, "stall_timeout", 180)}
     if not getattr(args, "fresh_session", False):
@@ -357,7 +358,7 @@ def start_locked(args, origin, jobs):
                 continue
             if all(saved.get(key) == manifest[key] for key in ("agent", "model", "effort", "allow_edits")):
                 return followup(argparse.Namespace(**{**vars(args), "job": root}), reuse=manifest)
-            if saved.get("reuse_policy") == 1 and retired is None:
+            if saved.get("reuse_policy") in (1, 2) and retired is None:
                 retired = root
         if retired is not None:
             retire_worker(retired)
@@ -386,14 +387,19 @@ def start_locked(args, origin, jobs):
 
 
 
-def completed_worker(root, manifest):
+def completed_worker(root, manifest, closing_job=None):
     if (not manifest.get("generation") or manifest.get("timeout_policy") != "progress"
             or (root / "launch-error.json").exists() or (root / "retirement.json").exists()):
         raise ValueError("Worker is not available for automatic reuse")
     require_supervisor(root, manifest)
     turns = sorted((root / "turns").glob("[0-9]*"))
-    previous = json.loads(((turns[-1] if turns else root) / "status.json").read_text())
-    if (not isinstance(previous, dict) or previous.get("state") != "completed" or previous.get("task_status") != "completed"
+    latest = turns[-1] if turns else root
+    if closing_job is not None and closing_job != latest:
+        raise ValueError("A newer assignment exists; inspect its report before closing the worker")
+    # Older supervisors acknowledge retirement only after a successful task.
+    outcomes = TASK_OUTCOMES if closing_job is not None and manifest.get("reuse_policy") == 2 else ("completed",)
+    previous = json.loads((latest / "status.json").read_text())
+    if (not isinstance(previous, dict) or previous.get("state") not in outcomes or previous.get("task_status") != previous["state"]
             or previous.get("blocker_kind") or previous.get("worker_error") or previous.get("received") is False
             or not previous.get("session_id") or not previous.get("transcript")):
         raise ValueError("Worker has no confirmed completed assignment")
@@ -416,15 +422,22 @@ def completed_worker_tab(manifest):
         idle_worker(manifest["cli"], manifest)
 
 
-def retire_worker(root):
+def retire_worker(root, closing_job=None):
     with (root / "followup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        manifest = completed_worker(root, json.loads((root / "job.json").read_text()))
-        if manifest.get("reuse_policy") != 1:
+        path = root / "retirement.json"
+        if closing_job is not None and path.exists():
+            result = json.loads(path.read_text())
+            if result.get("state") == "closed" and result.get("job") == str(closing_job):
+                return result
+            raise ValueError(f"Retirement already requested; inspect {path}")
+        manifest = completed_worker(root, json.loads((root / "job.json").read_text()), closing_job)
+        if manifest.get("reuse_policy") not in (1, 2):
             raise ValueError("Worker helper cannot confirm retirement; no pane was changed")
         request = {key: manifest[key] for key in ("generation", "session_id", "pane", "surface")}
         request["state"] = "requested"
-        path = root / "retirement.json"
+        if closing_job is not None:
+            request["job"] = str(closing_job)
         write_json(path, request)
         deadline = time.monotonic() + 10
         while True:
@@ -432,7 +445,7 @@ def retire_worker(root):
             if result.get("state") == "stopped":
                 break
             if result.get("state") != "requested" or time.monotonic() >= deadline:
-                raise RuntimeError(f"Retirement unconfirmed; inspect {root}. No replacement started")
+                raise RuntimeError(f"Retirement unconfirmed; inspect {path}")
             time.sleep(.1)
         # The supervisor proves shutdown using its existing owned process tree.
         with (root / "worker.lock").open("a") as owner:
@@ -449,8 +462,29 @@ def retire_worker(root):
             flowmux(manifest["cli"], manifest["socket"], "close-tab", manifest["surface"], "--pane", manifest["pane"])
             tree = flowmux(manifest["cli"], manifest["socket"], "tree")["tree"]["workspaces"]
             if any(p["id"] == manifest["pane"] for w in tree for p in w["panes"]):
-                raise RuntimeError("Retired pane did not close; no replacement started")
-            write_json(path, {**request, "state": "closed"})
+                raise RuntimeError("Retired pane did not close; inspect the recorded pane")
+            result = {**request, "state": "closed"}
+            write_json(path, result)
+            return result
+
+
+def require_original_lead(args, manifest):
+    origin = context(args)
+    if (origin["socket"], origin["workspace"], origin["pane"], origin["mode"]) != (
+            manifest["socket"], manifest["workspace"], manifest["source_pane"], "team"):
+        raise ValueError("Run this command from the original lead pane and Team workspace")
+
+
+def close(args):
+    if os.environ.get("FLOWMUX_TEAM_WORKER"):
+        raise ValueError("Team workers cannot close worker panes")
+    manifest = json.loads((args.job / "job.json").read_text())
+    root = Path(manifest.get("root_job", args.job)).resolve()
+    if root.parent != (state_directory() / "team-jobs").resolve():
+        raise ValueError("Close requires a managed Team job receipt")
+    require_original_lead(args, json.loads((root / "job.json").read_text()))
+    print(json.dumps(retire_worker(root, closing_job=args.job)))
+    return 0
 
 
 def write_launcher(job, manifest, generation):
@@ -541,7 +575,7 @@ def task_report(answer):
     except ValueError as error:
         raise ValueError("Final answer must be a JSON task report; inspect agent logs") from error
     if (not isinstance(value, dict)
-            or value.get("task_status") not in ("completed", "blocked", "failed")
+            or value.get("task_status") not in TASK_OUTCOMES
             or not isinstance(value.get("report"), str)
             or not value["report"].strip()):
         raise ValueError("Final answer needs task_status (completed/blocked/failed) and a nonempty report")
@@ -730,10 +764,7 @@ def followup(args, *, reuse=None):
         manifest = json.loads((root / "job.json").read_text())
         if (root / "retirement.json").exists():
             raise ValueError("Worker retirement already requested; no follow-up sent")
-        origin = context(args)
-        if (origin["socket"], origin["workspace"], origin["pane"], origin["mode"]) != (
-                manifest["socket"], manifest["workspace"], manifest["source_pane"], "team"):
-            raise ValueError("Followup must come from the original lead pane and Team workspace; no input sent")
+        require_original_lead(args, manifest)
         require_supervisor(root, manifest)
         if reuse is not None:
             manifest = completed_worker(root, manifest)
@@ -1406,8 +1437,10 @@ def managed_worker(job):
             if retirement.exists():
                 request = json.loads(retirement.read_text())
                 try:
-                    if (request.get("state") != "requested" or state.get("state") != "completed"
-                            or state.get("task_status") != "completed" or state.get("blocker_kind")
+                    outcomes = TASK_OUTCOMES if "job" in request else ("completed",)
+                    if (request.get("state") != "requested" or state.get("state") not in outcomes
+                            or state.get("task_status") != state["state"] or state.get("blocker_kind")
+                            or ("job" in request and request["job"] != str(assignment))
                             or any(request.get(key) != manifest.get(key) for key in
                                    ("generation", "session_id", "pane", "surface"))):
                         raise ValueError("Retirement assignment or identity changed")
@@ -1571,7 +1604,9 @@ def main():
     launch.add_argument("--task-file", type=Path, required=True)
     launch.add_argument("--cwd", type=Path, required=True)
     probe = commands.add_parser("context", help="Resolve the lead and select inline or Team execution")
-    for command in (launch, probe):
+    retire = commands.add_parser("close", help="Close an idle worker after its last planned assignment")
+    retire.add_argument("job", type=lambda value: Path(value).resolve(), help="Job from the latest assignment receipt")
+    for command in (launch, probe, retire):
         command.add_argument("--socket", help="Origin window when launched outside a pane")
         command.add_argument("--pane", help="Origin pane when launched outside a pane")
         command.add_argument("--cli", default=os.environ.get("FLOWMUX_BUNDLED_CLI_PATH", "flowmux"))
@@ -1611,6 +1646,8 @@ def main():
             return start(args)
         if args.command == "followup":
             return followup(args)
+        if args.command == "close":
+            return close(args)
         if args.command == "_worker":
             return worker(args.job, args.generation)
         if args.command == "_recover":

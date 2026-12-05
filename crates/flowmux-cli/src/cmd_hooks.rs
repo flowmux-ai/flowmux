@@ -56,6 +56,7 @@ fn team_lead_context_at(skill: &std::path::Path) -> Option<String> {
          Use its exact session binding, never infer the workspace from cwd or focus. \
          In mode team, default to the current agent; delegate only for useful independent parallel work, justified independent review, or explicit user requests. \
          Task size or workspace type alone does not justify workers. Use this skill's start/followup in visible panes and verify results. \
+         After checking a worker's report, use close JOB with its latest receipt when no follow-up or inspection is planned. \
          Preserve user constraints in assignments. Use --fresh-session for independent review, followup for related corrections, and --no-fallback when a specific or different provider is required. \
          Do not silently replace Flowmux workers with native Agent/subagents. In mode inline, work in the current agent without workers. \
          If assigned a FLOWMUX_TEAM_JOB, complete only that assignment and never delegate. \

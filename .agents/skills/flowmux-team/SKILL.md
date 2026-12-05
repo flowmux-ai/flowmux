@@ -144,6 +144,19 @@ also require their native final result and successful process exit. Screen text,
 tool output and Stop notifications alone are not completion. Inspect `result.md`,
 relevant files and checks before accepting the report.
 
+After verifying each response, keep the idle pane only for a planned follow-up
+or a user-requested inspection. Otherwise, **close it now** from the original
+lead using the latest receipt's `job`, then continue with the saved report:
+
+```bash
+python3 /path/to/flowmux-team/scripts/team.py close /latest/assignment/job
+```
+
+Apply the same rule after the last follow-up or when a planned follow-up is
+dropped. The helper confirms closure and preserves the reports. If the final
+report arrives before the idle hook, close after the worker becomes idle.
+Inspect uncertain shutdown or closure using the recorded retirement receipt.
+
 A valid `failed` or `blocked` task report needs lead judgment. Inspect evidence,
 then send a corrected assignment to the same idle session when useful. A malformed
 report stays failed with its raw answer; do not loosen parsing or automatically

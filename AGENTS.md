@@ -65,7 +65,9 @@ session lookup decides Team versus ordinary workspace; never guess from cwd or
 focus. In Team mode, default to the current agent. Delegate through the skill only
 for useful independent parallel work, justified independent review, or explicit
 user requests. Size and workspace type alone do not justify workers. Preserve user
-constraints in each assignment; verify the result. Independent review requires
+constraints in each assignment; verify the result. Close an idle worker with
+`team.py close JOB` using its latest receipt when no follow-up or inspection is planned.
+Independent review requires
 `--fresh-session`; related corrections use `followup`. Use `--no-fallback` when a
 specific or different provider is required. Ordinary workspaces stay inline.
 Do not substitute native subagents for Team panes. Assigned Team workers complete

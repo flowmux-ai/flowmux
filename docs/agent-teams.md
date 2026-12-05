@@ -63,7 +63,10 @@ reports fail closed. Reports, session/transcript IDs and pane receipts stay in
 the private job directory. Workers run in YOLO mode; read-only assignments are
 prompt instructions rather than sandbox/tool restrictions.
 
-The interactive agent stays open after completing its turn. `team.py followup
+After checking each report, the lead closes the idle worker with `team.py close JOB`
+unless it has a planned follow-up or the user wants to inspect the pane. Use the
+latest assignment's job path. Closing the pane preserves the saved reports.
+For a planned follow-up, `team.py followup
 JOB --task-file FILE` sends another assignment to the same idle worker and returns
 a separate turn job for `status`/`wait`. The original job records only its initial
 turn; subsequent immutable reports live in `turns/0001`, `turns/0002`, etc.
