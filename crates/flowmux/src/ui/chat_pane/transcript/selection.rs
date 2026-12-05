@@ -286,7 +286,9 @@ pub(super) fn attach(
         if matches!(key, gdk::Key::q | gdk::Key::Q)
             && modifiers == copy_modifier | gdk::ModifierType::SHIFT_MASK
         {
-            return match selected_text(&quoting.0) {
+            let scroller = keys.widget().and_downcast::<gtk::ScrolledWindow>();
+            let text = selected_text(&quoting.0).or_else(|| label_selection(scroller.as_ref()?));
+            return match text {
                 Some(text) => {
                     (quoting.1.borrow())(&text);
                     glib::Propagation::Stop
@@ -327,19 +329,7 @@ pub(super) fn attach(
     let quoting = quoted.clone();
     let target = scroller.downgrade();
     action.connect_activate(move |_, _| {
-        // A label's own selection, such as from a double-click, when nothing else is selected.
-        let text = selected_text(&quoting).or_else(|| {
-            let focus = target.upgrade()?.root()?.focus()?;
-            let label = focus.downcast_ref::<gtk::Label>()?;
-            let (start, end) = label.selection_bounds()?;
-            let text: String = label
-                .text()
-                .chars()
-                .skip(start.min(end) as usize)
-                .take(start.abs_diff(end) as usize)
-                .collect();
-            Some(text).filter(|text| !text.trim().is_empty())
-        });
+        let text = selected_text(&quoting).or_else(|| label_selection(&target.upgrade()?));
         if let Some(text) = text {
             (quote.borrow())(&text);
         }
@@ -365,8 +355,19 @@ pub(super) fn attach(
     let held = quoted;
     let copying = copy_action.clone();
     let quoting = quote_action.clone();
+    // The actions also serve the Copy and Quote shortcuts, so they are off only while the
+    // menu shows that nothing is selected.
+    let (copying_again, quoting_again) = (copy_action, quote_action);
+    popover.connect_closed(move |_| {
+        copying_again.set_enabled(true);
+        quoting_again.set_enabled(true);
+    });
+    let target = scroller.downgrade();
     click.connect_pressed(move |click, _, x, y| {
-        let selected = selected_text(&held).is_some();
+        let selected = selected_text(&held).is_some()
+            || target
+                .upgrade()
+                .is_some_and(|scroller| label_selection(&scroller).is_some());
         copying.set_enabled(selected);
         quoting.set_enabled(selected);
         click.set_state(gtk::EventSequenceState::Claimed);
@@ -374,6 +375,20 @@ pub(super) fn attach(
         popover.popup();
     });
     scroller.add_controller(click);
+}
+
+/// The focused label's own selection, such as from a double-click.
+fn label_selection(scroller: &gtk::ScrolledWindow) -> Option<String> {
+    let focus = scroller.root()?.focus()?;
+    let label = focus.downcast_ref::<gtk::Label>()?;
+    let (start, end) = label.selection_bounds()?;
+    let text: String = label
+        .text()
+        .chars()
+        .skip(start.min(end) as usize)
+        .take(start.abs_diff(end) as usize)
+        .collect();
+    Some(text).filter(|text| !text.trim().is_empty())
 }
 
 fn selected_text(selection: &RefCell<Option<Selection>>) -> Option<String> {

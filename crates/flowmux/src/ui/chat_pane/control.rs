@@ -141,7 +141,16 @@ impl ChatPane {
             return Err("The message is too long. Limit messages to 128 KiB.".into());
         }
         if !ui.ready.get() {
-            return Err(format!("The chat is {}, not ready.", self.control_state()));
+            let state = self.control_state();
+            if state != "offline" {
+                return Err(format!("The chat is {state}, not ready."));
+            }
+            // An offline chat connects, as its Send button would; the message is sent again.
+            self.resume();
+            return Err(
+                "The chat was offline and is connecting; send again when its state is ready."
+                    .into(),
+            );
         }
         let mut settings = ui.draft_settings();
         settings.confirmed_access |= settings.access.is_some()

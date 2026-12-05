@@ -684,7 +684,13 @@ fn chat_directory(text: &str, initial: Option<&std::path::Path>) -> Option<PathB
         return initial.is_dir().then(|| initial.to_path_buf());
     }
     let path = std::path::Path::new(text);
-    let path = if path.is_absolute() {
+    let home = text
+        .strip_prefix('~')
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        .zip(std::env::var_os("HOME"));
+    let path = if let Some((rest, home)) = home {
+        PathBuf::from(home).join(rest.trim_start_matches('/'))
+    } else if path.is_absolute() {
         path.to_path_buf()
     } else if !text.is_empty() {
         initial?.join(path)
@@ -709,6 +715,12 @@ mod tests {
         );
         assert_eq!(chat_directory("missing", Some(root.path())), None);
         assert_eq!(chat_directory("", Some(root.path())), None);
+        // A leading tilde is the home folder, not a folder of that name in the pane's.
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        assert_eq!(
+            chat_directory("~", Some(root.path())),
+            home.and_then(|home| home.canonicalize().ok())
+        );
     }
 
     #[test]

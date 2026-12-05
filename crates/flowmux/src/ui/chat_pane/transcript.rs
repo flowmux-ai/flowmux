@@ -437,6 +437,9 @@ mod file_line_tests {
 
 const COPY_ICON: &str = "edit-copy-symbolic";
 
+/// Names the hidden whole text of a folded message; its button follows it.
+const FOLDED: &str = "flowmux-chat-folded-text";
+
 fn copy_button(action: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(COPY_ICON);
     button.set_tooltip_text(Some(action));
@@ -462,6 +465,11 @@ fn bubble(text: &str, base: &std::path::Path) -> gtk::Box {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         body.append(&markdown::message(&preview, base));
         column.append(&body);
+        // Find reads the whole message here, to open a folded one that holds its words.
+        let whole = gtk::Label::new(Some(text));
+        whole.set_widget_name(FOLDED);
+        whole.set_visible(false);
+        column.append(&whole);
         let more = gtk::Button::with_label("Show full message");
         more.add_css_class("flat");
         more.set_halign(gtk::Align::Start);

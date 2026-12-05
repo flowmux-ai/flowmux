@@ -2488,6 +2488,27 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .expect("Show full message")
         .emit_clicked();
     assert!(shown("Long prompt line 20"));
+    // Find opens a folded message that holds its words past the part shown.
+    find_button(chat.root.upcast_ref(), "Show less")
+        .expect("Show less")
+        .emit_clicked();
+    assert!(!shown("Long prompt line 20"));
+    assert!(chat.find_for_test());
+    let entry = find(chat.root.upcast_ref(), &|widget| {
+        widget
+            .downcast_ref::<gtk::SearchEntry>()
+            .is_some_and(|entry| {
+                entry.placeholder_text().as_deref() == Some("Find in conversation")
+            })
+    })
+    .and_downcast::<gtk::SearchEntry>()
+    .expect("find entry");
+    entry.set_text("prompt line 20");
+    wait_until("find opened the folded message", || {
+        shown("Long prompt line 20")
+    })
+    .await;
+    entry.emit_by_name::<()>("stop-search", &[]);
     assert!(find_button(chat.root.upcast_ref(), "Show less").is_some());
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
         skipped: 0,
@@ -3017,10 +3038,20 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .keys()
         .copied()
         .collect();
+    // An agent that cannot chat on this machine opens no tab.
     controller
         .dispatch(GtkCommand::HandOffChat {
             pane,
-            agent: Provider::Gemini.name().into(),
+            agent: Provider::Cline.name().into(),
+            cwd: root.to_path_buf(),
+            draft: "Continue this conversation, which I had with Claude.".into(),
+        })
+        .await;
+    assert_eq!(controller.pane_registry.borrow().chats.len(), before.len());
+    controller
+        .dispatch(GtkCommand::HandOffChat {
+            pane,
+            agent: Provider::OpenCode.name().into(),
             cwd: root.to_path_buf(),
             draft: "Continue this conversation, which I had with Claude.".into(),
         })

@@ -924,8 +924,23 @@ impl WindowController {
                 cwd,
                 draft,
             } => {
+                // The dialog lists every agent; one that cannot chat here opens no tab.
+                let installed = match (
+                    flowmux_daemon::chat_runtime::Provider::parse(&agent),
+                    self.tokio_handle.as_ref(),
+                ) {
+                    (Some(provider), Some(runtime)) => {
+                        self.chat_availability.supports(runtime, provider).await
+                    }
+                    _ => false,
+                };
+                if !installed {
+                    self.clipboard_toast.show_with_message(&format!(
+                        "{agent} is not installed or does not support chat on this machine."
+                    ));
+                }
                 // The new chat connects with its agent's defaults; the draft waits for review.
-                if let Some(chat) = self.add_chat_surface(pane, agent, cwd, None).await {
+                else if let Some(chat) = self.add_chat_surface(pane, agent, cwd, None).await {
                     chat.resume();
                     chat.carry_over(crate::ui::pane_terminal::Carried {
                         queue: Vec::new(),

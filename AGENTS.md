@@ -242,7 +242,8 @@ flowmux chat stop|end --surface $CHAT            # stop the turn / end the agent
 ```
 
 `chat send` never confirms elevated access for the user and never touches the
-draft. A chat agent has no pane variables; `identify` resolves its
+draft. Sent to an offline chat, it starts the chat's connection and fails; send
+again once `chat status` reports `ready`. A chat agent has no pane variables; `identify` resolves its
 `FLOWMUX_CHAT_ID` to the tab that shows it.
 
 The `send-keys` + `read-screen` pair is the core terminal loop: launch

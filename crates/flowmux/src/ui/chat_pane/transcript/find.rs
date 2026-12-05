@@ -211,6 +211,7 @@ impl Find {
         if let Some(index) = earliest {
             view.reveal(index);
         }
+        unfold(view.history.upcast_ref(), &query);
         let matches = self.collect(&view);
         // The first match from where the reader is.
         let top = view.scroller.vadjustment().value();
@@ -259,11 +260,21 @@ impl Find {
                 .collect();
             paint(widget, &ranges);
         }
-        let Some(y) = matches
-            .get(current)
-            .filter(|_| scroll)
-            .and_then(|found| y_of(view, found))
-        else {
+        let Some(found) = matches.get(current).filter(|_| scroll) else {
+            return;
+        };
+        // A long code block scrolls inside its own frame; bring the match's line into it.
+        if let Some(text) = found.0.downcast_ref::<gtk::TextView>() {
+            let place = text.iter_location(&text.buffer().iter_at_offset(found.1));
+            if let Some(inner) = text.vadjustment() {
+                let top = f64::from(place.y()) - inner.page_size() / 3.0;
+                inner.set_value(top.clamp(
+                    inner.lower(),
+                    (inner.upper() - inner.page_size()).max(inner.lower()),
+                ));
+            }
+        }
+        let Some(y) = y_of(view, found) else {
             return;
         };
         let adjustment = view.scroller.vadjustment();
@@ -285,6 +296,35 @@ impl Find {
             }
         }
         self.count.set_label("");
+    }
+}
+
+/// Opens the user's long messages that hold more of the words than the part they show.
+fn unfold(widget: &gtk::Widget, query: &[char]) {
+    if widget.widget_name() == super::FOLDED {
+        let whole = widget.downcast_ref::<gtk::Label>().map(gtk::Label::text);
+        let button = widget.next_sibling().and_downcast::<gtk::Button>();
+        if let (Some(whole), Some(button)) = (whole, button) {
+            let mut leaves = Vec::new();
+            if let Some(body) = widget.prev_sibling() {
+                selection::collect(&body, &mut leaves);
+            }
+            let shown: usize = leaves
+                .iter()
+                .map(|leaf| occurrences(&leaf_text(leaf), query).len())
+                .sum();
+            if button.label().as_deref() == Some("Show full message")
+                && occurrences(&whole, query).len() > shown
+            {
+                button.emit_clicked();
+            }
+        }
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        unfold(&widget, query);
+        child = widget.next_sibling();
     }
 }
 

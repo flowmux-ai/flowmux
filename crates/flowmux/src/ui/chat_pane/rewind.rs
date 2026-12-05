@@ -35,15 +35,17 @@ pub(super) fn plan(records: Vec<Record>, turn: usize, prompt: &str) -> Option<Pl
         text: prompt.clone(),
         images: images.clone(),
     };
+    // A turn without a checkpoint, such as a command or one stopped before any answer, added
+    // nothing to go back to; the one before it holds the place.
     let at = records[..cut].iter().rev().find_map(|record| match record {
-        Record::Finished { checkpoint, .. } => Some(checkpoint.clone()),
+        Record::Finished { checkpoint, .. } => checkpoint.clone(),
         _ => None,
     });
     let mut records = records;
     records.truncate(cut);
     Some(Plan {
         records,
-        at: at.flatten(),
+        at,
         prompt,
         files_from,
     })
@@ -152,6 +154,8 @@ mod tests {
         assert_eq!(shifted.prompt.text, "Refused");
         assert_eq!(shifted.records.len(), 5);
         assert!(shifted.files_from.is_none());
+        // A turn that saved no checkpoint leaves the place of the one before it.
+        assert_eq!(shifted.at.as_deref(), Some("m2"));
 
         let fork = fork_plan(records_for_fork(), 1, "Second").unwrap();
         // Through the second turn, ending where it did.

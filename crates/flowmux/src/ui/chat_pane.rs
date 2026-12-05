@@ -528,7 +528,7 @@ impl ChatPane {
         let effort = Choices::new("Reasoning intensity");
         let speed = Choices::new("Speed");
         let plan = gtk::ToggleButton::with_label("Plan");
-        plan.set_tooltip_text(Some("Prepare a plan with read-only access for this turn"));
+        plan.set_tooltip_text(Some("Prepare plans with read-only access until turned off"));
         let options = gtk::Box::new(gtk::Orientation::Vertical, 6);
         options.set_margin_start(6);
         options.set_margin_end(6);
@@ -616,6 +616,9 @@ impl ChatPane {
         send.add_css_class("suggested-action");
         send.add_css_class("pill");
         send.set_valign(gtk::Align::Center);
+        // A clicked button would keep the focus: typing would go nowhere, and Enter would press
+        // it again as Stop once the turn starts.
+        send.set_focus_on_click(false);
         controls.append(&details);
         let context = context::ContextGauge::new();
         controls.append(&context.root);
@@ -883,7 +886,7 @@ impl ChatPane {
                         let _ = ui.submit(transcript::continue_message(), settings, false);
                     });
                 } else {
-                    ui.show_notice("The usage limit has reset. Continue when the chat is free.");
+                    ui.show_info("The usage limit has reset. Continue when the chat is free.");
                 }
             });
             ui.cancel_continue();
@@ -1101,7 +1104,7 @@ impl ChatPane {
             match id {
                 Some(id) => {
                     button.clipboard().set_text(&id);
-                    ui.show_notice("Copied the session ID.");
+                    ui.show_info("Copied the session ID.");
                 }
                 None => ui.show_notice("This chat has no agent session yet."),
             }
@@ -1167,10 +1170,14 @@ impl ChatPane {
                     let Some(ui) = weak.upgrade() else { return };
                     // A browser's copied image lists only its web address next to the image.
                     let local = files.iter().any(|file| file.path().is_some());
-                    let images: Vec<_> = files.into_iter().filter(pastes::is_image_file).collect();
+                    let (images, others): (Vec<_>, Vec<_>) =
+                        files.into_iter().partition(pastes::is_image_file);
                     if !images.is_empty() {
                         ui.attach_image_files(images);
-                    } else if !local && formats.contains_type(gtk::gdk::Texture::static_type()) {
+                    } else if local {
+                        // A copied file is mentioned, as a dropped or attached one is.
+                        ui.attach_files(others);
+                    } else if formats.contains_type(gtk::gdk::Texture::static_type()) {
                         ui.attach_images(1, move |budget| async move {
                             vec![pastes::read_image(&clipboard, budget).await]
                         });
@@ -1968,7 +1975,7 @@ impl ChatUi {
                 return;
             }
             if restored_queue {
-                ui.show_notice(
+                ui.show_info(
                     "Messages queued before Flowmux closed are paused; send them from the queue.",
                 );
             }
@@ -1979,7 +1986,7 @@ impl ChatUi {
     fn load_earlier(self: &Rc<Self>, all: bool) {
         // A running turn's rows are not all saved yet; rebuilding now would lose them.
         if self.busy.get() {
-            self.show_notice("Earlier messages load once the turn ends.");
+            self.show_info("Earlier messages load once the turn ends.");
             return;
         }
         if self.loading_earlier.replace(true) {
@@ -2027,7 +2034,7 @@ impl ChatUi {
                     }
                     ui.transcript.show_before_last(shown);
                 }
-                Ok(Ok(_)) => ui.show_notice("Earlier messages load once the turn ends."),
+                Ok(Ok(_)) => ui.show_info("Earlier messages load once the turn ends."),
                 _ => ui.show_notice("Could not load earlier messages."),
             }
         });
@@ -2854,6 +2861,11 @@ impl ChatUi {
             .drain(..)
             .map(|entry| (entry.message, entry.settings, entry.external))
             .collect();
+        // The draft and the queue go on in the new conversation; this one keeps no copy.
+        if let Some(save) = self.draft_save.take() {
+            save.remove();
+        }
+        drafts::save(self.history_id, &drafts::Draft::default());
         let restart = super::pane_terminal::ChatRestart {
             pane: self.pane.get(),
             history: self.history_id,
@@ -3128,8 +3140,15 @@ impl ChatUi {
     }
 
     fn show_notice(&self, message: &str) {
+        self.notice.add_css_class("error");
         self.notice.set_label(message);
         self.notice.set_visible(!message.is_empty());
+    }
+
+    /// A notice that reports no problem.
+    fn show_info(&self, message: &str) {
+        self.show_notice(message);
+        self.notice.remove_css_class("error");
     }
 
     /// Once a fork's copy has its own session `native_id`, records in Session Flow that it was
@@ -3356,7 +3375,7 @@ impl ChatUi {
                 .iter()
                 .map(|peer| format!("@{}", peer.name))
                 .collect();
-            self.show_notice(&format!("Sending to {}…", names.join(", ")));
+            self.show_info(&format!("Sending to {}…", names.join(", ")));
             for peer in mentioned {
                 let Some(sent) = (self.send_to_peer_cb)(peer.surface, prompt.clone()) else {
                     self.show_notice("Could not reach the window to send the message.");
@@ -3369,16 +3388,19 @@ impl ChatUi {
                         .await
                         .unwrap_or_else(|_| Err("The window did not answer.".into()));
                     if let Some(ui) = weak.upgrade() {
-                        ui.show_notice(&match result {
-                            Ok(()) => format!("Sent to @{}.", peer.name),
+                        match result {
+                            Ok(()) => ui.show_info(&format!("Sent to @{}.", peer.name)),
                             Err(error) => {
                                 // An undelivered message returns to an empty composer.
                                 if ui.message().text.trim().is_empty() {
                                     ui.set_message(&message);
                                 }
-                                format!("Could not send to @{}: {error}", peer.name)
+                                ui.show_notice(&format!(
+                                    "Could not send to @{}: {error}",
+                                    peer.name
+                                ));
                             }
-                        });
+                        }
                     }
                 });
             }
@@ -3614,7 +3636,7 @@ impl ChatUi {
             if reason == STEER_PENDING {
                 self.steer_next.set(Some(id));
             }
-            self.show_notice(reason);
+            self.show_info(reason);
             self.refresh_queue();
         } else {
             let message = self.queue.borrow()[index].message.clone();
@@ -3798,12 +3820,12 @@ impl ChatUi {
                 )
             } else if self.busy.get() {
                 (
-                    "go-up-symbolic",
+                    "go-next-symbolic",
                     "Send next",
                     "Send next · Goes first when the running turn ends",
                 )
             } else {
-                ("go-up-symbolic", "Send now", "Send now")
+                ("mail-send-symbolic", "Send now", "Send now")
             };
             let now = gtk::Button::from_icon_name(icon);
             now.add_css_class("flat");
@@ -3919,7 +3941,7 @@ impl ChatUi {
         *self.after_end.borrow_mut() = Some(Box::new(move || {
             (launch.borrow_mut())(pane, agent.name().into(), cwd, id);
         }));
-        self.show_notice("Ending the chat's session, then continuing in a terminal…");
+        self.show_info("Ending the chat's session, then continuing in a terminal…");
     }
 
     /// Steps this chat's text size up or down, or with zero back to its usual size.
@@ -4040,7 +4062,11 @@ impl ChatUi {
                 // Attaching again keeps what the user chose since; a new connection restores
                 // the chat's last settings.
                 if !self.ready.get() {
-                    self.startup_settings.borrow_mut().get_or_insert(settings);
+                    // A plan turn's read-only access is not the chat's selection.
+                    let access = settings.access.filter(|_| !settings.plan);
+                    self.startup_settings
+                        .borrow_mut()
+                        .get_or_insert(Settings { access, ..settings });
                 }
                 self.resume_pending.set(false);
                 self.busy.set(busy);
