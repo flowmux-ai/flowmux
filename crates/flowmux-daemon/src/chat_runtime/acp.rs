@@ -45,8 +45,12 @@ pub(super) async fn boot(
         result
     };
     update_options(session, provider, &result["configOptions"]);
-    if let Some(update) = wire.commands.take() {
-        update_commands(session, &update);
+    if let Some(frame) = wire.commands.take().filter(|frame| {
+        frame["params"]["sessionId"]
+            .as_str()
+            .is_none_or(|id| id == session.key)
+    }) {
+        update_commands(session, &frame["params"]["update"]);
     }
     if session.model_option.is_none() {
         session.catalog.models = legacy_menu(

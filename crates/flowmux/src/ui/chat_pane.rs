@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use flowmux_core::{AgentActivity, AgentPresence, PaneId, SurfaceId};
-use flowmux_state::chat_history::{self, History};
+use flowmux_state::chat_history;
 use gtk::glib;
 
 use super::chat_runtime::{
@@ -217,7 +217,10 @@ fn hand_off_text(records: &[chat_history::Record], from: &str) -> Option<String>
 }
 
 /// The question of a `/side` or `/btw` message, asked beside the conversation.
-fn side_question(message: &Message) -> Option<Message> {
+fn side_question(provider: Option<Provider>, message: &Message) -> Option<Message> {
+    if !matches!(provider, Some(Provider::Claude | Provider::Codex)) {
+        return None;
+    }
     let (name, question) = commands::parse(&message.text)?;
     (matches!(name, "side" | "btw") && !question.trim().is_empty()).then(|| Message {
         text: question.trim().to_owned(),
@@ -304,6 +307,8 @@ struct ChatUi {
     loading_history: Cell<bool>,
     /// Earlier turns are being read from the saved history.
     loading_earlier: Cell<bool>,
+    /// A transcript event arrived during the disk read, so its result may be stale.
+    earlier_changed: Cell<bool>,
     resume_pending: Cell<bool>,
     startup_settings: RefCell<Option<Settings>>,
     native_id: RefCell<Option<String>>,
@@ -504,7 +509,7 @@ impl ChatPane {
         });
         let compose = gtk::Overlay::new();
         compose.set_child(Some(&editor));
-        let placeholder = label("Message…");
+        let placeholder = label("Message…   / for commands");
         placeholder.add_css_class("dim-label");
         placeholder.set_halign(gtk::Align::Start);
         placeholder.set_valign(gtk::Align::Start);
@@ -630,7 +635,6 @@ impl ChatPane {
         dictate.set_visible(false);
         controls.append(&dictate);
         let working = gtk::Spinner::new();
-        working.set_tooltip_text(Some("Working"));
         working.set_valign(gtk::Align::Center);
         working.set_visible(false);
         controls.append(&working);
@@ -665,6 +669,7 @@ impl ChatPane {
             history_id,
             loading_history: Cell::new(true),
             loading_earlier: Cell::new(false),
+            earlier_changed: Cell::new(false),
             resume_pending: Cell::new(false),
             startup_settings: RefCell::new(None),
             native_id: RefCell::new(None),
@@ -1270,10 +1275,11 @@ impl ChatPane {
         keys.connect_key_pressed(move |keys, key, _, modifiers| {
             use gtk::gdk::{Key, ModifierType as Mod};
             ime_enter.borrow_mut().take();
-            if let Some(ui) = weak
-                .upgrade()
-                .filter(|ui| !preedit.get() && ui.menu.is_open())
-            {
+            if let Some(ui) = weak.upgrade().filter(|ui| {
+                !preedit.get()
+                    && ui.menu.is_open()
+                    && (key == Key::Escape || ui.menu.selected().is_some())
+            }) {
                 let plain =
                     !modifiers.intersects(Mod::SHIFT_MASK | Mod::ALT_MASK | Mod::CONTROL_MASK);
                 match key {
@@ -1861,13 +1867,16 @@ impl ChatUi {
         let id = self.history_id;
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let history = gtk::gio::spawn_blocking(move || {
-                chat_history::Store::existing()?
-                    .map_or(Ok(chat_history::Tail::default()), |store| {
+            let (history, draft) = gtk::gio::spawn_blocking(move || {
+                let history = chat_history::Store::existing().and_then(|store| {
+                    store.map_or(Ok(chat_history::Tail::default()), |store| {
                         store.load_tail(id, None, chat_history::LOADED_TURNS)
                     })
+                });
+                (history.ok(), drafts::load(id))
             })
-            .await;
+            .await
+            .unwrap_or_default();
             let Some(ui) = weak
                 .upgrade()
                 .filter(|ui| ui.loading_history.replace(false))
@@ -1876,7 +1885,7 @@ impl ChatUi {
             };
             ui.status.set_label("Ready to connect");
             let mut restored_queue = false;
-            if let Some(draft) = drafts::load(id) {
+            if let Some(draft) = draft {
                 // A chat that replaced this one may have carried its draft and queue in.
                 if !ui.has_draft() {
                     ui.restore_composed(Composed {
@@ -1906,27 +1915,25 @@ impl ChatUi {
                     restored_queue = true;
                 }
             }
-            let loaded = match history {
-                Ok(Ok(chat_history::Tail {
-                    history: History { records, native_id },
-                    skipped,
-                    skipped_spent,
-                })) => {
-                    *ui.native_id.borrow_mut() = native_id;
-                    ui.transcript
-                        .replay_tail(records, None, skipped, spent_totals(&skipped_spent));
-                    true
-                }
-                _ => false,
-            };
-            // A restored chat starts its agent too, so its models and settings load
-            // before the first message.
+            if let Some(tail) = &history {
+                ui.native_id.replace(tail.history.native_id.clone());
+            }
+            // Let the Host reconnect while GTK draws the saved turns. Its events are
+            // handled on this main context after the saved transcript is in place.
             ui.resume_pending.set(false);
             ui.connect();
-            // After `connect`, which clears the notice as it starts.
-            if !loaded {
+            if let Some(tail) = history {
+                ui.transcript.replay_tail(
+                    tail.history.records,
+                    None,
+                    tail.skipped,
+                    spent_totals(&tail.skipped_spent),
+                );
+            } else {
                 ui.show_notice("Could not load saved chat history.");
-            } else if restored_queue {
+                return;
+            }
+            if restored_queue {
                 ui.show_notice(
                     "Messages queued before Flowmux closed are paused; send them from the queue.",
                 );
@@ -1944,6 +1951,8 @@ impl ChatUi {
         if self.loading_earlier.replace(true) {
             return;
         }
+        self.earlier_changed.set(false);
+        self.update_progress();
         let shown = self.transcript.turn_count() - self.transcript.skipped();
         let turns = if all {
             usize::MAX
@@ -1964,6 +1973,11 @@ impl ChatUi {
                 return;
             };
             ui.loading_earlier.set(false);
+            ui.update_progress();
+            if ui.earlier_changed.get() {
+                ui.show_notice("The conversation changed. Try loading earlier messages again.");
+                return;
+            }
             match tail {
                 Ok(Ok(tail)) if !ui.busy.get() => {
                     // Background agents and commands outlive their turn; the rebuild would end them.
@@ -2024,6 +2038,7 @@ impl ChatUi {
     ) {
         *self.commands.borrow_mut() = Some(tx);
         self.refresh_controls();
+        self.refresh_command_menu();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             while let Ok(first) = events.recv().await {
@@ -2046,8 +2061,12 @@ impl ChatUi {
 
     fn ready(&self, catalog: Catalog, settings: &Settings) {
         self.connecting.set(false);
-        self.ready.set(true);
+        let was_ready = self.ready.replace(true);
+        let refresh_commands = !was_ready || self.catalog.borrow().commands != catalog.commands;
         self.set_catalog(catalog, settings);
+        if refresh_commands {
+            self.refresh_command_menu();
+        }
         if settings.confirmed_access && self.access.selected() == settings.access {
             *self.confirmed_access.borrow_mut() = settings.access.clone();
         }
@@ -2110,6 +2129,12 @@ impl ChatUi {
         self.update_settings_summary();
     }
 
+    fn refresh_command_menu(&self) {
+        if self.menu.is_open() && self.draft().starts_with('/') {
+            self.update_menu();
+        }
+    }
+
     fn update_menu(&self) {
         if self.pasting_image.get() || !self.pastes.is_empty() {
             self.menu.hide();
@@ -2128,12 +2153,37 @@ impl ChatUi {
             self.menu.hide();
             return;
         }
-        if let Some(query) = commands::typed(&draft) {
-            let mut entries = commands::entries(&self.catalog.borrow().commands);
-            if matches!(self.provider, Some(Provider::Claude | Provider::Codex)) {
-                entries.push(commands::side_entry());
+        let name = draft.trim_end();
+        if let Some(query) = commands::typed(name) {
+            if !self.ready.get() {
+                if self.connecting.get() || self.loading_history.get() {
+                    self.menu.show_notice("Loading commands…", "");
+                } else {
+                    self.menu.show_notice("Connect to see commands", "");
+                }
+                return;
             }
-            self.menu.show(commands::filter(&entries, query), query);
+            let side = matches!(self.provider, Some(Provider::Claude | Provider::Codex));
+            let entries = commands::entries(&self.catalog.borrow().commands, side);
+            if name.len() < draft.len() {
+                if let Some(entry) = entries
+                    .iter()
+                    .find(|entry| entry.name == query && entry.takes_input())
+                {
+                    self.menu
+                        .show_notice(&format!("/{} {}", entry.name, entry.hint), "");
+                } else {
+                    self.menu.hide();
+                }
+                return;
+            }
+            let matches = commands::filter(&entries, query);
+            if matches.is_empty() {
+                self.menu
+                    .show_notice("No matching command", "Send as a message");
+            } else {
+                self.menu.show(matches, query);
+            }
             return;
         }
         let Some(before) = self.mention_before_caret() else {
@@ -2581,10 +2631,8 @@ impl ChatUi {
     /// Asks `question` in a new tab holding a copy of this conversation; this chat stays as
     /// it is.
     fn ask_aside(&self, question: Message, settings: Settings) -> bool {
-        if !matches!(self.provider, Some(Provider::Claude | Provider::Codex))
-            || (self.provider == Some(Provider::Claude) && self.native_id.borrow().is_none())
-        {
-            self.show_notice("A side question needs a Claude or Codex conversation to copy.");
+        if self.provider == Some(Provider::Claude) && self.native_id.borrow().is_none() {
+            self.show_notice("Send a message in this Claude chat before asking a side question.");
             return false;
         }
         let records = match self.saved_records() {
@@ -2868,14 +2916,29 @@ impl ChatUi {
         } else {
             Some(AgentActivity::Running)
         };
-        let running = activity == Some(AgentActivity::Running);
-        self.working.set_visible(running);
-        self.working.set_spinning(running);
         let previous = self.activity.replace(activity);
         if previous != activity {
+            self.update_progress();
             (self.activity_changed.borrow_mut())(self.pane.get());
             self.notify(previous, activity);
         }
+    }
+
+    fn update_progress(&self) {
+        let reason = if self.loading_history.get() {
+            Some("Loading history…")
+        } else if self.loading_earlier.get() {
+            Some("Loading earlier messages…")
+        } else if self.connecting.get() {
+            Some("Connecting…")
+        } else if self.activity.get() == Some(AgentActivity::Running) {
+            Some("Working")
+        } else {
+            None
+        };
+        self.working.set_tooltip_text(reason);
+        self.working.set_spinning(reason.is_some());
+        self.working.set_visible(reason.is_some());
     }
 
     /// Tells the user that a turn ended or waits for them, as a terminal agent's hooks do.
@@ -2940,6 +3003,7 @@ impl ChatUi {
     }
 
     fn refresh_controls(&self) {
+        self.update_progress();
         let ready = self.ready.get();
         let editing = self.queue_edit.borrow().is_some();
         // An offline chat still offers New conversation, so a chat that cannot
@@ -2969,7 +3033,7 @@ impl ChatUi {
             .set_sensitive(copyable || (started && self.provider == Some(Provider::Claude)));
         self.transcript.set_rewindable(copyable && !editing);
         self.status
-            .set_visible(self.connecting.get() || self.busy.get());
+            .set_visible(self.loading_history.get() || self.connecting.get() || self.busy.get());
         let stop = self.stop_mode();
         if stop {
             self.send.remove_css_class("suggested-action");
@@ -3293,7 +3357,7 @@ impl ChatUi {
             if ui.submit(message.clone(), settings, false).is_ok() {
                 // What the reader sends shows at the end, wherever they had scrolled; a side
                 // question opens beside this chat and leaves their place.
-                if side_question(&message).is_none() {
+                if side_question(ui.provider, &message).is_none() {
                     ui.transcript.show_latest();
                 }
                 if ui.message() == message {
@@ -3330,6 +3394,13 @@ impl ChatUi {
         settings: Settings,
         external: bool,
     ) -> Result<Submitted, String> {
+        if matches!(self.provider, Some(Provider::Claude | Provider::Codex))
+            && matches!(commands::parse(&message.text), Some(("side" | "btw", "")))
+        {
+            let notice = "Add a question after the command to open a side conversation.";
+            self.show_notice(notice);
+            return Err(notice.into());
+        }
         // A message sent now goes first; a Continue waiting for the limit to reset is dropped.
         self.cancel_continue();
         let submitted = if self.busy.get() {
@@ -3394,7 +3465,7 @@ impl ChatUi {
             return true;
         }
         // `/side` asks in a copy of the conversation, beside this one.
-        if let Some(question) = side_question(&message) {
+        if let Some(question) = side_question(self.provider, &message) {
             return self.ask_aside(question, settings);
         }
         if !message.images.is_empty() && !self.catalog.borrow().images {
@@ -3775,13 +3846,6 @@ impl ChatUi {
         self.save_draft();
     }
 
-    fn handle(self: &Rc<Self>, event: Event) {
-        self.handle_event(event);
-        self.refresh_dock();
-        self.context
-            .set_session(self.transcript.session_spent_text());
-    }
-
     /// Ends the chat's connection and goes on with its agent session in a terminal tab. One
     /// process at a time writes the session: the terminal opens once the Agent Host says the
     /// chat's execution ended.
@@ -3871,7 +3935,37 @@ impl ChatUi {
         self.dock.root.set_visible(waiting > 0 || plan.is_some());
     }
 
+    fn handle(self: &Rc<Self>, event: Event) {
+        let text_only = matches!(event, Event::Text { .. });
+        self.handle_event(event);
+        if !text_only {
+            self.refresh_dock();
+            self.context
+                .set_session(self.transcript.session_spent_text());
+        }
+    }
+
     fn handle_event(self: &Rc<Self>, event: Event) {
+        if self.loading_earlier.get()
+            && matches!(
+                event,
+                Event::Attached { .. }
+                    | Event::Began { .. }
+                    | Event::Text { .. }
+                    | Event::Work(_)
+                    | Event::Output(_)
+                    | Event::Steered { .. }
+                    | Event::Finished { .. }
+                    | Event::Prompt(_)
+                    | Event::PromptResolved { .. }
+                    | Event::Spent { .. }
+                    | Event::FilesRewound { .. }
+                    | Event::Rejected(_)
+                    | Event::Offline(_)
+            )
+        {
+            self.earlier_changed.set(true);
+        }
         match event {
             Event::Attached {
                 records,
@@ -3941,6 +4035,8 @@ impl ChatUi {
                 self.allow_waiting();
                 self.status.set_label(if self.waiting() > 0 {
                     "Waiting for input"
+                } else if !busy && self.connecting.get() {
+                    "Connecting…"
                 } else {
                     "Working…"
                 });
@@ -3952,6 +4048,7 @@ impl ChatUi {
                 self.ready.set(false);
                 self.connecting.set(false);
                 self.commands.borrow_mut().take();
+                self.refresh_command_menu();
                 // An elevated access mode is confirmed for one connection, which has ended.
                 self.confirmed_access.borrow_mut().take();
                 for prompt in self.queue.borrow_mut().iter_mut() {
@@ -4018,14 +4115,20 @@ impl ChatUi {
                 append,
                 parent: Some(parent),
                 ..
-            } => self.transcript.agent_text(&parent, id, text, append),
+            } => {
+                self.transcript.agent_text(&parent, id, text, append);
+                return;
+            }
             Event::Text {
                 id,
                 kind,
                 text,
                 append,
                 parent: None,
-            } => self.transcript.text(id, kind, text, append),
+            } => {
+                self.transcript.text(id, kind, text, append);
+                return;
+            }
             Event::Work(work) | Event::Output(work) => self.transcript.work(work),
             Event::Began { message } if !self.busy.get() => {
                 self.busy.set(true);
@@ -4153,6 +4256,7 @@ impl ChatUi {
                 self.commands.borrow_mut().take();
                 self.confirmed_access.borrow_mut().take();
                 self.set_catalog(Catalog::default(), &Settings::default());
+                self.refresh_command_menu();
                 self.show_notice(&error);
                 // Whether the execution ended is unknown, so nothing that waits for it starts.
                 if self.after_end.borrow_mut().take().is_some() {
@@ -4227,6 +4331,7 @@ mod tests {
         assert!(!crate::ui::tab_bound_agent_label(surface).is_visible());
         assert!(crate::ui::tab_bound_agent_label(SurfaceId::new()).is_visible());
         let (input, _requests) = async_channel::bounded(1);
+        chat.ui.loading_history.set(false);
         chat.ui.ready.set(true);
         *chat.ui.commands.borrow_mut() = Some(input);
         assert!(chat.activity_presence().is_none());
@@ -4988,7 +5093,7 @@ mod terminal_tests {
 
 #[cfg(test)]
 mod title_tests {
-    use super::{chat_title, side_question, Message};
+    use super::{chat_title, side_question, Message, Provider};
 
     #[test]
     fn a_handed_off_conversation_keeps_who_said_what() {
@@ -5030,16 +5135,26 @@ mod title_tests {
             ..Message::default()
         };
         assert_eq!(
-            side_question(&message("/side why does it panic?")).map(|question| question.text),
+            side_question(Some(Provider::Claude), &message("/side why does it panic?"))
+                .map(|question| question.text),
             Some("why does it panic?".into())
         );
         assert_eq!(
-            side_question(&message("/btw  check the tests ")).map(|question| question.text),
+            side_question(Some(Provider::Claude), &message("/btw  check the tests "))
+                .map(|question| question.text),
             Some("check the tests".into())
         );
-        assert!(side_question(&message("/side")).is_none());
-        assert!(side_question(&message("/compact")).is_none());
-        assert!(side_question(&message("side note")).is_none());
+        for provider in [
+            Provider::Gemini,
+            Provider::OpenCode,
+            Provider::Antigravity,
+            Provider::Cline,
+        ] {
+            assert!(side_question(Some(provider), &message("/btw ask the agent")).is_none());
+        }
+        assert!(side_question(Some(Provider::Claude), &message("/side")).is_none());
+        assert!(side_question(Some(Provider::Claude), &message("/compact")).is_none());
+        assert!(side_question(Some(Provider::Claude), &message("side note")).is_none());
     }
 
     #[test]

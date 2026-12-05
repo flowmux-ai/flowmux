@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::oneshot;
 
+/// Maximum events returned in one chat read. A full page can be drained immediately.
+pub const READ_BATCH: usize = 64;
+
 #[derive(Serialize, Deserialize)]
 pub struct Launch {
     pub provider: Provider,
@@ -308,7 +311,7 @@ impl Chats {
                     .events
                     .iter()
                     .skip((after - first) as usize)
-                    .take(64)
+                    .take(READ_BATCH)
                     .cloned()
                     .collect();
                 let sequence = after + events.len() as u64;

@@ -24,8 +24,8 @@ pub(super) struct Find {
     view: Weak<View>,
     matches: RefCell<Vec<Match>>,
     current: Cell<usize>,
-    /// A search again for text that arrived, once the text settles.
-    refresh: Cell<Option<glib::SourceId>>,
+    /// The next search for newly arrived text.
+    refresh: RefCell<Option<glib::SourceId>>,
 }
 
 impl Find {
@@ -72,7 +72,7 @@ impl Find {
             view: Rc::downgrade(view),
             matches: RefCell::default(),
             current: Cell::new(0),
-            refresh: Cell::new(None),
+            refresh: RefCell::new(None),
         });
         let weak = Rc::downgrade(&find);
         find.entry.connect_search_changed(move |_| {
@@ -150,16 +150,13 @@ impl Find {
     /// Finds the words again in text that arrived, keeping the current match and the
     /// reader's place.
     pub fn refresh_later(self: &Rc<Self>) {
-        if !self.bar.is_visible() || self.entry.text().is_empty() {
+        if !self.has_query() || self.refresh.borrow().is_some() {
             return;
-        }
-        if let Some(pending) = self.refresh.take() {
-            pending.remove();
         }
         let weak = Rc::downgrade(self);
         let pending = glib::timeout_add_local_once(Duration::from_millis(300), move || {
             let Some(find) = weak.upgrade() else { return };
-            find.refresh.set(None);
+            find.refresh.take();
             if !find.bar.is_visible() {
                 return;
             }
@@ -173,7 +170,7 @@ impl Find {
             find.current.set(current.min(count.saturating_sub(1)));
             find.show(&view, false);
         });
-        self.refresh.set(Some(pending));
+        self.refresh.replace(Some(pending));
     }
 
     fn collect(&self, view: &View) -> Vec<Match> {
@@ -189,7 +186,11 @@ impl Find {
         matches
     }
 
-    fn search(&self) {
+    pub(super) fn has_query(&self) -> bool {
+        self.bar.is_visible() && !self.entry.text().is_empty()
+    }
+
+    pub(super) fn search(&self) {
         self.clear();
         let Some(view) = self.view.upgrade() else {
             return;

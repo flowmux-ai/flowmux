@@ -159,7 +159,7 @@ impl WindowController {
                 .await
                 .ok_or("Pass --cwd: the pane has no working directory.")?,
         };
-        if !cwd.is_absolute() || !cwd.is_dir() {
+        if !cwd.is_absolute() || !super::new_chat::chat_directory_exists(&cwd).await {
             return Err(format!(
                 "not an existing absolute directory: {}",
                 cwd.display()
@@ -200,14 +200,12 @@ async fn chat_turns(history: SurfaceId, last: usize) -> Result<Vec<Value>, Strin
     // Only the turns asked for are read, as a waiting CLI asks every half second.
     let records = gtk::gio::spawn_blocking(move || {
         flowmux_state::chat_history::Store::existing()?.map_or(Ok(Default::default()), |store| {
-            store.load_tail(history, None, last)
+            store.recent_records(history, last)
         })
     })
     .await
     .map_err(|_| "Reading the chat history failed.".to_string())?
-    .map_err(|error| format!("Reading the chat history failed: {error}"))?
-    .history
-    .records;
+    .map_err(|error| format!("Reading the chat history failed: {error}"))?;
     let mut turns = summarize(records);
     let skip = turns.len().saturating_sub(last);
     Ok(turns.drain(skip..).collect())

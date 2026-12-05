@@ -41,21 +41,15 @@ impl Entry {
     }
 }
 
-/// Flowmux's own `/side`, which asks in a copy of the conversation.
-pub(super) fn side_entry() -> Entry {
-    Entry {
-        name: "side".into(),
-        description: "Ask in a copy of this conversation, in a new tab".into(),
-        hint: "question".into(),
-        owner: Owner::Flowmux,
-    }
-}
-
-/// Include the local reset even when the agent does not advertise a command for it.
-pub(super) fn entries(agent: &[SlashCommand]) -> Vec<Entry> {
+/// List each name once, with the same owner that handles it at submission.
+pub(super) fn entries(agent: &[SlashCommand], side: bool) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     for command in agent {
-        if valid_name(&command.name) && !entries.iter().any(|entry| entry.name == command.name) {
+        if valid_name(&command.name)
+            && command.name != "clear"
+            && !(side && matches!(command.name.as_str(), "side" | "btw"))
+            && !entries.iter().any(|entry| entry.name == command.name)
+        {
             entries.push(Entry {
                 name: command.name.clone(),
                 description: command.description.clone(),
@@ -68,13 +62,21 @@ pub(super) fn entries(agent: &[SlashCommand]) -> Vec<Entry> {
             });
         }
     }
-    if !entries.iter().any(|entry| entry.name == "clear") {
-        entries.push(Entry {
-            name: "clear".into(),
-            description: "Start a new conversation in this tab".into(),
-            hint: String::new(),
-            owner: Owner::Flowmux,
-        });
+    entries.push(Entry {
+        name: "clear".into(),
+        description: "Start a new conversation in this tab".into(),
+        hint: String::new(),
+        owner: Owner::Flowmux,
+    });
+    if side {
+        for name in ["side", "btw"] {
+            entries.push(Entry {
+                name: name.into(),
+                description: "Ask in a copy of this conversation, in a new tab".into(),
+                hint: "question".into(),
+                owner: Owner::Flowmux,
+            });
+        }
     }
     entries
 }
@@ -128,6 +130,7 @@ pub(super) struct Menu {
     activate: Rc<RefCell<Option<Box<dyn Fn(Entry)>>>>,
     agent: String,
     title: gtk::Label,
+    keys: gtk::Label,
 }
 
 impl Menu {
@@ -154,9 +157,6 @@ impl Menu {
         keys.set_ellipsize(gtk::pango::EllipsizeMode::End);
         keys.add_css_class("caption");
         keys.add_css_class("dim-label");
-        keys.set_tooltip_text(Some(
-            "↑↓ select · Tab complete · Enter run or complete · Esc close",
-        ));
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.add_css_class("flowmux-chat-commands-header");
         header.append(&title);
@@ -182,6 +182,7 @@ impl Menu {
             activate: Rc::new(RefCell::new(None)),
             agent: agent.into(),
             title,
+            keys,
         };
         let activate = menu.activate.clone();
         let shown = menu.shown.clone();
@@ -206,6 +207,16 @@ impl Menu {
         self.root.set_reveal_child(false);
     }
 
+    pub fn show_notice(&self, title: &str, hint: &str) {
+        self.shown.borrow_mut().clear();
+        self.list.remove_all();
+        self.title.set_label(title);
+        self.keys.set_label(hint);
+        self.keys.set_tooltip_text(None);
+        self.scroller.set_visible(false);
+        self.root.set_reveal_child(true);
+    }
+
     pub fn show(&self, entries: Vec<Entry>, query: &str) {
         let peers = entries.iter().any(|entry| entry.owner == Owner::Peer);
         let files = entries
@@ -215,9 +226,17 @@ impl Menu {
             (true, true) => "Agents and files".to_owned(),
             (true, false) => "Open agents".to_owned(),
             _ if entries.first().is_some_and(Entry::is_path) => "Files".to_owned(),
+            _ if entries.iter().all(|entry| entry.owner == Owner::Flowmux) => {
+                "Flowmux commands".to_owned()
+            }
             _ => format!("{} commands", self.agent),
         });
         self.list.remove_all();
+        self.keys.set_label("↑↓  Tab  Enter  Esc");
+        self.keys.set_tooltip_text(Some(
+            "↑↓ select · Tab complete · Enter send or complete · Esc close",
+        ));
+        self.scroller.set_visible(true);
         for entry in &entries {
             self.list.append(&row(entry, query, &self.agent));
         }
@@ -311,14 +330,16 @@ fn row(entry: &Entry, query: &str, agent: &str) -> gtk::ListBoxRow {
     badge_label.add_css_class(class);
     badge_label.set_valign(gtk::Align::Center);
     line.append(&badge_label);
+    let usage = format!("{sign}{} {}", entry.name, entry.hint);
+    let usage = usage.trim_end();
     let row = gtk::ListBoxRow::builder()
         .child(&line)
         .focusable(false)
-        .tooltip_text(format!("{sign}{} {}", entry.name, entry.description).trim_end())
+        .tooltip_text(format!("{usage} {}", entry.description).trim_end())
         .build();
     row.update_property(&[gtk::accessible::Property::Label(&format!(
-        "{sign}{} · {} · {}",
-        entry.name, entry.description, owner
+        "{usage} · {} · {owner}",
+        entry.description
     ))]);
     row
 }
@@ -350,14 +371,21 @@ mod tests {
 
     #[test]
     fn agent_commands_rank_exact_then_prefix_matches() {
-        assert_eq!(filter(&entries(&[]), "clear")[0].owner, Owner::Flowmux);
-        let all = entries(&[
-            command("usage-credits", false),
-            command("clear", false),
-            command("usage", false),
-            command("sclear", true),
-            command("clear", true),
-        ]);
+        assert_eq!(
+            filter(&entries(&[], false), "clear")[0].owner,
+            Owner::Flowmux
+        );
+        let all = entries(
+            &[
+                command("usage-credits", false),
+                command("clear", false),
+                command("usage", false),
+                command("sclear", true),
+                command("clear", true),
+            ],
+            false,
+        );
+        assert_eq!(filter(&all, "clear")[0].owner, Owner::Flowmux);
         assert_eq!(all.iter().filter(|entry| entry.name == "clear").count(), 1);
         let names: Vec<_> = filter(&all, "cl")
             .into_iter()

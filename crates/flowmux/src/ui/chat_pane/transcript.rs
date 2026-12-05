@@ -880,13 +880,19 @@ impl Transcript {
             }
         });
         let weak = Rc::downgrade(&view);
+        let previous_value = Cell::new(view.scroller.vadjustment().value());
         view.scroller
             .vadjustment()
             .connect_value_changed(move |adjustment| {
+                let value = adjustment.value();
+                let toward_end = value > previous_value.replace(value);
                 if let Some(view) = weak.upgrade() {
                     if !view.scrolling.get() && !view.jump_pending.get() {
                         view.jump_target.set(None);
-                        view.follow.set(distance_to_end(adjustment) < 8.0);
+                        let remaining = distance_to_end(adjustment);
+                        // A small upward trackpad movement leaves follow mode too.
+                        view.follow
+                            .set(remaining < 0.5 || (toward_end && remaining < 8.0));
                         view.latest.set_visible(!view.follow.get());
                         if view.follow.get() {
                             view.mark_read();
@@ -953,7 +959,7 @@ impl Transcript {
             for (index, turn) in view.turns.borrow().iter().enumerate() {
                 let text = label(&format!(
                     "{}. {}",
-                    index + 1,
+                    view.skipped.get() + index + 1,
                     excerpt(prompt_text(&turn.prompts[0]), 160)
                 ));
                 text.set_wrap(false);
@@ -1126,11 +1132,19 @@ impl Transcript {
         self.view
             .older
             .set_visible(self.view.first.get() > 0 || skipped > 0);
+        // Matches point to widgets in the old transcript, including when history loaded
+        // after the reader already typed a query.
+        if self.find.has_query() {
+            self.find.search();
+        }
     }
 
     /// Shows a page of turns before the last `shown` loaded ones and goes to the first turn
     /// that was shown before, as after loading earlier turns.
     pub fn show_before_last(&self, shown: usize) {
+        if self.find.has_query() {
+            return;
+        }
         let total = self.view.turns.borrow().len();
         let boundary = total.saturating_sub(shown);
         self.view.reveal(boundary.saturating_sub(PAGE));
@@ -1672,8 +1686,7 @@ impl Transcript {
                 .as_ref()
                 .map(|_| Box::new(agent_parts(&work.id, &children)));
             if let Some(parts) = &agent {
-                // A subagent shows what it does and said without a click, as Orca's roster
-                // rows do; its prompt and steps stay folded.
+                // Show the agent's activity and reply while keeping its prompt and steps folded.
                 root.set_expanded(true);
                 body.set_margin_start(12);
                 for part in [
@@ -3102,7 +3115,7 @@ impl View {
             turn.root.set_visible(true);
         }
         self.first.set(index);
-        self.older.set_visible(index > 0);
+        self.older.set_visible(index > 0 || self.skipped.get() > 0);
     }
 
     fn schedule_adjustment(self: &Rc<Self>) {
@@ -3246,7 +3259,7 @@ impl View {
             button.add_controller(motion);
             let name = format!(
                 "Message {} · {} · {}",
-                index + 1,
+                self.skipped.get() + index + 1,
                 turn.status,
                 preview(prompt_text(&turn.prompts[0]), 160)
             );

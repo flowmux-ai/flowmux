@@ -27,7 +27,7 @@ pub(super) async fn read_catalog(wire: &mut Wire, session: &mut Session, cwd: &P
                 let description = skill["shortDescription"]
                     .as_str()
                     .unwrap_or(str_at(skill, "description"));
-                let mut command = SlashCommand::new(name, description, "");
+                let mut command = SlashCommand::new(name, description, "[instructions]");
                 command.skill = true;
                 command.path = Some(skill["path"].as_str()?.into());
                 Some(command)

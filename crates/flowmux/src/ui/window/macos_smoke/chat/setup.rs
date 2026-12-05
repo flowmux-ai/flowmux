@@ -58,8 +58,8 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, bin: &std
             if matches!(name, "codex" | "opencode") {
                 AGENT
             } else {
-                // A failing CLI: a successful `cline --version` alone makes Cline available.
-                "#!/bin/sh\nexit 1\n"
+                // A version alone does not prove that the chat protocol is supported.
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.0; else echo 'no chat protocol'; fi\n"
             },
         )
         .unwrap();
@@ -123,6 +123,10 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, bin: &std
         model().is_none() && !start.is_sensitive()
     })
     .await;
+    let loading = find(dialog.upcast_ref(), &|w| w.is::<gtk::Spinner>())
+        .and_downcast::<gtk::Spinner>()
+        .expect("settings progress");
+    assert!(loading.is_spinning() && loading.is_mapped());
     std::fs::write(bin.join("allow-acp"), "").unwrap();
     let selected_model = |label: &str| {
         model().is_some_and(|m| {
@@ -135,6 +139,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, bin: &std
         selected_model("Other agent") && start.is_sensitive()
     })
     .await;
+    assert!(!loading.is_mapped() && !loading.is_spinning());
     let directory = find(dialog.upcast_ref(), &|w| {
         w.widget_name() == "flowmux-chat-directory"
     })
@@ -146,6 +151,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, bin: &std
     directory.set_text(project.to_str().unwrap());
     let retry = find_button(dialog.upcast_ref(), "Retry loading settings").unwrap();
     wait_until("new directory's probe failed", || retry.is_mapped()).await;
+    assert!(!loading.is_mapped() && !loading.is_spinning());
     assert!(model().is_none() && !start.is_sensitive());
     std::fs::write(bin.join("allow-project"), "").unwrap();
     retry.emit_clicked();

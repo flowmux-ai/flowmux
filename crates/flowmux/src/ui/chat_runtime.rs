@@ -70,9 +70,16 @@ async fn supports_chat(provider: Provider, executable: &std::path::Path) -> Opti
         Provider::Codex => (&["app-server", "--help"], "app-server"),
         Provider::Claude => (&["--help"], "stream-json"),
         Provider::OpenCode => (&["acp", "--help"], "opencode acp"),
-        Provider::Gemini => (&["--help"], "--acp"),
-        // cline-sr documents no `--acp`; a successful `--version` is the marker.
-        Provider::Cline => (&["--version"], ""),
+        Provider::Gemini => {
+            return supported_cli_flag(
+                executable,
+                &environment(),
+                &["--acp", "--experimental-acp"],
+            )
+            .await
+            .map(|_| true);
+        }
+        Provider::Cline => (&["--help"], "--json"),
         Provider::Antigravity => (&["help", "acp"], "acp"),
     };
     let mut command = Command::new(executable);
@@ -263,7 +270,7 @@ pub(super) fn hosted(
     native_id: Option<String>,
     fork: flowmux_daemon::chat_runtime::Fork,
 ) -> (async_channel::Sender<Input>, async_channel::Receiver<Event>) {
-    use flowmux_daemon::agent_host::chat::{Launch, Request, Response};
+    use flowmux_daemon::agent_host::chat::{Launch, Request, Response, READ_BATCH};
     use flowmux_ipc::agent_host::{ClientRole, HostClient, HostRequest, HostResponse};
     let (tx, input) = async_channel::bounded(16);
     let (output, rx) = async_channel::bounded(128);
@@ -408,6 +415,7 @@ pub(super) fn hosted(
                     output.send(Event::Usage { used, window }).await?;
                 }
                 let mut tick = tokio::time::interval(Duration::from_millis(80));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     tokio::select! {
                         next = input.recv() => {
@@ -446,6 +454,9 @@ pub(super) fn hosted(
                                 _ => anyhow::bail!("Chat session has ended"),
                             };
                             sequence = next;
+                            if events.len() == READ_BATCH {
+                                tick.reset_immediately();
+                            }
                             for event in events { output.send(event).await?; }
                             if ended {
                                 output.send(Event::Detached).await?;

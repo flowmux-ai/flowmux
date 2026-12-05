@@ -270,6 +270,10 @@ pub enum Error {
     InvalidChat,
 }
 
+// A steered message belongs to the turn already in progress.
+const TURN_START: &str =
+    "payload LIKE '{\"type\":\"begin\"%' AND payload NOT LIKE '%\"steer\":true%'";
+
 pub struct Store(Connection);
 
 pub fn lock(id: SurfaceId) -> Result<crate::InstanceLock, crate::StateError> {
@@ -511,28 +515,29 @@ impl Store {
         from: Option<i64>,
         through: Option<i64>,
     ) -> Result<History, Error> {
+        let chat = id.to_string();
         // A chat that resumes an agent's session can hold its ID before any record.
         let native_id = self
             .0
-            .query_row(
-                "SELECT native_id FROM chats WHERE id = ?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT native_id FROM chats WHERE id = ?1")?
+            .query_row([&chat], |row| row.get(0))
             .optional()?
             .flatten();
         let mut history = History {
             native_id,
             records: Vec::new(),
         };
+        // Always bind a rowid range so SQLite seeks within this chat's index.
         let mut statement = self.0.prepare(
             "SELECT payload, CASE WHEN payload LIKE '{\"type\":\"prompt\"%'
                              THEN json_extract(payload, '$.automatic_choice') END
-             FROM chat_records
-             WHERE chat_id = ?1 AND (?2 IS NULL OR rowid <= ?2) AND (?3 IS NULL OR rowid >= ?3)
-             ORDER BY rowid",
+             FROM chat_records WHERE chat_id = ?1 AND rowid BETWEEN ?2 AND ?3 ORDER BY rowid",
         )?;
-        let mut rows = statement.query(params![id.to_string(), through, from])?;
+        let mut rows = statement.query(params![
+            &chat,
+            from.unwrap_or(i64::MIN),
+            through.unwrap_or(i64::MAX),
+        ])?;
         // An older Host confirms only the label. Match the saved choice to that confirmation.
         let mut automatic = std::collections::HashMap::new();
         while let Some(row) = rows.next()? {
@@ -560,6 +565,37 @@ impl Store {
         Ok(history)
     }
 
+    fn first_of_last_turns(
+        &self,
+        chat: &str,
+        through: Option<i64>,
+        turns: usize,
+    ) -> Result<Option<i64>, Error> {
+        let Some(offset) = turns.checked_sub(1).and_then(|n| i64::try_from(n).ok()) else {
+            return Ok(None);
+        };
+        Ok(self
+            .0
+            .query_row(
+                &format!(
+                    "SELECT rowid FROM chat_records WHERE chat_id = ?1 AND rowid <= ?2
+                          AND {TURN_START} ORDER BY rowid DESC LIMIT 1 OFFSET ?3"
+                ),
+                params![chat, through.unwrap_or(i64::MAX), offset],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Reads recent turns for chat status and CLI polling without totaling older usage.
+    pub fn recent_records(&self, id: SurfaceId, turns: usize) -> Result<Vec<Record>, Error> {
+        if turns == 0 {
+            return Ok(Vec::new());
+        }
+        let from = self.first_of_last_turns(&id.to_string(), None, turns)?;
+        Ok(self.load_range(id, from, None)?.records)
+    }
+
     /// Loads the chat's last `turns` turns through `through`, with how many earlier turns were
     /// left out and what those cost, so the chat's totals still count them.
     pub fn load_tail(
@@ -568,51 +604,31 @@ impl Store {
         through: Option<i64>,
         turns: usize,
     ) -> Result<Tail, Error> {
-        // A turn starts at a message the user or the agent sent, not one steered into a turn.
-        const TURN: &str =
-            "payload LIKE '{\"type\":\"begin\"%' AND payload NOT LIKE '%\"steer\":true%'";
         let chat = id.to_string();
-        let from: Option<i64> = self
-            .0
-            .query_row(
-                &format!(
-                    "SELECT rowid FROM chat_records
-                     WHERE chat_id = ?1 AND (?2 IS NULL OR rowid <= ?2) AND {TURN}
-                     ORDER BY rowid DESC LIMIT 1 OFFSET ?3"
-                ),
-                params![
-                    chat,
-                    through,
-                    i64::try_from(turns.saturating_sub(1)).unwrap_or(i64::MAX)
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(from) = from.filter(|_| turns > 0) else {
+        let from = self.first_of_last_turns(&chat, through, turns)?;
+        let history = self.load_range(id, from, through)?;
+        let Some(from) = from else {
             return Ok(Tail {
-                history: self.load_prefix(id, through)?,
-                skipped: 0,
-                skipped_spent: Spent::default(),
+                history,
+                ..Tail::default()
             });
         };
-        let history = self.load_range(id, Some(from), through)?;
-        let skipped: i64 = self.0.query_row(
-            &format!(
-                "SELECT COUNT(*) FROM chat_records WHERE chat_id = ?1 AND rowid < ?2 AND {TURN}"
-            ),
-            params![chat, from],
-            |row| row.get(0),
-        )?;
+        let mut skipped = 0;
         let mut skipped_spent = Spent::default();
-        let mut statement = self.0.prepare(
-            "SELECT payload FROM chat_records
-             WHERE chat_id = ?1 AND rowid < ?2 AND payload LIKE '{\"type\":\"finished\"%'",
-        )?;
-        let mut rows = statement.query(params![chat, from])?;
+        let mut statement = self.0.prepare(&format!(
+            "SELECT CASE WHEN payload LIKE ?3 THEN payload END
+             FROM chat_records WHERE chat_id = ?1 AND rowid < ?2
+               AND (({TURN_START}) OR payload LIKE ?3) ORDER BY rowid"
+        ))?;
+        let mut rows = statement.query(params![&chat, from, "{\"type\":\"finished\"%"])?;
         while let Some(row) = rows.next()? {
+            let Some(payload) = row.get::<_, Option<String>>(0)? else {
+                skipped += 1;
+                continue;
+            };
             if let Ok(Record::Finished {
                 spent: Some(spent), ..
-            }) = serde_json::from_str(&row.get::<_, String>(0)?)
+            }) = serde_json::from_str(&payload)
             {
                 skipped_spent.input += spent.input;
                 skipped_spent.output += spent.output;
@@ -623,7 +639,7 @@ impl Store {
         }
         Ok(Tail {
             history,
-            skipped: skipped as usize,
+            skipped,
             skipped_spent,
         })
     }
@@ -880,8 +896,18 @@ mod tests {
             finished(30),
         ];
         store
-            .append(id, "Claude", Path::new("/"), &records)
+            .append(id, "Claude", Path::new("/"), &records[..5])
             .unwrap();
+        let through = store.last_record(id).unwrap();
+        store
+            .append(id, "Claude", Path::new("/"), &records[5..])
+            .unwrap();
+        let earlier = store.load_tail(id, Some(through), 1).unwrap();
+        assert_eq!(
+            serde_json::to_value(&earlier.history.records).unwrap(),
+            serde_json::to_value(&records[2..5]).unwrap()
+        );
+        assert_eq!((earlier.skipped, earlier.skipped_spent.input), (1, 10));
         let tail = store.load_tail(id, None, 2).unwrap();
         assert_eq!(tail.skipped, 1);
         assert_eq!(tail.skipped_spent.input, 10);
@@ -891,6 +917,11 @@ mod tests {
             matches!(&tail.history.records[0], Record::Begin { prompt, .. } if prompt == "two")
         );
         assert_eq!(tail.history.records.len(), 5);
+        assert!(store.recent_records(id, 0).unwrap().is_empty());
+        assert_eq!(
+            serde_json::to_value(store.recent_records(id, 2).unwrap()).unwrap(),
+            serde_json::to_value(&tail.history.records).unwrap()
+        );
         // A chat with fewer turns loads whole.
         let all = store.load_tail(id, None, 10).unwrap();
         assert_eq!((all.skipped, all.history.records.len()), (0, 7));

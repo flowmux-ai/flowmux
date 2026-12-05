@@ -47,6 +47,10 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         .await
         .expect("chat tab");
     chat.connect_started(Catalog::default(), Settings::default());
+    wait_until("chat ready for composer measurements", || {
+        chat.control_state() == "ready"
+    })
+    .await;
     wait_for_paint(&chat.root).await;
     // GTK's 72 DPI would otherwise make chat text smaller than on Linux.
     let composer = find(chat.root.upcast_ref(), &|widget| {
@@ -301,6 +305,16 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         }
         cut
     };
+    let description = find(&history, &|widget| {
+        widget.has_css_class("flowmux-chat-table-cell")
+            && widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|cell| cell.text().contains("subagent_type"))
+    })
+    .expect("Korean Markdown table description")
+    .downcast::<gtk::Label>()
+    .unwrap();
+    let mut narrow_cell = None;
     for size in [600, 1300, 700, 1000] {
         controller.window.set_default_size(size, 900);
         let _ = glib::future_with_timeout(Duration::from_secs(5), async {
@@ -315,6 +329,15 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
                 && scroller.hadjustment().upper() <= scroller.hadjustment().page_size()
         })
         .await;
+        let (text_width, text_height) = description.layout().pixel_size();
+        assert!(description.width() + 1 >= text_width && description.height() + 1 >= text_height);
+        if size == 600 {
+            narrow_cell = Some((description.width(), description.layout().line_count()));
+        } else if size == 1300 {
+            let (width, lines) = narrow_cell.unwrap();
+            assert!(description.width() > width + 100);
+            assert!(description.layout().line_count() < lines);
+        }
     }
     controller.window.set_default_size(width, height);
     println!("MACOS_CHAT_NARROW_WRAP_OK");
@@ -476,6 +499,46 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         })
         .await;
         assert!(!back.is_visible() && shows("I will read a.txt."));
+        let body = find(dialog.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.text().starts_with("General purpose · "))
+        })
+        .unwrap()
+        .parent()
+        .unwrap();
+        let children = body.observe_children();
+        let original_children = children.n_items();
+        let redraws = Rc::new(std::cell::Cell::new(0));
+        children.connect_items_changed({
+            let redraws = redraws.clone();
+            move |_, at, removed, _| {
+                if at == 0 && removed > 0 {
+                    redraws.set(redraws.get() + 1);
+                }
+            }
+        });
+        let started = std::time::Instant::now();
+        for _ in 0..64 {
+            chat.handle_for_test(crate::ui::chat_runtime::Event::Text {
+                parent: Some("agent".into()),
+                id: "followup".into(),
+                kind: crate::ui::chat_runtime::TextKind::Answer,
+                text: "가".into(),
+                append: true,
+            });
+        }
+        let delivery = started.elapsed();
+        wait_until("complete streamed agent answer", || shows(&"가".repeat(64))).await;
+        println!(
+            "MACOS_CHAT_AGENT_BURST delivery={delivery:?} removed_at_start={}",
+            redraws.get()
+        );
+        // Each redraw removes the body's children in order. A burst shares one redraw.
+        assert!(
+            redraws.get() <= original_children,
+            "subagent detail rebuilt for each chunk"
+        );
         dialog.close();
         wait_until("agent view closes", || window.visible_dialog().is_none()).await;
         // Reading the pasteboard next runs a nested main loop, which must not find the
@@ -620,20 +683,60 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         parent: None,
     });
     chat.flush_for_test();
-    wait_until("the new match counted", || count.label().ends_with(" of 4")).await;
-    assert_eq!(count.label(), format!("{} of 4", first % 3 + 1));
-    let answer = find(chat.root.upcast_ref(), &|widget| {
-        widget
-            .downcast_ref::<gtk::Label>()
-            .is_some_and(|label| label.text().contains("An apple a day"))
+    wait_until("matches update while the answer keeps streaming", || {
+        if count.label().ends_with(" of 4") {
+            return true;
+        }
+        chat.handle_for_test(crate::ui::chat_runtime::Event::Text {
+            id: "answer".into(),
+            kind: crate::ui::chat_runtime::TextKind::Answer,
+            text: ".".into(),
+            append: true,
+            parent: None,
+        });
+        chat.flush_for_test();
+        false
     })
-    .and_downcast::<gtk::Label>()
-    .expect("answer text");
-    assert!(answer.attributes().is_some(), "matches are marked");
+    .await;
+    assert_eq!(count.label(), format!("{} of 4", first % 3 + 1));
+    let answer = || {
+        find(chat.root.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.text().contains("An apple a day"))
+        })
+        .and_downcast::<gtk::Label>()
+        .expect("answer text")
+    };
+    wait_until("matches marked on the last streamed text", || {
+        answer().attributes().is_some()
+    })
+    .await;
+    let answer = answer();
     entry.emit_by_name::<()>("stop-search", &[]);
     assert!(!entry.is_mapped(), "find bar closes");
     assert!(answer.attributes().is_none(), "marks are cleared");
     assert!(chat.find_for_test());
+    chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
+        records: vec![flowmux_state::chat_history::Record::Begin {
+            prompt: "One apple".into(),
+            images: Vec::new(),
+            steer: false,
+            at: None,
+            own: false,
+        }],
+        skipped: 0,
+        skipped_spent: Default::default(),
+        busy: false,
+        elapsed: None,
+        native_id: None,
+        settings: Settings::default(),
+    });
+    assert_eq!(
+        count.label(),
+        "1 of 1",
+        "matches follow the rebuilt transcript"
+    );
     tip_button(chat.root.upcast_ref(), "Close find").emit_clicked();
     assert!(!entry.is_mapped());
     println!("MACOS_CHAT_FIND_OK");
@@ -1830,7 +1933,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     );
     println!("MACOS_CHAT_REATTACH_KEEPS_CHOICE_OK");
 
-    // Showing earlier turns, then replaying the chat, keeps the rail working.
+    // Showing all the in-memory turns still leaves access to older saved turns.
     let mut records = Vec::new();
     for n in 0..30 {
         records.push(flowmux_state::chat_history::Record::Begin {
@@ -1857,7 +1960,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         });
     }
     chat.handle_for_test(crate::ui::chat_runtime::Event::Attached {
-        skipped: 0,
+        skipped: 12,
         skipped_spent: Default::default(),
         records,
         busy: false,
@@ -1875,10 +1978,35 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     };
     // Turns replayed out of sight draw their text only once shown.
     assert!(drawn("Earlier answer 29") && !drawn("Earlier answer 0"));
+    let position = scroller.vadjustment();
+    wait_for_paint(&chat.root).await;
+    wait_until("following the last saved turn", || {
+        position.value() > 8.0 && position.upper() - position.page_size() - position.value() < 1.0
+    })
+    .await;
+    let reading = position.value() - 4.0;
+    position.set_value(reading);
+    let latest = find(chat.root.upcast_ref(), &|w| {
+        w.tooltip_text().as_deref() == Some("Jump to latest")
+    })
+    .unwrap();
+    assert!(
+        latest.is_visible(),
+        "a small upward scroll leaves follow mode"
+    );
+    chat.flush_for_test();
+    glib::timeout_future(Duration::from_millis(90)).await;
+    assert!(
+        (position.value() - reading).abs() < 1.0,
+        "a small upward scroll keeps the reader's place"
+    );
     find_button(chat.root.upcast_ref(), "Show earlier messages")
         .expect("Show earlier messages")
         .emit_clicked();
     wait_until("earlier answer drawn", || drawn("Earlier answer 0")).await;
+    let earlier = find_button(chat.root.upcast_ref(), "Show earlier messages").unwrap();
+    assert!(earlier.is_visible());
+    earlier.emit_clicked();
     // Something new while reading back says so on the way down.
     chat.handle_for_test(crate::ui::chat_runtime::Event::Began {
         message: crate::ui::chat_runtime::Message {
@@ -1890,6 +2018,12 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         status: "Completed".into(),
         detail: None,
     });
+    let progress = find(chat.root.upcast_ref(), &|w| w.is::<gtk::Spinner>()).unwrap();
+    wait_until("history read settles", || !progress.is_visible()).await;
+    assert!(
+        drawn("Claude continued"),
+        "a stale page must preserve the newer turn"
+    );
     assert!(drawn("New messages"), "new messages below");
     // Back at the latest page, the earlier turns let go of their text, and draw it once shown.
     find(chat.root.upcast_ref(), &|widget| {

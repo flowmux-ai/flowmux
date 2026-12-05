@@ -14,6 +14,13 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         restarted.try_send(request).unwrap()
     }));
     let chat = ChatPane::new(pane, history, "Codex", root.into(), &callbacks);
+    let spinner = find(chat.root.upcast_ref(), &|w| w.is::<gtk::Spinner>())
+        .and_downcast::<gtk::Spinner>()
+        .expect("chat progress");
+    assert!(
+        spinner.is_spinning() && spinner.get_visible(),
+        "loading saved history"
+    );
     let relay = chat.connect_for_test();
     let window = adw::Window::builder()
         .transient_for(&controller.window)
@@ -53,7 +60,15 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         skipped: 0,
         skipped_spent: Default::default(),
     });
-    chat.handle_for_test(Event::Ready(Catalog {
+    let view = chat.root.upcast_ref();
+    let composer = find(view, &|w| w.widget_name() == "flowmux-chat-composer")
+        .and_downcast::<gtk::TextView>()
+        .unwrap()
+        .buffer();
+    let send = find(view, &|w| w.widget_name() == "flowmux-chat-send")
+        .and_downcast::<gtk::Button>()
+        .unwrap();
+    let catalog = Catalog {
         plan: true,
         access: Menu {
             choices: vec![Choice {
@@ -64,15 +79,48 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             current: Some("full-access".into()),
         },
         ..Default::default()
+    };
+    let visible_label = |text: &str| {
+        find(view, &|w| {
+            w.is_mapped()
+                && w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.text() == text)
+        })
+        .is_some()
+    };
+    composer.set_text("/rev");
+    let review = crate::ui::chat_runtime::SlashCommand {
+        name: "review".into(),
+        description: "Review changes".into(),
+        hint: "[instructions]".into(),
+        ..Default::default()
+    };
+    chat.handle_for_test(Event::Ready(Catalog {
+        commands: vec![review],
+        ..catalog.clone()
     }));
-    let view = chat.root.upcast_ref();
-    let composer = find(view, &|w| w.widget_name() == "flowmux-chat-composer")
-        .and_downcast::<gtk::TextView>()
-        .unwrap()
-        .buffer();
-    let send = find(view, &|w| w.widget_name() == "flowmux-chat-send")
-        .and_downcast::<gtk::Button>()
-        .unwrap();
+    wait_until("command advertised while typing", || {
+        visible_label("/review")
+    })
+    .await;
+    assert!(visible_label("[instructions]"));
+    composer.set_text("/review ");
+    wait_until("completed command shows argument syntax", || {
+        visible_label("/review [instructions]")
+    })
+    .await;
+    composer.set_text("/rev");
+    chat.handle_for_test(Event::Ready(catalog));
+    wait_until("withdrawn command guidance", || {
+        visible_label("No matching command")
+    })
+    .await;
+    assert!(!visible_label("/review"));
+    assert_eq!(
+        composer.text(&composer.start_iter(), &composer.end_iter(), false),
+        "/rev"
+    );
+    println!("MACOS_CHAT_LIVE_COMMAND_CATALOG_OK");
     composer.set_text("/cle");
     wait_until("local clear command visible", || {
         find(view, &|w| {

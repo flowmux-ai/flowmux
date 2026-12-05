@@ -173,6 +173,15 @@ pub(super) async fn run(
     }
 }
 
+/// Cline colors some errors even when its output is piped to a GUI.
+struct PlainError(String);
+
+impl alacritty_terminal::vte::Perform for PlainError {
+    fn print(&mut self, c: char) {
+        self.0.push(c);
+    }
+}
+
 impl Chat {
     fn start(
         &mut self,
@@ -207,23 +216,23 @@ impl Chat {
             .spawn()
             .context("Could not start cline")?;
         let stdout = BufReader::new(child.stdout.take().context("Missing cline stdout")?);
-        if let Some(output) = child.stderr.take() {
-            // Reading continuously also keeps a chatty agent from blocking on a full pipe.
-            tokio::spawn(async move {
-                let mut lines = BufReader::new(output).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let line = line.trim_end();
-                    if line.is_empty() {
-                        continue;
-                    }
-                    let mut tail = stderr.lock().unwrap();
-                    if tail.len() == 12 {
-                        tail.pop_front();
-                    }
-                    tail.push_back(clip(line, 300));
+        let output = child.stderr.take().context("Missing cline stderr")?;
+        stderr.lock().unwrap().clear();
+        let log = stderr.clone();
+        let mut stderr_reader = tokio::spawn(async move {
+            let mut lines = BufReader::new(output).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let line = line.trim_end();
+                if line.is_empty() {
+                    continue;
                 }
-            });
-        }
+                let mut tail = log.lock().unwrap();
+                if tail.len() == 12 {
+                    tail.pop_front();
+                }
+                tail.push_back(clip(line, 300));
+            }
+        });
         let (feed_tx, feed_rx) = mpsc::channel(256);
         let (kill_tx, mut kill_rx) = mpsc::unbounded_channel();
         tokio::spawn(watch_approvals(dir.clone(), feed_tx.clone()));
@@ -236,7 +245,7 @@ impl Chat {
                 tokio::select! {
                     _ = kill_rx.recv(), if !killed => {
                         killed = true;
-                        let _ = child.start_kill();
+                        parse.aborted |= child.start_kill().is_ok();
                     }
                     line = lines.next_line() => match line {
                         Ok(Some(line)) => {
@@ -252,7 +261,24 @@ impl Chat {
             }
             let _ = child.wait().await;
             let _ = std::fs::remove_dir_all(&cleanup_dir);
-            let (status, detail) = parse.done();
+            // A CLI argument error has only stderr, with no JSON result.
+            if tokio::time::timeout(Duration::from_millis(250), &mut stderr_reader)
+                .await
+                .is_err()
+            {
+                stderr_reader.abort();
+            }
+            let (status, mut detail) = parse.done();
+            if !parse.aborted && parse.finish.is_none() {
+                let mut plain = PlainError(String::new());
+                for line in stderr.lock().unwrap().iter() {
+                    alacritty_terminal::vte::Parser::new().advance(&mut plain, line.as_bytes());
+                    plain.0.push('\n');
+                }
+                if !plain.0.trim().is_empty() {
+                    detail = Some(clip(plain.0.trim(), 2048));
+                }
+            }
             let _ = feed_tx.send(Feed::Done(status, detail)).await;
         });
         self.approval_dir = Some(dir);

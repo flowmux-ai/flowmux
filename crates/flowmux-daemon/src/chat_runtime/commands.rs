@@ -6,8 +6,9 @@
 //!
 //! - **Claude** reports its commands and skills in the `initialize` response
 //!   (`claude::boot`). New Claude Code releases need no change here.
-//! - **ACP agents** (OpenCode, Gemini, Cline, Antigravity) report theirs in
+//! - **ACP agents** (OpenCode, Gemini, Antigravity) report theirs in
 //!   `available_commands_update` (`acp::update_commands`). No change needed here either.
+//! - **Cline** runs a one-shot JSON CLI and supplies no command catalog.
 //! - **Codex** app-server reports only skills (`skills/list`, in `codex::boot`). A typed slash
 //!   command reaches the model as text, so every Codex command needs a row in [`CODEX`] and
 //!   an app-server request in `codex::send`. Leave out commands app-server cannot run.

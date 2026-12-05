@@ -189,7 +189,23 @@ impl WindowController {
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .max_width_chars(32)
             .build();
-        fields.append(&status);
+        let loading = gtk::Spinner::builder()
+            .spinning(true)
+            .valign(gtk::Align::Center)
+            .build();
+        loading
+            .bind_property("spinning", &loading, "visible")
+            .sync_create()
+            .build();
+        let feedback = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        status
+            .bind_property("visible", &feedback, "visible")
+            .sync_create()
+            .build();
+        feedback.set_halign(gtk::Align::Center);
+        feedback.append(&loading);
+        feedback.append(&status);
+        fields.append(&feedback);
         let path = gtk::Entry::new();
         path.set_width_chars(1);
         path.set_widget_name("flowmux-chat-directory");
@@ -295,7 +311,7 @@ impl WindowController {
         let agent = gtk::DropDown::new(Some(names.clone()), None::<gtk::Expression>);
         crate::ui::popover_pos::release_list_after_close(&agent);
         agent.update_property(&[gtk::accessible::Property::Label("AI agent")]);
-        fields.insert_child_after(&agent, Some(&status));
+        fields.insert_child_after(&agent, Some(&feedback));
         agent.connect_selected_notify(move |_| changed());
 
         let remaining_names = async {
@@ -310,6 +326,7 @@ impl WindowController {
             'reload: loop {
                 clear_options(&options);
                 start.set_sensitive(false);
+                loading.start();
                 status.set_visible(true);
                 retry.set_visible(false);
                 let text = path.text();
@@ -323,7 +340,17 @@ impl WindowController {
                         _ = glib::timeout_future(std::time::Duration::from_millis(300)) => {},
                     }
                 }
-                let Some(directory) = chat_directory(&text, cwd.as_deref()) else {
+                let initial = cwd.clone();
+                let checking =
+                    gtk::gio::spawn_blocking(move || chat_directory(&text, initial.as_deref()));
+                let directory = tokio::select! {
+                    biased;
+                    _ = &mut response => return,
+                    _ = changes.recv() => continue,
+                    result = checking => result.ok().flatten(),
+                };
+                let Some(directory) = directory else {
+                    loading.stop();
                     status.set_label("Choose an existing working directory.");
                     tokio::select! {
                         _ = changes.recv() => continue,
@@ -346,6 +373,7 @@ impl WindowController {
                     .map(|(_, catalog)| {
                         ChatSetupOptions::new(&start, &status, &options, catalog, None)
                     });
+                loading.set_spinning(fields.is_none());
                 let warm =
                     self.warm_chat_catalogs(runtime, Some(&catalogs), Some(provider), opened);
                 tokio::pin!(warm);
@@ -367,6 +395,7 @@ impl WindowController {
                             return;
                         }
                         update = updates.changed(), if !failed => {
+                            loading.stop();
                             refreshed = true;
                             let update = update.ok().and_then(|_| updates.borrow_and_update().clone());
                             match update {
@@ -407,7 +436,7 @@ impl WindowController {
         cwd: PathBuf,
         history: Option<SurfaceId>,
     ) -> Option<crate::ui::chat_pane::ChatPane> {
-        if history.is_none() && !cwd.is_dir() {
+        if history.is_none() && !chat_directory_exists(&cwd).await {
             self.clipboard_toast
                 .show_with_message("The chat working directory no longer exists.");
             return None;
@@ -641,6 +670,13 @@ fn chat_field(fields: &gtk::Box, widget: &gtk::DropDown, title: &str) -> gtk::La
     fields.append(&label);
     fields.append(widget);
     label
+}
+
+pub(super) async fn chat_directory_exists(path: &std::path::Path) -> bool {
+    let path = path.to_path_buf();
+    gtk::gio::spawn_blocking(move || path.is_dir())
+        .await
+        .unwrap_or(false)
 }
 
 fn chat_directory(text: &str, initial: Option<&std::path::Path>) -> Option<PathBuf> {

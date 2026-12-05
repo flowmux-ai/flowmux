@@ -26,6 +26,7 @@ pub(super) struct AgentView {
     scroller: gtk::ScrolledWindow,
     prompt_open: Rc<Cell<bool>>,
     open_steps: Rc<RefCell<HashSet<String>>>,
+    redraw_pending: Cell<bool>,
 }
 
 /// Opens the agent whose row is `key` over the chat.
@@ -113,6 +114,7 @@ pub(super) fn open(view: &Rc<View>, key: &str) {
         scroller,
         prompt_open: Rc::new(Cell::new(false)),
         open_steps: Rc::default(),
+        redraw_pending: Cell::new(false),
     });
     render(view);
     dialog.present(Some(&view.root));
@@ -142,14 +144,24 @@ fn switch(view: &Rc<View>, key: String) {
 
 /// Shows changes to any of `keys` when the open view shows one of them.
 pub(super) fn changed(view: &Rc<View>, keys: &[&str]) {
-    let shown = view
-        .agent_view
-        .borrow()
-        .as_ref()
-        .is_some_and(|shown| keys.contains(&shown.key.borrow().as_str()));
-    if shown {
-        render(view);
+    let open = view.agent_view.borrow();
+    let Some(shown) = open.as_ref() else { return };
+    if !keys.contains(&shown.key.borrow().as_str()) || shown.redraw_pending.replace(true) {
+        return;
     }
+    let weak = Rc::downgrade(view);
+    glib::timeout_add_local_once(std::time::Duration::from_millis(32), move || {
+        if let Some(view) = weak.upgrade() {
+            if view
+                .agent_view
+                .borrow()
+                .as_ref()
+                .is_some_and(|shown| shown.redraw_pending.get())
+            {
+                render(&view);
+            }
+        }
+    });
 }
 
 /// The running agent's clock in the view's heading.
@@ -207,6 +219,7 @@ fn render(view: &Rc<View>) {
     let Some(shown) = shown.as_ref() else {
         return;
     };
+    shown.redraw_pending.set(false);
     let key = shown.key.borrow().clone();
     let turns = view.turns.borrow();
     let Some((turn, row)) = turns

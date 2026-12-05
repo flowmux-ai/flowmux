@@ -199,6 +199,13 @@ fn inline<'a>(node: &'a AstNode<'a>, depth: u16, keep_line_breaks: bool, base: &
         NodeValue::Strong => format!("<b>{}</b>", children()),
         NodeValue::Emph => format!("<i>{}</i>", children()),
         NodeValue::Strikethrough => format!("<s>{}</s>", children()),
+        NodeValue::HtmlInline(html)
+            if ["<br>", "<br/>", "<br />"]
+                .iter()
+                .any(|tag| html.eq_ignore_ascii_case(tag)) =>
+        {
+            "\n".into()
+        }
         NodeValue::HtmlInline(html) => escape(html),
         NodeValue::Image(_) => String::new(),
         NodeValue::Link(link) => match link_target(&link.url) {
@@ -385,11 +392,6 @@ fn render_table<'a>(box_: &gtk::Box, node: &'a AstNode<'a>, table: &NodeTable, b
         for (x, cell) in row.children().enumerate() {
             let text = text_label("");
             text.set_markup(&inline(cell, 0, false, base));
-            // The scrolled table reserves the height its cells take at their minimum width, so
-            // that width must equal the drawn one. A cell narrower than 28 average characters
-            // stays on one line at its real width; an average-width estimate of its own length
-            // can be narrower and wrap it. Wider cells, by length or by wide glyphs such as
-            // Hangul, wrap at 28 average characters, both their minimum and natural width.
             text.set_wrap(false);
             let (_, width, ..) = text.measure(gtk::Orientation::Horizontal, -1);
             let average = text
@@ -397,14 +399,17 @@ fn render_table<'a>(box_: &gtk::Box, node: &'a AstNode<'a>, table: &NodeTable, b
                 .metrics(None, None)
                 .approximate_char_width();
             if width > 28 * average / gtk::pango::SCALE {
+                grid.set_halign(gtk::Align::Fill);
+                text.set_hexpand(true);
                 text.set_wrap(true);
-                text.set_width_chars(28);
+                text.set_width_chars(18);
             }
             text.set_xalign(match table.alignments[x] {
                 TableAlignment::Center => 0.5,
                 TableAlignment::Right => 1.0,
                 _ => 0.0,
             });
+            text.set_yalign(0.0);
             text.set_max_width_chars(28);
             text.add_css_class("flowmux-chat-table-cell");
             if y == 0 {
@@ -413,13 +418,35 @@ fn render_table<'a>(box_: &gtk::Box, node: &'a AstNode<'a>, table: &NodeTable, b
             grid.attach(&text, x as i32, y as i32, 1, 1);
         }
     }
-    box_.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&grid)
-            .propagate_natural_height(true)
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .build(),
-    );
+    let frame = gtk::ScrolledWindow::builder()
+        .child(&grid)
+        .propagate_natural_height(true)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    let wraps = grid.halign() == gtk::Align::Fill;
+    if wraps {
+        // Horizontal scrolling makes GTK request the height at the grid's minimum width.
+        // Measure at the viewport width so a wide table gives unused lines back to the chat.
+        frame.set_propagate_natural_height(false);
+        frame.set_vscrollbar_policy(gtk::PolicyType::External);
+    }
+    let weak = frame.downgrade();
+    frame.hadjustment().connect_changed(move |adjustment| {
+        let Some(frame) = weak.upgrade() else { return };
+        let (minimum, ..) = grid.measure(gtk::Orientation::Horizontal, -1);
+        let available = adjustment.page_size() as i32;
+        // Reserve the space a non-overlay scrollbar needs below the last row.
+        frame.set_hscrollbar_policy(if minimum > available {
+            gtk::PolicyType::Always
+        } else {
+            gtk::PolicyType::Automatic
+        });
+        if wraps {
+            let (_, height, ..) = grid.measure(gtk::Orientation::Vertical, minimum.max(available));
+            frame.set_min_content_height(height);
+        }
+    });
+    box_.append(&frame);
 }
 
 pub(super) fn code(language: &str, code: &str) -> gtk::Box {
@@ -760,7 +787,7 @@ mod tests {
     fn gfm_layout_keeps_table_cells_and_task_states() {
         let parent = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let markdown =
-            "| Check | Count |\n| --- | ---: |\n| **Pass** | 3 |\n\n- [x] Verify\n- [ ] Ship";
+            "| Check | Count |\n| --- | ---: |\n| **Pass**<br>통과 | 3 |\n\n- [x] Verify\n- [ ] Ship";
         Blocks::default().render(&parent, markdown, false, Path::new("/"));
         let scroller = parent
             .first_child()
@@ -779,9 +806,10 @@ mod tests {
             .unwrap();
         let pass = grid.child_at(0, 1).and_downcast::<gtk::Label>().unwrap();
         let count = grid.child_at(1, 1).and_downcast::<gtk::Label>().unwrap();
-        assert_eq!(pass.label(), "<b>Pass</b>");
+        assert_eq!(pass.label(), "<b>Pass</b>\n통과");
         assert_eq!(count.text(), "3");
         assert_eq!(count.xalign(), 1.0);
+        assert_eq!(count.yalign(), 0.0);
         let list = parent.last_child().unwrap();
         for (row, mark) in [(list.first_child(), "☑"), (list.last_child(), "☐")] {
             let label = row
@@ -812,13 +840,21 @@ mod tests {
             .unwrap()
             .child()
             .unwrap();
-        let (_, width, ..) = grid.measure(gtk::Orientation::Horizontal, -1);
-        let (_, drawn, ..) = grid.measure(gtk::Orientation::Vertical, width);
-        let (_, reserved, ..) = scroller.measure(gtk::Orientation::Vertical, -1);
-        assert!(
-            reserved <= drawn + 2,
-            "reserved {reserved}px for a {drawn}px table"
-        );
+        let mut heights = Vec::new();
+        for width in [360, 900, 360] {
+            scroller.allocate(width, 200, -1, None);
+            let (_, drawn, ..) = grid.measure(gtk::Orientation::Vertical, grid.width());
+            let (_, reserved, ..) = scroller.measure(gtk::Orientation::Vertical, width);
+            assert!((reserved - drawn).abs() <= 2, "{reserved}px for {drawn}px");
+            heights.push(reserved);
+        }
+        assert!(heights[0] > heights[1] && heights[0] == heights[2]);
+        scroller.set_overlay_scrolling(false);
+        scroller.allocate(72, 200, -1, None);
+        let (_, height, ..) = scroller.measure(gtk::Orientation::Vertical, 72);
+        scroller.allocate(72, height, -1, None);
+        assert!(scroller.hadjustment().upper() > scroller.hadjustment().page_size());
+        assert!(scroller.vadjustment().upper() <= scroller.vadjustment().page_size() + 1.0);
     }
 
     #[gtk::test]

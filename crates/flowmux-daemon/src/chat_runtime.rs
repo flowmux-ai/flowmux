@@ -29,6 +29,40 @@ pub enum Provider {
     Antigravity,
 }
 
+/// The first supported flag in preference order, without opening an agent session.
+pub async fn supported_cli_flag<'a>(
+    program: &Path,
+    environment: &[(String, String)],
+    flags: &[&'a str],
+) -> Option<&'a str> {
+    let mut help = Command::new(program);
+    help.arg("--help")
+        .current_dir("/")
+        .env_clear()
+        .envs(environment.iter().map(|(key, value)| (key, value)))
+        .env("NO_BROWSER", "true")
+        .env("BROWSER", "/usr/bin/false")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(5), help.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    flags.iter().copied().find(|flag| {
+        stdout
+            .split_whitespace()
+            .chain(stderr.split_whitespace())
+            .any(|word| word.trim_end_matches(',') == *flag)
+    })
+}
+
 impl Provider {
     pub const ALL: [Self; 6] = [
         Self::Codex,
@@ -336,6 +370,7 @@ const MAX_ANSWER: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Default)]
 struct LaunchOptions {
+    legacy_gemini_acp: bool,
     summaries: bool,
     skip_permissions: bool,
     probe: bool,
@@ -392,7 +427,11 @@ impl Wire {
         stderr: StderrTail,
     ) -> Result<Self> {
         let mut command = Command::new(program);
-        command.args(provider.args());
+        if options.legacy_gemini_acp {
+            command.arg("--experimental-acp");
+        } else {
+            command.args(provider.args());
+        }
         if options.summaries && provider == Provider::Claude {
             command.args(claude::THINKING);
         }
@@ -496,7 +535,7 @@ impl Wire {
     }
 
     async fn read(&mut self) -> Result<Option<Value>> {
-        if let Some(frame) = self.deferred.pop_front() {
+        if let Some(frame) = self.commands.take().or_else(|| self.deferred.pop_front()) {
             return Ok(Some(frame));
         }
         self.read_frame().await
@@ -561,14 +600,30 @@ impl Wire {
     }
 
     async fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
+        let session_id = params["sessionId"].as_str().map(str::to_owned);
         let id = self.request(method, params).await?;
         tokio::time::timeout(Duration::from_secs(20), async {
-            while let Some(frame) = self.read().await? {
+            while let Some(frame) = self.read_frame().await? {
                 if frame["id"].as_u64() == Some(id) && frame["method"].is_null() {
+                    if matches!(method, "session/new" | "session/load")
+                        && frame["error"]["code"] == -32000
+                    {
+                        bail!(
+                            "Sign in to {} in a terminal before starting a chat.",
+                            self.provider.name()
+                        );
+                    }
                     return response(&frame);
                 }
-                if frame["params"]["update"]["sessionUpdate"] == "available_commands_update" {
-                    self.commands = Some(frame["params"]["update"].clone());
+                if frame["method"] == "session/update"
+                    && frame["params"]["update"]["sessionUpdate"] == "available_commands_update"
+                    && session_id
+                        .as_deref()
+                        .zip(frame["params"]["sessionId"].as_str())
+                        .is_none_or(|(expected, actual)| expected == actual)
+                {
+                    self.commands = Some(frame);
+                    continue;
                 }
                 if frame.get("method").is_some() && frame.get("id").is_some() {
                     self.unsupported(&frame["id"]).await?;
@@ -912,9 +967,19 @@ async fn run(
     };
     // The cline-sr CLI has no ACP mode; it runs one one-shot process per turn.
     if provider == Provider::Cline {
+        if supported_cli_flag(program, environment, &["--json"])
+            .await
+            .is_none()
+        {
+            bail!("Cline chat requires an installed CLI with the --json option.");
+        }
         return cline::run(program, cwd, native_id, environment, stderr, input, events).await;
     }
+    let legacy_gemini_acp = provider == Provider::Gemini
+        && supported_cli_flag(program, environment, &["--acp", "--experimental-acp"]).await
+            == Some("--experimental-acp");
     let mut wire = launch(LaunchOptions {
+        legacy_gemini_acp,
         summaries: true,
         ..LaunchOptions::default()
     })?;
@@ -2529,6 +2594,124 @@ for line in sys.stdin:
             other => panic!("expected Offline, got {other:?}"),
         }
         assert!(!browser_log.exists());
+    }
+
+    #[tokio::test]
+    async fn cline_reports_command_errors_and_a_requested_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(
+            dir.path(),
+            r#"#!/bin/sh
+if [ "$1" = "--help" ]; then echo "--json"; exit 0; fi
+if [ "$2" = "/unknown" ]; then printf '\033[31mUnknown command\033[0m\n' >&2; exit 1; fi
+echo '{"type":"hook_event","sessionId":"running"}'
+exec sleep 30
+"#,
+        );
+        let (input, events, task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Cline,
+            program,
+            dir.path().into(),
+            Vec::new(),
+            None,
+            Fork::default(),
+        );
+        assert!(wait_for_ready(&events).await.commands.is_empty());
+        for (text, expected) in [("/unknown", "Failed"), ("wait", "Stopped")] {
+            input
+                .send(Input::Send {
+                    message: Message {
+                        text: text.into(),
+                        ..Default::default()
+                    },
+                    settings: Settings::default(),
+                })
+                .await
+                .unwrap();
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                match event {
+                    Event::Session(_) if text == "wait" => input.send(Input::Stop).await.unwrap(),
+                    Event::Finished { status, detail } => {
+                        assert_eq!(status, expected);
+                        assert_eq!(
+                            detail.as_deref(),
+                            (text == "/unknown").then_some("Unknown command")
+                        );
+                        break;
+                    }
+                    Event::Offline(error) | Event::Rejected(error) => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        }
+        input.send(Input::End).await.unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_gemini_delivers_commands_during_boot_and_model_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = script(
+            directory.path(),
+            r#"#!/usr/bin/env python3
+import json, sys
+if "--help" in sys.argv:
+    print("  --experimental-acp   Start in ACP mode")
+    sys.exit(0)
+assert sys.argv[1:] == ["--experimental-acp"]
+def commands(session, name):
+    print(json.dumps({"method":"session/update","params":{"sessionId":session,
+        "update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":name}]}}}), flush=True)
+for line in sys.stdin:
+    frame = json.loads(line)
+    method = frame.get("method")
+    if method == "initialize":
+        result = {"protocolVersion":1}
+    elif method == "session/new":
+        commands("chat", "first")
+        result = {"sessionId":"chat","models":{"currentModelId":"a","availableModels":[{"modelId":"a"},{"modelId":"b"}]}}
+    elif method == "session/set_model":
+        commands("chat", "second")
+        commands("other-chat", "foreign")
+        result = {}
+    elif method == "session/prompt":
+        result = {"stopReason":"end_turn"}
+    else:
+        continue
+    print(json.dumps({"id":frame["id"],"result":result}), flush=True)
+"#,
+        );
+        let (input, events, task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Gemini,
+            program,
+            directory.path().into(),
+            Vec::new(),
+            None,
+            Fork::default(),
+        );
+        assert_eq!(wait_for_ready(&events).await.commands[0].name, "first");
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: "hello".into(),
+                    ..Default::default()
+                },
+                settings: Settings {
+                    model: Some("b".into()),
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(wait_for_ready(&events).await.commands[0].name, "second");
+        input.send(Input::End).await.unwrap();
+        task.await.unwrap();
     }
 
     fn mock_antigravity_acp(directory: &Path, args_log: &Path, rpc_log: &Path) -> PathBuf {
