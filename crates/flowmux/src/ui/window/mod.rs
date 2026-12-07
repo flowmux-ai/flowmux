@@ -1333,6 +1333,7 @@ mod new_agent;
 mod new_chat;
 mod notification_commands;
 mod notification_coordinator;
+mod options_watch;
 mod pane_callbacks;
 mod pane_commands;
 mod polling;
@@ -2165,6 +2166,7 @@ impl WindowController {
         controller.install_scrollback_persistence();
         controller.install_agent_process_polling();
         controller.install_agent_view_polling();
+        controller.install_chat_auto_allow_watch();
         polling::install_heap_trim();
         controller
     }

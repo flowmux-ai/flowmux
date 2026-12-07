@@ -87,6 +87,8 @@ by an experimental option**. A request that was already waiting is answered
 when the option is turned on for its agent or its chat tab reconnects.
 Questions and plan approvals still wait for the user, and so does a request
 whose answer did not reach the agent. **Reset to defaults** turns the option off.
+Every Flowmux window follows this option as another window saves it, so turning
+it off in one window stops chat tabs in all of them from allowing requests.
 
 `process_isolation` defaults to `auto`: each terminal tab uses its own systemd
 scope on Linux when the user service manager is available. `off` disables it;
