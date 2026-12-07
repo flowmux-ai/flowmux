@@ -672,7 +672,7 @@ mod tests {
         let pane = crate::ui::ghostty_pane::GhosttyPane::spawn(
             flowmux_core::PaneId::new(),
             flowmux_core::SurfaceId::new(),
-            vec!["/bin/sh".into()],
+            vec!["/bin/sleep".into(), "30".into()],
             None,
             Vec::new(),
             5_000,
@@ -683,22 +683,19 @@ mod tests {
         window.set_default_size(800, 600);
         window.set_child(Some(&pane.container));
         window.present();
-        gtk::glib::timeout_future(Duration::from_millis(50)).await;
-        pane.write_input(
-            b"printf '\\033[1;38;2;17;34;51;48;2;68;85;102mFLOWMUX_STYLED\\033[0m\\nplain\\n'\n",
-        )
-        .unwrap();
+        // Supply terminal output directly so shell startup cannot affect the export.
+        pane.widget
+            .feed(b"\x1b[1;38;2;17;34;51;48;2;68;85;102mFLOWMUX_STYLED\x1b[0m\r\nplain\r\n");
         gtk::glib::future_with_timeout(Duration::from_secs(5), async {
-            // A complete output line distinguishes the styled text from echoed shell input.
             while !pane
                 .screen_text()
-                .is_some_and(|text| text.lines().any(|line| line.trim_end() == "FLOWMUX_STYLED"))
+                .is_some_and(|text| text.lines().any(|line| line.trim_end() == "plain"))
             {
                 gtk::glib::timeout_future(Duration::from_millis(25)).await;
             }
         })
         .await
-        .expect("VTE did not display the styled command output");
+        .expect("VTE did not display the test output");
 
         let snapshot = pane
             .scrollback_snapshot()
