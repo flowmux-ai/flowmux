@@ -1607,6 +1607,7 @@ async fn register_prompt(
         questions,
         markdown: false,
         allow_once,
+        allow_marked: true,
     };
     register(turn, events, wire_id, prompt, labels, reply).await
 }

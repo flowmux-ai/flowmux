@@ -1143,6 +1143,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             questions: Vec::new(),
             markdown: false,
             allow_once: Some(0),
+            allow_marked: true,
         },
     ));
     let allow = find_button(dock.upcast_ref(), "Allow once").expect("Allow once in the dock");
@@ -1199,6 +1200,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             questions: Vec::new(),
             markdown: false,
             allow_once: Some(0),
+            allow_marked: true,
         },
     ));
     assert!(dock.is_visible() && !allow.is_visible());
@@ -2302,6 +2304,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             questions: Vec::new(),
             markdown: true,
             allow_once: None,
+            allow_marked: true,
         },
     ));
     let plan = find(chat.root.upcast_ref(), &|widget| {
@@ -2353,6 +2356,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             }],
             markdown: false,
             allow_once: None,
+            allow_marked: true,
         },
     ));
     for option in ["Red", "Blue"] {
@@ -2423,6 +2427,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             }],
             markdown: false,
             allow_once: None,
+            allow_marked: true,
         },
     ));
     let skipped = options(&["Small", "Large"]);

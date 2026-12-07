@@ -589,6 +589,69 @@ async fn emit_text(events: &Sender<Event>, id: &str, kind: TextKind, mut text: &
 mod tests {
     use super::*;
 
+    /// A permission request is allowed once only by its option of kind `allow_once`: never
+    /// by one that keeps allowing, nor by a rejecting option the agent named "Allow".
+    #[tokio::test]
+    async fn only_an_allow_once_option_allows_a_permission_request_once() {
+        let mut wire = Wire::start(
+            Provider::Gemini,
+            std::path::Path::new("/bin/cat"),
+            std::path::Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "s".into();
+        let (events, received) = async_channel::unbounded();
+        let ask = |id: u64, options: Value| {
+            json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
+                "sessionId":"s","toolCall":{"toolCallId":"call","title":"Run ls",
+                "rawInput":{"command":"ls"}},"options":options}})
+        };
+        for request in [
+            ask(
+                1,
+                json!([
+                    {"optionId":"always","name":"Always allow","kind":"allow_always"},
+                    {"optionId":"once","name":"Allow once","kind":"allow_once"},
+                    {"optionId":"no","name":"Reject","kind":"reject_once"}
+                ]),
+            ),
+            ask(
+                2,
+                json!([
+                    {"optionId":"always","name":"Always allow","kind":"allow_always"},
+                    {"optionId":"no","name":"Allow","kind":"reject_once"}
+                ]),
+            ),
+        ] {
+            session.active = Some(Turn::default());
+            frame(&mut wire, &mut session, Provider::Gemini, &events, &request)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut prompts = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Prompt(prompt) = event {
+                prompts.push((prompt.choices, prompt.allow_once, prompt.allow_marked));
+            }
+        }
+        assert_eq!(
+            prompts,
+            [
+                (
+                    vec!["Allow once".to_owned(), "Reject".into()],
+                    Some(0),
+                    true
+                ),
+                (vec!["Allow".to_owned()], None, true),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn one_large_acp_update_preserves_the_entire_utf8_answer() {
         let (events, received) = async_channel::unbounded();

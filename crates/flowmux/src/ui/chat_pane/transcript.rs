@@ -154,6 +154,11 @@ fn allow_once(prompt: &Prompt) -> Option<(usize, String)> {
     if prompt.markdown || !prompt.questions.is_empty() {
         return None;
     }
+    // A current Host marks the choice itself: a request it left unmarked, such as one whose
+    // only allowing choice keeps allowing, is not guessed from its labels.
+    if prompt.allow_marked && prompt.allow_once.is_none() {
+        return None;
+    }
     let index = prompt.allow_once.or_else(|| {
         // Older Hosts sent only display labels. Cline questions can supply their own
         // title and choices, but only its tool approvals have a detail. Codex's request for
@@ -3669,6 +3674,7 @@ mod tests {
             questions: Vec::new(),
             markdown: false,
             allow_once: None,
+            allow_marked: false,
         };
         assert_eq!(allow_once(&prompt), Some((1, "Allow".into())));
         prompt.title = "Permissions request".into();
@@ -3684,6 +3690,32 @@ mod tests {
         prompt.choices = vec!["Allow once".into(), "Deny".into()];
         prompt.detail.clear();
         assert_eq!(allow_once(&prompt), None);
+    }
+
+    /// A current Host's request is allowed once only by the choice it marks; labels that
+    /// read as allowing, such as an ACP agent's own name for a rejecting option, are not.
+    #[test]
+    fn current_hosts_mark_the_only_choice_that_allows_once() {
+        let mut prompt = Prompt {
+            id: "request".into(),
+            title: "Agent permission request".into(),
+            detail: "Read sample.txt".into(),
+            choices: vec!["Allow".into(), "Deny".into()],
+            questions: Vec::new(),
+            markdown: false,
+            allow_once: None,
+            allow_marked: true,
+        };
+        assert_eq!(allow_once(&prompt), None);
+        prompt.title = "Allow Bash".into();
+        prompt.choices = vec!["Allow once".into(), "Deny".into()];
+        assert_eq!(allow_once(&prompt), None);
+        prompt.allow_once = Some(0);
+        assert_eq!(allow_once(&prompt), Some((0, "Allow once".into())));
+        // The same unmarked request from an older Host is read by its labels.
+        prompt.allow_once = None;
+        prompt.allow_marked = false;
+        assert_eq!(allow_once(&prompt), Some((0, "Allow once".into())));
     }
 
     #[test]
@@ -3824,6 +3856,7 @@ mod tests {
             questions: Vec::new(),
             markdown: false,
             allow_once: None,
+            allow_marked: true,
         });
         let mut changed = work("c", "File changes", false);
         changed.changes.push(Change {
@@ -3917,6 +3950,7 @@ mod tests {
             questions: Vec::new(),
             markdown: true,
             allow_once: None,
+            allow_marked: true,
         });
         let mut blocks = Vec::new();
         code(transcript.view.history.upcast_ref(), &mut blocks);
@@ -4058,6 +4092,7 @@ mod tests {
             questions: Vec::new(),
             markdown: false,
             allow_once: None,
+            allow_marked: true,
         });
         let turns = transcript.view.turns.borrow();
         let actions = turns[0].pending["1"]

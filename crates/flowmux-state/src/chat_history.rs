@@ -101,6 +101,10 @@ pub struct Prompt {
     /// or a request that cannot be allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_once: Option<usize>,
+    /// The Agent Host set `allow_once` itself, so a request without one has no choice to
+    /// allow it once. A request from an older Host has neither, and only its labels tell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_marked: bool,
 }
 
 /// The tokens a turn read and wrote, and what it cost, as its agent reported them.

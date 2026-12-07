@@ -4440,6 +4440,7 @@ mod tests {
             choices: vec!["Approve".into()],
             markdown: false,
             allow_once: None,
+            allow_marked: true,
             questions: Vec::new(),
         }));
         assert_eq!(
@@ -4520,6 +4521,7 @@ mod tests {
                 choices: vec!["Allow".into(), "Deny".into()],
                 markdown: false,
                 allow_once,
+                allow_marked: true,
                 questions: Vec::new(),
             })
         };
@@ -4621,6 +4623,7 @@ mod tests {
             choices: vec!["Allow once".into(), "Deny".into()],
             markdown: false,
             allow_once: None,
+            allow_marked: false,
             questions: Vec::new(),
         };
         chat.ui.handle(Event::Prompt(earlier.clone()));

@@ -216,6 +216,7 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
             detail: String::new(),
             markdown: false,
             allow_once: None,
+            allow_marked: true,
             choices: vec!["Allow once".into(), "Deny".into()],
             questions: vec![],
         }));

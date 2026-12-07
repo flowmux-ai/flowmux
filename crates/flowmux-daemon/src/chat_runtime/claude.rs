@@ -464,6 +464,7 @@ pub(super) async fn frame(
                 questions: Vec::new(),
                 markdown: true,
                 allow_once: None,
+                allow_marked: true,
             };
             let wire_id = frame["request_id"].clone();
             return register(
