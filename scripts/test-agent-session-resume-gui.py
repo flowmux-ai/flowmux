@@ -291,6 +291,10 @@ int main(int argc, char **argv) {
             agents = control.call("list")["agents"]
             return [a for a in agents if a["state"] == "running"]
 
+        def ready_view(instance):
+            return next((a for a in live() if a["instance"] == instance
+                         and (a["attachment"] or {}).get("ready")), None)
+
         gui.wait_for(window, "mapped isolated window").configure(width=1600, height=1000)
         connection.sync()
         mapped = gui.wait_for(window, "mapped isolated window")
@@ -900,8 +904,7 @@ int main(int argc, char **argv) {
                 return len(after[pane]) == len(before[pane]) + 1
 
             gui.wait_for(background_opened, "Flow Background tab opens")
-            reopened = gui.wait_for(lambda: next((a for a in live() if a["instance"] == child["instance"]
-                                                 and (a.get("attachment") or {}).get("ready")), None),
+            reopened = gui.wait_for(lambda: ready_view(child["instance"]),
                                     "same fork execution reconnects")
             assert (reopened["pid"], reopened["process_start"]) == (child["pid"], child["process_start"])
             h.send(socket, pane, "flow-background")
@@ -941,10 +944,15 @@ int main(int argc, char **argv) {
             h.pass_check("An ended Flow node resumes through Host in a reserved split with one new process")
             if not args.codex_flow:
                 transcript(child_id, "Managed flow child", session)
+            attached = gui.wait_for(lambda: ready_view(resumed["instance"]), "resumed Flow input lease")
+            previous_lease = attached["attachment"]["key"]
             h.close_window(process)
             assert all(Path(f"/proc/{a['pid']}").exists() for a in (agent, resumed))
-            process, socket = h.window("session-flow-reopened")
+            process, socket = h.window("session-resume-flow-reopened")
             gui.wait_for(lambda: f"fixture-pid:{resumed['pid']}" in h.screen(socket, resumed_pane), "saved Flow relay restored")
+            # Saved scrollback can show the PID before the new relay owns input.
+            gui.wait_for(lambda: (current := ready_view(resumed["instance"]))
+                         and current["attachment"]["key"] != previous_lease, "restored Flow input lease")
             h.send(socket, resumed_pane, "flow-restored")
             gui.wait_for(lambda: "ACK:flow-restored" in h.screen(socket, resumed_pane), "Flow restored input")
             assert len((h.root / "starts").read_text().splitlines()) == 3
