@@ -968,6 +968,12 @@ int main(int argc, char **argv) {
                 h.send(socket, pane, f"FIXTURE_ROOT={shlex.quote(str(unhooked))} {shlex.quote(str(h.root / provider))}")
                 starts = unhooked / "starts"
                 parent_pid = gui.wait_for(lambda: int(starts.read_text()), "Claude running in a regular shell tab")
+                gui.wait_for(lambda: any(
+                    tab["id"] == original and (tab.get("agent") or {}).get("name") == "claude"
+                    for item in h.workspace(socket, workspace)["panes"] for tab in item["tabs"]),
+                    "hook-free Claude process discovered before its session registry is written")
+                # Let Session Flow probe once with no registry, while the terminal is quiet.
+                time.sleep(3)
                 parent_birth = Path(f"/proc/{parent_pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
                 registry = profile / "sessions"
                 registry.mkdir()

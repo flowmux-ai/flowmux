@@ -267,6 +267,7 @@ impl WindowController {
         for surface in self.store.pending_provider_surfaces().await {
             self.refresh_agent_screen_status(surface, None).await;
         }
+        self.refresh_pending_claude_sessions().await;
     }
     pub(super) async fn poll_terminal_cwds(&self) {
         let inputs = self.pane_registry.borrow().terminal_cwd_poll_inputs();

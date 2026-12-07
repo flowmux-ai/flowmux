@@ -515,6 +515,19 @@ impl WindowController {
         id
     }
 
+    pub(super) async fn refresh_pending_claude_sessions(&self) {
+        // Claude can write its registry after process discovery, with no further terminal output.
+        let pending = self.flow.panel.root.is_visible()
+            && self.flow.probes.borrow().values().any(|probe| {
+                probe.provider == SessionAgent::Claude
+                    && probe.id.is_none()
+                    && probe.at.elapsed() >= SESSION_PROBE_INTERVAL
+            });
+        if pending {
+            self.refresh_session_flow(false).await;
+        }
+    }
+
     pub(super) async fn refresh_session_flow(&self, force: bool) {
         if force {
             self.flow.probes.borrow_mut().clear();
