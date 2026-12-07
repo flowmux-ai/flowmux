@@ -2912,12 +2912,11 @@ mod tests {
             Some("New SSH Workspace"),
         ] {
             menu_button.emit_clicked();
-            let scrim = overlay.last_child().unwrap();
+            let menu = overlay.last_child().unwrap();
             assert!(
-                scrim.is::<gtk::Fixed>(),
+                menu.has_css_class("flowmux-overlay-menu"),
                 "dropdown must open the overlay menu"
             );
-            let menu = scrim.first_child().unwrap();
             let items: Vec<gtk::Button> = descendant_widgets(&menu)
                 .into_iter()
                 .filter_map(|widget| widget.downcast().ok())
@@ -2951,13 +2950,16 @@ mod tests {
                     assert!(rx.try_recv().is_err());
                 }
             } else {
-                let controllers = menu.observe_controllers();
+                // Escape dismisses only a mapped menu.
+                gtk::glib::timeout_future(std::time::Duration::from_millis(30)).await;
+                let controllers = window.observe_controllers();
                 let key = (0..controllers.n_items())
-                    .find_map(|i| {
+                    .filter_map(|i| {
                         controllers
                             .item(i)
                             .and_downcast::<gtk::EventControllerKey>()
                     })
+                    .find(|key| key.name().as_deref() == Some("flowmux-context-menu-escape"))
                     .unwrap();
                 assert!(key.emit_by_name::<bool>(
                     "key-pressed",
@@ -2971,7 +2973,7 @@ mod tests {
                 assert!(rx.try_recv().is_err());
             }
             assert!(
-                scrim.parent().is_none(),
+                menu.parent().is_none(),
                 "menu must close after dismissal or activation"
             );
         }

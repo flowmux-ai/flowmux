@@ -2689,7 +2689,14 @@ mod tab_dnd_tests {
         drop(label);
         drop(tab);
         drop(callbacks);
-        gtk::glib::timeout_future(Duration::from_millis(30)).await;
+        // GTK finishes destroying the window and the menu's window controllers
+        // from idle callbacks, which a busy main loop runs late.
+        let _ = gtk::glib::future_with_timeout(Duration::from_secs(5), async {
+            while weak_tab.upgrade().is_some() || weak_sentinel.upgrade().is_some() {
+                gtk::glib::timeout_future(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
         assert!(
             weak_tab.upgrade().is_none(),
             "tab controllers retained the tab"

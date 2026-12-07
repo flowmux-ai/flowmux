@@ -134,7 +134,7 @@ def main():
             name = h.workspace(socket, closing)["name"]
             def side_panel_close(node):
                 row = node.get_parent() and node.get_parent().get_parent()
-                return (node.get_role() == Atspi.Role.PUSH_BUTTON and node.get_name() == "Close tab"
+                return (node.get_role() == Atspi.Role.PUSH_BUTTON and node.get_name() == "Close workspace"
                         and row is not None and row.get_role() == Atspi.Role.LIST_ITEM and has_name(row, name))
             x = gui.wait_for(lambda: accessible(process.pid, side_panel_close), "side panel close button")
             assert x.get_action_iface().do_action(0)
