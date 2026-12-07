@@ -85,20 +85,24 @@ def exercise(h):
                          and node.get_role() == Atspi.Role.PUSH_BUTTON
                          and node.get_state_set().contains(Atspi.StateType.SHOWING)), None) if app else None
 
-        def point(window, name):
-            node = fixture.wait_for(lambda: named(name), name)
+        def node_point(window, node):
             bounds = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
             return connection.screen().root.translate_coords(window, bounds.x + bounds.width // 2, bounds.y + bounds.height // 2)
 
-        def click(window, name, count=1):
-            window.set_input_focus(X.RevertToParent, X.CurrentTime)
-            origin = point(window, name)
+        def point(window, name):
+            return node_point(window, fixture.wait_for(lambda: named(name), name))
+
+        def click_point(origin, count=1):
             xtest.fake_input(connection, X.MotionNotify, x=origin.x, y=origin.y)
             for _ in range(count):
                 xtest.fake_input(connection, X.ButtonPress, 1)
                 xtest.fake_input(connection, X.ButtonRelease, 1)
                 connection.sync()
                 time.sleep(.08)
+
+        def click(window, name, count=1):
+            window.set_input_focus(X.RevertToParent, X.CurrentTime)
+            click_point(point(window, name), count)
 
         def drag(window, name, x, y, cancel=False):
             window.set_input_focus(X.RevertToParent, X.CurrentTime)
@@ -482,12 +486,12 @@ def exercise(h):
                                               and node.get_action_iface() is not None
                                               and node.get_action_iface().get_n_actions() > 0
                                               and node.get_state_set().contains(Atspi.StateType.SHOWING)), None), "Move submenu")
-        assert move.get_action_iface().do_action(0)
+        click_point(node_point(main, move))
         current_tree = h.tree(socket)
         number = next(i + 1 for i, ws in enumerate(current_tree) if ws["id"] == created["id"])
         title = next(ws["name"] for ws in current_tree if ws["id"] == created["id"])
         item = fixture.wait_for(lambda: named(f"{number}. {title}"), "other window workspace in Move menu")
-        assert item.get_action_iface().do_action(0)
+        click_point(node_point(main, item))
         fixture.wait_for(lambda: location()[0]["id"] == created["id"], "Move submenu reaches detached workspace")
         origin = point(peer, "RENAMED_TAB")
         xtest.fake_input(connection, X.MotionNotify, x=origin.x, y=origin.y)

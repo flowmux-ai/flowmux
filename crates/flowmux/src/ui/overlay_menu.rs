@@ -12,7 +12,6 @@
 //! press. In-window input routing avoids popup surfaces and pointer grabs.
 
 use gtk::prelude::*;
-use std::rc::Rc;
 
 pub enum MenuItem {
     Action {
@@ -29,31 +28,7 @@ pub enum MenuItem {
 /// toast). If no such overlay exists the menu is dropped with a
 /// warning — better no menu than a popover that eats clicks.
 pub fn show_at(anchor: &impl IsA<gtk::Widget>, x: f64, y: f64, items: Vec<MenuItem>) {
-    let anchor: &gtk::Widget = anchor.upcast_ref();
-    let Some(overlay) = host_overlay(anchor) else {
-        tracing::warn!("overlay-menu: no host gtk::Overlay ancestor; menu dropped");
-        return;
-    };
-    let Some(window) = overlay.root().and_downcast::<gtk::Window>() else {
-        return;
-    };
-
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    menu.add_css_class("flowmux-overlay-menu");
-
-    let dismiss: Rc<dyn Fn()> = {
-        let overlay = overlay.downgrade();
-        let menu = menu.downgrade();
-        Rc::new(move || {
-            if let (Some(overlay), Some(menu)) = (overlay.upgrade(), menu.upgrade()) {
-                if menu.parent().is_some() {
-                    overlay.remove_overlay(&menu);
-                }
-            }
-        })
-    };
-
-    let mut first_button: Option<gtk::Button> = None;
     for item in items {
         match item {
             MenuItem::Separator => {
@@ -67,18 +42,47 @@ pub fn show_at(anchor: &impl IsA<gtk::Widget>, x: f64, y: f64, items: Vec<MenuIt
                 if let Some(l) = b.child().and_downcast::<gtk::Label>() {
                     l.set_xalign(0.0);
                 }
-                let dismiss = dismiss.clone();
+                let weak_menu = menu.downgrade();
                 b.connect_clicked(move |_| {
-                    dismiss();
+                    if let Some(menu) = weak_menu.upgrade() {
+                        dismiss(&menu);
+                    }
                     activate();
                 });
-                if first_button.is_none() {
-                    first_button = Some(b.clone());
-                }
                 menu.append(&b);
             }
         }
     }
+
+    show_widget_at(anchor, x, y, &menu);
+}
+
+pub(super) fn dismiss(menu: &impl IsA<gtk::Widget>) {
+    if let Some(overlay) = menu.parent().and_downcast::<gtk::Overlay>() {
+        if let Some(root) = menu.root() {
+            if root.focus().is_some_and(|focus| focus.is_ancestor(menu)) {
+                root.set_focus(gtk::Widget::NONE);
+            }
+        }
+        overlay.remove_overlay(menu);
+    }
+}
+
+pub(super) fn show_widget_at(
+    anchor: &impl IsA<gtk::Widget>,
+    x: f64,
+    y: f64,
+    menu: &impl IsA<gtk::Widget>,
+) {
+    let anchor: &gtk::Widget = anchor.upcast_ref();
+    let Some(overlay) = host_overlay(anchor) else {
+        tracing::warn!("overlay-menu: no host gtk::Overlay ancestor; menu dropped");
+        return;
+    };
+    let Some(window) = overlay.root().and_downcast::<gtk::Window>() else {
+        return;
+    };
+    menu.add_css_class("flowmux-overlay-menu");
 
     // Translate the click point into overlay coordinates, then clamp
     // the menu fully inside the window — same convention as
@@ -104,19 +108,32 @@ pub fn show_at(anchor: &impl IsA<gtk::Widget>, x: f64, y: f64, items: Vec<MenuIt
     }
     menu.set_valign(gtk::Align::Start);
     menu.set_margin_top(my as i32);
-    overlay.add_overlay(&menu);
+    overlay.add_overlay(menu);
+    let weak_menu = menu.downgrade();
+    let anchor_unmap = std::cell::Cell::new(Some(anchor.connect_unmap(move |_| {
+        if let Some(menu) = weak_menu.upgrade() {
+            dismiss(&menu);
+        }
+    })));
+    let weak_anchor = anchor.downgrade();
+    menu.connect_unmap(move |_| {
+        if let (Some(anchor), Some(handler)) = (weak_anchor.upgrade(), anchor_unmap.take()) {
+            anchor.disconnect(handler);
+        }
+    });
+    let weak_menu = menu.downgrade();
     super::popover_pos::install_context_menu_dismissal(
         &window,
-        &menu,
+        menu,
         anchor.downcast_ref::<gtk::Button>(),
-        move || dismiss(),
+        move || {
+            if let Some(menu) = weak_menu.upgrade() {
+                dismiss(&menu);
+            }
+        },
     );
 
-    // Focus the first item so Escape and arrow-key navigation work
-    // immediately; in-window focus is reliable everywhere.
-    if let Some(b) = first_button {
-        b.grab_focus();
-    }
+    menu.child_focus(gtk::DirectionType::TabForward);
 }
 
 /// The outermost `gtk::Overlay` above `widget` — the window content
@@ -137,6 +154,7 @@ fn host_overlay(widget: &gtk::Widget) -> Option<gtk::Overlay> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::rc::Rc;
 
     #[gtk::test]
     async fn dismissed_overlay_menu_releases_widgets_and_action() {
@@ -175,7 +193,22 @@ mod tests {
                 .downcast::<gtk::Button>()
                 .unwrap();
             gtk::glib::timeout_future(std::time::Duration::from_millis(30)).await;
-            let inside = overlay.pick(10.0, 10.0, gtk::PickFlags::DEFAULT).unwrap();
+            let inside_point = button
+                .compute_point(
+                    &window,
+                    &gtk::graphene::Point::new(
+                        button.width() as f32 / 2.0,
+                        button.height() as f32 / 2.0,
+                    ),
+                )
+                .unwrap();
+            let inside = window
+                .pick(
+                    f64::from(inside_point.x()),
+                    f64::from(inside_point.y()),
+                    gtk::PickFlags::DEFAULT,
+                )
+                .unwrap();
             assert!(inside == *button.upcast_ref::<gtk::Widget>() || inside.is_ancestor(&button));
             let outside_point = behind
                 .compute_point(
@@ -217,17 +250,17 @@ mod tests {
             }
             assert_eq!(weak_action.upgrade().unwrap().get(), dismiss_kind == 0);
             assert!(menu.parent().is_none());
-            assert_eq!(controllers.n_items(), controller_count);
             drop(button);
             drop(menu);
             for _ in 0..40 {
-                if weak_menu.upgrade().is_none() {
+                if weak_menu.upgrade().is_none() && controllers.n_items() == controller_count {
                     break;
                 }
                 gtk::glib::timeout_future(std::time::Duration::from_millis(25)).await;
             }
             assert!(weak_menu.upgrade().is_none(), "dismissed menu leaked");
             assert!(weak_action.upgrade().is_none(), "dismissed action leaked");
+            assert_eq!(controllers.n_items(), controller_count);
         }
         window.close();
     }

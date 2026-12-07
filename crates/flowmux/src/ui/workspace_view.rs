@@ -2221,13 +2221,15 @@ pub(crate) fn build_surface_tab_widget(
     (tab, label)
 }
 
-/// Surface-tab context menu using direct callbacks to avoid PopoverMenu action lookup.
+/// Surface-tab context menu and workspace picker.
 fn attach_tab_context_menu(
     tab: &gtk::Box,
     pane_id: PaneId,
     surface: &PaneSurface,
     callbacks: &PaneCallbacks,
 ) {
+    use crate::ui::overlay_menu;
+
     let click = gtk::GestureClick::new();
     click.set_button(gtk::gdk::BUTTON_SECONDARY);
     let tab_for_click = tab.downgrade();
@@ -2244,10 +2246,9 @@ fn attach_tab_context_menu(
         let Some(tab_for_click) = tab_for_click.upgrade() else {
             return;
         };
-        let popover = gtk::Popover::new();
+        let menu = gtk::Stack::new();
         let v = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        v.set_margin_top(4);
-        v.set_margin_bottom(4);
+        menu.add_named(&v, Some("actions"));
 
         let mk = |label: &str| -> gtk::Button {
             let b = gtk::Button::with_label(label);
@@ -2262,44 +2263,44 @@ fn attach_tab_context_menu(
 
         if is_terminal {
             let show_btn = mk("Show in folder");
-            let pop = popover.downgrade();
+            let weak_menu = menu.downgrade();
             let cb = on_show.clone();
             show_btn.connect_clicked(move |_| {
-                if let Some(pop) = pop.upgrade() {
-                    pop.popdown();
+                if let Some(menu) = weak_menu.upgrade() {
+                    overlay_menu::dismiss(&menu);
                 }
                 (cb.borrow_mut())(pane_id, surface_id);
             });
             v.append(&show_btn);
 
             let copy_btn = mk("Copy path");
-            let pop = popover.downgrade();
+            let weak_menu = menu.downgrade();
             let cb = on_copy.clone();
             copy_btn.connect_clicked(move |_| {
-                if let Some(pop) = pop.upgrade() {
-                    pop.popdown();
+                if let Some(menu) = weak_menu.upgrade() {
+                    overlay_menu::dismiss(&menu);
                 }
                 (cb.borrow_mut())(pane_id, surface_id);
             });
             v.append(&copy_btn);
 
             let copy_session = mk("Copy session ID");
-            let pop = popover.downgrade();
+            let weak_menu = menu.downgrade();
             let cb = on_copy_session_id.clone();
             copy_session.connect_clicked(move |_| {
-                if let Some(pop) = pop.upgrade() {
-                    pop.popdown();
+                if let Some(menu) = weak_menu.upgrade() {
+                    overlay_menu::dismiss(&menu);
                 }
                 (cb.borrow_mut())(pane_id, surface_id);
             });
             v.append(&copy_session);
         } else {
             let copy_btn = mk("Copy URL");
-            let pop = popover.downgrade();
+            let weak_menu = menu.downgrade();
             let cb = on_copy.clone();
             copy_btn.connect_clicked(move |_| {
-                if let Some(pop) = pop.upgrade() {
-                    pop.popdown();
+                if let Some(menu) = weak_menu.upgrade() {
+                    overlay_menu::dismiss(&menu);
                 }
                 (cb.borrow_mut())(pane_id, surface_id);
             });
@@ -2312,11 +2313,11 @@ fn attach_tab_context_menu(
             .is_some_and(|window| window.widget_name() == "flowmux-detached-window")
         {
             let return_btn = mk("Move to main window");
-            let pop = popover.downgrade();
+            let weak_menu = menu.downgrade();
             let cb = on_return.clone();
             return_btn.connect_clicked(move |_| {
-                if let Some(pop) = pop.upgrade() {
-                    pop.popdown();
+                if let Some(menu) = weak_menu.upgrade() {
+                    overlay_menu::dismiss(&menu);
                 }
                 (cb.borrow_mut())(pane_id, surface_id);
             });
@@ -2337,61 +2338,60 @@ fn attach_tab_context_menu(
             .filter(|(_, id, _)| Some(*id) != current_ws)
             .collect();
 
-        let move_btn = gtk::MenuButton::new();
-        move_btn.set_direction(gtk::ArrowType::Right);
-        move_btn.add_css_class("flat");
-        let move_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let move_label = gtk::Label::new(Some("Move"));
-        move_label.set_xalign(0.0);
-        move_label.set_hexpand(true);
-        move_label.set_halign(gtk::Align::Fill);
-        move_row.append(&move_label);
-        if !movable.is_empty() {
-            // A right-pointing chevron signals the submenu.
-            move_row.append(&gtk::Image::from_icon_name("go-next-symbolic"));
-        }
-        move_btn.set_child(Some(&move_row));
+        let move_btn = mk("Move");
         move_btn.set_sensitive(!movable.is_empty());
-
+        v.append(&move_btn);
         if !movable.is_empty() {
-            let submenu = gtk::Popover::new();
-            submenu.set_has_arrow(false);
-            submenu.set_position(gtk::PositionType::Right);
-            crate::ui::popover_pos::set_menu_popover(&move_btn, &submenu);
-            let sub_v = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            sub_v.set_margin_top(4);
-            sub_v.set_margin_bottom(4);
-            for (number, ws_id, name) in movable.into_iter() {
-                // Numbered by side-panel position so the order is visible.
+            let move_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let move_label = gtk::Label::new(Some("Move"));
+            move_label.set_xalign(0.0);
+            move_label.set_hexpand(true);
+            move_row.append(&move_label);
+            move_row.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+            move_btn.set_child(Some(&move_row));
+
+            let picker = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let back = mk("Back");
+            picker.append(&back);
+            let workspaces = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .max_content_height(240)
+                .child(&workspaces)
+                .build();
+            picker.append(&scroll);
+            menu.add_named(&picker, Some("workspaces"));
+            for (number, ws_id, name) in movable {
                 let item = mk(&format!("{}. {}", number, name));
-                let outer = popover.downgrade();
-                let sub = submenu.downgrade();
+                let weak_menu = menu.downgrade();
                 let cb = on_move_to_workspace.clone();
                 item.connect_clicked(move |_| {
-                    if let Some(sub) = sub.upgrade() {
-                        sub.popdown();
-                    }
-                    if let Some(outer) = outer.upgrade() {
-                        outer.popdown();
+                    if let Some(menu) = weak_menu.upgrade() {
+                        overlay_menu::dismiss(&menu);
                     }
                     (cb.borrow_mut())(pane_id, surface_id, ws_id);
                 });
-                sub_v.append(&item);
+                workspaces.append(&item);
             }
-            submenu.set_child(Some(&sub_v));
-            // Restore focus before closing the outer menu as well. GTK 4.14
-            // otherwise overwrites its pending focus reference to the submenu.
-            submenu.connect_closed(|sub| {
-                if let Some(parent) = sub.parent() {
-                    parent.grab_focus();
+            let weak_back = back.downgrade();
+            let weak_menu = menu.downgrade();
+            move_btn.connect_clicked(move |_| {
+                if let (Some(menu), Some(back)) = (weak_menu.upgrade(), weak_back.upgrade()) {
+                    menu.set_visible_child_name("workspaces");
+                    back.grab_focus();
+                }
+            });
+            let weak_move = move_btn.downgrade();
+            let weak_menu = menu.downgrade();
+            back.connect_clicked(move |_| {
+                if let (Some(menu), Some(move_btn)) = (weak_menu.upgrade(), weak_move.upgrade()) {
+                    menu.set_visible_child_name("actions");
+                    move_btn.grab_focus();
                 }
             });
         }
-        v.append(&move_btn);
-
-        popover.set_child(Some(&v));
-        popover.set_has_arrow(false);
-        crate::ui::popover_pos::popup_at_click(&popover, &tab_for_click, x, y);
+        overlay_menu::show_widget_at(&tab_for_click, x, y, &menu);
         gesture.set_state(gtk::EventSequenceState::Claimed);
     });
     tab.add_controller(click);
@@ -2634,7 +2634,9 @@ mod tab_dnd_tests {
         let weak_tab = tab.downgrade();
         let window = gtk::Window::new();
         window.set_default_size(640, 480);
-        window.set_child(Some(&tab));
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&tab));
+        window.set_child(Some(&overlay));
         window.present();
         ready(|| tab.is_mapped() && tab.width() > 0 && tab.height() > 0).await;
         assert!(tab.is_mapped() && tab.width() > 0 && tab.height() > 0);
@@ -2643,61 +2645,47 @@ mod tab_dnd_tests {
             .find_map(|i| controllers.item(i).and_downcast::<gtk::GestureClick>())
             .unwrap();
         click.emit_by_name::<()>("pressed", &[&1i32, &10.0f64, &10.0f64]);
-        let popover = tab.last_child().and_downcast::<gtk::Popover>().unwrap();
-        let weak_popover = popover.downgrade();
-        let move_button = popover
-            .child()
-            .unwrap()
-            .last_child()
-            .and_downcast::<gtk::MenuButton>()
-            .unwrap();
-        let submenu = move_button.popover().unwrap();
-        assert_eq!(submenu.position(), gtk::PositionType::Right);
-        let weak_submenu = submenu.downgrade();
-        // Synthetic clicks must wait for the parent popup's native allocation.
-        ready(|| move_button.is_mapped() && move_button.width() > 0 && move_button.height() > 0)
-            .await;
-        let toggle = move_button
-            .first_child()
-            .and_downcast::<gtk::ToggleButton>()
-            .unwrap();
-        toggle.emit_clicked();
-        ready(|| submenu.is_mapped() && submenu.width() > 0 && submenu.height() > 0).await;
-        assert!(submenu.is_mapped());
-        toggle.emit_clicked();
-        assert!(!move_button.is_active());
-        ready(|| !submenu.is_mapped()).await;
-        gtk::glib::timeout_future(Duration::from_millis(50)).await;
-        toggle.emit_clicked();
-        ready(|| submenu.is_mapped() && submenu.width() > 0 && submenu.height() > 0).await;
-        assert!(submenu.is_mapped());
-        drop(toggle);
-        let destination_button = submenu
-            .child()
-            .unwrap()
-            .first_child()
-            .and_downcast::<gtk::Button>()
-            .unwrap();
-        destination_button.emit_clicked();
-        assert!(moved.get());
-        drop(destination_button);
-        drop(submenu);
-        drop(move_button);
-        drop(popover);
-        gtk::glib::timeout_future(Duration::from_millis(30)).await;
-        for _ in 0..40 {
-            if weak_popover.upgrade().is_none() {
-                break;
-            }
-            gtk::glib::timeout_future(std::time::Duration::from_millis(25)).await;
+        let menu = overlay.last_child().and_downcast::<gtk::Stack>().unwrap();
+        let weak_menu = menu.downgrade();
+        {
+            let move_button = menu
+                .child_by_name("actions")
+                .unwrap()
+                .last_child()
+                .and_downcast::<gtk::Button>()
+                .unwrap();
+            let picker = menu.child_by_name("workspaces").unwrap();
+            let back = picker.first_child().and_downcast::<gtk::Button>().unwrap();
+            ready(|| move_button.is_mapped()).await;
+            move_button.emit_clicked();
+            assert!(picker.is_mapped());
+            back.emit_clicked();
+            assert!(move_button.is_mapped());
+            move_button.emit_clicked();
+            assert!(picker.is_mapped());
+            let destination_button = picker
+                .last_child()
+                .and_downcast::<gtk::ScrolledWindow>()
+                .unwrap()
+                .child()
+                .and_downcast::<gtk::Viewport>()
+                .unwrap()
+                .child()
+                .unwrap()
+                .first_child()
+                .and_downcast::<gtk::Button>()
+                .unwrap();
+            destination_button.emit_clicked();
+            assert!(moved.get());
         }
-        assert!(weak_popover.upgrade().is_none(), "tab menu leaked");
-        assert!(weak_submenu.upgrade().is_none(), "Move submenu leaked");
+        drop(menu);
+        ready(|| weak_menu.upgrade().is_none()).await;
         drop(click);
         drop(controllers);
         gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
         window.destroy();
         drop(window);
+        drop(overlay);
         drop(label);
         drop(tab);
         drop(callbacks);

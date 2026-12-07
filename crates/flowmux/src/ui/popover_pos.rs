@@ -5,8 +5,8 @@
 //! The pointing rectangle encodes horizontal placement. `set_position(Bottom)`
 //! requests placement below it, and `set_halign(Fill)` resets prior alignment.
 
-use gtk::graphene;
 use gtk::prelude::*;
+use gtk::{glib, graphene};
 
 /// Button menus toggle on the button's own click. Native autohide grabs can
 /// dismiss a popup before replaying that same click to its button, reopening
@@ -100,9 +100,12 @@ pub fn set_menu_popover(button: &gtk::MenuButton, popover: &gtk::Popover) {
     button.connect_unmap(move |button| {
         button.popdown();
         if let Some((window, native, events, deactivate)) = installed.borrow_mut().take() {
-            if let Some(native) = native.upgrade() {
-                native.remove_controller(&events);
-            }
+            events.set_propagation_phase(gtk::PropagationPhase::None);
+            glib::idle_add_local_once(move || {
+                if let Some(native) = native.upgrade() {
+                    native.remove_controller(&events);
+                }
+            });
             if let Some(window) = window.upgrade() {
                 window.disconnect(deactivate);
             }
@@ -204,9 +207,23 @@ pub(super) fn install_context_menu_dismissal(
     let toggle = toggle.map(|button| button.downgrade());
     let outside = dismiss.clone();
     click.connect_pressed(move |click, _, x, y| {
-        let (Some(window), Some(menu)) = (click.widget(), weak_menu.upgrade()) else {
+        let (Some(window), Some(menu)) = (
+            click.widget().and_downcast::<gtk::Window>(),
+            weak_menu.upgrade(),
+        ) else {
             return;
         };
+        if !menu.is_mapped() {
+            return;
+        }
+        // A press in a native popup cannot be picked in the window surface.
+        if click
+            .current_event()
+            .and_then(|event| event.surface())
+            .is_some_and(|surface| window.surface().as_ref() != Some(&surface))
+        {
+            return;
+        }
         let target = window.pick(x, y, gtk::PickFlags::DEFAULT);
         if target
             .as_ref()
@@ -235,8 +252,9 @@ pub(super) fn install_context_menu_dismissal(
     key.set_propagation_phase(gtk::PropagationPhase::Capture);
     let previous_focus = gtk::prelude::RootExt::focus(window).map(|widget| widget.downgrade());
     let escape = dismiss.clone();
+    let weak_menu = menu.as_ref().downgrade();
     key.connect_key_pressed(move |_, keyval, _, _| {
-        if keyval != gtk::gdk::Key::Escape {
+        if keyval != gtk::gdk::Key::Escape || !weak_menu.upgrade().is_some_and(|m| m.is_mapped()) {
             return gtk::glib::Propagation::Proceed;
         }
         escape();
@@ -266,9 +284,14 @@ pub(super) fn install_context_menu_dismissal(
     let deactivate = std::cell::Cell::new(Some(deactivate));
     menu.connect_unmap(move |_| {
         if let (Some(window), Some(deactivate)) = (window.upgrade(), deactivate.take()) {
-            window.remove_controller(&click);
-            window.remove_controller(&key);
             window.disconnect(deactivate);
+            let click = click.clone();
+            let key = key.clone();
+            // GTK may still be iterating the window controllers for this event.
+            glib::idle_add_local_once(move || {
+                window.remove_controller(&click);
+                window.remove_controller(&key);
+            });
         }
     });
 }
@@ -442,7 +465,7 @@ pub(crate) async fn menu_toggle_smoke() {
         gtk::glib::timeout_future(Duration::from_millis(50)).await;
         menu.set_visible(false);
         assert!(!menu.is_active());
-        assert_eq!(window.observe_controllers().n_items(), count - 1);
+        ready(|| window.observe_controllers().n_items() == count - 1).await;
         gtk::glib::timeout_future(Duration::from_millis(50)).await;
         menu.set_visible(true);
         ready(|| menu.is_mapped()).await;
