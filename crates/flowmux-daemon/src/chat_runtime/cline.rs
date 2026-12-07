@@ -684,23 +684,23 @@ mod tests {
     #[test]
     fn maps_a_one_shot_turn() {
         let mut parse = Parse::default();
-        let feeds = parse.line(concat!(
+        let feeds = parse.line(
             r#"{"ts":"2026-12-01T04:55:43.726Z","sessionId":"1796100943648_p1i5s","type":"hook_event","hookEventName":"agent_start"}"#,
-        ));
+        );
         assert!(matches!(
             feeds.as_slice(),
             [Feed::Session(id)] if id == SESSION
         ));
-        let feeds = parse.line(concat!(
+        let feeds = parse.line(
             r#"{"ts":"2026-12-01T04:55:44.760Z","sessionId":"1796100943648_p1i5s","type":"agent_event","event":{"type":"content_start","contentType":"text","text":"pong","accumulated":"pong"}}"#,
-        ));
+        );
         assert!(matches!(
             feeds.as_slice(),
             [Feed::Event(Event::Text { text, append: true, .. })] if text == "pong"
         ));
-        let feeds = parse.line(concat!(
+        let feeds = parse.line(
             r#"{"ts":"2026-12-01T04:55:44.760Z","sessionId":"1796100943648_p1i5s","type":"agent_event","event":{"type":"content_start","contentType":"reasoning","reasoning":"hmm"}}"#,
-        ));
+        );
         assert!(matches!(
             feeds.as_slice(),
             [Feed::Event(Event::Text {
@@ -708,13 +708,13 @@ mod tests {
                 ..
             })]
         ));
-        let feeds = parse.line(concat!(
+        let feeds = parse.line(
             r#"{"ts":"2026-12-01T04:55:44.768Z","sessionId":"1796100943648_p1i5s","type":"agent_event","event":{"type":"done","reason":"completed","text":"pong"}}"#,
-        ));
+        );
         assert!(feeds.is_empty());
-        let feeds = parse.line(concat!(
+        let feeds = parse.line(
             r#"{"ts":"2026-12-01T04:55:44.792Z","sessionId":"1796100943648_p1i5s","type":"run_result","finishReason":"completed","iterations":1,"usage":{"inputTokens":16031,"outputTokens":2,"cacheReadTokens":0,"cacheWriteTokens":0,"totalCost":0},"durationMs":1045,"text":"pong","model":{"id":"GaussO3.7","provider":"sr-proxy"}}"#,
-        ));
+        );
         assert!(matches!(
             feeds.as_slice(),
             [Feed::Event(Event::Spent {
@@ -729,21 +729,21 @@ mod tests {
     #[test]
     fn an_aborted_run_stops() {
         let mut parse = Parse::default();
-        parse.line(concat!(
+        parse.line(
             r#"{"ts":"2026-12-01T04:56:00.000Z","sessionId":"1796100943648_p1i5s","type":"run_abort_requested","reason":"sigint"}"#,
-        ));
-        parse.line(concat!(
+        );
+        parse.line(
             r#"{"ts":"2026-12-01T04:56:01.000Z","sessionId":"1796100943648_p1i5s","type":"run_aborted","reason":"local_abort","message":"aborted"}"#,
-        ));
+        );
         assert_eq!(parse.done(), ("Stopped".to_owned(), None));
     }
 
     #[test]
     fn a_failed_run_reports_the_reason() {
         let mut parse = Parse::default();
-        parse.line(concat!(
+        parse.line(
             r#"{"ts":"2026-12-01T04:56:00.000Z","sessionId":"1796100943648_p1i5s","type":"run_result","finishReason":"error","text":"rate limited"}"#,
-        ));
+        );
         assert_eq!(
             parse.done(),
             ("Failed".to_owned(), Some("rate limited".to_owned()))

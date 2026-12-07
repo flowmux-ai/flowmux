@@ -32,7 +32,7 @@ impl ChatPane {
 
     /// Marks this chat as a fork of `from` waiting for its own session, as opening a copy
     /// does; native smoke checks only.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos", feature = "native-smoke"))]
     pub(crate) fn save_fork_for_test(&self, from: &str) {
         super::drafts::save_fork(
             self.ui.history_id,
@@ -52,28 +52,28 @@ impl ChatPane {
     }
 
     /// Feeds an agent event as if the runtime sent it; native smoke checks only.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos", feature = "native-smoke"))]
     pub(crate) fn handle_for_test(&self, event: runtime::Event) {
         self.ui.handle(event);
     }
 
     /// Draws text that arrived, as the chat does after each batch of events; native smoke
     /// checks only.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos", feature = "native-smoke"))]
     pub(crate) fn flush_for_test(&self) {
         self.ui.transcript.flush_text();
     }
 
     /// Steps the chat's text size as Primary+Plus and Primary+Minus do; native smoke checks
     /// only.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos", feature = "native-smoke"))]
     pub(crate) fn zoom_for_test(&self, step: isize) {
         self.ui.zoom(step);
     }
 
     /// What a secondary click on the conversation offers for the pane; native smoke checks
     /// only.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos", feature = "native-smoke"))]
     pub(crate) fn pane_menu_labels_for_test(&self) -> Vec<String> {
         use gtk::prelude::*;
         let menu = &self.ui.transcript.pane_menu;
@@ -99,13 +99,13 @@ impl ChatPane {
 
     /// Continues the chat's session in a terminal as its settings button does; native smoke
     /// checks only.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos", feature = "native-smoke"))]
     pub(crate) fn continue_in_terminal_for_test(&self) {
         self.ui.continue_in_terminal();
     }
 
     /// Opens the find bar as Primary+F does; native smoke checks only.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos", feature = "native-smoke"))]
     pub(crate) fn find_for_test(&self) -> bool {
         self.ui.transcript.find()
     }

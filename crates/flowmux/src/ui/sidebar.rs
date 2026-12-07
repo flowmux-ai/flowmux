@@ -1078,7 +1078,7 @@ impl Sidebar {
         show_agent_sort_mode(&self.agent_sort_button, mode);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos", feature = "native-smoke"))]
     pub(crate) fn activity_row_statuses(&self) -> Vec<(SurfaceId, String)> {
         self.activity_rows
             .borrow()

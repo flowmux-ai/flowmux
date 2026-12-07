@@ -465,6 +465,8 @@ fn code_block(language: &str, code: &str) -> Code {
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     toolbar.add_css_class("flowmux-chat-code-toolbar");
     let name = label(language);
+    name.set_wrap(false);
+    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
     name.set_hexpand(true);
     name.add_css_class("dim-label");
     toolbar.append(&name);

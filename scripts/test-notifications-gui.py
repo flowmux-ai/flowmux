@@ -252,25 +252,27 @@ def exercise(h, fixture, Atspi, display, X, xtest, Image):
     state(5, 5)
     h.pass_check('Popup opens inward from the bell inside an inset window; width, scroll and unread counts are preserved')
 
-    # A press outside a nested popup must reach the control in its parent.
+    # Use the filter opposite each popup so font metrics cannot put it under the menu.
+    unread = find('Unread 5', root, Atspi.Role.TOGGLE_BUTTON)
+    all_filter = find('All 5', root, Atspi.Role.TOGGLE_BUTTON)
+    click(unread)
     more = find('Notification actions', root, Atspi.Role.TOGGLE_BUTTON)
     click(more)
     find('Delete read notifications')
-    unread = find('Unread 5', root, Atspi.Role.TOGGLE_BUTTON)
-    click(unread, pointer=True)
+    click(all_filter, pointer=True)
     fixture.wait_for(lambda: named('Delete read notifications') is None, 'actions popup closed')
-    unread.clear_cache()
-    assert unread.get_state_set().contains(Atspi.StateType.PRESSED)
+    all_filter.clear_cache()
+    assert all_filter.get_state_set().contains(Atspi.StateType.PRESSED)
 
     dropdown = find('Filter by notification type', root, Atspi.Role.COMBO_BOX)
     toggle = next(node for node in walk(dropdown) if node.get_role() == Atspi.Role.TOGGLE_BUTTON)
     click(toggle)
     find('Input requests', dropdown, Atspi.Role.LABEL)
-    all_filter = find('All 5', root, Atspi.Role.TOGGLE_BUTTON)
-    click(all_filter, pointer=True)
-    all_filter.clear_cache()
-    assert all_filter.get_state_set().contains(Atspi.StateType.PRESSED)
+    click(unread, pointer=True)
+    unread.clear_cache()
+    assert unread.get_state_set().contains(Atspi.StateType.PRESSED)
     assert named('Input requests', dropdown, Atspi.Role.LABEL) is None
+    click(all_filter)
     h.pass_check('First outside press reaches the filter under a nested actions menu or dropdown')
 
     select_kind('Input requests')
