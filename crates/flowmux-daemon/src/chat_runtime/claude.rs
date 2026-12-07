@@ -206,6 +206,10 @@ pub(super) async fn send(
         bail!("Claude did not apply the selected permission mode.");
     }
     session.catalog.access.current = Some(mode.into());
+    // A background event may have opened a turn while the settings request was in flight.
+    if wire.deferred.iter().any(turn_init) {
+        bail!("{OWN_TURN_REFUSAL}");
+    }
     // Claude reads finished background agents along with this message and may answer
     // them in a turn of their own.
     session.expect_more = !std::mem::take(&mut session.notified).is_empty();
@@ -290,6 +294,10 @@ pub(super) async fn stop_agent(wire: &mut Wire, session: &Session, id: &str) -> 
 
 async fn reject(wire: &mut Wire, id: &Value) -> Result<()> {
     wire.write(json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Request unavailable in Flowmux Chat"}})).await
+}
+
+fn turn_init(frame: &Value) -> bool {
+    frame["type"] == "system" && frame["subtype"] == "init" && frame["parent_tool_use_id"].is_null()
 }
 
 pub(super) async fn frame(
@@ -882,10 +890,17 @@ fn tool_work(block: &Value, parent: Option<&str>) -> Work {
     };
     Work {
         id: str_at(block, "id").into(),
-        title: if is_agent(block) {
-            format!("Agent · {}", clip(str_at(input, "description"), 150))
-        } else {
-            format!("Tool · {tool}")
+        title: match tool {
+            "Monitor" if !str_at(input, "description").trim().is_empty() => {
+                format!(
+                    "Monitor · {}",
+                    clip(str_at(input, "description").trim(), 150)
+                )
+            }
+            _ if is_agent(block) => {
+                format!("Agent · {}", clip(str_at(input, "description"), 150))
+            }
+            _ => format!("Tool · {tool}"),
         },
         detail: clip(detail.trim(), detail_limit(parent)),
         running: true,
@@ -1125,7 +1140,7 @@ fn short_count(count: u64) -> String {
     }
 }
 
-/// A shell Claude runs in the background: its row, and the file its output goes to.
+/// A background Bash or Monitor call and the file its output goes to.
 pub(super) struct Shell {
     task: String,
     work: Work,
@@ -1214,12 +1229,20 @@ async fn shell(
     id: &str,
 ) -> Result<()> {
     match str_at(frame, "subtype") {
-        "task_started" if frame["is_backgrounded"] == true => {
+        "task_started" if frame["is_backgrounded"] == true && !session.shells.contains_key(id) => {
             if let Some(work) = session.active.as_ref().and_then(|turn| turn.work.get(id)) {
+                let mut work = work.clone();
+                let output = if work.running {
+                    None
+                } else {
+                    work.running = true;
+                    emit(events, Event::Work(work.clone())).await?;
+                    output_file(&work.detail)
+                };
                 let shell = Shell {
                     task: str_at(frame, "task_id").into(),
-                    work: work.clone(),
-                    output: None,
+                    output,
+                    work,
                     shown: String::new(),
                 };
                 session.shells.insert(id.into(), shell);
@@ -1254,6 +1277,16 @@ async fn shell(
 /// after which Claude answers in a turn of its own.
 async fn task(session: &mut Session, events: &Sender<Event>, frame: &Value) -> Result<()> {
     let id = str_at(frame, "tool_use_id");
+    let subtype = str_at(frame, "subtype");
+    if id.is_empty() && subtype == "task_notification" {
+        // Claude can identify the notification by task ID alone.
+        let task_id = str_at(frame, "task_id");
+        if let Some(id) = session.shells.iter().find_map(|(id, shell)| {
+            (!task_id.is_empty() && shell.task == task_id).then(|| id.clone())
+        }) {
+            return shell(session, events, frame, &id).await;
+        }
+    }
     // A shell's notification does not say it is a shell; its call does.
     if str_at(frame, "task_type") == "local_bash" || session.shells.contains_key(id) {
         return shell(session, events, frame, id).await;
@@ -1264,7 +1297,7 @@ async fn task(session: &mut Session, events: &Sender<Event>, frame: &Value) -> R
     ) {
         return Ok(());
     }
-    match str_at(frame, "subtype") {
+    match subtype {
         "task_started" => {
             let background = frame["is_backgrounded"] == true;
             if background {
@@ -1404,7 +1437,10 @@ async fn task(session: &mut Session, events: &Sender<Event>, frame: &Value) -> R
             turn.retry = Some(row.clone());
             emit(events, Event::Work(row)).await?;
         }
-        "status" if frame["status"] == "requesting" => {
+        "init" | "status"
+            if frame["parent_tool_use_id"].is_null()
+                && (subtype == "init" || frame["status"] == "requesting") =>
+        {
             match session.active.as_mut() {
                 // Claude answers in the approvals turn, which now ends with its result.
                 Some(turn) if turn.approvals => {
@@ -1412,9 +1448,12 @@ async fn task(session: &mut Session, events: &Sender<Event>, frame: &Value) -> R
                     session.notified.clear();
                 }
                 Some(_) => {}
-                // A waiting message becomes the turn Claude answers.
-                None if session.input_pending => {}
-                None if !session.notified.is_empty() || session.expect_more => {
+                // Each top-level init opens a native turn. Older Claude versions can
+                // continue at requesting without an init, after a known notification.
+                None if subtype == "init"
+                    || (!session.input_pending
+                        && (!session.notified.is_empty() || session.expect_more)) =>
+                {
                     let text = if session.notified.is_empty() {
                         "Claude continued".to_owned()
                     } else {
@@ -2162,6 +2201,83 @@ mod tests {
         assert!(session.subagents.is_empty() && session.background.is_empty());
     }
 
+    #[tokio::test]
+    async fn a_monitor_opens_follow_up_turns_while_it_keeps_running() {
+        let mut wire = Wire::start(
+            Provider::Claude,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        for input in [
+            json!({"type":"system","subtype":"init"}),
+            json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"watch","name":"Monitor",
+                "input":{"description":"Gate phases","command":"watch gate"}}]}}),
+            json!({"type":"system","subtype":"task_started","task_id":"t","tool_use_id":"watch","task_type":"local_bash","is_backgrounded":true}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"watch","content":"Monitor started (task t)."}]}}),
+            json!({"type":"result","subtype":"success"}),
+            json!({"type":"system","subtype":"init","parent_tool_use_id":"child"}),
+            json!({"type":"system","subtype":"init"}),
+            json!({"type":"system","subtype":"status","status":"requesting"}),
+            json!({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Browser phase passed."}]}}),
+            json!({"type":"result","subtype":"success","origin":{"kind":"task-notification"}}),
+            json!({"type":"system","subtype":"task_notification","task_id":"t","status":"completed","summary":"Gate stream ended"}),
+            json!({"type":"system","subtype":"init"}),
+            json!({"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"Gate finished."}]}}),
+            json!({"type":"result","subtype":"success","origin":{"kind":"task-notification"}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut seen = Vec::new();
+        while let Ok(event) = received.recv().await {
+            match event {
+                Event::Work(work) => {
+                    assert_eq!(work.title, "Monitor · Gate phases");
+                    seen.push(
+                        if work.running {
+                            "running"
+                        } else {
+                            assert!(!work.failed && work.detail.contains("Gate stream ended"));
+                            "ended"
+                        }
+                        .to_owned(),
+                    );
+                }
+                Event::Began { message } => seen.push(message.text),
+                Event::Text { text, .. } => seen.push(text),
+                Event::Finished { status, .. } => seen.push(status),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "running",
+                "running",
+                "Completed",
+                "running",
+                "Claude continued",
+                "Browser phase passed.",
+                "Completed",
+                "running",
+                "ended",
+                "Claude continued",
+                "Gate finished.",
+                "Completed",
+            ]
+        );
+        assert!(session.active.is_none() && session.shells.is_empty());
+    }
+
     /// A background agent that asks after its turn ended gets a turn for the approval, and
     /// a waiting message wins over a turn Claude would begin itself.
     #[tokio::test]
@@ -2299,6 +2415,7 @@ for line in sys.stdin:
     if request.get("type") == "control_request":
         print(json.dumps({"type":"system","subtype":"task_notification","task_id":"t",
             "tool_use_id":"bg","status":"completed","summary":"Done"}), flush=True)
+        print(json.dumps({"type":"system","subtype":"init"}), flush=True)
         print(json.dumps({"type":"control_request","request_id":"ask",
             "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}), flush=True)
         print(json.dumps({"type":"control_response","response":{"subtype":"success",
@@ -2316,15 +2433,21 @@ for line in sys.stdin:
             Default::default(),
         )
         .unwrap();
-        control(
+        let error = send(
             &mut wire,
-            json!({"subtype":"set_permission_mode","mode":"plan"}),
+            &mut Session::new(),
+            "A message for the next turn",
+            &Settings::default(),
+            &[],
         )
         .await
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(error.to_string(), OWN_TURN_REFUSAL);
         let kept = wire.read().await.unwrap().expect("the deferred frame");
         assert_eq!(kept["subtype"], "task_notification");
         assert_eq!(kept["tool_use_id"], "bg");
+        let started = wire.read().await.unwrap().expect("the deferred turn start");
+        assert!(turn_init(&started));
         let asked = wire.read().await.unwrap().expect("the deferred approval");
         assert_eq!(asked["request_id"], "ask");
     }

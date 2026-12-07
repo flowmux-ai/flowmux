@@ -2971,6 +2971,14 @@ impl ChatUi {
     }
 
     fn update_progress(&self) {
+        let background =
+            self.ready.get() && !self.busy.get() && !self.transcript.running_agents().is_empty();
+        self.status.set_visible(
+            self.loading_history.get() || self.connecting.get() || self.busy.get() || background,
+        );
+        if background {
+            self.status.set_label("Background work");
+        }
         let reason = if self.loading_history.get() {
             Some("Loading history…")
         } else if self.loading_earlier.get() {
@@ -2979,6 +2987,8 @@ impl ChatUi {
             Some("Connecting…")
         } else if self.activity.get() == Some(AgentActivity::Running) {
             Some("Working")
+        } else if background {
+            Some("Waiting for background work")
         } else {
             None
         };
@@ -3078,8 +3088,6 @@ impl ChatUi {
         self.fork
             .set_sensitive(copyable || (started && self.provider == Some(Provider::Claude)));
         self.transcript.set_rewindable(copyable && !editing);
-        self.status
-            .set_visible(self.loading_history.get() || self.connecting.get() || self.busy.get());
         let stop = self.stop_mode();
         if stop {
             self.send.remove_css_class("suggested-action");
@@ -4224,7 +4232,13 @@ impl ChatUi {
                 self.transcript.text(id, kind, text, append);
                 return;
             }
-            Event::Work(work) | Event::Output(work) => self.transcript.work(work),
+            Event::Work(work) => {
+                self.transcript.work(work);
+                if !self.busy.get() {
+                    self.update_progress();
+                }
+            }
+            Event::Output(work) => self.transcript.work(work),
             Event::Began { message } if !self.busy.get() => {
                 self.busy.set(true);
                 self.transcript.begin_own(message);
