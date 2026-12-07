@@ -156,18 +156,15 @@ fn allow_once(prompt: &Prompt) -> Option<(usize, String)> {
     }
     let index = prompt.allow_once.or_else(|| {
         // Older Hosts sent only display labels. Cline questions can supply their own
-        // title and choices, but only its tool approvals have a detail.
+        // title and choices, but only its tool approvals have a detail. Codex's request for
+        // more sandbox access lasts for the turn, so it is never allowed without asking.
         if prompt.detail.is_empty()
-            || !(prompt.title.starts_with("Allow ")
-                || matches!(
-                    prompt.title.as_str(),
-                    "Agent permission request" | "Permissions request"
-                ))
+            || !(prompt.title.starts_with("Allow ") || prompt.title == "Agent permission request")
         {
             return None;
         }
         prompt.choices.iter().position(|choice| {
-            ["Allow", "Allow once", "Allow for this turn"]
+            ["Allow", "Allow once"]
                 .iter()
                 .any(|label| choice.trim().eq_ignore_ascii_case(label))
         })
@@ -3680,8 +3677,7 @@ mod tests {
             "Allow for this turn".into(),
             "Deny".into(),
         ];
-        assert_eq!(allow_once(&prompt), Some((1, "Allow for this turn".into())));
-        prompt.choices.remove(1);
+        // More sandbox access for the rest of the turn is not a one-time allowance.
         assert_eq!(allow_once(&prompt), None);
         // A Cline follow-up can use the very same text for its title and buttons.
         prompt.title = "Allow this tool?".into();

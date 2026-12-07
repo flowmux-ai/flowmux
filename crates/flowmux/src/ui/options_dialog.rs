@@ -992,7 +992,8 @@ fn about_body_with_version(version: &str) -> String {
 
 const AUTO_ALLOW_WARNING: &str = "Warning: this is a very dangerous option. In chat tabs, every \
     permission request from the checked agents is allowed without asking, so they can run \
-    commands and change or delete files on their own. Questions and plans still wait for you. \
+    commands and change or delete files on their own. Questions, plans and requests for more \
+    sandbox access still wait for you. \
     Flowmux takes no responsibility for anything that results from this option; you use it \
     entirely at your own risk.";
 

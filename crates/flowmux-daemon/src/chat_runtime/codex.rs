@@ -1336,8 +1336,9 @@ async fn request(
                 labels.insert(0, "Allow for this turn".into());
                 responses.insert(0, json!({"permissions": requested, "scope":"turn"}));
             }
-            // "Allow for this turn", when offered, comes first.
-            let allow_once = (labels.len() > 1).then_some(0);
+            // Granting more sandbox access lasts for the rest of the turn rather than one
+            // call, so the experimental option that allows requests without asking never
+            // grants it: this request has no allow-once choice.
             return register_prompt(
                 turn,
                 events,
@@ -1346,7 +1347,7 @@ async fn request(
                 &detail,
                 labels,
                 Vec::new(),
-                allow_once,
+                None,
                 Reply::Rpc(responses),
             )
             .await;
@@ -1664,6 +1665,46 @@ mod tests {
                 ("Deny".to_owned(), None),
             ]
         );
+    }
+
+    /// More sandbox access lasts for the rest of the turn, so it is never offered as the
+    /// choice that the experimental option takes without asking.
+    #[tokio::test]
+    async fn more_sandbox_access_is_never_an_allow_once_choice() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        let request = json!({"id":4,"method":"item/permissions/requestApproval","params":{
+            "threadId":"main","turnId":"t1","itemId":"perm",
+            "permissions":{"network":{"enabled":true}}}});
+        frame(&mut wire, &mut session, &events, &request)
+            .await
+            .unwrap();
+        drop(events);
+        let mut prompts = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Prompt(prompt) = event {
+                prompts.push(prompt);
+            }
+        }
+        let [prompt] = prompts.as_slice() else {
+            panic!("one permissions card: {prompts:?}");
+        };
+        assert_eq!(prompt.choices, ["Allow for this turn", "Deny"]);
+        assert_eq!(prompt.allow_once, None);
     }
 
     /// A goal command answers with the goal, and the turns Codex begins toward it show as its

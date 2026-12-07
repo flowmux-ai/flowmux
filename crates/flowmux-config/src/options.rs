@@ -314,7 +314,8 @@ pub struct Options {
     #[serde(default)]
     pub keybindings: KeybindingOverrides,
     /// Experimental: chat tabs answer permission requests from the listed agents with their
-    /// allow-once choice, without asking. Questions and plans still wait for the user.
+    /// allow-once choice, without asking. Questions, plans and requests for more sandbox
+    /// access still wait for the user.
     #[serde(default)]
     pub chat_auto_allow: bool,
     /// Agent names, as chat tabs name them, whose permission requests the option allows.
