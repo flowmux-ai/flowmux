@@ -2484,10 +2484,7 @@ fn show_context_menu(
     content.append(&show);
 
     popover.set_child(Some(&content));
-    popover.set_parent(parent);
-    popover_pos::anchor_at_click(&popover, parent, x, y);
-    popover.connect_closed(popover_pos::unparent_after_close);
-    popover.popup();
+    popover_pos::popup_at_click(&popover, parent, x, y);
 }
 
 fn install_rename_popup_escape(popup: &gtk::Window) {
@@ -2826,6 +2823,12 @@ mod tests {
             );
             let popover = anchor.last_child().and_downcast::<gtk::Popover>().unwrap();
             let weak_popover = popover.downgrade();
+            assert!(!popover.is_autohide());
+            assert!(
+                gtk::prelude::RootExt::focus(&window)
+                    .is_some_and(|focus| focus.is_ancestor(&popover)),
+                "the context menu must give keyboard focus to an item"
+            );
             if activate {
                 let open = popover
                     .child()

@@ -188,6 +188,108 @@ pub fn unparent_after_close(popover: &gtk::Popover) {
     });
 }
 
+/// One-shot context menus leave the underlying widget in the event path.
+pub(super) fn install_context_menu_dismissal(
+    window: &gtk::Window,
+    menu: &impl IsA<gtk::Widget>,
+    toggle: Option<&gtk::Button>,
+    dismiss: impl Fn() + 'static,
+) {
+    let dismiss = std::rc::Rc::new(dismiss);
+    let click = gtk::GestureClick::new();
+    click.set_name(Some("flowmux-context-menu-outside-press"));
+    click.set_button(0);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak_menu = menu.as_ref().downgrade();
+    let toggle = toggle.map(|button| button.downgrade());
+    let outside = dismiss.clone();
+    click.connect_pressed(move |click, _, x, y| {
+        let (Some(window), Some(menu)) = (click.widget(), weak_menu.upgrade()) else {
+            return;
+        };
+        let target = window.pick(x, y, gtk::PickFlags::DEFAULT);
+        if target
+            .as_ref()
+            .is_some_and(|t| *t == menu || t.is_ancestor(&menu))
+        {
+            return;
+        }
+        if toggle
+            .as_ref()
+            .and_then(|button| button.upgrade())
+            .is_some_and(|button| {
+                target.as_ref().is_some_and(|t| {
+                    *t == *button.upcast_ref::<gtk::Widget>() || t.is_ancestor(&button)
+                })
+            })
+        {
+            // The creation button itself toggles the menu closed.
+            click.set_state(gtk::EventSequenceState::Claimed);
+        }
+        outside();
+    });
+    window.add_controller(click.clone());
+
+    let key = gtk::EventControllerKey::new();
+    key.set_name(Some("flowmux-context-menu-escape"));
+    key.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let previous_focus = gtk::prelude::RootExt::focus(window).map(|widget| widget.downgrade());
+    let escape = dismiss.clone();
+    key.connect_key_pressed(move |_, keyval, _, _| {
+        if keyval != gtk::gdk::Key::Escape {
+            return gtk::glib::Propagation::Proceed;
+        }
+        escape();
+        if let Some(previous) = previous_focus.as_ref().and_then(|widget| widget.upgrade()) {
+            previous.grab_focus();
+        }
+        gtk::glib::Propagation::Stop
+    });
+    window.add_controller(key.clone());
+
+    let weak_menu = menu.as_ref().downgrade();
+    let deactivate = window.connect_is_active_notify(move |window| {
+        if !window.is_active() {
+            let window = window.downgrade();
+            let menu = weak_menu.clone();
+            let dismiss = dismiss.clone();
+            gtk::glib::idle_add_local_once(move || {
+                if window.upgrade().is_some_and(|w| !w.is_active())
+                    && menu.upgrade().is_some_and(|m| m.is_mapped())
+                {
+                    dismiss();
+                }
+            });
+        }
+    });
+    let window = window.downgrade();
+    let deactivate = std::cell::Cell::new(Some(deactivate));
+    menu.connect_unmap(move |_| {
+        if let (Some(window), Some(deactivate)) = (window.upgrade(), deactivate.take()) {
+            window.remove_controller(&click);
+            window.remove_controller(&key);
+            window.disconnect(deactivate);
+        }
+    });
+}
+
+pub fn popup_at_click(popover: &gtk::Popover, parent: &impl IsA<gtk::Widget>, x: f64, y: f64) {
+    popover.set_autohide(false);
+    popover.set_parent(parent);
+    anchor_at_click(popover, parent, x, y);
+    popover.connect_closed(unparent_after_close);
+    if let Some(window) = parent.root().and_downcast::<gtk::Window>() {
+        let weak = popover.downgrade();
+        install_context_menu_dismissal(&window, popover, None, move || {
+            if let Some(popover) = weak.upgrade() {
+                popover.popdown();
+            }
+        });
+    }
+    popover.popup();
+    popover.child_focus(gtk::DirectionType::TabForward);
+}
+
 pub fn anchor_at_click(popover: &gtk::Popover, parent: &impl IsA<gtk::Widget>, x: f64, y: f64) {
     let parent_widget: &gtk::Widget = parent.upcast_ref();
 

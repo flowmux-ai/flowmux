@@ -1242,11 +1242,8 @@ impl GhosttyPane {
                 v.append(&close_p);
 
                 popover.set_child(Some(&v));
-                popover.set_parent(&term_widget);
                 popover.set_has_arrow(false);
-                crate::ui::popover_pos::anchor_at_click(&popover, &term_widget, x, y);
-                popover.connect_closed(crate::ui::popover_pos::unparent_after_close);
-                popover.popup();
+                crate::ui::popover_pos::popup_at_click(&popover, &term_widget, x, y);
                 gesture.set_state(gtk::EventSequenceState::Claimed);
             });
             term.add_controller(click);

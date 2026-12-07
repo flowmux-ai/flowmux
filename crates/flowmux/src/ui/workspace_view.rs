@@ -2390,11 +2390,8 @@ fn attach_tab_context_menu(
         v.append(&move_btn);
 
         popover.set_child(Some(&v));
-        popover.set_parent(&tab_for_click);
         popover.set_has_arrow(false);
-        crate::ui::popover_pos::anchor_at_click(&popover, &tab_for_click, x, y);
-        popover.connect_closed(crate::ui::popover_pos::unparent_after_close);
-        popover.popup();
+        crate::ui::popover_pos::popup_at_click(&popover, &tab_for_click, x, y);
         gesture.set_state(gtk::EventSequenceState::Claimed);
     });
     tab.add_controller(click);
