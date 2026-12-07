@@ -3206,6 +3206,12 @@ impl ChatUi {
         if !options.chat_auto_allow || !checked || self.stopping.get() {
             return;
         }
+        // Without its agent, as in a chat tab that went offline, a request stays with the
+        // user; the user asked nothing, so no notice says the agent took no request.
+        let commands = self.commands.borrow();
+        let Some(commands) = commands.as_ref() else {
+            return;
+        };
         for (id, choice) in self.transcript.waiting() {
             let Some((selected, label)) = choice else {
                 continue;
@@ -3213,12 +3219,13 @@ impl ChatUi {
             if self.allowed.borrow().contains_key(&id) {
                 continue;
             }
-            if self.try_input(Input::Respond {
+            let sent = commands.try_send(Input::Respond {
                 id: id.clone(),
                 selected,
                 answers: Vec::new(),
                 automatic: true,
-            }) {
+            });
+            if sent.is_ok() {
                 self.allowed.borrow_mut().insert(id, label);
             }
         }
@@ -4690,6 +4697,17 @@ mod tests {
             ..earlier
         }));
         allowed("attached");
+        confirm("attached", note);
+
+        // A chat tab without its agent leaves the request to the user, and says nothing of
+        // an answer it did not try to send, even as the options change.
+        chat.ui.show_notice("");
+        chat.ui.commands.borrow_mut().take();
+        chat.ui.handle(prompt("offline", Some(0)));
+        chat.options_changed();
+        assert!(!chat.ui.notice.is_visible());
+        assert_eq!(chat.ui.status.label(), "Waiting for input");
+        assert!(requests.try_recv().is_err());
     }
 
     /// A click in a chat whose focus is in another pane focuses the composer.
