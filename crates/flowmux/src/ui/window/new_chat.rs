@@ -156,32 +156,69 @@ impl WindowController {
         }
     }
 
+    /// Add Chat for a new tab in `pane`.
     pub(super) async fn show_new_chat_dialog(&self, pane: PaneId) {
-        let Some(workspace) = self.pane_registry.borrow().workspace_of_pane(pane) else {
-            return;
+        self.show_chat_setup_dialog(ChatDestination::Pane(pane))
+            .await;
+    }
+
+    /// New Chat for a new workspace that holds only the chat.
+    pub(super) async fn show_new_chat_workspace_dialog(&self) {
+        self.show_chat_setup_dialog(ChatDestination::NewWorkspace)
+            .await;
+    }
+
+    async fn show_chat_setup_dialog(&self, destination: ChatDestination) {
+        let (window, source) = match destination {
+            ChatDestination::Pane(pane) => {
+                let Some(workspace) = self.pane_registry.borrow().workspace_of_pane(pane) else {
+                    return;
+                };
+                if self.pane_registry.borrow().is_ssh_pane(pane)
+                    || !self.pane_in_visible_workspace(pane)
+                {
+                    return;
+                }
+                (self.workspace_window(workspace), Some((pane, workspace)))
+            }
+            ChatDestination::NewWorkspace => (self.window.clone(), None),
         };
-        if self.pane_registry.borrow().is_ssh_pane(pane) || !self.pane_in_visible_workspace(pane) {
-            return;
-        }
-        let window = self.workspace_window(workspace);
         if window.visible_dialog().is_some() {
             return;
         }
-        let cwd = self.chat_setup_directory(pane).await;
+        let cwd = match destination {
+            ChatDestination::Pane(pane) => self.chat_setup_directory(pane).await,
+            // Like a new workspace, start where the user was working.
+            ChatDestination::NewWorkspace => {
+                let focused = self.focused_pane.get().filter(|pane| {
+                    !self.pane_registry.borrow().is_ssh_pane(*pane)
+                        && self.pane_in_visible_workspace(*pane)
+                });
+                match focused {
+                    Some(pane) => self.chat_setup_directory(pane).await,
+                    None => None,
+                }
+                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            }
+        };
         let Some(runtime) = &self.tokio_handle else {
             self.clipboard_toast
                 .show_with_message("Chat runtime unavailable.");
             return;
         };
+        let heading = match destination {
+            ChatDestination::Pane(_) => "Add Chat",
+            ChatDestination::NewWorkspace => "New Chat",
+        };
         let dialog = adw::Dialog::new();
-        dialog.set_title("Add Chat");
+        dialog.set_title(heading);
         dialog.set_follows_content_size(true);
         let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
         fields.set_margin_start(16);
         fields.set_margin_end(16);
         fields.set_margin_top(16);
         fields.set_margin_bottom(16);
-        let title = gtk::Label::new(Some("Add Chat"));
+        let title = gtk::Label::new(Some(heading));
         title.add_css_class("title-2");
         fields.append(&title);
         let status = gtk::Label::builder()
@@ -301,11 +338,13 @@ impl WindowController {
                 available = self.chat_availability.supports(runtime, provider) => if available { break provider },
             }
         };
-        if !self.pane_in_visible_workspace(pane)
-            || self.pane_registry.borrow().workspace_of_pane(pane) != Some(workspace)
-        {
-            dialog.close();
-            return;
+        if let Some((pane, workspace)) = source {
+            if !self.pane_in_visible_workspace(pane)
+                || self.pane_registry.borrow().workspace_of_pane(pane) != Some(workspace)
+            {
+                dialog.close();
+                return;
+            }
         }
         let names = gtk::StringList::new(&[first.name()]);
         let agent = gtk::DropDown::new(Some(names.clone()), None::<gtk::Expression>);
@@ -385,9 +424,17 @@ impl WindowController {
                         biased;
                         _ = changes.recv() => continue 'reload,
                         answer = &mut response => {
-                            if answer == Ok(true) && self.pane_in_visible_workspace(pane) {
+                            if answer == Ok(true) {
                                 if let Some(fields) = fields {
-                                    if let Some(chat) = self.add_chat_surface(pane, provider.name().into(), directory, None).await {
+                                    let agent = provider.name().to_string();
+                                    let chat = match destination {
+                                        ChatDestination::Pane(pane) if self.pane_in_visible_workspace(pane) => {
+                                            self.add_chat_surface(pane, agent, directory, None).await
+                                        }
+                                        ChatDestination::Pane(_) => None,
+                                        ChatDestination::NewWorkspace => self.add_chat_workspace(agent, directory).await,
+                                    };
+                                    if let Some(chat) = chat {
                                         chat.connect_started((*fields.catalog).clone(), fields.settings());
                                     }
                                 }
@@ -461,6 +508,34 @@ impl WindowController {
         }
         self.pane_registry.borrow().chats.get(&surface).cloned()
     }
+
+    /// Open a chat as the only tab of a new workspace in `cwd`.
+    pub(super) async fn add_chat_workspace(
+        &self,
+        agent: String,
+        cwd: PathBuf,
+    ) -> Option<crate::ui::chat_pane::ChatPane> {
+        if !chat_directory_exists(&cwd).await {
+            self.clipboard_toast
+                .show_with_message("The chat working directory no longer exists.");
+            return None;
+        }
+        let (workspace, pane, surface) = self.store.create_chat_workspace(agent, cwd).await;
+        let ws = self.store.get_workspace(workspace).await?;
+        self.render_workspace(&ws);
+        self.activate_workspace_at(workspace, Some((pane, Some(surface))))
+            .await;
+        self.pane_registry.borrow().chats.get(&surface).cloned()
+    }
+}
+
+/// Where Start Chat puts the chat.
+#[derive(Clone, Copy)]
+enum ChatDestination {
+    /// A new tab in this local pane.
+    Pane(PaneId),
+    /// The only tab of a new workspace in the chat's working directory.
+    NewWorkspace,
 }
 
 struct ChatSetupOptions {
@@ -721,6 +796,74 @@ mod tests {
             chat_directory("~", Some(root.path())),
             home.and_then(|home| home.canonicalize().ok())
         );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    async fn workspace_menu_chat_opens_a_workspace_with_only_the_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let (controller, workspace, pane) = super::super::tests::build_single_workspace_controller(
+            "com.flowmux.App.UiTest.NewChatWorkspace",
+        )
+        .await;
+        // Agents' New Agent keeps adding to the focused pane.
+        let (bridge, rx) = Bridge::new();
+        crate::keybindings::install_actions(&controller, bridge);
+        WidgetExt::activate_action(&controller.window, "win.new-agent", None).unwrap();
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            GtkCommand::NewAgent {
+                new_workspace: false
+            }
+        ));
+
+        let chat = controller
+            .add_chat_workspace("Codex".into(), cwd.clone())
+            .await
+            .expect("the chat opens in its new workspace");
+        let workspaces = controller.store.list_workspaces().await;
+        assert_eq!(workspaces.len(), 2);
+        let created = *workspaces.iter().find(|id| **id != workspace).unwrap();
+        assert_eq!(controller.visible_workspace(), Some(created));
+        let model = controller.store.get_workspace(created).await.unwrap();
+        assert_eq!(model.local_root(), Some(cwd.as_path()));
+        let mut leaves = Vec::new();
+        model.surfaces[0]
+            .root_pane
+            .for_each_leaf(|leaf| leaves.push(leaf));
+        let [chat_pane] = leaves[..] else {
+            panic!("a chat workspace has one pane: {leaves:?}")
+        };
+        let Some(PaneContent::Tabs { surfaces, active }) =
+            model.surfaces[0].root_pane.find_leaf_content(chat_pane)
+        else {
+            panic!("the chat pane is tabbed")
+        };
+        assert_eq!(surfaces.len(), 1, "no starter terminal tab");
+        assert!(matches!(
+            &surfaces[0].kind,
+            SurfaceKind::Chat { agent, cwd: path, .. } if agent == "Codex" && *path == cwd
+        ));
+        {
+            let registry = controller.pane_registry.borrow();
+            assert_eq!(registry.workspace_of_pane(chat_pane), Some(created));
+            assert_eq!(registry.pane_for_surface(active), Some(chat_pane));
+            assert!(registry.chats.contains_key(&active));
+            assert!(registry.active_terminal(chat_pane).is_none());
+        }
+        assert!(!chat.runs());
+        // The pane that had focus keeps only its own tab.
+        assert_eq!(controller.store.tab_count_in_pane(pane).await, Some(1));
+
+        // A directory removed while the dialog was open creates nothing.
+        let missing = cwd.join("removed");
+        assert!(controller
+            .add_chat_workspace("Codex".into(), missing)
+            .await
+            .is_none());
+        assert_eq!(controller.store.list_workspaces().await.len(), 2);
+        controller.window.destroy();
     }
 
     #[test]

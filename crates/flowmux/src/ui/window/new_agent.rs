@@ -52,14 +52,20 @@ fn prepare_new_agent_launch(
 
 impl WindowController {
     /// New Agent asks first whether to work with the agent in a chat or a terminal.
-    pub(super) fn show_new_agent_dialog(&self) {
+    /// From the workspace creation menu, a chat opens in a new workspace; from
+    /// Agents, it joins the focused pane.
+    pub(super) fn show_new_agent_dialog(&self, new_workspace: bool) {
         if let Some(dialog) = self.new_agent_dialog.borrow().as_ref() {
             dialog.present(Some(&self.window));
             return;
         }
         let dialog = adw::AlertDialog::new(
             Some("New Agent"),
-            Some("Work with the agent in a chat, or run its CLI in a terminal tab."),
+            Some(if new_workspace {
+                "Chat with the agent in a new workspace, or run its CLI in a terminal tab."
+            } else {
+                "Work with the agent in a chat, or run its CLI in a terminal tab."
+            }),
         );
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("cli", "Terminal (CLI)");
@@ -69,6 +75,12 @@ impl WindowController {
         dialog.set_close_response("cancel");
         let controller = self.clone();
         dialog.connect_response(None, move |_, response| match response {
+            "chat" if new_workspace => {
+                let controller = controller.clone();
+                glib::spawn_future_local(async move {
+                    controller.show_new_chat_workspace_dialog().await;
+                });
+            }
             "chat" => controller.show_new_agent_chat(),
             "cli" => controller.show_new_cli_agent_dialog(),
             _ => {}

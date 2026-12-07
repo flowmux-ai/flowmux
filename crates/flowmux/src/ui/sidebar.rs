@@ -2068,7 +2068,11 @@ fn workspace_creation_items(
         },
         MenuItem::Action {
             label: "New Agent…",
-            activate: Box::new(move || agent_bridge.send_from_ui(GtkCommand::NewAgent)),
+            activate: Box::new(move || {
+                agent_bridge.send_from_ui(GtkCommand::NewAgent {
+                    new_workspace: true,
+                })
+            }),
         },
         MenuItem::Action {
             label: "New Team Workspace",
@@ -2835,7 +2839,12 @@ mod tests {
         };
         assert_eq!(*label, "New Agent…");
         activate();
-        assert!(matches!(rx.recv().await.unwrap(), GtkCommand::NewAgent));
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            GtkCommand::NewAgent {
+                new_workspace: true
+            }
+        ));
         let MenuItem::Action { label, activate } = &items[3] else {
             panic!("missing Team action")
         };
@@ -2925,7 +2934,12 @@ mod tests {
                     .unwrap()
                     .emit_clicked();
                 if label == "New Agent…" {
-                    assert!(matches!(rx.recv().await.unwrap(), GtkCommand::NewAgent));
+                    assert!(matches!(
+                        rx.recv().await.unwrap(),
+                        GtkCommand::NewAgent {
+                            new_workspace: true
+                        }
+                    ));
                 } else if label == "New Team Workspace" {
                     assert!(matches!(
                         rx.recv().await.unwrap(),

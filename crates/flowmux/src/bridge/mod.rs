@@ -486,7 +486,11 @@ pub enum GtkCommand {
     ToggleFileBrowser {
         pane: Option<PaneId>,
     },
-    NewAgent,
+    /// From the side panel's workspace creation menu, a chat opens in a new
+    /// workspace; from Agents, it joins the focused pane.
+    NewAgent {
+        new_workspace: bool,
+    },
     SessionPanel(crate::ui::session_panel::SessionPanelAction),
     SessionFlow(crate::ui::session_flow::FlowAction),
     OpenDiffReview {

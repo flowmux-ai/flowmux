@@ -348,7 +348,11 @@ pub(crate) fn install_actions_for_window(
     let new_agent = gtk::gio::ActionEntry::builder("new-agent")
         .activate({
             let bridge = bridge.clone();
-            move |_, _, _| bridge.send_from_ui(GtkCommand::NewAgent)
+            move |_, _, _| {
+                bridge.send_from_ui(GtkCommand::NewAgent {
+                    new_workspace: false,
+                })
+            }
         })
         .build();
     let stop_other_host = gtk::gio::ActionEntry::builder("stop-other-agent-host")

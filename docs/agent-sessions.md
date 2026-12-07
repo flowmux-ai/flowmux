@@ -92,6 +92,11 @@ SSH terminals always run this way.
 An execution that has ended leaves the list. A workspace row shows the status
 and attention state of the agents whose tabs are in that workspace.
 
+**New Agent** first asks whether to work with the agent in a chat or run its CLI
+in a terminal tab. **Chat** from the side panel's workspace creation menu opens a
+new workspace whose only tab is the chat; **Chat** from the **New Agent** button
+in Agents adds a chat tab to the focused local pane.
+
 In **New Agent**, the project directory starts from the focused tab's directory;
 for an agent tab, that is the agent's project directory. A provider whose CLI is
 not installed is listed but cannot be selected. **Open in a new workspace**

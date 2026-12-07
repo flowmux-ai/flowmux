@@ -505,10 +505,34 @@ impl StateStore {
         root: std::path::PathBuf,
         team: bool,
     ) -> WorkspaceId {
+        let tab =
+            PaneSurface::terminal(terminal_tab_title_for_cwd(Some(&root)), Some(root.clone()));
+        self.create_workspace_with_tab(name, root, team, tab)
+            .await
+            .0
+    }
+
+    /// Create a local workspace whose only tab is a chat with `agent` in `cwd`.
+    pub async fn create_chat_workspace(
+        &self,
+        agent: String,
+        cwd: std::path::PathBuf,
+    ) -> (WorkspaceId, PaneId, SurfaceId) {
+        let tab = PaneSurface::chat(agent, cwd.clone());
+        self.create_workspace_with_tab(None, cwd, false, tab).await
+    }
+
+    async fn create_workspace_with_tab(
+        &self,
+        name: Option<String>,
+        root: std::path::PathBuf,
+        team: bool,
+        tab: PaneSurface,
+    ) -> (WorkspaceId, PaneId, SurfaceId) {
         let id = WorkspaceId::new();
         let surface_id = SurfaceId::new();
         let pane_id = PaneId::new();
-        let tab_title = terminal_tab_title_for_cwd(Some(&root));
+        let tab_id = tab.id;
         // Even if caller supplies a name, treat it as the automatic value (`name`).
         // cmux semantics: customTitle is filled only after an explicit user
         // rename, and new workspaces always start with None in automatic mode.
@@ -552,7 +576,10 @@ impl StateStore {
                 title: "main".into(),
                 root_pane: Pane::Leaf {
                     id: pane_id,
-                    content: PaneContent::tabbed_terminal(tab_title, Some(root)),
+                    content: PaneContent::Tabs {
+                        active: tab_id,
+                        surfaces: vec![tab],
+                    },
                 },
             }],
             color: Some(color),
@@ -564,7 +591,7 @@ impl StateStore {
         }
         drop(s);
         self.mark_dirty();
-        id
+        (id, pane_id, tab_id)
     }
 
     pub async fn replace_git_info(
@@ -10790,6 +10817,31 @@ Do you want to continue?";
             .report_agent_screen_signals(chat, None, Some("Codex Chat"))
             .await
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn chat_workspace_starts_with_the_chat_as_its_only_tab() {
+        let store = StateStore::new_lazy(State::default());
+        let cwd = std::path::PathBuf::from("/tmp/chat-project");
+        let (workspace, pane, chat) = store
+            .create_chat_workspace("Codex".into(), cwd.clone())
+            .await;
+        let model = store.get_workspace(workspace).await.unwrap();
+        assert_eq!(model.name, "chat-project");
+        assert_eq!(model.local_root(), Some(cwd.as_path()));
+        assert_eq!(first_pane(&model), pane);
+        let Pane::Leaf {
+            content: PaneContent::Tabs { surfaces, active },
+            ..
+        } = &model.surfaces[0].root_pane
+        else {
+            panic!("a chat workspace starts with one tabbed pane")
+        };
+        assert_eq!(*active, chat);
+        assert_eq!(surfaces.len(), 1);
+        assert!(
+            matches!(&surfaces[0].kind, SurfaceKind::Chat { agent, cwd: path, history_id: None } if agent == "Codex" && *path == cwd)
+        );
     }
 
     #[tokio::test]

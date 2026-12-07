@@ -118,7 +118,7 @@ fn command_dismisses_workspace_overview(command: &GtkCommand) -> bool {
             | GtkCommand::OpenUrlInBrowserTab { .. }
             | GtkCommand::OpenBrowserPopup { .. }
             | GtkCommand::ShowOptionsDialog
-            | GtkCommand::NewAgent
+            | GtkCommand::NewAgent { .. }
             | GtkCommand::ControlManagedAgent { .. }
             | GtkCommand::ToggleAgentOffice
             | GtkCommand::ShowCommandPalette
@@ -3635,7 +3635,7 @@ impl WindowController {
                     self.schedule_agent_display_refresh(workspace);
                 }
             }
-            GtkCommand::NewAgent => self.show_new_agent_dialog(),
+            GtkCommand::NewAgent { new_workspace } => self.show_new_agent_dialog(new_workspace),
             GtkCommand::ControlManagedAgent {
                 binding,
                 mode,
