@@ -657,6 +657,13 @@ headerbar.flowmux-window-header windowcontrols > button.close:active {{
     margin: 2px 8px;
     padding: 8px 12px;
 }}
+.navigation-sidebar row .flowmux-sidebar-close {{
+    opacity: 0;
+}}
+.navigation-sidebar row:hover .flowmux-sidebar-close,
+.navigation-sidebar row .flowmux-sidebar-close:focus-visible {{
+    opacity: 1;
+}}
 /* Keep the window chrome on libadwaita's semantic sidebar palette;
    terminal themes remain scoped to panes. The .dim-label variants keep
    their natural dimming because that class adjusts opacity, not color. */

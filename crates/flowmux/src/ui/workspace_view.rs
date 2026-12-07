@@ -2184,6 +2184,10 @@ pub(crate) fn build_surface_tab_widget(
         let activate_cb = callbacks.on_activate_surface.clone();
         let rename_cb = callbacks.on_rename_surface.clone();
         let last_click = Rc::new(Cell::new(None::<Instant>));
+        let motion = gtk::EventControllerMotion::new();
+        let last_click_on_leave = last_click.clone();
+        motion.connect_leave(move |_| last_click_on_leave.set(None));
+        button.add_controller(motion);
         let surface_id = surface.id;
         button.connect_clicked(move |_| {
             let now = Instant::now();
@@ -2566,6 +2570,39 @@ mod tab_dnd_tests {
             "pane DnD retained its stack"
         );
         assert!(weak_terminal.upgrade().is_none(), "pane DnD retained VTE");
+    }
+
+    #[gtk::test]
+    fn leaving_tab_button_breaks_the_rename_click_sequence() {
+        let mut callbacks = PaneCallbacks::noop_for_test();
+        let activations = Rc::new(Cell::new(0));
+        let renamed = Rc::new(Cell::new(false));
+        let count = activations.clone();
+        callbacks.on_activate_surface =
+            Rc::new(RefCell::new(move |_, _| count.set(count.get() + 1)));
+        let did_rename = renamed.clone();
+        callbacks.on_rename_surface = Rc::new(RefCell::new(move |_, _| did_rename.set(true)));
+        let surface = PaneSurface::terminal("test", None);
+        let (tab, _) = build_surface_tab_widget(PaneId::new(), &surface, false, &callbacks);
+        let button = tab.first_child().and_downcast::<gtk::Button>().unwrap();
+        let controllers = button.observe_controllers();
+        let motion = (0..controllers.n_items())
+            .find_map(|i| {
+                controllers
+                    .item(i)
+                    .and_downcast::<gtk::EventControllerMotion>()
+            })
+            .unwrap();
+
+        button.emit_clicked();
+        motion.emit_by_name::<()>("leave", &[]);
+        button.emit_clicked();
+        assert_eq!(activations.get(), 2);
+        assert!(!renamed.get());
+
+        button.emit_clicked();
+        assert_eq!(activations.get(), 2);
+        assert!(renamed.get());
     }
 
     #[gtk::test]

@@ -2125,8 +2125,7 @@ fn row_widget(
     // taking a slot in that Box. Keeping it out of the linear layout lets
     // the text column claim the row's full width — otherwise the always-
     // present (just transparent) button reserved a strip on the right
-    // that read as dead blank space whenever it was hidden. On hover the
-    // button fades in and overlaps the tail of the text.
+    // that read as dead blank space whenever it was hidden.
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.set_margin_top(3);
     content.set_margin_bottom(3);
@@ -2160,40 +2159,31 @@ fn row_widget(
     close_btn.add_css_class("flat");
     close_btn.add_css_class("circular");
     close_btn.add_css_class("flowmux-sidebar-close");
-    close_btn.set_tooltip_text(Some("Close tab"));
+    close_btn.set_tooltip_text(Some("Close workspace"));
     close_btn.set_halign(gtk::Align::End);
     close_btn.set_valign(gtk::Align::Center);
     close_btn.set_margin_end(6);
-    close_btn.set_opacity(0.0);
-    close_btn.set_can_target(false);
+    // Keep the hit target stable: GTK picks it before sending hover enter.
     let id = ws.id;
     let on_close_for_click = on_close.clone();
     close_btn.connect_clicked(move |_| on_close_for_click(id));
     row.add_overlay(&close_btn);
 
     let motion = gtk::EventControllerMotion::new();
-    let btn_enter = close_btn.clone();
     let hover_enter = workspace_hover_handler.clone();
     motion.connect_enter(move |motion, _, _| {
-        btn_enter.set_opacity(1.0);
-        btn_enter.set_can_target(true);
         if let (Some(handler), Some(row)) = (hover_enter.borrow().clone(), motion.widget()) {
             handler(id, &row, true);
         }
     });
-    let btn_leave = close_btn.clone();
     let hover_leave = workspace_hover_handler.clone();
     motion.connect_leave(move |motion| {
-        btn_leave.set_opacity(0.0);
-        btn_leave.set_can_target(false);
         if let (Some(handler), Some(row)) = (hover_leave.borrow().clone(), motion.widget()) {
             handler(id, &row, false);
         }
     });
     row.add_controller(motion);
     row.connect_unmap(move |row| {
-        close_btn.set_opacity(0.0);
-        close_btn.set_can_target(false);
         if let Some(handler) = workspace_hover_handler.borrow().clone() {
             handler(id, row.upcast_ref(), false);
         }
@@ -3905,6 +3895,39 @@ mod tests {
             old_row.upgrade().is_none(),
             "removal retained the detached list row"
         );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    async fn workspace_close_is_pickable_before_the_first_hover() {
+        let ws = ws_with_active_terminal_cwd(Some(PathBuf::from("/tmp/worktree")));
+        let row = row_widget(
+            &ws,
+            &WorkspaceRowDetails::default(),
+            Rc::new(|_| {}),
+            Rc::new(|| {}),
+            Bridge::new().0,
+            Rc::new(RefCell::new(None)),
+        );
+        let close = row.root.last_child().unwrap();
+        assert!(close.can_target(), "hover must not change the hit target");
+        let window = gtk::Window::builder()
+            .default_width(260)
+            .child(&row.root)
+            .build();
+        window.present();
+        gtk::glib::timeout_future(std::time::Duration::from_millis(50)).await;
+        let bounds = close.compute_bounds(&row.root).unwrap();
+        let picked = row
+            .root
+            .pick(
+                bounds.center().x().into(),
+                bounds.center().y().into(),
+                gtk::PickFlags::DEFAULT,
+            )
+            .unwrap();
+        assert!(picked == close || picked.is_ancestor(&close));
+        window.destroy();
     }
 
     #[test]
