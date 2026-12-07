@@ -1667,6 +1667,53 @@ mod tests {
         );
     }
 
+    /// An answer the agent cannot take, to a request that no longer waits or with a choice
+    /// it does not have, is reported back rather than dropped, and leaves the request waiting.
+    #[tokio::test]
+    async fn an_answer_that_cannot_reach_the_agent_is_reported() {
+        let mut wire = Wire::start(
+            Provider::Codex,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        let ask = json!({"id":5,"method":"item/commandExecution/requestApproval","params":{
+            "threadId":"main","turnId":"t1","itemId":"exec","command":"ls","cwd":"/w"}});
+        frame(&mut wire, &mut session, &events, &ask).await.unwrap();
+        let Event::Prompt(prompt) = received.try_recv().unwrap() else {
+            panic!("no prompt");
+        };
+        let turn = session.active.as_mut().unwrap();
+        for (id, selected) in [("gone".to_owned(), 0), (prompt.id.clone(), 9)] {
+            respond(
+                &mut wire,
+                turn,
+                &events,
+                id.clone(),
+                selected,
+                Vec::new(),
+                true,
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                received.try_recv(),
+                Ok(Event::RespondFailed { id: failed, .. }) if failed == id
+            ));
+        }
+        assert!(turn.pending.contains_key(&prompt.id));
+    }
+
     /// More sandbox access lasts for the rest of the turn, so it is never offered as the
     /// choice that the experimental option takes without asking.
     #[tokio::test]

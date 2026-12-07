@@ -1208,11 +1208,16 @@ async fn run(
                         }
                     }
                     Ok(Input::Respond { id, selected, answers, automatic }) => {
-                        if let Some(turn) = session.active.as_mut().filter(|turn| !turn.stop) {
-                            respond(&mut wire, turn, events, id, selected, answers, automatic).await?;
-                            if turn.approvals && turn.pending.is_empty() {
-                                settle(&mut session, events, "Completed", None).await?;
+                        match session.active.as_mut() {
+                            Some(turn) if !turn.stop => {
+                                respond(&mut wire, turn, events, id, selected, answers, automatic).await?;
+                                if turn.approvals && turn.pending.is_empty() {
+                                    settle(&mut session, events, "Completed", None).await?;
+                                }
                             }
+                            // A stopping turn declines or cancels its own requests.
+                            Some(_) => {}
+                            None => emit(events, not_waiting(id)).await?,
                         }
                     }
                 }
@@ -1246,6 +1251,16 @@ async fn run(
     }
 }
 
+/// An answer the agent will not take, because its request no longer waits or has no such
+/// choice. The chat's window learns of it, so the request does not show as answered while it
+/// still waits, nor wait for an answer that never comes.
+pub(super) fn not_waiting(id: String) -> Event {
+    Event::RespondFailed {
+        id,
+        detail: "The agent is no longer waiting for that answer.".into(),
+    }
+}
+
 /// The choice that declines a request: Deny, or Skip for questions. A request offering
 /// neither, such as one with only Allow, gets its last choice, never its first.
 fn declining(labels: &[String]) -> usize {
@@ -1264,11 +1279,12 @@ async fn respond(
     answers: Vec<String>,
     automatic: bool,
 ) -> Result<()> {
-    let Some(pending) = turn.pending.get(&id) else {
-        return Ok(());
-    };
-    let Some(label) = pending.labels.get(selected) else {
-        return Ok(());
+    let Some((pending, label)) = turn
+        .pending
+        .get(&id)
+        .and_then(|pending| Some((pending, pending.labels.get(selected)?)))
+    else {
+        return emit(events, not_waiting(id)).await;
     };
     let shown = resolved_label(label, automatic);
     // Skipping Claude's questions declines them; Claude goes on without the answers.

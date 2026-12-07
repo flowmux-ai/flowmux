@@ -326,7 +326,7 @@ impl Chat {
         automatic: bool,
     ) -> Result<()> {
         let Some(question) = self.pending.get(id).map(|pending| pending.question) else {
-            return Ok(());
+            return emit(events, super::not_waiting(id.into())).await;
         };
         // Only a question has an answer field; what the user typed or chose goes to the CLI.
         let answer = answers
@@ -657,6 +657,27 @@ fn tool_detail(tool: &str, input: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An answer to a request Cline no longer waits on is reported, not dropped.
+    #[tokio::test]
+    async fn an_answer_to_a_request_no_longer_waiting_is_reported() {
+        let mut chat = Chat {
+            session: None,
+            pending: HashMap::new(),
+            approval_dir: None,
+            kill: None,
+            messages: None,
+            running: true,
+        };
+        let (events, received) = async_channel::unbounded();
+        chat.respond(&events, "gone", 0, Vec::new(), true)
+            .await
+            .unwrap();
+        assert!(matches!(
+            received.try_recv(),
+            Ok(Event::RespondFailed { id, .. }) if id == "gone"
+        ));
+    }
 
     const SESSION: &str = "1796100943648_p1i5s";
 

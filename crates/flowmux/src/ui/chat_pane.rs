@@ -4279,13 +4279,22 @@ impl ChatUi {
                 self.refresh_queue();
             }
             Event::Notice(notice) => self.show_notice(&notice),
-            // The answer did not reach the agent, so its request waits for the user again.
+            // The answer did not reach the agent, so its request waits for the user again. An
+            // answer to a request that no longer waits, such as one sent again as the chat
+            // attached after the agent had taken the first, changes nothing.
             Event::RespondFailed { id, detail } => {
                 self.allowed.borrow_mut().remove(&id);
-                if self.waiting() > 0 && !self.stopping.get() {
-                    self.status.set_label("Waiting for input");
+                if self
+                    .transcript
+                    .waiting()
+                    .iter()
+                    .any(|(waiting, _)| *waiting == id)
+                {
+                    if self.waiting() > 0 && !self.stopping.get() {
+                        self.status.set_label("Waiting for input");
+                    }
+                    self.show_notice(&detail);
                 }
-                self.show_notice(&detail);
             }
             Event::StopFailed(notice) => {
                 self.stopping.set(false);
@@ -4583,6 +4592,14 @@ mod tests {
         assert!(!shows(note));
         confirm("permission", note);
         assert!(shows(note));
+        // An answer the Agent Host reports for a request that no longer waits changes nothing.
+        chat.ui.show_notice("");
+        chat.ui.handle(Event::RespondFailed {
+            id: "permission".into(),
+            detail: "The agent is no longer waiting for that answer.".into(),
+        });
+        assert!(!chat.ui.notice.is_visible());
+        assert_eq!(chat.ui.status.label(), "Working…");
 
         // An answer that did not reach the agent leaves its request waiting for the user,
         // until the next time the option is applied.
