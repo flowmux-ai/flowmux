@@ -147,6 +147,8 @@ struct Waiting {
     detail: String,
     /// The card's choices, in order.
     choices: Vec<gtk::Button>,
+    /// Everything on the card that answers the request.
+    controls: Vec<gtk::Widget>,
 }
 
 /// The choice that allows a permission request once. A question or a plan has none.
@@ -2027,6 +2029,7 @@ impl Transcript {
                 title: prompt.title,
                 detail: prompt.detail,
                 choices,
+                controls,
             },
         );
         turn.status = "Waiting for input".into();
@@ -2111,6 +2114,17 @@ impl Transcript {
                 label.clone(),
             )
         })
+    }
+
+    /// Lets a waiting request's card take an answer, or keeps it from taking another while
+    /// one sent without a click is on its way.
+    pub fn set_answerable(&self, id: &str, answerable: bool) {
+        let turns = self.view.turns.borrow();
+        if let Some(waiting) = turns.last().and_then(|turn| turn.pending.get(id)) {
+            for control in &waiting.controls {
+                control.set_sensitive(answerable);
+            }
+        }
     }
 
     /// Answers a waiting permission request with its allow-once choice, as its card does.

@@ -3226,6 +3226,9 @@ impl ChatUi {
                 automatic: true,
             });
             if sent.is_ok() {
+                // A click meanwhile would send a second answer the agent ignores, while the
+                // card went on to read as allowed.
+                self.transcript.set_answerable(&id, false);
                 self.allowed.borrow_mut().insert(id, label);
             }
         }
@@ -4297,6 +4300,7 @@ impl ChatUi {
                     .iter()
                     .any(|(waiting, _)| *waiting == id)
                 {
+                    self.transcript.set_answerable(&id, true);
                     if self.waiting() > 0 && !self.stopping.get() {
                         self.status.set_label("Waiting for input");
                     }
@@ -4612,10 +4616,14 @@ mod tests {
         // until the next time the option is applied.
         chat.ui.handle(prompt("refused", Some(0)));
         requests.try_recv().unwrap();
+        // The card takes no click while the automatic answer is on its way...
+        assert!(chat.ui.transcript.sole_permission().is_none());
         chat.ui.handle(Event::RespondFailed {
             id: "refused".into(),
             detail: "Agent is unavailable or busy".into(),
         });
+        // ...and takes one again once that answer did not reach the agent.
+        assert!(chat.ui.transcript.sole_permission().is_some());
         assert_eq!(
             chat.activity_presence().unwrap().activity,
             AgentActivity::NeedsInput
