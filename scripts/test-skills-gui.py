@@ -342,7 +342,15 @@ p=pathlib.Path(os.environ['CLAUDE_CONFIG_DIR'])/'projects'/'fixture'/(identity+'
 p.parent.mkdir(parents=True,exist_ok=True)
 p.write_text(json.dumps({'type':'user','sessionId':identity,'message':{'content':prompt}})+'\\n')
 print('TOOL  Read README.md',flush=True)
-time.sleep(2)
+hold = pathlib.Path('routing-worker-hold')
+if hold.exists():
+ deadline = time.monotonic() + 30
+ while hold.exists():
+  if time.monotonic() >= deadline:
+   sys.exit('Timed out waiting for the routing check')
+  time.sleep(.05)
+else:
+ time.sleep(2)
 state='blocked' if 'FORCE_BLOCKED' in pathlib.Path('README.md').read_text() else 'completed'
 report='Fixture report: '+state
 with p.open('a') as f:
@@ -487,6 +495,8 @@ sys.stdin.readline()
         type_native('teamfocusbefore')
         fixture.wait_for(lambda: 'teamfocusbefore' in h.screen(socket, foreground_pane), 'foreground typing before worker spawn')
         assert h.rpc(socket, 'workspace_current')['workspace_current']['id'] == inactive
+        worker_hold = h.root / 'routing-worker-hold'
+        worker_hold.touch()
         h.send(socket, pane, shlex.join([str(lead_fixture), session, str(runner)]))
         job = fixture.wait_for(lambda: json.loads(receipt.read_text()) if receipt.exists() and receipt.stat().st_size else None,
                                'worker launched in originating window')
@@ -497,6 +507,7 @@ sys.stdin.readline()
         assert 'teamfocusafter' not in h.screen(socket, job['pane'])
         assert json.loads((Path(job['job']) / 'status.json').read_text())['state'] == 'running'
         screenshot('team-live-progress.png')
+        worker_hold.unlink()
         result = subprocess.run([sys.executable, str(team / 'scripts/team.py'), 'wait', job['job'], '--timeout', '20'],
                                 env=env, capture_output=True, text=True, timeout=25)
         assert result.returncode == 0, result.stdout + result.stderr

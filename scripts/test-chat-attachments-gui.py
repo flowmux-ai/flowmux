@@ -26,7 +26,7 @@ def exercise(h):
     agent = h.root / "gemini"
     shutil.copyfile(Path(__file__).parent / "fixtures/chat-echo-agent.py", agent)
     agent.chmod(0o700)
-    h.env.update(GTK_A11Y="atspi", GTK_USE_PORTAL="0", LC_ALL="C.UTF-8", HOME=str(home),
+    h.env.update(GTK_A11Y="atspi", GDK_DEBUG="no-portals", LC_ALL="C.UTF-8", HOME=str(home),
                  PATH=str(h.root) + os.pathsep + h.env["PATH"])
     h.start_display()
     import gi
