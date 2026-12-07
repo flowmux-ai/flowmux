@@ -101,12 +101,21 @@ def main():
         def click(node):
             assert node.get_action_iface().do_action(0), node.get_name()
 
-        def pointer_click(x, y):
+        def pointer_click(x, y, during_press=None):
             point = connection.screen().root.translate_coords(native_window(), int(x), int(y))
             xtest.fake_input(connection, X.MotionNotify, x=point.x, y=point.y)
+            if during_press:
+                connection.sync()
+                time.sleep(.06)
             xtest.fake_input(connection, X.ButtonPress, 1)
-            xtest.fake_input(connection, X.ButtonRelease, 1)
-            connection.sync()
+            try:
+                if during_press:
+                    connection.sync()
+                    time.sleep(.06)
+                    during_press()
+            finally:
+                xtest.fake_input(connection, X.ButtonRelease, 1)
+                connection.sync()
 
         def assert_stationary(actor, description):
             # Allow GTK to allocate the new view, then detect unwanted walking.
@@ -223,6 +232,24 @@ def main():
 
         for resident in residents:
             report(resident, "working")
+        report(residents[0], "working", "Working on sidebar check")
+        gui.wait_for(lambda: shown("Working on sidebar check"), "working workspace status")
+        quiet = gui.wait_for(lambda: find("Quiet corner"), "quiet workspace row")
+        bounds = quiet.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+
+        def block_during_press():
+            report(residents[0], "blocked", "Sidebar approval pending")
+            time.sleep(.3)  # Give GTK time to process the status and allocate any changed rows.
+            during = quiet.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+            assert during.y == bounds.y, "agent status moved the pressed workspace row"
+
+        pointer_click(bounds.x + bounds.width / 2, bounds.y + 4, block_during_press)
+        gui.wait_for(lambda: h.rpc(socket, "workspace_current")["workspace_current"]["id"] == quiet_id,
+                     "held click opens the workspace below the changing agent")
+        gui.wait_for(lambda: shown("Sidebar approval pending"), "workspace status refreshes after release")
+        h.pass_check("A held workspace click survives an agent status change in the row above")
+        h.rpc(socket, "workspace_focus", workspace=workspace)
+        report(residents[0], "working")
         design_file = h.root / "state/flowmux/office-designs" / f"{workspace}.json"
         design_file.parent.mkdir(parents=True, exist_ok=True)
         design_file.write_text("0")

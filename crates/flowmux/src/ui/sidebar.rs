@@ -151,6 +151,7 @@ pub struct Sidebar {
     pub list: gtk::ListBox,
     rows: Rc<RefCell<Vec<(WorkspaceId, gtk::ListBoxRow)>>>,
     row_widgets: Rc<RefCell<HashMap<WorkspaceId, WorkspaceRowWidget>>>,
+    workspace_click: Rc<super::click_refresh::ClickRefresh>,
     on_close: Rc<dyn Fn(WorkspaceId)>,
     on_new_ssh_workspace: Rc<dyn Fn()>,
     bell_button: gtk::MenuButton,
@@ -220,6 +221,7 @@ impl Sidebar {
         // jump between workspaces.
         list.set_activate_on_single_click(true);
         list.add_css_class("navigation-sidebar");
+        let workspace_click = Rc::new(super::click_refresh::ClickRefresh::new(&list));
 
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -625,6 +627,7 @@ impl Sidebar {
             list,
             rows,
             row_widgets: Rc::new(RefCell::new(HashMap::new())),
+            workspace_click,
             on_close,
             on_new_ssh_workspace,
             bell_button,
@@ -752,7 +755,23 @@ impl Sidebar {
         let mut rows = self.rows.borrow_mut();
         if let Some((_, row)) = rows.iter().find(|(id, _)| *id == ws.id).cloned() {
             if let Some(row_widget) = self.row_widgets.borrow_mut().get_mut(&ws.id) {
-                row_widget.update(ws, details);
+                if self.workspace_click.is_pressed() {
+                    // A row above the pointer can resize and move the pressed row.
+                    row_widget.pending = Some((ws.clone_without_scrollback(), details.clone()));
+                    let row_widgets = Rc::downgrade(&self.row_widgets);
+                    self.workspace_click.replace_pending(move || {
+                        if let Some(row_widgets) = row_widgets.upgrade() {
+                            for row in row_widgets.borrow_mut().values_mut() {
+                                if let Some((ws, details)) = row.pending.take() {
+                                    row.update(&ws, &details);
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    row_widget.pending = None;
+                    row_widget.update(ws, details);
+                }
             }
             let status = self.agent_status.borrow().get(&ws.id).copied();
             apply_agent_status_class(&row, status);
@@ -2021,6 +2040,7 @@ struct WorkspaceRowWidget {
     status_labels: Vec<gtk::Label>,
     color_bar: Option<gtk::Widget>,
     render_state: WorkspaceRowRenderState,
+    pending: Option<(Workspace, WorkspaceRowDetails)>,
 }
 
 impl WorkspaceRowWidget {
@@ -2376,6 +2396,7 @@ fn row_widget(
         status_labels: metadata.status_labels,
         color_bar,
         render_state: WorkspaceRowRenderState::new(ws, details),
+        pending: None,
     }
 }
 
