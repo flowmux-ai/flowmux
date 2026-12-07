@@ -667,6 +667,7 @@ mod tests {
 
     #[gtk::test]
     async fn vte_styled_export_can_be_replayed_with_display_attributes() {
+        use std::time::Duration;
         use vte::prelude::*;
         let pane = crate::ui::ghostty_pane::GhosttyPane::spawn(
             flowmux_core::PaneId::new(),
@@ -682,21 +683,22 @@ mod tests {
         window.set_default_size(800, 600);
         window.set_child(Some(&pane.container));
         window.present();
-        gtk::glib::timeout_future(std::time::Duration::from_millis(50)).await;
+        gtk::glib::timeout_future(Duration::from_millis(50)).await;
         pane.write_input(
             b"printf '\\033[1;38;2;17;34;51;48;2;68;85;102mFLOWMUX_STYLED\\033[0m\\nplain\\n'\n",
         )
         .unwrap();
-        for _ in 0..40 {
-            if pane
+        gtk::glib::future_with_timeout(Duration::from_secs(5), async {
+            // A complete output line distinguishes the styled text from echoed shell input.
+            while !pane
                 .screen_text()
-                .as_deref()
-                .is_some_and(|text| text.matches("FLOWMUX_STYLED").count() >= 2)
+                .is_some_and(|text| text.lines().any(|line| line.trim_end() == "FLOWMUX_STYLED"))
             {
-                break;
+                gtk::glib::timeout_future(Duration::from_millis(25)).await;
             }
-            gtk::glib::timeout_future(std::time::Duration::from_millis(25)).await;
-        }
+        })
+        .await
+        .expect("VTE did not display the styled command output");
 
         let snapshot = pane
             .scrollback_snapshot()
