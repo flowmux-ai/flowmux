@@ -244,6 +244,7 @@ impl WindowController {
         feedback.append(&status);
         fields.append(&feedback);
         let path = gtk::Entry::new();
+        crate::ui::popover_pos::keep_text_menu_clicks(&path);
         path.set_width_chars(1);
         path.set_widget_name("flowmux-chat-directory");
         path.set_placeholder_text(Some("Working directory"));
@@ -348,7 +349,7 @@ impl WindowController {
         }
         let names = gtk::StringList::new(&[first.name()]);
         let agent = gtk::DropDown::new(Some(names.clone()), None::<gtk::Expression>);
-        crate::ui::popover_pos::release_list_after_close(&agent);
+        crate::ui::popover_pos::configure_dropdown(&agent);
         agent.update_property(&[gtk::accessible::Property::Label("AI agent")]);
         fields.insert_child_after(&agent, Some(&feedback));
         agent.connect_selected_notify(move |_| changed());

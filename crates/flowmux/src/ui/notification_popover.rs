@@ -46,6 +46,7 @@ pub(super) struct NotificationPopover {
     store: NotificationStore,
     bridge: Bridge,
     list: gtk::ListBox,
+    list_click: super::click_refresh::ClickRefresh,
     scroll: gtk::ScrolledWindow,
     empty: gtk::Label,
     heading: gtk::Label,
@@ -158,7 +159,7 @@ impl NotificationPopover {
             actions.append(&button);
         }
         menu.set_child(Some(&actions));
-        more.set_popover(Some(&menu));
+        crate::ui::popover_pos::set_menu_popover(&more, &menu);
         header.append(&more);
         root.append(&header);
         let live_attention = crate::ui::agent_attention_summary_label();
@@ -186,7 +187,7 @@ impl NotificationPopover {
             "Errors",
             "Completed",
         ]);
-        crate::ui::popover_pos::release_list_after_close(&kind);
+        crate::ui::popover_pos::configure_dropdown(&kind);
         kind.update_property(&[gtk::accessible::Property::Label(
             "Filter by notification type",
         )]);
@@ -194,7 +195,7 @@ impl NotificationPopover {
         kind.set_hexpand(true);
         selectors.append(&kind);
         let workspace = gtk::DropDown::from_strings(&["All workspaces"]);
-        crate::ui::popover_pos::release_list_after_close(&workspace);
+        crate::ui::popover_pos::configure_dropdown(&workspace);
         workspace.update_property(&[gtk::accessible::Property::Label("Filter by workspace")]);
         workspace.set_tooltip_text(Some("Filter by workspace"));
         workspace.set_hexpand(true);
@@ -220,6 +221,7 @@ impl NotificationPopover {
             popover,
             store,
             bridge,
+            list_click: super::click_refresh::ClickRefresh::new(&list),
             list,
             scroll,
             empty,
@@ -281,7 +283,17 @@ impl NotificationPopover {
         }
     }
 
-    pub fn refresh(&self) {
+    pub fn refresh(self: &Rc<Self>) {
+        if self.list_click.is_pressed() {
+            let weak = Rc::downgrade(self);
+            self.list_click.replace_pending(move || {
+                if let Some(panel) = weak.upgrade() {
+                    panel.refresh();
+                }
+            });
+            return;
+        }
+        self.list_click.clear_pending();
         if self.updating.replace(true) {
             return;
         }

@@ -197,6 +197,7 @@ fn present_edit_dialog(
 
     let initial = current_accels_for(&state.borrow(), action).join(", ");
     let entry = gtk::Entry::new();
+    crate::ui::popover_pos::keep_text_menu_clicks(&entry);
     entry.set_text(&initial);
     entry.set_hexpand(true);
     body.append(&entry);

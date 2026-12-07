@@ -1581,8 +1581,14 @@ pub(super) mod tests {
             .first_child()
             .and_downcast::<gtk::Button>()
             .unwrap();
-        button.emit_clicked();
-        button.emit_clicked();
+        let controllers = button.observe_controllers();
+        let click = (0..controllers.n_items())
+            .find_map(|index| controllers.item(index).and_downcast::<gtk::GestureClick>())
+            .unwrap();
+        for count in [1_i32, 2] {
+            click.emit_by_name::<()>("pressed", &[&count, &0.0, &0.0]);
+            button.emit_clicked();
+        }
         wait_for("tab rename dialog", || {
             window.visible_dialog().is_some() || c.window.visible_dialog().is_some()
         })

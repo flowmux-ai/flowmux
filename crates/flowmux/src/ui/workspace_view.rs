@@ -27,7 +27,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
 
 pub(crate) const TAB_DND_MIME: &str = "application/x-flowmux-tab";
 pub(crate) const TAB_DND_PAYLOAD_MAX: usize = 64 * 1024;
@@ -2183,22 +2184,36 @@ pub(crate) fn build_surface_tab_widget(
     {
         let activate_cb = callbacks.on_activate_surface.clone();
         let rename_cb = callbacks.on_rename_surface.clone();
-        let last_click = Rc::new(Cell::new(None::<Instant>));
+        let rename_on_click = Rc::new(Cell::new(false));
+        let saw_press = Rc::new(Cell::new(false));
+        let controllers = button.observe_controllers();
+        if let Some(click) = (0..controllers.n_items())
+            .find_map(|index| controllers.item(index).and_downcast::<gtk::GestureClick>())
+        {
+            let rename = rename_on_click.clone();
+            let previous = saw_press.clone();
+            click.connect_pressed(move |_, count, _, _| {
+                let same_tab = previous.replace(true);
+                rename.set(same_tab && count == 2);
+            });
+            // GtkButton emits clicked from its release handler before this one.
+            let rename = rename_on_click.clone();
+            click.connect_released(move |_, _, _, _| rename.set(false));
+            let rename = rename_on_click.clone();
+            let previous = saw_press.clone();
+            click.connect_cancel(move |_, _| {
+                rename.set(false);
+                previous.set(false);
+            });
+        }
         let motion = gtk::EventControllerMotion::new();
-        let last_click_on_leave = last_click.clone();
-        motion.connect_leave(move |_| last_click_on_leave.set(None));
+        motion.connect_leave(move |_| saw_press.set(false));
         button.add_controller(motion);
         let surface_id = surface.id;
         button.connect_clicked(move |_| {
-            let now = Instant::now();
-            let double_clicked = last_click
-                .get()
-                .is_some_and(|last| now.duration_since(last) <= Duration::from_millis(500));
-            if double_clicked {
-                last_click.set(None);
+            if rename_on_click.replace(false) {
                 (rename_cb.borrow_mut())(pane_id, surface_id);
             } else {
-                last_click.set(Some(now));
                 (activate_cb.borrow_mut())(pane_id, surface_id);
             }
         });
@@ -2570,7 +2585,7 @@ mod tab_dnd_tests {
     }
 
     #[gtk::test]
-    fn leaving_tab_button_breaks_the_rename_click_sequence() {
+    fn only_a_pointer_double_click_renames_a_tab() {
         let mut callbacks = PaneCallbacks::noop_for_test();
         let activations = Rc::new(Cell::new(0));
         let renamed = Rc::new(Cell::new(false));
@@ -2591,14 +2606,26 @@ mod tab_dnd_tests {
             })
             .unwrap();
 
+        let click = (0..controllers.n_items())
+            .find_map(|index| controllers.item(index).and_downcast::<gtk::GestureClick>())
+            .unwrap();
+        let pointer_press = |count: i32| click.emit_by_name::<()>("pressed", &[&count, &0.0, &0.0]);
+
+        pointer_press(1);
         button.emit_clicked();
         motion.emit_by_name::<()>("leave", &[]);
+        pointer_press(2);
         button.emit_clicked();
         assert_eq!(activations.get(), 2);
         assert!(!renamed.get());
 
         button.emit_clicked();
-        assert_eq!(activations.get(), 2);
+        assert_eq!(activations.get(), 3);
+        assert!(!renamed.get());
+
+        pointer_press(2);
+        button.emit_clicked();
+        assert_eq!(activations.get(), 3);
         assert!(renamed.get());
     }
 

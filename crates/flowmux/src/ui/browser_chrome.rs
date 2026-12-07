@@ -90,6 +90,7 @@ impl BrowserChrome {
             .width_chars(1)
             .placeholder_text("Enter URL")
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&address);
         address.add_css_class("browser-address");
         address.set_icon_from_icon_name(
             gtk::EntryIconPosition::Primary,
@@ -233,6 +234,7 @@ impl BrowserChrome {
             .hexpand(true)
             .visible(false)
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&find_entry);
         let find_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         find_bar.add_css_class("browser-find");
         find_bar.set_visible(false);

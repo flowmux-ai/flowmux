@@ -159,6 +159,7 @@ pub struct Sidebar {
     activity_list: gtk::Box,
     activity_summary: gtk::Label,
     activity_rows: Rc<RefCell<HashMap<SurfaceId, ActivityRowWidget>>>,
+    activity_click: Rc<super::click_refresh::ClickRefresh>,
     managed_agents: super::managed_agents::ManagedAgents,
     activity_split: gtk::Paned,
     activity_layout: Rc<ActivityPanelLayoutState>,
@@ -521,6 +522,7 @@ impl Sidebar {
         let activity_panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let (activity_list_root, activity_list, agent_sort_button, activity_summary) =
             activity_list(&office_btn);
+        let activity_click = Rc::new(super::click_refresh::ClickRefresh::new(&activity_list));
         let agent_sort_mode = Rc::new(Cell::new(AgentSortMode::default()));
         show_agent_sort_mode(&agent_sort_button, agent_sort_mode.get());
         let agent_sort_mode_for_click = agent_sort_mode.clone();
@@ -631,6 +633,7 @@ impl Sidebar {
             activity_list,
             activity_summary,
             activity_rows: Rc::new(RefCell::new(HashMap::new())),
+            activity_click,
             managed_agents,
             activity_split,
             activity_layout,
@@ -1003,8 +1006,45 @@ impl Sidebar {
                 .map(ActivityNowEntry::attention)
                 .chain(self.managed_agents.attention()),
         );
-        crate::ui::update_agent_attention_summary(&self.activity_summary, summary);
         self.notification_popover.set_live_attention(summary);
+        if self.activity_click.is_pressed() {
+            let list = self.activity_list.downgrade();
+            let rows = Rc::downgrade(&self.activity_rows);
+            let heading = self.activity_summary.downgrade();
+            let panel = self.activity_panel.downgrade();
+            let split = self.activity_split.downgrade();
+            let layout = self.activity_layout.clone();
+            let bar_mode = self.agent_bar_mode.clone();
+            let store = self.activities.clone();
+            let current = current.to_vec();
+            let bridge = self.bridge.clone();
+            let drop_state = self.tab_drag_drop_state();
+            self.activity_click.replace_pending(move || {
+                let (Some(list), Some(rows), Some(heading), Some(panel), Some(split)) = (
+                    list.upgrade(),
+                    rows.upgrade(),
+                    heading.upgrade(),
+                    panel.upgrade(),
+                    split.upgrade(),
+                ) else {
+                    return;
+                };
+                crate::ui::update_agent_attention_summary(&heading, summary);
+                render_activity_rows(
+                    &list,
+                    &rows,
+                    &store,
+                    &current,
+                    focused_surface,
+                    bridge,
+                    drop_state,
+                );
+                set_activity_panel_visible(&panel, &split, &layout, has_agents && !bar_mode.get());
+            });
+            return;
+        }
+        self.activity_click.clear_pending();
+        crate::ui::update_agent_attention_summary(&self.activity_summary, summary);
         render_activity_rows(
             &self.activity_list,
             &self.activity_rows,

@@ -345,6 +345,7 @@ pub(super) fn attach(
     menu.append_section(None, &editing);
     menu.append_section(None, pane);
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    crate::ui::popover_pos::keep_outside_presses(&popover, false);
     popover.set_parent(scroller);
     popover.set_has_arrow(false);
     // A widget's own popover must leave with it.

@@ -80,6 +80,7 @@ impl Comments {
             .left_margin(8)
             .right_margin(8)
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&writer);
         writer.set_widget_name("flowmux-review-comment");
         writer.update_property(&[gtk::accessible::Property::Label("Review comment")]);
         composer.append(
@@ -753,6 +754,7 @@ impl ReviewWindow {
                     .selectable(true)
                     .max_width_chars(72)
                     .build();
+                crate::ui::popover_pos::keep_text_menu_clicks(&body);
                 card.append(&body);
             }
             let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);

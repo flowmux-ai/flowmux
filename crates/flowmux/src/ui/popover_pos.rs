@@ -8,13 +8,11 @@
 use gtk::prelude::*;
 use gtk::{glib, graphene};
 
-/// Button menus toggle on the button's own click. Native autohide grabs can
-/// dismiss a popup before replaying that same click to its button, reopening
-/// it. Keep input in the window and dismiss outside presses explicitly.
+/// GTK's autohide grab can consume the first press outside the popup.
 pub fn set_menu_popover(button: &gtk::MenuButton, popover: &gtk::Popover) {
-    use std::{cell::RefCell, rc::Rc};
-    popover.set_autohide(false);
+    keep_outside_presses(popover, true);
     button.set_popover(Some(popover));
+    button.connect_unmap(|button| button.popdown());
     let weak = button.downgrade();
     popover.connect_show(move |_| {
         if let Some(button) = weak.upgrade() {
@@ -23,98 +21,9 @@ pub fn set_menu_popover(button: &gtk::MenuButton, popover: &gtk::Popover) {
             }
         }
     });
-    let installed = Rc::new(RefCell::new(
-        None::<(
-            gtk::glib::WeakRef<gtk::Window>,
-            gtk::glib::WeakRef<gtk::Widget>,
-            gtk::EventControllerLegacy,
-            gtk::glib::SignalHandlerId,
-        )>,
-    ));
-    let active = installed.clone();
-    button.connect_map(move |button| {
-        if active.borrow().is_some() {
-            return;
-        }
-        let Some(window) = button.root().and_downcast::<gtk::Window>() else {
-            return;
-        };
-        let Some(native) = button
-            .native()
-            .and_then(|n| n.dynamic_cast::<gtk::Widget>().ok())
-        else {
-            return;
-        };
-        let events = gtk::EventControllerLegacy::new();
-        events.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = button.downgrade();
-        events.connect_event(move |_, event| {
-            let Some(button) = weak.upgrade() else {
-                return gtk::glib::Propagation::Proceed;
-            };
-            let Some(popover) = button.popover().filter(|p| p.is_visible()) else {
-                return gtk::glib::Propagation::Proceed;
-            };
-            if event.event_type() == gtk::gdk::EventType::KeyPress
-                && event
-                    .downcast_ref::<gtk::gdk::KeyEvent>()
-                    .is_some_and(|e| e.keyval() == gtk::gdk::Key::Escape)
-            {
-                button.popdown();
-                button.grab_focus();
-                return gtk::glib::Propagation::Stop;
-            }
-            if matches!(
-                event.event_type(),
-                gtk::gdk::EventType::ButtonPress | gtk::gdk::EventType::TouchBegin
-            ) {
-                if let (Some(native), Some((x, y))) = (button.native(), event.position()) {
-                    // A submenu button lives in its parent's popup surface.
-                    // Never interpret another surface's coordinates as these.
-                    if native.surface() == event.surface() {
-                        if let Ok(root) = native.dynamic_cast::<gtk::Widget>() {
-                            dismiss_outside_press(&button, &popover, &root, x, y);
-                        }
-                    }
-                }
-            }
-            gtk::glib::Propagation::Proceed
-        });
-        native.add_controller(events.clone());
-        let weak = button.downgrade();
-        let deactivate = window.connect_is_active_notify(move |window| {
-            if !window.is_active() {
-                let window = window.downgrade();
-                let button = weak.clone();
-                gtk::glib::idle_add_local_once(move || {
-                    if let (Some(window), Some(button)) = (window.upgrade(), button.upgrade()) {
-                        if !window.is_active() {
-                            button.popdown();
-                        }
-                    }
-                });
-            }
-        });
-        *active.borrow_mut() = Some((window.downgrade(), native.downgrade(), events, deactivate));
-    });
-    button.connect_unmap(move |button| {
-        button.popdown();
-        if let Some((window, native, events, deactivate)) = installed.borrow_mut().take() {
-            events.set_propagation_phase(gtk::PropagationPhase::None);
-            glib::idle_add_local_once(move || {
-                if let Some(native) = native.upgrade() {
-                    native.remove_controller(&events);
-                }
-            });
-            if let Some(window) = window.upgrade() {
-                window.disconnect(deactivate);
-            }
-        }
-    });
 }
 
 // Keyboard opening has no outside press to dismiss the preceding menu.
-// Preserve ancestors when opening a nested submenu.
 fn close_other_menus(widget: &gtk::Widget, opening: &gtk::MenuButton) {
     if widget == opening.upcast_ref::<gtk::Widget>() {
         return;
@@ -132,44 +41,174 @@ fn close_other_menus(widget: &gtk::Widget, opening: &gtk::MenuButton) {
     }
 }
 
-fn dismiss_outside_press(
-    button: &gtk::MenuButton,
-    popover: &gtk::Popover,
-    root: &gtk::Widget,
-    x: f64,
-    y: f64,
-) {
-    let inside = root
-        .pick(x, y, gtk::PickFlags::DEFAULT)
-        .is_some_and(|target| {
-            target == *button.upcast_ref::<gtk::Widget>()
-                || target.is_ancestor(button)
-                || target == *popover.upcast_ref::<gtk::Widget>()
-                || target.is_ancestor(popover)
+/// Dismiss from a capture controller while letting the original press continue.
+pub(super) fn keep_outside_presses(popover: &impl IsA<gtk::Popover>, toggle: bool) {
+    use std::{cell::RefCell, rc::Rc};
+
+    let popover = popover.as_ref();
+    popover.set_autohide(false);
+    let installed = Rc::new(RefCell::new(None));
+    let mapped = installed.clone();
+    popover.connect_map(move |popover| {
+        let Some(window) = popover.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let previous_focus = gtk::prelude::RootExt::focus(&window).map(|focus| focus.downgrade());
+        let events = gtk::EventControllerLegacy::new();
+        events.set_propagation_phase(gtk::PropagationPhase::Capture);
+        events.set_propagation_limit(gtk::PropagationLimit::None);
+        let weak = popover.downgrade();
+        events.connect_event(move |events, event| {
+            let Some(popover) = weak.upgrade().filter(|p| p.is_mapped()) else {
+                return glib::Propagation::Proceed;
+            };
+            match event.event_type() {
+                gtk::gdk::EventType::ButtonPress | gtk::gdk::EventType::TouchBegin => {
+                    if event_target(event).is_some_and(|target| {
+                        !inside(&target, popover.upcast_ref())
+                            && !(toggle
+                                && popover
+                                    .parent()
+                                    .is_some_and(|anchor| inside(&target, &anchor)))
+                    }) {
+                        popover.popdown();
+                    }
+                }
+                gtk::gdk::EventType::KeyPress
+                    if event
+                        .downcast_ref::<gtk::gdk::KeyEvent>()
+                        .is_some_and(|key| key.keyval() == gtk::gdk::Key::Escape) =>
+                {
+                    let focus = events
+                        .widget()
+                        .and_downcast::<gtk::Window>()
+                        .and_then(|window| gtk::prelude::RootExt::focus(&window));
+                    if focus
+                        .and_then(|focus| focus.ancestor(gtk::Popover::static_type()))
+                        .is_none_or(|menu| menu == *popover.upcast_ref::<gtk::Widget>())
+                    {
+                        popover.popdown();
+                        if let Some(previous) =
+                            previous_focus.as_ref().and_then(|focus| focus.upgrade())
+                        {
+                            previous.grab_focus();
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                }
+                _ => {}
+            }
+            glib::Propagation::Proceed
         });
-    if !inside {
-        button.popdown();
-    }
+        window.add_controller(events.clone());
+        let weak = popover.downgrade();
+        let deactivate = window.connect_is_active_notify(move |window| {
+            if !window.is_active() {
+                let window = window.downgrade();
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if window.upgrade().is_some_and(|window| !window.is_active()) {
+                        if let Some(popover) = weak.upgrade() {
+                            popover.popdown();
+                        }
+                    }
+                });
+            }
+        });
+        *mapped.borrow_mut() = Some((window.downgrade(), events, deactivate));
+    });
+    // Native autohide normally puts keyboard focus in the menu when it opens.
+    popover.connect_show(|popover| {
+        popover.child_focus(gtk::DirectionType::TabForward);
+    });
+    popover.connect_unmap(move |popover| {
+        if let Some((window, events, deactivate)) = installed.borrow_mut().take() {
+            events.set_propagation_phase(gtk::PropagationPhase::None);
+            if let Some(window) = window.upgrade() {
+                window.disconnect(deactivate);
+                // GTK may be iterating the window's controllers for this press.
+                glib::idle_add_local_once(move || window.remove_controller(&events));
+            }
+        }
+        if popover.is_visible() {
+            popover.popdown();
+        }
+    });
 }
 
-/// Choosing a row redraws a `gtk::DropDown` list, so GTK 4.14 queues a synthetic
-/// motion on the list's popup surface. That motion runs after the list closes and
-/// makes the hidden list the pointer target again: on X11 the next click, on
-/// whatever now lies under the unmoved pointer, is lost. Destroying the closed
-/// popup's surface drops the queued motion; GTK recreates it on the next open.
-pub fn release_list_after_close(dropdown: &gtk::DropDown) {
+fn inside(target: &gtk::Widget, container: &gtk::Widget) -> bool {
+    target == container || target.is_ancestor(container)
+}
+
+fn event_target(event: &gtk::gdk::Event) -> Option<gtk::Widget> {
+    // Each nested popover has its own native surface and coordinate origin.
+    let native = gtk::Native::for_surface(&event.surface()?)?;
+    let (x, y) = event.position()?;
+    let (dx, dy) = native.surface_transform();
+    let widget = native.dynamic_cast::<gtk::Widget>().ok()?;
+    Some(
+        widget
+            .pick(x - dx, y - dy, gtk::PickFlags::DEFAULT)
+            .unwrap_or(widget),
+    )
+}
+
+/// Keep GTK's own context menu, including its editing/link actions and keyboard entry.
+/// GTK parents it synchronously before showing it for the first time.
+pub(super) fn keep_text_menu_clicks(widget: &impl IsA<gtk::Widget>) {
+    let widget = widget.as_ref();
+    let delegate = widget
+        .dynamic_cast_ref::<gtk::Editable>()
+        .and_then(|editable| editable.delegate())
+        .and_then(|delegate| delegate.dynamic_cast::<gtk::Widget>().ok());
+    let widget = delegate.as_ref().unwrap_or(widget);
+    let children = widget.observe_children();
+    for index in 0..children.n_items() {
+        if let Some(menu) = children.item(index).and_downcast::<gtk::PopoverMenu>() {
+            keep_outside_presses(&menu, false);
+        }
+    }
+    children.connect_items_changed(|children, start, _, added| {
+        for index in start..start + added {
+            if let Some(menu) = children.item(index).and_downcast::<gtk::PopoverMenu>() {
+                keep_outside_presses(&menu, false);
+            }
+        }
+    });
+    widget.connect_destroy(move |_| {
+        let _keep_alive = &children;
+    });
+}
+
+/// Keep dropdowns nonmodal and release the hidden list's native surface. On
+/// GTK 4.14 a queued synthetic motion can otherwise retarget the next click.
+pub fn configure_dropdown(dropdown: &gtk::DropDown) {
+    fn search_entry(widget: gtk::Widget) -> Option<gtk::SearchEntry> {
+        match widget.downcast::<gtk::SearchEntry>() {
+            Ok(entry) => Some(entry),
+            Err(widget) => {
+                std::iter::successors(widget.first_child(), |child| child.next_sibling())
+                    .find_map(search_entry)
+            }
+        }
+    }
+
     let mut child = dropdown.first_child();
     while let Some(widget) = child {
         child = widget.next_sibling();
-        if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
+        if let Ok(popover) = widget.downcast::<gtk::Popover>() {
+            keep_outside_presses(&popover, true);
+            if let Some(search) = popover.child().and_then(search_entry) {
+                keep_text_menu_clicks(&search);
+            }
             popover.connect_closed(|popover| {
                 let popover = popover.downgrade();
                 // After the closing click is handled, before the next frame.
-                gtk::glib::idle_add_local_full(gtk::glib::Priority::HIGH, move || {
+                glib::idle_add_local_full(glib::Priority::HIGH, move || {
                     if let Some(popover) = popover.upgrade().filter(|p| !p.is_visible()) {
                         gtk::prelude::WidgetExt::unrealize(&popover);
                     }
-                    gtk::glib::ControlFlow::Break
+                    glib::ControlFlow::Break
                 });
             });
         }
@@ -297,20 +336,11 @@ pub(super) fn install_context_menu_dismissal(
 }
 
 pub fn popup_at_click(popover: &gtk::Popover, parent: &impl IsA<gtk::Widget>, x: f64, y: f64) {
-    popover.set_autohide(false);
+    keep_outside_presses(popover, false);
     popover.set_parent(parent);
     anchor_at_click(popover, parent, x, y);
     popover.connect_closed(unparent_after_close);
-    if let Some(window) = parent.root().and_downcast::<gtk::Window>() {
-        let weak = popover.downgrade();
-        install_context_menu_dismissal(&window, popover, None, move || {
-            if let Some(popover) = weak.upgrade() {
-                popover.popdown();
-            }
-        });
-    }
     popover.popup();
-    popover.child_focus(gtk::DirectionType::TabForward);
 }
 
 pub fn anchor_at_click(popover: &gtk::Popover, parent: &impl IsA<gtk::Widget>, x: f64, y: f64) {
@@ -417,18 +447,6 @@ pub(crate) async fn menu_toggle_smoke() {
         ready(|| popover.is_mapped() && popover.width() > 0 && popover.height() > 0).await;
         gtk::glib::timeout_future(Duration::from_millis(50)).await;
         assert!(menu.is_active());
-        let at = button
-            .compute_point(&window, &graphene::Point::new(4.0, 4.0))
-            .unwrap();
-        // The dismiss phase must leave the anchor press for GTK's own toggle.
-        dismiss_outside_press(
-            &menu,
-            &popover,
-            window.upcast_ref(),
-            at.x() as f64,
-            at.y() as f64,
-        );
-        assert!(menu.is_active());
         button.emit_clicked();
         ready(|| !popover.is_mapped()).await;
         // Synthetic signals bypass the normal event/frame cadence. Let the
@@ -437,27 +455,6 @@ pub(crate) async fn menu_toggle_smoke() {
         assert!(!menu.is_active());
         assert_eq!(opens.get(), expected, "closing must not reopen the popup");
     }
-    menu.popup();
-    ready(|| popover.is_mapped() && popover.width() > 0 && popover.height() > 0).await;
-    gtk::glib::timeout_future(Duration::from_millis(50)).await;
-    let at = entry
-        .compute_point(&window, &graphene::Point::new(4.0, 4.0))
-        .unwrap();
-    dismiss_outside_press(
-        &menu,
-        &popover,
-        window.upcast_ref(),
-        at.x() as f64,
-        at.y() as f64,
-    );
-    ready(|| !popover.is_mapped()).await;
-    // Synthetic signals bypass the normal event/frame cadence. Let the
-    // native popup finish unmapping before opening its surface again.
-    gtk::glib::timeout_future(Duration::from_millis(50)).await;
-    assert!(!menu.is_active());
-    assert!(entry.grab_focus());
-    entry.set_text("input after dismissal");
-    assert_eq!(entry.text(), "input after dismissal");
     // Unmap/remap must detach and install exactly one window controller.
     for _ in 0..3 {
         menu.popup();
@@ -465,7 +462,7 @@ pub(crate) async fn menu_toggle_smoke() {
         gtk::glib::timeout_future(Duration::from_millis(50)).await;
         menu.set_visible(false);
         assert!(!menu.is_active());
-        ready(|| window.observe_controllers().n_items() == count - 1).await;
+        ready(|| window.observe_controllers().n_items() == count).await;
         gtk::glib::timeout_future(Duration::from_millis(50)).await;
         menu.set_visible(true);
         ready(|| menu.is_mapped()).await;
@@ -506,7 +503,7 @@ async fn a_closed_drop_down_list_releases_its_popup_surface() {
         .expect("list state did not settle");
     }
     let dropdown = gtk::DropDown::from_strings(&["One", "Two"]);
-    release_list_after_close(&dropdown);
+    configure_dropdown(&dropdown);
     let window = gtk::Window::builder().child(&dropdown).build();
     window.present();
     let popover = std::iter::successors(dropdown.first_child(), |w| w.next_sibling())

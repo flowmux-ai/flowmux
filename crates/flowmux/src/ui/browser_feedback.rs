@@ -167,6 +167,7 @@ impl BrowserFeedback {
         picture.set_content_fit(gtk::ContentFit::Contain);
         let details = gtk::Label::new(None);
         details.set_selectable(true);
+        crate::ui::popover_pos::keep_text_menu_clicks(&details);
         details.set_wrap(true);
         details.set_xalign(0.0);
         details.set_hexpand(true);
@@ -179,6 +180,7 @@ impl BrowserFeedback {
         preview.append(&details_scroll);
         editor.append(&preview);
         let comment = gtk::TextView::new();
+        crate::ui::popover_pos::keep_text_menu_clicks(&comment);
         comment.set_wrap_mode(gtk::WrapMode::WordChar);
         comment.set_accepts_tab(false);
         comment.set_widget_name("flowmux-browser-feedback-comment");

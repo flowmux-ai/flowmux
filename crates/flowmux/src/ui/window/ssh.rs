@@ -413,6 +413,7 @@ impl WindowController {
                 .placeholder_text(placeholder)
                 .hexpand(true)
                 .build();
+            crate::ui::popover_pos::keep_text_menu_clicks(&entry);
             let caption = gtk::Label::new(Some(label));
             caption.set_xalign(0.0);
             entry.update_property(&[gtk::accessible::Property::Label(label)]);
@@ -620,9 +621,11 @@ impl WindowController {
         let remote = gtk::Entry::builder()
             .placeholder_text("Remote TCP port, e.g. 3000")
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&remote);
         let local = gtk::Entry::builder()
             .placeholder_text("Local port (empty = automatic)")
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&local);
         let https = gtk::CheckButton::with_label("HTTPS preview");
         content.append(&remote);
         content.append(&local);

@@ -1125,7 +1125,7 @@ impl ChatText {
                 + 1
         }) as u32);
         for drop in [&size, &line_height] {
-            crate::ui::popover_pos::release_list_after_close(drop);
+            crate::ui::popover_pos::configure_dropdown(drop);
         }
         Self { size, line_height }
     }
@@ -1182,7 +1182,7 @@ impl ZoomPicker {
             values: Rc::new(RefCell::new(Vec::new())),
             syncing: Rc::new(Cell::new(false)),
         };
-        crate::ui::popover_pos::release_list_after_close(&picker.drop);
+        crate::ui::popover_pos::configure_dropdown(&picker.drop);
         picker.rebuild_with_current(font_size, initial);
         picker
     }
@@ -1391,7 +1391,7 @@ fn build_font_widgets(
 
     let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
     let family_drop = gtk::DropDown::from_strings(&label_refs);
-    crate::ui::popover_pos::release_list_after_close(&family_drop);
+    crate::ui::popover_pos::configure_dropdown(&family_drop);
     let selected = current
         .font_family
         .as_deref()
@@ -1403,6 +1403,7 @@ fn build_font_widgets(
     let initial_size = current.font_size.unwrap_or(default_size).clamp(4.0, 96.0);
     let adj = gtk::Adjustment::new(initial_size as f64, 4.0, 96.0, 1.0, 4.0, 0.0);
     let size_spin = gtk::SpinButton::new(Some(&adj), 1.0, 0);
+    crate::ui::popover_pos::keep_text_menu_clicks(&size_spin);
     size_spin.set_numeric(true);
     size_spin.set_value(initial_size as f64);
     size_spin.set_width_chars(6);
@@ -1547,6 +1548,7 @@ fn build_focus_opacity_row(initial: u8) -> FocusOpacityRow {
     );
 
     let spin = gtk::SpinButton::new(Some(&adj), 1.0, 0);
+    crate::ui::popover_pos::keep_text_menu_clicks(&spin);
     spin.set_numeric(true);
     spin.set_snap_to_ticks(true);
     spin.set_value(initial as f64);
@@ -1573,6 +1575,7 @@ fn build_agent_idle_timeout_spin(initial: u32) -> gtk::SpinButton {
         f64::from(AGENT_IDLE_TIMEOUT_MINUTES_MAX),
         1.0,
     );
+    crate::ui::popover_pos::keep_text_menu_clicks(&spin);
     spin.set_numeric(true);
     spin.set_snap_to_ticks(true);
     spin.set_value(f64::from(Options::clamp_agent_idle_timeout_minutes(
@@ -1600,6 +1603,7 @@ fn build_scrollback_lines_spin(initial: u32) -> gtk::SpinButton {
         0.0,
     );
     let spin = gtk::SpinButton::new(Some(&adjustment), 1_000.0, 0);
+    crate::ui::popover_pos::keep_text_menu_clicks(&spin);
     spin.set_numeric(true);
     spin.set_snap_to_ticks(true);
     spin.set_halign(gtk::Align::End);
@@ -1611,6 +1615,7 @@ fn build_wheel_scroll_spin(initial: f64) -> gtk::SpinButton {
     use flowmux_config::options::{TERMINAL_WHEEL_SCROLL_MAX, TERMINAL_WHEEL_SCROLL_MIN};
     let spin =
         gtk::SpinButton::with_range(TERMINAL_WHEEL_SCROLL_MIN, TERMINAL_WHEEL_SCROLL_MAX, 0.25);
+    crate::ui::popover_pos::keep_text_menu_clicks(&spin);
     spin.set_digits(2);
     spin.set_numeric(true);
     spin.set_value(Options::clamp_terminal_wheel_scroll_multiplier(initial));
@@ -1631,6 +1636,7 @@ fn build_terminal_minimap_width_spin(initial: u16) -> gtk::SpinButton {
         0.0,
     );
     let spin = gtk::SpinButton::new(Some(&adjustment), 1.0, 0);
+    crate::ui::popover_pos::keep_text_menu_clicks(&spin);
     spin.set_numeric(true);
     spin.set_snap_to_ticks(true);
     spin.set_halign(gtk::Align::End);
@@ -1649,6 +1655,7 @@ fn build_terminal_minimap_opacity_spin(initial: u8) -> gtk::SpinButton {
         0.0,
     );
     let spin = gtk::SpinButton::new(Some(&adjustment), 1.0, 0);
+    crate::ui::popover_pos::keep_text_menu_clicks(&spin);
     spin.set_numeric(true);
     spin.set_snap_to_ticks(true);
     spin.set_halign(gtk::Align::End);
@@ -1658,6 +1665,7 @@ fn build_terminal_minimap_opacity_spin(initial: u8) -> gtk::SpinButton {
 
 fn build_default_shell_entry(initial: Option<&str>) -> gtk::Entry {
     let entry = gtk::Entry::new();
+    crate::ui::popover_pos::keep_text_menu_clicks(&entry);
     entry.set_text(initial.unwrap_or_default());
     entry.set_placeholder_text(Some("$SHELL 사용"));
     entry.set_tooltip_text(Some("Applies to newly created terminal tabs."));
@@ -1688,6 +1696,7 @@ fn build_blink_interval_spin(initial: u32) -> gtk::SpinButton {
         0.0,
     );
     let spin = gtk::SpinButton::new(Some(&adj), 1.0, 0);
+    crate::ui::popover_pos::keep_text_menu_clicks(&spin);
     spin.set_numeric(true);
     spin.set_halign(gtk::Align::End);
     spin

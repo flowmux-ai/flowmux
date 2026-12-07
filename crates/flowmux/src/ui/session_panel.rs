@@ -175,6 +175,7 @@ impl SessionPanel {
         status.add_css_class("dim-label");
         root.append(&status);
         let search = gtk::SearchEntry::new();
+        crate::ui::popover_pos::keep_text_menu_clicks(&search);
         search.set_margin_start(8);
         search.set_margin_end(8);
         search.set_placeholder_text(Some("Search sessions, paths, or IDs"));
@@ -189,6 +190,7 @@ impl SessionPanel {
             .vexpand(true)
             .build();
         let preview = gtk::TextView::new();
+        crate::ui::popover_pos::keep_text_menu_clicks(&preview);
         preview.set_widget_name("flowmux-session-preview");
         preview.set_editable(false);
         preview.set_cursor_visible(false);

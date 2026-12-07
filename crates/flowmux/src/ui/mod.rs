@@ -17,6 +17,7 @@ pub mod browser_pane;
 mod chat_pane;
 pub(crate) use chat_pane::ChatPeer;
 mod chat_runtime;
+mod click_refresh;
 pub mod editor_pane;
 pub mod file_browser;
 pub mod ghostty_pane;

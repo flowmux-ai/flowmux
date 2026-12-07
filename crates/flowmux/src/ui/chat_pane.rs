@@ -487,6 +487,7 @@ impl ChatPane {
             .accepts_tab(false)
             .build();
         composer.set_widget_name("flowmux-chat-composer");
+        super::popover_pos::keep_text_menu_clicks(&composer);
         composer.update_property(&[gtk::accessible::Property::Label("Chat message")]);
         let editor = gtk::ScrolledWindow::builder()
             .child(&composer)
@@ -605,8 +606,8 @@ impl ChatPane {
         let details = gtk::MenuButton::builder()
             .child(&details_content)
             .tooltip_text("Chat settings")
-            .popover(&popover)
             .build();
+        super::popover_pos::set_menu_popover(&details, &popover);
         details.add_css_class("flat");
         details.update_property(&[gtk::accessible::Property::Label("Chat settings")]);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -1769,7 +1770,7 @@ pub(super) struct Picker {
 
 pub(super) fn picker(name: &str) -> Picker {
     let widget = gtk::DropDown::from_strings(&[]);
-    crate::ui::popover_pos::release_list_after_close(&widget);
+    crate::ui::popover_pos::configure_dropdown(&widget);
     widget.update_property(&[gtk::accessible::Property::Label(name)]);
     widget.set_tooltip_text(Some(name));
     // Keep the default full-width rows when the button uses a compact label.
@@ -1834,9 +1835,7 @@ pub(super) fn take_id(picker: &Picker) -> Option<String> {
         .cloned()
 }
 
-/// A choice list shown directly in the chat settings popover. A
-/// `gtk::DropDown` there opens a nested popover; on X11, once that list
-/// closes, clicking outside no longer dismisses the settings popover.
+/// A choice list shown directly in the chat settings popover.
 struct Choices {
     section: gtk::Box,
     list: gtk::ListBox,

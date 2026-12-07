@@ -75,25 +75,28 @@ def exercise(h, gui, Atspi):
                           and node.get_action_iface() and node.get_action_iface().get_n_actions()))] if root else []
         return matches[-1] if matches else None
 
+    def native_click(node, button):
+        # Xvfb can report a zero screen origin; translate window coordinates.
+        bounds = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+        assert bounds.width > 0 and bounds.height > 0, node.get_name()
+        with closing(display.Display(h.env["DISPLAY"])) as connection:
+            native = connection.create_resource_object("window", window.id)
+            native.set_input_focus(X.RevertToParent, X.CurrentTime)
+            point = connection.screen().root.translate_coords(
+                native, bounds.x + bounds.width // 2, bounds.y + bounds.height // 2)
+            h.log("native-menu-click", x=point.x, y=point.y, button=button)
+            xtest.fake_input(connection, X.MotionNotify, x=point.x, y=point.y)
+            xtest.fake_input(connection, X.ButtonPress, button)
+            connection.sync()
+            time.sleep(.05)
+            xtest.fake_input(connection, X.ButtonRelease, button)
+            connection.sync()
+
     def click(name, parent=None):
         node = gui.wait_for(lambda: named(name, parent, actionable=True), name)
         assert node.get_state_set().contains(Atspi.StateType.SENSITIVE), name
         if name == "Bookmarks":
-            # Xvfb can report a zero screen origin; translate window coordinates.
-            bounds = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
-            assert bounds.width > 0 and bounds.height > 0, name
-            with closing(display.Display(h.env["DISPLAY"])) as connection:
-                native = connection.create_resource_object("window", window.id)
-                native.set_input_focus(X.RevertToParent, X.CurrentTime)
-                point = connection.screen().root.translate_coords(
-                    native, bounds.x + bounds.width // 2, bounds.y + bounds.height // 2)
-                h.log("native-menu-click", x=point.x, y=point.y)
-                xtest.fake_input(connection, X.MotionNotify, x=point.x, y=point.y)
-                xtest.fake_input(connection, X.ButtonPress, 1)
-                connection.sync()
-                time.sleep(.05)
-                xtest.fake_input(connection, X.ButtonRelease, 1)
-                connection.sync()
+            native_click(node, 1)
         else:
             action = node.get_action_iface()
             assert action and action.get_n_actions() and action.do_action(0), name
@@ -117,6 +120,30 @@ def exercise(h, gui, Atspi):
     def close_menu():
         click("Bookmarks")
         gui.wait_for(lambda: named("Bookmark this page") is None, "bookmark menu closed")
+
+    def active_address():
+        reload_button = named("Reload page", actionable=True)
+        if reload_button:
+            return next((node for node in walk(reload_button.get_parent())
+                         if node.get_role() == Atspi.Role.TEXT
+                         and node.get_state_set().contains(Atspi.StateType.SHOWING)), None)
+
+    # GTK does not always expose its native text menu to AT-SPI on X11.
+    with closing(display.Display(h.env["DISPLAY"])) as connection:
+        def mapped_popups():
+            windows = connection.screen().root.query_tree().children
+            return {popup.id for popup in windows
+                    if (attributes := popup.get_attributes()).override_redirect
+                    and attributes.map_state == X.IsViewable}
+
+        before = mapped_popups()
+        native_click(gui.wait_for(active_address, "active browser address"), 3)
+        address_menu = gui.wait_for(lambda: mapped_popups() - before, "GTK address context menu")
+        click("Bookmarks")
+        gui.wait_for(lambda: named("Bookmark this page"), "first outside click opens bookmarks")
+        gui.wait_for(lambda: not address_menu & mapped_popups(), "address context menu closed")
+    close_menu()
+    h.pass_check("First outside click dismisses the native address menu and opens Bookmarks")
 
     # Both menus must exist and have been opened before the first mutation.
     for tab in tabs:

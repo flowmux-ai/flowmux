@@ -71,6 +71,7 @@ impl ManagedAgents {
             notice.set_wrap(true);
             notice.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             notice.set_selectable(true);
+            crate::ui::popover_pos::keep_text_menu_clicks(&notice);
         } else {
             notice.set_ellipsize(gtk::pango::EllipsizeMode::End);
             notice.set_max_width_chars(48);

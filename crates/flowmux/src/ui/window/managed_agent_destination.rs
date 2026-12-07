@@ -343,7 +343,7 @@ impl WindowController {
         let mut labels: Vec<_> = targets.iter().map(|target| target.label.as_str()).collect();
         labels.push("New workspace");
         let destination = gtk::DropDown::from_strings(&labels);
-        crate::ui::popover_pos::release_list_after_close(&destination);
+        crate::ui::popover_pos::configure_dropdown(&destination);
         destination.set_selected(selected as u32);
         let destination_label = gtk::Label::new(Some("Agent destination"));
         destination_label.set_xalign(0.0);

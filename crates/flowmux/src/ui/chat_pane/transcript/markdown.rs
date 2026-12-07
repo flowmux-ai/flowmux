@@ -496,6 +496,7 @@ fn code_block(language: &str, code: &str) -> Code {
         .top_margin(4)
         .bottom_margin(4)
         .build();
+    crate::ui::popover_pos::keep_text_menu_clicks(&view);
     let scroller = gtk::ScrolledWindow::builder()
         .child(&view)
         .propagate_natural_height(true)

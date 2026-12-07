@@ -1417,6 +1417,7 @@ impl FileBrowserPanel {
         let label = gtk::Label::new(Some("Name"));
         label.set_xalign(0.0);
         let entry = gtk::Entry::new();
+        crate::ui::popover_pos::keep_text_menu_clicks(&entry);
         entry.set_text(&display_name(&path));
         entry.select_region(0, -1);
         let error = gtk::Label::new(None);

@@ -100,6 +100,7 @@ impl ReviewWindow {
             .wrap_mode(pango::WrapMode::WordChar)
             .selectable(true)
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&commit_message);
         commit_message.set_widget_name("flowmux-review-commit-message");
         margins(&commit_message, 8);
         let commit_details = gtk::ScrolledWindow::builder()
@@ -116,6 +117,7 @@ impl ReviewWindow {
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Filter files")
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&search);
         left.append(&search);
         let files = gtk::StringList::new(&[]);
         let selection = gtk::SingleSelection::new(Some(files.clone()));
@@ -182,6 +184,7 @@ impl ReviewWindow {
             .top_margin(8)
             .bottom_margin(8)
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&diff);
         diff.set_widget_name("flowmux-review-diff");
         let code_style = gtk::CssProvider::new();
         code_style.load_from_string(
@@ -226,6 +229,7 @@ impl ReviewWindow {
             .wrap(true)
             .selectable(true)
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&status);
         margins(&status, 10);
         content.append(&status);
         host.add_child(&content);

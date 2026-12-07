@@ -99,6 +99,7 @@ fn skill_preview(skill: Skill) -> gtk::Expander {
         .monospace(true)
         .wrap_mode(gtk::WrapMode::WordChar)
         .build();
+    crate::ui::popover_pos::keep_text_menu_clicks(&manual);
     let prefix = widget_prefix(skill);
     manual.set_widget_name(&format!("{prefix}-contents"));
     manual.buffer().set_text(

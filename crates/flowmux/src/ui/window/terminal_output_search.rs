@@ -202,6 +202,7 @@ impl WindowController {
             .placeholder_text("Search terminal output…")
             .hexpand(true)
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&entry);
         entry.set_widget_name("terminal-output-query");
         let case_toggle = gtk::CheckButton::with_label("Match case");
         let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");

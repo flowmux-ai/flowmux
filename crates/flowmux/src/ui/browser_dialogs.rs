@@ -157,6 +157,7 @@ impl PageDialogs {
                     .text(default_text)
                     .activates_default(true)
                     .build();
+                crate::ui::popover_pos::keep_text_menu_clicks(&entry);
                 dialog.set_extra_child(Some(&entry));
                 Some(entry)
             }

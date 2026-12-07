@@ -31,6 +31,7 @@ pub(super) struct Find {
 impl Find {
     pub fn new(view: &Rc<View>) -> Rc<Self> {
         let entry = gtk::SearchEntry::new();
+        crate::ui::popover_pos::keep_text_menu_clicks(&entry);
         entry.set_placeholder_text(Some("Find in conversation"));
         entry.update_property(&[gtk::accessible::Property::Label("Find in conversation")]);
         entry.set_width_chars(22);

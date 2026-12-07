@@ -4228,6 +4228,7 @@ fn show_rename_dialog(
         Some("Leave empty and click OK to return to automatic mode."),
     );
     let entry = gtk::Entry::new();
+    crate::ui::popover_pos::keep_text_menu_clicks(&entry);
     entry.set_text(current_name);
     entry.set_activates_default(true);
     entry.set_hexpand(true);
@@ -4273,6 +4274,7 @@ fn show_rename_surface_dialog(
 ) {
     let dialog = adw::AlertDialog::new(Some("Rename Pane Tab"), None);
     let entry = gtk::Entry::new();
+    crate::ui::popover_pos::keep_text_menu_clicks(&entry);
     entry.set_text(current_title);
     entry.set_activates_default(true);
     entry.set_hexpand(true);

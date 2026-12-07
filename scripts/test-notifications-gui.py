@@ -59,7 +59,7 @@ def exercise(h, fixture, Atspi, display, X, xtest, Image):
             screenshot('notifications-failure.png')
             raise
 
-    def click(node, pointer=False):
+    def click(node, pointer=False, during_press=None):
         assert node.get_state_set().contains(Atspi.StateType.SENSITIVE), node.get_name()
         action = node.get_action_iface()
         if not pointer and action and action.get_n_actions():
@@ -85,6 +85,10 @@ def exercise(h, fixture, Atspi, display, X, xtest, Image):
                 xtest.fake_input(connection, X.MotionNotify,
                                  x=click_x, y=click_y)
                 xtest.fake_input(connection, X.ButtonPress, 1)
+                if during_press:
+                    connection.sync()
+                    time.sleep(.1)
+                    during_press()
                 xtest.fake_input(connection, X.ButtonRelease, 1)
                 connection.sync()
 
@@ -247,6 +251,27 @@ def exercise(h, fixture, Atspi, display, X, xtest, Image):
     root = open_bell(5)
     state(5, 5)
     h.pass_check('Popup opens inward from the bell inside an inset window; width, scroll and unread counts are preserved')
+
+    # A press outside a nested popup must reach the control in its parent.
+    more = find('Notification actions', root, Atspi.Role.TOGGLE_BUTTON)
+    click(more)
+    find('Delete read notifications')
+    unread = find('Unread 5', root, Atspi.Role.TOGGLE_BUTTON)
+    click(unread, pointer=True)
+    fixture.wait_for(lambda: named('Delete read notifications') is None, 'actions popup closed')
+    unread.clear_cache()
+    assert unread.get_state_set().contains(Atspi.StateType.PRESSED)
+
+    dropdown = find('Filter by notification type', root, Atspi.Role.COMBO_BOX)
+    toggle = next(node for node in walk(dropdown) if node.get_role() == Atspi.Role.TOGGLE_BUTTON)
+    click(toggle)
+    find('Input requests', dropdown, Atspi.Role.LABEL)
+    all_filter = find('All 5', root, Atspi.Role.TOGGLE_BUTTON)
+    click(all_filter, pointer=True)
+    all_filter.clear_cache()
+    assert all_filter.get_state_set().contains(Atspi.StateType.PRESSED)
+    assert named('Input requests', dropdown, Atspi.Role.LABEL) is None
+    h.pass_check('First outside press reaches the filter under a nested actions menu or dropdown')
 
     select_kind('Input requests')
     rows(root, [titles[0], titles[4]])
@@ -420,6 +445,21 @@ def exercise(h, fixture, Atspi, display, X, xtest, Image):
     find('Ready for review', root)
     screenshot('notifications-distinct-completion.png')
     h.pass_check('Information and completion retain distinct rows, content and filter counts')
+
+    select_kind('Information')
+    row = ancestor(find('Terminal update', root), Atspi.Role.LIST_ITEM)
+
+    def notify_during_click():
+        notify('Incoming information', 'info')
+        time.sleep(.2)
+        assert named('Incoming information', root) is None
+
+    click(find('Open source tab', row, Atspi.Role.PUSH_BUTTON),
+          pointer=True, during_press=notify_during_click)
+    fixture.wait_for(lambda: current() == b, 'held notification opens the original source')
+    root = open_bell(snapshot()['unread_count'])
+    find('Incoming information', root)
+    h.pass_check('Incoming notifications preserve the pressed row and render after release')
     (h.root / 'final-notifications.json').write_text(json.dumps(snapshot(), indent=2))
     h.close_window(process)
 

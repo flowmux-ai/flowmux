@@ -62,6 +62,7 @@ struct View {
     /// the turn that folded them away.
     agents: gtk::MenuButton,
     agents_list: gtk::Box,
+    agents_click: crate::ui::click_refresh::ClickRefresh,
     rail: gtk::Box,
     rail_preview: gtk::Label,
     /// What a chat with no messages yet says about writing one.
@@ -273,6 +274,7 @@ const FILE_LINK: &str = "flowmux-file:";
 fn text_label(text: &str) -> gtk::Label {
     let label = label(text);
     label.set_selectable(true);
+    crate::ui::popover_pos::keep_text_menu_clicks(&label);
     // Whether the press that activates a link held Ctrl, or Cmd on macOS.
     let system_browser = Rc::new(Cell::new(false));
     let press = gtk::GestureClick::new();
@@ -687,13 +689,13 @@ impl Transcript {
         let agents_popover = gtk::Popover::new();
         agents_popover.set_child(Some(&agents_list));
         let agents = gtk::MenuButton::builder()
-            .popover(&agents_popover)
             .halign(gtk::Align::Start)
             .valign(gtk::Align::End)
             .margin_start(10)
             .margin_bottom(8)
             .visible(false)
             .build();
+        crate::ui::popover_pos::set_menu_popover(&agents, &agents_popover);
         agents.add_css_class("pill");
         agents.add_css_class("osd");
         agents.set_tooltip_text(Some("Show running subagents"));
@@ -748,6 +750,7 @@ impl Transcript {
         root.append(&track);
 
         let outline_search = gtk::SearchEntry::new();
+        crate::ui::popover_pos::keep_text_menu_clicks(&outline_search);
         outline_search.set_placeholder_text(Some("Search the conversation"));
         outline_search
             .update_property(&[gtk::accessible::Property::Label("Search the conversation")]);
@@ -770,9 +773,9 @@ impl Transcript {
         let outline = gtk::MenuButton::builder()
             .icon_name("view-list-symbolic")
             .tooltip_text("Conversation outline")
-            .popover(&outline_popover)
             .visible(false)
             .build();
+        crate::ui::popover_pos::set_menu_popover(&outline, &outline_popover);
         outline.add_css_class("flat");
         outline.update_property(&[gtk::accessible::Property::Label("Conversation outline")]);
 
@@ -790,6 +793,7 @@ impl Transcript {
             older,
             latest,
             agents,
+            agents_click: crate::ui::click_refresh::ClickRefresh::new(&agents_list),
             agents_list,
             rail,
             rail_preview,
@@ -1928,6 +1932,7 @@ impl Transcript {
         for question in prompt.questions {
             card.append(&markdown::message(&question.title, &self.view.base));
             let input = gtk::Entry::new();
+            crate::ui::popover_pos::keep_text_menu_clicks(&input);
             input.set_placeholder_text(Some("Your answer"));
             // A secret is typed hidden.
             input.set_visibility(!question.secret);
@@ -3050,7 +3055,17 @@ impl View {
     }
 
     /// Shows how many subagents run, and lists them to open or stop.
-    fn refresh_agents(&self) {
+    fn refresh_agents(self: &Rc<Self>) {
+        if self.agents_click.is_pressed() {
+            let weak = Rc::downgrade(self);
+            self.agents_click.replace_pending(move || {
+                if let Some(view) = weak.upgrade() {
+                    view.refresh_agents();
+                }
+            });
+            return;
+        }
+        self.agents_click.clear_pending();
         let turns = self.turns.borrow();
         let running: Vec<_> = turns
             .iter()

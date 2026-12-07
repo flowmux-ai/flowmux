@@ -36,6 +36,7 @@ struct PinControls {
     bar: Rc<super::usage_bar::UsageBar>,
     show_bar: gtk::glib::WeakRef<gtk::ToggleButton>,
     changed: RefCell<Option<PinsChanged>>,
+    cards_click: super::click_refresh::ClickRefresh,
 }
 
 impl PinControls {
@@ -132,11 +133,13 @@ impl UsagePopover {
         show_bar.set_tooltip_text(Some("Show bar"));
         show_bar.update_property(&[gtk::accessible::Property::Label("Show bar")]);
         header.append(&show_bar);
+        let cards = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let pins = Rc::new(PinControls {
             state: state.clone(),
             bar: bar.clone(),
             show_bar: show_bar.downgrade(),
             changed: RefCell::new(None),
+            cards_click: super::click_refresh::ClickRefresh::new(&cards),
         });
 
         let refresh_button = gtk::Button::from_icon_name("view-refresh-symbolic");
@@ -152,7 +155,6 @@ impl UsagePopover {
         header.append(&spinner);
         root.append(&header);
 
-        let cards = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_min_content_height(180);
@@ -583,6 +585,22 @@ fn render_usage(
     pins: &Rc<PinControls>,
 ) {
     set_refresh_controls(refresh_button, spinner, state.refreshing);
+    if pins.cards_click.is_pressed() {
+        let cards = cards.downgrade();
+        let pins_weak = Rc::downgrade(pins);
+        let state = state.clone();
+        pins.cards_click.replace_pending(move || {
+            if let (Some(cards), Some(pins)) = (cards.upgrade(), pins_weak.upgrade()) {
+                render_cards(&cards, &state, animate, &pins);
+            }
+        });
+        return;
+    }
+    pins.cards_click.clear_pending();
+    render_cards(cards, state, animate, pins);
+}
+
+fn render_cards(cards: &gtk::Box, state: &UsagePanelState, animate: bool, pins: &Rc<PinControls>) {
     while let Some(child) = cards.first_child() {
         cards.remove(&child);
     }

@@ -125,6 +125,7 @@ impl BrowserControl {
         detail_label.set_wrap(true);
         detail_label.set_max_width_chars(36);
         detail_label.set_selectable(true);
+        crate::ui::popover_pos::keep_text_menu_clicks(&detail_label);
         let result_list = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let contents = gtk::Box::new(gtk::Orientation::Vertical, 12);
         contents.add_css_class("browser-detail-content");
@@ -547,6 +548,7 @@ impl BrowserControl {
             detail.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             detail.set_max_width_chars(60);
             detail.set_selectable(true);
+            crate::ui::popover_pos::keep_text_menu_clicks(&detail);
             let disclosure = gtk::Expander::builder()
                 .label("Details")
                 .child(&detail)

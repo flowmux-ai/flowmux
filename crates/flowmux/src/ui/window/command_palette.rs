@@ -341,6 +341,7 @@ impl WindowController {
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search commands…")
             .build();
+        crate::ui::popover_pos::keep_text_menu_clicks(&search);
         content.append(&search);
 
         let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
