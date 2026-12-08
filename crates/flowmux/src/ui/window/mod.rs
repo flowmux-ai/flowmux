@@ -718,15 +718,8 @@ fn detach_pane_for_zoom(frame: &gtk::Widget, stack: &gtk::Stack) -> Option<PaneZ
         return None;
     };
     stack.add_named(frame, Some(PANE_ZOOM_PAGE));
-    set_visible_stack_child_immediately(stack, PANE_ZOOM_PAGE);
+    stack.set_visible_child_name(PANE_ZOOM_PAGE);
     Some(origin)
-}
-
-fn set_visible_stack_child_immediately(stack: &gtk::Stack, name: &str) {
-    let transition = stack.transition_type();
-    stack.set_transition_type(gtk::StackTransitionType::None);
-    stack.set_visible_child_name(name);
-    stack.set_transition_type(transition);
 }
 
 fn restore_pane_from_zoom(frame: &gtk::Widget, stack: &gtk::Stack, origin: PaneZoomOrigin) {
@@ -1575,7 +1568,8 @@ impl WindowController {
             registry.borrow_mut().set_pane_zoomed(pane, false);
             let surfaces = self.surfaces.clone();
             let workspace = active.workspace;
-            set_visible_stack_child_immediately(&self.stack, &active.workspace.to_string());
+            self.stack
+                .set_visible_child_name(&active.workspace.to_string());
             if let Some(surface) = self.stack.visible_child() {
                 surface.allocate(self.stack.width(), self.stack.height(), -1, None);
             }
@@ -1586,7 +1580,7 @@ impl WindowController {
             self.start_pane_zoom_transition(pending, &frame, destination, move |completed| {
                 restore_pane_from_zoom(&frame_for_finish, &stack, active.origin);
                 if surfaces.borrow().contains_key(&workspace) {
-                    set_visible_stack_child_immediately(&stack, &workspace.to_string());
+                    stack.set_visible_child_name(&workspace.to_string());
                 }
                 if completed {
                     grab_registered_pane_focus(registry, focused, pane);
@@ -1652,7 +1646,7 @@ impl WindowController {
             .expect("pane zoom was just activated")
             .frame
             .clone();
-        set_visible_stack_child_immediately(&self.stack, &workspace.to_string());
+        self.stack.set_visible_child_name(&workspace.to_string());
         let frame_for_finish = frame.clone();
         let stack = self.stack.clone();
         let registry = self.pane_registry.clone();
@@ -1661,7 +1655,7 @@ impl WindowController {
             if frame_for_finish.parent().is_none() {
                 stack.add_named(&frame_for_finish, Some(PANE_ZOOM_PAGE));
             }
-            set_visible_stack_child_immediately(&stack, PANE_ZOOM_PAGE);
+            stack.set_visible_child_name(PANE_ZOOM_PAGE);
             registry.borrow_mut().set_pane_zoomed(pane, true);
             if completed {
                 grab_registered_pane_focus(registry, focused, pane);
@@ -1685,7 +1679,8 @@ impl WindowController {
 
         restore_pane_from_zoom(&active.frame, &self.stack, active.origin);
         if self.surfaces.borrow().contains_key(&active.workspace) {
-            set_visible_stack_child_immediately(&self.stack, &active.workspace.to_string());
+            self.stack
+                .set_visible_child_name(&active.workspace.to_string());
         }
         Some(active.frame)
     }
@@ -1779,7 +1774,6 @@ impl WindowController {
         let stack = gtk::Stack::new();
         // A background workspace's widgets do not belong in the window width request.
         stack.set_hhomogeneous(false);
-        stack.set_transition_type(gtk::StackTransitionType::Crossfade);
         stack.set_hexpand(true);
         stack.set_vexpand(true);
 
@@ -5769,7 +5763,7 @@ mod tests {
         overlay.set_child(Some(&stack));
         overlay.allocate(800, 600, -1, None);
         let origin = detach_pane_for_zoom(&frame, &stack).unwrap();
-        set_visible_stack_child_immediately(&stack, "workspace");
+        stack.set_visible_child_name("workspace");
         overlay.allocate(1100, 750, -1, None);
         let target = origin.bounds(&overlay).unwrap();
         restore_pane_from_zoom(&frame, &stack, origin);
