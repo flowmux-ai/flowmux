@@ -314,7 +314,9 @@ fn block<'a>(
         }
         NodeValue::List(list) => {
             for (index, item) in node.children().enumerate() {
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+                // A grid measures the text once per width; a horizontal box searches widths
+                // for wrapped text and reshapes every label many times.
+                let row = gtk::Grid::builder().column_spacing(5).build();
                 let marker =
                     match &item.data().value {
                         NodeValue::TaskItem(task) => {
@@ -333,13 +335,13 @@ fn block<'a>(
                 // A tight row would otherwise give the marker one character's width: "1" over ".".
                 marker.set_wrap(false);
                 marker.set_valign(gtk::Align::Start);
-                row.append(&marker);
+                row.attach(&marker, 0, 0, 1, 1);
                 let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
                 text.set_hexpand(true);
                 for child in item.children() {
                     block(&text, child, depth + 1, base, keep_line_breaks, codes);
                 }
-                row.append(&text);
+                row.attach(&text, 1, 0, 1, 1);
                 box_.append(&row);
             }
         }
@@ -465,6 +467,7 @@ fn code_block(language: &str, code: &str) -> Code {
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     toolbar.add_css_class("flowmux-chat-code-toolbar");
     let name = label(language);
+    // A wrapping name in this row would make it search widths on every measure.
     name.set_wrap(false);
     name.set_ellipsize(gtk::pango::EllipsizeMode::End);
     name.set_hexpand(true);

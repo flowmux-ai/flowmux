@@ -454,8 +454,9 @@ fn copy_button(action: &str) -> gtk::Button {
     button
 }
 
-fn bubble(text: &str, base: &std::path::Path) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+fn bubble(text: &str, base: &std::path::Path) -> gtk::Grid {
+    // Grids, not horizontal boxes, hold wrapped text: a box searches widths and reshapes it.
+    let row = gtk::Grid::builder().column_spacing(4).build();
     row.set_halign(gtk::Align::End);
     row.set_margin_top(4);
     row.set_margin_bottom(4);
@@ -508,20 +509,24 @@ fn bubble(text: &str, base: &std::path::Path) -> gtk::Box {
     copy.set_valign(gtk::Align::Start);
     let original = text.to_owned();
     copy.connect_clicked(move |button| button.clipboard().set_text(&original));
-    row.append(&copy);
+    row.attach(&copy, 0, 0, 1, 1);
     // A clamp asks for its whole maximum width, which left a short message in a wide, mostly
     // empty bubble; only a message wider than the maximum gets one.
     const MAX_WIDTH: i32 = 560;
     if bubble.measure(gtk::Orientation::Horizontal, -1).1 > MAX_WIDTH {
-        row.append(
+        row.attach(
             &adw::Clamp::builder()
                 .child(&bubble)
                 .maximum_size(MAX_WIDTH)
                 .tightening_threshold(MAX_WIDTH)
                 .build(),
+            1,
+            0,
+            1,
+            1,
         );
     } else {
-        row.append(&bubble);
+        row.attach(&bubble, 1, 0, 1, 1);
     }
     row
 }
@@ -540,9 +545,9 @@ fn folded_text(text: &str) -> Option<String> {
     ))
 }
 
-fn prompt_widget(message: &Message, base: &std::path::Path) -> gtk::Box {
+fn prompt_widget(message: &Message, base: &std::path::Path) -> gtk::Widget {
     if message.images.is_empty() {
-        return bubble(&message.text, base);
+        return bubble(&message.text, base).upcast();
     }
     let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
     row.set_halign(gtk::Align::End);
@@ -558,7 +563,7 @@ fn prompt_widget(message: &Message, base: &std::path::Path) -> gtk::Box {
             ));
         }
     }
-    row
+    row.upcast()
 }
 
 /// When a message was sent: its time today, otherwise its date as well.
@@ -1268,8 +1273,13 @@ impl Transcript {
         fork.set_visible(self.view.rewindable.get());
         let callback = self.view.fork.clone();
         fork.connect_clicked(move |_| (callback.borrow())(skipped + index));
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let line = gtk::Grid::new();
         line.set_halign(gtk::Align::End);
+        let mut column = 0;
+        let mut append = |widget: &gtk::Widget| {
+            line.attach(widget, column, 0, 1, 1);
+            column += 1;
+        };
         if let Some(at) = at {
             let sent = gtk::Label::new(Some(&sent_label(at, chrono::Local::now())));
             sent.add_css_class("dim-label");
@@ -1278,7 +1288,7 @@ impl Transcript {
             sent.set_margin_top(10);
             sent.set_margin_end(4);
             sent.set_tooltip_text(Some(&at.format("%Y-%m-%d %H:%M:%S").to_string()));
-            line.append(&sent);
+            append(sent.upcast_ref());
         }
         if own {
             // The agent's own turn: a note, not something the user said.
@@ -1287,11 +1297,11 @@ impl Transcript {
             note.add_css_class("caption");
             note.set_halign(gtk::Align::Start);
             line.set_halign(gtk::Align::Start);
-            line.append(&note);
+            append(note.upcast_ref());
         } else {
-            line.append(&fork);
-            line.append(&rewind);
-            line.append(&prompt_widget(&prompt, &self.view.base));
+            append(fork.upcast_ref());
+            append(rewind.upcast_ref());
+            append(&prompt_widget(&prompt, &self.view.base));
         }
         root.append(&line);
         let activity = gtk::ToggleButton::with_label("Working…");
@@ -3853,6 +3863,82 @@ mod tests {
         transcript.replay(vec![begin("one"), finished()], None);
         assert_eq!(transcript.turn_count(), 1);
         assert!(!transcript.view.older.is_visible());
+    }
+
+    /// A horizontal box searches widths for a child whose height depends on its width,
+    /// reshaping that text dozens of times per measure: with long chats, showing a
+    /// workspace again took over a second.
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn wrapped_text_stays_out_of_horizontal_boxes() {
+        fn walk(widget: &gtk::Widget, found: &mut Vec<String>) {
+            if let Some(expander) = widget.downcast_ref::<gtk::Expander>() {
+                expander.set_expanded(true);
+            }
+            let horizontal = widget
+                .layout_manager()
+                .and_downcast::<gtk::BoxLayout>()
+                .is_some_and(|layout| layout.orientation() == gtk::Orientation::Horizontal);
+            let name = |widget: &gtk::Widget| match widget.downcast_ref::<gtk::Label>() {
+                Some(label) => format!("label {:.30?}", label.text()),
+                None => format!("{} {:?}", widget.css_name(), widget.css_classes()),
+            };
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                if horizontal
+                    && current.is_visible()
+                    && current.request_mode() != gtk::SizeRequestMode::ConstantSize
+                {
+                    found.push(format!("{} > {}", name(widget), name(&current)));
+                }
+                walk(&current, found);
+                child = current.next_sibling();
+            }
+        }
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        let long = "text ".repeat(40);
+        transcript.begin(Message {
+            text: long.clone(),
+            ..Message::default()
+        });
+        transcript.work(work("a", &format!("Command · {}", "x".repeat(150)), false));
+        let items: String = (1..=12).map(|n| format!("{n}. item {long}\n")).collect();
+        transcript.text(
+            "answer".into(),
+            TextKind::Answer,
+            format!(
+                "{items}\n- one\n  - nested {long}\n- [x] done {long}\n\n> quoted {long}\n\n\
+                 | a | b |\n|---|---|\n| {long} | c |\n\n```rust\nlet x = 1;\n```"
+            ),
+            false,
+        );
+        transcript.prompt(Prompt {
+            id: "1".into(),
+            title: "Allow the command?".into(),
+            detail: long.clone(),
+            choices: vec!["Allow once".into(), "Decline".into()],
+            questions: Vec::new(),
+            markdown: false,
+            allow_once: None,
+            allow_marked: false,
+        });
+        let mut changed = work("c", "File changes", false);
+        changed.changes.push(Change {
+            path: "src/main.rs".into(),
+            diff: "+added\n-removed".into(),
+        });
+        transcript.work(changed);
+        transcript.finish("Completed", None, 3);
+        transcript.begin_own(Message {
+            text: long.clone(),
+            ..Message::default()
+        });
+        transcript.finish("Completed", None, 1);
+        // Outside the conversation the scroller ends the search: it measures it at one width.
+        let mut found = Vec::new();
+        walk(transcript.view.history.upcast_ref(), &mut found);
+        assert!(found.is_empty(), "{found:#?}");
     }
 
     #[cfg(not(target_os = "macos"))]
