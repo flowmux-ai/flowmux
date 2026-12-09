@@ -337,7 +337,7 @@ fn native_program(home: &std::path::Path, name: &str) -> Option<PathBuf> {
             "/usr/local/bin".into(),
         ])
         .map(|dir| dir.join(name))
-        .find(|path| codex::is_executable(path) && !codex::is_flowmux_agent_wrapper(path))
+        .find(|path| codex::is_executable(path) && !flowmux_cli::hook_install::is_agent_shim(path))
 }
 
 fn cli_version(output: &str) -> Option<(u64, u64, u64)> {

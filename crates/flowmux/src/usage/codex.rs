@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const FLOWMUX_AGENT_WRAPPER_MARKER: &[u8] = b"flowmux agent wrapper shim";
 
 pub(crate) async fn collect(home: PathBuf) -> ProviderRefresh {
     let collected_at = Utc::now();
@@ -220,7 +219,9 @@ fn resolve_codex_executable(home: &Path, path: Option<&OsStr>) -> Option<CodexEx
         .into_iter()
         .flat_map(std::env::split_paths)
         .map(|directory| directory.join(&executable_name))
-        .find(|candidate| is_executable(candidate) && !is_flowmux_agent_wrapper(candidate))
+        .find(|candidate| {
+            is_executable(candidate) && !flowmux_cli::hook_install::is_agent_shim(candidate)
+        })
     {
         return Some(CodexExecutable {
             program: candidate,
@@ -246,7 +247,9 @@ fn resolve_codex_executable(home: &Path, path: Option<&OsStr>) -> Option<CodexEx
     fallback_codex_directories(home)
         .into_iter()
         .map(|directory| directory.join(&executable_name))
-        .find(|candidate| is_executable(candidate) && !is_flowmux_agent_wrapper(candidate))
+        .find(|candidate| {
+            is_executable(candidate) && !flowmux_cli::hook_install::is_agent_shim(candidate)
+        })
         .map(|program| CodexExecutable {
             program,
             script: None,
@@ -267,7 +270,7 @@ fn resolve_node_installations(
             let candidate = bin.join(executable_name);
             let node = bin.join(format!("node{}", std::env::consts::EXE_SUFFIX));
             (is_executable(&candidate)
-                && !is_flowmux_agent_wrapper(&candidate)
+                && !flowmux_cli::hook_install::is_agent_shim(&candidate)
                 && is_executable(&node))
             .then_some((
                 version,
@@ -319,19 +322,6 @@ pub(super) fn is_executable(path: &Path) -> bool {
     {
         true
     }
-}
-
-pub(super) fn is_flowmux_agent_wrapper(path: &Path) -> bool {
-    let Ok(file) = fs::File::open(path) else {
-        return false;
-    };
-    let mut prefix = Vec::new();
-    if file.take(4_096).read_to_end(&mut prefix).is_err() {
-        return false;
-    }
-    prefix
-        .windows(FLOWMUX_AGENT_WRAPPER_MARKER.len())
-        .any(|window| window == FLOWMUX_AGENT_WRAPPER_MARKER)
 }
 
 fn parse_rate_limits_response(value: &Value) -> Result<Vec<UsageWindow>, UsageError> {

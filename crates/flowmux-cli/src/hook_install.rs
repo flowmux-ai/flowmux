@@ -159,23 +159,7 @@ fn check_claude() -> HookCheckEntry {
             )
         }
     };
-    let hooks = root.get("hooks").and_then(|h| h.as_object());
-    let mut owned_events = 0usize;
-    for event in CLAUDE_EVENTS {
-        let arr = hooks
-            .and_then(|h| h.get(event.name))
-            .and_then(|v| v.as_array());
-        if let Some(arr) = arr {
-            if arr.iter().any(|entry| claude_entry_matches(entry, *event)) {
-                owned_events += 1;
-            }
-        }
-    }
-    let status = match owned_events {
-        0 => HookCheckStatus::Missing,
-        n if n == CLAUDE_EVENTS.len() => HookCheckStatus::Installed,
-        _ => HookCheckStatus::Drift,
-    };
+    let status = matcher_hooks_status(&root, CLAUDE_EVENTS, claude_entry_matches);
     entry(HookTarget::Claude, status, vec![path])
 }
 
@@ -369,25 +353,7 @@ fn check_gemini() -> HookCheckEntry {
             )
         }
     };
-    let hooks = root.get("hooks").and_then(Value::as_object);
-    let installed = GEMINI_EVENTS
-        .iter()
-        .filter(|event| {
-            hooks
-                .and_then(|hooks| hooks.get(event.name))
-                .and_then(Value::as_array)
-                .is_some_and(|entries| {
-                    entries
-                        .iter()
-                        .any(|entry| gemini_entry_matches(entry, **event))
-                })
-        })
-        .count();
-    let status = match installed {
-        0 => HookCheckStatus::Missing,
-        count if count == GEMINI_EVENTS.len() => HookCheckStatus::Installed,
-        _ => HookCheckStatus::Drift,
-    };
+    let status = matcher_hooks_status(&root, GEMINI_EVENTS, gemini_entry_matches);
     entry(HookTarget::Gemini, status, vec![path])
 }
 
@@ -597,7 +563,7 @@ fi
     };
     format!(
         r#"#!/usr/bin/env bash
-# flowmux agent wrapper shim (managed by `flowmux fix`).
+# {AGENT_SHIM_MARKER} (managed by `flowmux fix`).
 # Records the real {agent} PID and transparently exec's the real binary.
 # Native hooks report lifecycle state; process scanning is the fallback.
 if [ -n "${{FLOWMUX_SURFACE_ID:-}}${{FLOWMUX_AGENT_INSTANCE_ID:-}}" ]; then
@@ -607,7 +573,7 @@ fi
 self_dir=$(cd "$(dirname "$0")" && pwd)
 is_flowmux_shim() {{
   # The marker is on the second line; never scan a whole provider binary.
-  head -c 512 "$1" 2>/dev/null | grep -q "flowmux agent wrapper shim"
+  head -c 512 "$1" 2>/dev/null | grep -q "{AGENT_SHIM_MARKER}"
 }}
 real=""
 saved_ifs=$IFS
@@ -645,7 +611,7 @@ pub fn install_agent_shims() -> Result<Vec<PathBuf>> {
     for agent in SHIM_AGENTS {
         let path = dir.join(agent);
         if !agent_has_real_binary(agent) {
-            if is_legacy_local_agent_shim(&path) {
+            if is_agent_shim(&path) {
                 fs::remove_file(&path)?;
                 written.push(path);
             }
@@ -692,8 +658,7 @@ fn refresh_agent_shims_in(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut written = Vec::new();
     for agent in SHIM_AGENTS {
         let path = dir.join(agent);
-        if is_legacy_local_agent_shim(&path) && write_atomic(&path, shim_script(agent).as_bytes())?
-        {
+        if is_agent_shim(&path) && write_atomic(&path, shim_script(agent).as_bytes())? {
             written.push(path);
         }
     }
@@ -823,7 +788,7 @@ pub fn legacy_local_agent_shims() -> Vec<PathBuf> {
     user_local_bin_dir()
         .into_iter()
         .flat_map(|dir| SHIM_AGENTS.iter().map(move |agent| dir.join(agent)))
-        .filter(|path| is_legacy_local_agent_shim(path))
+        .filter(|path| is_agent_shim(path))
         .collect()
 }
 
@@ -848,20 +813,23 @@ pub fn resolve_agent_binary_on_path(agent: &str, path: &std::ffi::OsStr) -> Opti
         .find_map(|candidate| {
             let valid = std::fs::metadata(&candidate).is_ok_and(|metadata| {
                 metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            }) && !is_legacy_local_agent_shim(&candidate);
+            }) && !is_agent_shim(&candidate);
             valid.then(|| std::path::absolute(candidate).ok()).flatten()
         })
 }
 
+/// Marker on the second line of every generated agent wrapper shim.
+pub const AGENT_SHIM_MARKER: &str = "flowmux agent wrapper shim";
+
 /// A shim names itself on its second line. Read only that much: a provider
 /// binary at the same path can be hundreds of megabytes.
-fn is_legacy_local_agent_shim(path: &Path) -> bool {
+pub fn is_agent_shim(path: &Path) -> bool {
     use std::io::Read;
 
     let mut head = Vec::new();
     fs::File::open(path)
         .and_then(|file| file.take(512).read_to_end(&mut head))
-        .is_ok_and(|_| String::from_utf8_lossy(&head).contains("flowmux agent wrapper shim"))
+        .is_ok_and(|_| String::from_utf8_lossy(&head).contains(AGENT_SHIM_MARKER))
 }
 
 fn remove_legacy_local_agent_shims() -> Result<Vec<PathBuf>> {
@@ -879,7 +847,7 @@ pub fn uninstall_agent_shim(agent: &str) -> Result<Vec<PathBuf>> {
         user_local_bin_dir().map(|dir| dir.join(agent)),
     ];
     for path in paths.into_iter().flatten() {
-        if remove_owned_shim(&path, "flowmux agent wrapper shim")? {
+        if remove_owned_shim(&path, AGENT_SHIM_MARKER)? {
             removed.push(path);
         }
     }
@@ -925,29 +893,10 @@ fn install_claude(flowmux_bin: &str) -> Result<HookInstallReport> {
 
 fn install_claude_in(path: &Path, flowmux_bin: &str) -> Result<HookInstallReport> {
     let mut root: Value = read_json_or_empty_object(path)?;
-    let hooks = root
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("{} is not a JSON object", path.display()))?
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("hooks field is not a JSON object in {}", path.display()))?;
-
-    for event in CLAUDE_EVENTS {
-        let arr = hooks
-            .entry(event.name.to_string())
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .ok_or_else(|| {
-                anyhow!(
-                    "Claude hook {} is not an array in {}",
-                    event.name,
-                    path.display()
-                )
-            })?;
-        upsert_flowmux_hook_entry(arr, claude_hook_entry(flowmux_bin, *event));
-    }
-
+    upsert_matcher_hooks(&mut root, "Claude", CLAUDE_EVENTS, |event| {
+        claude_hook_entry(flowmux_bin, event)
+    })
+    .map_err(|error| anyhow!("{error} in {}", path.display()))?;
     let changed = write_json(path, &root)?;
     Ok(HookInstallReport {
         target: HookTarget::Claude,
@@ -962,17 +911,7 @@ fn uninstall_claude() -> Result<HookInstallReport> {
         _ => return Ok(skipped(HookTarget::Claude)),
     };
     let mut root: Value = read_json_or_empty_object(&path)?;
-    if let Some(hooks) = root
-        .as_object_mut()
-        .and_then(|o| o.get_mut("hooks"))
-        .and_then(|h| h.as_object_mut())
-    {
-        for event in CLAUDE_EVENTS {
-            if let Some(arr) = hooks.get_mut(event.name).and_then(|v| v.as_array_mut()) {
-                prune_flowmux_claude_entries(arr);
-            }
-        }
-    }
+    prune_matcher_hooks(&mut root, CLAUDE_EVENTS);
     let changed = write_json(&path, &root)?;
     Ok(HookInstallReport {
         target: HookTarget::Claude,
@@ -981,105 +920,215 @@ fn uninstall_claude() -> Result<HookInstallReport> {
     })
 }
 
+/// One Flowmux handler in the matcher-group format that Claude Code, Codex
+/// and Gemini CLI settings share.
 #[derive(Debug, Clone, Copy)]
-struct ClaudeEvent {
-    /// Event name as Claude Code spells it ("Stop", "Notification", …).
+struct MatcherHook {
+    /// Event name as the agent spells it ("Stop", "Notification", …).
     name: &'static str,
-    /// Subcommand fed to `flowmux hooks claude`.
+    /// Subcommand fed to `flowmux hooks <agent>`.
     subcommand: &'static str,
-    timeout_secs: u32,
+    matcher: &'static str,
+    /// In the agent's unit: seconds for Claude and Codex, milliseconds for
+    /// Gemini.
+    timeout: u32,
 }
 
-const CLAUDE_EVENTS: &[ClaudeEvent] = &[
-    ClaudeEvent {
+const CLAUDE_EVENTS: &[MatcherHook] = &[
+    MatcherHook {
         name: "Stop",
         subcommand: "stop",
-        timeout_secs: 10,
+        matcher: "",
+        timeout: 10,
     },
-    ClaudeEvent {
+    MatcherHook {
         name: "StopFailure",
         subcommand: "stop-failure",
-        timeout_secs: 10,
+        matcher: "",
+        timeout: 10,
     },
-    ClaudeEvent {
+    MatcherHook {
         name: "Notification",
         subcommand: "notification",
-        timeout_secs: 10,
+        matcher: "permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input|agent_completed|quota_auto_resume_stale|quota_auto_resume_fired|quota_auto_resume_disabled",
+        timeout: 10,
     },
-    ClaudeEvent {
+    MatcherHook {
         name: "PermissionRequest",
         subcommand: "permission-request",
-        timeout_secs: 10,
+        matcher: "",
+        timeout: 10,
     },
     // Live agent-activity tracking. SessionStart registers the agent's
     // presence/PID; UserPromptSubmit + PreToolUse mark it Running;
     // SessionEnd clears it. Its handler may send both clear and binding-forget
     // requests, so leave enough room for both bounded IPC operations.
-    ClaudeEvent {
+    MatcherHook {
         name: "SessionStart",
         subcommand: "session-start",
-        timeout_secs: 5,
+        // SessionStart also fires for mid-turn compaction. A compaction is
+        // not a new lifecycle epoch and must not reset waits or children.
+        matcher: "^(startup|resume|clear|fork)$",
+        timeout: 5,
     },
-    ClaudeEvent {
+    MatcherHook {
         name: "UserPromptSubmit",
         subcommand: "prompt-submit",
-        timeout_secs: 5,
+        matcher: "",
+        timeout: 5,
     },
-    ClaudeEvent {
+    MatcherHook {
         name: "PreToolUse",
         subcommand: "pre-tool-use",
-        timeout_secs: 5,
+        matcher: "",
+        timeout: 5,
     },
-    ClaudeEvent {
+    MatcherHook {
         name: "PostToolUse",
         subcommand: "post-tool-use",
-        timeout_secs: 5,
+        matcher: "",
+        timeout: 5,
     },
-    ClaudeEvent {
+    MatcherHook {
         name: "PostToolBatch",
         subcommand: "post-tool-batch",
-        timeout_secs: 5,
+        matcher: "",
+        timeout: 5,
     },
-    ClaudeEvent {
+    MatcherHook {
         name: "PostToolUseFailure",
         subcommand: "post-tool-use-failure",
-        timeout_secs: 5,
+        matcher: "",
+        timeout: 5,
     },
-    ClaudeEvent {
+    MatcherHook {
         name: "PermissionDenied",
         subcommand: "permission-denied",
-        timeout_secs: 5,
+        matcher: "",
+        timeout: 5,
     },
-    ClaudeEvent {
+    MatcherHook {
         name: "SessionEnd",
         subcommand: "session-end",
-        timeout_secs: 3,
+        matcher: "",
+        timeout: 3,
     },
 ];
 
-fn claude_hook_entry(flowmux_bin: &str, event: ClaudeEvent) -> Value {
-    let prefix = host_invocation_shell_command(flowmux_bin);
-    let cmd = format!(
-        // Marker `flowmux-hook` lets us identify our own entry on
-        // re-install. Whitespace before/after is intentional.
-        "{prefix} hooks claude {subcommand} ${{FLOWMUX_PANE_ID:+--pane=$FLOWMUX_PANE_ID}} ${{FLOWMUX_SURFACE_ID:+--surface=$FLOWMUX_SURFACE_ID}}  # {marker}",
+fn claude_hook_entry(flowmux_bin: &str, event: MatcherHook) -> Value {
+    matcher_hook_entry(flowmux_bin, "claude", event)
+}
+
+/// The shell command of a matcher-group handler. The `flowmux-hook` marker
+/// identifies our own handler on re-install; the spacing before it is
+/// intentional.
+fn matcher_hook_entry(flowmux_bin: &str, agent: &str, event: MatcherHook) -> Value {
+    let command = format!(
+        "{prefix} hooks {agent} {subcommand} ${{FLOWMUX_PANE_ID:+--pane=$FLOWMUX_PANE_ID}} ${{FLOWMUX_SURFACE_ID:+--surface=$FLOWMUX_SURFACE_ID}}  # {marker}",
+        prefix = host_invocation_shell_command(flowmux_bin),
         subcommand = event.subcommand,
         marker = FLOWMUX_HOOK_MARKER
     );
     json!({
-        "matcher": match event.name {
-            "Notification" => "permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input|agent_completed|quota_auto_resume_stale|quota_auto_resume_fired|quota_auto_resume_disabled",
-            // SessionStart also fires for mid-turn compaction. A compaction is
-            // not a new lifecycle epoch and must not reset waits or children.
-            "SessionStart" => "^(startup|resume|clear|fork)$",
-            _ => "",
-        },
+        "matcher": event.matcher,
         "hooks": [{
             "type": "command",
-            "command": cmd,
-            "timeout": event.timeout_secs,
+            "command": command,
+            "timeout": event.timeout,
         }]
     })
+}
+
+/// Whether `entry` holds the current Flowmux handler for `event`. `extra`
+/// adds agent-specific checks on the handler and its command.
+fn matcher_hook_matches(
+    entry: &Value,
+    agent: &str,
+    event: MatcherHook,
+    extra: impl Fn(&Value, &str) -> bool,
+) -> bool {
+    entry.get("matcher").and_then(Value::as_str) == Some(event.matcher)
+        && entry
+            .get("hooks")
+            .and_then(Value::as_array)
+            .is_some_and(|hooks| {
+                hooks.iter().any(|hook| {
+                    hook.get("type").and_then(Value::as_str) == Some("command")
+                        && hook.get("timeout").and_then(Value::as_u64) == Some(event.timeout.into())
+                        && hook
+                            .get("command")
+                            .and_then(Value::as_str)
+                            .is_some_and(|command| {
+                                command.contains(FLOWMUX_HOOK_MARKER)
+                                    && command
+                                        .contains(&format!("hooks {agent} {}", event.subcommand))
+                                    && command
+                                        .contains("${FLOWMUX_PANE_ID:+--pane=$FLOWMUX_PANE_ID}")
+                                    && command.contains(
+                                        "${FLOWMUX_SURFACE_ID:+--surface=$FLOWMUX_SURFACE_ID}",
+                                    )
+                                    && extra(hook, command)
+                            })
+                })
+            })
+}
+
+/// Count the events whose current handler is present.
+fn matcher_hooks_status(
+    root: &Value,
+    events: &[MatcherHook],
+    matches: fn(&Value, MatcherHook) -> bool,
+) -> HookCheckStatus {
+    let hooks = root.get("hooks").and_then(Value::as_object);
+    let installed = events
+        .iter()
+        .filter(|event| {
+            hooks
+                .and_then(|hooks| hooks.get(event.name))
+                .and_then(Value::as_array)
+                .is_some_and(|entries| entries.iter().any(|entry| matches(entry, **event)))
+        })
+        .count();
+    match installed {
+        0 => HookCheckStatus::Missing,
+        count if count == events.len() => HookCheckStatus::Installed,
+        _ => HookCheckStatus::Drift,
+    }
+}
+
+fn upsert_matcher_hooks(
+    root: &mut Value,
+    agent_label: &str,
+    events: &[MatcherHook],
+    entry: impl Fn(MatcherHook) -> Value,
+) -> Result<()> {
+    let hooks = root
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("{agent_label} settings root is not a JSON object"))?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("{agent_label} hooks field is not a JSON object"))?;
+    for event in events {
+        let entries = hooks
+            .entry(event.name)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| anyhow!("{agent_label} hook {} is not an array", event.name))?;
+        upsert_flowmux_hook_entry(entries, entry(*event));
+    }
+    Ok(())
+}
+
+fn prune_matcher_hooks(root: &mut Value, events: &[MatcherHook]) {
+    let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for event in events {
+        if let Some(entries) = hooks.get_mut(event.name).and_then(Value::as_array_mut) {
+            prune_flowmux_hook_handlers(entries);
+        }
+    }
 }
 
 fn hook_is_flowmux_owned(hook: &Value) -> bool {
@@ -1091,10 +1140,6 @@ fn hook_is_flowmux_owned(hook: &Value) -> bool {
 /// Remove only Flowmux-owned nested handlers. Matcher groups can be shared by
 /// multiple integrations, so deleting the whole group would also delete user
 /// hooks that happen to sit beside ours.
-fn prune_flowmux_claude_entries(arr: &mut Vec<Value>) -> bool {
-    prune_flowmux_hook_handlers(arr)
-}
-
 fn prune_flowmux_hook_handlers(entries: &mut Vec<Value>) -> bool {
     let mut removed_any = false;
     entries.retain_mut(|entry| {
@@ -1246,109 +1291,77 @@ fn claude_entry_is_flowmux_owned(entry: &Value) -> bool {
         .unwrap_or(false)
 }
 
-fn claude_entry_matches(entry: &Value, event: ClaudeEvent) -> bool {
-    let expected = claude_hook_entry("flowmux", event);
-    entry.get("matcher") == expected.get("matcher")
-        && entry
-            .get("hooks")
-            .and_then(Value::as_array)
-            .is_some_and(|hooks| {
-                hooks.iter().any(|hook| {
-                    hook.get("type").and_then(Value::as_str) == Some("command")
-                        && hook
-                            .get("command")
-                            .and_then(Value::as_str)
-                            .is_some_and(|command| {
-                                command.contains(FLOWMUX_HOOK_MARKER)
-                                    && command
-                                        .contains(&format!("hooks claude {}", event.subcommand))
-                                    && command
-                                        .contains("${FLOWMUX_PANE_ID:+--pane=$FLOWMUX_PANE_ID}")
-                                    && command.contains(
-                                        "${FLOWMUX_SURFACE_ID:+--surface=$FLOWMUX_SURFACE_ID}",
-                                    )
-                            })
-                        && hook.get("timeout").and_then(Value::as_u64)
-                            == Some(event.timeout_secs.into())
-                })
-            })
+fn claude_entry_matches(entry: &Value, event: MatcherHook) -> bool {
+    matcher_hook_matches(entry, "claude", event, |_, _| true)
 }
 
 // ---- Codex CLI ------------------------------------------------------
 
-#[derive(Debug, Clone, Copy)]
-struct CodexEvent {
-    name: &'static str,
-    subcommand: &'static str,
-    matcher: &'static str,
-    timeout_secs: u32,
-}
-
-const CODEX_EVENTS: &[CodexEvent] = &[
+const CODEX_EVENTS: &[MatcherHook] = &[
     // Codex also emits SessionStart during mid-turn compaction. Excluding that
     // source keeps a presence event from masquerading as a turn transition.
-    CodexEvent {
+    MatcherHook {
         name: "SessionStart",
         subcommand: "session-start",
         matcher: "^(startup|resume|clear|fork)$",
-        timeout_secs: 5,
+        timeout: 5,
     },
-    CodexEvent {
+    MatcherHook {
         name: "UserPromptSubmit",
         subcommand: "turn-start",
         matcher: "",
-        timeout_secs: 5,
+        timeout: 5,
     },
-    CodexEvent {
+    MatcherHook {
         name: "PreToolUse",
         subcommand: "running",
         matcher: "",
-        timeout_secs: 5,
+        timeout: 5,
     },
-    CodexEvent {
+    MatcherHook {
         name: "PermissionRequest",
         subcommand: "notification",
         matcher: "",
-        timeout_secs: 5,
+        timeout: 5,
     },
     // PermissionRequest has no call identity or separate resolution hook.
     // PostToolUse confirms progress but cannot identify which parallel request
     // resolved, so the daemon keeps a conservative turn-scoped wait marker.
-    CodexEvent {
+    MatcherHook {
         name: "PostToolUse",
         subcommand: "running",
         matcher: "",
-        timeout_secs: 5,
+        timeout: 5,
     },
-    CodexEvent {
+    MatcherHook {
         name: "SubagentStart",
         subcommand: "subagent-start",
         matcher: "",
-        timeout_secs: 5,
+        timeout: 5,
     },
-    CodexEvent {
+    MatcherHook {
         name: "SubagentStop",
         subcommand: "subagent-stop",
         matcher: "",
-        timeout_secs: 5,
+        timeout: 5,
     },
-    CodexEvent {
+    MatcherHook {
         name: "Stop",
         subcommand: "stop",
         matcher: "",
-        timeout_secs: 5,
+        timeout: 5,
     },
-    CodexEvent {
+    MatcherHook {
         name: "Interrupt",
         subcommand: "interrupt",
         matcher: "",
-        timeout_secs: 3,
+        timeout: 3,
     },
-    CodexEvent {
+    MatcherHook {
         name: "SessionEnd",
         subcommand: "session-end",
         matcher: "",
-        timeout_secs: 3,
+        timeout: 3,
     },
 ];
 
@@ -1439,50 +1452,15 @@ fn uninstall_codex_in(home: &Path) -> Result<HookInstallReport> {
     })
 }
 
-fn codex_hook_entry(flowmux_bin: &str, event: CodexEvent) -> Value {
-    let command = format!(
-        "{} hooks codex {} ${{FLOWMUX_PANE_ID:+--pane=$FLOWMUX_PANE_ID}} ${{FLOWMUX_SURFACE_ID:+--surface=$FLOWMUX_SURFACE_ID}}  # {}",
-        host_invocation_shell_command(flowmux_bin),
-        event.subcommand,
-        FLOWMUX_HOOK_MARKER,
-    );
-    json!({
-        "matcher": event.matcher,
-        "hooks": [{
-            "type": "command",
-            "command": command,
-            "timeout": event.timeout_secs,
-        }]
-    })
+fn codex_hook_entry(flowmux_bin: &str, event: MatcherHook) -> Value {
+    matcher_hook_entry(flowmux_bin, "codex", event)
 }
 
-fn codex_entry_matches(entry: &Value, event: CodexEvent) -> bool {
-    entry.get("matcher").and_then(Value::as_str) == Some(event.matcher)
-        && entry
-            .get("hooks")
-            .and_then(Value::as_array)
-            .is_some_and(|hooks| {
-                hooks.iter().any(|hook| {
-                    hook.get("type").and_then(Value::as_str) == Some("command")
-                        && hook
-                            .get("command")
-                            .and_then(Value::as_str)
-                            .is_some_and(|command| {
-                                command.contains(FLOWMUX_HOOK_MARKER)
-                                    && command
-                                        .contains(&format!("hooks codex {}", event.subcommand))
-                                    && codex_direct_executable_available(command, event)
-                                    && command
-                                        .contains("${FLOWMUX_PANE_ID:+--pane=$FLOWMUX_PANE_ID}")
-                                    && command.contains(
-                                        "${FLOWMUX_SURFACE_ID:+--surface=$FLOWMUX_SURFACE_ID}",
-                                    )
-                            })
-                        && hook.get("timeout").and_then(Value::as_u64)
-                            == Some(event.timeout_secs.into())
-                        && hook.get("async").and_then(Value::as_bool) != Some(true)
-                })
-            })
+fn codex_entry_matches(entry: &Value, event: MatcherHook) -> bool {
+    matcher_hook_matches(entry, "codex", event, |hook, command| {
+        codex_direct_executable_available(command, event)
+            && hook.get("async").and_then(Value::as_bool) != Some(true)
+    })
 }
 
 /// A direct absolute binary can be checked locally. Relative commands depend
@@ -1490,7 +1468,7 @@ fn codex_entry_matches(entry: &Value, event: CodexEvent) -> bool {
 /// resolve inside the sandbox; keep those compatible and validate their shape
 /// only. Flowmux quotes paths as one POSIX single-quoted word, including the
 /// standard `'\''` spelling for an embedded quote.
-fn codex_direct_executable_available(command: &str, event: CodexEvent) -> bool {
+fn codex_direct_executable_available(command: &str, event: MatcherHook) -> bool {
     let separator = format!(" hooks codex {}", event.subcommand);
     let Some((prefix, _)) = command.rsplit_once(&separator) else {
         return true;
@@ -1583,7 +1561,7 @@ fn executable_path_is_runnable(path: &Path) -> bool {
     }
 }
 
-fn codex_matching_entry_count(root: &Value, event: CodexEvent) -> usize {
+fn codex_matching_entry_count(root: &Value, event: MatcherHook) -> usize {
     root.get("hooks")
         .and_then(Value::as_object)
         .and_then(|hooks| hooks.get(event.name))
@@ -1640,22 +1618,9 @@ fn codex_owned_hook_count(root: &Value) -> usize {
 fn upsert_codex_hooks(root: &mut Value, flowmux_bin: &str) -> Result<()> {
     validate_codex_hooks_shape(root)?;
     prune_obsolete_codex_hooks(root);
-    let hooks = root
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("Codex hooks root is not a JSON object"))?
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("Codex hooks field is not a JSON object"))?;
-    for event in CODEX_EVENTS {
-        let entries = hooks
-            .entry(event.name)
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .ok_or_else(|| anyhow!("Codex hook {} is not an array", event.name))?;
-        upsert_flowmux_hook_entry(entries, codex_hook_entry(flowmux_bin, *event));
-    }
-    Ok(())
+    upsert_matcher_hooks(root, "Codex", CODEX_EVENTS, |event| {
+        codex_hook_entry(flowmux_bin, event)
+    })
 }
 
 fn validate_codex_hooks_shape(root: &Value) -> Result<()> {
@@ -1862,7 +1827,7 @@ fn prune_obsolete_codex_hooks(root: &mut Value) {
             let Some(entries) = hooks.get_mut(&event_name).and_then(Value::as_array_mut) else {
                 continue;
             };
-            let removed = prune_codex_entries(entries);
+            let removed = prune_flowmux_hook_handlers(entries);
             if removed && entries.is_empty() {
                 hooks.remove(&event_name);
             }
@@ -1878,7 +1843,7 @@ fn prune_obsolete_codex_hooks(root: &mut Value) {
         let Some(entries) = root.get_mut(&name).and_then(Value::as_array_mut) else {
             continue;
         };
-        let removed = prune_codex_entries(entries);
+        let removed = prune_flowmux_hook_handlers(entries);
         if removed && entries.is_empty() {
             root.remove(&name);
         }
@@ -1896,7 +1861,7 @@ fn prune_codex_hooks(root: &mut Value) {
             let Some(entries) = hooks.get_mut(&event_name).and_then(Value::as_array_mut) else {
                 continue;
             };
-            let removed = prune_codex_entries(entries);
+            let removed = prune_flowmux_hook_handlers(entries);
             removed_from_hooks |= removed;
             if removed && entries.is_empty() {
                 hooks.remove(&event_name);
@@ -1918,15 +1883,11 @@ fn prune_codex_hooks(root: &mut Value) {
         let Some(entries) = root.get_mut(&name).and_then(Value::as_array_mut) else {
             continue;
         };
-        let removed = prune_codex_entries(entries);
+        let removed = prune_flowmux_hook_handlers(entries);
         if removed && entries.is_empty() {
             root.remove(&name);
         }
     }
-}
-
-fn prune_codex_entries(entries: &mut Vec<Value>) -> bool {
-    prune_flowmux_hook_handlers(entries)
 }
 
 fn codex_config_has_owned_notify(config_path: &Path) -> Result<bool> {
@@ -2831,36 +2792,43 @@ fn opencode_plugin_is_owned(source: &str) -> bool {
 
 // ---- Gemini CLI ----------------------------------------------------
 
-#[derive(Debug, Clone, Copy)]
-struct GeminiEvent {
-    name: &'static str,
-    subcommand: &'static str,
-}
-
-const GEMINI_EVENTS: &[GeminiEvent] = &[
-    GeminiEvent {
+/// Gemini CLI hook timeouts are in milliseconds.
+const GEMINI_EVENTS: &[MatcherHook] = &[
+    MatcherHook {
         name: "SessionStart",
         subcommand: "session-start",
+        matcher: "",
+        timeout: 5000,
     },
-    GeminiEvent {
+    MatcherHook {
         name: "BeforeAgent",
         subcommand: "turn-start",
+        matcher: "",
+        timeout: 5000,
     },
-    GeminiEvent {
+    MatcherHook {
         name: "AfterTool",
         subcommand: "running",
+        matcher: "",
+        timeout: 5000,
     },
-    GeminiEvent {
+    MatcherHook {
         name: "AfterAgent",
         subcommand: "stop",
+        matcher: "",
+        timeout: 5000,
     },
-    GeminiEvent {
+    MatcherHook {
         name: "SessionEnd",
         subcommand: "session-end",
+        matcher: "",
+        timeout: 5000,
     },
-    GeminiEvent {
+    MatcherHook {
         name: "Notification",
         subcommand: "notification",
+        matcher: "",
+        timeout: 5000,
     },
 ];
 
@@ -2884,92 +2852,18 @@ fn gemini_is_installed(settings_path: &Path, binary_present: bool) -> bool {
     settings_path.exists() || binary_present
 }
 
-fn gemini_hook_entry(flowmux_bin: &str, event: GeminiEvent) -> Value {
-    let command = format!(
-        "{} hooks gemini {} ${{FLOWMUX_PANE_ID:+--pane=$FLOWMUX_PANE_ID}} ${{FLOWMUX_SURFACE_ID:+--surface=$FLOWMUX_SURFACE_ID}}  # {}",
-        host_invocation_shell_command(flowmux_bin),
-        event.subcommand,
-        FLOWMUX_HOOK_MARKER,
-    );
-    json!({
-        "matcher": "",
-        "hooks": [{
-            "type": "command",
-            "command": command,
-            "timeout": 5000,
-        }]
-    })
+fn gemini_hook_entry(flowmux_bin: &str, event: MatcherHook) -> Value {
+    matcher_hook_entry(flowmux_bin, "gemini", event)
 }
 
-fn gemini_entry_matches(entry: &Value, event: GeminiEvent) -> bool {
-    entry.get("matcher").and_then(Value::as_str) == Some("")
-        && entry
-            .get("hooks")
-            .and_then(Value::as_array)
-            .is_some_and(|hooks| {
-                hooks.iter().any(|hook| {
-                    hook.get("type").and_then(Value::as_str) == Some("command")
-                        && hook
-                            .get("command")
-                            .and_then(Value::as_str)
-                            .is_some_and(|command| {
-                                command.contains(FLOWMUX_HOOK_MARKER)
-                                    && command
-                                        .contains(&format!("hooks gemini {}", event.subcommand))
-                            })
-                        && hook.get("timeout").and_then(Value::as_u64) == Some(5000)
-                })
-            })
+fn gemini_entry_matches(entry: &Value, event: MatcherHook) -> bool {
+    matcher_hook_matches(entry, "gemini", event, |_, _| true)
 }
 
 fn upsert_gemini_hooks(root: &mut Value, flowmux_bin: &str) -> Result<()> {
-    let hooks = root
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("Gemini settings root is not a JSON object"))?
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("Gemini hooks field is not a JSON object"))?;
-    for event in GEMINI_EVENTS {
-        let entries = hooks
-            .entry(event.name)
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .ok_or_else(|| anyhow!("Gemini hook {} is not an array", event.name))?;
-        prune_gemini_entries(entries);
-        entries.push(gemini_hook_entry(flowmux_bin, *event));
-    }
-    Ok(())
-}
-
-fn prune_gemini_hooks(root: &mut Value) {
-    let Some(hooks) = root
-        .as_object_mut()
-        .and_then(|root| root.get_mut("hooks"))
-        .and_then(Value::as_object_mut)
-    else {
-        return;
-    };
-    for event in GEMINI_EVENTS {
-        if let Some(entries) = hooks.get_mut(event.name).and_then(Value::as_array_mut) {
-            prune_gemini_entries(entries);
-        }
-    }
-}
-
-fn prune_gemini_entries(entries: &mut Vec<Value>) {
-    entries.retain_mut(|entry| {
-        let Some(hooks) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
-            return true;
-        };
-        hooks.retain(|hook| {
-            !hook
-                .get("command")
-                .and_then(Value::as_str)
-                .is_some_and(|command| command.contains(FLOWMUX_HOOK_MARKER))
-        });
-        !hooks.is_empty()
-    });
+    upsert_matcher_hooks(root, "Gemini", GEMINI_EVENTS, |event| {
+        gemini_hook_entry(flowmux_bin, event)
+    })
 }
 
 fn install_gemini(flowmux_bin: &str) -> Result<HookInstallReport> {
@@ -2993,7 +2887,7 @@ fn uninstall_gemini() -> Result<HookInstallReport> {
         _ => return Ok(skipped(HookTarget::Gemini)),
     };
     let mut root = read_json_or_empty_object(&path)?;
-    prune_gemini_hooks(&mut root);
+    prune_matcher_hooks(&mut root, GEMINI_EVENTS);
     let changed = write_json(&path, &root)?;
     Ok(HookInstallReport {
         target: HookTarget::Gemini,
@@ -3805,11 +3699,11 @@ mod tests {
         let dir = tmp();
         let path = dir.path().join("codex");
 
-        assert!(!is_legacy_local_agent_shim(&path));
+        assert!(!is_agent_shim(&path));
         fs::write(&path, "#!/bin/sh\necho real codex\n").unwrap();
-        assert!(!is_legacy_local_agent_shim(&path));
+        assert!(!is_agent_shim(&path));
         fs::write(&path, shim_script("codex")).unwrap();
-        assert!(is_legacy_local_agent_shim(&path));
+        assert!(is_agent_shim(&path));
     }
 
     #[test]
@@ -4172,7 +4066,7 @@ mod tests {
         write_json(&path, &initial).unwrap();
         let mut root: Value = read_json_or_empty_object(&path).unwrap();
         if let Some(arr) = root["hooks"]["Stop"].as_array_mut() {
-            prune_flowmux_claude_entries(arr);
+            prune_flowmux_hook_handlers(arr);
         }
         write_json(&path, &root).unwrap();
         let written: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -4206,7 +4100,7 @@ mod tests {
         assert_eq!(stop.len(), 1);
         assert_eq!(stop[0]["hooks"][1], user_hook);
 
-        prune_flowmux_claude_entries(root["hooks"]["Stop"].as_array_mut().unwrap());
+        prune_flowmux_hook_handlers(root["hooks"]["Stop"].as_array_mut().unwrap());
         assert_eq!(root["hooks"]["Stop"][0]["hooks"], json!([user_hook]));
     }
 
@@ -4221,7 +4115,7 @@ mod tests {
             assert_eq!(codex_matching_entry_count(&root, *event), 1);
             let entry = &root["hooks"][event.name][0];
             assert_eq!(entry["matcher"], event.matcher);
-            assert_eq!(entry["hooks"][0]["timeout"], event.timeout_secs);
+            assert_eq!(entry["hooks"][0]["timeout"], event.timeout);
             let command = entry["hooks"][0]["command"].as_str().unwrap();
             assert!(command.contains(&format!("hooks codex {}", event.subcommand)));
             assert!(command.contains("FLOWMUX_PANE_ID"));
@@ -5001,13 +4895,25 @@ notify = ["/usr/local/bin/user-notifier", "--keep"]
                 "timeout": 5000,
             }]
         });
+        let stop = *GEMINI_EVENTS
+            .iter()
+            .find(|event| event.name == "AfterAgent")
+            .unwrap();
+        // A handler without the pane/surface placeholders is stale.
+        assert!(!gemini_entry_matches(&grouped_hooks, stop));
+        let user_empty_group = json!({ "matcher": "user", "hooks": [] });
         let mut root = json!({
             "theme": "user-theme",
-            "hooks": { "AfterAgent": [grouped_hooks.clone()] }
+            "hooks": {
+                "AfterAgent": [grouped_hooks.clone()],
+                "SessionEnd": [user_empty_group.clone()],
+            }
         });
 
         upsert_gemini_hooks(&mut root, "flowmux").unwrap();
+        let once = root.clone();
         upsert_gemini_hooks(&mut root, "flowmux").unwrap();
+        assert_eq!(root, once);
 
         assert_eq!(root["theme"], "user-theme");
         for event in GEMINI_EVENTS {
@@ -5025,9 +4931,13 @@ notify = ["/usr/local/bin/user-notifier", "--keep"]
                 .iter()
                 .any(|entry| gemini_entry_matches(entry, *event)));
         }
-        assert_eq!(root["hooks"]["AfterAgent"][0]["hooks"], json!([user_hook]));
+        // The stale handler is refreshed in place inside the shared group,
+        // like Claude and Codex, instead of moving to a new group.
+        let after_agent = root["hooks"]["AfterAgent"].as_array().unwrap();
+        assert_eq!(after_agent.len(), 1);
+        assert_eq!(after_agent[0]["hooks"][0], user_hook);
 
-        prune_gemini_hooks(&mut root);
+        prune_matcher_hooks(&mut root, GEMINI_EVENTS);
         assert_eq!(
             root["hooks"]["AfterAgent"],
             json!([{
@@ -5035,9 +4945,11 @@ notify = ["/usr/local/bin/user-notifier", "--keep"]
                 "hooks": [user_hook],
             }])
         );
+        // A user's group that was already empty survives uninstall.
+        assert_eq!(root["hooks"]["SessionEnd"], json!([user_empty_group]));
         for event in GEMINI_EVENTS
             .iter()
-            .filter(|event| event.name != "AfterAgent")
+            .filter(|event| !matches!(event.name, "AfterAgent" | "SessionEnd"))
         {
             assert_eq!(root["hooks"][event.name], json!([]));
         }
