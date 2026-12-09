@@ -3,7 +3,7 @@
 use gtk::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 const MAX_DOWNLOAD_ROWS: usize = 50;
@@ -789,12 +789,59 @@ impl DownloadManagerInner {
     }
 }
 
+/// Picks a destination inside `directory`: only the suggested file name is kept, and an
+/// existing file is never overwritten.
+pub(crate) fn available_download_path(directory: &Path, suggested: &str) -> PathBuf {
+    let file_name = Path::new(suggested)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("download");
+    let candidate = directory.join(file_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+
+    let path = Path::new(file_name);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("download");
+    let extension = path.extension().and_then(|value| value.to_str());
+    for number in 1.. {
+        let numbered = match extension {
+            Some(extension) => format!("{stem} ({number}).{extension}"),
+            None => format!("{stem} ({number})"),
+        };
+        let candidate = directory.join(numbered);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
 #[cfg(test)]
 mod tests {
     #![cfg_attr(target_os = "macos", allow(unused_imports))]
 
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn download_path_stays_in_directory_and_avoids_overwrite() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("report.txt"), "existing").unwrap();
+
+        assert_eq!(
+            available_download_path(directory.path(), "../report.txt"),
+            directory.path().join("report (1).txt")
+        );
+        assert_eq!(
+            available_download_path(directory.path(), "../../"),
+            directory.path().join("download")
+        );
+    }
 
     #[cfg(not(target_os = "macos"))]
     #[gtk::test]

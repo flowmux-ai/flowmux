@@ -5,7 +5,7 @@
 use super::normalize_uri;
 use crate::ui::browser_bookmarks::BookmarkMenu;
 use crate::ui::browser_dialogs::{PageDialog, PageDialogReply, PageDialogs};
-use crate::ui::browser_downloads::{DownloadItem, DownloadManager};
+use crate::ui::browser_downloads::{available_download_path, DownloadItem, DownloadManager};
 use crate::ui::browser_file_chooser::FileChoosers;
 use crate::ui::pane_terminal::PaneCallbacks;
 use adw::prelude::*;
@@ -1930,36 +1930,6 @@ fn download_key(download: &WKDownload) -> usize {
     std::ptr::from_ref(download).addr()
 }
 
-fn available_download_path(directory: &Path, suggested: &str) -> PathBuf {
-    let file_name = Path::new(suggested)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .filter(|value| !value.is_empty())
-        .unwrap_or("download");
-    let candidate = directory.join(file_name);
-    if !candidate.exists() {
-        return candidate;
-    }
-
-    let path = Path::new(file_name);
-    let stem = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("download");
-    let extension = path.extension().and_then(|value| value.to_str());
-    for number in 1.. {
-        let numbered = match extension {
-            Some(extension) => format!("{stem} ({number}).{extension}"),
-            None => format!("{stem} ({number})"),
-        };
-        let candidate = directory.join(numbered);
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    unreachable!()
-}
-
 fn media_capture_name(capture_type: WKMediaCaptureType) -> &'static str {
     match capture_type {
         WKMediaCaptureType::Camera => "camera access",
@@ -2394,21 +2364,6 @@ mod tests {
         assert_eq!(
             media_capture_name(WKMediaCaptureType::CameraAndMicrophone),
             "camera and microphone access"
-        );
-    }
-
-    #[test]
-    fn download_path_sanitizes_names_and_avoids_collisions() {
-        let directory = tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join("report.txt"), b"first").unwrap();
-
-        assert_eq!(
-            available_download_path(directory.path(), "../report.txt"),
-            directory.path().join("report (1).txt")
-        );
-        assert_eq!(
-            available_download_path(directory.path(), "../../"),
-            directory.path().join("download")
         );
     }
 }
