@@ -1938,11 +1938,11 @@ fn hooks_opencode_stop_accepts_pane_and_surface_flags() {
         op:
             HooksOp::Opencode {
                 event:
-                    AgentHookEvent::Stop {
+                    AgentHookEvent::Stop(HookArgs {
                         pane: got_pane,
                         surface: got_surface,
                         args,
-                    },
+                    }),
             },
     } = cli.cmd
     else {
@@ -1972,11 +1972,11 @@ fn hooks_opencode_running_accepts_pane_and_surface_flags() {
         op:
             HooksOp::Opencode {
                 event:
-                    AgentHookEvent::Running {
+                    AgentHookEvent::Running(HookArgs {
                         pane: p,
                         surface: s,
                         ..
-                    },
+                    }),
             },
     } = cli.cmd
     else {
@@ -2007,11 +2007,11 @@ fn hooks_opencode_session_start_accepts_context_and_session_payload() {
         op:
             HooksOp::Opencode {
                 event:
-                    AgentHookEvent::SessionStart {
+                    AgentHookEvent::SessionStart(HookArgs {
                         pane: got_pane,
                         surface: got_surface,
                         args,
-                    },
+                    }),
             },
     } = cli.cmd
     else {
@@ -2099,11 +2099,11 @@ fn hooks_opencode_stop_keeps_trailing_payload_after_flags() {
         op:
             HooksOp::Opencode {
                 event:
-                    AgentHookEvent::Notification {
+                    AgentHookEvent::Notification(HookArgs {
                         pane: got_pane,
                         surface,
                         args,
-                    },
+                    }),
             },
     } = cli.cmd
     else {
@@ -2125,11 +2125,11 @@ fn hooks_opencode_stop_with_no_flags_parses_empty() {
         op:
             HooksOp::Opencode {
                 event:
-                    AgentHookEvent::Stop {
+                    AgentHookEvent::Stop(HookArgs {
                         pane,
                         surface,
                         args,
-                    },
+                    }),
             },
     } = cli.cmd
     else {
@@ -2157,7 +2157,7 @@ fn hooks_codex_stop_inherits_the_same_pane_flag_surface() {
     let Cmd::Hooks {
         op:
             HooksOp::Codex {
-                event: AgentHookEvent::Stop { pane: got_pane, .. },
+                event: AgentHookEvent::Stop(HookArgs { pane: got_pane, .. }),
             },
     } = cli.cmd
     else {
@@ -2182,33 +2182,27 @@ fn hooks_codex_exposes_every_installed_lifecycle_subcommand() {
 
     assert!(matches!(
         parse("session-start"),
-        AgentHookEvent::SessionStart { .. }
+        AgentHookEvent::SessionStart(_)
     ));
-    assert!(matches!(parse("running"), AgentHookEvent::Running { .. }));
-    assert!(matches!(
-        parse("turn-start"),
-        AgentHookEvent::TurnStart { .. }
-    ));
+    assert!(matches!(parse("running"), AgentHookEvent::Running(_)));
+    assert!(matches!(parse("turn-start"), AgentHookEvent::TurnStart(_)));
     assert!(matches!(
         parse("subagent-start"),
-        AgentHookEvent::SubagentStart { .. }
+        AgentHookEvent::SubagentStart(_)
     ));
     assert!(matches!(
         parse("subagent-stop"),
-        AgentHookEvent::SubagentStop { .. }
+        AgentHookEvent::SubagentStop(_)
     ));
     assert!(matches!(
         parse("notification"),
-        AgentHookEvent::Notification { .. }
+        AgentHookEvent::Notification(_)
     ));
-    assert!(matches!(parse("stop"), AgentHookEvent::Stop { .. }));
-    assert!(matches!(
-        parse("interrupt"),
-        AgentHookEvent::Interrupt { .. }
-    ));
+    assert!(matches!(parse("stop"), AgentHookEvent::Stop(_)));
+    assert!(matches!(parse("interrupt"), AgentHookEvent::Interrupt(_)));
     assert!(matches!(
         parse("session-end"),
-        AgentHookEvent::SessionEnd { .. }
+        AgentHookEvent::SessionEnd(_)
     ));
 }
 
@@ -2228,17 +2222,17 @@ fn hooks_gemini_exposes_every_installed_lifecycle_subcommand() {
 
     assert!(matches!(
         parse("session-start"),
-        AgentHookEvent::SessionStart { .. }
+        AgentHookEvent::SessionStart(_)
     ));
-    assert!(matches!(parse("running"), AgentHookEvent::Running { .. }));
-    assert!(matches!(parse("stop"), AgentHookEvent::Stop { .. }));
+    assert!(matches!(parse("running"), AgentHookEvent::Running(_)));
+    assert!(matches!(parse("stop"), AgentHookEvent::Stop(_)));
     assert!(matches!(
         parse("session-end"),
-        AgentHookEvent::SessionEnd { .. }
+        AgentHookEvent::SessionEnd(_)
     ));
     assert!(matches!(
         parse("notification"),
-        AgentHookEvent::Notification { .. }
+        AgentHookEvent::Notification(_)
     ));
 }
 
@@ -2262,11 +2256,11 @@ fn hooks_antigravity_uses_the_generic_event_parser() {
         cli.cmd,
         Cmd::Hooks {
             op: HooksOp::Antigravity {
-                event: AgentHookEvent::Stop {
+                event: AgentHookEvent::Stop(HookArgs {
                     pane: Some(got_pane),
                     surface: Some(got_surface),
                     ..
-                },
+                }),
             },
         } if got_pane == pane && got_surface == surface
     ));
@@ -2284,19 +2278,19 @@ fn antigravity_hook_stdout_contract_is_valid_json() {
         (text, json)
     };
 
-    let (running_text, running_json) = render(AgentHookEvent::Running {
+    let (running_text, running_json) = render(AgentHookEvent::Running(HookArgs {
         pane: None,
         surface: None,
         args: Vec::new(),
-    });
+    }));
     assert_eq!(running_text, "{}\n");
     assert_eq!(running_json, serde_json::json!({}));
 
-    let (stop_text, stop_json) = render(AgentHookEvent::Stop {
+    let (stop_text, stop_json) = render(AgentHookEvent::Stop(HookArgs {
         pane: None,
         surface: None,
         args: Vec::new(),
-    });
+    }));
     assert_eq!(stop_text, "{\"decision\":\"\"}\n");
     assert_eq!(stop_json, serde_json::json!({"decision": ""}));
 }
@@ -2464,11 +2458,11 @@ fn hooks_cline_notification_uses_generic_agent_event_parser() {
         op:
             HooksOp::Cline {
                 event:
-                    AgentHookEvent::Notification {
+                    AgentHookEvent::Notification(HookArgs {
                         pane,
                         surface: got_surface,
                         args,
-                    },
+                    }),
             },
     } = cli.cmd
     else {
@@ -2587,36 +2581,36 @@ async fn cline_child_hooks_never_reach_the_root_tab() {
         r#"{"taskId":"child","sessionContext":{"rootSessionId":"root"}}"#,
     ] {
         for event in [
-            AgentHookEvent::SessionStart {
+            AgentHookEvent::SessionStart(HookArgs {
                 pane: None,
                 surface: Some(SurfaceId::new()),
                 args: vec![payload.into()],
-            },
-            AgentHookEvent::Running {
+            }),
+            AgentHookEvent::Running(HookArgs {
                 pane: None,
                 surface: Some(SurfaceId::new()),
                 args: vec![payload.into()],
-            },
-            AgentHookEvent::TurnStart {
+            }),
+            AgentHookEvent::TurnStart(HookArgs {
                 pane: None,
                 surface: Some(SurfaceId::new()),
                 args: vec![payload.into()],
-            },
-            AgentHookEvent::Interrupt {
+            }),
+            AgentHookEvent::Interrupt(HookArgs {
                 pane: None,
                 surface: Some(SurfaceId::new()),
                 args: vec![payload.into()],
-            },
-            AgentHookEvent::SessionEnd {
+            }),
+            AgentHookEvent::SessionEnd(HookArgs {
                 pane: None,
                 surface: Some(SurfaceId::new()),
                 args: vec![payload.into()],
-            },
-            AgentHookEvent::Stop {
+            }),
+            AgentHookEvent::Stop(HookArgs {
                 pane: None,
                 surface: Some(SurfaceId::new()),
                 args: vec![payload.into()],
-            },
+            }),
         ] {
             run_generic_agent_hook_event("Cline", &event, Some(socket.clone()))
                 .await
@@ -2653,21 +2647,21 @@ async fn cline_task_boundaries_register_before_start_and_cancel_without_turn_id(
             let payload =
                 serde_json::json!({"type": event_type, "taskId": "next-session"}).to_string();
             let event = match event_type {
-                "agent_cancel" => AgentHookEvent::Interrupt {
+                "agent_cancel" => AgentHookEvent::Interrupt(HookArgs {
                     pane: None,
                     surface: Some(surface),
                     args: vec![payload],
-                },
-                "SessionShutdown" => AgentHookEvent::SessionEnd {
+                }),
+                "SessionShutdown" => AgentHookEvent::SessionEnd(HookArgs {
                     pane: None,
                     surface: Some(surface),
                     args: vec![payload],
-                },
-                _ => AgentHookEvent::TurnStart {
+                }),
+                _ => AgentHookEvent::TurnStart(HookArgs {
                     pane: None,
                     surface: Some(surface),
                     args: vec![payload],
-                },
+                }),
             };
             let starts_session = matches!(
                 event_type,
@@ -2785,14 +2779,14 @@ async fn codex_child_prompt_reactivates_the_observed_child_turn() {
 
     run_generic_agent_hook_event(
         "Codex",
-        &AgentHookEvent::TurnStart {
+        &AgentHookEvent::TurnStart(HookArgs {
             pane: Some(pane),
             surface: Some(surface),
             args: vec![
                 r#"{"session_id":"session-1","agent_id":"child-1","turn_id":"child-turn-2"}"#
                     .into(),
             ],
-        },
+        }),
         Some(socket),
     )
     .await
@@ -2847,14 +2841,14 @@ async fn codex_child_tool_progress_keeps_child_identity() {
 
     run_generic_agent_hook_event(
         "Codex",
-        &AgentHookEvent::Running {
+        &AgentHookEvent::Running(HookArgs {
             pane: Some(pane),
             surface: Some(surface),
             args: vec![
                 r#"{"session_id":"session-1","agent_id":"child-1","turn_id":"child-turn-1","tool_use_id":"call-1"}"#
                     .into(),
             ],
-        },
+        }),
         Some(socket),
     )
     .await
@@ -2909,11 +2903,11 @@ async fn codex_root_tool_progress_keeps_root_turn_identity() {
 
     run_generic_agent_hook_event(
         "Codex",
-        &AgentHookEvent::Running {
+        &AgentHookEvent::Running(HookArgs {
             pane: Some(pane),
             surface: Some(surface),
             args: vec![r#"{"session_id":"session-1","turn_id":"root-turn-2"}"#.into()],
-        },
+        }),
         Some(socket),
     )
     .await
@@ -2967,11 +2961,11 @@ async fn gemini_running_hook_with_before_agent_event_starts_turn() {
 
     run_generic_agent_hook_event(
         "gemini",
-        &AgentHookEvent::Running {
+        &AgentHookEvent::Running(HookArgs {
             pane: Some(pane),
             surface: Some(surface),
             args: vec![r#"{"session_id":"session-gemini","hook_event_name":"BeforeAgent"}"#.into()],
-        },
+        }),
         Some(socket),
     )
     .await

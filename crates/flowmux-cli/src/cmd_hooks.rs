@@ -1075,7 +1075,7 @@ pub(crate) fn write_antigravity_hook_response<W: std::io::Write>(
     event: &AgentHookEvent,
     writer: &mut W,
 ) -> std::io::Result<()> {
-    if matches!(event, AgentHookEvent::Stop { .. }) {
+    if matches!(event, AgentHookEvent::Stop(_)) {
         writeln!(writer, r#"{{"decision":""}}"#)
     } else {
         writeln!(writer, "{{}}")
@@ -1290,53 +1290,12 @@ pub(crate) async fn run_generic_agent_hook_event(
     use hooks::*;
     let env_pane = pane_from_env();
     let env_surface = surface_from_env();
-    let (cli_pane, cli_surface, args) = match event {
-        AgentHookEvent::Stop {
-            pane,
-            surface,
-            args,
-        }
-        | AgentHookEvent::Notification {
-            pane,
-            surface,
-            args,
-        }
-        | AgentHookEvent::Running {
-            pane,
-            surface,
-            args,
-        }
-        | AgentHookEvent::TurnStart {
-            pane,
-            surface,
-            args,
-        }
-        | AgentHookEvent::SubagentStart {
-            pane,
-            surface,
-            args,
-        }
-        | AgentHookEvent::SubagentStop {
-            pane,
-            surface,
-            args,
-        }
-        | AgentHookEvent::Interrupt {
-            pane,
-            surface,
-            args,
-        }
-        | AgentHookEvent::SessionStart {
-            pane,
-            surface,
-            args,
-        }
-        | AgentHookEvent::SessionEnd {
-            pane,
-            surface,
-            args,
-        } => (*pane, *surface, args),
-    };
+    let HookArgs {
+        pane: cli_pane,
+        surface: cli_surface,
+        args,
+    } = event.hook_args();
+    let (cli_pane, cli_surface) = (*cli_pane, *cli_surface);
     // CLI flags win over env so the OpenCode Flatpak plugin (which
     // passes them explicitly across the sandbox boundary) is the
     // single source of truth for pane/surface attribution. Non-flatpak
@@ -1356,7 +1315,7 @@ pub(crate) async fn run_generic_agent_hook_event(
         None
     } else {
         match event {
-            AgentHookEvent::SessionStart { .. } => hooks::pid_from_env_or_parent(),
+            AgentHookEvent::SessionStart(_) => hooks::pid_from_env_or_parent(),
             _ => hooks::pid_from_env(),
         }
     };
@@ -1372,12 +1331,12 @@ pub(crate) async fn run_generic_agent_hook_event(
     };
     let mut input = input;
     let context_event = match (reported_agent.to_ascii_lowercase().as_str(), event) {
-        ("codex" | "gemini" | "antigravity", AgentHookEvent::SessionStart { .. }) => {
+        ("codex" | "gemini" | "antigravity", AgentHookEvent::SessionStart(_)) => {
             Some("SessionStart")
         }
-        ("codex", AgentHookEvent::TurnStart { .. }) => Some("UserPromptSubmit"),
-        ("gemini", AgentHookEvent::TurnStart { .. }) => Some("BeforeAgent"),
-        ("gemini", AgentHookEvent::Running { .. })
+        ("codex", AgentHookEvent::TurnStart(_)) => Some("UserPromptSubmit"),
+        ("gemini", AgentHookEvent::TurnStart(_)) => Some("BeforeAgent"),
+        ("gemini", AgentHookEvent::Running(_))
             if input
                 .event_type
                 .as_deref()
@@ -1385,7 +1344,7 @@ pub(crate) async fn run_generic_agent_hook_event(
         {
             Some("BeforeAgent")
         }
-        ("antigravity", AgentHookEvent::TurnStart { .. }) => Some("PreInvocation"),
+        ("antigravity", AgentHookEvent::TurnStart(_)) => Some("PreInvocation"),
         _ => None,
     };
     if let Some((event, context)) = context_event.and_then(|event| {
@@ -1433,7 +1392,7 @@ pub(crate) async fn run_generic_agent_hook_event(
             tracing::debug!(target: "flowmux_agent", reason = "missing_session", "Codex route rejected");
             return Ok(());
         };
-        let session_start = matches!(event, AgentHookEvent::SessionStart { .. })
+        let session_start = matches!(event, AgentHookEvent::SessionStart(_))
             && matches!(
                 input.source.as_deref(),
                 Some("startup" | "resume" | "clear")
@@ -1455,8 +1414,7 @@ pub(crate) async fn run_generic_agent_hook_event(
     // Only a session start moves a tab off another session, as when a `/new`
     // opened this thread in it. Built first: requests carry an increasing
     // sequence and the window drops one older than the last.
-    if matches!(session_route, Some((_, true)))
-        && !matches!(event, AgentHookEvent::SessionStart { .. })
+    if matches!(session_route, Some((_, true))) && !matches!(event, AgentHookEvent::SessionStart(_))
     {
         reqs.push(build_unknown_activity_update_with_session(
             &agent,
@@ -1467,7 +1425,7 @@ pub(crate) async fn run_generic_agent_hook_event(
         ));
     }
     match event {
-        AgentHookEvent::Stop { .. } => {
+        AgentHookEvent::Stop(_) => {
             reqs.extend(runtime_generic_stop_requests(
                 reported_agent,
                 &agent,
@@ -1478,7 +1436,7 @@ pub(crate) async fn run_generic_agent_hook_event(
                 surface,
             ));
         }
-        AgentHookEvent::Notification { .. } => {
+        AgentHookEvent::Notification(_) => {
             let msg = normalized_activity_text(input.message.as_deref().or(input.error.as_deref()));
             let status_text = msg.as_deref().unwrap_or("Waiting for input");
             if let (true, Some(surface), Some(session_id)) = (
@@ -1557,7 +1515,7 @@ pub(crate) async fn run_generic_agent_hook_event(
                 surface.and_then(HookTarget::tab),
             ));
         }
-        AgentHookEvent::Running { .. } => {
+        AgentHookEvent::Running(_) => {
             if reported_agent.eq_ignore_ascii_case("codex") {
                 if let (Some(surface), Some(session_id)) = (surface, input.session_id.as_deref()) {
                     let lifecycle = match (input.agent_id.as_deref(), input.turn_id.as_deref()) {
@@ -1620,7 +1578,7 @@ pub(crate) async fn run_generic_agent_hook_event(
                 ));
             }
         }
-        AgentHookEvent::TurnStart { .. } => {
+        AgentHookEvent::TurnStart(_) => {
             // Cline's root task boundary also establishes the session after `/new`.
             if reported_agent.eq_ignore_ascii_case("cline")
                 && matches!(
@@ -1679,7 +1637,7 @@ pub(crate) async fn run_generic_agent_hook_event(
                 ));
             }
         }
-        AgentHookEvent::SubagentStart { .. } => {
+        AgentHookEvent::SubagentStart(_) => {
             if let (Some(surface), Some(session_id), Some(agent_id), Some(turn_id)) = (
                 surface,
                 input.session_id.as_deref(),
@@ -1699,7 +1657,7 @@ pub(crate) async fn run_generic_agent_hook_event(
                 ));
             }
         }
-        AgentHookEvent::SubagentStop { .. } => {
+        AgentHookEvent::SubagentStop(_) => {
             if let (Some(surface), Some(session_id), Some(agent_id), Some(turn_id)) = (
                 surface,
                 input.session_id.as_deref(),
@@ -1719,7 +1677,7 @@ pub(crate) async fn run_generic_agent_hook_event(
                 ));
             }
         }
-        AgentHookEvent::Interrupt { .. } => {
+        AgentHookEvent::Interrupt(_) => {
             if let (Some(surface), Some(session_id)) = (surface, input.session_id.as_deref()) {
                 let lifecycle = if reported_agent.eq_ignore_ascii_case("codex") {
                     input.turn_id.as_ref().map(|turn_id| {
@@ -1744,7 +1702,7 @@ pub(crate) async fn run_generic_agent_hook_event(
         }
         // Generic starts retain unknown activity. OpenCode's selected TUI route
         // can also provide an authoritative initial status without a completion.
-        AgentHookEvent::SessionStart { .. } => {
+        AgentHookEvent::SessionStart(_) => {
             reqs.push(runtime_generic_session_start_request(
                 reported_agent,
                 &agent,
@@ -1754,7 +1712,7 @@ pub(crate) async fn run_generic_agent_hook_event(
                 surface,
             ));
         }
-        AgentHookEvent::SessionEnd { .. } => {
+        AgentHookEvent::SessionEnd(_) => {
             reqs.push(build_runtime_activity_update(
                 &agent,
                 None,

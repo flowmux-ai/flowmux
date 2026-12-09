@@ -35,21 +35,10 @@ mod recording;
 mod request;
 use cmd_hooks::*;
 use cmd_ops::*;
+use hooks::pane_from_env;
 use keys::*;
 use output::*;
 use request::*;
-
-/// Read `FLOWMUX_PANE_ID` (set by `flowmux` at PTY spawn time) and parse
-/// it as a `PaneId`. Returns `None` if the env var is missing or invalid.
-/// Used as a fallback when the user does not pass an explicit `--pane`/
-/// positional pane id, so terminal-side agents can call e.g.
-/// `flowmux browser open https://...` without knowing their own pane.
-fn pane_from_env() -> Option<PaneId> {
-    std::env::var("FLOWMUX_PANE_ID")
-        .ok()
-        .as_deref()
-        .and_then(|s| PaneId::from_str(s).ok())
-}
 
 /// Read `FLOWMUX_WORKSPACE_ID` from the calling flowmux PTY.
 fn workspace_from_env() -> Option<WorkspaceId> {
@@ -1144,99 +1133,64 @@ enum ClaudeHookEvent {
     PromptSubmit,
 }
 
+/// Pane, surface and payload shared by every agent hook event. The flags
+/// follow the event subcommand (`hooks codex stop --pane=…`).
+#[derive(clap::Args, Debug)]
+struct HookArgs {
+    /// Source pane id. The Flatpak OpenCode plugin passes this
+    /// explicitly because `flatpak run` resets env to a minimal
+    /// sandbox set, dropping FLOWMUX_PANE_ID before it reaches the
+    /// in-sandbox CLI. Falls back to FLOWMUX_PANE_ID when omitted
+    /// so non-sandboxed callers still work without changes.
+    #[arg(long)]
+    pane: Option<PaneId>,
+    /// Source surface (tab) id. Same flatpak-boundary motivation
+    /// as `--pane`; falls back to FLOWMUX_SURFACE_ID.
+    #[arg(long)]
+    surface: Option<SurfaceId>,
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
 #[derive(Subcommand, Debug)]
 enum AgentHookEvent {
     /// Agent finished a turn. Trailing args carry an optional JSON
     /// payload — legacy Codex `notify` config delivers event JSON this
     /// way; native Codex hooks and Claude use stdin.
-    Stop {
-        /// Source pane id. The Flatpak OpenCode plugin passes this
-        /// explicitly because `flatpak run` resets env to a minimal
-        /// sandbox set, dropping FLOWMUX_PANE_ID before it reaches the
-        /// in-sandbox CLI. Falls back to FLOWMUX_PANE_ID when omitted
-        /// so non-sandboxed callers still work without changes.
-        #[arg(long)]
-        pane: Option<PaneId>,
-        /// Source surface (tab) id. Same flatpak-boundary motivation
-        /// as `--pane`; falls back to FLOWMUX_SURFACE_ID.
-        #[arg(long)]
-        surface: Option<SurfaceId>,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    Stop(HookArgs),
     /// Agent needs attention (permission prompt, error). Trailing args
     /// follow the same positional-or-stdin convention.
-    Notification {
-        #[arg(long)]
-        pane: Option<PaneId>,
-        #[arg(long)]
-        surface: Option<SurfaceId>,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    Notification(HookArgs),
     /// Agent started or resumed a turn.
-    Running {
-        #[arg(long)]
-        pane: Option<PaneId>,
-        #[arg(long)]
-        surface: Option<SurfaceId>,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    Running(HookArgs),
     /// A user prompt began a new root turn and invalidates a pending stop.
-    TurnStart {
-        #[arg(long)]
-        pane: Option<PaneId>,
-        #[arg(long)]
-        surface: Option<SurfaceId>,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    TurnStart(HookArgs),
     /// Codex spawned a child thread.
-    SubagentStart {
-        #[arg(long)]
-        pane: Option<PaneId>,
-        #[arg(long)]
-        surface: Option<SurfaceId>,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    SubagentStart(HookArgs),
     /// A Codex child thread stopped its current turn.
-    SubagentStop {
-        #[arg(long)]
-        pane: Option<PaneId>,
-        #[arg(long)]
-        surface: Option<SurfaceId>,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    SubagentStop(HookArgs),
     /// Codex aborted the current root turn.
-    Interrupt {
-        #[arg(long)]
-        pane: Option<PaneId>,
-        #[arg(long)]
-        surface: Option<SurfaceId>,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    Interrupt(HookArgs),
     /// Session started; registers presence with unknown turn activity.
-    SessionStart {
-        #[arg(long)]
-        pane: Option<PaneId>,
-        #[arg(long)]
-        surface: Option<SurfaceId>,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    SessionStart(HookArgs),
     /// Session ended; clears this agent's presence.
-    SessionEnd {
-        #[arg(long)]
-        pane: Option<PaneId>,
-        #[arg(long)]
-        surface: Option<SurfaceId>,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
+    SessionEnd(HookArgs),
+}
+
+impl AgentHookEvent {
+    fn hook_args(&self) -> &HookArgs {
+        match self {
+            Self::Stop(args)
+            | Self::Notification(args)
+            | Self::Running(args)
+            | Self::TurnStart(args)
+            | Self::SubagentStart(args)
+            | Self::SubagentStop(args)
+            | Self::Interrupt(args)
+            | Self::SessionStart(args)
+            | Self::SessionEnd(args) => args,
+        }
+    }
 }
 
 #[derive(Subcommand)]

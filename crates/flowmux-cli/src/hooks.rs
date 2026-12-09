@@ -209,9 +209,11 @@ fn read_codex_hook_input_from<R: Read>(extra_args: &[String], reader: R) -> Clau
     parse_codex_hook_arg(extra_args).unwrap_or_else(|| read_hook_input(reader))
 }
 
-/// Resolve `FLOWMUX_PANE_ID` from the env (set by `flowmux` at PTY
-/// spawn time). Mirrors `crate::pane_from_env` so the hooks module
-/// stays self-contained.
+/// Read `FLOWMUX_PANE_ID` (set by `flowmux` at PTY spawn time) and parse
+/// it as a `PaneId`. Returns `None` if the env var is missing or invalid.
+/// Used as a fallback when the user does not pass an explicit `--pane`/
+/// positional pane id, so terminal-side agents can call e.g.
+/// `flowmux browser open https://...` without knowing their own pane.
 pub fn pane_from_env() -> Option<PaneId> {
     std::env::var("FLOWMUX_PANE_ID")
         .ok()
