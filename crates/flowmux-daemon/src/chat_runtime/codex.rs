@@ -722,33 +722,9 @@ pub(super) async fn frame(
             }
         }
         "turn/plan/updated" => {
-            let detail = values(&params["plan"])
-                .map(|step| {
-                    let mark = match str_at(step, "status") {
-                        "completed" => "✓",
-                        "inProgress" => "→",
-                        _ => "○",
-                    };
-                    format!("{mark} {}", str_at(step, "step"))
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            emit(
-                events,
-                Event::Work(Work {
-                    id: "turn-plan".into(),
-                    title: "Plan".into(),
-                    detail: clip(&detail, MAX_DETAIL),
-                    running: false,
-                    failed: false,
-                    read: false,
-                    changes: Vec::new(),
-                    check: None,
-                    parent: None,
-                    agent: None,
-                }),
-            )
-            .await?;
+            let steps =
+                values(&params["plan"]).map(|step| (str_at(step, "status"), str_at(step, "step")));
+            emit(events, Event::Work(plan_row(steps))).await?;
         }
         // Codex compacts a long conversation on its own during a turn.
         "thread/compacted" if !turn.compact => {
@@ -1148,14 +1124,9 @@ fn item_work(item: &Value, running: bool) -> Option<Work> {
     let mut work = Work {
         id: str_at(item, "id").into(),
         title: String::new(),
-        detail: String::new(),
         running,
         failed,
-        read: false,
-        changes: Vec::new(),
-        check: None,
-        parent: None,
-        agent: None,
+        ..Default::default()
     };
     match name {
         "commandExecution" => {

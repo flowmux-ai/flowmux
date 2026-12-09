@@ -9,7 +9,7 @@ use adw::prelude::*;
 use gtk::glib;
 
 use crate::ui::chat_runtime::{pasted_image_path, Change, Message, Prompt, TextKind, Work};
-use flowmux_state::chat_history::Record;
+use flowmux_state::chat_history::{Record, PLAN_ID};
 
 mod agent_view;
 mod find;
@@ -1702,7 +1702,7 @@ impl Transcript {
         let index = turns
             .iter()
             .rposition(|turn| {
-                work.id != "turn-plan"
+                work.id != PLAN_ID
                     && (turn.rows.contains_key(&key)
                         || owner
                             .as_ref()
@@ -1793,7 +1793,7 @@ impl Transcript {
                 }
                 None
             // The plan updates in place, so it stays outside tool runs.
-            } else if work.id == "turn-plan" {
+            } else if work.id == PLAN_ID {
                 turn.open_run = None;
                 turn.entries.append(&root);
                 None
@@ -3707,10 +3707,7 @@ mod tests {
             title: "Agent permission request".into(),
             detail: "Read sample.txt".into(),
             choices: vec!["Deny".into(), "Allow".into()],
-            questions: Vec::new(),
-            markdown: false,
-            allow_once: None,
-            allow_marked: false,
+            ..Default::default()
         };
         assert_eq!(allow_once(&prompt), Some((1, "Allow".into())));
         prompt.title = "Permissions request".into();
@@ -3737,10 +3734,8 @@ mod tests {
             title: "Agent permission request".into(),
             detail: "Read sample.txt".into(),
             choices: vec!["Allow".into(), "Deny".into()],
-            questions: Vec::new(),
-            markdown: false,
-            allow_once: None,
             allow_marked: true,
+            ..Default::default()
         };
         assert_eq!(allow_once(&prompt), None);
         prompt.title = "Allow Bash".into();
@@ -3804,14 +3799,8 @@ mod tests {
         Work {
             id: id.into(),
             title: title.into(),
-            detail: String::new(),
-            running: false,
-            failed: false,
             read,
-            changes: Vec::new(),
-            check: None,
-            parent: None,
-            agent: None,
+            ..Default::default()
         }
     }
 
@@ -3915,10 +3904,7 @@ mod tests {
             title: "Allow the command?".into(),
             detail: long.clone(),
             choices: vec!["Allow once".into(), "Decline".into()],
-            questions: Vec::new(),
-            markdown: false,
-            allow_once: None,
-            allow_marked: false,
+            ..Default::default()
         });
         let mut changed = work("c", "File changes", false);
         changed.changes.push(Change {
@@ -3965,10 +3951,8 @@ mod tests {
                 "Allow for this session".into(),
                 "Decline".into(),
             ],
-            questions: Vec::new(),
-            markdown: false,
-            allow_once: None,
             allow_marked: true,
+            ..Default::default()
         });
         let mut changed = work("c", "File changes", false);
         changed.changes.push(Change {
@@ -4059,10 +4043,9 @@ mod tests {
             title: "Ready to code?".into(),
             detail: long,
             choices: vec!["Approve".into()],
-            questions: Vec::new(),
             markdown: true,
-            allow_once: None,
             allow_marked: true,
+            ..Default::default()
         });
         let mut blocks = Vec::new();
         code(transcript.view.history.upcast_ref(), &mut blocks);
@@ -4199,12 +4182,9 @@ mod tests {
         transcript.prompt(Prompt {
             id: "1".into(),
             title: "Allow AskUserQuestion".into(),
-            detail: String::new(),
             choices: vec!["Allow once".into(), "Always allow".into(), "Deny".into()],
-            questions: Vec::new(),
-            markdown: false,
-            allow_once: None,
             allow_marked: true,
+            ..Default::default()
         });
         let turns = transcript.view.turns.borrow();
         let actions = turns[0].pending["1"]

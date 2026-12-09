@@ -441,10 +441,9 @@ fn approval_prompt(request: &Value) -> (Event, Vec<String>, bool) {
             title: "Allow this tool?".into(),
             detail: clip(&detail, 2048),
             choices: vec!["Allow".into(), "Deny".into()],
-            questions: Vec::new(),
-            markdown: false,
             allow_once: Some(0),
             allow_marked: true,
+            ..Default::default()
         }),
         vec!["Allow".into(), "Deny".into()],
         false,
@@ -472,7 +471,6 @@ fn question_prompt(request: &Value) -> (Event, Vec<String>, bool) {
         Event::Prompt(Prompt {
             id: request_id(request),
             title: "Question from Cline".into(),
-            detail: String::new(),
             choices: labels.clone(),
             questions: vec![Question {
                 id: String::new(),
@@ -482,9 +480,8 @@ fn question_prompt(request: &Value) -> (Event, Vec<String>, bool) {
                 descriptions: Vec::new(),
                 multiple: false,
             }],
-            markdown: false,
-            allow_once: None,
             allow_marked: true,
+            ..Default::default()
         }),
         labels,
         true,
@@ -577,12 +574,8 @@ impl Parse {
                         title: tool.into(),
                         detail: clip(&tool_detail(tool, &event["input"]), 512),
                         running: true,
-                        failed: false,
                         read: READERS.contains(&tool),
-                        changes: Vec::new(),
-                        check: None,
-                        parent: None,
-                        agent: None,
+                        ..Default::default()
                     };
                     self.tools.insert(id, work.clone());
                     vec![Feed::Event(Event::Work(work))]

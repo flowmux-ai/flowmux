@@ -4469,12 +4469,9 @@ mod tests {
         chat.ui.handle(Event::Prompt(runtime::Prompt {
             id: "prompt".into(),
             title: "Approve?".into(),
-            detail: String::new(),
             choices: vec!["Approve".into()],
-            markdown: false,
-            allow_once: None,
             allow_marked: true,
-            questions: Vec::new(),
+            ..Default::default()
         }));
         assert_eq!(
             chat.activity_presence().unwrap().activity,
@@ -4550,12 +4547,10 @@ mod tests {
             Event::Prompt(runtime::Prompt {
                 id: id.into(),
                 title: "Allow Bash?".into(),
-                detail: String::new(),
                 choices: vec!["Allow".into(), "Deny".into()],
-                markdown: false,
                 allow_once,
                 allow_marked: true,
-                questions: Vec::new(),
+                ..Default::default()
             })
         };
         let waits = |id: &str| {
@@ -4666,10 +4661,7 @@ mod tests {
             title: "Allow Bash".into(),
             detail: "$ ls".into(),
             choices: vec!["Allow once".into(), "Deny".into()],
-            markdown: false,
-            allow_once: None,
-            allow_marked: false,
-            questions: Vec::new(),
+            ..Default::default()
         };
         chat.ui.handle(Event::Prompt(earlier.clone()));
         allowed("earlier host");

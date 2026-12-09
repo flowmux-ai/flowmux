@@ -31,7 +31,10 @@ pub struct Change {
     pub diff: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// The id of the work row that shows the turn's plan.
+pub const PLAN_ID: &str = "turn-plan";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Work {
     pub id: String,
     pub title: String,
@@ -87,7 +90,7 @@ pub struct Question {
     pub multiple: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Prompt {
     pub id: String,
     pub title: String,
@@ -1281,17 +1284,11 @@ mod tests {
                     Record::Work(Work {
                         id: "work".into(),
                         title: "Tests".into(),
-                        detail: String::new(),
-                        running: false,
-                        failed: false,
-                        read: false,
                         changes: vec![Change {
                             path: "a.txt".into(),
                             diff: "+saved".into(),
                         }],
-                        check: None,
-                        parent: None,
-                        agent: None,
+                        ..Default::default()
                     }),
                 ],
             )

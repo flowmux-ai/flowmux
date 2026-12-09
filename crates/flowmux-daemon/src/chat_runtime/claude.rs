@@ -469,10 +469,9 @@ pub(super) async fn frame(
                 title: format!("Approve Claude's plan?{from}"),
                 detail: clip(str_at(&input, "plan"), MAX_DETAIL),
                 choices: labels.clone(),
-                questions: Vec::new(),
                 markdown: true,
-                allow_once: None,
                 allow_marked: true,
+                ..Default::default()
             };
             let wire_id = frame["request_id"].clone();
             return register(
@@ -712,29 +711,7 @@ fn is_agent(block: &Value) -> bool {
 
 /// The turn's plan from TodoWrite's list, marked as Codex's plan is.
 fn todo_plan(input: &Value) -> Work {
-    let detail = values(&input["todos"])
-        .map(|todo| {
-            let mark = match str_at(todo, "status") {
-                "completed" => "✓",
-                "in_progress" => "→",
-                _ => "○",
-            };
-            format!("{mark} {}", str_at(todo, "content"))
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    Work {
-        id: "turn-plan".into(),
-        title: "Plan".into(),
-        detail: clip(&detail, MAX_DETAIL),
-        running: false,
-        failed: false,
-        read: false,
-        changes: Vec::new(),
-        check: None,
-        parent: None,
-        agent: None,
-    }
+    plan_row(values(&input["todos"]).map(|todo| (str_at(todo, "status"), str_at(todo, "content"))))
 }
 
 /// What a permission request asks, as a person reads it: the command, the file and its
@@ -1650,7 +1627,7 @@ mod tests {
         let input = json!({"todos":[{"content":"Read the code","status":"completed"},
             {"content":"Fix the bug","status":"in_progress"},{"content":"Test it","status":"pending"}]});
         let plan = todo_plan(&input);
-        assert_eq!(plan.id, "turn-plan");
+        assert_eq!(plan.id, PLAN_ID);
         assert_eq!(plan.detail, "✓ Read the code\n→ Fix the bug\n○ Test it");
     }
 

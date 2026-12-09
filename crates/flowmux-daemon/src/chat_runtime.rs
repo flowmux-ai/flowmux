@@ -223,7 +223,7 @@ pub struct Settings {
 }
 
 pub use flowmux_state::chat_history::{
-    resolved_label, Change, Prompt, Question, Subagent, TextKind, Work,
+    resolved_label, Change, Prompt, Question, Subagent, TextKind, Work, PLAN_ID,
 };
 pub use images::{pasted_image_path, save_pasted_image, MAX_PASTED_BYTES, MAX_PASTED_IMAGES};
 
@@ -729,14 +729,29 @@ fn status_row(id: String, title: String, running: bool) -> Work {
     Work {
         id,
         title,
-        detail: String::new(),
         running,
-        failed: false,
-        read: false,
-        changes: Vec::new(),
-        check: None,
-        parent: None,
-        agent: None,
+        ..Default::default()
+    }
+}
+
+/// The turn's plan as one row; each step is its provider status and text.
+fn plan_row<'a>(steps: impl Iterator<Item = (&'a str, &'a str)>) -> Work {
+    let detail = steps
+        .map(|(status, text)| {
+            let mark = match status {
+                "completed" => "✓",
+                "in_progress" | "inProgress" => "→",
+                _ => "○",
+            };
+            format!("{mark} {text}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Work {
+        id: PLAN_ID.into(),
+        title: "Plan".into(),
+        detail: clip(&detail, MAX_DETAIL),
+        ..Default::default()
     }
 }
 
@@ -750,6 +765,7 @@ async fn retried(turn: &mut Turn, events: &Sender<Event>) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
 struct Session {
     key: String,
     catalog: Catalog,
@@ -796,32 +812,7 @@ struct Session {
 
 impl Session {
     fn new() -> Self {
-        Self {
-            key: String::new(),
-            catalog: Catalog::default(),
-            active: None,
-            model_option: None,
-            access_option: None,
-            effort_option: None,
-            effort: None,
-            late_steer: None,
-            cost_total: 0.0,
-            usage_total: None,
-            context_used: 0,
-            context_window: None,
-            subagents: HashMap::new(),
-            background: HashSet::new(),
-            agent_tasks: HashMap::new(),
-            shells: HashMap::new(),
-            agent_threads: HashMap::new(),
-            agent_turns: HashMap::new(),
-            notified: Vec::new(),
-            expect_more: false,
-            input_pending: false,
-            goal: None,
-            antigravity_full_access: false,
-            synthetic_full_access: false,
-        }
+        Self::default()
     }
 
     fn accepts_settings(&self, settings: &Settings) -> bool {

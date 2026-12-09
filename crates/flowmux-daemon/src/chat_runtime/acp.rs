@@ -444,14 +444,8 @@ pub(super) async fn frame(
                 let work = turn.work.entry(id.into()).or_insert_with(|| Work {
                     id: id.into(),
                     title: "Tool".into(),
-                    detail: String::new(),
                     running: true,
-                    failed: false,
-                    read: false,
-                    changes: Vec::new(),
-                    check: None,
-                    parent: None,
-                    agent: None,
+                    ..Default::default()
                 });
                 work.read |= matches!(str_at(update, "kind"), "read" | "search" | "list");
                 if let Some(title) = update["title"].as_str() {
@@ -529,33 +523,9 @@ pub(super) async fn frame(
             }
             "plan" => {
                 turn.acp_text = None;
-                let detail = values(&update["entries"])
-                    .map(|step| {
-                        let mark = match str_at(step, "status") {
-                            "completed" => "✓",
-                            "in_progress" => "→",
-                            _ => "○",
-                        };
-                        format!("{mark} {}", str_at(step, "content"))
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                emit(
-                    events,
-                    Event::Work(Work {
-                        id: "turn-plan".into(),
-                        title: "Plan".into(),
-                        detail: clip(&detail, MAX_DETAIL),
-                        running: false,
-                        failed: false,
-                        read: false,
-                        changes: Vec::new(),
-                        check: None,
-                        parent: None,
-                        agent: None,
-                    }),
-                )
-                .await?;
+                let steps = values(&update["entries"])
+                    .map(|step| (str_at(step, "status"), str_at(step, "content")));
+                emit(events, Event::Work(plan_row(steps))).await?;
             }
             _ => {}
         }

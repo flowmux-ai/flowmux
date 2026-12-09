@@ -307,12 +307,8 @@ mod tests {
         let permission = Record::Prompt(flowmux_state::chat_history::Prompt {
             id: "permission".into(),
             title: "Allow?".into(),
-            detail: String::new(),
-            choices: Vec::new(),
-            questions: Vec::new(),
-            markdown: false,
-            allow_once: None,
             allow_marked: true,
+            ..Default::default()
         });
         let turns = summarize(vec![
             begin("first"),
