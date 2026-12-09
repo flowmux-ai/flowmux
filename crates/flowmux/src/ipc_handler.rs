@@ -888,13 +888,18 @@ impl GuiHandler {
                 RpcError::NotFound,
                 |()| Response::Ok,
             ),
-            Request::PaneResize { pane, ratio } => reply(
-                self.bridge
-                    .call(|ack| GtkCommand::ResizePane { pane, ratio, ack })
-                    .await,
-                RpcError::NotFound,
-                |()| Response::Ok,
-            ),
+            Request::PaneResize { pane, ratio } => {
+                if let Err(error) = flowmux_daemon::handler::check_split_ratio(ratio) {
+                    return Response::Error(error);
+                }
+                reply(
+                    self.bridge
+                        .call(|ack| GtkCommand::ResizePane { pane, ratio, ack })
+                        .await,
+                    RpcError::NotFound,
+                    |()| Response::Ok,
+                )
+            }
             Request::PaneClose { pane } => {
                 // Refuse the workspace's last pane; dirty editors in other panes can still prompt.
                 match self.inner.store().workspace_pane_count_for(pane).await {

@@ -197,11 +197,20 @@ impl Handler for DaemonHandler {
     }
 }
 
-async fn resize_pane_in_store(store: &StateStore, pane: PaneId, ratio: f32) -> Response {
-    if !ratio.is_finite() || !(0.0..1.0).contains(&ratio) {
-        return Response::Error(RpcError::InvalidArgument(
+/// Reject a ratio that cannot place a split divider.
+pub fn check_split_ratio(ratio: f32) -> Result<(), RpcError> {
+    if ratio.is_finite() && (0.0..1.0).contains(&ratio) {
+        Ok(())
+    } else {
+        Err(RpcError::InvalidArgument(
             "ratio must be a finite value between 0 and 1".into(),
-        ));
+        ))
+    }
+}
+
+async fn resize_pane_in_store(store: &StateStore, pane: PaneId, ratio: f32) -> Response {
+    if let Err(error) = check_split_ratio(ratio) {
+        return Response::Error(error);
     }
 
     if store.set_pane_split_ratio(pane, ratio).await {

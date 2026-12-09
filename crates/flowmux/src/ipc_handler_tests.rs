@@ -389,6 +389,22 @@ async fn pane_resize_dispatches_resize_pane_and_waits_for_ack() {
 }
 
 #[tokio::test]
+async fn pane_resize_rejects_invalid_ratio_like_the_daemon() {
+    let (handler, rx, pane, _tab) = single_pane_handler().await;
+    for ratio in [f32::NAN, f32::INFINITY, -0.1, 1.0] {
+        let response = handler.handle(Request::PaneResize { pane, ratio });
+        let response = tokio::time::timeout(std::time::Duration::from_millis(500), response)
+            .await
+            .expect("an invalid ratio must not wait for GTK");
+        assert!(
+            matches!(response, Response::Error(RpcError::InvalidArgument(_))),
+            "ratio {ratio}: {response:?}"
+        );
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn pane_send_keys_dispatches_terminal_command_and_waits_for_ack() {
     let (handler, rx, pane, _tab) = single_pane_handler().await;
     let response = handler.handle(Request::PaneSendKeys {
