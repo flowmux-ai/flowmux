@@ -115,35 +115,48 @@ fn executable(provider: Provider) -> Option<PathBuf> {
     )
 }
 
-/// Finder- and Dock-launched apps get launchd's minimal PATH, while version
-/// managers such as nvm add an agent, and the `node` it runs with, only in shell
-/// startup files. Terminal tabs run agents through `$SHELL -lic`; read the same PATH.
-static LOGIN_PATH: std::sync::LazyLock<Option<std::ffi::OsString>> =
-    std::sync::LazyLock::new(login_shell_path);
+/// Finder- and Dock-launched apps get a minimal desktop environment, while shell
+/// startup files configure version managers (`PATH`), TLS certificates
+/// (`NODE_EXTRA_CA_CERTS`, `NODE_OPTIONS`), and provider settings (such as
+/// `GOOGLE_CLOUD_PROJECT`). Terminal tabs run agents through `$SHELL -lic`; read
+/// the same login environment once.
+static LOGIN_ENV: std::sync::LazyLock<Vec<(String, String)>> =
+    std::sync::LazyLock::new(login_shell_env);
 
-const LOGIN_PATH_MARKER: &str = "__FLOWMUX_LOGIN_PATH__=";
+const LOGIN_ENV_NUL: &str = "__FLOWMUX_LOGIN_ENV_NUL__";
+const LOGIN_ENV_NL: &str = "__FLOWMUX_LOGIN_ENV_NL__";
+const LOGIN_ENV_END: &str = "__FLOWMUX_LOGIN_ENV_END__";
 
-fn login_shell_path() -> Option<std::ffi::OsString> {
+fn login_shell_env() -> Vec<(String, String)> {
     use std::io::{Read, Seek};
-    let shell = std::env::var_os("SHELL")?;
+    let Some(shell) = std::env::var_os("SHELL") else {
+        return Vec::new();
+    };
     // Use a file so a verbose startup file cannot fill a pipe before wait.
-    let mut output = tempfile::tempfile().ok()?;
+    let Ok(mut output) = tempfile::tempfile() else {
+        return Vec::new();
+    };
+    let Ok(stdout) = output.try_clone() else {
+        return Vec::new();
+    };
+    let dump = format!(
+        "/bin/sh -c 'if env -0 >/dev/null 2>&1; then printf \"\\0{LOGIN_ENV_NUL}\\0\"; env -0; printf \"\\0{LOGIN_ENV_END}\\0\"; else printf \"\\n{LOGIN_ENV_NL}\\n\"; env; printf \"\\n{LOGIN_ENV_END}\\n\"; fi'"
+    );
     let mut command = std::process::Command::new(shell);
     command
-        .args([
-            "-lic",
-            &format!("printf '\\n{LOGIN_PATH_MARKER}%s\\n' \"$PATH\""),
-        ])
+        .args(["-lic", &dump])
         .current_dir("/")
         .stdin(Stdio::null())
-        .stdout(output.try_clone().ok()?)
+        .stdout(stdout)
         .stderr(Stdio::null());
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("FLOWMUX_") {
             command.env_remove(key);
         }
     }
-    let mut child = command.spawn().ok()?;
+    let Ok(mut child) = command.spawn() else {
+        return Vec::new();
+    };
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
         match child.try_wait() {
@@ -154,28 +167,132 @@ fn login_shell_path() -> Option<std::ffi::OsString> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Vec::new();
             }
-            _ => return None,
+            _ => return Vec::new(),
         }
     }
-    output.rewind().ok()?;
-    let mut text = String::new();
-    output.take(256 * 1024).read_to_string(&mut text).ok()?;
-    marked_path(&text).map(Into::into)
+    if output.rewind().is_err() {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if output.take(256 * 1024).read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    parse_login_env(&bytes)
 }
 
-fn marked_path(output: &str) -> Option<&str> {
-    output
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix(LOGIN_PATH_MARKER))
-        .filter(|path| !path.is_empty())
+fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .rposition(|window| window == needle)
+}
+
+fn valid_login_env_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn ignored_login_env_key(key: &str) -> bool {
+    key.starts_with("FLOWMUX_")
+        || key.starts_with("BASH_FUNC_")
+        || matches!(
+            key,
+            "PWD"
+                | "OLDPWD"
+                | "SHLVL"
+                | "_"
+                | "PS1"
+                | "PS2"
+                | "PS3"
+                | "PS4"
+                | "PROMPT_COMMAND"
+                | "PROMPT"
+                | "RPROMPT"
+                | "LS_COLORS"
+                | "HISTFILE"
+                | "HISTSIZE"
+                | "HISTFILESIZE"
+                | "HISTCONTROL"
+                | "TERM"
+                | "TERMCAP"
+                | "LINES"
+                | "COLUMNS"
+                | "IFS"
+                | "RANDOM"
+                | "SECONDS"
+                | "LINENO"
+                | "SHELLOPTS"
+                | "BASHOPTS"
+                | "COMP_WORDBREAKS"
+                | "CLAUDECODE"
+                | "CODEX_THREAD_ID"
+                | "CODEX_SESSION_ID"
+        )
+}
+
+fn parse_login_env(bytes: &[u8]) -> Vec<(String, String)> {
+    let nul_start = format!("\0{LOGIN_ENV_NUL}\0");
+    let nul_end = format!("\0{LOGIN_ENV_END}\0");
+    if let Some(body) = marked_slice(bytes, nul_start.as_bytes(), nul_end.as_bytes()) {
+        return parse_env_entries(body.split(|&b| b == 0));
+    }
+    let nl_start = format!("\n{LOGIN_ENV_NL}\n");
+    let nl_end = format!("\n{LOGIN_ENV_END}\n");
+    if let Some(body) = marked_slice(bytes, nl_start.as_bytes(), nl_end.as_bytes()) {
+        return parse_env_entries(
+            body.split(|&b| b == b'\n')
+                .map(|line| line.strip_suffix(b"\r").unwrap_or(line)),
+        );
+    }
+    Vec::new()
+}
+
+fn marked_slice<'a>(bytes: &'a [u8], start_marker: &[u8], end_marker: &[u8]) -> Option<&'a [u8]> {
+    let end = rfind_subslice(bytes, end_marker)?;
+    let start = rfind_subslice(&bytes[..end], start_marker)?;
+    Some(&bytes[start + start_marker.len()..end])
+}
+
+fn parse_env_entries<'a>(entries: impl Iterator<Item = &'a [u8]>) -> Vec<(String, String)> {
+    let mut parsed = Vec::new();
+    for entry in entries {
+        if entry.is_empty() {
+            continue;
+        }
+        let Some(eq) = entry.iter().position(|&b| b == b'=') else {
+            continue;
+        };
+        let (Ok(key), Ok(value)) = (
+            std::str::from_utf8(&entry[..eq]),
+            std::str::from_utf8(&entry[eq + 1..]),
+        ) else {
+            continue;
+        };
+        if !valid_login_env_key(key) || ignored_login_env_key(key) {
+            continue;
+        }
+        parsed.push((key.to_owned(), value.to_owned()));
+    }
+    parsed
+}
+
+fn login_path() -> Option<&'static str> {
+    LOGIN_ENV
+        .iter()
+        .find_map(|(key, value)| (key == "PATH" && !value.is_empty()).then_some(value.as_str()))
 }
 
 pub(crate) fn chat_path() -> Option<std::ffi::OsString> {
     let process = std::env::var_os("PATH").unwrap_or_default();
-    let existing = match LOGIN_PATH.as_deref() {
+    let existing = match login_path() {
         Some(login) => std::env::join_paths(
             std::env::split_paths(login).chain(std::env::split_paths(&process)),
         )
@@ -217,13 +334,36 @@ pub(super) fn catalog_events(
 }
 
 fn environment() -> Vec<(String, String)> {
-    let mut environment: Vec<_> = std::env::vars_os()
+    let process = std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    merge_environment(
+        process,
+        &LOGIN_ENV,
+        chat_path().and_then(|path| path.into_string().ok()),
+    )
+}
+
+fn merge_environment(
+    process: Vec<(String, String)>,
+    login: &[(String, String)],
+    path: Option<String>,
+) -> Vec<(String, String)> {
+    let mut environment: Vec<_> = process
+        .into_iter()
         // Pane and window context would be stale for an agent that outlives its tab; the
         // runtime directory still locates this Flowmux's sockets for the chat's CLI calls.
         .filter(|(key, _)| !key.starts_with("FLOWMUX_") || key == "FLOWMUX_RUNTIME_DIR")
         .collect();
-    if let Some(path) = chat_path().and_then(|path| path.into_string().ok()) {
+    let mut present: std::collections::HashSet<String> =
+        environment.iter().map(|(key, _)| key.clone()).collect();
+    // Fill missing variables from the login shell without clobbering explicit GUI/test overrides.
+    for (key, value) in login {
+        if key != "PATH" && !ignored_login_env_key(key) && present.insert(key.clone()) {
+            environment.push((key.clone(), value.clone()));
+        }
+    }
+    if let Some(path) = path {
         environment.retain(|(key, _)| key != "PATH");
         environment.push(("PATH".into(), path));
     }
@@ -494,12 +634,86 @@ mod tests {
     use super::*;
 
     #[test]
-    fn login_path_ignores_startup_file_output() {
+    fn login_env_ignores_startup_output_and_shell_internals() {
         let output = format!(
-            "Last login: today\n{LOGIN_PATH_MARKER}fake\nwelcome\n\n{LOGIN_PATH_MARKER}/nvm/bin:/usr/bin\n"
+            "Last login: today\n\0{LOGIN_ENV_NUL}\0PATH=fake\0\0{LOGIN_ENV_END}\0welcome\n\
+             \0{LOGIN_ENV_NUL}\0PATH=/nvm/bin:/usr/bin\0NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt\0\
+             GOOGLE_CLOUD_PROJECT=my-proj\0PWD=/\0SHLVL=2\0PS1=$ \0FLOWMUX_PANE_ID=stale\0\
+             BASH_FUNC_foo%%=() {{ :; }}\0MULTI=line1\nline2\0\0{LOGIN_ENV_END}\0"
         );
-        assert_eq!(marked_path(&output), Some("/nvm/bin:/usr/bin"));
-        assert_eq!(marked_path("no marker\n"), None);
-        assert_eq!(marked_path(&format!("{LOGIN_PATH_MARKER}\n")), None);
+        let parsed = parse_login_env(output.as_bytes());
+        assert_eq!(
+            parsed,
+            vec![
+                ("PATH".into(), "/nvm/bin:/usr/bin".into()),
+                (
+                    "NODE_EXTRA_CA_CERTS".into(),
+                    "/etc/ssl/certs/ca-certificates.crt".into()
+                ),
+                ("GOOGLE_CLOUD_PROJECT".into(), "my-proj".into()),
+                ("MULTI".into(), "line1\nline2".into()),
+            ]
+        );
+        assert!(parse_login_env(b"no marker\n").is_empty());
+    }
+
+    #[test]
+    fn login_env_supports_newline_fallback() {
+        let output = format!(
+            "banner\n{LOGIN_ENV_NL}\nPATH=/usr/bin\nGOOGLE_CLOUD_PROJECT=gcp-1\nnot a key\nPWD=/\n{LOGIN_ENV_END}\n"
+        );
+        assert_eq!(
+            parse_login_env(output.as_bytes()),
+            vec![
+                ("PATH".into(), "/usr/bin".into()),
+                ("GOOGLE_CLOUD_PROJECT".into(), "gcp-1".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn merge_environment_fills_missing_login_vars_without_clobbering_process_env() {
+        let process = vec![
+            ("PATH".into(), "/usr/bin".into()),
+            ("HTTP_PROXY".into(), "http://explicit:8080".into()),
+            ("FLOWMUX_PANE_ID".into(), "pane-1".into()),
+            ("FLOWMUX_RUNTIME_DIR".into(), "/tmp/rt".into()),
+        ];
+        let login = vec![
+            ("PATH".into(), "/nvm/bin:/usr/bin".into()),
+            ("HTTP_PROXY".into(), "http://shell:8080".into()),
+            (
+                "NODE_EXTRA_CA_CERTS".into(),
+                "/etc/ssl/certs/ca-certificates.crt".into(),
+            ),
+            ("GOOGLE_CLOUD_PROJECT".into(), "proj-1".into()),
+            ("PWD".into(), "/".into()),
+            ("FLOWMUX_SOCKET_PATH".into(), "/tmp/other.sock".into()),
+        ];
+        let merged = merge_environment(process, &login, Some("/nvm/bin:/usr/bin".into()));
+        let map: std::collections::HashMap<_, _> = merged.into_iter().collect();
+        assert_eq!(
+            map.get("HTTP_PROXY").map(String::as_str),
+            Some("http://explicit:8080")
+        );
+        assert_eq!(
+            map.get("NODE_EXTRA_CA_CERTS").map(String::as_str),
+            Some("/etc/ssl/certs/ca-certificates.crt")
+        );
+        assert_eq!(
+            map.get("GOOGLE_CLOUD_PROJECT").map(String::as_str),
+            Some("proj-1")
+        );
+        assert_eq!(
+            map.get("PATH").map(String::as_str),
+            Some("/nvm/bin:/usr/bin")
+        );
+        assert_eq!(
+            map.get("FLOWMUX_RUNTIME_DIR").map(String::as_str),
+            Some("/tmp/rt")
+        );
+        assert!(!map.contains_key("FLOWMUX_PANE_ID"));
+        assert!(!map.contains_key("FLOWMUX_SOCKET_PATH"));
+        assert!(!map.contains_key("PWD"));
     }
 }
