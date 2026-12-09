@@ -1244,6 +1244,19 @@ impl Bridge {
     ) -> Result<(), async_channel::SendError<GtkCommand>> {
         self.priority_tx.send(command).await
     }
+
+    /// Send a command that carries its reply sender and wait for the reply.
+    /// A closed queue and a dropped sender both report "bridge closed".
+    pub async fn call<T>(
+        &self,
+        command: impl FnOnce(oneshot::Sender<T>) -> GtkCommand,
+    ) -> Result<T, String> {
+        let (ack, reply) = oneshot::channel();
+        self.send(command(ack))
+            .await
+            .map_err(|_| "bridge closed".to_string())?;
+        reply.await.map_err(|_| "bridge closed".to_string())
+    }
 }
 
 #[cfg(test)]

@@ -17,7 +17,6 @@ use flowmux_state::session_history::{codex_thread_names, SessionAgent};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
-use tokio::sync::oneshot;
 use tracing::warn;
 
 const AGENT_VISIBILITY_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
@@ -26,32 +25,34 @@ const BROWSER_WAIT_MAX_TIMEOUT_MS: u64 = 300_000;
 const BROWSER_WAIT_MIN_POLL_MS: u64 = 10;
 
 async fn query_agent_surface_visible(bridge: &Bridge, surface: flowmux_core::SurfaceId) -> bool {
-    tokio::time::timeout(AGENT_VISIBILITY_QUERY_TIMEOUT, async {
-        let (visibility_tx, visibility_rx) = oneshot::channel();
-        bridge
-            .send(GtkCommand::QueryAgentSurfaceVisible {
-                surface,
-                ack: visibility_tx,
-            })
-            .await
-            .ok()?;
-        visibility_rx.await.ok()
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(false)
+    let query = bridge.call(|ack| GtkCommand::QueryAgentSurfaceVisible { surface, ack });
+    tokio::time::timeout(AGENT_VISIBILITY_QUERY_TIMEOUT, query)
+        .await
+        .is_ok_and(|visible| visible.unwrap_or(false))
 }
 
-fn browser_error_response(error: String) -> Response {
+/// Map a GTK reply: a closed bridge is Internal, a handler error uses `kind`.
+fn reply<T>(
+    result: Result<Result<T, String>, String>,
+    kind: fn(String) -> RpcError,
+    ok: impl FnOnce(T) -> Response,
+) -> Response {
+    match result {
+        Ok(Ok(value)) => ok(value),
+        Ok(Err(error)) => Response::Error(kind(error)),
+        Err(closed) => Response::Error(RpcError::Internal(closed)),
+    }
+}
+
+fn browser_error(error: String) -> RpcError {
     if error.starts_with("browser surface not found:")
         || error.starts_with("browser pane not found:")
         || error.starts_with("pane not found:")
         || error == "no target pane focused"
     {
-        Response::Error(RpcError::NotFound(error))
+        RpcError::NotFound(error)
     } else {
-        Response::Error(RpcError::Internal(error))
+        RpcError::Internal(error)
     }
 }
 
@@ -60,12 +61,9 @@ async fn materialize_workspace(
     id: flowmux_core::WorkspaceId,
     activate: bool,
 ) -> Result<(), String> {
-    let (ack, reply) = oneshot::channel();
     bridge
-        .send(GtkCommand::WorkspaceCreated { id, activate, ack })
-        .await
-        .map_err(|_| "bridge closed".to_string())?;
-    reply.await.map_err(|_| "bridge closed".to_string())?
+        .call(|ack| GtkCommand::WorkspaceCreated { id, activate, ack })
+        .await?
 }
 
 /// Success means the model and GTK tree have both applied the split.
@@ -74,25 +72,19 @@ async fn split_pane(
     pane: flowmux_core::PaneId,
     direction: SplitDirection,
 ) -> Result<flowmux_core::PaneId, String> {
-    let (ack, reply) = oneshot::channel();
     bridge
-        .send(GtkCommand::SplitPane {
+        .call(|ack| GtkCommand::SplitPane {
             pane,
             direction,
             ack,
         })
-        .await
-        .map_err(|_| "bridge closed".to_string())?;
-    reply.await.map_err(|_| "bridge closed".to_string())?
+        .await?
 }
 
 async fn activate_workspace(bridge: &Bridge, id: flowmux_core::WorkspaceId) -> Result<(), String> {
-    let (ack, reply) = oneshot::channel();
     bridge
-        .send(GtkCommand::ActivateWorkspace { id, ack: Some(ack) })
-        .await
-        .map_err(|_| "bridge closed".to_string())?;
-    reply.await.map_err(|_| "bridge closed".to_string())?
+        .call(|ack| GtkCommand::ActivateWorkspace { id, ack: Some(ack) })
+        .await?
 }
 
 async fn browser_action(
@@ -179,22 +171,19 @@ async fn browser_action(
         query = op.is_query(),
         "dispatching browser action"
     );
-    let (tx, rx) = oneshot::channel();
-    let _ = bridge
-        .send(GtkCommand::BrowserAction {
+    let result = bridge
+        .call(|ack| GtkCommand::BrowserAction {
             pane,
             surface,
             op,
-            ack: tx,
+            ack,
         })
         .await;
-    match rx.await {
-        Ok(Ok(BrowserActionResult::Ok)) => Response::BrowserOk,
-        Ok(Ok(BrowserActionResult::Bool(value))) => Response::BrowserBoolResult { value },
-        Ok(Ok(BrowserActionResult::String(value))) => Response::BrowserResult { value },
-        Ok(Err(e)) => browser_error_response(e),
-        Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-    }
+    reply(result, browser_error, |result| match result {
+        BrowserActionResult::Ok => Response::BrowserOk,
+        BrowserActionResult::Bool(value) => Response::BrowserBoolResult { value },
+        BrowserActionResult::String(value) => Response::BrowserResult { value },
+    })
 }
 
 /// Browser requests that map directly to the shared GTK browser action path.
@@ -385,26 +374,17 @@ impl Handler for GuiHandler {
                 pid,
             } = req
             {
-                let (ack, reply) = oneshot::channel();
                 let binding = flowmux_core::AgentViewBinding { instance, epoch };
-                if self
+                let result = self
                     .bridge
-                    .send(GtkCommand::BindShell {
+                    .call(|ack| GtkCommand::BindShell {
                         surface,
                         binding,
                         pid,
                         ack,
                     })
-                    .await
-                    .is_err()
-                {
-                    return Response::Error(RpcError::Internal("bridge closed".into()));
-                }
-                return match reply.await {
-                    Ok(Ok(())) => Response::Ok,
-                    Ok(Err(error)) => Response::Error(RpcError::InvalidArgument(error)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                };
+                    .await;
+                return reply(result, RpcError::InvalidArgument, |()| Response::Ok);
             }
             if let Request::AgentViewReady {
                 surface,
@@ -420,10 +400,9 @@ impl Handler for GuiHandler {
                         "Agent relay identity unavailable".into(),
                     ));
                 };
-                let (ack, reply) = oneshot::channel();
-                if self
+                let result = self
                     .bridge
-                    .send(GtkCommand::CommitAgentViewReady {
+                    .call(|ack| GtkCommand::CommitAgentViewReady {
                         surface,
                         token,
                         key,
@@ -432,16 +411,8 @@ impl Handler for GuiHandler {
                         relay_start,
                         ack,
                     })
-                    .await
-                    .is_err()
-                {
-                    return Response::Error(RpcError::Internal("bridge closed".into()));
-                }
-                return match reply.await {
-                    Ok(Ok(())) => Response::Ok,
-                    Ok(Err(error)) => Response::Error(RpcError::InvalidArgument(error)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                };
+                    .await;
+                return reply(result, RpcError::InvalidArgument, |()| Response::Ok);
             }
             let Request::AgentSurfaceCurrent { agent } = req else {
                 return self.handle(req).await;
@@ -452,18 +423,13 @@ impl Handler for GuiHandler {
                 return missing();
             };
             let terminal_roots = || async {
-                let (ack, rx) = oneshot::channel();
-                let query = async {
-                    self.bridge
-                        .send(GtkCommand::QueryTerminalAgentPids { ack })
-                        .await
-                        .ok()?;
-                    rx.await.ok()
-                };
+                let query = self
+                    .bridge
+                    .call(|ack| GtkCommand::QueryTerminalAgentPids { ack });
                 tokio::time::timeout(std::time::Duration::from_secs(1), query)
                     .await
                     .ok()
-                    .flatten()
+                    .and_then(Result::ok)
                     .unwrap_or_default()
             };
             let window = std::process::id();
@@ -570,17 +536,14 @@ impl Handler for GuiHandler {
                     let missing = || {
                         Response::Error(RpcError::NotFound("no_attached_view: source changed before GUI admission; request not started".into()))
                     };
-                    let (ack, reply) = oneshot::channel();
-                    if self
+                    let admitted = self
                         .bridge
-                        .send(GtkCommand::CheckAgentView {
+                        .call(|ack| GtkCommand::CheckAgentView {
                             context: context.clone(),
                             ack,
                         })
-                        .await
-                        .is_err()
-                        || !reply.await.unwrap_or(false)
-                    {
+                        .await;
+                    if admitted != Ok(true) {
                         return missing();
                     }
                     if matches!(*request, Request::WorkspaceCurrent) {
@@ -601,24 +564,20 @@ impl Handler for GuiHandler {
                         response
                     }
                 }
-                Request::Ssh { request } => {
-                    let (ack, rx) = oneshot::channel();
-                    let _ = self.bridge.send(GtkCommand::Ssh { request, ack }).await;
-                    match rx.await {
-                        Ok(Ok(value)) => Response::Ssh { value },
-                        Ok(Err(error)) => Response::Error(RpcError::Internal(error)),
-                        Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                    }
-                }
-                Request::Chat { request } => {
-                    let (ack, rx) = oneshot::channel();
-                    let _ = self.bridge.send(GtkCommand::Chat { request, ack }).await;
-                    match rx.await {
-                        Ok(Ok(value)) => Response::Chat { value },
-                        Ok(Err(error)) => Response::Error(RpcError::InvalidArgument(error)),
-                        Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                    }
-                }
+                Request::Ssh { request } => reply(
+                    self.bridge
+                        .call(|ack| GtkCommand::Ssh { request, ack })
+                        .await,
+                    RpcError::Internal,
+                    |value| Response::Ssh { value },
+                ),
+                Request::Chat { request } => reply(
+                    self.bridge
+                        .call(|ack| GtkCommand::Chat { request, ack })
+                        .await,
+                    RpcError::InvalidArgument,
+                    |value| Response::Chat { value },
+                ),
                 Request::WorkspaceCreate { .. }
                 | Request::WorkspaceFocus { .. }
                 | Request::AgentViewOpen { .. }
@@ -750,20 +709,13 @@ impl GuiHandler {
                         "The agent's view changed while opening the window. Move it again from Agents.".into(),
                     ));
                 }
-                let (ack, reply) = oneshot::channel();
-                if self
-                    .bridge
-                    .send(GtkCommand::OpenAgentView { pane, agent, ack })
-                    .await
-                    .is_err()
-                {
-                    return Response::Error(RpcError::Internal("bridge closed".into()));
-                }
-                match reply.await {
-                    Ok(Ok((pane, id))) => Response::SurfaceCreated { id, pane },
-                    Ok(Err(error)) => Response::Error(RpcError::InvalidArgument(error)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
+                reply(
+                    self.bridge
+                        .call(|ack| GtkCommand::OpenAgentView { pane, agent, ack })
+                        .await,
+                    RpcError::InvalidArgument,
+                    |(pane, id)| Response::SurfaceCreated { id, pane },
+                )
             }
             Request::WorkspaceCreate {
                 name,
@@ -771,34 +723,25 @@ impl GuiHandler {
                 team,
                 background,
             } => {
-                let (ack, reply) = oneshot::channel();
-                if self
+                let result = self
                     .bridge
-                    .send(GtkCommand::CreateWorkspace {
+                    .call(|ack| GtkCommand::CreateWorkspace {
                         name,
                         root: root.clone(),
                         team,
                         activate: !background,
                         ack,
                     })
-                    .await
-                    .is_err()
-                {
-                    return Response::Error(RpcError::Internal("bridge closed".into()));
-                }
-                match reply.await {
-                    Ok(Ok(id)) => {
-                        let store = self.inner.store().clone();
-                        tokio::spawn(async move {
-                            if let Ok(Some(info)) = flowmux_vcs::inspect(&root).await {
-                                store.replace_git_info(id, Some(info)).await;
-                            }
-                        });
-                        Response::WorkspaceCreated { id }
-                    }
-                    Ok(Err(error)) => Response::Error(RpcError::Internal(error)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
+                    .await;
+                reply(result, RpcError::Internal, |id| {
+                    let store = self.inner.store().clone();
+                    tokio::spawn(async move {
+                        if let Ok(Some(info)) = flowmux_vcs::inspect(&root).await {
+                            store.replace_git_info(id, Some(info)).await;
+                        }
+                    });
+                    Response::WorkspaceCreated { id }
+                })
             }
             Request::WorkspaceFocus { workspace } => {
                 // Validate against live state so a bad id returns a
@@ -831,24 +774,18 @@ impl GuiHandler {
                 if self.inner.store().get_workspace(workspace).await.is_none() {
                     return Response::Error(RpcError::NotFound(workspace.to_string()));
                 }
-                let (tx, rx) = oneshot::channel();
-                if let Err(error) = self
+                let result = self
                     .bridge
-                    .send(GtkCommand::CreateSurface {
+                    .call(|ack| GtkCommand::CreateSurface {
                         workspace,
                         cwd,
                         shell,
-                        ack: tx,
+                        ack,
                     })
-                    .await
-                {
-                    return Response::Error(RpcError::Internal(error.to_string()));
-                }
-                match rx.await {
-                    Ok(Ok((pane, id))) => Response::SurfaceCreated { id, pane },
-                    Ok(Err(error)) => Response::Error(RpcError::Internal(error)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
+                    .await;
+                reply(result, RpcError::Internal, |(pane, id)| {
+                    Response::SurfaceCreated { id, pane }
+                })
             }
             other => unreachable!("workspace router got a non-workspace verb: {other:?}"),
         }
@@ -863,26 +800,19 @@ impl GuiHandler {
                 shell,
                 role,
             } => {
-                let (ack, reply) = oneshot::channel();
-                if self
+                let result = self
                     .bridge
-                    .send(GtkCommand::TeamSpawn {
+                    .call(|ack| GtkCommand::TeamSpawn {
                         pane,
                         cwd,
                         shell,
                         role,
                         ack,
                     })
-                    .await
-                    .is_err()
-                {
-                    return Response::Error(RpcError::Internal("bridge closed".into()));
-                }
-                match reply.await {
-                    Ok(Ok((pane, id))) => Response::SurfaceCreated { pane, id },
-                    Ok(Err(error)) => Response::Error(RpcError::Internal(error)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
+                    .await;
+                reply(result, RpcError::Internal, |(pane, id)| {
+                    Response::SurfaceCreated { pane, id }
+                })
             }
             Request::PaneSplit { pane, direction } => {
                 if self.inner.store().workspace_for_pane(pane).await.is_none() {
@@ -893,79 +823,52 @@ impl GuiHandler {
                     Err(error) => Response::Error(RpcError::Internal(error)),
                 }
             }
-            Request::PaneSendKeys { pane, keys } => {
-                let (tx, rx) = oneshot::channel();
-                let _ = self
-                    .bridge
-                    .send(GtkCommand::PaneSendKeys {
-                        pane,
-                        keys,
-                        ack: tx,
-                    })
-                    .await;
-                match rx.await {
-                    Ok(Ok(())) => Response::Ok,
-                    Ok(Err(e)) => Response::Error(RpcError::NotFound(e)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
-            }
-            Request::PaneReadScreen { pane } => {
-                let (tx, rx) = oneshot::channel();
-                let _ = self
-                    .bridge
-                    .send(GtkCommand::PaneReadScreen { pane, ack: tx })
-                    .await;
-                match rx.await {
-                    Ok(Ok(Some(text))) => Response::ScreenContents { text },
+            Request::PaneSendKeys { pane, keys } => reply(
+                self.bridge
+                    .call(|ack| GtkCommand::PaneSendKeys { pane, keys, ack })
+                    .await,
+                RpcError::NotFound,
+                |()| Response::Ok,
+            ),
+            Request::PaneReadScreen { pane } => reply(
+                self.bridge
+                    .call(|ack| GtkCommand::PaneReadScreen { pane, ack })
+                    .await,
+                RpcError::NotFound,
+                |text| match text {
+                    Some(text) => Response::ScreenContents { text },
                     // `None` = the pane has no readable terminal surface
                     // (e.g. a browser tab). Terminal panes expose screen text through VTE,
                     // so this is not feature-gated.
-                    Ok(Ok(None)) => Response::Error(RpcError::Unimplemented(
+                    None => Response::Error(RpcError::Unimplemented(
                         "read-screen: this pane has no readable terminal surface".into(),
                     )),
-                    Ok(Err(e)) => Response::Error(RpcError::NotFound(e)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
-            }
+                },
+            ),
             Request::TerminalOutput {
                 surface,
                 alternate_screen,
             } => {
-                let (tx, rx) = oneshot::channel();
-                if let Err(error) = self
+                let result = self
                     .bridge
-                    .send(GtkCommand::TerminalOutputObserved {
+                    .call(|ack| GtkCommand::TerminalOutputObserved {
                         surface,
                         alternate_screen,
-                        ack: tx,
+                        ack,
                     })
-                    .await
-                {
-                    return Response::Error(RpcError::Internal(error.to_string()));
-                }
-                match rx.await {
-                    Ok(()) => Response::Ok,
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
+                    .await;
+                reply(result.map(Ok), RpcError::Internal, |()| Response::Ok)
             }
             Request::TerminalProgramStatus { surface, snapshot } => {
-                let (tx, rx) = oneshot::channel();
-                if let Err(error) = self
+                let result = self
                     .bridge
-                    .send(GtkCommand::TerminalProgramStatusObserved {
+                    .call(|ack| GtkCommand::TerminalProgramStatusObserved {
                         surface,
                         snapshot,
-                        ack: tx,
+                        ack,
                     })
-                    .await
-                {
-                    return Response::Error(RpcError::Internal(error.to_string()));
-                }
-                match rx.await {
-                    Ok(Ok(())) => Response::Ok,
-                    Ok(Err(error)) => Response::Error(RpcError::InvalidArgument(error)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
+                    .await;
+                reply(result, RpcError::InvalidArgument, |()| Response::Ok)
             }
             Request::SurfaceFocus { pane, surface } => {
                 // Validate the pane against live state (reusing the
@@ -980,20 +883,15 @@ impl GuiHandler {
                     .find(|p| p.id == pane)
                     .is_some_and(|p| p.tabs.iter().any(|tab| tab.id == surface));
                 if surface_found {
-                    let (ack, reply) = oneshot::channel();
-                    let _ = self
+                    let result = self
                         .bridge
-                        .send(GtkCommand::ActivateSurface {
+                        .call(|ack| GtkCommand::ActivateSurface {
                             pane,
                             surface,
                             ack: Some(ack),
                         })
                         .await;
-                    match reply.await {
-                        Ok(Ok(())) => Response::Ok,
-                        Ok(Err(error)) => Response::Error(RpcError::Internal(error)),
-                        Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                    }
+                    reply(result, RpcError::Internal, |()| Response::Ok)
                 } else if pane_found {
                     Response::Error(RpcError::NotFound(format!(
                         "surface not found in pane {pane}: {surface}"
@@ -1025,50 +923,27 @@ impl GuiHandler {
                         "refusing to close the last tab of the workspace's last pane".into(),
                     ))
                 } else {
-                    let (tx, rx) = oneshot::channel();
-                    let _ = self
+                    let result = self
                         .bridge
-                        .send(GtkCommand::CloseSurface {
-                            pane,
-                            surface,
-                            ack: tx,
-                        })
+                        .call(|ack| GtkCommand::CloseSurface { pane, surface, ack })
                         .await;
-                    match rx.await {
-                        Ok(Ok(())) => Response::Ok,
-                        Ok(Err(e)) => Response::Error(RpcError::Internal(e)),
-                        Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                    }
+                    reply(result, RpcError::Internal, |()| Response::Ok)
                 }
             }
-            Request::PaneFocus { pane } => {
-                let (tx, rx) = oneshot::channel();
-                let _ = self
-                    .bridge
-                    .send(GtkCommand::FocusPane { pane, ack: tx })
-                    .await;
-                match rx.await {
-                    Ok(Ok(())) => Response::Ok,
-                    Ok(Err(e)) => Response::Error(RpcError::NotFound(e)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
-            }
-            Request::PaneResize { pane, ratio } => {
-                let (tx, rx) = oneshot::channel();
-                let _ = self
-                    .bridge
-                    .send(GtkCommand::ResizePane {
-                        pane,
-                        ratio,
-                        ack: tx,
-                    })
-                    .await;
-                match rx.await {
-                    Ok(Ok(())) => Response::Ok,
-                    Ok(Err(e)) => Response::Error(RpcError::NotFound(e)),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
-            }
+            Request::PaneFocus { pane } => reply(
+                self.bridge
+                    .call(|ack| GtkCommand::FocusPane { pane, ack })
+                    .await,
+                RpcError::NotFound,
+                |()| Response::Ok,
+            ),
+            Request::PaneResize { pane, ratio } => reply(
+                self.bridge
+                    .call(|ack| GtkCommand::ResizePane { pane, ratio, ack })
+                    .await,
+                RpcError::NotFound,
+                |()| Response::Ok,
+            ),
             Request::PaneClose { pane } => {
                 // Refuse the workspace's last pane; dirty editors in other panes can still prompt.
                 match self.inner.store().workspace_pane_count_for(pane).await {
@@ -1078,18 +953,13 @@ impl GuiHandler {
                              instead"
                             .into(),
                     )),
-                    Some((_, _)) => {
-                        let (tx, rx) = oneshot::channel();
-                        let _ = self
-                            .bridge
-                            .send(GtkCommand::CloseFocused { pane, ack: tx })
-                            .await;
-                        match rx.await {
-                            Ok(Ok(())) => Response::Ok,
-                            Ok(Err(e)) => Response::Error(RpcError::Internal(e)),
-                            Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                        }
-                    }
+                    Some((_, _)) => reply(
+                        self.bridge
+                            .call(|ack| GtkCommand::CloseFocused { pane, ack })
+                            .await,
+                        RpcError::Internal,
+                        |()| Response::Ok,
+                    ),
                 }
             }
             other => unreachable!("pane router got a non-pane verb: {other:?}"),
@@ -1161,23 +1031,21 @@ impl GuiHandler {
                 target_pane,
                 direction,
             } => {
-                let (tx, rx) = oneshot::channel();
-                let _ = self
-                    .bridge.send(GtkCommand::BrowserOpenSplit {
+                let result = self
+                    .bridge
+                    .call(|ack| GtkCommand::BrowserOpenSplit {
                         target_pane,
                         url,
                         direction,
-                        ack: tx,
+                        ack,
                     })
                     .await;
-                match rx.await {
-                    Ok(Ok(outcome)) => Response::BrowserPaneOpened {
+                reply(result, browser_error, |outcome| {
+                    Response::BrowserPaneOpened {
                         pane: outcome.pane,
                         placement_strategy: outcome.placement_strategy,
-                    },
-                    Ok(Err(e)) => browser_error_response(e),
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
+                    }
+                })
             }
             Request::ImportCookies { .. } => Response::Error(RpcError::Unimplemented(
                 "CLI cookie import is not implemented. Use the browser tab's Import cookies button to select a source and approve access; no cookies were read or imported".into(),
@@ -1683,10 +1551,9 @@ impl GuiHandler {
                 // `Some(entry_id)` is the in-process popover id we
                 // need so we can later attach the gtk notifications
                 // id returned by the daemon.
-                let (tx, rx) = oneshot::channel();
-                let _ = self
+                let entry_id = self
                     .bridge
-                    .send(GtkCommand::AddNotification {
+                    .call(|ack| GtkCommand::AddNotification {
                         id,
                         pane,
                         surface,
@@ -1694,10 +1561,10 @@ impl GuiHandler {
                         title: title.clone(),
                         body: body.clone(),
                         level,
-                        ack: tx,
+                        ack,
                     })
-                    .await;
-                let entry_id = rx.await.unwrap_or(None);
+                    .await
+                    .unwrap_or(None);
                 if let Some(entry_id) = entry_id {
                     let resp = self
                         .inner
@@ -1730,67 +1597,49 @@ impl GuiHandler {
                     Response::Ok
                 }
             }
-            Request::NotificationsList { unread_only } => {
-                let (tx, rx) = oneshot::channel();
-                let _ = self
-                    .bridge
-                    .send(GtkCommand::ListNotifications {
-                        unread_only,
-                        ack: tx,
-                    })
-                    .await;
-                match rx.await {
-                    Ok((entries, unread_count)) => Response::Notifications {
-                        entries,
-                        unread_count,
-                    },
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
-            }
-            Request::NotificationOpen { id } => {
-                let (tx, rx) = oneshot::channel();
-                let _ = self
-                    .bridge
-                    .send(GtkCommand::OpenNotificationWithAck { id, ack: tx })
-                    .await;
-                match rx.await {
-                    Ok(changed) => Response::NotificationState { changed },
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
-            }
-            Request::NotificationJumpToUnread => {
-                let (tx, rx) = oneshot::channel();
-                let _ = self
-                    .bridge
-                    .send(GtkCommand::OpenOldestUnreadNotification { ack: tx })
-                    .await;
-                match rx.await {
-                    Ok(changed) => Response::NotificationState { changed },
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
-            }
-            Request::NotificationMarkRead { id } => {
-                let (tx, rx) = oneshot::channel();
-                let _ = self
-                    .bridge
-                    .send(GtkCommand::MarkNotificationRead { id, ack: tx })
-                    .await;
-                match rx.await {
-                    Ok(changed) => Response::NotificationState { changed },
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
-            }
-            Request::NotificationsClear => {
-                let (tx, rx) = oneshot::channel();
-                let _ = self
-                    .bridge
-                    .send(GtkCommand::ClearNotifications { ack: tx })
-                    .await;
-                match rx.await {
-                    Ok(changed) => Response::NotificationState { changed },
-                    Err(_) => Response::Error(RpcError::Internal("bridge closed".into())),
-                }
-            }
+            Request::NotificationsList { unread_only } => reply(
+                self.bridge
+                    .call(|ack| GtkCommand::ListNotifications { unread_only, ack })
+                    .await
+                    .map(Ok),
+                RpcError::Internal,
+                |(entries, unread_count)| Response::Notifications {
+                    entries,
+                    unread_count,
+                },
+            ),
+            Request::NotificationOpen { id } => reply(
+                self.bridge
+                    .call(|ack| GtkCommand::OpenNotificationWithAck { id, ack })
+                    .await
+                    .map(Ok),
+                RpcError::Internal,
+                |changed| Response::NotificationState { changed },
+            ),
+            Request::NotificationJumpToUnread => reply(
+                self.bridge
+                    .call(|ack| GtkCommand::OpenOldestUnreadNotification { ack })
+                    .await
+                    .map(Ok),
+                RpcError::Internal,
+                |changed| Response::NotificationState { changed },
+            ),
+            Request::NotificationMarkRead { id } => reply(
+                self.bridge
+                    .call(|ack| GtkCommand::MarkNotificationRead { id, ack })
+                    .await
+                    .map(Ok),
+                RpcError::Internal,
+                |changed| Response::NotificationState { changed },
+            ),
+            Request::NotificationsClear => reply(
+                self.bridge
+                    .call(|ack| GtkCommand::ClearNotifications { ack })
+                    .await
+                    .map(Ok),
+                RpcError::Internal,
+                |changed| Response::NotificationState { changed },
+            ),
 
             // Everything else is fully GUI-independent: ping, list, and
             // notification operations delegated above.
@@ -1826,19 +1675,10 @@ impl flowmux_daemon::tmux_compat::TmuxCompatUi for GuiTmuxUi<'_> {
     }
 
     async fn send_keys(&self, pane: flowmux_core::PaneId, keys: &str) -> Result<(), String> {
-        let (tx, rx) = oneshot::channel();
-        let _ = self
-            .bridge
-            .send(GtkCommand::PaneSendKeys {
-                pane,
-                keys: keys.to_string(),
-                ack: tx,
-            })
-            .await;
-        match rx.await {
-            Ok(result) => result,
-            Err(_) => Err("bridge closed".into()),
-        }
+        let keys = keys.to_string();
+        self.bridge
+            .call(|ack| GtkCommand::PaneSendKeys { pane, keys, ack })
+            .await?
     }
 
     async fn rename_surface(
@@ -1847,47 +1687,33 @@ impl flowmux_daemon::tmux_compat::TmuxCompatUi for GuiTmuxUi<'_> {
         surface: flowmux_core::SurfaceId,
         title: &str,
     ) -> Result<(), String> {
-        let (tx, rx) = oneshot::channel();
-        let _ = self
-            .bridge
-            .send(GtkCommand::RenameSurface {
+        let title = title.to_string();
+        self.bridge
+            .call(|ack| GtkCommand::RenameSurface {
                 pane,
                 surface,
-                title: title.to_string(),
-                ack: tx,
+                title,
+                ack,
             })
-            .await;
-        match rx.await {
-            Ok(result) => result,
-            Err(_) => Err("bridge closed".into()),
-        }
+            .await?
     }
 
     async fn close_pane(&self, pane: flowmux_core::PaneId) -> Result<(), String> {
         // The orchestrator closes non-last panes; dirty editors can still prompt.
-        let (tx, rx) = oneshot::channel();
-        let _ = self
-            .bridge
-            .send(GtkCommand::CloseFocused { pane, ack: tx })
-            .await;
-        match rx.await {
-            Ok(result) => result,
-            Err(_) => Err("bridge closed".into()),
-        }
+        self.bridge
+            .call(|ack| GtkCommand::CloseFocused { pane, ack })
+            .await?
     }
 
     async fn remove_workspace(&self, id: flowmux_core::WorkspaceId) -> Result<(), String> {
-        let (tx, rx) = oneshot::channel();
         self.bridge
-            .send(GtkCommand::RemoveWorkspace {
+            .call(|ack| GtkCommand::RemoveWorkspace {
                 id,
                 // Skip workspace confirmation; dirty-editor checks still apply.
                 confirm: false,
-                ack: tx,
+                ack,
             })
-            .await
-            .map_err(|_| "bridge closed".to_string())?;
-        rx.await.map_err(|_| "bridge closed".to_string())?
+            .await?
     }
 
     async fn workspace_activated(&self, id: flowmux_core::WorkspaceId) -> Result<(), String> {
