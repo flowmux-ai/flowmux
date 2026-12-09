@@ -421,6 +421,20 @@ impl Wire {
         )
     }
 
+    /// Test wire to `/bin/cat`, started in `/` with no session and no environment.
+    #[cfg(test)]
+    fn start_cat(provider: Provider) -> Self {
+        Self::start(
+            provider,
+            Path::new("/bin/cat"),
+            Path::new("/"),
+            None,
+            &[],
+            Default::default(),
+        )
+        .unwrap()
+    }
+
     /// Starts the agent. A Claude fork copies its session into `native_id`; `options.summaries`
     /// asks Claude for summaries of its thinking, which it otherwise leaves out, and
     /// `options.skip_permissions` starts Antigravity ACP with `--dangerously-skip-permissions`.

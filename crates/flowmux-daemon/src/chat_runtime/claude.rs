@@ -1506,15 +1506,7 @@ mod tests {
     /// arrives empty, shows nothing.
     #[tokio::test]
     async fn streamed_and_final_text_after_thinking_share_one_id() {
-        let mut wire = Wire::start(
-            Provider::Claude,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Claude);
         let mut session = Session::new();
         session.active = Some(Turn::default());
         let (events, received) = async_channel::unbounded();
@@ -1555,15 +1547,7 @@ mod tests {
     /// The window arrives with the first result; later messages update the use.
     #[tokio::test]
     async fn context_use_follows_main_messages_once_the_window_is_known() {
-        let mut wire = Wire::start(
-            Provider::Claude,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Claude);
         let mut session = Session::new();
         session.active = Some(Turn::default());
         let (events, received) = async_channel::unbounded();
@@ -1591,15 +1575,7 @@ mod tests {
     /// Claude Code's own count wins over the window guessed from a turn's models.
     #[tokio::test]
     async fn the_context_use_claude_reports_sets_the_gauge() {
-        let mut wire = Wire::start(
-            Provider::Claude,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Claude);
         let mut session = Session::new();
         let (events, received) = async_channel::unbounded();
         for input in [
@@ -1684,15 +1660,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rate_limit_event_reports_the_limit() {
-        let mut wire = Wire::start(
-            Provider::Claude,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Claude);
         let mut session = Session::new();
         let (events, received) = async_channel::unbounded();
         let limit = json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected",
@@ -1716,15 +1684,7 @@ mod tests {
     /// ended.
     #[tokio::test]
     async fn a_result_reports_the_tokens_its_turn_spent() {
-        let mut wire = Wire::start(
-            Provider::Claude,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Claude);
         let mut session = Session::new();
         session.active = Some(Turn::default());
         let (events, received) = async_channel::unbounded();
@@ -1765,15 +1725,7 @@ mod tests {
     /// The frames Claude Code 2.1.332 sends for two foreground agents run in parallel.
     #[tokio::test]
     async fn parallel_agents_report_progress_totals_and_their_reply() {
-        let mut wire = Wire::start(
-            Provider::Claude,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Claude);
         let mut session = Session::new();
         session.active = Some(Turn::default());
         let (events, received) = async_channel::unbounded();
@@ -2108,15 +2060,7 @@ mod tests {
     /// launch, the agent works on, and Claude answers its notification in a turn of its own.
     #[tokio::test]
     async fn a_background_agent_reports_after_its_turn_and_starts_the_next() {
-        let mut wire = Wire::start(
-            Provider::Claude,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Claude);
         let mut session = Session::new();
         session.active = Some(Turn::default());
         let (events, received) = async_channel::unbounded();
@@ -2180,15 +2124,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_monitor_opens_follow_up_turns_while_it_keeps_running() {
-        let mut wire = Wire::start(
-            Provider::Claude,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Claude);
         let mut session = Session::new();
         session.active = Some(Turn::default());
         let (events, received) = async_channel::unbounded();
@@ -2259,15 +2195,7 @@ mod tests {
     /// a waiting message wins over a turn Claude would begin itself.
     #[tokio::test]
     async fn background_approvals_and_continuations_get_their_own_turns() {
-        let mut wire = Wire::start(
-            Provider::Claude,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Claude);
         let mut session = Session::new();
         session.active = Some(Turn::default());
         let (events, received) = async_channel::unbounded();
@@ -2653,15 +2581,7 @@ for line in sys.stdin:
     /// A subagent's tools nest under its Agent call; its text stays out of the answer.
     #[tokio::test]
     async fn subagent_tools_nest_under_the_agent_call() {
-        let mut wire = Wire::start(
-            Provider::Claude,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Claude);
         let mut session = Session::new();
         session.active = Some(Turn::default());
         let (events, received) = async_channel::unbounded();

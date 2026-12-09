@@ -1379,15 +1379,7 @@ mod tests {
     /// A long finished answer replaces what streamed whole, not cut to a tool's detail size.
     #[tokio::test]
     async fn a_long_answer_is_kept_whole() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -1414,15 +1406,7 @@ mod tests {
     /// A subagent that asks after its parent's turn ended gets a turn for that question.
     #[tokio::test]
     async fn a_subagents_request_after_its_parent_turn_gets_a_turn() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -1471,15 +1455,7 @@ mod tests {
     /// instead of being refused.
     #[tokio::test]
     async fn a_nested_agents_request_reaches_the_chat() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -1524,15 +1500,7 @@ mod tests {
     /// it would change and lets it be allowed.
     #[tokio::test]
     async fn a_subagents_file_change_can_be_approved() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -1576,15 +1544,7 @@ mod tests {
     /// A command approval offers to allow it for the session when Codex takes that.
     #[tokio::test]
     async fn a_command_can_be_allowed_for_the_session() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         let (events, received) = async_channel::unbounded();
@@ -1639,15 +1599,7 @@ mod tests {
     /// it does not have, is reported back rather than dropped, and leaves the request waiting.
     #[tokio::test]
     async fn an_answer_that_cannot_reach_the_agent_is_reported() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -1686,15 +1638,7 @@ mod tests {
     /// choice that the experimental option takes without asking.
     #[tokio::test]
     async fn more_sandbox_access_is_never_an_allow_once_choice() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -1726,15 +1670,7 @@ mod tests {
     /// own turns.
     #[tokio::test]
     async fn a_goal_is_set_and_codex_works_toward_it_in_turns_of_its_own() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -1785,15 +1721,7 @@ mod tests {
     /// A running command's output shows in its row as it comes, before the command ends.
     #[tokio::test]
     async fn a_running_command_shows_its_output_as_it_comes() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -1849,15 +1777,7 @@ mod tests {
     /// A request Codex retries shows until Codex goes on, and a compaction of its own shows.
     #[tokio::test]
     async fn a_retried_request_and_an_automatic_compaction_show_in_the_turn() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -1903,15 +1823,7 @@ mod tests {
     /// thread, its own work on a thread of its own.
     #[tokio::test]
     async fn a_subagent_thread_reports_into_the_row_that_started_it() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -2033,15 +1945,7 @@ mod tests {
     /// A subagent stops through its own turn; more input from its parent does not end it.
     #[tokio::test]
     async fn a_subagent_stops_through_its_own_turn() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "main".into();
         session.active = Some(Turn {
@@ -2135,15 +2039,7 @@ mod tests {
     /// Only the conversation's own thread reports context use, with or without a turn.
     #[tokio::test]
     async fn token_usage_of_the_conversation_reports_context_use() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "thread-1".into();
         let (events, received) = async_channel::unbounded();
@@ -2171,15 +2067,7 @@ mod tests {
     /// turn, whose starting totals are unknown, reports none.
     #[tokio::test]
     async fn a_turn_reports_the_tokens_it_spent() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         session.key = "thread-1".into();
         let (events, received) = async_channel::unbounded();
@@ -2215,15 +2103,7 @@ mod tests {
 
     #[tokio::test]
     async fn codex_rate_limits_report_the_limit() {
-        let mut wire = Wire::start(
-            Provider::Codex,
-            Path::new("/bin/cat"),
-            Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Codex);
         let mut session = Session::new();
         let (events, received) = async_channel::unbounded();
         let update = json!({"method":"account/rateLimits/updated","params":{"rateLimits":{

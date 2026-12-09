@@ -563,15 +563,7 @@ mod tests {
     /// by one that keeps allowing, nor by a rejecting option the agent named "Allow".
     #[tokio::test]
     async fn only_an_allow_once_option_allows_a_permission_request_once() {
-        let mut wire = Wire::start(
-            Provider::Gemini,
-            std::path::Path::new("/bin/cat"),
-            std::path::Path::new("/"),
-            None,
-            &[],
-            Default::default(),
-        )
-        .unwrap();
+        let mut wire = Wire::start_cat(Provider::Gemini);
         let mut session = Session::new();
         session.key = "s".into();
         let (events, received) = async_channel::unbounded();
