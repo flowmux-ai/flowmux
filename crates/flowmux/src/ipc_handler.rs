@@ -593,55 +593,6 @@ impl Handler for GuiHandler {
                 | Request::PaneFocus { .. }
                 | Request::PaneResize { .. }
                 | Request::PaneClose { .. } => self.handle_pane_verb(req).await,
-                Request::BrowserReceipt { .. }
-                | Request::BrowserWithTask { .. }
-                | Request::BrowserTask { .. }
-                | Request::BrowserForm { .. }
-                | Request::BrowserControl { .. }
-                | Request::BrowserOnSurface { .. }
-                | Request::BrowserOpen { .. }
-                | Request::BrowserNavigate { .. }
-                | Request::BrowserBack { .. }
-                | Request::BrowserForward { .. }
-                | Request::BrowserReload { .. }
-                | Request::BrowserLoad { .. }
-                | Request::BrowserUrl { .. }
-                | Request::BrowserTitle { .. }
-                | Request::BrowserClick { .. }
-                | Request::BrowserFill { .. }
-                | Request::BrowserSelect { .. }
-                | Request::BrowserScroll { .. }
-                | Request::BrowserScrollPages { .. }
-                | Request::BrowserType { .. }
-                | Request::BrowserPress { .. }
-                | Request::BrowserText { .. }
-                | Request::BrowserValue { .. }
-                | Request::BrowserAttr { .. }
-                | Request::BrowserWait { .. }
-                | Request::BrowserScreenshot { .. }
-                | Request::BrowserDblClick { .. }
-                | Request::BrowserHover { .. }
-                | Request::BrowserFocus { .. }
-                | Request::BrowserBlur { .. }
-                | Request::BrowserCheck { .. }
-                | Request::BrowserUncheck { .. }
-                | Request::BrowserIsVisible { .. }
-                | Request::BrowserIsEnabled { .. }
-                | Request::BrowserIsChecked { .. }
-                | Request::BrowserCount { .. }
-                | Request::BrowserRead { .. }
-                | Request::BrowserSnapshot { .. }
-                | Request::BrowserInspect { .. }
-                | Request::BrowserDiagnose { .. }
-                | Request::ImportCookies { .. }
-                | Request::BrowserEval { .. } => self.handle_browser_verb(req).await,
-                Request::BrowserEvalAsync { .. }
-                | Request::BrowserMedia { .. }
-                | Request::BrowserFileChooser { .. }
-                | Request::BrowserPointer { .. }
-                | Request::BrowserDrag { .. }
-                | Request::BrowserDialog { .. }
-                | Request::BrowserDownload { .. } => self.handle_browser_verb(req).await,
                 Request::ClaudeTeams { .. }
                 | Request::TmuxCompat { .. }
                 | Request::AgentSessionUpdate { .. }
@@ -656,7 +607,7 @@ impl Handler for GuiHandler {
                 | Request::NotificationJumpToUnread
                 | Request::NotificationMarkRead { .. }
                 | Request::NotificationsClear => self.handle_notification_verb(req).await,
-                _ => self.inner.handle(req).await,
+                _ => self.handle_browser_verb(req).await,
             }
         })
     }
@@ -966,7 +917,8 @@ impl GuiHandler {
         }
     }
 
-    /// Dispatch for the browser verb group (split out of the `handle` match).
+    /// Browser verbs map through `BrowserActionRequest` or the arms below;
+    /// every other request falls through to the daemon handler.
     async fn handle_browser_verb(&self, req: Request) -> Response {
         let (surface, req) = match req {
             Request::BrowserOnSurface { surface, request } => (Some(surface), *request),
@@ -1050,7 +1002,7 @@ impl GuiHandler {
             Request::ImportCookies { .. } => Response::Error(RpcError::Unimplemented(
                 "CLI cookie import is not implemented. Use the browser tab's Import cookies button to select a source and approve access; no cookies were read or imported".into(),
             )),
-            other => unreachable!("browser router got a non-browser verb: {other:?}"),
+            other => self.inner.handle(other).await,
         }
     }
 
