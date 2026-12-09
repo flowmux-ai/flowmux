@@ -635,18 +635,20 @@ mod tests {
         NotificationStore::new()
     }
 
+    /// A notification bound to no pane, tab or workspace.
+    fn push_unbound(
+        store: &NotificationStore,
+        title: &str,
+        body: &str,
+        level: NotificationLevel,
+    ) -> Option<(NotificationId, Option<String>)> {
+        store.push(title.into(), body.into(), level, None, None, None)
+    }
+
     #[test]
     fn push_returns_id_that_resolves_back_to_entry() {
         let s = store();
-        let id = s
-            .push(
-                "Claude".into(),
-                "done".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let id = push_unbound(&s, "Claude", "done", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
         let found = s.find(id).expect("entry should be findable by id");
@@ -658,15 +660,7 @@ mod tests {
     #[test]
     fn mark_read_is_idempotent_and_flips_only_once() {
         let s = store();
-        let id = s
-            .push(
-                "x".into(),
-                "y".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let id = push_unbound(&s, "x", "y", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
         assert!(s.mark_read(id), "first mark_read should report a change");
@@ -684,37 +678,13 @@ mod tests {
     #[test]
     fn entries_preserve_insertion_order_and_unread_count_tracks_reads() {
         let s = store();
-        let a = s
-            .push(
-                "a".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let a = push_unbound(&s, "a", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
-        let b = s
-            .push(
-                "b".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let b = push_unbound(&s, "b", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
-        let c = s
-            .push(
-                "c".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let c = push_unbound(&s, "c", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
         let entries = s.entries();
@@ -822,17 +792,7 @@ mod tests {
     fn eviction_returns_only_the_unread_desktop_id() {
         for read in [false, true] {
             let s = store();
-            let push = || {
-                s.push(
-                    "entry".into(),
-                    "".into(),
-                    NotificationLevel::Info,
-                    None,
-                    None,
-                    None,
-                )
-                .unwrap()
-            };
+            let push = || push_unbound(&s, "entry", "", NotificationLevel::Info).unwrap();
             let (id, evicted) = push();
             assert!(evicted.is_none());
             assert_eq!(
@@ -1057,16 +1017,7 @@ mod tests {
         s.mark_read(ids[10]);
         s.mark_read(ids[20]);
         for evicted in [ids[10], ids[20]] {
-            let (_, desktop_id) = s
-                .push(
-                    "new".into(),
-                    "".into(),
-                    NotificationLevel::Info,
-                    None,
-                    None,
-                    None,
-                )
-                .unwrap();
+            let (_, desktop_id) = push_unbound(&s, "new", "", NotificationLevel::Info).unwrap();
             assert!(desktop_id.is_none());
             assert!(s.find(evicted).is_none());
             assert!(s.find(ids[0]).is_some());
@@ -1085,16 +1036,7 @@ mod tests {
             .collect();
         assert_eq!(surviving_ids, expected);
         assert_eq!(s.unread_count(), MAX_RETAINED);
-        let (_, desktop_id) = s
-            .push(
-                "new".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
+        let (_, desktop_id) = push_unbound(&s, "new", "", NotificationLevel::Info).unwrap();
         assert_eq!(desktop_id.as_deref(), Some("unread-toast"));
         assert!(s.find(ids[0]).is_none());
     }
@@ -1102,15 +1044,7 @@ mod tests {
     #[test]
     fn set_desktop_id_attaches_id_to_existing_entry() {
         let s = store();
-        let id = s
-            .push(
-                "Claude".into(),
-                "ready".into(),
-                NotificationLevel::NeedsInput,
-                None,
-                None,
-                None,
-            )
+        let id = push_unbound(&s, "Claude", "ready", NotificationLevel::NeedsInput)
             .expect("push must record an entry")
             .0;
         assert_eq!(
@@ -1139,15 +1073,7 @@ mod tests {
         // it back to the GUI. Without Stale, the desktop toast would
         // never be withdrawn and the dock badge would stay inflated.
         let s = store();
-        let id = s
-            .push(
-                "Claude".into(),
-                "ready".into(),
-                NotificationLevel::NeedsInput,
-                None,
-                None,
-                None,
-            )
+        let id = push_unbound(&s, "Claude", "ready", NotificationLevel::NeedsInput)
             .expect("push must record an entry")
             .0;
         // Sweep first (no desktop_id yet → empty vec).
@@ -1163,37 +1089,13 @@ mod tests {
     #[test]
     fn mark_all_unread_read_flips_unread_and_returns_their_desktop_ids() {
         let s = store();
-        let a = s
-            .push(
-                "a".into(),
-                "".into(),
-                NotificationLevel::NeedsInput,
-                None,
-                None,
-                None,
-            )
+        let a = push_unbound(&s, "a", "", NotificationLevel::NeedsInput)
             .expect("push must record an entry")
             .0;
-        let b = s
-            .push(
-                "b".into(),
-                "".into(),
-                NotificationLevel::NeedsInput,
-                None,
-                None,
-                None,
-            )
+        let b = push_unbound(&s, "b", "", NotificationLevel::NeedsInput)
             .expect("push must record an entry")
             .0;
-        let c = s
-            .push(
-                "c".into(),
-                "".into(),
-                NotificationLevel::NeedsInput,
-                None,
-                None,
-                None,
-            )
+        let c = push_unbound(&s, "c", "", NotificationLevel::NeedsInput)
             .expect("push must record an entry")
             .0;
         // Entry `a` carries no desktop_id (e.g. toast was suppressed),
@@ -1252,15 +1154,7 @@ mod tests {
             )
             .expect("push must record an entry")
             .0;
-        let global = s
-            .push(
-                "ready".into(),
-                "global".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let global = push_unbound(&s, "ready", "global", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
         let _ = s.set_desktop_id(a1, "did-11".into());
@@ -1282,15 +1176,7 @@ mod tests {
     fn mark_workspace_read_skips_entries_with_no_workspace() {
         let s = store();
         let ws = WorkspaceId::new();
-        let _global = s
-            .push(
-                "info".into(),
-                "global".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let _global = push_unbound(&s, "info", "global", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
         // Activating a workspace must never collaterally clear global
@@ -1388,15 +1274,7 @@ mod tests {
         // No entries → empty list, no panic.
         assert!(s.mark_all_unread_read().is_empty());
         // Insert and mark read; second sweep is a no-op.
-        let id = s
-            .push(
-                "x".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let id = push_unbound(&s, "x", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
         assert_eq!(
@@ -1410,26 +1288,10 @@ mod tests {
     #[test]
     fn remove_unread_entry_drops_it_and_reports_desktop_id_for_toast_close() {
         let s = store();
-        let a = s
-            .push(
-                "a".into(),
-                "".into(),
-                NotificationLevel::NeedsInput,
-                None,
-                None,
-                None,
-            )
+        let a = push_unbound(&s, "a", "", NotificationLevel::NeedsInput)
             .expect("push must record an entry")
             .0;
-        let b = s
-            .push(
-                "b".into(),
-                "".into(),
-                NotificationLevel::NeedsInput,
-                None,
-                None,
-                None,
-            )
+        let b = push_unbound(&s, "b", "", NotificationLevel::NeedsInput)
             .expect("push must record an entry")
             .0;
         let _ = s.set_desktop_id(b, "did-77".into());
@@ -1468,26 +1330,10 @@ mod tests {
     #[test]
     fn remove_read_entry_drops_it_without_touching_unread_count() {
         let s = store();
-        let a = s
-            .push(
-                "a".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let a = push_unbound(&s, "a", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
-        let b = s
-            .push(
-                "b".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let b = push_unbound(&s, "b", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
         s.mark_read(a);
@@ -1511,15 +1357,7 @@ mod tests {
     #[test]
     fn remove_unknown_id_is_safe_noop() {
         let s = store();
-        let id = s
-            .push(
-                "x".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let id = push_unbound(&s, "x", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
         // Already-deleted / never-existed id must round-trip Unknown
@@ -1534,37 +1372,13 @@ mod tests {
     #[test]
     fn remove_preserves_insertion_order_of_surrounding_entries() {
         let s = store();
-        let a = s
-            .push(
-                "a".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let a = push_unbound(&s, "a", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
-        let b = s
-            .push(
-                "b".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let b = push_unbound(&s, "b", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
-        let c = s
-            .push(
-                "c".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let c = push_unbound(&s, "c", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
         let _ = s.remove(b);
@@ -1582,37 +1396,13 @@ mod tests {
         // a: unread + desktop id  → returned for toast withdrawal
         // b: read + desktop id    → no toast to withdraw
         // c: unread, no desktop id → silently dropped
-        let a = s
-            .push(
-                "a".into(),
-                "".into(),
-                NotificationLevel::NeedsInput,
-                None,
-                None,
-                None,
-            )
+        let a = push_unbound(&s, "a", "", NotificationLevel::NeedsInput)
             .expect("push must record an entry")
             .0;
-        let b = s
-            .push(
-                "b".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let b = push_unbound(&s, "b", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
-        let _c = s
-            .push(
-                "c".into(),
-                "".into(),
-                NotificationLevel::Info,
-                None,
-                None,
-                None,
-            )
+        let _c = push_unbound(&s, "c", "", NotificationLevel::Info)
             .expect("push must record an entry")
             .0;
         let _ = s.set_desktop_id(a, "did-a".into());
