@@ -2624,11 +2624,43 @@ async fn cline_child_hooks_never_reach_the_root_tab() {
     );
 }
 
+/// Accept one hook connection, answer each of `count` requests with Ok and
+/// return them in order.
+fn serve_ok_requests(
+    listener: tokio::net::UnixListener,
+    count: usize,
+) -> tokio::task::JoinHandle<Vec<Request>> {
+    use flowmux_ipc::protocol::{Envelope, Payload};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = tokio::io::BufReader::new(read);
+        let mut requests = Vec::new();
+        for _ in 0..count {
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let envelope: Envelope = serde_json::from_str(line.trim_end()).unwrap();
+            let Payload::Request(request) = envelope.payload else {
+                panic!("expected request")
+            };
+            requests.push(request);
+            let response = Envelope {
+                id: envelope.id,
+                payload: Payload::Response(Response::Ok),
+            };
+            let mut encoded = serde_json::to_string(&response).unwrap();
+            encoded.push('\n');
+            write.write_all(encoded.as_bytes()).await.unwrap();
+        }
+        requests
+    })
+}
+
 #[tokio::test]
 async fn cline_task_boundaries_register_before_start_and_cancel_without_turn_id() {
     use crate::cmd_hooks::run_generic_agent_hook_event;
-    use flowmux_ipc::protocol::{AgentLifecycleEvent, Envelope, Payload};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use flowmux_ipc::protocol::AgentLifecycleEvent;
     for event_type in [
         "agent_start",
         "agent_resume",
@@ -2667,32 +2699,7 @@ async fn cline_task_boundaries_register_before_start_and_cancel_without_turn_id(
                 event_type,
                 "agent_start" | "agent_resume" | "TaskStart" | "TaskResume"
             );
-            let server = tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.unwrap();
-                let (read, mut write) = stream.into_split();
-                let mut reader = tokio::io::BufReader::new(read);
-                let mut requests = Vec::new();
-                for _ in 0..if starts_session { 2 } else { 1 } {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).await.unwrap();
-                    let envelope: Envelope = serde_json::from_str(line.trim_end()).unwrap();
-                    let Payload::Request(request) = envelope.payload else {
-                        panic!("expected request")
-                    };
-                    requests.push(request);
-                    let response = Envelope {
-                        id: envelope.id,
-                        payload: Payload::Response(Response::Ok),
-                    };
-                    write
-                        .write_all(
-                            format!("{}\n", serde_json::to_string(&response).unwrap()).as_bytes(),
-                        )
-                        .await
-                        .unwrap();
-                }
-                requests
-            });
+            let server = serve_ok_requests(listener, if starts_session { 2 } else { 1 });
             run_generic_agent_hook_event("Cline", &event, Some(socket))
                 .await
                 .unwrap();
@@ -2735,8 +2742,7 @@ async fn cline_task_boundaries_register_before_start_and_cancel_without_turn_id(
 #[tokio::test]
 async fn codex_child_prompt_reactivates_the_observed_child_turn() {
     use crate::cmd_hooks::run_generic_agent_hook_event;
-    use flowmux_ipc::protocol::{AgentLifecycleEvent, Envelope, Payload};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use flowmux_ipc::protocol::AgentLifecycleEvent;
 
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("flowmux.sock");
@@ -2744,38 +2750,7 @@ async fn codex_child_prompt_reactivates_the_observed_child_turn() {
     let pane = PaneId::new();
     let surface = SurfaceId::new();
 
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let (read, mut write) = stream.into_split();
-        let mut reader = tokio::io::BufReader::new(read);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        let envelope: Envelope = serde_json::from_str(line.trim_end()).unwrap();
-        assert!(matches!(
-            envelope.payload,
-            Payload::Request(Request::AgentLifecycleUpdate {
-                surface: got_surface,
-                agent,
-                session_id,
-                lifecycle: AgentLifecycleEvent::CodexSubagentStarted {
-                    agent_id,
-                    turn_id,
-                },
-                ..
-            }) if got_surface == surface
-                && agent == "codex"
-                && session_id == "session-1"
-                && agent_id == "child-1"
-                && turn_id == "child-turn-2"
-        ));
-        let response = Envelope {
-            id: envelope.id,
-            payload: Payload::Response(Response::Ok),
-        };
-        let mut encoded = serde_json::to_string(&response).unwrap();
-        encoded.push('\n');
-        write.write_all(encoded.as_bytes()).await.unwrap();
-    });
+    let server = serve_ok_requests(listener, 1);
 
     run_generic_agent_hook_event(
         "Codex",
@@ -2791,14 +2766,30 @@ async fn codex_child_prompt_reactivates_the_observed_child_turn() {
     )
     .await
     .unwrap();
-    server.await.unwrap();
+    let [request] = <[Request; 1]>::try_from(server.await.unwrap()).unwrap();
+    assert!(matches!(
+        request,
+        Request::AgentLifecycleUpdate {
+            surface: got_surface,
+            agent,
+            session_id,
+            lifecycle: AgentLifecycleEvent::CodexSubagentStarted {
+                agent_id,
+                turn_id,
+            },
+            ..
+        } if got_surface == surface
+            && agent == "codex"
+            && session_id == "session-1"
+            && agent_id == "child-1"
+            && turn_id == "child-turn-2"
+    ));
 }
 
 #[tokio::test]
 async fn codex_child_tool_progress_keeps_child_identity() {
     use crate::cmd_hooks::run_generic_agent_hook_event;
-    use flowmux_ipc::protocol::{AgentLifecycleEvent, Envelope, Payload};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use flowmux_ipc::protocol::AgentLifecycleEvent;
 
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("flowmux.sock");
@@ -2806,38 +2797,7 @@ async fn codex_child_tool_progress_keeps_child_identity() {
     let pane = PaneId::new();
     let surface = SurfaceId::new();
 
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let (read, mut write) = stream.into_split();
-        let mut reader = tokio::io::BufReader::new(read);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        let envelope: Envelope = serde_json::from_str(line.trim_end()).unwrap();
-        assert!(matches!(
-            envelope.payload,
-            Payload::Request(Request::AgentLifecycleUpdate {
-                surface: got_surface,
-                agent,
-                session_id,
-                lifecycle: AgentLifecycleEvent::CodexChildProgressObserved {
-                    agent_id,
-                    turn_id,
-                },
-                ..
-            }) if got_surface == surface
-                && agent == "codex"
-                && session_id == "session-1"
-                && agent_id == "child-1"
-                && turn_id == "child-turn-1"
-        ));
-        let response = Envelope {
-            id: envelope.id,
-            payload: Payload::Response(Response::Ok),
-        };
-        let mut encoded = serde_json::to_string(&response).unwrap();
-        encoded.push('\n');
-        write.write_all(encoded.as_bytes()).await.unwrap();
-    });
+    let server = serve_ok_requests(listener, 1);
 
     run_generic_agent_hook_event(
         "Codex",
@@ -2853,14 +2813,30 @@ async fn codex_child_tool_progress_keeps_child_identity() {
     )
     .await
     .unwrap();
-    server.await.unwrap();
+    let [request] = <[Request; 1]>::try_from(server.await.unwrap()).unwrap();
+    assert!(matches!(
+        request,
+        Request::AgentLifecycleUpdate {
+            surface: got_surface,
+            agent,
+            session_id,
+            lifecycle: AgentLifecycleEvent::CodexChildProgressObserved {
+                agent_id,
+                turn_id,
+            },
+            ..
+        } if got_surface == surface
+            && agent == "codex"
+            && session_id == "session-1"
+            && agent_id == "child-1"
+            && turn_id == "child-turn-1"
+    ));
 }
 
 #[tokio::test]
 async fn codex_root_tool_progress_keeps_root_turn_identity() {
     use crate::cmd_hooks::run_generic_agent_hook_event;
-    use flowmux_ipc::protocol::{AgentLifecycleEvent, Envelope, Payload};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use flowmux_ipc::protocol::AgentLifecycleEvent;
 
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("flowmux.sock");
@@ -2868,38 +2844,7 @@ async fn codex_root_tool_progress_keeps_root_turn_identity() {
     let pane = PaneId::new();
     let surface = SurfaceId::new();
 
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let (read, mut write) = stream.into_split();
-        let mut reader = tokio::io::BufReader::new(read);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        let envelope: Envelope = serde_json::from_str(line.trim_end()).unwrap();
-        assert!(matches!(
-            envelope.payload,
-            Payload::Request(Request::AgentLifecycleUpdate {
-                surface: got_surface,
-                agent,
-                session_id,
-                lifecycle: AgentLifecycleEvent::CodexRootProgressObserved {
-                    turn_id,
-                    status_text,
-                },
-                ..
-            }) if got_surface == surface
-                && agent == "codex"
-                && session_id == "session-1"
-                && turn_id == "root-turn-2"
-                && status_text == "Working"
-        ));
-        let response = Envelope {
-            id: envelope.id,
-            payload: Payload::Response(Response::Ok),
-        };
-        let mut encoded = serde_json::to_string(&response).unwrap();
-        encoded.push('\n');
-        write.write_all(encoded.as_bytes()).await.unwrap();
-    });
+    let server = serve_ok_requests(listener, 1);
 
     run_generic_agent_hook_event(
         "Codex",
@@ -2912,14 +2857,30 @@ async fn codex_root_tool_progress_keeps_root_turn_identity() {
     )
     .await
     .unwrap();
-    server.await.unwrap();
+    let [request] = <[Request; 1]>::try_from(server.await.unwrap()).unwrap();
+    assert!(matches!(
+        request,
+        Request::AgentLifecycleUpdate {
+            surface: got_surface,
+            agent,
+            session_id,
+            lifecycle: AgentLifecycleEvent::CodexRootProgressObserved {
+                turn_id,
+                status_text,
+            },
+            ..
+        } if got_surface == surface
+            && agent == "codex"
+            && session_id == "session-1"
+            && turn_id == "root-turn-2"
+            && status_text == "Working"
+    ));
 }
 
 #[tokio::test]
 async fn gemini_running_hook_with_before_agent_event_starts_turn() {
     use crate::cmd_hooks::run_generic_agent_hook_event;
-    use flowmux_ipc::protocol::{AgentLifecycleEvent, Envelope, Payload};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use flowmux_ipc::protocol::AgentLifecycleEvent;
 
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("flowmux.sock");
@@ -2927,37 +2888,7 @@ async fn gemini_running_hook_with_before_agent_event_starts_turn() {
     let pane = PaneId::new();
     let surface = SurfaceId::new();
 
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let (read, mut write) = stream.into_split();
-        let mut reader = tokio::io::BufReader::new(read);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        let envelope: Envelope = serde_json::from_str(line.trim_end()).unwrap();
-        assert!(matches!(
-            envelope.payload,
-            Payload::Request(Request::AgentLifecycleUpdate {
-                surface: got_surface,
-                agent,
-                session_id,
-                lifecycle: AgentLifecycleEvent::TurnStarted {
-                    turn_id: None,
-                    status_text,
-                },
-                ..
-            }) if got_surface == surface
-                && agent == "gemini"
-                && session_id == "session-gemini"
-                && status_text == "Working"
-        ));
-        let response = Envelope {
-            id: envelope.id,
-            payload: Payload::Response(Response::Ok),
-        };
-        let mut encoded = serde_json::to_string(&response).unwrap();
-        encoded.push('\n');
-        write.write_all(encoded.as_bytes()).await.unwrap();
-    });
+    let server = serve_ok_requests(listener, 1);
 
     run_generic_agent_hook_event(
         "gemini",
@@ -2970,7 +2901,23 @@ async fn gemini_running_hook_with_before_agent_event_starts_turn() {
     )
     .await
     .unwrap();
-    server.await.unwrap();
+    let [request] = <[Request; 1]>::try_from(server.await.unwrap()).unwrap();
+    assert!(matches!(
+        request,
+        Request::AgentLifecycleUpdate {
+            surface: got_surface,
+            agent,
+            session_id,
+            lifecycle: AgentLifecycleEvent::TurnStarted {
+                turn_id: None,
+                status_text,
+            },
+            ..
+        } if got_surface == surface
+            && agent == "gemini"
+            && session_id == "session-gemini"
+            && status_text == "Working"
+    ));
 }
 
 #[test]
