@@ -835,19 +835,7 @@ fn lock_options(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 fn write_options(path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
-    use std::io::Write;
-    let temporary = path.with_extension(format!("tmp.{}", std::process::id()));
-    let result = (|| {
-        let mut file = std::fs::File::create(&temporary)?;
-        serde_json::to_writer_pretty(&mut file, value)?;
-        file.flush()?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(temporary);
-    }
-    result
+    crate::atomic_file::replace(path, |file| Ok(serde_json::to_writer_pretty(file, value)?))
 }
 
 #[cfg(test)]

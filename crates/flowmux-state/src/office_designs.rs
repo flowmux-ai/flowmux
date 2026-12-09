@@ -32,15 +32,9 @@ fn load_from(path: &Path) -> Result<Option<u8>, StateError> {
 }
 
 fn save_to(path: &Path, design: u8) -> Result<(), StateError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(&serde_json::to_vec(&design)?)?;
-    file.sync_all()?;
-    std::fs::rename(tmp, path)?;
-    Ok(())
+    flowmux_config::atomic_file::replace(path, |file| {
+        Ok(file.write_all(&serde_json::to_vec(&design)?)?)
+    })
 }
 
 #[cfg(test)]

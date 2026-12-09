@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! User options, keybindings, themes, project commands, paths, and diagnostics.
 
+pub mod atomic_file;
 pub mod cmux_json;
 pub mod diagnostics;
 pub mod ghostty;

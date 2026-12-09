@@ -224,20 +224,11 @@ impl AgentSessionStore {
     }
 
     fn write_temp(path: &Path, payload: &[u8]) -> io::Result<PathBuf> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-        {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(payload)?;
-            f.sync_all()?;
-        }
-        Ok(tmp)
+        flowmux_config::atomic_file::stage(path, |file| file.write_all(payload))
     }
 
     fn write_atomic(path: &Path, payload: &[u8]) -> io::Result<()> {
-        std::fs::rename(Self::write_temp(path, payload)?, path)
+        flowmux_config::atomic_file::replace(path, |file| file.write_all(payload))
     }
 
     /// Record (or overwrite) the session id for `(agent, surface)`.

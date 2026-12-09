@@ -373,15 +373,9 @@ fn atomic_write_with_limit(
     value: &impl Serialize,
     limit: usize,
 ) -> Result<(), StateError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // Atomic replace: write a PID-suffixed temporary file, fsync, then rename.
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+    flowmux_config::atomic_file::replace(path, |file| {
         let mut writer = LimitedWriter {
-            inner: std::io::BufWriter::new(&mut f),
+            inner: std::io::BufWriter::new(file),
             remaining: limit,
             structure: (limit != usize::MAX).then(|| {
                 flowmux_core::json::JsonStructureBudget::new(
@@ -391,15 +385,8 @@ fn atomic_write_with_limit(
         };
         serde_json::to_writer_pretty(&mut writer, value)?;
         writer.flush()?;
-        drop(writer);
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)?;
         Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(tmp);
-    }
-    result
+    })
 }
 
 struct LimitedWriter<W> {
