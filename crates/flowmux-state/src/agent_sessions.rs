@@ -81,36 +81,27 @@ impl StoredSession {
 
 impl SavedAgentSession {
     pub fn resume_argv(&self) -> Vec<String> {
-        match self.agent.as_str() {
-            "claude" => vec!["claude".into(), "--resume".into(), self.session_id.clone()],
-            "codex" => vec!["codex".into(), "resume".into(), self.session_id.clone()],
-            "opencode" => vec![
-                "opencode".into(),
-                "--session".into(),
-                self.session_id.clone(),
-            ],
-            "antigravity" => vec![
-                "agy".into(),
-                "--conversation".into(),
-                self.session_id.clone(),
-            ],
-            "gemini" => vec!["gemini".into(), "--resume".into(), self.session_id.clone()],
-            "cline" => {
-                // `conv_…` ids are client conversation ids; `cline --id` only
-                // resolves `sessions.db` session ids. An unresumable binding
-                // must not be consumed into a command that cannot work.
-                if !crate::session_history::valid_cline_resume_id(&self.session_id) {
-                    return Vec::new();
-                }
-                vec![
-                    "cline".into(),
-                    "--id".into(),
-                    self.session_id.clone(),
-                    "--tui".into(),
-                ]
-            }
-            _ => Vec::new(),
+        let Some(agent) = RESUMABLE_AGENTS
+            .contains(&self.agent.as_str())
+            .then(|| SessionAgent::from_name(&self.agent))
+            .flatten()
+        else {
+            return Vec::new();
+        };
+        // `conv_…` ids are client conversation ids; `cline --id` only
+        // resolves `sessions.db` session ids. An unresumable binding
+        // must not be consumed into a command that cannot work.
+        if agent == SessionAgent::Cline
+            && !crate::session_history::valid_cline_resume_id(&self.session_id)
+        {
+            return Vec::new();
         }
+        let (command, flag, suffix) = agent.resume_parts();
+        [command, flag, &self.session_id]
+            .into_iter()
+            .chain(suffix.iter().copied())
+            .map(String::from)
+            .collect()
     }
 
     /// Command used as a shell startup argument while restoring a session. The

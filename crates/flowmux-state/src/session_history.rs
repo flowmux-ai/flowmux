@@ -114,6 +114,30 @@ impl SessionAgent {
         }
     }
 
+    /// `(command, flag, suffix)` of the native resume command line:
+    /// `<command> <flag> <session id> <suffix…>`. Callers validate the id.
+    pub fn resume_parts(self) -> (&'static str, &'static str, &'static [&'static str]) {
+        match self {
+            Self::Claude => ("claude", "--resume", &[]),
+            Self::Codex => ("codex", "resume", &[]),
+            Self::OpenCode => ("opencode", "--session", &[]),
+            Self::Antigravity => ("agy", "--conversation", &[]),
+            Self::Cline => ("cline", "--id", &["--tui"]),
+            Self::Gemini => ("gemini", "--resume", &[]),
+        }
+    }
+
+    /// Flag or subcommand that forks a session, for CLIs with a verified
+    /// external fork.
+    pub fn fork_flag(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("--fork-session"),
+            Self::Codex => Some("fork"),
+            Self::OpenCode => Some("--fork"),
+            Self::Antigravity | Self::Cline | Self::Gemini => None,
+        }
+    }
+
     pub fn home_variables(self) -> &'static [&'static str] {
         match self {
             Self::Claude => &["HOME", "CLAUDE_CONFIG_DIR"],
@@ -223,55 +247,60 @@ pub struct HistorySession {
 impl HistorySession {
     /// Only validated native IDs can become terminal input; transcript text never can.
     pub fn resume_command(&self) -> io::Result<String> {
-        if self.agent == SessionAgent::OpenCode {
-            if !self.id.starts_with("ses_")
-                || self.id.len() > 128
-                || self.id.len() <= 4
-                || !self
-                    .id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            {
-                return Err(invalid("Invalid OpenCode session ID"));
+        let id = match self.agent {
+            SessionAgent::OpenCode => {
+                if !self.id.starts_with("ses_")
+                    || self.id.len() > 128
+                    || self.id.len() <= 4
+                    || !self
+                        .id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                {
+                    return Err(invalid("Invalid OpenCode session ID"));
+                }
+                self.id.clone()
             }
-            return Ok(format!("opencode --session {}", self.id));
-        }
-        if self.agent == SessionAgent::Cline {
             // Cline CLI session IDs are `<millis>_<suffix>`, not UUIDs and not
             // `conv_…` conversation ids. Keep the identifier conservative so it
             // can never inject shell input through the resumed terminal.
-            if !valid_cline_resume_id(&self.id) {
-                return Err(invalid("Invalid Cline session ID"));
+            SessionAgent::Cline => {
+                if !valid_cline_resume_id(&self.id) {
+                    return Err(invalid("Invalid Cline session ID"));
+                }
+                self.id.clone()
             }
-            return Ok(format!("cline --id {} --tui", self.id));
-        }
-        let id = uuid::Uuid::parse_str(&self.id)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid session ID"))?;
-        Ok(match self.agent {
-            SessionAgent::Claude => format!("claude --resume {id}"),
-            SessionAgent::Codex => format!("codex resume {id}"),
-            SessionAgent::Antigravity => format!("agy --conversation {id}"),
-            SessionAgent::Gemini => format!("gemini --resume {id}"),
-            SessionAgent::Cline | SessionAgent::OpenCode => unreachable!(),
-        })
+            _ => uuid::Uuid::parse_str(&self.id)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid session ID"))?
+                .to_string(),
+        };
+        let (command, flag, suffix) = self.agent.resume_parts();
+        Ok([command, flag, &id]
+            .into_iter()
+            .chain(suffix.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" "))
     }
 
     /// Explicit source selection only. Interactive-only branching is not safe to
     /// send into the source pane, so unsupported providers remain disabled.
     pub fn fork_command(&self) -> io::Result<String> {
         let resume = self.resume_command()?;
-        match self.agent {
-            SessionAgent::Claude => Ok(format!("{resume} --fork-session")),
-            SessionAgent::Codex => Ok(format!(
-                "codex fork {}",
-                uuid::Uuid::parse_str(&self.id).map_err(io::Error::other)?
-            )),
-            SessionAgent::OpenCode => Ok(format!("{resume} --fork")),
-            _ => Err(io::Error::new(
+        let Some(fork) = self.agent.fork_flag() else {
+            return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "This agent does not expose a verified external fork command",
-            )),
-        }
+            ));
+        };
+        Ok(if self.agent == SessionAgent::Codex {
+            // `codex fork <id>` is a subcommand, not a flag on resume.
+            format!(
+                "codex {fork} {}",
+                uuid::Uuid::parse_str(&self.id).map_err(io::Error::other)?
+            )
+        } else {
+            format!("{resume} {fork}")
+        })
     }
 
     /// Read only an explicit native fork field. Parent/subagent IDs and copied

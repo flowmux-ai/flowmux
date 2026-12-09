@@ -126,14 +126,8 @@ fn cached_probe_agent(agent: SessionAgent, home: &SessionHome) -> Capabilities {
 
 fn probe_agent(agent: SessionAgent, home: &SessionHome) -> Capabilities {
     use std::process::{Command, Stdio};
-    let (command, resume, fork) = match agent {
-        SessionAgent::Claude => ("claude --help", "--resume", Some("--fork-session")),
-        SessionAgent::Codex => ("codex --help", "resume", Some("fork")),
-        SessionAgent::OpenCode => ("opencode --help", "--session", Some("--fork")),
-        SessionAgent::Antigravity => ("agy --help", "--conversation", None),
-        SessionAgent::Gemini => ("gemini --help", "--resume", None),
-        SessionAgent::Cline => ("cline --help", "--id", None),
-    };
+    let (command, resume, _) = agent.resume_parts();
+    let fork = agent.fork_flag();
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     // Use a file so a verbose helper cannot fill a pipe and deadlock before wait.
     let Ok(output) = tempfile::tempfile() else {
@@ -152,7 +146,7 @@ fn probe_agent(agent: SessionAgent, home: &SessionHome) -> Capabilities {
         .map(|(key, value)| shell_quote(&format!("{key}={value}")))
         .collect::<Vec<_>>()
         .join(" ");
-    let command = format!("exec /usr/bin/env {environment} {command}");
+    let command = format!("exec /usr/bin/env {environment} {command} --help");
     cmd.args(["-lc", &command])
         .stdin(Stdio::null())
         .stdout(stdout)
