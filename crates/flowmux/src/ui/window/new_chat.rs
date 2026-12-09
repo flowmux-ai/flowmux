@@ -64,11 +64,8 @@ impl DirectoryCatalogs {
                     slot.probed = Some(now);
                     slot.last = result.as_ref().ok().map(|catalog| (now, catalog.clone()));
                 }
-                let failed = result.is_err();
                 updates.send_replace(Some(result));
-                if failed {
-                    return;
-                }
+                return;
             }
         });
         receiver
@@ -97,6 +94,16 @@ impl WindowController {
         since: Instant,
     ) {
         for provider in Provider::ALL {
+            if let Some(directory) = directory {
+                if !self
+                    .chat_catalogs
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|current| Rc::ptr_eq(current, directory))
+                {
+                    return;
+                }
+            }
             if Some(provider) == selected
                 || !self.chat_availability.supports(runtime, provider).await
             {
@@ -363,7 +370,7 @@ impl WindowController {
         };
         let setup = async {
             let mut previous_path = path.text();
-            'reload: loop {
+            let chosen = 'reload: loop {
                 clear_options(&options);
                 start.set_sensitive(false);
                 loading.start();
@@ -419,30 +426,26 @@ impl WindowController {
                 tokio::pin!(warm);
                 let mut refreshed = updates.borrow().is_some();
                 let mut warmed = false;
-                let mut failed = false;
                 loop {
                     tokio::select! {
                         biased;
                         _ = changes.recv() => continue 'reload,
                         answer = &mut response => {
-                            if answer == Ok(true) {
-                                if let Some(fields) = fields {
-                                    let agent = provider.name().to_string();
-                                    let chat = match destination {
-                                        ChatDestination::Pane(pane) if self.pane_in_visible_workspace(pane) => {
-                                            self.add_chat_surface(pane, agent, directory, None).await
-                                        }
-                                        ChatDestination::Pane(_) => None,
-                                        ChatDestination::NewWorkspace => self.add_chat_workspace(agent, directory).await,
-                                    };
-                                    if let Some(chat) = chat {
-                                        chat.connect_started((*fields.catalog).clone(), fields.settings());
-                                    }
-                                }
-                            }
-                            return;
+                            let choice = if answer == Ok(true) {
+                                fields.map(|fields| {
+                                    (
+                                        provider,
+                                        directory,
+                                        (*fields.catalog).clone(),
+                                        fields.settings(),
+                                    )
+                                })
+                            } else {
+                                None
+                            };
+                            break 'reload choice;
                         }
-                        update = updates.changed(), if !failed => {
+                        update = updates.changed(), if !refreshed => {
                             loading.stop();
                             refreshed = true;
                             let update = update.ok().and_then(|_| updates.borrow_and_update().clone());
@@ -454,18 +457,33 @@ impl WindowController {
                                     }
                                 }
                                 error => {
-                                    fields = None;
-                                    clear_options(&options);
-                                    start.set_sensitive(false);
-                                    status.set_label(&error.and_then(Result::err).unwrap_or_else(|| setup_error(None)));
-                                    status.set_visible(true);
+                                    if fields.is_none() {
+                                        clear_options(&options);
+                                        start.set_sensitive(false);
+                                        status.set_label(&error.and_then(Result::err).unwrap_or_else(|| setup_error(None)));
+                                        status.set_visible(true);
+                                    }
                                     retry.set_visible(true);
-                                    failed = true;
                                 }
                             }
                         }
                         () = &mut warm, if !warmed && refreshed => warmed = true,
                     }
+                }
+            };
+            if let Some((provider, directory, catalog, settings)) = chosen {
+                let agent = provider.name().to_string();
+                let chat = match destination {
+                    ChatDestination::Pane(pane) if self.pane_in_visible_workspace(pane) => {
+                        self.add_chat_surface(pane, agent, directory, None).await
+                    }
+                    ChatDestination::Pane(_) => None,
+                    ChatDestination::NewWorkspace => {
+                        self.add_chat_workspace(agent, directory).await
+                    }
+                };
+                if let Some(chat) = chat {
+                    chat.connect_started(catalog, settings);
                 }
             }
         };

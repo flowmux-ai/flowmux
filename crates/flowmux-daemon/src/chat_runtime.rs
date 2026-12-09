@@ -368,6 +368,15 @@ const MAX_DETAIL: usize = 32 * 1024;
 /// A whole message, which replaces the pieces that streamed before it and so must keep as much.
 const MAX_ANSWER: usize = 1024 * 1024;
 
+/// ACP `session/new` and `session/load` cold-start language servers, MCP servers,
+/// extensions, and network auth, so they need a longer deadline than fast metadata RPCs.
+fn rpc_timeout(method: &str) -> Duration {
+    match method {
+        "session/new" | "session/load" => Duration::from_secs(60),
+        _ => Duration::from_secs(20),
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct LaunchOptions {
     legacy_gemini_acp: bool,
@@ -602,16 +611,13 @@ impl Wire {
     async fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
         let session_id = params["sessionId"].as_str().map(str::to_owned);
         let id = self.request(method, params).await?;
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(rpc_timeout(method), async {
             while let Some(frame) = self.read_frame().await? {
                 if frame["id"].as_u64() == Some(id) && frame["method"].is_null() {
                     if matches!(method, "session/new" | "session/load")
                         && frame["error"]["code"] == -32000
                     {
-                        bail!(
-                            "Sign in to {} in a terminal before starting a chat.",
-                            self.provider.name()
-                        );
+                        bail!("{}", acp_auth_error(self.provider, &frame["error"]));
                     }
                     return response(&frame);
                 }
@@ -1007,6 +1013,14 @@ async fn run(
         emit(events, Event::Session(session.key.clone())).await?;
     }
     emit(events, Event::Ready(session.catalog.clone())).await?;
+    if chat.is_none() {
+        // Catalog probes only need the initial Ready event; shut down the agent
+        // gracefully so it does not linger or overlap with a newly started chat.
+        tokio::spawn(async move {
+            wire.shutdown().await;
+        });
+        return Ok(());
+    }
     if let Some(window) = session.context_window {
         let used = session.context_used;
         emit(events, Event::Usage { used, window }).await?;
@@ -1387,6 +1401,27 @@ const SKIP: &str = "Skip";
 
 async fn emit(events: &Sender<Event>, event: Event) -> Result<()> {
     events.send(event).await.map_err(|_| anyhow!("Chat closed"))
+}
+
+fn acp_auth_error(provider: Provider, error: &Value) -> String {
+    let message = error["message"].as_str().unwrap_or("").trim();
+    let generic = message.is_empty()
+        || matches!(
+            message.to_ascii_lowercase().as_str(),
+            "authentication required"
+                | "not authenticated"
+                | "unauthenticated"
+                | "unauthorized"
+                | "auth required"
+        );
+    if generic {
+        format!(
+            "Sign in to {} in a terminal before starting a chat.",
+            provider.name()
+        )
+    } else {
+        clip(message, 2048)
+    }
 }
 
 fn response(frame: &Value) -> Result<Value> {
@@ -2601,6 +2636,31 @@ for line in sys.stdin:
         assert!(!browser_log.exists());
     }
 
+    #[test]
+    fn acp_auth_error_preserves_specific_messages_and_rewrites_generic_auth_errors() {
+        assert_eq!(
+            acp_auth_error(
+                Provider::Gemini,
+                &json!({"code": -32000, "message": "Authentication required"})
+            ),
+            "Sign in to Gemini in a terminal before starting a chat."
+        );
+        assert_eq!(
+            acp_auth_error(Provider::Gemini, &json!({"code": -32000})),
+            "Sign in to Gemini in a terminal before starting a chat."
+        );
+        assert_eq!(
+            acp_auth_error(
+                Provider::Gemini,
+                &json!({
+                    "code": -32000,
+                    "message": "This account requires setting the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID env var."
+                })
+            ),
+            "This account requires setting the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID env var."
+        );
+    }
+
     #[tokio::test]
     async fn cline_reports_command_errors_and_a_requested_stop() {
         let dir = tempfile::tempdir().unwrap();
@@ -3136,5 +3196,68 @@ for line in sys.stdin:
         .await;
         assert!(answer.to_uppercase().contains("MANGO"), "{answer}");
         let _ = input.send(Input::End).await;
+    }
+
+    #[test]
+    fn session_setup_rpcs_get_longer_timeout() {
+        assert_eq!(rpc_timeout("session/new"), Duration::from_secs(60));
+        assert_eq!(rpc_timeout("session/load"), Duration::from_secs(60));
+        assert_eq!(rpc_timeout("initialize"), Duration::from_secs(20));
+        assert_eq!(rpc_timeout("session/set_model"), Duration::from_secs(20));
+    }
+
+    #[tokio::test]
+    async fn catalog_probe_shuts_down_agent_cleanly_after_ready() {
+        let directory = tempfile::tempdir().unwrap();
+        let exit_marker = directory.path().join("clean-exit");
+        let program = script(
+            directory.path(),
+            &format!(
+                r#"#!/usr/bin/env python3
+import json, pathlib, sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        result = {{"protocolVersion": 1}}
+    elif method == "session/new":
+        result = {{"sessionId": "probe", "models": {{"availableModels": [{{"modelId": "m1", "name": "M1"}}]}}}}
+    else:
+        continue
+    print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": result}}), flush=True)
+
+pathlib.Path({exit_marker:?}).write_text("eof\n")
+"#
+            ),
+        );
+        let events = probe_catalog(
+            &tokio::runtime::Handle::current(),
+            Provider::Antigravity,
+            program,
+            directory.path().into(),
+            Vec::new(),
+        );
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("probe emits Ready")
+            .unwrap();
+        match event {
+            Event::Ready(catalog) => {
+                assert_eq!(catalog.models.choices.len(), 1);
+                assert_eq!(catalog.models.choices[0].id, "m1");
+            }
+            other => panic!("expected Ready, got {other:?}"),
+        }
+        // The probe channel closes right after Ready rather than keeping the agent alive.
+        assert!(tokio::time::timeout(Duration::from_secs(3), events.recv())
+            .await
+            .expect("probe channel closes")
+            .is_err());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !exit_marker.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(std::fs::read_to_string(&exit_marker).unwrap(), "eof\n");
     }
 }
