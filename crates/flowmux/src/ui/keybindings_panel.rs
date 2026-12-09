@@ -328,7 +328,7 @@ fn present_capture_overlay(anchor: &gtk::Button, entry: gtk::Entry) {
                 dialog.close();
                 return glib::Propagation::Stop;
             }
-            let mods = state & default_mod_mask();
+            let mods = state & crate::keybindings::accelerator_mod_mask();
             let accel = gtk::accelerator_name(keyval, mods);
             let accel = accel.to_string();
             if !accel.is_empty() && gtk::accelerator_parse(&accel).is_some() {
@@ -382,21 +382,6 @@ fn current_accels_for(overrides: &KeybindingOverrides, action: ActionId) -> Vec<
                 .map(|s| (*s).to_string())
                 .collect()
         })
-}
-
-/// Modifier subset that flowmux accepts in user shortcuts. GTK4 dropped
-/// the `DEFAULT_MOD_MASK` constant exposed by gtk3-rs, so the mask is
-/// built explicitly from the same five primary modifier bits a normal
-/// keyboard shortcut needs (Shift/Ctrl/Alt/Super/Meta). Lock and Mode
-/// switch bits are dropped so caps-lock or NumLock state cannot leak
-/// into the recorded accel.
-fn default_mod_mask() -> gtk::gdk::ModifierType {
-    use gtk::gdk::ModifierType;
-    ModifierType::SHIFT_MASK
-        | ModifierType::CONTROL_MASK
-        | ModifierType::ALT_MASK
-        | ModifierType::SUPER_MASK
-        | ModifierType::META_MASK
 }
 
 /// Pure-modifier keyvals — pressing only Ctrl/Shift/Alt/Super on the

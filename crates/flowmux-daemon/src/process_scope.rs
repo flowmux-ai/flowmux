@@ -69,7 +69,7 @@ async fn probe_at(enabled: bool, address: Option<&str>) -> ScopeIsolation {
         if !enabled {
             return Err("disabled by process_isolation = off".into());
         }
-        if std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists() {
+        if flowmux_config::paths::is_flatpak_sandbox() {
             return Err("Flatpak sandbox".into());
         }
         if !Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {

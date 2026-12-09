@@ -8,10 +8,12 @@
 use crate::theme::ResolvedTheme;
 use crate::ui::browser_pane::BrowserPane;
 use crate::ui::editor_pane::{EditorPane, EditorPaneAction};
-use crate::ui::ghostty_pane::{is_flatpak_sandbox, GhosttyPane};
+use crate::ui::ghostty_pane::GhosttyPane;
 use crate::ui::pane_terminal::{PaneCallbacks, PaneTerminal, TabDropCommand};
 use adw::prelude::BreakpointBinExt;
 use flowmux_config::keybindings::ActionId;
+use flowmux_config::paths::is_flatpak_sandbox;
+use flowmux_core::ssh::shell_quote;
 use flowmux_core::{
     terminal_tab_title_for_cwd, EditorFileState, Pane, PaneContent, PaneId, PaneSurface,
     SplitDirection, Surface, SurfaceId, SurfaceKind, TerminalScrollback, Workspace, WorkspaceId,
@@ -5136,10 +5138,6 @@ fn resumed_agent_shell_argv(shell: &str, command: &str) -> Vec<String> {
         shell_quote(shell)
     );
     vec![shell.into(), "-lic".into(), shell_command]
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn scrollback_to_restore(

@@ -901,9 +901,9 @@ impl GhosttyPane {
         // surprising behaviour is a bare cursor move.
         install_shift_arrow_cursor_move(&term);
 
-        let smart_page_enabled = terminal_capture_key_controllers_enabled(env_flag_enabled(
-            "FLOWMUX_ENABLE_VTE_CAPTURE_KEYS",
-        ));
+        // Legacy opt-in: VTE's native key handling is the default.
+        let smart_page_enabled =
+            crate::platform::env_flag_enabled("FLOWMUX_ENABLE_VTE_CAPTURE_KEYS");
         if smart_page_enabled {
             install_smart_page_keys(&term);
         }
@@ -2693,25 +2693,6 @@ fn install_enter_preedit_commit_ordering(term: &vte::Terminal) {
     term.add_controller(controller);
 }
 
-fn terminal_capture_key_controllers_enabled(enable_env_enabled: bool) -> bool {
-    enable_env_enabled
-}
-
-fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
-        .ok()
-        .as_deref()
-        .is_some_and(env_flag_value_enabled)
-}
-
-fn env_flag_value_enabled(value: &str) -> bool {
-    let value = value.trim();
-    value == "1"
-        || value.eq_ignore_ascii_case("true")
-        || value.eq_ignore_ascii_case("yes")
-        || value.eq_ignore_ascii_case("on")
-}
-
 /// Pastes dropped text, such as a selection dragged out of a chat, like a clipboard paste.
 /// Only copy drops are taken; tab and file moves inside Flowmux stay with their own targets.
 fn install_text_drop(term: &vte::Terminal) {
@@ -3083,17 +3064,17 @@ fn flatpak_ibus_bypass_bytes(keyval: gtk::gdk::Key) -> Option<&'static [u8]> {
 fn should_install_ibus_nav_workaround(
     disable_env_present: bool,
     enable_env_present: bool,
-    flatpak_info_exists: bool,
+    in_flatpak: bool,
     running_under_wsl: bool,
 ) -> bool {
-    !disable_env_present && (flatpak_info_exists || running_under_wsl || enable_env_present)
+    !disable_env_present && (in_flatpak || running_under_wsl || enable_env_present)
 }
 
 fn install_ibus_nav_workaround(term: &vte::Terminal, smart_page_enabled: bool) {
     if !should_install_ibus_nav_workaround(
         std::env::var_os("FLOWMUX_NO_IBUS_NAV_WORKAROUND").is_some(),
-        env_flag_enabled("FLOWMUX_ENABLE_IBUS_NAV_WORKAROUND"),
-        std::path::Path::new("/.flatpak-info").exists(),
+        crate::platform::env_flag_enabled("FLOWMUX_ENABLE_IBUS_NAV_WORKAROUND"),
+        flowmux_config::paths::is_flatpak_sandbox(),
         crate::platform::running_under_wsl(),
     ) {
         return;
@@ -3247,7 +3228,7 @@ fn install_ibus_nav_workaround(term: &vte::Terminal, smart_page_enabled: bool) {
 /// manifest's finish-args so `flatpak-spawn` can reach the session
 /// helper.
 pub(super) fn default_shell_argv() -> Vec<String> {
-    if is_flatpak_sandbox() {
+    if flowmux_config::paths::is_flatpak_sandbox() {
         vec![
             "flatpak-spawn".into(),
             "--host".into(),
@@ -3488,14 +3469,6 @@ fn macos_terminal_path_from(home: Option<PathBuf>, inherited: Option<&str>) -> O
 fn dedup_path_entries(entries: &mut Vec<PathBuf>) {
     let mut seen = std::collections::HashSet::new();
     entries.retain(|path| seen.insert(path.clone()));
-}
-
-/// Detect whether the current process is running inside a Flatpak
-/// sandbox. Flatpak sets `FLATPAK_ID` for sandboxed apps and writes a
-/// `/.flatpak-info` file at the sandbox root; either is sufficient
-/// proof.
-pub(crate) fn is_flatpak_sandbox() -> bool {
-    std::env::var_os("FLATPAK_ID").is_some() || std::path::Path::new("/.flatpak-info").exists()
 }
 
 /// Inline Python program that runs on the *host* via `flatpak-spawn
@@ -4847,12 +4820,6 @@ mod tests {
     }
 
     #[test]
-    fn vte_capture_key_controllers_are_legacy_opt_in() {
-        assert!(!terminal_capture_key_controllers_enabled(false));
-        assert!(terminal_capture_key_controllers_enabled(true));
-    }
-
-    #[test]
     fn scrollbar_range_is_hidden_when_adjustment_is_one_page() {
         assert!(!adjustment_has_scrollable_range(0.0, 1.0, 1.0));
         assert!(!adjustment_has_scrollable_range(0.0, 24.0, 24.0));
@@ -4864,22 +4831,6 @@ mod tests {
         assert!(adjustment_has_scrollable_range(0.0, 25.0, 24.0));
         assert!(adjustment_has_scrollable_range(10.0, 35.0, 24.0));
         assert!(adjustment_has_scrollable_range(0.0, 2.0, 0.0));
-    }
-
-    #[test]
-    fn enable_env_flags_require_truthy_values() {
-        for value in ["1", "true", "TRUE", "yes", "on", " On "] {
-            assert!(
-                env_flag_value_enabled(value),
-                "{value:?} should enable the legacy path"
-            );
-        }
-        for value in ["", "0", "false", "no", "off", "disabled"] {
-            assert!(
-                !env_flag_value_enabled(value),
-                "{value:?} should keep the native VTE IM path"
-            );
-        }
     }
 
     #[test]

@@ -292,6 +292,31 @@ pub enum FocusDir {
     Down,
 }
 
+impl FocusDir {
+    /// Direction of a plain Alt+arrow (or Alt+Back/Forward) press, which
+    /// moves focus from a side panel back to the panes.
+    pub fn from_plain_alt_key(key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> Option<Self> {
+        use gtk::gdk::{Key, ModifierType};
+        let plain_alt = state.contains(ModifierType::ALT_MASK)
+            && !state.intersects(
+                ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK | ModifierType::SUPER_MASK,
+            );
+        if !plain_alt {
+            None
+        } else if key == Key::Left || key == Key::Back {
+            Some(Self::Left)
+        } else if key == Key::Right || key == Key::Forward {
+            Some(Self::Right)
+        } else if key == Key::Up {
+            Some(Self::Up)
+        } else if key == Key::Down {
+            Some(Self::Down)
+        } else {
+            None
+        }
+    }
+}
+
 /// Direction for tab-list cyclic navigation.
 #[derive(Debug, Clone, Copy)]
 pub enum WsNav {
@@ -1388,5 +1413,32 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn plain_alt_arrows_map_to_focus_directions() {
+        use gtk::gdk::{Key, ModifierType};
+        let alt = ModifierType::ALT_MASK;
+        assert_eq!(
+            FocusDir::from_plain_alt_key(Key::Back, alt),
+            Some(FocusDir::Left)
+        );
+        assert_eq!(
+            FocusDir::from_plain_alt_key(Key::Forward, alt),
+            Some(FocusDir::Right)
+        );
+        assert_eq!(
+            FocusDir::from_plain_alt_key(Key::Down, alt),
+            Some(FocusDir::Down)
+        );
+        assert_eq!(FocusDir::from_plain_alt_key(Key::a, alt), None);
+        assert_eq!(
+            FocusDir::from_plain_alt_key(Key::Up, ModifierType::empty()),
+            None
+        );
+        assert_eq!(
+            FocusDir::from_plain_alt_key(Key::Up, alt | ModifierType::SHIFT_MASK),
+            None
+        );
     }
 }

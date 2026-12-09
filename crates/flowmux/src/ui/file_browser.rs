@@ -956,19 +956,11 @@ impl FileBrowserPanel {
             return glib::Propagation::Stop;
         }
 
-        let plain_alt = state.contains(gdk::ModifierType::ALT_MASK)
-            && !state.intersects(
-                gdk::ModifierType::CONTROL_MASK
-                    | gdk::ModifierType::SHIFT_MASK
-                    | gdk::ModifierType::SUPER_MASK,
-            );
-        if plain_alt {
-            if let Some(dir) = key_to_focus_dir(keyval) {
-                if let Some(cb) = self.on_focus_out.borrow().as_ref() {
-                    cb(dir);
-                }
-                return glib::Propagation::Stop;
+        if let Some(dir) = FocusDir::from_plain_alt_key(keyval, state) {
+            if let Some(cb) = self.on_focus_out.borrow().as_ref() {
+                cb(dir);
             }
+            return glib::Propagation::Stop;
         }
 
         if state.contains(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)
@@ -2636,20 +2628,6 @@ fn markdown_viewer_binary() -> PathBuf {
     }
 
     PathBuf::from("flowmux-md-viewer")
-}
-
-fn key_to_focus_dir(key: gdk::Key) -> Option<FocusDir> {
-    if key == gdk::Key::Left || key == gdk::Key::Back {
-        Some(FocusDir::Left)
-    } else if key == gdk::Key::Right || key == gdk::Key::Forward {
-        Some(FocusDir::Right)
-    } else if key == gdk::Key::Up {
-        Some(FocusDir::Up)
-    } else if key == gdk::Key::Down {
-        Some(FocusDir::Down)
-    } else {
-        None
-    }
 }
 
 fn path_is_or_under(path: &Path, parent: &Path) -> bool {

@@ -961,7 +961,11 @@ fn action_accel_matches_key_event(
         .any(|(accel_key, accel_modifiers)| accel_key == keyval && accel_modifiers == modifiers)
 }
 
-fn accelerator_mod_mask() -> gtk::gdk::ModifierType {
+/// Modifier subset that Flowmux accepts in shortcuts: Shift, Ctrl, Alt,
+/// Super and Meta. Lock and Mode switch bits are dropped so Caps Lock or
+/// NumLock state cannot leak into a recorded or matched accel.
+/// `gtk::accelerator_get_default_mod_mask()` would also admit Hyper.
+pub(crate) fn accelerator_mod_mask() -> gtk::gdk::ModifierType {
     use gtk::gdk::ModifierType;
     ModifierType::SHIFT_MASK
         | ModifierType::CONTROL_MASK

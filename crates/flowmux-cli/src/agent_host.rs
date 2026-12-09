@@ -255,7 +255,7 @@ async fn start_host(socket: &Path) -> anyhow::Result<HostClient> {
     {
         #[cfg(target_os = "linux")]
         anyhow::ensure!(
-            std::env::var_os("FLATPAK_ID").is_none() && !Path::new("/.flatpak-info").exists(),
+            !flowmux_config::paths::is_flatpak_sandbox(),
             "Independent Agent Host startup is not available inside Flatpak yet"
         );
         let daemon = flowmux_terminal::find_flowmux_daemon()

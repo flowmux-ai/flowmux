@@ -89,7 +89,7 @@ fn viewer_argv(dir: &Path) -> Option<Vec<OsString>> {
         wsl_disabled,
         windows_path.flatten(),
         wsl_explorer_program(),
-        in_flatpak_sandbox(),
+        flowmux_config::paths::is_flatpak_sandbox(),
     );
     if argv.is_none() && running_under_wsl && !wsl_disabled {
         tracing::warn!(
@@ -159,12 +159,6 @@ fn wsl_explorer_program() -> OsString {
     } else {
         OsString::from("explorer.exe")
     }
-}
-
-/// True when this process is running inside a Flatpak sandbox. Matches
-/// the detection that `flowmux-cli` and the terminal pane already use.
-fn in_flatpak_sandbox() -> bool {
-    Path::new("/.flatpak-info").exists() || std::env::var_os("FLATPAK_ID").is_some()
 }
 
 #[cfg(test)]

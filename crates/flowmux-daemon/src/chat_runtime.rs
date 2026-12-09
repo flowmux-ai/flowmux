@@ -1573,10 +1573,7 @@ fn clip(value: &str, max: usize) -> String {
     if value.len() <= max {
         return value.into();
     }
-    let mut end = max;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = value.floor_char_boundary(max);
     format!("{}\n… (truncated)", &value[..end])
 }
 

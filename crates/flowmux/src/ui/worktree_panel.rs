@@ -560,19 +560,11 @@ fn dispatch_key(
         }
         return glib::Propagation::Stop;
     }
-    let plain_alt = state.contains(gdk::ModifierType::ALT_MASK)
-        && !state.intersects(
-            gdk::ModifierType::CONTROL_MASK
-                | gdk::ModifierType::SHIFT_MASK
-                | gdk::ModifierType::SUPER_MASK,
-        );
-    if plain_alt {
-        if let Some(direction) = key_to_focus_dir(key) {
-            if let Some(callback) = on_focus_out.borrow().as_ref() {
-                callback(direction);
-            }
-            return glib::Propagation::Stop;
+    if let Some(direction) = FocusDir::from_plain_alt_key(key, state) {
+        if let Some(callback) = on_focus_out.borrow().as_ref() {
+            callback(direction);
         }
+        return glib::Propagation::Stop;
     }
     if state.intersects(
         gdk::ModifierType::ALT_MASK
@@ -675,20 +667,6 @@ fn badge_labels(info: &WorktreeInfo) -> Vec<String> {
         None => labels.push("Status unavailable".into()),
     }
     labels
-}
-
-fn key_to_focus_dir(key: gdk::Key) -> Option<FocusDir> {
-    if key == gdk::Key::Left || key == gdk::Key::Back {
-        Some(FocusDir::Left)
-    } else if key == gdk::Key::Right || key == gdk::Key::Forward {
-        Some(FocusDir::Right)
-    } else if key == gdk::Key::Up {
-        Some(FocusDir::Up)
-    } else if key == gdk::Key::Down {
-        Some(FocusDir::Down)
-    } else {
-        None
-    }
 }
 
 #[cfg(all(test, not(target_os = "macos")))]

@@ -21,6 +21,7 @@
 //! serialized file behind.
 
 use crate::session_history::{SessionAgent, SessionLaunchContext};
+use flowmux_core::ssh::shell_quote;
 use flowmux_core::SurfaceId;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -167,10 +168,6 @@ impl SavedAgentSession {
             exe = shell_quote(executable),
         ))
     }
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// File-backed store under `$XDG_DATA_HOME/flowmux/agent-sessions/`.

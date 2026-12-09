@@ -1613,10 +1613,7 @@ impl Transcript {
                 row.text.clear();
             }
             if row.text.len() < TEXT_LIMIT {
-                let mut len = text.len().min(TEXT_LIMIT - row.text.len());
-                while !text.is_char_boundary(len) {
-                    len -= 1;
-                }
+                let len = text.floor_char_boundary(TEXT_LIMIT - row.text.len());
                 row.text.push_str(&text[..len]);
                 if len < text.len() {
                     row.text.push_str(TRUNCATED);

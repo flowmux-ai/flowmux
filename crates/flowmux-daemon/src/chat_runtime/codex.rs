@@ -605,10 +605,7 @@ pub(super) async fn frame(
             let (output, shown) = turn.output.entry(id.into()).or_default();
             output.push_str(str_at(params, "delta"));
             if output.len() > LIVE_OUTPUT * 2 {
-                let mut cut = output.len() - LIVE_OUTPUT;
-                while !output.is_char_boundary(cut) {
-                    cut += 1;
-                }
+                let cut = output.ceil_char_boundary(output.len() - LIVE_OUTPUT);
                 output.drain(..cut);
             }
             // A chatty command shows a few times a second, not once a line.

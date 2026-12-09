@@ -29,10 +29,7 @@ pub fn bound_terminal_scrollback(text: &str) -> String {
     if text.len() <= TERMINAL_SCROLLBACK_MAX_BYTES {
         return text.to_string();
     }
-    let mut start = text.len() - TERMINAL_SCROLLBACK_MAX_BYTES;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = text.ceil_char_boundary(text.len() - TERMINAL_SCROLLBACK_MAX_BYTES);
     text[start..].to_string()
 }
 

@@ -1749,10 +1749,7 @@ impl Transfer {
                 "invalid terminal frame offset".into(),
             ));
         }
-        let mut end = (offset + FRAME_CHUNK).min(self.data.len());
-        while !self.data.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = self.data.floor_char_boundary(offset + FRAME_CHUNK);
         Ok(TerminalFrame {
             sequence: self.sequence,
             snapshot: self.snapshot,
