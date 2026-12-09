@@ -2030,28 +2030,17 @@ fn website_data_store(
     }
 }
 
-fn sync_native_view_frame(web_view: &WKWebView, placeholder: &gtk::Widget) {
+/// The native content view of `placeholder`'s window and the frame `placeholder` covers in it.
+/// `None` while the placeholder is unmapped or its window has no native view yet.
+pub(crate) fn native_frame_for_placeholder(
+    placeholder: &gtk::Widget,
+) -> Option<(Retained<NSView>, NSRect)> {
     if !placeholder.is_mapped() {
-        web_view.as_super().setHidden(true);
-        return;
+        return None;
     }
-
-    let Some(root) = placeholder.root() else {
-        web_view.as_super().setHidden(true);
-        return;
-    };
-    let Ok(window) = root.downcast::<gtk::Window>() else {
-        web_view.as_super().setHidden(true);
-        return;
-    };
-    let Some(content_view) = native_content_view(&window) else {
-        web_view.as_super().setHidden(true);
-        return;
-    };
-    let Some(bounds) = placeholder.compute_bounds(&window) else {
-        web_view.as_super().setHidden(true);
-        return;
-    };
+    let window = placeholder.root()?.downcast::<gtk::Window>().ok()?;
+    let content_view = native_content_view(&window)?;
+    let bounds = placeholder.compute_bounds(&window)?;
 
     let width = f64::from(bounds.width()).max(1.0);
     let height = f64::from(bounds.height()).max(1.0);
@@ -2063,6 +2052,14 @@ fn sync_native_view_frame(web_view: &WKWebView, placeholder: &gtk::Widget) {
         content_bounds.size.height - f64::from(bounds.y()) - height
     };
     let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+    Some((content_view, frame))
+}
+
+fn sync_native_view_frame(web_view: &WKWebView, placeholder: &gtk::Widget) {
+    let Some((content_view, frame)) = native_frame_for_placeholder(placeholder) else {
+        web_view.as_super().setHidden(true);
+        return;
+    };
     let view = web_view.as_super();
     // The inspector's own docking controls can resize this view again.
     if view.frame() != frame {

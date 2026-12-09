@@ -11,7 +11,7 @@ use flowmux_editor::{
     EditorAppearance, EditorAssetServer, EditorNativeEditAction, HostMessage, ProtocolError,
 };
 use gtk::gio;
-use gtk::glib::{self, translate::ToGlibPtr};
+use gtk::glib;
 use gtk::prelude::*;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
@@ -19,7 +19,7 @@ use objc2::{
     define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
 };
 use objc2_app_kit::{
-    NSPasteboard, NSPasteboardTypeString, NSResponder, NSView, NSWindow, NSWindowOrderingMode,
+    NSPasteboard, NSPasteboardTypeString, NSResponder, NSView, NSWindowOrderingMode,
 };
 use objc2_foundation::{
     NSError, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURLRequest, NSURL,
@@ -32,7 +32,6 @@ use objc2_web_kit::{
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -61,10 +60,6 @@ enum EditorKeyAction {
     Find,
     Undo,
     Redo,
-}
-
-unsafe extern "C" {
-    fn gdk_macos_surface_get_native_window(surface: *mut gtk::gdk::ffi::GdkSurface) -> *mut c_void;
 }
 
 #[derive(Clone)]
@@ -884,37 +879,13 @@ fn load_uri_native(web_view: &WKWebView, url: &str) {
 
 fn sync_native_view_frame(native: &NativeEditorView, placeholder: &gtk::Widget) {
     let web_view = &native.web_view;
-    if !placeholder.is_mapped() {
-        web_view.as_super().setHidden(true);
-        return;
-    }
-    let Some(root) = placeholder.root() else {
-        web_view.as_super().setHidden(true);
-        return;
-    };
-    let Ok(window) = root.downcast::<gtk::Window>() else {
+    let Some((content_view, frame)) =
+        crate::ui::browser_pane::native_frame_for_placeholder(placeholder)
+    else {
         web_view.as_super().setHidden(true);
         return;
     };
-    let Some(content_view) = native_content_view(&window) else {
-        web_view.as_super().setHidden(true);
-        return;
-    };
-    let Some(bounds) = placeholder.compute_bounds(&window) else {
-        web_view.as_super().setHidden(true);
-        return;
-    };
-
-    let width = f64::from(bounds.width()).max(1.0);
-    let height = f64::from(bounds.height()).max(1.0);
-    let content_bounds = content_view.bounds();
-    let x = f64::from(bounds.x());
-    let y = if content_view.isFlipped() {
-        f64::from(bounds.y())
-    } else {
-        content_bounds.size.height - f64::from(bounds.y()) - height
-    };
-    let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+    let (width, height) = (frame.size.width, frame.size.height);
     let view = web_view.as_super();
     view.setFrame(frame);
     let current_superview = unsafe { view.superview() };
@@ -942,16 +913,6 @@ fn sync_native_view_frame(native: &NativeEditorView, placeholder: &gtk::Widget) 
         return;
     }
     view.setHidden(false);
-}
-
-fn native_content_view(window: &gtk::Window) -> Option<Retained<NSView>> {
-    let surface = window.surface()?;
-    let surface_ptr = surface.to_glib_none().0;
-    let ns_window = unsafe { gdk_macos_surface_get_native_window(surface_ptr) };
-    if ns_window.is_null() {
-        return None;
-    }
-    unsafe { (&*(ns_window as *mut NSWindow)).contentView() }
 }
 
 fn native_view_has_focus(web_view: &WKWebView) -> bool {
