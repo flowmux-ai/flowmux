@@ -30,219 +30,104 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Every action that flowmux exposes as a user-rebindable shortcut.
-///
-/// The string form (`as_str`) is the wire key used in `options.json` and
-/// also the bare action name registered on the `ApplicationWindow` under
-/// the `win` group. The two MUST stay in sync — `defaults()` and the
-/// install routine both rely on the same mapping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ActionId {
-    SplitRight,
-    SplitDown,
-    FocusLeft,
-    FocusRight,
-    FocusUp,
-    FocusDown,
-    CloseSurface,
-    QuitApp,
-    NextSurface,
-    PrevSurface,
-    NextWorkspace,
-    PrevWorkspace,
-    Workspace1,
-    Workspace2,
-    Workspace3,
-    Workspace4,
-    Workspace5,
-    Workspace6,
-    Workspace7,
-    Workspace8,
-    Copy,
-    Paste,
-    NewSurface,
-    NewBrowserSurface,
-    NewWorkspace,
-    NewWindow,
-    CommandPalette,
-    TerminalSearch,
-    SearchAllTerminals,
-    TogglePaneZoom,
+/// Declares every action once, in [`ActionId::all`] order: variant, wire
+/// name and options-dialog label.
+macro_rules! actions {
+    ($($(#[$doc:meta])* $id:ident = $wire:literal, $label:literal;)*) => {
+        /// Every action that flowmux exposes as a user-rebindable shortcut.
+        ///
+        /// The string form (`as_str`) is the wire key used in `options.json` and
+        /// also the bare action name registered on the `ApplicationWindow` under
+        /// the `win` group.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum ActionId {
+            $($(#[$doc])* $id,)*
+        }
+
+        impl ActionId {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$id => $wire,)*
+                }
+            }
+
+            /// Human-readable label for the options dialog.
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(Self::$id => $label,)*
+                }
+            }
+
+            /// Ordered list of every action. The dialog and the install step
+            /// iterate this slice; a new action needs an entry in `actions!`
+            /// and in `DEFAULTS`.
+            pub fn all() -> &'static [ActionId] {
+                &[$(Self::$id,)*]
+            }
+        }
+    };
+}
+
+actions! {
+    SplitRight = "split-right", "Split pane right";
+    SplitDown = "split-down", "Split pane down";
+    FocusLeft = "focus-left", "Focus pane left";
+    FocusRight = "focus-right", "Focus pane right";
+    FocusUp = "focus-up", "Focus pane up";
+    FocusDown = "focus-down", "Focus pane down";
+    CloseSurface = "close-surface", "Close tab";
+    QuitApp = "quit-app", "Quit flowmux";
+    NextSurface = "next-surface", "Next tab in pane";
+    PrevSurface = "prev-surface", "Previous tab in pane";
+    NextWorkspace = "next-workspace", "Next workspace";
+    PrevWorkspace = "prev-workspace", "Previous workspace";
+    Workspace1 = "workspace-1", "Go to workspace 1";
+    Workspace2 = "workspace-2", "Go to workspace 2";
+    Workspace3 = "workspace-3", "Go to workspace 3";
+    Workspace4 = "workspace-4", "Go to workspace 4";
+    Workspace5 = "workspace-5", "Go to workspace 5";
+    Workspace6 = "workspace-6", "Go to workspace 6";
+    Workspace7 = "workspace-7", "Go to workspace 7";
+    Workspace8 = "workspace-8", "Go to workspace 8";
+    Copy = "copy", "Copy selection";
+    Paste = "paste", "Paste clipboard";
+    NewSurface = "new-surface", "New terminal tab";
+    NewBrowserSurface = "new-browser-surface", "New browser tab";
+    NewWorkspace = "new-workspace", "New workspace";
+    NewWindow = "new-window", "New window";
+    CommandPalette = "command-palette", "Command palette";
+    TerminalSearch = "terminal-search", "Find in terminal or page";
+    SearchAllTerminals = "search-all-terminals", "Search all terminals";
+    TogglePaneZoom = "toggle-pane-zoom", "Toggle pane zoom";
     /// Toggle the full-window workspace overview.
-    ToggleWorkspaceOverview,
+    ToggleWorkspaceOverview = "toggle-workspace-overview", "Toggle workspace overview";
     /// Copy the focused pane's current working directory to the system
     /// clipboard and surface a toast confirming what was copied.
-    CopyPanePath,
+    CopyPanePath = "copy-pane-path", "Copy focused pane path";
     /// Toggle the Git worktree panel for the focused pane.
-    ToggleWorktreePanel,
+    ToggleWorktreePanel = "toggle-worktree-panel", "Toggle worktree panel";
     /// Toggle the file browser for the focused pane.
-    ToggleFileBrowser,
+    ToggleFileBrowser = "toggle-file-browser", "Toggle file browser";
     /// Toggle the AI usage popover in the side-panel footer.
-    ToggleUsagePopover,
+    ToggleUsagePopover = "toggle-usage-popover", "Toggle AI usage";
     /// Toggle the agent session history panel.
-    ToggleSessionPanel,
+    ToggleSessionPanel = "toggle-session-panel", "Toggle agent sessions";
     /// Toggle the active workspace's Session Flow.
-    ToggleSessionFlow,
-    OpenDiffReview,
+    ToggleSessionFlow = "toggle-session-flow", "Toggle Session Flow";
+    OpenDiffReview = "open-diff-review", "Toggle Code Review";
     /// Open tig in a new tab in the focused pane.
-    OpenTig,
+    OpenTig = "open-tig", "Open tig";
+    // New actions go last. GTK fires the first registered action for a
+    // duplicated accel, so existing overrides keep their chord.
     /// Open the rename dialog for the active workspace.
-    RenameActiveWorkspace,
+    RenameActiveWorkspace = "rename-active-workspace", "Rename workspace";
     /// Toggle the AgentOffice view.
-    ToggleAgentOffice,
+    ToggleAgentOffice = "toggle-agent-office", "Toggle AgentOffice";
     /// Open the Add Chat dialog for the focused pane.
-    NewChatSurface,
+    NewChatSurface = "new-chat-surface", "New chat tab";
 }
 
 impl ActionId {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::SplitRight => "split-right",
-            Self::SplitDown => "split-down",
-            Self::FocusLeft => "focus-left",
-            Self::FocusRight => "focus-right",
-            Self::FocusUp => "focus-up",
-            Self::FocusDown => "focus-down",
-            Self::CloseSurface => "close-surface",
-            Self::QuitApp => "quit-app",
-            Self::NextSurface => "next-surface",
-            Self::PrevSurface => "prev-surface",
-            Self::NextWorkspace => "next-workspace",
-            Self::PrevWorkspace => "prev-workspace",
-            Self::Workspace1 => "workspace-1",
-            Self::Workspace2 => "workspace-2",
-            Self::Workspace3 => "workspace-3",
-            Self::Workspace4 => "workspace-4",
-            Self::Workspace5 => "workspace-5",
-            Self::Workspace6 => "workspace-6",
-            Self::Workspace7 => "workspace-7",
-            Self::Workspace8 => "workspace-8",
-            Self::Copy => "copy",
-            Self::Paste => "paste",
-            Self::NewSurface => "new-surface",
-            Self::NewBrowserSurface => "new-browser-surface",
-            Self::NewWorkspace => "new-workspace",
-            Self::NewWindow => "new-window",
-            Self::CommandPalette => "command-palette",
-            Self::TerminalSearch => "terminal-search",
-            Self::SearchAllTerminals => "search-all-terminals",
-            Self::TogglePaneZoom => "toggle-pane-zoom",
-            Self::ToggleWorkspaceOverview => "toggle-workspace-overview",
-            Self::CopyPanePath => "copy-pane-path",
-            Self::ToggleWorktreePanel => "toggle-worktree-panel",
-            Self::ToggleFileBrowser => "toggle-file-browser",
-            Self::ToggleUsagePopover => "toggle-usage-popover",
-            Self::ToggleSessionPanel => "toggle-session-panel",
-            Self::ToggleSessionFlow => "toggle-session-flow",
-            Self::OpenDiffReview => "open-diff-review",
-            Self::OpenTig => "open-tig",
-            Self::RenameActiveWorkspace => "rename-active-workspace",
-            Self::ToggleAgentOffice => "toggle-agent-office",
-            Self::NewChatSurface => "new-chat-surface",
-        }
-    }
-
-    /// Human-readable label for the options dialog.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::SplitRight => "Split pane right",
-            Self::SplitDown => "Split pane down",
-            Self::FocusLeft => "Focus pane left",
-            Self::FocusRight => "Focus pane right",
-            Self::FocusUp => "Focus pane up",
-            Self::FocusDown => "Focus pane down",
-            Self::CloseSurface => "Close tab",
-            Self::QuitApp => "Quit flowmux",
-            Self::NextSurface => "Next tab in pane",
-            Self::PrevSurface => "Previous tab in pane",
-            Self::NextWorkspace => "Next workspace",
-            Self::PrevWorkspace => "Previous workspace",
-            Self::Workspace1 => "Go to workspace 1",
-            Self::Workspace2 => "Go to workspace 2",
-            Self::Workspace3 => "Go to workspace 3",
-            Self::Workspace4 => "Go to workspace 4",
-            Self::Workspace5 => "Go to workspace 5",
-            Self::Workspace6 => "Go to workspace 6",
-            Self::Workspace7 => "Go to workspace 7",
-            Self::Workspace8 => "Go to workspace 8",
-            Self::Copy => "Copy selection",
-            Self::Paste => "Paste clipboard",
-            Self::NewSurface => "New terminal tab",
-            Self::NewBrowserSurface => "New browser tab",
-            Self::NewWorkspace => "New workspace",
-            Self::NewWindow => "New window",
-            Self::CommandPalette => "Command palette",
-            Self::TerminalSearch => "Find in terminal or page",
-            Self::SearchAllTerminals => "Search all terminals",
-            Self::TogglePaneZoom => "Toggle pane zoom",
-            Self::ToggleWorkspaceOverview => "Toggle workspace overview",
-            Self::CopyPanePath => "Copy focused pane path",
-            Self::ToggleWorktreePanel => "Toggle worktree panel",
-            Self::ToggleFileBrowser => "Toggle file browser",
-            Self::ToggleUsagePopover => "Toggle AI usage",
-            Self::ToggleSessionPanel => "Toggle agent sessions",
-            Self::ToggleSessionFlow => "Toggle Session Flow",
-            Self::OpenDiffReview => "Toggle Code Review",
-            Self::OpenTig => "Open tig",
-            Self::RenameActiveWorkspace => "Rename workspace",
-            Self::ToggleAgentOffice => "Toggle AgentOffice",
-            Self::NewChatSurface => "New chat tab",
-        }
-    }
-
-    /// Ordered list of every editable action. The dialog and the
-    /// install step iterate this slice instead of pattern-matching on
-    /// each variant so a new action only needs entries here, in
-    /// [`Self::as_str`], in [`Self::label`], and in `DEFAULTS`.
-    pub fn all() -> &'static [ActionId] {
-        &[
-            Self::SplitRight,
-            Self::SplitDown,
-            Self::FocusLeft,
-            Self::FocusRight,
-            Self::FocusUp,
-            Self::FocusDown,
-            Self::CloseSurface,
-            Self::QuitApp,
-            Self::NextSurface,
-            Self::PrevSurface,
-            Self::NextWorkspace,
-            Self::PrevWorkspace,
-            Self::Workspace1,
-            Self::Workspace2,
-            Self::Workspace3,
-            Self::Workspace4,
-            Self::Workspace5,
-            Self::Workspace6,
-            Self::Workspace7,
-            Self::Workspace8,
-            Self::Copy,
-            Self::Paste,
-            Self::NewSurface,
-            Self::NewBrowserSurface,
-            Self::NewWorkspace,
-            Self::NewWindow,
-            Self::CommandPalette,
-            Self::TerminalSearch,
-            Self::SearchAllTerminals,
-            Self::TogglePaneZoom,
-            Self::ToggleWorkspaceOverview,
-            Self::CopyPanePath,
-            Self::ToggleWorktreePanel,
-            Self::ToggleFileBrowser,
-            Self::ToggleUsagePopover,
-            Self::ToggleSessionPanel,
-            Self::ToggleSessionFlow,
-            Self::OpenDiffReview,
-            Self::OpenTig,
-            // New defaults go last. GTK fires the first registered action
-            // for a duplicated accel, so existing overrides keep their chord.
-            Self::RenameActiveWorkspace,
-            Self::ToggleAgentOffice,
-            Self::NewChatSurface,
-        ]
-    }
-
     pub fn from_wire(s: &str) -> Option<ActionId> {
         Self::all().iter().copied().find(|a| a.as_str() == s)
     }
