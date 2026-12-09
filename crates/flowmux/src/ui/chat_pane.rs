@@ -1564,7 +1564,7 @@ impl ChatPane {
     fn flush_draft(&self) {
         if let Some(save) = self.ui.draft_save.take() {
             save.remove();
-            self.ui.save_draft();
+            self.ui.save_draft_sync();
         }
     }
 
@@ -2572,10 +2572,10 @@ impl ChatUi {
 
     /// Keeps the unsent draft and the queue across restarts. A queued message being edited,
     /// or a recalled prompt, holds the composer in place of the draft, which is saved instead.
-    fn save_draft(&self) {
+    fn build_draft(&self) -> Option<drafts::Draft> {
         // Until the saved draft is read, the empty composer is not the draft.
         if self.loading_history.get() {
-            return;
+            return None;
         }
         let draft = if let Some(edit) = self.queue_edit.borrow().as_ref() {
             edit.draft.clone()
@@ -2594,15 +2594,24 @@ impl ChatUi {
                 external: entry.external,
             })
             .collect();
-        drafts::save(
-            self.history_id,
-            &drafts::Draft {
-                text: draft.text,
-                pastes: draft.pastes,
-                queue,
-                ..drafts::Draft::default()
-            },
-        );
+        Some(drafts::Draft {
+            text: draft.text,
+            pastes: draft.pastes,
+            queue,
+            ..drafts::Draft::default()
+        })
+    }
+
+    fn save_draft(&self) {
+        if let Some(draft) = self.build_draft() {
+            drafts::save_async(self.history_id, &draft);
+        }
+    }
+
+    fn save_draft_sync(&self) {
+        if let Some(draft) = self.build_draft() {
+            drafts::save(self.history_id, &draft);
+        }
     }
 
     /// Puts `text` at the caret: a mention within the line, anything longer on lines of its own.

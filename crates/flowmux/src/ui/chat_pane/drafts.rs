@@ -58,11 +58,89 @@ pub(super) fn load(chat: SurfaceId) -> Option<Draft> {
     read(&path(chat)?)
 }
 
-/// Saves `draft`, or removes the saved one when it is empty.
+struct SaveRequest {
+    path: PathBuf,
+    payload: Option<Vec<u8>>,
+    ack: Option<std::sync::mpsc::SyncSender<()>>,
+}
+
+static SAVE_WORKER: std::sync::LazyLock<std::sync::mpsc::Sender<SaveRequest>> =
+    std::sync::LazyLock::new(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<SaveRequest>();
+        let _ = std::thread::Builder::new()
+            .name("flowmux-draft-save".into())
+            .spawn(move || {
+                while let Ok(request) = rx.recv() {
+                    if let Err(error) = apply_write(&request.path, request.payload.as_deref()) {
+                        tracing::warn!(%error, "unable to save the chat draft");
+                    }
+                    if let Some(ack) = request.ack {
+                        let _ = ack.send(());
+                    }
+                }
+            });
+        tx
+    });
+
+fn prepare_payload(draft: &Draft) -> std::io::Result<Option<Vec<u8>>> {
+    if draft.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(serde_json::to_vec(draft)?))
+    }
+}
+
+fn apply_write(path: &Path, payload: Option<&[u8]>) -> std::io::Result<()> {
+    match payload {
+        None => match std::fs::remove_file(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        },
+        Some(bytes) => write_private(path, bytes),
+    }
+}
+
+/// Saves `draft` synchronously, serialized after any queued async saves for ordering.
 pub(super) fn save(chat: SurfaceId, draft: &Draft) {
     let Some(path) = path(chat) else { return };
-    if let Err(error) = write(&path, draft) {
+    let payload = match prepare_payload(draft) {
+        Ok(payload) => payload,
+        Err(error) => {
+            tracing::warn!(%error, "unable to serialize the chat draft");
+            return;
+        }
+    };
+    let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+    if SAVE_WORKER
+        .send(SaveRequest {
+            path: path.clone(),
+            payload: payload.clone(),
+            ack: Some(ack_tx),
+        })
+        .is_ok()
+    {
+        let _ = ack_rx.recv();
+    } else if let Err(error) = apply_write(&path, payload.as_deref()) {
         tracing::warn!(%error, "unable to save the chat draft");
+    }
+}
+
+/// Saves `draft` on the background draft worker so typing never blocks the GTK main thread.
+pub(super) fn save_async(chat: SurfaceId, draft: &Draft) {
+    let Some(path) = path(chat) else { return };
+    let payload = match prepare_payload(draft) {
+        Ok(payload) => payload,
+        Err(error) => {
+            tracing::warn!(%error, "unable to serialize the chat draft");
+            return;
+        }
+    };
+    if let Err(error) = SAVE_WORKER.send(SaveRequest {
+        path,
+        payload,
+        ack: None,
+    }) {
+        tracing::warn!(%error, "unable to queue chat draft save");
     }
 }
 
@@ -90,14 +168,9 @@ fn read(path: &Path) -> Option<Draft> {
     Some(draft)
 }
 
+#[cfg(test)]
 fn write(path: &Path, draft: &Draft) -> std::io::Result<()> {
-    if draft.is_empty() {
-        return match std::fs::remove_file(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            result => result,
-        };
-    }
-    write_private(path, &serde_json::to_vec(draft)?)
+    apply_write(path, prepare_payload(draft)?.as_deref())
 }
 
 /// Replaces `path` with `bytes`, readable only by this user.

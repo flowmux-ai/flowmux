@@ -12,10 +12,22 @@ unsafe extern "C" {
 
 /// Release reclaimable glibc arena pages after transient GTK allocation bursts.
 /// Long-lived allocations can otherwise keep RSS above the live allocation size.
+/// Run off the GTK main thread so arena traversal does not stall UI input.
 #[cfg(target_env = "gnu")]
 pub(super) fn install_heap_trim() {
-    glib::timeout_add_seconds_local(60, || {
-        unsafe { libc::malloc_trim(0) };
+    let in_flight = Rc::new(Cell::new(false));
+    glib::timeout_add_seconds_local(60, move || {
+        if in_flight.replace(true) {
+            return glib::ControlFlow::Continue;
+        }
+        let in_flight = in_flight.clone();
+        glib::spawn_future_local(async move {
+            let _ = gtk::gio::spawn_blocking(|| {
+                unsafe { libc::malloc_trim(0) };
+            })
+            .await;
+            in_flight.set(false);
+        });
         glib::ControlFlow::Continue
     });
 }
@@ -154,22 +166,41 @@ impl WindowController {
                     .copied()
                     .collect();
                 for surface in surfaces {
-                    let snapshot = controller
+                    let raw = controller
                         .pane_registry
                         .borrow()
                         .terminals
                         .get(&surface)
                         .and_then(|terminal| {
                             terminal
-                                .dirty_scrollback_snapshot()
-                                .map(|snapshot| (terminal.id(), snapshot))
+                                .take_dirty_scrollback_html()
+                                .map(|html| (terminal.id(), html))
                         });
-                    if let Some((pane, snapshot)) = snapshot {
-                        let _ = controller
-                            .store
-                            .update_surface_scrollback(pane, surface, snapshot)
-                            .await;
-                        glib::timeout_future(Duration::from_millis(1)).await;
+                    if let Some((pane, html)) = raw {
+                        let parsed = gtk::gio::spawn_blocking(move || {
+                            crate::ui::ghostty_pane::GhosttyPane::parse_scrollback_html(&html)
+                        })
+                        .await;
+                        let snapshot = match parsed {
+                            Ok(Ok(snapshot)) => Some(snapshot),
+                            Ok(Err(error)) => {
+                                tracing::warn!(%error, "failed to parse VTE styled scrollback; falling back");
+                                controller
+                                    .pane_registry
+                                    .borrow()
+                                    .terminals
+                                    .get(&surface)
+                                    .and_then(|terminal| terminal.scrollback_snapshot())
+                            }
+                            Err(_) => None,
+                        };
+                        if let Some(snapshot) = snapshot {
+                            let _ = controller
+                                .store
+                                .update_surface_scrollback(pane, surface, snapshot)
+                                .await;
+                            glib::timeout_future(Duration::from_millis(1)).await;
+                        }
                     }
                 }
             }

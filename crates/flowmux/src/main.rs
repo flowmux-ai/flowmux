@@ -632,7 +632,9 @@ fn needs_x11_workaround(
 fn install_webkit_dmabuf_workaround() {
     let dmabuf_overridden =
         std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some_and(|value| !value.is_empty());
-    if dmabuf_overridden {
+    let renderer_overridden =
+        std::env::var_os("GSK_RENDERER").is_some_and(|value| !value.is_empty());
+    if dmabuf_overridden && renderer_overridden {
         return;
     }
     if let Err(error) = gtk::init() {
@@ -643,20 +645,31 @@ fn install_webkit_dmabuf_workaround() {
         return;
     };
     let gl_error = display.prepare_gl().err();
-    if should_disable_webkit_dmabuf(dmabuf_overridden, gl_error.is_none()) {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-        if let Some(error) = gl_error {
-            tracing::warn!(
-                %error,
-                "GTK GL initialization failed; disabling WebKit DMA-BUF renderer"
-            );
+    if let Some(error) = gl_error {
+        if should_disable_webkit_dmabuf(dmabuf_overridden, false) {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         }
+        // When GL initialization fails, GTK otherwise retries NGL and GL on every
+        // newly realized popup surface (tooltips, menus, completion popovers),
+        // stalling the UI thread on repeated failing EGL/GLX probes.
+        if should_set_gl_fallback_renderer(renderer_overridden, false) {
+            std::env::set_var("GSK_RENDERER", "vulkan");
+        }
+        tracing::warn!(
+            %error,
+            "GTK GL initialization failed; disabling WebKit DMA-BUF renderer and skipping GL GSK fallback"
+        );
     }
 }
 
 #[cfg(target_os = "linux")]
 fn should_disable_webkit_dmabuf(dmabuf_overridden: bool, gl_ready: bool) -> bool {
     !dmabuf_overridden && !gl_ready
+}
+
+#[cfg(target_os = "linux")]
+fn should_set_gl_fallback_renderer(renderer_overridden: bool, gl_ready: bool) -> bool {
+    !renderer_overridden && !gl_ready
 }
 
 /// Cairo's partial redraws on macOS can briefly lose unchanged terminal text
@@ -1057,6 +1070,10 @@ mod tests {
         assert!(!should_disable_webkit_dmabuf(false, true));
         assert!(!should_disable_webkit_dmabuf(true, false));
         assert!(!should_disable_webkit_dmabuf(true, true));
+        assert!(should_set_gl_fallback_renderer(false, false));
+        assert!(!should_set_gl_fallback_renderer(false, true));
+        assert!(!should_set_gl_fallback_renderer(true, false));
+        assert!(!should_set_gl_fallback_renderer(true, true));
     }
 
     #[test]

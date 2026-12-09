@@ -1481,7 +1481,7 @@ impl GhosttyPane {
 
     /// Styled terminal history for persistence. VTE exposes cell attributes
     /// only through its HTML format; `read-screen` continues to use plain text.
-    pub fn scrollback_snapshot(&self) -> Option<TerminalScrollback> {
+    fn extract_scrollback_html(&self) -> Option<(String, i64, i64)> {
         let (lower, last) = self.output_search_range();
         let mut first = last;
         let html = if self.terminal_alternate_screen.get() {
@@ -1511,6 +1511,11 @@ impl GhosttyPane {
             html.push_str("</pre>");
             html
         };
+        Some((html, first, last))
+    }
+
+    pub fn scrollback_snapshot(&self) -> Option<TerminalScrollback> {
+        let (html, first, last) = self.extract_scrollback_html()?;
         match snapshot_from_vte_html(&html) {
             Ok(snapshot) => Some(snapshot),
             Err(error) => {
@@ -1527,19 +1532,25 @@ impl GhosttyPane {
         }
     }
 
-    /// Extract the terminal buffer only after VTE reported a content change.
-    /// A failed extraction restores the dirty flag so the next cycle retries.
-    pub fn dirty_scrollback_snapshot(&self) -> Option<TerminalScrollback> {
+    /// Extracts raw VTE HTML on the GTK main thread when dirty so HTML parsing can
+    /// run off the UI thread.
+    pub fn take_dirty_scrollback_html(&self) -> Option<String> {
         if !self.scrollback_dirty.replace(false) {
             return None;
         }
-        let snapshot = self.scrollback_snapshot();
-        if snapshot.is_none() {
+        let html = self.extract_scrollback_html().map(|(html, _, _)| html);
+        if html.is_none() {
             self.scrollback_dirty.set(true);
         }
-        snapshot
+        html
     }
 
+    pub fn parse_scrollback_html(html: &str) -> Result<TerminalScrollback, String> {
+        snapshot_from_vte_html(html)
+    }
+
+    /// Extract the terminal buffer only after VTE reported a content change.
+    /// A failed extraction restores the dirty flag so the next cycle retries.
     pub fn add_controller(&self, controller: impl IsA<gtk::EventController>) {
         self.widget.add_controller(controller);
     }
