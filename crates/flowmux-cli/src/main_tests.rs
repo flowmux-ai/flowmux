@@ -1224,12 +1224,13 @@ fn browser_hyphenated_aliases_still_work() {
     assert!(matches!(req, Request::BrowserClick { target, .. } if target == "e3"));
 }
 
-/// Serialize every test that reads/writes FLOWMUX_PANE_ID — cargo
+/// Serialize every test that reads/writes the FLOWMUX_* pane routing
+/// variables, including the hooks.rs tests — cargo
 /// runs tests in parallel within a single binary, and they share
 /// process-global env. Without this lock, a `set_var` from one
 /// test races a `remove_var` from another and one of them sees
 /// the wrong value.
-fn flowmux_pane_env_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn flowmux_pane_env_lock() -> std::sync::MutexGuard<'static, ()> {
     use std::sync::{Mutex, OnceLock};
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))

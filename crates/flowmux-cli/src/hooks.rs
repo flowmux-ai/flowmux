@@ -1326,7 +1326,7 @@ mod tests {
 
     #[test]
     fn claude_activity_update_carries_messaging_environment() {
-        let _g = hook_env_lock();
+        let _g = crate::tests::flowmux_pane_env_lock();
         let previous_name = std::env::var_os("FLOWMUX_CLAUDE_SESSION_NAME");
         let previous_socket = std::env::var_os("CLAUDE_CODE_MESSAGING_SOCKET");
         std::env::set_var("FLOWMUX_CLAUDE_SESSION_NAME", "demo-1234-abcd");
@@ -1389,7 +1389,7 @@ mod tests {
 
     #[test]
     fn pid_from_env_parses_and_rejects_zero() {
-        let _g = hook_env_lock();
+        let _g = crate::tests::flowmux_pane_env_lock();
         let prev = std::env::var_os("FLOWMUX_AGENT_PID");
         std::env::set_var("FLOWMUX_AGENT_PID", " 4321 ");
         assert_eq!(pid_from_env_var(), Some(4321));
@@ -1412,7 +1412,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn pid_from_env_does_not_fallback_to_parent_for_followup_events() {
-        let _g = hook_env_lock();
+        let _g = crate::tests::flowmux_pane_env_lock();
         let prev_pid = std::env::var_os("FLOWMUX_AGENT_PID");
         let prev_surface = std::env::var_os("FLOWMUX_SURFACE_ID");
         std::env::remove_var("FLOWMUX_AGENT_PID");
@@ -2102,13 +2102,5 @@ mod tests {
                 ..
             }
         ));
-    }
-
-    fn hook_env_lock() -> std::sync::MutexGuard<'static, ()> {
-        use std::sync::{Mutex, OnceLock};
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
     }
 }
