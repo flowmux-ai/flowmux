@@ -118,12 +118,7 @@ impl Handler for DaemonHandler {
                         .await;
                     info!(%id, root = %root.display(), "workspace created");
                     // Best-effort enrichment.
-                    let store = self.store.clone();
-                    tokio::spawn(async move {
-                        if let Ok(Some(info)) = flowmux_vcs::inspect(&root).await {
-                            store.replace_git_info(id, Some(info)).await;
-                        }
-                    });
+                    self.store.spawn_git_refresh(id, root);
                     Response::WorkspaceCreated { id }
                 }
 

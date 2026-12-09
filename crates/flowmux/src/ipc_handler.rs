@@ -685,12 +685,7 @@ impl GuiHandler {
                     })
                     .await;
                 reply(result, RpcError::Internal, |id| {
-                    let store = self.inner.store().clone();
-                    tokio::spawn(async move {
-                        if let Ok(Some(info)) = flowmux_vcs::inspect(&root).await {
-                            store.replace_git_info(id, Some(info)).await;
-                        }
-                    });
+                    self.inner.store().spawn_git_refresh(id, root);
                     Response::WorkspaceCreated { id }
                 })
             }
@@ -703,11 +698,9 @@ impl GuiHandler {
                 let exists = self
                     .inner
                     .store()
-                    .snapshot()
+                    .get_workspace_without_scrollback(workspace)
                     .await
-                    .workspaces
-                    .iter()
-                    .any(|w| w.id == workspace);
+                    .is_some();
                 if exists {
                     match activate_workspace(&self.bridge, workspace).await {
                         Ok(()) => Response::Ok,
@@ -722,7 +715,13 @@ impl GuiHandler {
                 cwd,
                 shell,
             } => {
-                if self.inner.store().get_workspace(workspace).await.is_none() {
+                if self
+                    .inner
+                    .store()
+                    .get_workspace_without_scrollback(workspace)
+                    .await
+                    .is_none()
+                {
                     return Response::Error(RpcError::NotFound(workspace.to_string()));
                 }
                 let result = self

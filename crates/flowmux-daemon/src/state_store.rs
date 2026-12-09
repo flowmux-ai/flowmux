@@ -594,6 +594,16 @@ impl StateStore {
         (id, pane_id, tab_id)
     }
 
+    /// Inspect `root` in the background and record its Git info when it is a repository.
+    pub fn spawn_git_refresh(&self, workspace: WorkspaceId, root: std::path::PathBuf) {
+        let store = self.clone();
+        tokio::spawn(async move {
+            if let Ok(Some(info)) = flowmux_vcs::inspect(&root).await {
+                store.replace_git_info(workspace, Some(info)).await;
+            }
+        });
+    }
+
     pub async fn replace_git_info(
         &self,
         workspace: WorkspaceId,
