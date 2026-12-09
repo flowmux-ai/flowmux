@@ -1691,6 +1691,17 @@ impl StateStore {
         updated
     }
 
+    /// Set `pane`'s split ratio, or its parent split's when `pane` is a leaf.
+    /// Returns the split that now holds the ratio, or `None` for an unknown pane.
+    pub async fn resize_split(&self, pane: PaneId, ratio: f32) -> Option<PaneId> {
+        if self.set_pane_split_ratio(pane, ratio).await {
+            return Some(pane);
+        }
+        let split_id = self.parent_split_for_pane(pane).await?;
+        self.set_pane_split_ratio(split_id, ratio).await;
+        Some(split_id)
+    }
+
     pub async fn parent_split_for_pane(&self, pane: PaneId) -> Option<PaneId> {
         let s = self.inner.lock().await;
         for ws in &s.workspaces {

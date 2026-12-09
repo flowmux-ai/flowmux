@@ -179,7 +179,15 @@ impl Handler for DaemonHandler {
                 }
 
                 Request::PaneResize { pane, ratio } => {
-                    resize_pane_in_store(&self.store, pane, ratio).await
+                    if let Err(error) = check_split_ratio(ratio) {
+                        return Response::Error(error);
+                    }
+                    match self.store.resize_split(pane, ratio).await {
+                        Some(_) => Response::Ok,
+                        None => {
+                            Response::Error(RpcError::NotFound(format!("pane not found: {pane}")))
+                        }
+                    }
                 }
 
                 Request::TmuxCompat { args, cwd } => {
@@ -206,23 +214,6 @@ pub fn check_split_ratio(ratio: f32) -> Result<(), RpcError> {
             "ratio must be a finite value between 0 and 1".into(),
         ))
     }
-}
-
-async fn resize_pane_in_store(store: &StateStore, pane: PaneId, ratio: f32) -> Response {
-    if let Err(error) = check_split_ratio(ratio) {
-        return Response::Error(error);
-    }
-
-    if store.set_pane_split_ratio(pane, ratio).await {
-        return Response::Ok;
-    }
-
-    let Some(split_id) = store.parent_split_for_pane(pane).await else {
-        return Response::Error(RpcError::NotFound(format!("pane not found: {pane}")));
-    };
-
-    let _ = store.set_pane_split_ratio(split_id, ratio).await;
-    Response::Ok
 }
 
 #[cfg(test)]

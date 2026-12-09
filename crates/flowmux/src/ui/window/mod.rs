@@ -3247,21 +3247,13 @@ impl WindowController {
         }
     }
 
+    /// The IPC handler validates `ratio` before dispatching here.
     async fn resize_pane_ratio(&self, pane: PaneId, ratio: f32) -> Result<(), String> {
-        if !ratio.is_finite() || !(0.0..1.0).contains(&ratio) {
-            return Err("ratio must be a finite value between 0 and 1".into());
-        }
-
-        let split_id = if self.store.set_pane_split_ratio(pane, ratio).await {
-            pane
-        } else {
-            let Some(split_id) = self.store.parent_split_for_pane(pane).await else {
-                return Err(format!("pane not found: {pane}"));
-            };
-            let _ = self.store.set_pane_split_ratio(split_id, ratio).await;
-            split_id
-        };
-
+        let split_id = self
+            .store
+            .resize_split(pane, ratio)
+            .await
+            .ok_or_else(|| format!("pane not found: {pane}"))?;
         let _ = self
             .pane_registry
             .borrow()
