@@ -348,6 +348,18 @@ pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Like [`shell_quote`], but a word of only shell-safe characters stays as it is.
+pub fn shell_quote_if_needed(value: &str) -> String {
+    if !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b'=' | b':')
+        })
+    {
+        return value.to_string();
+    }
+    shell_quote(value)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SshWorkspaceConfig {
     pub target: SshTarget,
@@ -408,6 +420,23 @@ impl SshForwardSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_quote_if_needed_quotes_only_unsafe_words() {
+        for word in ["/usr/bin/flowmuxctl", "KEY=a.b-c_d:1"] {
+            assert_eq!(shell_quote_if_needed(word), word);
+        }
+        for (word, quoted) in [
+            ("", "''"),
+            ("a b", "'a b'"),
+            ("it's", "'it'\\''s'"),
+            ("$HOME", "'$HOME'"),
+            ("é", "'é'"),
+        ] {
+            assert_eq!(shell_quote_if_needed(word), quoted);
+            assert_eq!(shell_quote(word), quoted);
+        }
+    }
 
     #[test]
     fn ipv6_brackets_and_socket_paths_are_validated() {

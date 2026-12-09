@@ -2430,7 +2430,7 @@ fn opencode_spawn_argv(flowmux_bin: &str) -> Vec<String> {
 fn host_invocation_shell_command(flowmux_bin: &str) -> String {
     let argv = host_invocation_argv(flowmux_bin);
     argv.iter()
-        .map(|s| shell_quote(s))
+        .map(|s| flowmux_core::ssh::shell_quote_if_needed(s))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -2452,18 +2452,6 @@ fn host_invocation_argv(flowmux_bin: &str) -> Vec<String> {
     } else {
         vec![flowmux_bin.to_string()]
     }
-}
-
-/// Quote a POSIX shell word when needed, escaping embedded single quotes.
-fn shell_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '=' | ':'))
-    {
-        return s.to_string();
-    }
-    let escaped = s.replace('\'', r"'\''");
-    format!("'{escaped}'")
 }
 
 fn install_opencode(flowmux_bin: &str) -> Result<HookInstallReport> {

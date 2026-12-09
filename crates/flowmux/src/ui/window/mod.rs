@@ -25,6 +25,7 @@ use crate::ui::workspace_view::{
 use crate::ui::worktree_panel::WorktreePanel;
 use adw::prelude::*;
 use flowmux_config::cmux_json::{CmuxJson, CommandTarget, CustomCommand};
+use flowmux_core::ssh::shell_quote_if_needed as shell_quote;
 use flowmux_core::{
     AgentNotificationVisualFlags, Pane, PaneContent, PaneId, PlacementStrategy, SplitDirection,
     SurfaceId, SurfaceKind, Workspace, WorkspaceAgentBlock, WorkspaceId,
@@ -275,17 +276,6 @@ fn active_surface_from_workspace(ws: &Workspace, pane: PaneId) -> Option<Surface
     ws.surfaces
         .iter()
         .find_map(|surface_root| surface_root.root_pane.active_surface_id(pane))
-}
-
-fn shell_quote(arg: &str) -> String {
-    if !arg.is_empty()
-        && arg
-            .bytes()
-            .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'/' | b':' | b'='))
-    {
-        return arg.to_string();
-    }
-    format!("'{}'", arg.replace('\'', "'\\''"))
 }
 
 fn forget_saved_agent_sessions(surfaces: &[SurfaceId]) {
