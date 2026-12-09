@@ -3397,19 +3397,12 @@ mod tests {
             .report_agent_status_with_visibility(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "claude".into(),
-                    status: None,
-                    activity: None,
-                    pid: None,
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
-                    message: None,
                     custom_status: Some("Ready".into()),
                     session_id: Some("session".into()),
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
                 true,
             )

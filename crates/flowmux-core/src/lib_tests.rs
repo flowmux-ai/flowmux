@@ -1746,19 +1746,13 @@ fn agent_presence_ignores_stale_seq() {
     presence.seq = Some(20);
     let applied = presence.apply_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "codex".into(),
             status: Some(AgentStatus::Idle),
             activity: Some(AgentActivity::Idle),
             pid: Some(7),
             source: Some("flowmux:hook".into()),
             seq: Some(19),
-            message: None,
-            custom_status: None,
-            session_id: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         true,
     );
@@ -1776,19 +1770,13 @@ fn repeated_session_start_does_not_regress_active_hook_lifecycle() {
 
     assert!(presence.apply_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "codex".into(),
             status: Some(AgentStatus::Unknown),
-            activity: None,
             pid: Some(7),
             source: Some("flowmux:hook".into()),
             seq: Some(21),
-            message: None,
             custom_status: Some("Ready".into()),
-            session_id: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         true,
     ));
@@ -1810,19 +1798,14 @@ fn native_session_start_resets_completed_same_session_to_ready() {
 
     assert!(presence.apply_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "codex".into(),
             status: Some(AgentStatus::Unknown),
-            activity: None,
             pid: Some(7),
             source: Some("flowmux:hook".into()),
             seq: Some(21),
-            message: None,
             custom_status: Some("Ready".into()),
             session_id: Some("session-1".into()),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         false,
     ));
@@ -1843,19 +1826,14 @@ fn native_session_start_resets_blocked_same_session_to_ready() {
 
     assert!(presence.apply_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "claude".into(),
             status: Some(AgentStatus::Unknown),
-            activity: None,
             pid: Some(7),
             source: Some("flowmux:hook".into()),
             seq: Some(21),
-            message: None,
             custom_status: Some("Ready".into()),
             session_id: Some("session-1".into()),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         false,
     ));
@@ -1874,19 +1852,11 @@ fn apply_report_screen_scan_keeps_proc_owned_identity() {
     presence.source = Some(AGENT_SOURCE_PROC.to_string());
     let applied = presence.apply_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "cline".into(),
             status: Some(AgentStatus::Working),
             activity: Some(AgentActivity::Running),
-            pid: None,
             source: Some("flowmux:screen".into()),
-            seq: None,
-            message: None,
-            custom_status: None,
-            session_id: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         true,
     );
@@ -1909,19 +1879,12 @@ fn working_to_idle_in_hidden_surface_becomes_done_until_seen() {
     presence.seq = Some(1);
     let applied = presence.apply_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "claude".into(),
             status: Some(AgentStatus::Idle),
             activity: Some(AgentActivity::Idle),
-            pid: None,
             source: Some("flowmux:hook".into()),
             seq: Some(2),
-            message: None,
-            custom_status: None,
-            session_id: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         false,
     );
@@ -1938,19 +1901,13 @@ fn hidden_blocked_attention_survives_acknowledgement_until_resolved() {
     let surface_id = surface.id;
     surface.agent = AgentPresence::from_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "codex".into(),
             status: Some(AgentStatus::Blocked),
             activity: Some(AgentActivity::NeedsInput),
-            pid: None,
             source: Some("flowmux:hook".into()),
             seq: Some(1),
             message: Some("approval needed".into()),
-            custom_status: None,
-            session_id: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         false,
     );
@@ -2163,19 +2120,13 @@ fn live_attention_counts_agents_without_resolving_or_double_counting_waits() {
 fn initial_idle_agent_report_in_hidden_surface_stays_idle() {
     let presence = AgentPresence::from_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "cline".into(),
             status: Some(AgentStatus::Idle),
             activity: Some(AgentActivity::Idle),
             pid: Some(42),
             source: Some("flowmux:hook".into()),
             seq: Some(1),
-            message: None,
-            custom_status: None,
-            session_id: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         false,
     )
@@ -2196,19 +2147,12 @@ fn agent_presence_replaces_transient_message_metadata() {
 
     let applied = presence.apply_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "claude".into(),
             status: Some(AgentStatus::Working),
             activity: Some(AgentActivity::Running),
-            pid: None,
             source: Some("flowmux:hook".into()),
             seq: Some(2),
-            message: None,
-            custom_status: None,
-            session_id: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         true,
     );
@@ -2229,19 +2173,12 @@ fn agent_presence_keeps_messaging_metadata_until_the_session_changes() {
 
     assert!(presence.apply_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "claude".into(),
             status: Some(AgentStatus::Working),
             activity: Some(AgentActivity::Running),
             pid: Some(10),
             source: Some("flowmux:hook".into()),
-            seq: None,
-            message: None,
-            custom_status: None,
-            session_id: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         true,
     ));
@@ -2249,19 +2186,13 @@ fn agent_presence_keeps_messaging_metadata_until_the_session_changes() {
 
     assert!(presence.apply_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "claude".into(),
             status: Some(AgentStatus::Idle),
             activity: Some(AgentActivity::Idle),
             pid: Some(10),
             source: Some("flowmux:hook".into()),
-            seq: None,
-            message: None,
-            custom_status: None,
             session_id: Some("session-2".into()),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         true,
     ));
@@ -2273,19 +2204,12 @@ fn agent_presence_keeps_messaging_metadata_until_the_session_changes() {
     presence.messaging_socket = Some("/tmp/claude-2.sock".into());
     assert!(presence.apply_report(
         AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "claude".into(),
             status: Some(AgentStatus::Idle),
             activity: Some(AgentActivity::Idle),
             pid: Some(11),
             source: Some("flowmux:hook".into()),
-            seq: None,
-            message: None,
-            custom_status: None,
-            session_id: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         },
         true,
     ));
@@ -2309,19 +2233,13 @@ fn hook_report_identity_wins_over_stale_surface_title() {
         pane.report_surface_agent(
             surface_id,
             AgentStatusReport {
-                turn_outcome: None,
-                pending_waits: None,
                 name: "codex".into(),
                 status: Some(AgentStatus::Idle),
                 activity: Some(AgentActivity::Idle),
-                pid: None,
                 source: Some("flowmux:hook".into()),
                 seq: Some(1),
-                message: None,
-                custom_status: None,
                 session_id: Some("ses-codex".into()),
-                session_name: None,
-                messaging_socket: None,
+                ..Default::default()
             },
             true,
         ),
@@ -3201,19 +3119,14 @@ fn codex_screen_completion_survives_tool_progress_but_not_a_new_turn() {
             pane.report_surface_agent(
                 surface_id,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "codex".into(),
                     status: Some(status),
-                    activity: None,
                     pid: Some(pid),
                     source: Some("flowmux:hook".into()),
                     seq: Some(2),
-                    message: None,
                     custom_status: Some(text.into()),
                     session_id: Some(session.into()),
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
                 visible,
             );

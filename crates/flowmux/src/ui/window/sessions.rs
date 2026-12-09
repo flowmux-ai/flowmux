@@ -1805,19 +1805,12 @@ mod tests {
                 .report_agent_status(
                     surface,
                     flowmux_core::AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "codex".into(),
                         status: Some(status),
-                        activity: None,
-                        pid: None,
                         source: Some("flowmux:hook".into()),
                         seq: Some(seq as u64 + 1),
-                        message: None,
-                        custom_status: None,
                         session_id: Some(session.id.clone()),
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                 )
                 .await;

@@ -937,7 +937,6 @@ impl<Owner: Copy + Eq + Hash> AgentLifecycleRuntime<Owner> {
         };
         let report = AgentStatusReport {
             name: agent,
-            status: None,
             activity: Some(activity),
             pid,
             source: Some("flowmux:hook".into()),
@@ -947,8 +946,7 @@ impl<Owner: Copy + Eq + Hash> AgentLifecycleRuntime<Owner> {
             pending_waits: Some(pending_waits),
             turn_outcome,
             session_id: Some(session_id.to_string()),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         };
         Some(LifecycleTransition {
             report: Some(report),
@@ -1022,10 +1020,8 @@ impl<Owner: Copy + Eq + Hash> AgentLifecycleRuntime<Owner> {
             runtime.boundary_seq.insert(wait_key.clone(), seq);
         }
         let report = AgentStatusReport {
-            pending_waits: None,
             turn_outcome: Some(pending.outcome),
             name: "codex".into(),
-            status: None,
             activity: Some(Idle),
             pid,
             source: Some("flowmux:hook".into()),
@@ -1035,8 +1031,7 @@ impl<Owner: Copy + Eq + Hash> AgentLifecycleRuntime<Owner> {
             message: pending.message.clone(),
             custom_status: Some(pending.status_text),
             session_id: Some(session_id.to_string()),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         };
         Some(LifecycleTransition {
             report: Some(report),

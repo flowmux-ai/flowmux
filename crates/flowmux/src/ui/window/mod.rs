@@ -9663,19 +9663,12 @@ mod tests {
             .report_agent_status(
                 right_surface,
                 flowmux_core::AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "codex".into(),
                     status: Some(flowmux_core::AgentStatus::Working),
                     activity: Some(flowmux_core::AgentActivity::Running),
-                    pid: None,
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
-                    message: None,
-                    custom_status: None,
-                    session_id: None,
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
             )
             .await;
@@ -9885,19 +9878,12 @@ mod tests {
             .report_agent_status(
                 agent_surface,
                 flowmux_core::AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "codex".into(),
                     status: Some(flowmux_core::AgentStatus::Working),
                     activity: Some(flowmux_core::AgentActivity::Running),
-                    pid: None,
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
-                    message: None,
-                    custom_status: None,
-                    session_id: None,
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
             )
             .await;
@@ -12069,19 +12055,14 @@ mod tests {
             .report_agent_status(
                 background_surface,
                 flowmux_core::AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "codex".into(),
                     status: Some(flowmux_core::AgentStatus::Idle),
                     activity: Some(flowmux_core::AgentActivity::Idle),
                     pid: Some(std::process::id()),
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
-                    message: None,
-                    custom_status: None,
                     session_id: Some("ui-test-session".into()),
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
             )
             .await;

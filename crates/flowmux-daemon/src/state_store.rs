@@ -2915,19 +2915,13 @@ mod tests {
             .await
             .is_none());
         let report = AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "claude".into(),
             status: Some(AgentStatus::Working),
-            activity: None,
             pid: Some(42),
             source: Some("flowmux:hook".into()),
             seq: Some(1),
-            message: None,
-            custom_status: None,
             session_id: Some("local-session".into()),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         };
         assert!(store.report_agent_status(tab, report).await.is_none());
         assert!(store
@@ -3599,14 +3593,7 @@ mod tests {
             source: Some("flowmux:hook".into()),
             session_id: Some("session".into()),
             seq: Some(8),
-            status: None,
-            pid: None,
-            message: None,
-            custom_status: None,
-            pending_waits: None,
-            turn_outcome: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         };
         store
             .report_agent_status_with_visibility(surface, progress, false)
@@ -3850,19 +3837,13 @@ mod tests {
         let surface = first_pane_active_surface(&ws);
 
         let report = |status, activity, seq| AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: agent.into(),
             status: Some(status),
             activity,
-            pid: None,
             source: Some("flowmux:hook".into()),
             seq: Some(seq),
-            message: None,
-            custom_status: None,
             session_id: Some(format!("{agent}-session")),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         };
 
         store
@@ -4042,19 +4023,13 @@ mod tests {
             .report_agent_status(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "claude".into(),
                     status: Some(AgentStatus::Working),
                     activity: Some(flowmux_core::AgentActivity::Running),
                     pid: Some(42),
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
-                    message: None,
-                    custom_status: None,
-                    session_id: None,
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
             )
             .await;
@@ -4081,19 +4056,13 @@ mod tests {
             .report_agent_status(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "codex".into(),
                     status: Some(AgentStatus::Blocked),
                     activity: Some(flowmux_core::AgentActivity::NeedsInput),
-                    pid: None,
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
                     message: Some("approval needed".into()),
-                    custom_status: None,
-                    session_id: None,
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
             )
             .await;
@@ -4132,19 +4101,15 @@ mod tests {
         let surface = first_pane_active_surface(&store.get_workspace(ws_id).await.unwrap());
         let pid = std::process::id();
         let start = |seq| AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "claude".into(),
             status: Some(AgentStatus::Idle),
             activity: Some(flowmux_core::AgentActivity::Idle),
             pid: Some(pid),
             source: Some("flowmux:hook".into()),
             seq: Some(seq),
-            message: None,
             custom_status: Some("Ready".into()),
             session_id: Some("session-1".into()),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         };
 
         assert!(store
@@ -4206,19 +4171,15 @@ mod tests {
             .report_agent_status_with_visibility(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "claude".into(),
                     status: Some(AgentStatus::Idle),
                     activity: Some(flowmux_core::AgentActivity::Idle),
                     pid: Some(outer_pid),
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
-                    message: None,
                     custom_status: Some("Ready".into()),
                     session_id: Some("outer-session".into()),
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
                 true,
             )
@@ -4263,19 +4224,13 @@ mod tests {
             .report_agent_status_with_visibility(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "codex".into(),
                     status: Some(AgentStatus::Unknown),
-                    activity: None,
-                    pid: None,
                     source: Some("flowmux:hook".into()),
                     seq: Some(3),
-                    message: None,
                     custom_status: Some("Ready".into()),
                     session_id: Some("inner-session".into()),
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
                 true,
             )
@@ -4355,19 +4310,14 @@ mod tests {
         let outer_pid = std::process::id();
         let inner_pid = u32::MAX;
         let start = |session: &str, pid, seq| AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "codex".into(),
             status: Some(AgentStatus::Unknown),
-            activity: None,
             pid: Some(pid),
             source: Some("flowmux:hook".into()),
             seq: Some(seq),
-            message: None,
             custom_status: Some("Ready".into()),
             session_id: Some(session.into()),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         };
 
         store
@@ -6048,19 +5998,15 @@ mod tests {
                 .report_agent_status_with_visibility(
                     surface,
                     AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "claude".into(),
                         status: Some(AgentStatus::Idle),
                         activity: Some(flowmux_core::AgentActivity::Idle),
                         pid: Some(42),
                         source: Some("flowmux:hook".into()),
                         seq: Some(1),
-                        message: None,
                         custom_status: Some("Ready".into()),
                         session_id: Some(session_id.clone()),
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                     true,
                 )
@@ -7204,19 +7150,13 @@ mod tests {
             .report_agent_status(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "codex".into(),
                     status: Some(AgentStatus::Idle),
                     activity: Some(flowmux_core::AgentActivity::Idle),
-                    pid: None,
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
-                    message: None,
-                    custom_status: None,
                     session_id: Some("ses-codex".into()),
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
             )
             .await;
@@ -7523,19 +7463,13 @@ mod tests {
 
         // A tab that reported the session matches whatever its title says.
         let report = AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "codex".into(),
             status: Some(AgentStatus::Working),
             activity: Some(flowmux_core::AgentActivity::Running),
-            pid: None,
             source: Some("flowmux:hook".into()),
             seq: Some(1),
-            message: None,
-            custom_status: None,
             session_id: Some("s1".into()),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         };
         store.report_agent_status(surface, report).await;
         let reported = Some((pane, surface, Some("s1".into())));
@@ -7568,19 +7502,13 @@ mod tests {
             .reconcile_process_agents(&[(other, Some("codex"))])
             .await;
         let report = AgentStatusReport {
-            turn_outcome: None,
-            pending_waits: None,
             name: "codex".into(),
             status: Some(AgentStatus::Working),
             activity: Some(flowmux_core::AgentActivity::Running),
-            pid: None,
             source: Some("flowmux:hook".into()),
             seq: Some(1),
-            message: None,
-            custom_status: None,
             session_id: Some("y1".into()),
-            session_name: None,
-            messaging_socket: None,
+            ..Default::default()
         };
         store.report_agent_status(other, report).await;
         assert_eq!(find("z", &named, "/tmp/other").await.unwrap(), None);
@@ -7638,19 +7566,13 @@ mod tests {
                     .report_agent_status(
                         surface,
                         AgentStatusReport {
-                            turn_outcome: None,
-                            pending_waits: None,
                             name: "codex".into(),
                             status: Some(AgentStatus::Idle),
-                            activity: None,
                             pid: (teardown == "dead_pid").then_some(42),
                             source: Some("flowmux:hook".into()),
                             seq: Some(1),
-                            message: None,
-                            custom_status: None,
                             session_id: Some("title-test".into()),
-                            session_name: None,
-                            messaging_socket: None,
+                            ..Default::default()
                         },
                     )
                     .await;
@@ -7794,19 +7716,14 @@ mod tests {
             .report_agent_status_with_visibility(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "codex".into(),
                     status: Some(AgentStatus::Unknown),
-                    activity: None,
                     pid: Some(42),
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
-                    message: None,
                     custom_status: Some("Ready".into()),
                     session_id: Some("codex-session".into()),
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
                 false,
             )
@@ -8148,17 +8065,11 @@ mod tests {
                     AgentStatusReport {
                         name: "claude".into(),
                         status: Some(AgentStatus::Idle),
-                        activity: None,
-                        pid: None,
                         source: Some("flowmux:hook".into()),
                         seq: Some(1),
-                        message: None,
                         custom_status: Some("Ready".into()),
                         session_id: Some("original".into()),
-                        session_name: None,
-                        messaging_socket: None,
-                        turn_outcome: None,
-                        pending_waits: None,
+                        ..Default::default()
                     },
                     visible,
                 )
@@ -8441,19 +8352,10 @@ mod tests {
             .report_agent_status(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "opencode".into(),
                     status: Some(AgentStatus::Working),
-                    activity: None,
-                    pid: None,
                     source: Some("flowmux:hook".into()),
-                    seq: None,
-                    message: None,
-                    custom_status: None,
-                    session_id: None,
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
             )
             .await;
@@ -8802,19 +8704,13 @@ Do you want to continue?";
                 .report_agent_status(
                     surface,
                     AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "codex".into(),
                         status: Some(AgentStatus::Idle),
                         activity: Some(flowmux_core::AgentActivity::Idle),
                         pid: Some(42),
                         source: Some("flowmux:hook".into()),
                         seq: Some(1),
-                        message: None,
-                        custom_status: None,
-                        session_id: None,
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                 )
                 .await,
@@ -8855,19 +8751,15 @@ Do you want to continue?";
         let session_id = "claude-session";
         let report =
             |activity: flowmux_core::AgentActivity, seq, custom_status: &str| AgentStatusReport {
-                turn_outcome: None,
-                pending_waits: None,
                 name: "claude".into(),
                 status: Some(activity.status()),
                 activity: Some(activity),
                 pid: Some(std::process::id()),
                 source: Some("flowmux:hook".into()),
                 seq: Some(seq),
-                message: None,
                 custom_status: Some(custom_status.into()),
                 session_id: Some(session_id.into()),
-                session_name: None,
-                messaging_socket: None,
+                ..Default::default()
             };
 
         store
@@ -8987,19 +8879,13 @@ Do you want to continue?";
                 .report_agent_status(
                     surface,
                     AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "cline".into(),
                         status: Some(AgentStatus::Idle),
                         activity: Some(flowmux_core::AgentActivity::Idle),
                         pid: Some(42),
                         source: Some("flowmux:hook".into()),
                         seq: Some(1),
-                        message: None,
-                        custom_status: None,
-                        session_id: None,
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                 )
                 .await,
@@ -9040,19 +8926,13 @@ Do you want to continue?";
                 .report_agent_status(
                     surface,
                     AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "opencode".into(),
                         status: Some(AgentStatus::Idle),
                         activity: Some(flowmux_core::AgentActivity::Idle),
                         pid: Some(live_pid),
                         source: Some("flowmux:hook".into()),
                         seq: Some(1),
-                        message: None,
-                        custom_status: None,
-                        session_id: None,
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                 )
                 .await,
@@ -9063,19 +8943,13 @@ Do you want to continue?";
                 .report_agent_status(
                     surface,
                     AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "opencode".into(),
                         status: Some(AgentStatus::Idle),
                         activity: Some(flowmux_core::AgentActivity::Idle),
                         pid: Some(other_pid),
                         source: Some("flowmux:hook".into()),
                         seq: Some(2),
-                        message: None,
-                        custom_status: None,
-                        session_id: None,
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                 )
                 .await,
@@ -9102,19 +8976,13 @@ Do you want to continue?";
                 .report_agent_status(
                     surface,
                     AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "opencode".into(),
                         status: Some(AgentStatus::Idle),
                         activity: Some(flowmux_core::AgentActivity::Idle),
                         pid: Some(42),
                         source: Some("flowmux:hook".into()),
                         seq: Some(1),
-                        message: None,
-                        custom_status: None,
-                        session_id: None,
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                 )
                 .await,
@@ -9183,19 +9051,15 @@ Do you want to continue?";
             .report_agent_status(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "codex".into(),
                     status: Some(AgentStatus::Working),
                     activity: Some(flowmux_core::AgentActivity::Running),
                     pid: Some(42),
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
-                    message: None,
                     custom_status: Some("Working".into()),
                     session_id: Some("old-session".into()),
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
             )
             .await;
@@ -9254,19 +9118,14 @@ Do you want to continue?";
             .report_agent_status_with_visibility(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "codex".into(),
                     status: Some(AgentStatus::Unknown),
-                    activity: None,
                     pid: Some(pid),
                     source: Some("flowmux:hook".into()),
                     seq: Some(1),
-                    message: None,
                     custom_status: Some("Ready".into()),
                     session_id: Some("session-1".into()),
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
                 true,
             )
@@ -9351,19 +9210,13 @@ Do you want to continue?";
                 .report_agent_status(
                     surface,
                     AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "codex".into(),
                         status: Some(AgentStatus::Working),
                         activity: Some(flowmux_core::AgentActivity::Running),
                         pid: Some(42),
                         source: Some("flowmux:hook".into()),
                         seq: Some(1),
-                        message: None,
-                        custom_status: None,
-                        session_id: None,
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                 )
                 .await,
@@ -9392,19 +9245,13 @@ Do you want to continue?";
                 .report_agent_status(
                     surface,
                     AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "codex".into(),
                         status: Some(AgentStatus::Idle),
                         activity: Some(flowmux_core::AgentActivity::Idle),
                         pid: Some(43),
                         source: Some("flowmux:hook".into()),
                         seq: Some(2),
-                        message: None,
-                        custom_status: None,
-                        session_id: None,
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                 )
                 .await,
@@ -9436,19 +9283,14 @@ Do you want to continue?";
             .report_agent_status(
                 surface,
                 AgentStatusReport {
-                    turn_outcome: None,
-                    pending_waits: None,
                     name: "claude".into(),
                     status: Some(AgentStatus::Working),
-                    activity: None,
                     pid: Some(42),
                     source: Some("flowmux:hook".into()),
                     seq: Some(20),
-                    message: None,
                     custom_status: Some("Starting turn".into()),
                     session_id: Some("session-new".into()),
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 },
             )
             .await;
@@ -9497,19 +9339,13 @@ Do you want to continue?";
                 .report_agent_status(
                     surface,
                     AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "codex".into(),
                         status: Some(AgentStatus::Working),
-                        activity: None,
                         pid: Some(pid),
                         source: Some("flowmux:hook".into()),
                         seq: Some(seq),
-                        message: None,
                         custom_status: Some("Working".into()),
-                        session_id: None,
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                 )
                 .await
@@ -9549,19 +9385,13 @@ Do you want to continue?";
                 .report_agent_status(
                     surface,
                     AgentStatusReport {
-                        turn_outcome: None,
-                        pending_waits: None,
                         name: "claude".into(),
                         status: Some(AgentStatus::Idle),
                         activity: Some(flowmux_core::AgentActivity::Idle),
                         pid: Some(42),
                         source: Some("flowmux:hook".into()),
                         seq: Some(1),
-                        message: None,
-                        custom_status: None,
-                        session_id: None,
-                        session_name: None,
-                        messaging_socket: None,
+                        ..Default::default()
                     },
                 )
                 .await,

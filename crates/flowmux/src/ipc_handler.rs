@@ -1371,8 +1371,6 @@ impl GuiHandler {
                         let session_binding = session_id.clone();
                         let session_agent = agent.clone();
                         let report = AgentStatusReport {
-                            turn_outcome: None,
-                            pending_waits: None,
                             name: agent,
                             status,
                             activity,
@@ -1384,6 +1382,7 @@ impl GuiHandler {
                             session_id,
                             session_name,
                             messaging_socket,
+                            ..Default::default()
                         };
                         if let Some((ws_id, _)) = self
                             .inner

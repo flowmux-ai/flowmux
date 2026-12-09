@@ -941,21 +941,16 @@ impl Pane {
                     .as_ref()
                     .filter(|agent| agent.status == status);
                 let report = AgentStatusReport {
-                    pending_waits: None,
                     turn_outcome,
                     name,
                     status: Some(status),
                     activity: Some(status.to_activity()),
-                    pid: None,
                     source: Some(source.into()),
-                    seq: None,
                     message: same_status.and_then(|agent| agent.message.clone()),
                     custom_status: status_text
                         .map(str::to_string)
                         .or_else(|| same_status.and_then(|agent| agent.custom_status.clone())),
-                    session_id: None,
-                    session_name: None,
-                    messaging_socket: None,
+                    ..Default::default()
                 };
                 match surface.agent.as_mut() {
                     Some(agent) => {
@@ -2418,7 +2413,7 @@ impl From<AgentActivity> for AgentStatus {
 
 /// Normalized agent status report before it is merged into a surface's
 /// runtime-only [`AgentPresence`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentStatusReport {
     pub name: String,
     pub status: Option<AgentStatus>,
@@ -2448,15 +2443,7 @@ impl AgentStatusReport {
             status: activity.map(AgentStatus::from_activity),
             activity,
             pid,
-            source: None,
-            seq: None,
-            message: None,
-            custom_status: None,
-            pending_waits: None,
-            turn_outcome: None,
-            session_id: None,
-            session_name: None,
-            messaging_socket: None,
+            ..Self::default()
         }
     }
 
