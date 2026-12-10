@@ -58,10 +58,28 @@ pub(super) fn keep_outside_presses(popover: &impl IsA<gtk::Popover>, toggle: boo
         events.set_propagation_phase(gtk::PropagationPhase::Capture);
         events.set_propagation_limit(gtk::PropagationLimit::None);
         let weak = popover.downgrade();
+        let last_motion = RefCell::new(None::<gtk::gdk::Event>);
         events.connect_event(move |events, event| {
             let Some(popover) = weak.upgrade().filter(|p| p.is_mapped()) else {
                 return glib::Propagation::Proceed;
             };
+            // Without a grab, GTK 4.14 X11 can synthesize window motion while
+            // the pointer is on the popup (any relayout, e.g. row hover, does it).
+            // That makes the widget under the popup the click target; repeat the
+            // popup's last real motion to give the pointer back to its row.
+            if matches!(
+                event.event_type(),
+                gtk::gdk::EventType::MotionNotify | gtk::gdk::EventType::EnterNotify
+            ) {
+                if event.surface() == popover.surface() {
+                    *last_motion.borrow_mut() = Some(event.clone());
+                } else if pointer_over_popover(&popover, event) {
+                    let last = last_motion.borrow().clone();
+                    if let Some(last) = last {
+                        redeliver(&last);
+                    }
+                }
+            }
             match event.event_type() {
                 gtk::gdk::EventType::ButtonPress | gtk::gdk::EventType::TouchBegin => {
                     if event_target(event).is_some_and(|target| {
@@ -134,6 +152,36 @@ pub(super) fn keep_outside_presses(popover: &impl IsA<gtk::Popover>, toggle: boo
             popover.popdown();
         }
     });
+}
+
+fn pointer_over_popover(popover: &gtk::Popover, event: &gtk::gdk::Event) -> bool {
+    let (Some(surface), Some(device)) = (popover.surface(), event.device()) else {
+        return false;
+    };
+    surface.device_position(&device).is_some_and(|(x, y, _)| {
+        let (dx, dy) = popover.surface_transform();
+        popover
+            .pick(x - dx, y - dy, gtk::PickFlags::DEFAULT)
+            .is_some_and(|target| target != *popover.upcast_ref::<gtk::Widget>())
+    })
+}
+
+/// Dispatch an event again through its surface, as GDK delivered it.
+fn redeliver(event: &gtk::gdk::Event) {
+    use gtk::glib::translate::ToGlibPtr;
+    let Some(surface) = event.surface() else {
+        return;
+    };
+    let mut handled = gtk::glib::ffi::GFALSE;
+    // SAFETY: GdkSurface::event takes one GdkEvent and returns a gboolean.
+    unsafe {
+        gtk::glib::gobject_ffi::g_signal_emit_by_name(
+            surface.as_ptr().cast(),
+            c"event".as_ptr(),
+            ToGlibPtr::<*mut gtk::gdk::ffi::GdkEvent>::to_glib_none(event).0,
+            &mut handled,
+        );
+    }
 }
 
 fn inside(target: &gtk::Widget, container: &gtk::Widget) -> bool {
