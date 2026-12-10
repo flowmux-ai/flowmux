@@ -9,6 +9,8 @@ use crate::ui::pane_terminal::ChildExit;
 pub(super) struct TornOffTerminal {
     pub window: glib::WeakRef<adw::ApplicationWindow>,
     pub title: String,
+    // Read only where terminals get a systemd scope.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub pid: Rc<Cell<Option<i32>>>,
 }
 

@@ -594,7 +594,7 @@ impl ChatPane {
         });
         // GDK macOS thaws a reused popup surface twice when this menu reopens.
         #[cfg(target_os = "macos")]
-        popover.connect_closed(|popover| gtk::prelude::WidgetExt::unrealize(popover));
+        popover.connect_closed(gtk::prelude::WidgetExt::unrealize);
         // The current settings are the button, so the summary also opens them.
         let settings_summary = label("Settings");
         settings_summary.set_wrap(false);
