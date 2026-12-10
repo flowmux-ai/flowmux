@@ -1371,7 +1371,9 @@ impl ChatPane {
                     if buffer.has_selection() {
                         // GTK computes the deletion range before it begins the user action.
                         ui.pastes.expand_selection(&buffer);
-                    } else if plain_edit {
+                    } else if key == Key::BackSpace || !modifiers.contains(Mod::SHIFT_MASK) {
+                        // A word or line deletion at a paste takes the whole paste, as one
+                        // character's does; GTK would unfold it. Shift+Delete cuts instead.
                         if let Some(mark) = ui.pastes.at_cursor(&buffer, key != Key::BackSpace) {
                             ui.remove_paste(&mark);
                             return glib::Propagation::Stop;
