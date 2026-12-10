@@ -246,6 +246,45 @@ impl Pastes {
             .map(|item| item.at.clone())
     }
 
+    /// The caret, first moved out of a paste's hidden text. GTK rests it there, at a preview's
+    /// end or on a hidden line, where it shows at the paste's edge; an edit there would unfold
+    /// the paste and put the new text inside it. Within the preview it stays, as typing there
+    /// unfolds the paste on purpose.
+    pub fn caret(&self, buffer: &gtk::TextBuffer) -> gtk::TextIter {
+        let caret = buffer.iter_at_mark(&buffer.get_insert());
+        if buffer.has_selection() {
+            return caret;
+        }
+        let target = self.items.borrow().iter().find_map(|item| {
+            let Body::Text(fold) = &item.body else {
+                return None;
+            };
+            let (at, end) = (
+                buffer.iter_at_mark(&item.at),
+                buffer.iter_at_mark(&fold.end),
+            );
+            let mut before = caret;
+            if caret <= at
+                || caret >= end
+                || (before.backward_char()
+                    && before.has_tag(&fold.preview)
+                    && caret.has_tag(&fold.preview))
+            {
+                return None;
+            }
+            // Past the preview's first character, the caret belongs after the paste.
+            let mut probe = caret;
+            Some(if probe.backward_to_tag_toggle(Some(&fold.preview)) {
+                end
+            } else {
+                at
+            })
+        });
+        let Some(target) = target else { return caret };
+        buffer.place_cursor(&target);
+        target
+    }
+
     pub fn selection(&self, buffer: &gtk::TextBuffer) -> Option<(gtk::TextIter, gtk::TextIter)> {
         let (mut start, mut end) = buffer.selection_bounds()?;
         let mut includes_paste = false;

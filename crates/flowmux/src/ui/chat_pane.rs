@@ -1196,6 +1196,29 @@ impl ChatPane {
             }
             ui.paste_text(&clipboard);
         });
+        // A middle click pastes the primary selection where it lands, folded as Ctrl+V does.
+        let middle = gtk::GestureClick::builder()
+            .button(gtk::gdk::BUTTON_MIDDLE)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let weak = Rc::downgrade(&ui);
+        middle.connect_pressed(move |gesture, _, x, y| {
+            let Some(ui) = weak.upgrade() else { return };
+            if !gtk::Settings::default().is_some_and(|s| s.is_gtk_enable_primary_paste()) {
+                return;
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let (x, y) = ui.composer.window_to_buffer_coords(
+                gtk::TextWindowType::Widget,
+                x as i32,
+                y as i32,
+            );
+            if let Some(at) = ui.composer.iter_at_location(x, y) {
+                ui.composer.buffer().place_cursor(&at);
+            }
+            ui.paste_text(&ui.composer.primary_clipboard());
+        });
+        ui.composer.add_controller(middle);
         let drop = gtk::DropTarget::new(glib::Type::INVALID, gtk::gdk::DragAction::COPY);
         // Files first: a dragged file can also offer its icon as an image.
         drop.set_types(&[
@@ -1433,6 +1456,7 @@ impl ChatPane {
         buffer.connect_begin_user_action(move |buffer| {
             if let Some(ui) = weak.upgrade() {
                 ui.pastes.expand_selection(buffer);
+                ui.pastes.caret(buffer);
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -1650,7 +1674,7 @@ impl ChatPane {
     pub fn add_snippet(&self, block: &str) {
         let composer = &self.ui.composer;
         let buffer = composer.buffer();
-        let mut caret = buffer.iter_at_mark(&buffer.get_insert());
+        let mut caret = self.ui.pastes.caret(&buffer);
         let mut block = block.to_owned();
         if !caret.starts_line() {
             block.insert(0, '\n');
@@ -2449,7 +2473,7 @@ impl ChatUi {
         let paths: Vec<_> = others.iter().filter_map(|file| file.path()).collect();
         if !paths.is_empty() && self.composer.is_editable() {
             let buffer = self.composer.buffer();
-            let mut caret = buffer.iter_at_mark(&buffer.get_insert());
+            let mut caret = self.pastes.caret(&buffer);
             let mut text = String::new();
             let mut before = caret;
             if before.backward_char() && !before.char().is_whitespace() {
@@ -2531,7 +2555,7 @@ impl ChatUi {
                         Ok(id) => {
                             ui.recall.borrow_mut().take();
                             let buffer = ui.composer.buffer();
-                            let cursor = buffer.iter_at_mark(&buffer.get_insert());
+                            let cursor = ui.pastes.caret(&buffer);
                             ui.add_paste(&cursor, pastes::Content::Image(id));
                         }
                         Err(error) => {
@@ -2617,7 +2641,7 @@ impl ChatUi {
     /// Puts `text` at the caret: a mention within the line, anything longer on lines of its own.
     fn insert_text(&self, text: &str) {
         let buffer = self.composer.buffer();
-        let mut caret = buffer.iter_at_mark(&buffer.get_insert());
+        let mut caret = self.pastes.caret(&buffer);
         let mut text = text.to_owned();
         if text.contains('\n') && !caret.starts_line() {
             text.insert(0, '\n');
@@ -2630,7 +2654,7 @@ impl ChatUi {
     /// Adds `text` to the draft as a Markdown quote, on lines of its own at the caret.
     fn quote(&self, text: &str) {
         let buffer = self.composer.buffer();
-        let mut caret = buffer.iter_at_mark(&buffer.get_insert());
+        let mut caret = self.pastes.caret(&buffer);
         let mut quoted: String = text
             .trim_end()
             .lines()
@@ -5034,6 +5058,55 @@ mod tests {
         );
         assert!(ui.draft().is_empty());
         assert!(!ui.pastes.root.is_visible());
+    }
+
+    /// GTK rests the caret in a paste's hidden text: at its preview's end, after clicking
+    /// there or pressing Left, and at a hidden line's start, after End or Right.
+    #[gtk::test]
+    fn edits_at_hidden_paste_text_land_outside_the_paste() {
+        adw::init().unwrap();
+        let chat = ChatPane::new(
+            PaneId::new(),
+            SurfaceId::new(),
+            "Codex",
+            std::env::temp_dir(),
+            &PaneCallbacks::noop_for_test(),
+        );
+        let ui = &chat.ui;
+        let buffer = ui.composer.buffer();
+        let visible = || buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        let typed = |at: i32| {
+            buffer.place_cursor(&buffer.iter_at_offset(at));
+            buffer.begin_user_action();
+            buffer.insert_interactive_at_cursor("x", true);
+            buffer.end_user_action();
+        };
+        let first = "one\ntwo\nthree";
+        let second = "next\nblock";
+        for hidden in [3, 8] {
+            ui.set_draft("");
+            ui.insert_paste(first);
+            buffer.place_cursor(&buffer.iter_at_offset(hidden));
+            ui.insert_paste(second);
+            typed(hidden);
+            assert_eq!(visible(), "onexnext");
+            assert_eq!(ui.draft(), format!("{first}x{second}"));
+            buffer.place_cursor(&buffer.iter_at_offset(hidden));
+            ui.insert_text("@notes.md");
+            assert_eq!(ui.draft(), format!("{first}@notes.mdx{second}"));
+        }
+
+        // Hidden leading blank lines put the caret before the paste.
+        ui.set_draft("");
+        ui.insert_paste("\n  lead\nline");
+        typed(3);
+        assert_eq!(visible(), "xlead");
+        assert_eq!(ui.draft(), "x\n  lead\nline");
+
+        // Typing within the preview still unfolds the paste.
+        typed(6);
+        assert!(ui.pastes.is_empty());
+        assert_eq!(ui.draft(), "x\n  lexad\nline");
     }
 
     /// "Send now" follows the agent: Codex steers a matching message into the running turn;
