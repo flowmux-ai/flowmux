@@ -207,7 +207,8 @@ async fn existing(socket: &Path) -> anyhow::Result<Option<HostClient>> {
         Duration::from_secs(1),
         HostClient::connect(socket, ClientRole::Relay),
     )
-    .await?
+    .await
+    .context("The Agent Host did not answer in time")?
     {
         Ok(client) => Ok(Some(client)),
         Err(error)

@@ -421,7 +421,8 @@ pub(super) fn hosted(
                 request: serde_json::to_value(request)?,
             }),
         )
-        .await??;
+        .await
+        .map_err(|_| anyhow::anyhow!("The Agent Host did not answer in time"))??;
         let HostResponse::Chat { response } = response else {
             anyhow::bail!("Unexpected Agent Host chat response");
         };
