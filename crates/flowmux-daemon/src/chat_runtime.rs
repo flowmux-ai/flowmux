@@ -1191,14 +1191,23 @@ async fn run(
                     }
                     Ok(Input::Steer { message }) => {
                         let turn = session.active.as_mut().filter(|turn| {
-                            provider == Provider::Codex
-                                && !turn.stop
+                            !turn.stop
                                 && turn.steer.is_none()
-                                && turn.remote_id.is_some()
+                                && match provider {
+                                    Provider::Codex => turn.remote_id.is_some(),
+                                    // Antigravity refuses a message while it waits for an answer.
+                                    Provider::Antigravity => turn.request.is_some() && turn.pending.is_empty(),
+                                    _ => false,
+                                }
                         });
                         if let Some(turn) = turn {
                             match images::input_paths(&message.images, session.catalog.images) {
-                                Ok(paths) => codex::steer(&mut wire, &session.key, turn, message, &paths).await?,
+                                Ok(paths) if provider == Provider::Codex => codex::steer(&mut wire, &session.key, turn, message, &paths).await?,
+                                Ok(paths) => {
+                                    if let Err(error) = acp::steer(&mut wire, &session.key, turn, message, &paths).await {
+                                        emit(events, Event::SteerRejected(format!("{error:#}"))).await?;
+                                    }
+                                }
                                 Err(error) => emit(events, Event::SteerRejected(error.to_string())).await?,
                             }
                         } else {
@@ -2021,6 +2030,207 @@ mod tests {
         }
         let _ = input.send(Input::End).await;
         assert!(steered && finished == 1);
+        let answer = answer.to_lowercase();
+        assert!(
+            answer.contains("teal") && answer.contains("steered"),
+            "{answer}"
+        );
+    }
+
+    /// A message steered into a running Codex turn is answered in that turn.
+    #[tokio::test]
+    #[ignore = "runs the installed Codex CLI and its account"]
+    async fn live_codex_takes_a_steered_message_in_its_turn() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("notes.txt"), "The colour is teal.\n").unwrap();
+        let program = PathBuf::from(
+            String::from_utf8(
+                std::process::Command::new("sh")
+                    .args(["-c", "command -v codex"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim(),
+        );
+        let (input, events, _task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Codex,
+            program,
+            directory.path().into(),
+            std::env::vars().collect(),
+            None,
+            Fork::default(),
+        );
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: "Run the shell command `sleep 3; cat notes.txt`, then reply with the colour it names."
+                        .into(),
+                    images: Vec::new(),
+                },
+                settings: Settings::default(),
+            })
+            .await
+            .unwrap();
+        let (mut answer, mut asked, mut steered, mut finished) = (String::new(), false, false, 0);
+        loop {
+            match tokio::time::timeout(Duration::from_secs(180), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Event::Work(_) if !asked => {
+                    asked = true;
+                    input
+                        .send(Input::Steer {
+                            message: Message {
+                                text: "Also end your reply with the word STEERED.".into(),
+                                images: Vec::new(),
+                            },
+                        })
+                        .await
+                        .unwrap();
+                }
+                Event::Text {
+                    kind: TextKind::Answer,
+                    text,
+                    append,
+                    ..
+                } => {
+                    if !append {
+                        answer.clear();
+                    }
+                    answer.push_str(&text);
+                }
+                Event::Steered { .. } => steered = true,
+                Event::SteerRejected(error) => panic!("steer rejected: {error}"),
+                Event::Finished { .. } => {
+                    finished += 1;
+                    break;
+                }
+                Event::Prompt(prompt) => {
+                    input
+                        .send(Input::Respond {
+                            id: prompt.id,
+                            selected: 0,
+                            answers: Vec::new(),
+                            automatic: false,
+                        })
+                        .await
+                        .unwrap();
+                }
+                Event::Offline(error) | Event::Rejected(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        let _ = input.send(Input::End).await;
+        assert!(
+            asked && steered && finished == 1,
+            "asked {asked}, steered {steered}"
+        );
+        let answer = answer.to_lowercase();
+        assert!(
+            answer.contains("teal") && answer.contains("steered"),
+            "{answer}"
+        );
+    }
+
+    /// A message steered into a running Antigravity turn, once its command is allowed, is
+    /// answered in that turn.
+    #[tokio::test]
+    #[ignore = "runs the installed Antigravity CLI and its account"]
+    async fn live_antigravity_takes_a_steered_message_in_its_turn() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("notes.txt"), "The colour is teal.\n").unwrap();
+        let program = PathBuf::from(
+            String::from_utf8(
+                std::process::Command::new("sh")
+                    .args(["-c", "command -v agy"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .trim(),
+        );
+        let (input, events, _task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Antigravity,
+            program,
+            directory.path().into(),
+            std::env::vars().collect(),
+            None,
+            Fork::default(),
+        );
+        input
+            .send(Input::Send {
+                message: Message {
+                    text: "Run the shell command `sleep 8; cat notes.txt`, then reply with the colour it names."
+                        .into(),
+                    images: Vec::new(),
+                },
+                settings: Settings::default(),
+            })
+            .await
+            .unwrap();
+        let (mut answer, mut asked, mut steered, mut finished) = (String::new(), false, false, 0);
+        loop {
+            match tokio::time::timeout(Duration::from_secs(180), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Event::Text {
+                    kind: TextKind::Answer,
+                    text,
+                    append,
+                    ..
+                } => {
+                    if !append {
+                        answer.clear();
+                    }
+                    answer.push_str(&text);
+                }
+                Event::Steered { .. } => steered = true,
+                Event::SteerRejected(error) => panic!("steer rejected: {error}"),
+                Event::Finished { .. } => {
+                    finished += 1;
+                    break;
+                }
+                Event::Prompt(prompt) => {
+                    input
+                        .send(Input::Respond {
+                            id: prompt.id,
+                            selected: 0,
+                            answers: Vec::new(),
+                            automatic: false,
+                        })
+                        .await
+                        .unwrap();
+                    if !asked {
+                        asked = true;
+                        input
+                            .send(Input::Steer {
+                                message: Message {
+                                    text: "Also end your reply with the word STEERED.".into(),
+                                    images: Vec::new(),
+                                },
+                            })
+                            .await
+                            .unwrap();
+                    }
+                }
+                Event::Offline(error) | Event::Rejected(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        let _ = input.send(Input::End).await;
+        assert!(
+            asked && steered && finished == 1,
+            "asked {asked}, steered {steered}"
+        );
         let answer = answer.to_lowercase();
         assert!(
             answer.contains("teal") && answer.contains("steered"),

@@ -192,14 +192,7 @@ pub(super) async fn send(
     settings: &Settings,
     paths: &[PathBuf],
 ) -> Result<u64> {
-    let mut prompt = Vec::new();
-    if !text.trim().is_empty() || paths.is_empty() {
-        prompt.push(json!({"type":"text","text":text}));
-    }
-    for path in paths {
-        let data = images::encode_input(path).await?;
-        prompt.push(json!({"type":"image","mimeType":"image/png","data":data}));
-    }
+    let prompt = content(text, paths).await?;
     for (value, option, current, method, field) in [
         (
             &settings.model,
@@ -280,6 +273,35 @@ pub(super) async fn send(
     .await
 }
 
+async fn content(text: &str, paths: &[PathBuf]) -> Result<Vec<Value>> {
+    let mut prompt = Vec::new();
+    if !text.trim().is_empty() || paths.is_empty() {
+        prompt.push(json!({"type":"text","text":text}));
+    }
+    for path in paths {
+        let data = images::encode_input(path).await?;
+        prompt.push(json!({"type":"image","mimeType":"image/png","data":data}));
+    }
+    Ok(prompt)
+}
+
+/// Sends a message for Antigravity's running turn as a prompt of its own; `frame` reports
+/// whether the agent took it.
+pub(super) async fn steer(
+    wire: &mut Wire,
+    key: &str,
+    turn: &mut Turn,
+    message: Message,
+    paths: &[PathBuf],
+) -> Result<()> {
+    let prompt = content(&message.text, paths).await?;
+    let request = wire
+        .request("session/prompt", json!({"sessionId":key,"prompt":prompt}))
+        .await?;
+    turn.steer = Some((request, message));
+    Ok(())
+}
+
 pub(super) async fn frame(
     wire: &mut Wire,
     session: &mut Session,
@@ -332,8 +354,33 @@ pub(super) async fn frame(
         return Ok(());
     };
     if method.is_empty() {
-        if frame["id"].as_u64() == turn.request {
-            match response(frame) {
+        let id = frame["id"].as_u64();
+        // A steer Antigravity refuses, such as while it waits for an answer, gets an error
+        // and the running request goes on.
+        if let Some((_, message)) = turn.steer.take_if(|(steer, _)| Some(*steer) == id) {
+            let steered = match response(frame) {
+                Ok(_) => Event::Steered { message },
+                Err(error) => Event::SteerRejected(error.to_string()),
+            };
+            return emit(events, steered).await;
+        }
+        if id == turn.request {
+            let steer = turn.steer.take();
+            let ended = response(frame);
+            // Antigravity ends the running request at once to take a steered message, and
+            // answers both under the steer's request: the turn goes on there.
+            if let (Some((request, message)), Ok("end_turn")) = (
+                steer.clone(),
+                ended.as_ref().map(|result| str_at(result, "stopReason")),
+            ) {
+                turn.request = Some(request);
+                return emit(events, Event::Steered { message }).await;
+            }
+            if steer.is_some() {
+                let refusal = "The turn ended before the agent took this message.";
+                emit(events, Event::SteerRejected(refusal.into())).await?;
+            }
+            match ended {
                 Ok(result) => {
                     let reason = str_at(&result, "stopReason");
                     let status = if turn.stop || reason == "cancelled" {
@@ -558,6 +605,83 @@ async fn emit_text(events: &Sender<Event>, id: &str, kind: TextKind, mut text: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Antigravity ends the running request to take a steered message and goes on under the
+    /// steer's request; a steer it refuses leaves the turn on its own request.
+    #[tokio::test]
+    async fn a_steered_prompt_carries_the_turn_on_and_a_refused_one_leaves_it() {
+        let mut wire = Wire::start_cat(Provider::Antigravity);
+        let mut session = Session::new();
+        session.key = "s".into();
+        let (events, received) = async_channel::unbounded();
+        let message = Message {
+            text: "more".into(),
+            images: Vec::new(),
+        };
+        session.active = Some(Turn {
+            request: Some(2),
+            steer: Some((3, message.clone())),
+            ..Turn::default()
+        });
+        for (id, body, request, steer) in [
+            (
+                3,
+                json!({"error":{"code":-32603,"message":"busy"}}),
+                Some(2),
+                None,
+            ),
+            (
+                2,
+                json!({"result":{"stopReason":"end_turn"}}),
+                Some(4),
+                None,
+            ),
+            (
+                4,
+                json!({"result":{"stopReason":"end_turn"}}),
+                None,
+                None::<u64>,
+            ),
+        ] {
+            let mut reply = body;
+            reply["id"] = json!(id);
+            frame(
+                &mut wire,
+                &mut session,
+                Provider::Antigravity,
+                &events,
+                &reply,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                session.active.as_ref().and_then(|turn| turn.request),
+                request
+            );
+            assert_eq!(
+                session
+                    .active
+                    .as_ref()
+                    .and_then(|turn| turn.steer.as_ref().map(|steer| steer.0)),
+                steer
+            );
+            // After the refusal, the message is steered again under a new request.
+            if id == 3 {
+                session.active.as_mut().unwrap().steer = Some((4, message.clone()));
+            }
+        }
+        drop(events);
+        let mut seen = Vec::new();
+        while let Ok(event) = received.recv().await {
+            seen.push(match event {
+                Event::SteerRejected(error) => format!("rejected {error}"),
+                Event::Steered { message } => format!("steered {}", message.text),
+                Event::Finished { status, .. } => status,
+                other => format!("{other:?}"),
+            });
+        }
+        assert_eq!(seen, ["rejected busy", "steered more", "Completed"]);
+    }
 
     /// A permission request is allowed once only by its option of kind `allow_once`: never
     /// by one that keeps allowing, nor by a rejecting option the agent named "Allow".

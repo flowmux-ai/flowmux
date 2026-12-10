@@ -3705,10 +3705,10 @@ impl ChatUi {
         self.busy.get() && self.steer_block(entry).is_none()
     }
 
-    /// Why `entry` cannot join the running turn, as its agent decides. Claude and Codex add
-    /// a message to a running turn; ACP agents take the next one once the turn ends, as their
-    /// own CLIs do. A message queued with other settings, such as Plan, or a command, starts a
-    /// turn of its own.
+    /// Why `entry` cannot join the running turn, as its agent decides. Claude, Codex and
+    /// Antigravity add a message to a running turn; other ACP agents take the next one once
+    /// the turn ends, as their own CLIs do. A message queued with other settings, such as Plan,
+    /// or a command, starts a turn of its own.
     fn steer_block(&self, entry: &QueuedPrompt) -> Option<&'static str> {
         let settings = &entry.settings;
         let same_settings = self.turn_settings.borrow().as_ref().is_some_and(|turn| {
@@ -3726,7 +3726,10 @@ impl ChatUi {
                 settings.plan,
             )
         });
-        if !matches!(self.provider, Some(Provider::Claude | Provider::Codex)) {
+        if !matches!(
+            self.provider,
+            Some(Provider::Claude | Provider::Codex | Provider::Antigravity)
+        ) {
             Some("This agent takes a message when its turn ends; this one goes first.")
         } else if self.stopping.get() {
             Some("The turn is stopping; this message goes first after it.")
