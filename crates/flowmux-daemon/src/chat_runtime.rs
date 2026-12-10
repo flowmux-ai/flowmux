@@ -3478,10 +3478,12 @@ pathlib.Path({exit_marker:?}).write_text("eof\n")
             .await
             .expect("probe channel closes")
             .is_err());
+        // The marker exists before the agent has written it.
+        let exited = || std::fs::read_to_string(&exit_marker).is_ok_and(|text| text == "eof\n");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        while !exit_marker.exists() && tokio::time::Instant::now() < deadline {
+        while !exited() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(std::fs::read_to_string(&exit_marker).unwrap(), "eof\n");
+        assert!(exited(), "the probed agent did not see its input close");
     }
 }
