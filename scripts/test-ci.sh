@@ -213,6 +213,9 @@ if in_group native; then
     FLOWMUX_RESTORED_ROOTS_SMOKE_ONLY=1 run_phase boot-restore 180 cargo test -p flowmux --test macos_native --features native-smoke --locked \
         2>&1 | tee "$report_dir/boot-restore.log"
     grep -q '^MACOS_BOOT_RESTORE_POLICY_OK$' "$report_dir/boot-restore.log"
+    FLOWMUX_SIDEBAR_SWITCH_SMOKE_ONLY=1 run_phase sidebar-switch 180 cargo test -p flowmux --test macos_native --features native-smoke --locked \
+        2>&1 | tee "$report_dir/sidebar-switch.log"
+    grep -q '^MACOS_SIDEBAR_SWITCH_OK$' "$report_dir/sidebar-switch.log"
     ssh_tmp="$test_root/macos-native-long-temporary-directory"
     mkdir -p "$ssh_tmp"
     TMPDIR="$ssh_tmp" FLOWMUX_SSH_PREVIEW_SMOKE_ONLY=1 run_phase ssh-preview 180 cargo test -p flowmux --test macos_native --features native-smoke --locked \

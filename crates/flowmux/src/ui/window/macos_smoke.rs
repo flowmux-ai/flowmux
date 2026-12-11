@@ -17,6 +17,7 @@ mod pane_titles;
 mod process_args;
 mod restored_roots;
 mod session_paths;
+mod sidebar_switch;
 mod teams_ack;
 mod termination_dialog;
 mod wheel_scroll;
@@ -153,6 +154,10 @@ async fn javascript(browser: &BrowserPane, source: &str) -> String {
 }
 
 async fn check(app: &adw::Application, root: &std::path::Path) {
+    if std::env::var_os("FLOWMUX_SIDEBAR_SWITCH_SMOKE_ONLY").is_some() {
+        sidebar_switch::check(app).await;
+        return;
+    }
     if std::env::var_os("FLOWMUX_WHEEL_SCROLL_SMOKE_ONLY").is_some() {
         wheel_scroll::check(app).await;
         return;

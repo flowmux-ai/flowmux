@@ -221,7 +221,7 @@ impl Sidebar {
         // jump between workspaces.
         list.set_activate_on_single_click(true);
         list.add_css_class("navigation-sidebar");
-        let workspace_click = Rc::new(super::click_refresh::ClickRefresh::new(&list));
+        let workspace_click = Rc::new(super::click_refresh::ClickRefresh::tracking_aim(&list));
 
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -755,8 +755,12 @@ impl Sidebar {
         let mut rows = self.rows.borrow_mut();
         if let Some((_, row)) = rows.iter().find(|(id, _)| *id == ws.id).cloned() {
             if let Some(row_widget) = self.row_widgets.borrow_mut().get_mut(&ws.id) {
-                if self.workspace_click.is_pressed() {
-                    // A row above the pointer can resize and move the pressed row.
+                if self.workspace_click.is_pressed()
+                    || row_widget.pending.is_some()
+                    || (self.workspace_click.is_aiming() && !row_widget.keeps_height(ws, details))
+                {
+                    // A row above the pointer can resize and move the pressed or
+                    // aimed-at row, so the click would land on its neighbour.
                     row_widget.pending = Some((ws.clone_without_scrollback(), details.clone()));
                     let row_widgets = Rc::downgrade(&self.row_widgets);
                     self.workspace_click.replace_pending(move || {
@@ -2044,6 +2048,12 @@ struct WorkspaceRowWidget {
 }
 
 impl WorkspaceRowWidget {
+    /// Only relabels in place, so rows below keep their positions.
+    fn keeps_height(&self, ws: &Workspace, details: &WorkspaceRowDetails) -> bool {
+        self.render_state
+            .metadata_matches_except_status_text(&WorkspaceRowRenderState::new(ws, details))
+    }
+
     fn update(&mut self, ws: &Workspace, details: &WorkspaceRowDetails) {
         let next = WorkspaceRowRenderState::new(ws, details);
         if self.render_state == next {
