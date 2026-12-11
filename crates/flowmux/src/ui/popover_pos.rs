@@ -67,15 +67,22 @@ pub(super) fn keep_outside_presses(popover: &impl IsA<gtk::Popover>, toggle: boo
             // the pointer is on the popup (any relayout, e.g. row hover, does it).
             // That makes the widget under the popup the click target; repeat the
             // popup's last real motion to give the pointer back to its row.
-            if matches!(
-                event.event_type(),
-                gtk::gdk::EventType::MotionNotify | gtk::gdk::EventType::EnterNotify
-            ) {
+            // Ignore motions from nested popovers and re-entrant redelivery so
+            // stacked popovers cannot bounce events back and forth until stack overflow.
+            if !is_redelivering_motion()
+                && matches!(
+                    event.event_type(),
+                    gtk::gdk::EventType::MotionNotify | gtk::gdk::EventType::EnterNotify
+                )
+            {
                 if event.surface() == popover.surface() {
                     *last_motion.borrow_mut() = Some(event.clone());
-                } else if pointer_over_popover(&popover, event) {
+                } else if is_ancestor_surface(&popover, event)
+                    && !pointer_over_nested_popover(&popover, event)
+                    && pointer_over_popover(&popover, event)
+                {
                     let last = last_motion.borrow().clone();
-                    if let Some(last) = last {
+                    if let Some(last) = last.filter(|last| last.surface() == popover.surface()) {
                         redeliver(&last);
                     }
                 }
@@ -154,6 +161,48 @@ pub(super) fn keep_outside_presses(popover: &impl IsA<gtk::Popover>, toggle: boo
     });
 }
 
+thread_local! {
+    static REDELIVERING_MOTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn is_redelivering_motion() -> bool {
+    REDELIVERING_MOTION.with(std::cell::Cell::get)
+}
+
+fn is_ancestor_surface(popover: &gtk::Popover, event: &gtk::gdk::Event) -> bool {
+    let Some(surface) = event.surface() else {
+        return false;
+    };
+    let Some(native) = gtk::Native::for_surface(&surface) else {
+        return false;
+    };
+    native
+        .dynamic_cast::<gtk::Widget>()
+        .is_ok_and(|widget| popover.is_ancestor(&widget))
+}
+
+fn pointer_over_nested_popover(popover: &gtk::Popover, event: &gtk::gdk::Event) -> bool {
+    fn walk(widget: &gtk::Widget, event: &gtk::gdk::Event) -> bool {
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            child = current.next_sibling();
+            if !current.is_mapped() {
+                continue;
+            }
+            if let Some(nested) = current.downcast_ref::<gtk::Popover>() {
+                if pointer_over_popover(nested, event) {
+                    return true;
+                }
+            }
+            if walk(&current, event) {
+                return true;
+            }
+        }
+        false
+    }
+    walk(popover.upcast_ref(), event)
+}
+
 fn pointer_over_popover(popover: &gtk::Popover, event: &gtk::gdk::Event) -> bool {
     let (Some(surface), Some(device)) = (popover.surface(), event.device()) else {
         return false;
@@ -169,6 +218,16 @@ fn pointer_over_popover(popover: &gtk::Popover, event: &gtk::gdk::Event) -> bool
 /// Dispatch an event again through its surface, as GDK delivered it.
 fn redeliver(event: &gtk::gdk::Event) {
     use gtk::glib::translate::ToGlibPtr;
+    if REDELIVERING_MOTION.with(|flag| flag.replace(true)) {
+        return;
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            REDELIVERING_MOTION.with(|flag| flag.set(false));
+        }
+    }
+    let _reset = Reset;
     let Some(surface) = event.surface() else {
         return;
     };
@@ -563,5 +622,61 @@ async fn a_closed_drop_down_list_releases_its_popup_surface() {
         popover.popdown();
         ready(|| !popover.is_realized()).await;
     }
+    window.destroy();
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[gtk::test]
+async fn nested_menu_popovers_keep_surface_ancestry_and_release_controllers() {
+    use std::time::Duration;
+    async fn ready(predicate: impl Fn() -> bool) {
+        gtk::glib::future_with_timeout(Duration::from_secs(10), async {
+            while !predicate() {
+                gtk::glib::timeout_future(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("nested menu state did not settle");
+    }
+    let outer_button = gtk::MenuButton::builder().label("Notifications").build();
+    let outer_popover = gtk::Popover::new();
+    let inner_button = gtk::MenuButton::builder().label("Actions").build();
+    let inner_popover = gtk::Popover::new();
+    let delete_btn = gtk::Button::with_label("Delete all notifications");
+    inner_popover.set_child(Some(&delete_btn));
+    set_menu_popover(&inner_button, &inner_popover);
+    outer_popover.set_child(Some(&inner_button));
+    set_menu_popover(&outer_button, &outer_popover);
+    let window = gtk::Window::builder()
+        .default_width(500)
+        .default_height(300)
+        .child(&outer_button)
+        .build();
+    window.present();
+    ready(|| outer_button.is_mapped()).await;
+    let base_controllers = window.observe_controllers().n_items();
+
+    outer_button.popup();
+    ready(|| outer_popover.is_mapped()).await;
+    inner_button.popup();
+    ready(|| inner_popover.is_mapped()).await;
+
+    assert!(outer_popover.is_mapped());
+    assert!(inner_popover.is_mapped());
+    assert!(outer_popover.is_ancestor(&window));
+    assert!(inner_popover.is_ancestor(&window));
+    assert!(inner_popover.is_ancestor(&outer_popover));
+    assert!(!outer_popover.is_ancestor(&inner_popover));
+
+    assert!(!is_redelivering_motion());
+    REDELIVERING_MOTION.with(|flag| flag.set(true));
+    assert!(is_redelivering_motion());
+    REDELIVERING_MOTION.with(|flag| flag.set(false));
+
+    inner_button.popdown();
+    ready(|| !inner_popover.is_mapped()).await;
+    outer_button.popdown();
+    ready(|| !outer_popover.is_mapped()).await;
+    ready(|| window.observe_controllers().n_items() == base_controllers).await;
     window.destroy();
 }
