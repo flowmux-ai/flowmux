@@ -262,7 +262,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await count('.web-pane', 1)
   const server = require('node:http').createServer((_, res) => {
     res.writeHead(200, { 'content-type': 'text/html' })
-    res.end('<title>Local Flowmux fixture</title><h1>Local page</h1>')
+    res.end('<title>Local Flowmux fixture</title><h1>Local page</h1><p>Local section</p>')
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   try {
@@ -280,6 +280,39 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
       await page().webContents.executeJavaScript('typeof window.flowmux+typeof require'),
       'undefinedundefined',
     )
+    await click('Browser tools')
+    await wait("!!document.querySelector('dialog [role=menuitem]')")
+    await js("Array.from(document.querySelectorAll('dialog [role=menuitem]')).find(b=>b.innerText.startsWith('Find in page')).click()")
+    await count('.web-pane [role=search]', 1)
+    await js(`{
+      const input=document.querySelector('.web-pane [role=search] input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Local')
+      input.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    const results = "document.querySelector('.web-pane [role=status]').innerText"
+    await wait(results + "==='1 / 2'")
+    await click('Next match')
+    await wait(results + "==='2 / 2'")
+    await click('Previous match')
+    await wait(results + "==='1 / 2'")
+    await click('Close find')
+    const pageKey = (keyCode) =>
+      page().webContents.sendInputEvent({
+        type: 'keyDown',
+        keyCode,
+        modifiers: [process.platform === 'darwin' ? 'meta' : 'control'],
+      })
+    pageKey('L')
+    await wait("document.activeElement.getAttribute('aria-label')==='Address'")
+    page().webContents.focus()
+    pageKey('F')
+    await count('.web-pane [role=search]', 1)
+    await click('Close find')
+    pageKey('-')
+    await wait("document.querySelector('.web-pane [title=\"Reset page zoom\"]')?.innerText==='90%'")
+    assert(Math.abs(page().webContents.getZoomFactor() - 0.9) < 0.001)
+    pageKey('0')
+    await wait('!document.querySelector(\'.web-pane [title="Reset page zoom"]\')')
     await sample('browser')
     await click('Options')
     await delay(150)

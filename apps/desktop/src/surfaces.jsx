@@ -59,7 +59,10 @@ export function viewEvent(event) {
         break
       }
     }
-  } else if (event.browser) browserState.set(event.browser, event)
+  } else if (event.browser) {
+    if (event.command) window.dispatchEvent(new CustomEvent('browser-key', { detail: event }))
+    else browserState.set(event.browser, { ...browserState.get(event.browser), ...event })
+  }
   window.dispatchEvent(new CustomEvent('view-update', { detail: event.chat || event.browser }))
 }
 function useView(id) {
@@ -567,6 +570,33 @@ export function Browser({ tab, ui, covered }) {
     field = useRef()
   useView(id)
   const current = browserState.get(id) || {}
+  const [search, showSearch] = useState(false)
+  const query = useRef()
+  const zoom = current.zoom || 100
+  const openSearch = () => {
+    showSearch(true)
+    requestAnimationFrame(() => query.current?.select())
+  }
+  const closeSearch = () => {
+    showSearch(false)
+    run('search')
+    run('focus')
+  }
+  useLayoutEffect(() => {
+    const key = (e) => {
+      if (e.detail.browser !== id) return
+      if (e.detail.command === 'address') field.current.select()
+      if (e.detail.command === 'search') openSearch()
+    }
+    window.addEventListener('browser-key', key)
+    return () => window.removeEventListener('browser-key', key)
+  }, [id])
+  useEffect(
+    () => () => {
+      if (search) run('search')
+    },
+    [id, search],
+  )
   const [error, setError] = useState('')
   const run = (action, extra = {}) =>
     service({ op: 'browser', id, window: ui.windowKey, action, ...extra }).catch((e) =>
@@ -599,7 +629,21 @@ export function Browser({ tab, ui, covered }) {
     }
   }, [id, covered, ui.windowKey, ui.panels])
   return (
-    <div className="web-pane">
+    <div
+      className="web-pane"
+      onKeyDown={(e) => {
+        if (e.isComposing) return
+        if (e.key === 'Escape' && search) return closeSearch()
+        if (!(window.flowmux.platform === 'darwin' ? e.metaKey : e.ctrlKey) || e.altKey) return
+        const key = e.key.toLowerCase()
+        if (key === 'l') field.current.select()
+        else if (key === 'f') openSearch()
+        else if (['+', '=', '-', '0'].includes(key))
+          run(key === '0' ? 'reset' : key === '-' ? 'out' : 'in')
+        else return
+        e.preventDefault()
+      }}
+    >
       <form
         className="row"
         onSubmit={(e) => {
@@ -626,7 +670,61 @@ export function Browser({ tab, ui, covered }) {
           defaultValue={current.url || ''}
           onFocus={(e) => e.target.select()}
         />
+        {zoom !== 100 && (
+          <button type="button" title="Reset page zoom" onClick={() => run('reset')}>
+            {zoom}%
+          </button>
+        )}
+        <Tool
+          name="more"
+          label="Browser tools"
+          run={(e) =>
+            ui.menu(e, [
+              [
+                'Page zoom · ' + zoom + '%',
+                [
+                  ['Zoom out', zoom > 50 ? () => run('out') : null, 'Ctrl+-'],
+                  ['Reset page zoom', () => run('reset'), 'Ctrl+0'],
+                  ['Zoom in', zoom < 300 ? () => run('in') : null, 'Ctrl++'],
+                ],
+              ],
+              ['Find in page', openSearch, 'Ctrl+F'],
+              ['Developer tools', () => run('inspect')],
+            ])
+          }
+        />
       </form>
+      {search && (
+        <div role="search" className="row find-bar">
+          <input
+            aria-label="Find in page"
+            placeholder="Find in page…"
+            autoFocus
+            ref={query}
+            onChange={(e) => run('search', { text: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                run('search', { text: e.target.value, next: true, previous: e.shiftKey })
+              }
+            }}
+          />
+          <span role="status">
+            {current.ordinal || 0} / {current.matches || 0}
+          </span>
+          <Tool
+            label="Previous match"
+            name="up"
+            run={() => run('search', { text: query.current.value, next: true, previous: true })}
+          />
+          <Tool
+            label="Next match"
+            name="down"
+            run={() => run('search', { text: query.current.value, next: true })}
+          />
+          <Tool label="Close find" name="x" run={closeSearch} />
+        </div>
+      )}
       {error && <span className="warning">{error}</span>}
       <div className="grow" ref={box} />
     </div>
