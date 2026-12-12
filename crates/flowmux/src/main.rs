@@ -553,6 +553,7 @@ fn main() -> anyhow::Result<()> {
     tracing::debug!("GTK application stopped; shutting down runtime");
     drop(rt);
     tracing::debug!("runtime stopped");
+    release_runtime_socket_pointer(&socket);
     drop(log_guard);
     std::process::exit(exit_code.into());
 }
@@ -805,6 +806,39 @@ fn refresh_runtime_socket_pointer(target: &std::path::Path) {
     } else {
         tracing::info!(pointer = %pointer.display(), target = %target.display(), "current-daemon socket pointer refreshed");
     }
+}
+
+/// Hand the stable pointer to another running window when it names this one,
+/// so CLI calls made outside a pane keep reaching a window after this one closes.
+fn release_runtime_socket_pointer(own: &std::path::Path) {
+    let pointer = paths::runtime_socket();
+    if std::fs::read_link(&pointer).ok().as_deref() != Some(own) {
+        return;
+    }
+    match newest_other_window_socket(own, paths::window_sockets()) {
+        Some(next) => refresh_runtime_socket_pointer(&next),
+        None => {
+            let _ = std::fs::remove_file(&pointer);
+        }
+    }
+}
+
+/// The most recently bound socket of another live window.
+fn newest_other_window_socket(
+    own: &std::path::Path,
+    sockets: Vec<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    sockets
+        .into_iter()
+        .filter(|socket| socket != own)
+        .filter(|socket| {
+            socket
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(pid_from_runtime_socket_name)
+                .is_some_and(process_exists)
+        })
+        .max_by_key(|socket| std::fs::metadata(socket).and_then(|m| m.modified()).ok())
 }
 
 fn cleanup_stale_runtime_sockets(current: &std::path::Path) {
@@ -1254,6 +1288,27 @@ mod tests {
         drop(listener);
         std::fs::remove_file(&path).unwrap();
         assert!(!ibus_address_is_reachable(&address));
+    }
+
+    #[test]
+    fn a_closing_window_hands_the_pointer_to_a_live_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("flowmux-1.sock");
+        let live = dir
+            .path()
+            .join(format!("flowmux-{}.sock", std::process::id()));
+        let dead = dir.path().join(format!("flowmux-{}.sock", i32::MAX));
+        for path in [&own, &live, &dead] {
+            std::fs::write(path, "").unwrap();
+        }
+        assert_eq!(
+            newest_other_window_socket(&own, vec![own.clone(), live.clone(), dead.clone()]),
+            Some(live)
+        );
+        assert_eq!(
+            newest_other_window_socket(&own, vec![own.clone(), dead]),
+            None
+        );
     }
 
     #[test]
