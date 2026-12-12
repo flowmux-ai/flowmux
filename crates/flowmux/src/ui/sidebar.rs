@@ -872,6 +872,10 @@ impl Sidebar {
     pub fn select_workspace(&self, id: WorkspaceId) {
         if let Some((_, row)) = self.rows.borrow().iter().find(|(wid, _)| *wid == id) {
             self.list.select_row(Some(row));
+            // A list box does not scroll to a row selected in code.
+            if let Some(viewport) = self.list.parent().and_downcast::<gtk::Viewport>() {
+                viewport.scroll_to(row, None);
+            }
         }
     }
 
@@ -4262,6 +4266,62 @@ mod tests {
             .add_type(gtk::glib::types::Type::STRING)
             .build();
         assert!(sidebar_tab_drop_accepts_formats(&legacy_tab_formats));
+    }
+
+    /// Selecting a workspace scrolled out of the side panel brings its row into view.
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn selecting_a_workspace_scrolls_its_row_into_view() {
+        let sidebar = Sidebar::new(
+            |_| {},
+            |_| {},
+            || {},
+            crate::bridge::Bridge::new().0,
+            NotificationStore::new(),
+            ActivityStore::new(),
+            None,
+            false,
+        );
+        let ids: Vec<WorkspaceId> = (0..24)
+            .map(|index| {
+                let mut ws = ws_with_active_terminal_cwd(None);
+                ws.name = format!("workspace-{index}");
+                sidebar.upsert(&ws);
+                ws.id
+            })
+            .collect();
+        let window = gtk::Window::builder()
+            .default_width(280)
+            .default_height(320)
+            .child(&sidebar.root)
+            .build();
+        window.present();
+        let context = gtk::glib::MainContext::default();
+        let settle = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            while std::time::Instant::now() < deadline {
+                context.iteration(false);
+            }
+        };
+        settle();
+        let scroll = sidebar
+            .list
+            .parent()
+            .and_then(|viewport| viewport.parent())
+            .and_downcast::<gtk::ScrolledWindow>()
+            .unwrap();
+        let last = sidebar.rows.borrow().last().unwrap().1.clone();
+        let visible = || {
+            last.compute_bounds(&scroll).is_some_and(|bounds| {
+                bounds.y() >= 0.0 && bounds.y() + bounds.height() <= scroll.height() as f32 + 0.5
+            })
+        };
+        assert!(!visible(), "the test needs the last row out of view");
+
+        sidebar.select_workspace(*ids.last().unwrap());
+        settle();
+        assert!(visible(), "the selected row stayed out of view");
+        window.destroy();
     }
 
     #[cfg(not(target_os = "macos"))]
