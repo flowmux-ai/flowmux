@@ -91,7 +91,8 @@ function profileHost(profile) {
     }
     let stopped
     const pending = []
-    const deadline = Date.now() + 10000
+    // WSL and laptop clocks can jump while a profile starts or reattaches.
+    const deadline = performance.now() + 10000
     const consume = decode(onMessage)
     function finish(error) {
       if (finished) return
@@ -127,7 +128,7 @@ function profileHost(profile) {
     }
     function attempt() {
       if (finished) return
-      if (Date.now() > deadline)
+      if (performance.now() > deadline)
         return finish(
           Error('Cannot reconnect to the running Flowmux host. The session was preserved.'),
         )

@@ -39,6 +39,10 @@ test(
       return profile
     }
     let detached = false
+    // A wall clock correction must not consume the host's connection budget.
+    const now = Date.now
+    let offset = 0
+    t.mock.method(Date, 'now', () => now() + (offset += 30000))
     const first = attach()
     const pid = host.pid
     t.after(async () => {
