@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! CLI for the desktop named pipe. Unix builds continue using flowmuxctl.
+use anyhow::{ensure, Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::PathBuf,
+};
+
+#[derive(Parser)]
+#[command(name = "flowmux", version, about = "Control the local Flowmux desktop")]
+struct Cli {
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Action,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    Ping,
+    Tree,
+    #[command(subcommand)]
+    Workspace(Workspace),
+    NewTab {
+        #[arg(long, env = "FLOWMUX_WORKSPACE_ID")]
+        workspace: String,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    Split {
+        pane: String,
+        #[arg(long, conflicts_with = "down")]
+        right: bool,
+        #[arg(long)]
+        down: bool,
+    },
+    FocusPane {
+        pane: String,
+    },
+    FocusTab {
+        surface: String,
+        #[arg(long, env = "FLOWMUX_PANE_ID")]
+        pane: String,
+    },
+    Notify {
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        body: String,
+        #[arg(long)]
+        pane: Option<String>,
+    },
+    Browser {
+        action: Browser,
+        pane: String,
+        url: Option<String>,
+    },
+}
+#[derive(Clone, ValueEnum)]
+enum Browser {
+    Url,
+    Title,
+    Back,
+    Forward,
+    Reload,
+    Navigate,
+}
+#[derive(Subcommand)]
+enum Workspace {
+    Ls,
+    Current,
+    Focus {
+        workspace: String,
+    },
+    New {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        team: bool,
+        #[arg(long)]
+        background: bool,
+    },
+}
+fn key(input: &str) -> &str {
+    input.split_once(':').map_or(input, |(_, value)| value)
+}
+fn request(action: Action) -> Result<Value> {
+    use Action::*;
+    let mut q = match action {
+        Ping => json!({"verb":"ping"}),
+        Tree => json!({"verb":"workspace_tree"}),
+        Workspace(w) => match w {
+            self::Workspace::Ls => json!({"verb":"workspace_list"}),
+            self::Workspace::Current => json!({"verb":"workspace_current"}),
+            self::Workspace::Focus { workspace } => {
+                json!({"verb":"workspace_focus","workspace":key(&workspace)})
+            }
+            self::Workspace::New {
+                root,
+                name,
+                background,
+                team,
+            } => {
+                json!({"verb":"workspace_create","root":std::path::absolute(root)?,"name":name,"background":background,"team":team})
+            }
+        },
+        NewTab { workspace, cwd } => {
+            json!({"verb":"surface_create","workspace":key(&workspace),"cwd":cwd.map(std::path::absolute).transpose()?})
+        }
+        FocusPane { pane } => json!({"verb":"pane_focus","pane":key(&pane)}),
+        FocusTab { pane, surface } => {
+            json!({"verb":"surface_focus","pane":key(&pane),"surface":key(&surface)})
+        }
+        Split { pane, down, .. } => {
+            json!({"verb":"pane_split","pane":key(&pane),"direction":if down{"horizontal"}else{"vertical"}})
+        }
+        Notify { pane, title, body } => {
+            let surface = if pane.is_none() {
+                std::env::var("FLOWMUX_SURFACE_ID").ok()
+            } else {
+                None
+            };
+            json!({"verb":"notify","pane":pane.as_deref().map(key),"surface":surface,"title":title,"body":body,"level":"info"})
+        }
+        Browser { action, pane, url } => {
+            ensure!(
+                matches!(action, self::Browser::Navigate) == url.is_some(),
+                "Only navigate takes a URL"
+            );
+            let name = action.to_possible_value().unwrap();
+            json!({"verb":format!("browser_{}",name.get_name()),"pane":key(&pane),"url":url})
+        }
+    };
+    q["kind"] = json!("request");
+    q["id"] = json!(1);
+    Ok(q)
+}
+#[cfg(windows)]
+fn connect(endpoint: &str) -> Result<std::fs::File> {
+    let suffix = endpoint
+        .strip_prefix(r"\\.\pipe\flowmux-")
+        .context("Not a desktop pipe")?;
+    ensure!(
+        suffix.len() == 36 && suffix.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'),
+        "Invalid pipe name"
+    );
+    Ok(std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(endpoint)?)
+}
+#[cfg(unix)]
+fn connect(endpoint: &str) -> Result<std::os::unix::net::UnixStream> {
+    Ok(std::os::unix::net::UnixStream::connect(endpoint)?)
+}
+fn main() -> Result<()> {
+    let args = Cli::parse();
+    let msg = request(args.command)?;
+    let endpoint = std::env::var("FLOWMUX_SOCKET_PATH").context("Run inside a Flowmux terminal")?;
+    let mut io = connect(&endpoint)?;
+    writeln!(io, "{msg}")?;
+    let mut line = String::new();
+    BufReader::new(io.take(4 * 1024 * 1024)).read_line(&mut line)?;
+    let mut result: Value = serde_json::from_str(&line)?;
+    ensure!(
+        result["id"] == 1 && result["kind"] == "response",
+        "Unexpected IPC response"
+    );
+    if let Some(error) = result["error"]["message"].as_str() {
+        anyhow::bail!("{error}")
+    }
+    let obj = result.as_object_mut().unwrap();
+    obj.remove("id");
+    obj.remove("kind");
+    if !args.json {
+        if let Some(value) = result["workspace_current"]["id"]
+            .as_str()
+            .or_else(|| result["browser_result"]["value"].as_str())
+        {
+            println!("{value}");
+            return Ok(());
+        }
+        if let Some(list) = result["tree"]["workspaces"].as_array() {
+            for w in list {
+                println!(
+                    "{} {}",
+                    w["id"].as_str().unwrap_or_default(),
+                    w["name"].as_str().unwrap_or_default()
+                );
+                for p in w["panes"].as_array().into_iter().flatten() {
+                    println!("  pane:{}", p["id"].as_str().unwrap_or_default());
+                    for t in p["tabs"].as_array().into_iter().flatten() {
+                        println!(
+                            "    {} {} {}",
+                            if t["active"] == true { "*" } else { " " },
+                            t["id"].as_str().unwrap_or_default(),
+                            t["title"].as_str().unwrap_or_default()
+                        );
+                    }
+                }
+            }
+            return Ok(());
+        }
+    }
+    println!("{result}");
+    Ok(())
+}
