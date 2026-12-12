@@ -89,6 +89,58 @@ dialog.alert .keep {
   width: 100%;
   border: 0;
 }
+.blank-page {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(#2a3340, #161c24);
+}
+.blank-page img {
+  width: min(96px, 50vw, 50vh);
+}
+dialog.bookmarks::backdrop {
+  background: none;
+}
+dialog.bookmarks {
+  position: fixed;
+  margin: 0;
+  padding: 8px;
+  border-radius: 9px;
+  width: min(350px, 94vw);
+}
+dialog.bookmarks > button {
+  width: 100%;
+  padding: 8px;
+  border-radius: 6px;
+}
+.bookmark-list {
+  border-top: 1px solid var(--line);
+  margin-top: 5px;
+  max-height: min(370px, 55vh);
+  overflow: auto;
+}
+.bookmark-list p {
+  text-align: center;
+  color: var(--dim);
+}
+.bookmarks button.bookmark-entry {
+  display: block;
+  min-width: 0;
+  text-align: left;
+  padding: 8px;
+  border-radius: 5px;
+}
+.bookmark-entry span,
+.bookmark-entry small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bookmark-entry small {
+  color: var(--dim);
+  margin-top: 3px;
+}
 .web-pane form {
   padding: 4px;
   background: var(--side-bg);

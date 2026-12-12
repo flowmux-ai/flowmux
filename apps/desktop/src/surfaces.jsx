@@ -634,12 +634,80 @@ export function Chat({ tab, ui }) {
     </div>
   )
 }
+export function Bookmarks({ id, blank, open, close }) {
+  const [items, setItems] = useState([])
+  const [busy, setBusy] = useState(true)
+  const [error, fail] = useState('')
+  const add = useRef()
+  async function refresh(action, url) {
+    setBusy(true)
+    fail('')
+    try {
+      setItems(await service({ op: 'browser', id, action, url }))
+    } catch (e) {
+      fail(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  useEffect(() => {
+    refresh('bookmarks')
+  }, [id])
+  useLayoutEffect(() => {
+    if (!busy) add.current?.focus()
+  }, [busy])
+  return (
+    <>
+      <button type="button" ref={add} disabled={busy || blank} onClick={() => refresh('bookmark')}>
+        Bookmark this page
+      </button>
+      {error && <div className="warning">{error}</div>}
+      <div className="bookmark-list">
+        {!busy && !items.length && <p>No bookmarks yet</p>}
+        {busy && <p>Updating bookmarks…</p>}
+        {items.map((item) => (
+          <div className="row" key={item.url}>
+            <button
+              className="bookmark-entry grow"
+              disabled={busy}
+              title={item.url}
+              onClick={() => {
+                close()
+                open(item.url)
+              }}
+            >
+              <span>{item.title}</span>
+              <small>{item.url}</small>
+            </button>
+            <Tool
+              name="trash"
+              label="Remove bookmark"
+              run={busy ? null : () => refresh('removeBookmark', item.url)}
+            />
+          </div>
+        ))}
+      </div>
+    </>
+  )
+}
 export function Browser({ tab, ui, covered }) {
   const { id } = tab,
     box = useRef(),
     field = useRef()
   useView(id)
   const current = browserState.get(id) || {}
+  const blank = !current.url || current.url === 'about:blank'
+  const [compact, setCompact] = useState(false)
+  const bookmarks = (e) =>
+    ui.menu(e, null, 'bookmarks', {
+      id,
+      blank,
+      open: (url) => {
+        setError('')
+        run('navigate', { url })
+      },
+    })
+  const modifier = window.flowmux.platform === 'darwin' ? 'Cmd' : 'Ctrl'
   const [search, showSearch] = useState(false)
   const query = useRef()
   const zoom = current.zoom || 100
@@ -674,7 +742,7 @@ export function Browser({ tab, ui, covered }) {
     )
   useEffect(() => {
     if (current.url && field.current !== ui.document.activeElement)
-      field.current.value = current.url
+      field.current.value = current.url === 'about:blank' ? '' : current.url
   }, [current.url])
   useLayoutEffect(() => {
     const el = box.current,
@@ -686,7 +754,8 @@ export function Browser({ tab, ui, covered }) {
     function position() {
       const r = el.getBoundingClientRect()
       const [x, y, width, height] = [r.x, r.y, r.width, r.height].map(Math.round)
-      run('bounds', { bounds: { x, y, width, height }, url: tab.kind.initial_url })
+      setCompact(width < 560)
+      run('bounds', { bounds: { x, y, width, height }, url: tab.kind.initial_url, blank })
     }
     const observer = new view.ResizeObserver(position)
     observer.observe(el)
@@ -697,7 +766,7 @@ export function Browser({ tab, ui, covered }) {
       view.removeEventListener('resize', position)
       run('hide')
     }
-  }, [id, covered, ui.windowKey, ui.panels])
+  }, [id, covered, ui.windowKey, ui.panels, blank])
   return (
     <div
       className="web-pane"
@@ -737,7 +806,7 @@ export function Browser({ tab, ui, covered }) {
           aria-label="Address"
           ref={field}
           placeholder="Enter URL"
-          defaultValue={current.url || ''}
+          defaultValue={blank ? '' : current.url}
           onFocus={(e) => e.target.select()}
         />
         {zoom !== 100 && (
@@ -745,39 +814,28 @@ export function Browser({ tab, ui, covered }) {
             {zoom}%
           </button>
         )}
+        {!compact && <Tool name="bookmark" label="Bookmarks" run={bookmarks} />}
         <Tool
           name="more"
           label="Browser tools"
-          run={(e) =>
+          run={(e) => {
+            const anchor = e.currentTarget
             ui.menu(e, [
+              ...(compact
+                ? [['Bookmarks', () => bookmarks({ preventDefault() {}, currentTarget: anchor })]]
+                : []),
               [
                 'Page zoom · ' + zoom + '%',
                 [
-                  [
-                    'Zoom out',
-                    zoom > 50 ? () => run('out') : null,
-                    (window.flowmux.platform === 'darwin' ? 'Cmd' : 'Ctrl') + '+-',
-                  ],
-                  [
-                    'Reset page zoom',
-                    () => run('reset'),
-                    (window.flowmux.platform === 'darwin' ? 'Cmd' : 'Ctrl') + '+0',
-                  ],
-                  [
-                    'Zoom in',
-                    zoom < 300 ? () => run('in') : null,
-                    (window.flowmux.platform === 'darwin' ? 'Cmd' : 'Ctrl') + '++',
-                  ],
+                  ['Zoom out', zoom > 50 ? () => run('out') : null, modifier + '+-'],
+                  ['Reset page zoom', () => run('reset'), modifier + '+0'],
+                  ['Zoom in', zoom < 300 ? () => run('in') : null, modifier + '++'],
                 ],
               ],
-              [
-                'Find in page',
-                openSearch,
-                (window.flowmux.platform === 'darwin' ? 'Cmd' : 'Ctrl') + '+F',
-              ],
+              ['Find in page', openSearch, modifier + '+F'],
               ['Developer tools', () => run('inspect')],
             ])
-          }
+          }}
         />
       </form>
       {search && (
@@ -812,7 +870,13 @@ export function Browser({ tab, ui, covered }) {
         </div>
       )}
       {error && <span className="warning">{error}</span>}
-      <div className="grow" ref={box} />
+      <div className="grow" ref={box}>
+        {blank && (
+          <div className="blank-page">
+            <img src="dist/flowmux.svg" alt="Flowmux" />
+          </div>
+        )}
+      </div>
     </div>
   )
 }

@@ -2,6 +2,8 @@
 import React from 'react'
 import { KeyHints } from './options'
 const icons = {
+  bookmark: 'M6 3H18V21L12 17L6 21Z',
+  trash: 'M4 6H20M9 6V3H15V6M6 6L7 21H17L18 6M10 10V17M14 10V17',
   brand: 'M4 7 11 3H21L14 7ZM4 14 11 10H20L13 14ZM4 21 11 17H14L7 21Z',
   left: 'M3 4H21V20H3ZM9 4V20',
   right: 'M3 4H21V20H3ZM15 4V20',
