@@ -872,9 +872,21 @@ impl Sidebar {
     pub fn select_workspace(&self, id: WorkspaceId) {
         if let Some((_, row)) = self.rows.borrow().iter().find(|(wid, _)| *wid == id) {
             self.list.select_row(Some(row));
-            // A list box does not scroll to a row selected in code.
-            if let Some(viewport) = self.list.parent().and_downcast::<gtk::Viewport>() {
-                viewport.scroll_to(row, None);
+            // A list box does not scroll to a row selected in code. A row
+            // added in this main-loop turn has no allocation yet, so wait
+            // for the frame that lays it out.
+            if row.height() > 0 {
+                scroll_row_into_view(row);
+            } else {
+                row.add_tick_callback(|row, _| {
+                    if row.height() == 0 {
+                        return gtk::glib::ControlFlow::Continue;
+                    }
+                    if row.is_selected() {
+                        scroll_row_into_view(row);
+                    }
+                    gtk::glib::ControlFlow::Break
+                });
             }
         }
     }
@@ -2782,6 +2794,16 @@ fn sidebar_path_label(line: &str, primary: bool) -> gtk::Label {
     label
 }
 
+fn scroll_row_into_view(row: &gtk::ListBoxRow) {
+    if let Some(viewport) = row
+        .parent()
+        .and_then(|list| list.parent())
+        .and_downcast::<gtk::Viewport>()
+    {
+        viewport.scroll_to(row, None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
@@ -4325,6 +4347,27 @@ mod tests {
             context.iteration(false);
         }
         assert!(visible(), "the selected row stayed out of view");
+
+        // A workspace created and selected in the same turn has no allocation yet.
+        scroll.vadjustment().set_value(0.0);
+        settle();
+        let mut created = ws_with_active_terminal_cwd(None);
+        created.name = "workspace-new".into();
+        sidebar.upsert(&created);
+        sidebar.select_workspace(created.id);
+        let last = sidebar.rows.borrow().last().unwrap().1.clone();
+        let visible = || {
+            last.compute_bounds(&scroll).is_some_and(|bounds| {
+                bounds.height() > 0.0
+                    && bounds.y() >= 0.0
+                    && bounds.y() + bounds.height() <= scroll.height() as f32 + 0.5
+            })
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !visible() && std::time::Instant::now() < deadline {
+            context.iteration(false);
+        }
+        assert!(visible(), "the created row stayed out of view");
         window.destroy();
     }
 
