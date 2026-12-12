@@ -1,3 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+include = [{ path = "../.git/info/flowmux-cargo.toml", optional = true }]
+
 [net]
 git-fetch-with-cli = true
