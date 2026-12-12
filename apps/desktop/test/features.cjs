@@ -285,6 +285,15 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await click('Find in chat')
   await count('.chat-find', 1)
   await click('Close search')
+  await count('[aria-label="Fork from here"]', 1)
+  await js(`{
+    const field=document.querySelector('.compose textarea')
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Later message')
+    field.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await button('Send')
+  await count('[aria-label="Fork from here"]', 2)
+  await capture('fork-prompt')
   await click('Chat settings')
   await wait("document.querySelector('dialog')?.innerText.includes('Copy session ID')")
   await capture('chat-settings')
@@ -362,6 +371,24 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await click('Session Flow')
   await capture('chat')
   await sample('chat')
+  await click('Fork from here')
+  await count('.tab', 4)
+  await count('.reply', 1)
+  await wait(
+    "document.querySelector('.reply').innerText.includes('Flowmux desktop integration test')",
+  )
+  assert.ok(
+    !(await js("document.querySelector('.transcript').innerText.includes('Later message')")),
+  )
+  assert.equal(await js("document.querySelector('.compose textarea').value"), '')
+  await wait(
+    '!!document.querySelector(\'.flow-canvas button[data-id="cccccccc-aaaa-4444-8888-dddddddddddd"]\')',
+  )
+  await capture('fork-earlier')
+  await command({ op: 'close', id: await id() })
+  await command({ op: 'activate', id: chat })
+  await count('.tab', 3)
+  await count('.reply', 2)
   await click('AgentOffice')
   await count('dialog .office-map .teammate', 1)
   await js("document.querySelector('.office-sign').click()")

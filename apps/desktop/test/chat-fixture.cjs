@@ -13,8 +13,25 @@ if (require.main === module) {
       const { method, params, id, result } = JSON.parse(line)
       if (method === 'initialize') send({ id, result: {} })
       else if (method === 'thread/fork' && params.threadId === threadId)
-        send({ id, result: { thread: { id: 'bbbbbbbb-aaaa-4444-8888-dddddddddddd' } } })
-      else if (method === 'thread/start') send({ id, result: { thread: { id: threadId } } })
+        send({
+          id,
+          result: {
+            thread: {
+              id:
+                params.lastTurnId === turnId
+                  ? 'cccccccc-aaaa-4444-8888-dddddddddddd'
+                  : 'bbbbbbbb-aaaa-4444-8888-dddddddddddd',
+            },
+          },
+        })
+      else if (method === 'thread/resume' && params.threadId === threadId)
+        send({ id, result: { thread: { id: threadId } } })
+      else if (method === 'turn/start' && params.input[0].text === 'Later message') {
+        const turnId = 'later'
+        send({ id, result: { turn: { id: turnId } } })
+        event('item/completed', { turnId, item: { type: 'agentMessage', text: 'Later response' } })
+        event('turn/completed', { turnId, turn: { id: turnId, status: 'completed' } })
+      } else if (method === 'thread/start') send({ id, result: { thread: { id: threadId } } })
       else if (method === 'turn/start' && params.input[0].text === '한글 입력') {
         send({ id, result: { turn: { id: turnId } } })
         event('item/started', {

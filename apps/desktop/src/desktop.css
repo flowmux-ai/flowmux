@@ -355,6 +355,14 @@ dialog.bookmarks > button {
   top: 6px;
   visibility: hidden;
 }
+.chat-message.question > .tool[aria-label='Fork from here'] {
+  right: calc(100% + 4px);
+  width: 26px;
+  padding: 4px;
+  visibility: visible;
+  color: var(--dim);
+  top: 3px;
+}
 .chat-message:hover > .tool,
 .chat-message:focus-within > .tool {
   visibility: visible;
@@ -366,7 +374,7 @@ dialog.bookmarks > button {
   border-radius: 12px;
   padding: 8px 38px 8px 13px;
   background: color-mix(in srgb, currentColor 9%, transparent);
-  max-width: 92%;
+  max-width: min(92%, calc(100% - 32px));
   margin-block: 12px;
 }
 .chat-message.reply {

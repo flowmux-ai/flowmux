@@ -21,6 +21,27 @@ test('Bookmarks survive restart in one profile, deduplicate by URL and retain ne
   assert.deepEqual(second.bookmarks({ url, remove: true }), [other])
   assert.deepEqual(p.bookmarks(), [other])
 })
+test('A historical fork retains only the selected exchange and its predecessors after reopen', async (t) => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-through-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const p = profile(folder, true, {})
+  const root = { sessionId: 'parent', provider: 'codex', surface: 'source' }
+  for (let i = 0; i < 3; i++)
+    p.remember(root, { prompt: 'Q' + i, answer: 'A' + i, checkpoint: 'turn-' + i })
+  assert.throws(() => p.transcript('parent', 'unknown'))
+  p.remember(
+    { sessionId: 'branch', parentId: 'parent', provider: 'codex', forkAt: 'turn-1' },
+    undefined,
+    p.transcript('parent', 'turn-1'),
+  )
+  const restored = profile(folder, true, {})
+  assert.equal(restored.transcript('parent').length, 6)
+  assert.deepEqual(
+    restored.transcript('branch').map((m) => m.body),
+    ['Q0', 'A0', 'Q1', 'A1'],
+  )
+  assert.equal(restored.transcript('branch')[2].checkpoint, 'turn-1')
+})
 test('Opting out discards old scrollback and keeps unrelated options', async (t) => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-profile-'))
   t.after(() => fs.rm(folder, { recursive: true, force: true }))

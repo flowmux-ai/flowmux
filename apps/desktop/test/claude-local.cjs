@@ -109,18 +109,10 @@ async function run() {
   const launch = (cmd, args, opts) =>
     spawn(
       cmd,
-      [
-        '--setting-sources',
-        '',
-        '--strict-mcp-config',
-        '--no-session-persistence',
-        '--tools',
-        'AskUserQuestion,Write',
-        ...args,
-      ],
+      ['--setting-sources', '', '--strict-mcp-config', '--tools', 'AskUserQuestion,Write', ...args],
       { ...opts, env, timeout: 35000 },
     )
-  try {
+  async function submit(prompt, resume, settings) {
     const events = [],
       done = Promise.withResolvers()
     const worker = chat((event) => {
@@ -131,8 +123,12 @@ async function run() {
       if (event.status === 'blocked') done.reject(Error(event.error))
       if (event.status === 'done') done.resolve()
     }, launch)
-    worker.start('test', 'claude', dir, '로컬 호출 테스트')
+    worker.start('test', 'claude', dir, prompt, resume, settings)
     await done.promise
+    return events
+  }
+  try {
+    const events = await submit('로컬 호출 테스트')
     assert.ok(requests.some((body) => JSON.stringify(body.messages).includes('로컬 호출 테스트')))
     assert.ok(events.some((e) => e.approval?.questions?.[0]?.title === 'Which language?'))
     assert.ok(requests.some((body) => JSON.stringify(body.messages).includes('한국어 문서')))
@@ -140,7 +136,27 @@ async function run() {
     assert.ok(!fs.existsSync(path.join(dir, 'declined.md')))
     assert.ok(events.some((e) => e.delta))
     assert.equal(events.find((e) => e.turn)?.turn.answer, 'Claude 로컬 응답')
-    console.log('Claude CLI answered a question, denied a write and streamed a loopback reply')
+    const {
+      sessionId,
+      turn: { checkpoint },
+    } = events.find((e) => e.turn)
+    assert.ok(checkpoint)
+    await submit('나중 질문', sessionId)
+    const next = require('../fork.cjs').fork(
+      { provider: 'claude', sessionId, cwd: dir },
+      launch,
+      checkpoint,
+    )
+    const forked = await submit('분기 프롬프트', next.sessionId, {
+      forkFrom: sessionId,
+      forkAt: checkpoint,
+    })
+    assert.equal(forked.find((e) => e.turn).sessionId, next.sessionId)
+    const branch = JSON.stringify(requests.at(-1).messages)
+    assert.ok(branch.includes('분기 프롬프트'))
+    assert.ok(branch.includes('로컬 호출 테스트'))
+    assert.ok(!branch.includes('나중 질문'))
+    console.log('Claude CLI question, write denial, stream, resume and checkpoint fork passed')
   } finally {
     server.close()
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 })

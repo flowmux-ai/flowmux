@@ -89,6 +89,8 @@ function claude(child, { resume, input }, emit, finish, parse) {
       return queue.add(id, prompt)
     }
     if (!ready) return
+    if (type === 'assistant' && !event.parent_tool_use_id && event.uuid)
+      emit({ checkpoint: event.uuid })
     const msg = parse('claude', event)
     if (msg) emit(msg)
     if (type === 'result')

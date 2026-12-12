@@ -5,10 +5,19 @@ const { createInterface } = require('node:readline')
 const { randomUUID } = require('node:crypto')
 const { spawn } = require('node:child_process')
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
-function fork(parent, spawnChild = spawn) {
+function fork(parent, spawnChild = spawn, forkAt) {
   const { cwd, provider, sessionId: parentId } = parent
   if (parent.pendingFork) throw Error('Send a message in this branch before forking again.')
   const metadata = { cwd, provider, parentId, updated: Date.now() }
+  if (forkAt !== undefined) {
+    if (
+      typeof forkAt !== 'string' ||
+      !/^\w[\w-]{0,127}$/.test(forkAt) ||
+      (provider === 'claude' && !uuid.test(forkAt))
+    )
+      throw Error('Invalid fork checkpoint')
+    metadata.forkAt = forkAt
+  }
   if (provider === 'claude') {
     if (!uuid.test(parentId)) throw Error('Invalid Claude session ID')
     return { ...metadata, sessionId: randomUUID(), pendingFork: true }
@@ -62,6 +71,7 @@ function fork(parent, spawnChild = spawn) {
             'thread/fork',
             {
               threadId: parentId,
+              lastTurnId: forkAt,
               cwd,
               excludeTurns: true,
               approvalPolicy: 'on-request',
