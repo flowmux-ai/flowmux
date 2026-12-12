@@ -104,6 +104,10 @@ export function Popup({ model, close, onCancel, children }) {
       run(fn)
     }
   }
+  const dismiss = () => {
+    model.pending?.finish('Close cancelled')
+    onCancel()
+  }
   const run = (fn) => {
     if (fn) {
       close()
@@ -136,11 +140,11 @@ export function Popup({ model, close, onCancel, children }) {
     position()
     // GTK defers deactivation until the event loop is idle. A transient
     // focus transfer inside the same window must not dismiss the menu.
-    let dismiss
-    const focus = () => window.clearTimeout(dismiss)
+    let deactivateTimer
+    const focus = () => window.clearTimeout(deactivateTimer)
     const blur = () => {
       focus()
-      dismiss = window.setTimeout(close, 0)
+      deactivateTimer = window.setTimeout(close, 0)
     }
     if (menu) {
       window.addEventListener('blur', blur)
@@ -209,7 +213,7 @@ export function Popup({ model, close, onCancel, children }) {
       onCancel={(e) => {
         e.preventDefault()
         if (sub) back()
-        else onCancel()
+        else dismiss()
       }}
       onKeyDown={keys}
       onPointerDown={(e) => {
@@ -221,7 +225,7 @@ export function Popup({ model, close, onCancel, children }) {
             e.clientY < r.top ||
             e.clientY > r.bottom
           )
-            close()
+            dismiss()
         }
       }}
     >
@@ -271,7 +275,7 @@ export function Popup({ model, close, onCancel, children }) {
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              if (model.destructive && e.nativeEvent.submitter?.value !== 'commit') return close()
+              if (model.destructive && e.nativeEvent.submitter?.value !== 'commit') return dismiss()
               const value = e.currentTarget.elements.field?.value
               run(() => model.accept(value))
             }}
@@ -290,7 +294,7 @@ export function Popup({ model, close, onCancel, children }) {
               )
             )}
             <div className="actions">
-              <button type="button" onClick={close}>
+              <button type="button" onClick={dismiss}>
                 Cancel
               </button>
               {model.discard && (

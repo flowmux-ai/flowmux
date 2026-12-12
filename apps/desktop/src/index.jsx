@@ -165,6 +165,18 @@ function Desktop() {
         return
       }
       if (event.editor) return editorEvent(event)
+      if (event.expireClose)
+        return window.dispatchEvent(new CustomEvent('expire-close', { detail: event.expireClose }))
+      if (event.checkClose) {
+        const message = new CustomEvent('cli-close', { detail: event.checkClose, cancelable: true })
+        if (window.dispatchEvent(message))
+          send({
+            op: 'confirmCliClose',
+            request: event.checkClose.request,
+            failure: 'No such pane',
+          })
+        return
+      }
       if (event.terminal) return terminalRequest(event.terminal)
       if (event.bytes || event.written) return receive(event)
       if (event.presence)
@@ -322,10 +334,11 @@ function App({
   const workspaceTabs = (spaces) =>
     spaces.flatMap((x) => leaves(x.root).flatMap((p) => p.content.surfaces))
   const protectEditors =
-    (tabs, close) =>
+    (tabs, close, pending) =>
     async (choice = 'check') => {
       try {
         const files = await finishEditors(tabs, choice)
+        if (pending && pending !== externalClose.current) return
         if (!files.length) return close()
         const body =
           files.length === 1
@@ -343,13 +356,75 @@ function App({
           body,
           primary: true,
           action: 'Save',
-          accept: () => protectEditors(tabs, close)('save'),
-          discard: () => protectEditors(tabs, close)('discard'),
+          pending,
+          accept: () => protectEditors(tabs, close, pending)('save'),
+          discard: () => protectEditors(tabs, close, pending)('discard'),
         })
       } catch (e) {
+        pending?.finish(e.message)
         setToast(e.message)
       }
     }
+  const externalClose = React.useRef(null)
+  useLayoutEffect(() => {
+    const check = (e) => {
+      const { pane, expected, request } = e.detail
+      const node = [...spaces, ...layout.background]
+        .flatMap((w) => leaves(w.root))
+        .find((p) => p.id === pane)
+      if (!node || e.defaultPrevented) return
+      e.preventDefault()
+      const reply = (failure) => send({ op: 'confirmCliClose', request, failure })
+      const tabs = node.content.surfaces.filter((t) => expected.includes(t.id))
+      if (tabs.length !== expected.length || popup || suspended || externalClose.current)
+        return reply('The desktop is busy or the pane changed')
+      const pending = {
+        request,
+        finish(failure) {
+          if (externalClose.current !== pending) return
+          externalClose.current = null
+          reply(failure)
+        },
+      }
+      externalClose.current = pending
+      const proceed = () => protectEditors(tabs, () => pending.finish(), pending)()
+      const busy = tabs.find(
+        (t) =>
+          t.kind.type === 'chat' &&
+          (thread(t.id)?.status === 'working' ||
+            thread(t.id)?.draft ||
+            thread(t.id)?.queue.length ||
+            thread(t.id)?.files.length),
+      )
+      if (busy)
+        setPopup({
+          kind: 'alert',
+          pending,
+          title: e.detail.surface ? 'Close chat tab?' : 'Close Pane?',
+          body: e.detail.surface
+            ? 'This will close “' + busy.title + '” and stop its running process.'
+            : 'This will close all tabs in this pane, including “' +
+              busy.title +
+              '”, and stop their running processes.',
+          action: 'Close',
+          destructive: true,
+          accept: proceed,
+        })
+      else proceed()
+    }
+    const expire = (e) => {
+      if (externalClose.current?.request !== e.detail) return
+      externalClose.current = null
+      setPopup((old) => (old?.pending?.request === e.detail ? null : old))
+    }
+    window.addEventListener('cli-close', check)
+    window.addEventListener('expire-close', expire)
+    return () => {
+      window.removeEventListener('cli-close', check)
+      window.removeEventListener('expire-close', expire)
+    }
+  })
+  useLayoutEffect(() => () => externalClose.current?.finish('Window closed'), [])
   const confirmWindow = () => {
     if (!key) {
       const model = closeAll(total)

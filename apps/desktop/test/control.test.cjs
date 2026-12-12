@@ -81,10 +81,14 @@ test(
     let host,
       state,
       consoleText = ''
+    const token = randomUUID()
     const ctl = control(
       () => state,
       (m) => host.send(m),
       () => {},
+      undefined,
+      undefined,
+      token,
     )
     t.after(() => {
       host?.close()
@@ -94,6 +98,7 @@ test(
       ...process.env,
       FLOWMUX_SOCKET_PATH: ctl.endpoint,
       FLOWMUX_DESKTOP_SOCKET: ctl.endpoint,
+      FLOWMUX_CLI_TOKEN: token,
     }
     delete env.FLOWMUX_DESKTOP_LAYOUT
     host = require('../transport.cjs').connect(
@@ -159,5 +164,33 @@ test(
       call(['workspace', 'new', '--root', require('node:path').resolve(randomUUID())]),
     )
     assert.equal(state.spaces.length, 2)
+    await assert.rejects(call(['close-tab', created.id, '--pane', split.new_pane]))
+    await call(['close-tab', created.id, '--pane', created.pane])
+    assert.ok(!state.pids[created.id])
+    await call(['close-pane', split.new_pane])
+    assert.equal(state.current, current)
+    assert.equal(state.spaces.find((w) => w.id === ws).root.id, created.pane)
+    await assert.rejects(call(['close-pane', created.pane]), /last pane/i)
+    await assert.rejects(
+      call(['close-tab', second.root.content.active, '--pane', created.pane]),
+      /last pane/i,
+    )
+    assert.equal(state.spaces.length, 2)
   },
 )
+test('Closing a tool must confirm the exact target and never tear down the final workspace pane', () => {
+  const state = structuredClone(layout)
+  const invoke = (q) =>
+    answer(q, state, null, null, null, null, null, null, (spec, check) => ({ spec, check }))
+  assert.ok(invoke({ verb: 'pane_close', pane }).error)
+  assert.ok(invoke({ verb: 'surface_close', pane, surface: tab }).error)
+  const tool = randomUUID()
+  state.spaces[0].root.content.surfaces.push({ id: tool, kind: { type: 'editor' } })
+  assert.deepEqual(invoke({ verb: 'surface_close', pane, surface: tool }), {
+    spec: { pane, surface: tool, expected: [tool] },
+    check: true,
+  })
+  assert.equal(invoke({ verb: 'surface_close', pane, surface: tab }).check, false)
+  assert.ok(invoke({ verb: 'surface_close', pane, surface: null }).error)
+  assert.ok(invoke({ verb: 'pane_close', pane }).error)
+})

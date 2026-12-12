@@ -57,7 +57,17 @@ module.exports = async (win, paths, post, state, connection) => {
       if (level === 'error' && /TypeError|_actualRenderOneSelection/.test(message))
         renderFailures.push(message)
     })
-    await require('./features.cjs')({ win, js, post, click, count, capture, wait, paths })
+    await require('./features.cjs')({
+      win,
+      js,
+      post,
+      click,
+      count,
+      capture,
+      wait,
+      paths,
+      connection,
+    })
     assert.deepEqual(renderFailures, [])
     if (process.env.FLOWMUX_CAPTURE && !process.env.FLOWMUX_TEST_REOPEN)
       require('node:fs').writeFileSync(

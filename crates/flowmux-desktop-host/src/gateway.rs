@@ -102,8 +102,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             .as_u64()
             .ok_or_else(|| anyhow!("No request identifier"))?;
         let verb = packet["verb"].as_str().unwrap_or_default();
-        let browser = verb.starts_with("browser_");
-        let local = if matches!(verb, "pane_read_screen" | "pane_send_keys") {
+        let closing = matches!(verb, "surface_close" | "pane_close");
+        let interactive = closing || verb.starts_with("browser_");
+        let local = if closing || matches!(verb, "pane_read_screen" | "pane_send_keys") {
             #[cfg(windows)]
             if packet["token"].as_str()
                 != Some(std::env::var("FLOWMUX_DESKTOP_CLI_TOKEN")?.as_str())
@@ -171,7 +172,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             timeout(idle, bridge.write_all(line.as_bytes())).await??;
             let mut output = tokio::io::BufReader::new(bridge.take(4 * 1024 * 1024));
             let mut response = Vec::new();
-            let deadline = if browser {
+            let deadline = if interactive {
                 Duration::from_secs(125)
             } else {
                 idle
@@ -280,6 +281,52 @@ impl Host {
 }
 
 impl Layout {
+    // Revalidate ownership on the host after the editor has finished its
+    // save prompt. A moved tab or a changed pane must never redirect a close.
+    pub fn cli_close(
+        &mut self,
+        pane: PaneId,
+        surface: Option<SurfaceId>,
+        expected: Option<&[SurfaceId]>,
+    ) -> Result<()> {
+        let i = self.pane(pane)?;
+        let root = &self.spaces[i].root;
+        let Some(PaneContent::Tabs { surfaces, .. }) = root.find_leaf_content(pane) else {
+            anyhow::bail!("Unknown pane");
+        };
+        let targets = surfaces
+            .iter()
+            .filter(|tab| surface.is_none_or(|id| id == tab.id))
+            .collect::<Vec<_>>();
+        ensure!(!targets.is_empty(), "No such tab in this pane");
+        ensure!(
+            root.parent_split_id(pane).is_some() || targets.len() < surfaces.len(),
+            "Refusing to close the workspace's last pane"
+        );
+        if let Some(expected) = expected {
+            ensure!(
+                targets
+                    .iter()
+                    .map(|tab| tab.id)
+                    .eq(expected.iter().copied()),
+                "The pane changed during confirmation"
+            );
+        } else {
+            ensure!(
+                targets
+                    .iter()
+                    .all(|tab| matches!(tab.kind, flowmux_core::SurfaceKind::Terminal { .. })),
+                "Reconnect to the desktop to close tool tabs"
+            );
+        }
+        if let Some(id) = surface {
+            self.close(id)
+        } else {
+            self.remove_pane(i, pane)
+        }
+        Ok(())
+    }
+
     fn tree(&self) -> Result<Value> {
         use flowmux_core::SurfaceKind;
         let mut spaces = vec![];

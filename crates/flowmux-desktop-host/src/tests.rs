@@ -91,3 +91,30 @@ fn extracting_a_tab_keeps_identity_and_collapses_only_the_empty_source() {
         Some(a.id)
     );
 }
+#[test]
+fn cli_close_protects_last_pane_and_revalidates_the_exact_set_of_tabs() {
+    let mut layout = Layout::default();
+    let first = layout.add(None, None).unwrap();
+    assert!(layout.cli_close(first.pane, None, None).is_err());
+    assert!(layout.cli_close(first.pane, Some(first.id), None).is_err());
+    let split = layout
+        .add(Some(first.pane), Some(SplitDirection::Vertical))
+        .unwrap();
+    let added = layout.add(Some(split.pane), None).unwrap();
+    assert!(layout.cli_close(first.pane, Some(split.id), None).is_err());
+    assert!(layout
+        .cli_close(split.pane, None, Some(&[split.id]))
+        .is_err());
+    assert!(layout.locate(added.id).is_ok());
+    layout
+        .cli_close(split.pane, Some(added.id), Some(&[added.id]))
+        .unwrap();
+    assert!(layout.locate(added.id).is_err());
+    layout.cli_close(split.pane, None, None).unwrap();
+    assert!(layout.pane(split.pane).is_err());
+    assert_eq!(layout.spaces[0].focus, first.pane);
+    assert!(layout
+        .cli_close(first.pane, None, Some(&[first.id]))
+        .is_err());
+    assert!(layout.locate(first.id).is_ok());
+}

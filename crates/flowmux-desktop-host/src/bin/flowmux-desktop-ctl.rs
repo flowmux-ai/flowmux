@@ -82,6 +82,17 @@ enum Action {
         #[arg(env = "FLOWMUX_PANE_ID")]
         pane: String,
     },
+    /// Close a tab without removing the last pane of its workspace.
+    CloseTab {
+        surface: String,
+        #[arg(long, env = "FLOWMUX_PANE_ID")]
+        pane: String,
+    },
+    /// Close all tabs in one pane. The workspace must have another pane.
+    ClosePane {
+        #[arg(env = "FLOWMUX_PANE_ID")]
+        pane: String,
+    },
     FocusTab {
         surface: String,
         #[arg(long, env = "FLOWMUX_PANE_ID")]
@@ -168,6 +179,10 @@ fn request(action: Action) -> Result<Value> {
         NewTab { workspace, cwd } => {
             json!({"verb":"surface_create","workspace":key(&workspace),"cwd":cwd.map(std::path::absolute).transpose()?})
         }
+        ClosePane { pane } => json!({"verb":"pane_close","pane":key(&pane)}),
+        CloseTab { surface, pane } => {
+            json!({"verb":"surface_close","pane":key(&pane),"surface":key(&surface)})
+        }
         FocusPane { pane } => json!({"verb":"pane_focus","pane":key(&pane)}),
         FocusTab { pane, surface } => {
             json!({"verb":"surface_focus","pane":key(&pane),"surface":key(&surface)})
@@ -194,7 +209,13 @@ fn request(action: Action) -> Result<Value> {
     if std::env::var_os("FLOWMUX_CLI_TOKEN").is_some()
         || matches!(
             q["verb"].as_str(),
-            Some("pane_read_screen" | "pane_send_keys" | "agent_lifecycle_update")
+            Some(
+                "pane_read_screen"
+                    | "pane_send_keys"
+                    | "pane_close"
+                    | "surface_close"
+                    | "agent_lifecycle_update"
+            )
         )
     {
         q["token"] =

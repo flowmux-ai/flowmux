@@ -72,6 +72,8 @@ async function offlineTerminal(workspace) {
     )
   }
   await assert.rejects(invoke('send-keys', require('node:crypto').randomUUID(), 'invalid'))
+  await assert.rejects(invoke('close-pane', pane), /last pane/i)
+  await assert.rejects(invoke('close-tab', original, '--pane', pane), /last pane/i)
   const before = await read()
   assert.match(before, /FlowContinuedAfter/)
   assert.ok(!before.includes('\x1b'))
@@ -130,8 +132,13 @@ async function offlineTerminal(workspace) {
   await focus(original)
   assert.match(await read(), /FlowContinuedFromCLI/)
   await focus(created.id)
-  await invoke('send-keys', pane, 'exit')
-  await invoke('send-key', 'Enter', '--pane', pane)
+  await invoke('close-tab', created.id, '--pane', pane)
+  await assert.rejects(invoke('close-tab', created.id, '--pane', pane))
+  const split = JSON.parse(await invoke('--json', 'split', pane, '--right')).pane_split_done
+    .new_pane
+  await assert.rejects(invoke('close-tab', original, '--pane', split))
+  await invoke('close-pane', split)
+  assert.equal(JSON.parse(await invoke('--json', 'tree')).tree.workspaces[0].panes.length, 1)
   for (let i = 0; i < 50; i++) {
     if (JSON.parse(await invoke('--json', 'tree')).tree.workspaces[0].panes[0].tabs.length === 1)
       break
