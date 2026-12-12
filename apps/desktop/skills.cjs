@@ -144,6 +144,16 @@ function manager(home, env = {}) {
       busy = false
     }
   }
-  return { scan, change }
+  let checking
+  function checkTeam() {
+    if (!checking)
+      checking = require('./team-check.cjs')
+        .diagnose(home, env, roots)
+        .finally(() => {
+          checking = null
+        })
+    return checking
+  }
+  return { scan, change, checkTeam }
 }
 module.exports = { manager, files }

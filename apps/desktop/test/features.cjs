@@ -126,6 +126,14 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await skillButton('Remove')
   await wait(`document.querySelector('${target} button')?.innerText==='Install'`)
   assert.ok(!fs.existsSync(skillPath))
+  await button('Check Team setup')
+  await count('.team-check', 4)
+  await wait(
+    "Array.from(document.querySelectorAll('.team-check')).every(e=>e.innerText.includes('Sign-in not checked') && e.innerText.includes('Lifecycle hooks need setup'))",
+  )
+  await js("document.querySelector('[data-skill=flowmux-team]').scrollIntoView({block:'start'})")
+  await capture('team-check')
+  assert.ok(!fs.existsSync(skillPath))
   await button('Update')
   await wait("document.querySelector('.opt-fields').innerText.includes('Desktop preview ')")
   await button('Theme')

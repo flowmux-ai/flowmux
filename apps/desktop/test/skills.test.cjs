@@ -48,3 +48,47 @@ test('Skill manager rejects unknown names and linked directories before any chan
   await assert.rejects(change('flowmux-browser'), /Linked/)
   assert.deepEqual(await fs.readdir(other), [])
 })
+test('Team preflight recognizes native event tables without running providers or changing settings', async (t) => {
+  const home = await folder(t)
+  const env = {
+    PATH: home,
+    CODEX_HOME: path.join(home, 'custom'),
+    CLAUDE_CONFIG_DIR: path.join(home, 'user'),
+  }
+  const tool = manager(home, env)
+  const suffix = process.platform === 'win32' ? '.cmd' : ''
+  await fs.writeFile(path.join(home, 'codex' + suffix), '# flowmux agent wrapper shim', {
+    mode: 0o755,
+  })
+  await fs.writeFile(path.join(home, 'claude' + suffix), 'provider', { mode: 0o755 })
+  const initial = await tool.checkTeam()
+  assert.match(initial.Codex, /Install codex/)
+  assert.match(initial['Claude Code'], /claude found/)
+  assert.match(initial['Gemini CLI'], /Python 3.9\+ required/)
+  const hooks = {}
+  for (const { name, action, matcher, timeout } of require('../dist/hook-events.json').codex) {
+    const command =
+      'flowmux hooks codex ' +
+      action +
+      ' ${FLOWMUX_PANE_ID:+--pane=$FLOWMUX_PANE_ID} ${FLOWMUX_SURFACE_ID:+--surface=$FLOWMUX_SURFACE_ID}  # flowmux-hook'
+    hooks[name] = [{ matcher, hooks: [{ type: 'command', command, timeout }] }]
+  }
+  await fs.mkdir(env.CODEX_HOME)
+  const file = path.join(env.CODEX_HOME, 'hooks.json')
+  const payload = JSON.stringify({ hooks })
+  await fs.writeFile(file, payload)
+  const agy = path.join(home, '.gemini', 'config')
+  await fs.mkdir(agy, { recursive: true })
+  await fs.writeFile(path.join(agy, 'config.json'), '{"plugins":{"flowmux":{"enabled":false}}}')
+  await fs.mkdir(env.CLAUDE_CONFIG_DIR)
+  await fs.writeFile(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json'), 'bad-json-sensitive-data')
+  const info = await tool.checkTeam()
+  assert.match(info.Codex, /lifecycle entries found/)
+  assert.match(info['Antigravity CLI (agy)'], /explicitly disabled/)
+  assert.match(info['Claude Code'], /Cannot read settings.json/)
+  assert.doesNotMatch(info['Claude Code'], /sensitive-data/)
+  assert.equal(await fs.readFile(file, 'utf8'), payload)
+  hooks.Stop[0].hooks[0].async = true
+  await fs.writeFile(file, JSON.stringify({ hooks }))
+  assert.match((await tool.checkTeam()).Codex, /need setup/)
+})

@@ -68,6 +68,26 @@ esbuild.buildSync({
   legalComments: 'linked',
   outfile: 'dist/markdown-view.js',
 })
+// Keep the read-only Team check in sync with the CLI's hook registrations.
+const installer = fs.readFileSync('../../crates/flowmux-cli/src/hook_install.rs', 'utf8')
+const events = {}
+for (const agent of ['claude', 'codex', 'gemini']) {
+  const src = installer.split('const ' + agent.toUpperCase() + '_EVENTS:')[1].split('];')[0]
+  const rows = [
+    ...src.matchAll(
+      /name: "(\w+)",\s*subcommand: "([\w-]+)",(?:\s*\/\/[^\n]*)*\s*matcher: "([^"]*)",\s*timeout: (\d+),/g,
+    ),
+  ]
+  if (!rows.length || rows.length !== src.split('MatcherHook {').length - 1)
+    throw Error('Check native hook table for ' + agent)
+  events[agent] = rows.map(([, name, action, matcher, timeout]) => ({
+    name,
+    action,
+    matcher,
+    timeout: +timeout,
+  }))
+}
+fs.writeFileSync('dist/hook-events.json', JSON.stringify(events))
 const { copyFileSync, cpSync } = require('node:fs')
 for (const [name, manifest] of require('./skills.cjs').files) {
   for (const relative of manifest) {

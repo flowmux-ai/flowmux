@@ -150,6 +150,7 @@ function SystemSettings({ section }) {
   const [version, setVersion] = useState(''),
     [latest, setLatest] = useState(''),
     [skills, setSkills] = useState([]),
+    [team, setTeam] = useState({}),
     [notice, setNotice] = useState(''),
     [error, fail] = useState(''),
     [busy, check] = useState(false)
@@ -226,6 +227,9 @@ function SystemSettings({ section }) {
                             ? 'Different or older version · Update keeps a backup'
                             : 'Up to date')}
                     </small>
+                    {name === 'flowmux-team' && team[agent] && (
+                      <small className="team-check">{team[agent]}</small>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -247,6 +251,16 @@ function SystemSettings({ section }) {
                   )}
                 </div>
               ))}
+              {name === 'flowmux-team' && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  title="Check Python, agent commands and lifecycle hooks. Does not sign in or change settings."
+                  onClick={() => query('checkTeam', setTeam)}
+                >
+                  Check Team setup
+                </button>
+              )}
             </div>
           ))}
           <button type="button" disabled={busy} onClick={scan}>
