@@ -138,6 +138,10 @@ impl Spawned {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Space {
+    // A background tab keeps its surface and running process. The source
+    // pane can go away before the user asks to bring the tab back.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    background: Option<PaneId>,
     #[serde(default)]
     team: bool,
     id: WorkspaceId,
@@ -192,6 +196,9 @@ enum Command {
     },
     Workspace {
         workspace: Option<WorkspaceId>,
+    },
+    Background {
+        id: SurfaceId,
     },
     Extract {
         id: SurfaceId,
@@ -345,6 +352,7 @@ impl Layout {
             .collect::<Vec<_>>();
         let focus = PaneId::new();
         self.spaces.push(Space {
+            background: None,
             team: false,
             id: workspace,
             name: tab.title.clone(),
@@ -389,8 +397,40 @@ impl Layout {
         }
         self.activate(id)
     }
+    fn background(&mut self, id: SurfaceId) -> Result<()> {
+        let (src, pane) = self.locate(id)?;
+        ensure!(
+            self.spaces[src].background.is_none(),
+            "Tab is already in Background"
+        );
+        let previous = self.current;
+        let destination = WorkspaceId::new();
+        let team = self.spaces[src].team;
+        self.extract(id, destination)?;
+        let parked = self.spaces.last_mut().unwrap();
+        parked.background = Some(pane);
+        parked.team = team;
+        self.current = previous
+            .filter(|id| self.spaces.iter().any(|w| w.id == *id))
+            .or_else(|| {
+                self.spaces
+                    .iter()
+                    .find(|w| w.background.is_none())
+                    .map(|w| w.id)
+            })
+            .or(Some(destination));
+        Ok(())
+    }
     fn activate(&mut self, id: SurfaceId) -> Result<()> {
         let (i, p) = self.locate(id)?;
+        if let Some(source) = self.spaces[i].background.take() {
+            if self
+                .pane(source)
+                .is_ok_and(|dst| dst != i && self.spaces[dst].background.is_none())
+            {
+                return self.move_tab(id, source, usize::MAX);
+            }
+        }
         let w = &mut self.spaces[i];
         w.root.set_active_surface(p, id);
         w.focus = p;
@@ -425,6 +465,7 @@ impl Layout {
                 .map(|w| w.color.clone())
                 .collect::<Vec<_>>();
             self.spaces.push(Space {
+                background: None,
                 team: false,
                 id: workspace,
                 name: title,
@@ -535,6 +576,7 @@ impl Host {
                 }
             }
             Surface { pane, kind, value } => s.surface(pane, &kind, value)?,
+            Background { id } => s.background(id)?,
             Extract { id, workspace } => s.extract(id, workspace)?,
             Reorder { workspace, index } => {
                 if let Some(from) = s.spaces.iter().position(|w| w.id == workspace) {
@@ -551,6 +593,11 @@ impl Host {
                     s.spaces.iter().any(|w| w.id == workspace),
                     "Unknown workspace"
                 );
+                s.spaces
+                    .iter_mut()
+                    .find(|w| w.id == workspace)
+                    .unwrap()
+                    .background = None;
                 s.current = Some(workspace)
             }
             CloseWorkspace { workspace } => {

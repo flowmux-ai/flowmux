@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Two Electron launches against one throwaway profile. Keep the real user session alone.
+const assert = require('node:assert/strict')
+const { spawn } = require('node:child_process')
+const { setTimeout: delay } = require('node:timers/promises')
+module.exports = async (win, paths, post, state) => {
+  const js = (code) => win.webContents.executeJavaScript(code)
+  async function wait(expression) {
+    for (let i = 0; i < 260; i++) {
+      if (await js(expression)) return
+      await delay(55)
+    }
+    throw Error('Timeout ' + expression + ' ' + (await js('document.body.innerText.slice(0,400)')))
+  }
+  const command = (q) => js('window.flowmux.send(' + JSON.stringify(q) + ')')
+  const click = (label) =>
+    js(
+      'Array.from(document.querySelectorAll("button")).find(b=>b.innerText.trim()===' +
+        JSON.stringify(label) +
+        ').click()',
+    )
+  const count = (selector, n) =>
+    wait('document.querySelectorAll(' + JSON.stringify(selector) + ').length===' + n)
+  const capture = async (name) => {
+    if (!process.env.FLOWMUX_CAPTURE) return
+    await delay(450)
+    const png = await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    require('node:fs').writeFileSync(
+      require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, name + '.png'),
+      png.toPNG(),
+    )
+  }
+  await count('.xterm', 1)
+  const first = state().spaces[0].root.content.active
+  const pid = state().pids[first]
+  await delay(650)
+  await command({
+    op: 'input',
+    id: first,
+    data:
+      process.platform === 'win32'
+        ? "$global:keepValue='Flow'+'Background'; Write-Output $keepValue\r"
+        : "keepValue=Flow'Background'; echo $keepValue\r",
+  })
+  await delay(700)
+  await js('document.querySelector(\'.tab.is-active [aria-label="Close tab"]\').click()')
+  await count('dialog .keep', 1)
+  await capture('background-choice')
+  await click('Keep running')
+  await count('.agent-entry', 1)
+  await count('.tab', 0)
+  assert.equal(state().pids[first], pid)
+  await js("document.querySelector('.agent-entry').click()")
+  await count('.tab', 1)
+  await count('.xterm', 1)
+  assert.equal(state().pids[first], pid)
+  win.close()
+  await count('dialog .keep', 1)
+  await click('Keep running')
+  await count('.xterm', 0)
+  assert.equal(win.isVisible(), false)
+  // Ask the same PowerShell/Bash to use its private variable while no renderer is mounted.
+  await command({
+    op: 'input',
+    id: first,
+    data:
+      process.platform === 'win32'
+        ? "Write-Output ($keepValue+'Resumed')\r"
+        : 'echo ${keepValue}Resumed\r',
+  })
+  await delay(500)
+  const second = spawn(process.execPath, ['.', '--integration-test'], {
+    cwd: require('node:path').resolve(__dirname, '..'),
+    windowsHide: true,
+    env: { ...process.env, FLOWMUX_TEST_BACKGROUND: '', FLOWMUX_TEST_SECOND: '1' },
+    stdio: 'ignore',
+  })
+  const exit = Promise.withResolvers()
+  second.on('exit', (code) => exit.resolve(code))
+  second.on('error', exit.reject)
+  await count('.xterm', 1)
+  assert.equal(await exit.promise, 0)
+  assert.equal(paths.size, 1)
+  assert.equal(state().pids[first], pid)
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,altKey:true,shiftKey:true,bubbles:true}))",
+  )
+  await count('dialog.output input[type=text]', 1)
+  await js(`{
+    const field=document.querySelector('dialog.output input')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'FlowBackgroundResumed')
+    field.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await wait("document.querySelector('dialog.output').innerText.includes('FlowBackgroundResumed')")
+  await capture('background-resume')
+  console.log(
+    'Kept PID ' + pid + ' across tab detachment, background output and a separate app launch',
+  )
+}

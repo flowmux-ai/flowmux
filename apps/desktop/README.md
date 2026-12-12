@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux desktop preview
 
-Opt-in shared UI based on main at `1e72e42d`. The GTK application remains the reference and continues to use its existing entry points. This is a development build. Confirming close on the main window ends all PTYs, including those in detached windows. Closing a detached window asks to stop only its workspaces. The preview remembers the sidebar width, agent panel height, sort mode and bar placement.
+Opt-in shared UI based on main at `1e72e42d`. The GTK application remains the reference and continues to use its existing entry points. This is a development build. **Close all** stops all PTYs, including those in detached windows. **Keep running** leaves the desktop process and Rust host running, hides the windows and unmounts terminal views while parsers continue. Launching again with the same profile reopens the windows. Force-quitting the desktop ends the PTYs. A terminal or chat can also be kept in Background from its close dialog and reopened from Agents. Closing a detached window asks about its own workspaces. The preview remembers the sidebar width, agent panel height, sort mode and bar placement.
 
 ## Run locally
 
@@ -52,6 +52,8 @@ The design test opens four workspaces and three tabs in the first workspace. It 
 The UI test uses synthetic drag and keyboard events, checks real shell output in a detached window and searches for it after reattaching. It injects fixed OSC sequences for agent and notification cases. It never launches an agent. For a layout comparison set `FLOWMUX_CAPTURE=1` and `FLOWMUX_DESKTOP_CWD` to equivalent folders with the same basename on each platform, then run `npm run test:ui`. Compare the two resulting files with `node test/compare-layout.cjs first/bounds.json second/bounds.json`. The test checks positions and sizes rounded to CSS pixels. It does not compare rendered pixels with GTK.
 
 On Windows, run `npm run build` followed by `.\test\memory.ps1`. Repeat with `$env:FLOWMUX_BENCH_LAYOUT='grid'` to keep four panes on screen. Set `$env:FLOWMUX_BENCH_LAYOUT='windows'` to detach and restore one of 12 tabs ten times and sample the first and tenth cycles. This uses real PowerShell processes and injects synthetic VT rows at the renderer IPC boundary. Each terminal must reach 5,000 history rows. The script samples the process tree three times per stage and records private working set and private bytes in a temporary folder. This hidden-window test measures memory only. It cannot establish displayed frame rate, typing latency, long-term stability or parity with GTK.
+
+Set FLOWMUX_TEST_BACKGROUND=1 for an isolated two-process launch test. It sends a command while the terminal view is unmounted and checks the original process identity, shell variable and output after reopening.
 
 Set FLOWMUX_TEST_FEATURES=1 for a second run of `npm run test:ui`. It exercises the new panels, local HTTP, Monaco, Markdown diagrams, chat fixtures, settings and reopening the same profile. The Windows-only PowerShell color scene is extra. Compare the common entries in features.json with the same layout checker. Set FLOWMUX_TEST_CLI to a native flowmuxctl executable on Unix to exercise the real protocol. Run `.\test\memory.ps1 -Mixed` for the editor, simulated chat and local page scenario.
 

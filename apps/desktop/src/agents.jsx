@@ -73,7 +73,7 @@ export function Agents({ ui, bar = false }) {
   const [order, setOrder] = useState(() => Number(localStorage.getItem('agentSort')) || 0)
   const [now, setNow] = useState(Date.now)
   const root = useRef()
-  const active = ui.p.content.active
+  const active = ui.p?.content.active
   useLayoutEffect(() => {
     const list = root.current.querySelector('.agent-list')
     if (bar) list.scrollLeft = lastScroll.bar
@@ -152,7 +152,7 @@ export function Agents({ ui, bar = false }) {
           .map(({ t, w, agent }) => (
             <button
               key={t.id}
-              draggable
+              draggable={!w.background}
               onDragStart={(e) => {
                 e.dataTransfer.setData('application/x-flowmux-tab', t.id)
                 e.dataTransfer.effectAllowed = 'move'
@@ -171,7 +171,7 @@ export function Agents({ ui, bar = false }) {
                   <time>{elapsed(agent.since, now)}</time>
                 </span>
                 <span className="agent-desc">
-                  {statusText[agent.status]} · {w.name}
+                  {statusText[agent.status]} · {w.background ? 'Background' : w.name}
                 </span>
               </span>
             </button>
