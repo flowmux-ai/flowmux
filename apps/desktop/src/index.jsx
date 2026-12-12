@@ -28,7 +28,7 @@ import { SessionFlow } from './flow'
 import { Office } from './office'
 import { Agents, presence } from './agents'
 import Sidebar from './sidebar'
-import { Bookmarks, Downloads } from './surfaces'
+import { Bookmarks, Downloads, browserUrl } from './surfaces'
 import { Popup } from './popups'
 import { Tool, Icon, KeyHints } from './icons'
 import '@fontsource-variable/inter'
@@ -326,6 +326,7 @@ function App({
   const panes = w ? leaves(w.root) : [],
     p = panes.find((x) => x.id === w?.focus),
     tab = p && activeTab(p)
+  const windowTitle = tab?.title?.trim() ? 'flowmux - ' + tab.title.trim() : 'Flowmux'
   const recentPanes = React.useRef([])
   useLayoutEffect(() => {
     if (!p) return
@@ -445,7 +446,7 @@ function App({
     if (request && (key ? request.closeWindow === key : request.confirmQuit)) confirmWindow()
   }, [request])
   useLayoutEffect(() => {
-    document.title = w ? 'flowmux - ' + w.name : 'Flowmux'
+    document.title = windowTitle
     for (const id of running) if (!layout.pids[id]) running.delete(id)
     setZoom((old) => (old === p?.id ? old : null))
     setFind((old) => (old === tab?.id ? old : null))
@@ -693,9 +694,16 @@ function App({
             ],
           ],
     )
+    const copyUrl = () => {
+      const url = browserUrl(t)
+      if (!url) return setToast('Nothing to copy')
+      copy(url)
+      setToast('Copied URL: ' + url)
+    }
     menu(e, [
-      ...fileItems(t),
-      ['Copy session ID', () => copySession(t)],
+      ...(t.kind.type === 'browser'
+        ? [['Copy URL', copyUrl]]
+        : [...fileItems(t), ['Copy session ID', () => copySession(t)]]),
       ...(key ? [['Move to main window', () => returnToMain(t.id, views)]] : []),
       ['Move', targets.length ? targets : null, targets.length ? '›' : ''],
     ])
@@ -956,7 +964,7 @@ function App({
       />
       <Sidebar ui={ui} />
       <main>
-        <header>{w ? 'flowmux - ' + w.name : 'Flowmux'}</header>
+        <header>{windowTitle}</header>
         {panels.includes('Session Flow') && <SessionFlow key={w?.id} ui={ui} tab={tab} />}
         <div className="work-area">
           <div className="stage">

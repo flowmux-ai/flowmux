@@ -978,6 +978,9 @@ export function Chat({ tab, ui }) {
     </div>
   )
 }
+export function browserUrl(tab) {
+  return browserState.get(tab.id)?.url || tab.kind.initial_url
+}
 export function Downloads({ id }) {
   useView(id)
   const [error, fail] = useState('')

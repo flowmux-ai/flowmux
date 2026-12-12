@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+const { randomUUID } = require('node:crypto')
 const BrowserTask = require('./browser-task.cjs')
 const downloads = require('./downloads.cjs')
 const { app, WebContentsView, session, shell, screen } = require('electron')
@@ -7,19 +8,67 @@ function http(input) {
   if (!['http:', 'https:'].includes(url.protocol)) throw Error('Use an HTTP or HTTPS URL')
   return url.href
 }
-module.exports = function browsers(post, settings) {
+module.exports = function browsers(post, settings, send) {
   const tabs = new Map()
   const partitions = new Set()
   function remove(id) {
     const tab = tabs.get(id)
     if (!tab) return
     tabs.delete(id)
+    clearTimeout(tab.pending)
+    clearTimeout(tab.titleTimer)
     tab.control.revision++
     tab.downloads.close()
     if (tab.parent && !tab.parent.isDestroyed()) tab.parent.contentView.removeChildView(tab.view)
-    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close()
+    // window.close() destroys the native child before the layout removes its tab.
+    const wc = tab.view.webContents
+    if (wc && !wc.isDestroyed()) wc.close()
   }
-  function call(win, q) {
+  // Adopt Chromium's existing child instead of navigating again. This keeps
+  // window.opener, postMessage, redirects and POST bodies attached to the tab.
+  function popups(tab, id) {
+    const wc = tab.view.webContents
+    const activate = () => {
+      tab.gesture = performance.now() + 1000
+    }
+    wc.on('before-mouse-event', (_, e) => {
+      if (e.type === 'mouseDown') activate()
+    })
+    wc.on('before-input-event', (_, e) => {
+      if (e.type === 'keyDown' && ['Enter', ' '].includes(e.key)) activate()
+    })
+    wc.setWindowOpenHandler(({ url }) => {
+      if (!tab.view.getVisible() || tab.covered || !(tab.gesture > performance.now()))
+        return { action: 'deny' }
+      tab.gesture = 0
+      try {
+        const target = new URL(http(url))
+        if (target.username || target.password) return { action: 'deny' }
+      } catch {
+        return { action: 'deny' }
+      }
+      return {
+        action: 'allow',
+        outlivesOpener: true,
+        overrideBrowserWindowOptions: {
+          webPreferences: {
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            session: wc.session,
+          },
+        },
+        createWindow(options) {
+          const child = randomUUID()
+          const contents = call(null, { id: child }, options)
+          tab.control.record('popup', tab.generation, child)
+          send({ op: 'browserPopup', source: id, id: child })
+          return contents
+        },
+      }
+    })
+  }
+  function call(win, q, child) {
     const { id } = q
     let tab = tabs.get(id)
     if (q.action === 'cover') {
@@ -114,7 +163,9 @@ module.exports = function browsers(post, settings) {
         })
       }
       const view = new WebContentsView({
+        ...(child?.webContents && { webContents: child.webContents }),
         webPreferences: {
+          ...child?.webPreferences,
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
@@ -122,7 +173,7 @@ module.exports = function browsers(post, settings) {
         },
       })
       const wc = view.webContents
-      wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+      if (child) view.setVisible(false)
       for (const event of ['will-navigate', 'will-redirect'])
         wc.on(event, (ev, url) => {
           try {
@@ -193,15 +244,28 @@ module.exports = function browsers(post, settings) {
         post({ browser: id, matches: 0, ordinal: 0, zoom: tab.zoom })
       })
       tabs.set(id, tab)
+      popups(tab, id)
       const changed = () => {
-        if (tabs.has(id))
-          post({
-            browser: id,
-            url: wc.getURL(),
-            title: wc.getTitle(),
-            back: wc.navigationHistory.canGoBack(),
-            forward: wc.navigationHistory.canGoForward(),
-          })
+        if (tabs.get(id) !== tab || wc.isDestroyed()) return
+        if (!tab.titleTimer) {
+          // Animated unread counters shouldn't publish a full PTY layout per frame.
+          tab.titleTimer = setTimeout(() => {
+            tab.titleTimer = null
+            if (wc.isDestroyed()) return
+            const title = wc.getTitle().trim().slice(0, 256)
+            if (!title || title === tab.title || title === wc.getURL()) return
+            tab.title = title
+            send({ op: 'titleSignal', id, title })
+          }, 150)
+        }
+
+        post({
+          browser: id,
+          url: wc.getURL(),
+          title: wc.getTitle(),
+          back: wc.navigationHistory.canGoBack(),
+          forward: wc.navigationHistory.canGoForward(),
+        })
       }
       for (const e of [
         'did-navigate',
@@ -212,11 +276,27 @@ module.exports = function browsers(post, settings) {
         wc.on(e, changed)
       wc.on('did-start-navigation', (_event, _url, _inPlace, main) => {
         if (main !== false) {
+          tab.gesture = 0
           tab.control.record('navigation', ++tab.generation)
           tab.refs = undefined
         }
       })
       wc.on('focus', () => post({ focusSurface: id }))
+      if (child) {
+        tab.started = true
+        tab.refresh = changed
+        wc.on('did-start-loading', () => {
+          tab.loaded = false
+        })
+        wc.on('did-finish-load', () => {
+          tab.loaded = true
+        })
+        tab.pending = setTimeout(() => remove(id), 10000)
+        wc.once('destroyed', () => {
+          if (tabs.has(id)) send({ op: 'close', id })
+        })
+        return wc
+      }
     }
     const { view } = tab,
       wc = view.webContents
@@ -234,6 +314,7 @@ module.exports = function browsers(post, settings) {
       return settings.bookmarks({ url: address.href, title: wc.getTitle() })
     }
     if (q.action === 'syncTask') {
+      tab.refresh?.()
       if (tab.control.id) tab.control.publish()
       return
     }
@@ -316,7 +397,12 @@ module.exports = function browsers(post, settings) {
       })
     },
     prune(ids) {
-      for (const id of tabs.keys()) if (!ids.has(id)) remove(id)
+      for (const [id, tab] of tabs) {
+        if (ids.has(id)) {
+          clearTimeout(tab.pending)
+          tab.pending = null
+        } else if (!tab.pending || !ids.size) remove(id)
+      }
     },
   }
 }

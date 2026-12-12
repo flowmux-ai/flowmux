@@ -215,7 +215,7 @@ app.whenReady().then(async () => {
   let latest,
     firstLayout = true
   const urls = new Map()
-  const pages = require('./browser.cjs')(post, settings)
+  const pages = require('./browser.cjs')(post, settings, (m) => host?.send(m))
   const editors = require('./editor.cjs')(app.getPath('userData'), tabs, post, (m) => host?.send(m))
   const chat = require('./chat.cjs').chat(
     post,
@@ -499,6 +499,8 @@ app.whenReady().then(async () => {
       return next
     }
     const tab = tabs.get(q.id)
+    // React unmounts a closed browser after its native view has been removed.
+    if (!tab && q.op === 'browser' && q.action === 'hide') return
     if (!tab) throw Error('Tab closed')
     if (q.op === 'sessions')
       return Object.values(settings.sessions).filter((s) => s.cwd === paths.get(q.id))

@@ -39,7 +39,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
       return
     }
     res.writeHead(200, { 'Content-Type': 'text/html;charset=utf-8' })
-    res.end(html(req.url === '/a' ? 'A' : 'B'))
+    res.end(html(req.url === '/a' ? 'A' : req.url === '/popup' ? 'Report' : 'B'))
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   try {
@@ -69,6 +69,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     assert.equal(await cmd('wait', p, '--ready-state', 'complete'), 'true')
     assert.equal(await cmd('wait', p, '--selector', '#missing', '--timeout-ms', '120'), 'false')
     assert.equal(await cmd('title', p), 'Project A')
+    await count('.tab.is-active [role=tab][title="Project A"]', 1)
     if (windows)
       await assert.rejects(
         exec(cli, ['browser', 'title', p], {
@@ -504,6 +505,121 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     assert.equal(await cmd('wait', p, '--url', '/b'), 'true')
     console.log(
       'Browser run preflight, task binding, receipts, unmet conditions, errors and navigation stops passed',
+    )
+    const parent = win.contentView.children.find(
+      (v) => v.webContents?.getURL() === base + '/b',
+    ).webContents
+    const parentId = JSON.parse(await cmd('snapshot', p, '--compact')).page.surface_id
+    assert.equal(await parent.executeJavaScript("window.open('/unsolicited') === null"), true)
+    await parent.executeJavaScript(`{
+      const button = document.createElement('button')
+      button.textContent='Open report'
+      button.onclick=()=>{window.report=window.open('/popup','report-window')}
+      document.querySelector('main').prepend(button)
+      window.onmessage=e=>{if(e.origin===location.origin)window.reply=e.data}
+      true
+    }`)
+    const findPopup = async () =>
+      Object.keys(
+        JSON.parse(
+          await cmd('find', p, '--dense', '--role', 'button', '--name', 'Open report', '--exact'),
+        ).refs,
+      )[0]
+    const url = base + '/popup'
+    const opened = JSON.parse(
+      await cmd(
+        'click',
+        p,
+        await findPopup(),
+        '--receipt',
+        '--expect',
+        JSON.stringify({ PopupReady: { url } }),
+        '--outcome-timeout-ms',
+        '3000',
+      ),
+    )
+    assert.equal(opened.status, 'outcome_confirmed', JSON.stringify(opened))
+    const event = opened.events.find((e) => e.kind === 'popup')
+    assert.ok(event?.identifier)
+    await count('.tab', 3)
+    assert.equal(await cmd('url', p), url)
+    const child = win.contentView.children.find((v) => v.webContents?.getURL() === url).webContents
+    assert.equal(
+      await child.executeJavaScript(
+        "typeof require + '/' + typeof process + '/' + typeof window.flowmux",
+      ),
+      'undefined/undefined/undefined',
+    )
+    assert.equal(
+      await child.executeJavaScript(
+        "window.opener.postMessage('received',location.origin); !!window.opener",
+      ),
+      true,
+    )
+    const popupReady = async (after_sequence) =>
+      cmd(
+        '--surface',
+        parentId,
+        'wait',
+        p,
+        '--condition',
+        JSON.stringify({ PopupReady: { url, after_sequence } }),
+        '--timeout-ms',
+        '140',
+      )
+    assert.equal(await popupReady(event.sequence - 1), 'true')
+    assert.equal(await popupReady(event.sequence), 'false')
+    assert.equal(await parent.executeJavaScript('window.reply'), 'received')
+    await count('.tab.is-active [role=tab][title="Project Report"]', 1)
+    assert.equal(await js('document.title'), 'flowmux - Project Report')
+    await context('.pane:has(.web-pane) .tab.is-active')
+    await count('dialog.menu', 1)
+    await count('.page-still', 1)
+    assert.deepEqual(
+      await js(
+        "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]'), el=>el.textContent.trim())",
+      ),
+      ['Copy URL', 'Move'],
+    )
+    await capture('browser-popup')
+    // Observe the actual copy IPC without modifying the user's OS clipboard.
+    const { ipcMain } = require('electron')
+    const copy = ipcMain.listeners('desktop:copy')
+    const copied = []
+    const inspect = (_e, text) => copied.push(text)
+    for (const listener of copy) ipcMain.off('desktop:copy', listener)
+    try {
+      ipcMain.on('desktop:copy', inspect)
+      await js("document.querySelector('dialog.menu [role=menuitem]').click()")
+      await count('dialog', 0)
+      await count('.page-still', 0)
+      await count('[role=alert]', 1)
+      assert.deepEqual(copied, [url])
+    } finally {
+      ipcMain.off('desktop:copy', inspect)
+      for (const listener of copy) ipcMain.on('desktop:copy', listener)
+    }
+    await js(
+      'window.flowmux.send(' +
+        JSON.stringify({ op: 'rename', id: event.identifier, title: 'My report' }) +
+        ')',
+    )
+    await count('.tab.is-active [role=tab][title="My report"]', 1)
+    await child.executeJavaScript("document.title='Renamed by page'")
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(await cmd('title', p), 'Renamed by page')
+    await count('.tab.is-active [role=tab][title="My report"]', 1)
+    await child.executeJavaScript('setTimeout(()=>window.close(),10);true')
+    await count('.tab', 2)
+    assert.equal(await cmd('url', p), base + '/b')
+    assert.equal(await popupReady(event.sequence - 1), 'false')
+    const stop = await batch([['click', await findPopup()], ['title']])
+    assert.equal(stop.stopped?.reason, 'popup_created', JSON.stringify(stop))
+    assert.equal(stop.steps[1].status, 'not_run')
+    await count('.tab', 3)
+    assert.equal(await cmd('wait', p, '--url', '/popup'), 'true')
+    console.log(
+      'Opener, message, popup tab, closed child, receipt, event bounds, sandbox, unsolicited block and batch stop passed',
     )
     assert.equal(state().pids[terminal], pid)
     console.log(

@@ -167,10 +167,24 @@ function downloadId(condition) {
     throw Error('Expected a positive download ID')
   return id
 }
+function popupCondition(condition, baseline) {
+  if (!Object.hasOwn(condition ?? {}, 'PopupReady')) return null
+  const popup = condition.PopupReady
+  if (
+    Object.keys(condition).length !== 1 ||
+    typeof popup?.url !== 'string' ||
+    (popup.after_sequence != null &&
+      (!Number.isSafeInteger(popup.after_sequence) || popup.after_sequence < 0))
+  )
+    throw Error('Expected a popup URL and optional event sequence')
+  popup.after_sequence ??= baseline
+  return popup
+}
 async function waitFor(ctx) {
   const { tabs, id, valid, query: q } = ctx
   let script
   const download = downloadId(q.condition)
+  const popup = popupCondition(q.condition, tabs.get(id)?.control.sequence)
   if (
     !Number.isSafeInteger(q.timeout_ms) ||
     !Number.isSafeInteger(q.poll_ms) ||
@@ -184,6 +198,18 @@ async function waitFor(ctx) {
     const wc = tabs.get(id)?.view.webContents
     if (download != null) {
       if (tabs.get(id)?.downloads.complete(download)) return bool(true)
+    } else if (popup) {
+      for (const e of tabs.get(id).control.events) {
+        if (e.kind !== 'popup' || e.sequence <= popup.after_sequence) continue
+        const child = tabs.get(e.identifier)
+        if (
+          child?.loaded &&
+          !child.pending &&
+          !child.view.webContents.isDestroyed() &&
+          child.view.webContents.getURL() === popup.url
+        )
+          return bool(true)
+      }
     } else if (wc?.getURL()) {
       try {
         script ??= probe(tabs.get(id), q.condition)
@@ -677,6 +703,11 @@ async function prepareOutcome(tab, receipt) {
     throw Error('Invalid outcome timeout')
   const condition = receipt.condition
   if (condition == null || downloadId(condition) != null) return
+  const popup = popupCondition(condition, tab.control.sequence)
+  if (popup) {
+    popup.after_sequence = tab.control.sequence
+    return
+  }
   // Validate before dispatch. A change expectation needs its original value
   // here, before the page can react synchronously to an action.
   const script = probe(tab, condition)
@@ -699,6 +730,7 @@ function card(action, status, result) {
       'Input may have completed. Inspect the page before retrying.',
     ],
     input_delivered: ['Input delivered', 'No business outcome was verified.'],
+    popup_created: ['Popup created', 'A new browser tab opened in this pane.'],
     download_started: ['Download started', 'Waiting for the file to finish.'],
     action_returned: ['Action returned', 'No business outcome was verified.'],
   }
@@ -746,6 +778,12 @@ async function remote(ctx) {
   const revision = c.revision,
     owner = c.id
   const valid = () => ctx.valid() && tabs.get(id) === tab && c.revision === revision
+  // A popup activates a sibling. Only observation after delivery can follow
+  // that switch. Never allow another input to run against an inactive opener.
+  const observed = () => {
+    const popup = c.events.find((e) => e.sequence > sequence && e.kind === 'popup')
+    return ctx.valid(popup?.identifier) && tabs.get(id) === tab && c.revision === revision
+  }
   const release = readOnly ? null : c.admit(task, !snapshot && action !== 'load')
   const before = tab.generation,
     sequence = c.sequence,
@@ -761,7 +799,10 @@ async function remote(ctx) {
         throw Error('Browser target changed before dispatch')
     }
     try {
-      result = await dispatch({ ...ctx, valid })
+      result = await dispatch({
+        ...ctx,
+        valid: action === 'wait' && q.condition?.PopupReady ? observed : valid,
+      })
     } catch (e) {
       error = e.message
       if (!receipt) {
@@ -772,7 +813,11 @@ async function remote(ctx) {
     }
     if (receipt?.condition && !error) {
       try {
-        const waited = await waitFor({ ...ctx, valid, query: { ...receipt, poll_ms: 50 } })
+        const waited = await waitFor({
+          ...ctx,
+          valid: observed,
+          query: { ...receipt, poll_ms: 50 },
+        })
         outcome_met = waited.browser_bool_result.value
       } catch (e) {
         outcome_error = e.message
@@ -782,7 +827,7 @@ async function remote(ctx) {
     release?.()
   }
   const events = c.events.filter((e) => e.sequence > sequence)
-  const status = !valid()
+  const status = !observed()
     ? 'control_changed'
     : error || outcome_error || outcome_met === false
       ? 'outcome_unknown'
@@ -790,9 +835,11 @@ async function remote(ctx) {
         ? 'outcome_confirmed'
         : events.some((e) => e.kind === 'download')
           ? 'download_started'
-          : readOnly
-            ? 'action_returned'
-            : 'input_delivered'
+          : events.some((e) => e.kind === 'popup')
+            ? 'popup_created'
+            : readOnly
+              ? 'action_returned'
+              : 'input_delivered'
   const original = result?.browser_result?.value ?? result?.browser_bool_result?.value ?? null
   if (owner && owner === c.id) {
     if (receipt || (!readOnly && !snapshot)) c.result(card(action, status, original))
