@@ -1,19 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// One explicitly submitted turn per process. Prompts use stdin, never a shell command line.
+// Prompts use stdin. Only an explicit submission starts a provider.
 const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
+function claudeUsage(data, cost) {
+  const count = (k) => (Number.isSafeInteger(data?.[k]) && data[k] >= 0 ? data[k] : 0)
+  const input_tokens =
+    count('input_tokens') + count('cache_creation_input_tokens') + count('cache_read_input_tokens')
+  const output_tokens = count('output_tokens')
+  if (input_tokens + output_tokens)
+    return { input_tokens, output_tokens, ...(Number.isFinite(cost) && cost >= 0 ? { cost } : {}) }
+}
 function parse(provider, event) {
   if (provider !== 'claude') return null
   if (event.type === 'system' && event.subtype === 'init') {
     return { sessionId: event.session_id, model: event.model }
   } else if (event.type === 'stream_event') {
     const e = event.event
+    if (!event.parent_tool_use_id && ['message_start', 'message_delta'].includes(e?.type)) {
+      const usage = claudeUsage(e.type === 'message_start' ? e.message?.usage : e.usage)
+      if (usage) return { used: usage.input_tokens + usage.output_tokens }
+    }
     if (e?.delta?.type === 'text_delta') return { delta: e.delta.text }
     if (e?.content_block?.type === 'tool_use') return { activity: e.content_block.name }
   } else if (event.type === 'result') {
     return {
       sessionId: event.session_id,
-      usage: event.usage,
+      usage: claudeUsage(event.usage, event.total_cost_usd),
       ...(event.is_error ? { error: event.result } : { text: event.result }),
     }
   }
@@ -58,79 +70,86 @@ function argumentsFor(provider, resume, { model, effort, plan, forkFrom, forkAt 
   return ['app-server']
 }
 function chat(post, spawnChild = spawn) {
-  const running = new Map()
-  function start(id, provider, cwd, prompt, resume, settings = {}) {
-    if (
-      !['codex', 'claude'].includes(provider) ||
-      running.has(id) ||
-      !prompt?.trim() ||
-      prompt.length > 100000
-    )
-      throw Error('Invalid chat turn')
-    const args = argumentsFor(provider, resume, settings)
+  const sessions = new Map()
+  function close(id, force = false) {
+    const session = sessions.get(id)
+    if (!session) return
+    sessions.delete(id)
+    const { child, rpc } = session
+    rpc?.dispose()
+    session.turn = null
+    shutdown(child, force)
+  }
+  function shutdown(child, force = false) {
+    if (force) child.kill()
+    if (child.stdin.writableEnded) return
+    child.stdin.end()
+    if (child.exitCode == null && child.signalCode == null) {
+      const timer = setTimeout(() => child.kill(), 2000)
+      timer.unref()
+      child.once('close', () => clearTimeout(timer))
+    }
+  }
+  function complete(session, reason) {
+    const { id, provider, turn, child } = session
+    if (!turn || sessions.get(id) !== session) return
+    session.turn = null
+    const update = (data) => post({ chat: id, ...data })
+    if (reason || provider !== 'codex' || !child.stdin.writable || child.exitCode != null)
+      close(id, !!reason)
+    if (turn.stopped) {
+      update({ name: provider, status: 'idle', activity: 'Stopped' })
+      return
+    }
+    if (!reason && !turn.transcript.length && turn.partial) {
+      turn.transcript.push(turn.partial)
+      update({ text: turn.partial })
+    }
+    if (!reason && turn.transcript.length && session.thread)
+      update({
+        sessionId: session.thread,
+        stats: {
+          context: turn.context,
+          usage: turn.usage,
+          elapsed: Math.floor((performance.now() - turn.start) / 1000),
+        },
+        turn: {
+          prompt: turn.prompt,
+          answer: turn.transcript.join('\n\n'),
+          ...(turn.checkpoint ? { checkpoint: turn.checkpoint } : {}),
+        },
+      })
+    const error =
+      reason || (!turn.transcript.length && (turn.error || 'No response from ' + provider))
+    update({ name: provider, status: error ? 'blocked' : 'done', error: error || null })
+  }
+  function connect(id, provider, cwd, args, plan) {
     const child = spawnChild(provider, args, {
       cwd,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
-    let rpc,
-      completed = false
-    running.set(id, {
-      child,
-      answer(key, label, answers) {
-        if (stopped || !rpc) throw Error('No pending request')
-        rpc.answer(key, label, answers)
-      },
-      cancel() {
-        rpc?.dispose()
-        stopped = true
-        child.kill()
-      },
-    })
-    let error = '',
-      stopped = false,
-      sessionId = resume,
-      checkpoint,
-      partial = '',
-      transcript = [],
-      total = 0,
-      reply = false
-    const update = (data) => post({ chat: id, ...data })
-    function receive(msg) {
-      if (msg?.checkpoint) {
-        if (/^[\w-]{1,128}$/.test(msg.checkpoint)) checkpoint = msg.checkpoint
-        return
-      }
-      if (msg?.sessionId) sessionId = msg.sessionId
-      if (msg?.delta) partial += msg.delta
-      if (msg?.text) {
-        reply = true
-        transcript.push(msg.text)
-        partial = ''
-      }
-      if (msg?.error) {
-        error = msg.error
-        return
-      }
-      if (msg) update(msg)
+    const session = { id, provider, cwd, plan, child, turn: null, total: 0 }
+    if (provider === 'codex') session.rpc = require('./codex.cjs').codex(child)
+    sessions.set(id, session)
+    // Only the current transport may report results. An old process can exit
+    // after a replacement has already been started for the same tab.
+    function fail(reason) {
+      if (sessions.get(id) !== session) return
+      if (session.turn) complete(session, reason)
+      else close(id, true)
     }
-    update({ status: 'working', name: provider })
-    child.on('error', (e) => {
-      error = e.message
-    })
-    child.stdin.on('error', () => {})
+    child.on('error', (e) => fail(e.message))
+    child.stdin.on('error', (e) => fail(e.message))
     child.stderr.on('data', (b) => {
-      error = (error + b.toString()).slice(-1600)
+      if (session.turn) session.turn.error = (session.turn.error + b.toString()).slice(-1600)
     })
     child.stdout.on('data', (b) => {
-      total += b.length
-      if (total > 8 * 1024 * 1024) {
-        error = 'Chat response too large'
-        child.kill()
-      }
+      session.total += b.length
+      if (session.total > 8 * 1024 * 1024) fail('Chat response too large')
     })
     createInterface({ input: child.stdout }).on('line', (line) => {
-      if (stopped || !running.has(id) || total > 8 * 1024 * 1024) return
+      if (sessions.get(id) !== session) return
       let event
       try {
         event = JSON.parse(line)
@@ -138,38 +157,45 @@ function chat(post, spawnChild = spawn) {
         return
       }
       try {
-        rpc.receive(event)
+        session.rpc.receive(event)
       } catch (e) {
-        error = e.message
-        rpc.dispose()
-        child.kill()
+        fail(e.message)
       }
     })
-    child.on('close', (code) => {
-      rpc?.dispose()
-      if (running.get(id)?.child !== child) return
-      code = completed ? 0 : 1
-      running.delete(id)
-      if (stopped) {
-        update({ name: provider, status: 'idle', activity: 'Stopped' })
-        return
-      }
-      if (partial && !reply && !code) {
-        reply = true
-        transcript.push(partial)
-        update({ text: partial })
-      }
-      if (!code && reply && sessionId)
-        update({
-          sessionId,
-          turn: { prompt, answer: transcript.join('\n\n'), ...(checkpoint ? { checkpoint } : {}) },
-        })
-      update({
-        name: provider,
-        status: code || !reply ? 'blocked' : 'done',
-        error: code || !reply ? error || 'No response from ' + provider : null,
-      })
+    child.on('close', () => {
+      if (session.turn?.finished) complete(session)
+      else fail(session.turn?.error || provider + ' connection closed')
     })
+    return session
+  }
+  function start(id, provider, cwd, prompt, resume, settings = {}) {
+    let session = sessions.get(id)
+    if (
+      !['codex', 'claude'].includes(provider) ||
+      session?.turn ||
+      !prompt?.trim() ||
+      prompt.length > 100000
+    )
+      throw Error('Invalid chat turn')
+    const args = argumentsFor(provider, resume, settings)
+    const plan = !!settings.plan
+    // A fork, a new conversation and a change of sandbox must never inherit
+    // a previous thread's permissions. Codex itself retains session grants.
+    if (
+      session &&
+      (provider !== 'codex' ||
+        session.provider !== provider ||
+        session.cwd !== cwd ||
+        session.plan !== plan ||
+        !resume ||
+        session.thread !== resume ||
+        !session.child.stdin.writable ||
+        session.child.exitCode != null ||
+        session.child.signalCode != null)
+    ) {
+      close(id)
+      session = null
+    }
     const refs =
       settings.files?.filter((f) => provider !== 'codex' || !/\.(png|jpe?g|webp|gif)$/i.test(f)) ||
       []
@@ -181,37 +207,75 @@ function chat(post, spawnChild = spawn) {
     const body = refs.length
       ? input + '\n\nAttached local files:\n' + refs.map((f) => JSON.stringify(f)).join('\n')
       : input
-    function finish(reason) {
-      if (reason) error = reason
-      else completed = true
-      child.stdin.end()
-      const kill = setTimeout(() => child.kill(), 2000)
-      kill.unref()
-      child.once('close', () => clearTimeout(kill))
+    session ??= connect(id, provider, cwd, args, plan)
+    session.thread = resume
+    session.total = 0
+    const turn = { prompt, transcript: [], error: '', partial: '', start: performance.now() }
+    session.turn = turn
+    function emit(msg) {
+      if (!msg || session.turn !== turn) return
+      if (msg.checkpoint) {
+        if (/^[\w-]{1,128}$/.test(msg.checkpoint)) turn.checkpoint = msg.checkpoint
+        return
+      }
+      if (msg.usage) turn.usage = msg.usage
+      if (msg.context) turn.context = msg.context
+      if (msg.sessionId) session.thread = msg.sessionId
+      if (msg.delta) turn.partial += msg.delta
+      if (msg.text) {
+        turn.transcript.push(msg.text)
+        turn.partial = ''
+      }
+      if (msg.error) {
+        turn.error = msg.error
+        return
+      }
+      post({ chat: id, ...msg })
     }
     const context = { cwd, resume, settings, input: body }
-    rpc =
-      provider === 'codex'
-        ? require('./codex.cjs').codex(child, context, receive, finish)
-        : require('./claude.cjs').claude(child, context, receive, finish, parse)
+    const finish = (reason) => {
+      if (session.turn !== turn) return
+      if (provider === 'claude' && !reason) {
+        // Wait for the one-shot CLI to flush its transcript before a queued
+        // submission resumes the same session or the user forks it.
+        turn.finished = true
+        shutdown(session.child)
+      } else complete(session, reason)
+    }
+    emit({ status: 'working', name: provider })
+    try {
+      if (provider === 'codex') session.rpc.start(context, emit, finish)
+      else session.rpc = require('./claude.cjs').claude(session.child, context, emit, finish, parse)
+    } catch (e) {
+      finish(e.message)
+    }
   }
   return {
     start,
-    busy: (id) => running.has(id),
+    busy: (id) => !!sessions.get(id)?.turn,
     answer(id, key, label, answers) {
-      const turn = running.get(id)
-      if (!turn) throw Error('No pending request')
-      turn.answer(key, label, answers)
+      const session = sessions.get(id)
+      if (!session?.turn || session.turn.stopped) throw Error('No pending request')
+      session.rpc.answer(key, label, answers)
     },
     stop(id) {
-      running.get(id)?.cancel()
+      const session = sessions.get(id)
+      if (!session?.turn || session.turn.stopped || session.turn.finished) return
+      session.turn.stopped = true
+      if (session.rpc.interrupt) {
+        try {
+          session.rpc.interrupt()
+        } catch (e) {
+          complete(session, e.message)
+        }
+      } else complete(session, 'Stopped')
+    },
+    detach(id) {
+      if (sessions.get(id)?.turn) throw Error('Wait for the current turn to finish')
+      close(id)
     },
     prune(ids) {
-      for (const [id, turn] of running)
-        if (!ids.has(id)) {
-          running.delete(id)
-          turn.cancel()
-        }
+      for (const [id, session] of sessions) if (!ids.has(id)) close(id, !!session.turn)
     },
   }
 }

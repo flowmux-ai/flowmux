@@ -2,7 +2,7 @@
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, zoomSteps, validColor } from './themes'
 import MarkdownIt from 'markdown-it'
-import { Tool } from './icons'
+import { Icon, Tool } from './icons'
 const { service, send } = window.flowmux
 const docs = new Map(),
   browserState = new Map(),
@@ -35,6 +35,85 @@ function conversation(id) {
   if (!chats.has(id)) chats.set(id, { messages: [], draft: '', tokens: 0, files: [], queue: [] })
   return chats.get(id)
 }
+function account(c, { context, usage, elapsed }) {
+  if (
+    Number.isSafeInteger(context?.used) &&
+    context.used >= 0 &&
+    Number.isSafeInteger(context.window) &&
+    context.window > 0
+  )
+    c.context = context
+  if (Number.isSafeInteger(elapsed) && elapsed >= 0) c.elapsed = elapsed
+  if (!usage) return
+  const { input_tokens: input, output_tokens: output, cost } = usage
+  if (![input, output].every((n) => Number.isSafeInteger(n) && n >= 0)) return
+  if (!c.tokens) c.cost = 0
+  c.cost = Number.isFinite(c.cost) && Number.isFinite(cost) ? c.cost + cost : undefined
+  c.input = (c.input || 0) + input
+  c.output = (c.output || 0) + output
+  c.tokens = c.input + c.output
+}
+function tokens(count, detail = false) {
+  if (count < 1000) return String(count)
+  if (count >= 1000000) {
+    const millions = (count / 1000000).toFixed(1)
+    return (detail ? millions : millions.replace(/\.0$/, '')) + 'M'
+  }
+  if (!detail) return Math.round(count / 1000) + 'k'
+  return (count < 10000 ? (count / 1000).toFixed(1) : Math.floor(count / 1000)) + 'k'
+}
+function ContextGauge({ chat }) {
+  const { used, window } = chat.context
+  const fraction = Math.min(1, used / window),
+    percent = Math.round(100 * fraction) + '%'
+  let title = 'Context: ' + tokens(used) + ' of ' + tokens(window) + ' tokens'
+  if (chat.tokens) {
+    title +=
+      '\nThis chat · ' + tokens(chat.input, true) + ' in · ' + tokens(chat.output, true) + ' out'
+    if (Number.isFinite(chat.cost)) title += ' · $' + chat.cost.toFixed(chat.cost < 0.01 ? 4 : 2)
+  }
+  return (
+    <span className="chat-context" title={title} role="img" aria-label={title + ', ' + percent}>
+      <svg viewBox="0 0 14 14" aria-hidden="true">
+        <circle cx="7" cy="7" r="5.5" opacity=".25" />
+        <circle
+          cx="7"
+          cy="7"
+          r="5.5"
+          pathLength="1"
+          strokeDasharray={fraction + ' 1'}
+          transform="rotate(-90 7 7)"
+        />
+      </svg>
+      {percent}
+    </span>
+  )
+}
+function TurnTime({ started, elapsed, status }) {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    if (started == null) return
+    const timer = setInterval(() => tick((i) => i + 1), 1000)
+    return () => clearInterval(timer)
+  }, [started])
+  const busy = started != null
+  if (!busy && elapsed == null) return null
+  const seconds = busy ? Math.floor((performance.now() - started) / 1000) : elapsed
+  const hours = Math.floor(seconds / 3600),
+    minutes = Math.floor(seconds / 60) % 60
+  const time =
+    (hours ? hours + 'h ' : '') + (hours || minutes ? minutes + 'm ' : '') + (seconds % 60) + 's'
+  const label = status === 'idle' ? 'Stopped · ' : status === 'blocked' ? 'Failed · ' : 'Took '
+  return (
+    <>
+      {busy && <span className="chat-spinner" aria-hidden="true" />}
+      <small className="chat-time">
+        {busy ? '' : label}
+        {time}
+      </small>
+    </>
+  )
+}
 export function viewEvent(event) {
   if (event.chat) {
     const c = conversation(event.chat)
@@ -50,13 +129,18 @@ export function viewEvent(event) {
     if (event.activity) c.activity = event.activity
     if (event.text || event.error) c.partial = ''
     if (event.status) {
+      if (event.status === 'working') c.started ??= performance.now()
+      else if (c.started != null) {
+        c.elapsed = Math.floor((performance.now() - c.started) / 1000)
+        c.started = null
+      }
       c.status = event.status
       if (c.status !== 'working') c.approval = null
       c.activity = event.activity || ''
       if (c.status === 'idle') c.partial = ''
       if (c.status === 'done' && c.queue.length)
         queueMicrotask(() => {
-          if (chats.get(event.chat) === c && c.status === 'done' && c.queue.length)
+          if (chats.get(event.chat) === c && c.status === 'done' && !c.editing && c.queue.length)
             sendTurn(event.chat, c, c.queue.shift())
         })
     }
@@ -64,7 +148,7 @@ export function viewEvent(event) {
       if (!c.sessionId && !c.messages.length && !event.text) c.loading = true
       c.sessionId = event.sessionId
     }
-    if (event.usage) c.tokens += (event.usage.input_tokens || 0) + (event.usage.output_tokens || 0)
+    if (event.usage || event.context) account(c, event)
     if (event.text || event.error)
       c.messages.push({ body: event.text || event.error, error: !!event.error })
     let size = 0
@@ -240,7 +324,11 @@ export function Chat({ tab, ui }) {
     c.loadingStarted = true
     service({ op: 'transcript', id, sessionId: c.sessionId })
       .then((rows) => {
-        if (!c.messages.length && Array.isArray(rows)) c.messages = rows
+        if (!c.messages.length && Array.isArray(rows)) {
+          c.messages = rows
+          for (const row of rows) if (row.stats) account(c, row.stats)
+          if (c.elapsed != null) c.status = 'done'
+        }
       })
       .catch((e) => {
         c.activity = e.message
@@ -367,8 +455,38 @@ export function Chat({ tab, ui }) {
       fail(e.message)
     }
   }
+  function beginEdit(entry) {
+    c.editing = { entry, draft: c.draft, files: c.files, recall: c.recall }
+    c.files = entry.files.slice()
+    c.recall = null
+    draft(entry.prompt)
+    setOpen(false)
+    focus()
+  }
+  function finishEdit(save) {
+    const edit = c.editing
+    if (save) Object.assign(edit.entry, { prompt: c.draft, files: c.files })
+    c.files = edit.files
+    c.recall = edit.recall
+    c.editing = null
+    draft(edit.draft)
+    setOpen(false)
+    focus()
+    if (c.status === 'done' && c.queue.length) sendTurn(id, c, c.queue.shift())
+  }
+  function move(entry, index) {
+    c.queue.splice(c.queue.indexOf(entry), 1)
+    c.queue.splice(index, 0, entry)
+    redraw()
+  }
+  function sendNow(entry) {
+    if (c.status === 'working') return move(entry, 0)
+    c.queue.splice(c.queue.indexOf(entry), 1)
+    sendTurn(id, c, entry)
+  }
   function submit() {
     if (!c.draft.trim() || c.loading) return
+    if (c.editing) return finishEdit(true)
     if (c.draft.trim() === '/clear') return fresh()
     if (forking) return
     const turn = { prompt: c.draft, files: c.files, ...preferences() }
@@ -550,35 +668,58 @@ export function Chat({ tab, ui }) {
         {c.partial && <div className="reply">{c.partial}</div>}
       </div>
       {c.approval && <Approval key={c.approval.key} id={id} request={c.approval} />}
-      {!c.approval && c.activity && (
+      {!c.approval && c.activity && c.status !== 'idle' && (
         <div className="chat-activity" title={c.activity}>
           {c.activity}
         </div>
       )}
       {error && <div className="warning">{error}</div>}
-      {c.queue.map((t, i) => (
-        <div className="row queued" key={i}>
-          <span className="grow">{t.prompt}</span>
-          <Tool
-            name="up"
-            label="Edit queued message"
-            run={() => {
-              c.queue.splice(i, 1)
-              c.files = [...t.files, ...c.files]
-              draft([t.prompt, c.draft].filter(Boolean).join('\n'))
-              focus()
-            }}
-          />
-          <Tool
-            name="x"
-            label="Remove queued message"
-            run={() => {
-              c.queue.splice(i, 1)
-              redraw()
-            }}
-          />
+      {c.queue.length > 0 && (
+        <div className="chat-queue">
+          {c.queue.map((t, i) => {
+            const editing = c.editing?.entry === t
+            return (
+              <div className={'row queued' + (editing ? ' editing' : '')} key={i}>
+                <span className="grow" title={t.prompt}>
+                  {t.prompt}
+                </span>
+                <Tool
+                  name={busy ? 'next' : 'send'}
+                  label={busy ? 'Send next' : 'Send now'}
+                  run={c.editing ? null : () => sendNow(t)}
+                />
+                <Tool
+                  name={editing ? 'x' : 'edit'}
+                  label={editing ? 'Cancel queued edit' : 'Edit queued message'}
+                  run={editing ? () => finishEdit(false) : c.editing ? null : () => beginEdit(t)}
+                />
+                <Tool
+                  name="up"
+                  label="Move queued message up"
+                  run={!c.editing && i > 0 ? () => move(t, i - 1) : null}
+                />
+                <Tool
+                  name="lower"
+                  label="Move queued message down"
+                  run={!c.editing && i + 1 < c.queue.length ? () => move(t, i + 1) : null}
+                />
+                <Tool
+                  name="trash"
+                  label="Remove queued message"
+                  run={
+                    editing
+                      ? null
+                      : () => {
+                          c.queue.splice(i, 1)
+                          redraw()
+                        }
+                  }
+                />
+              </div>
+            )
+          })}
         </div>
-      ))}
+      )}
       <div className="compose">
         {!!choices.length && typeof mention === 'string' && (
           <div className="mention-menu" role="listbox" aria-label="Files">
@@ -642,6 +783,10 @@ export function Chat({ tab, ui }) {
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229) return
+            if (c.editing && e.key === 'Escape' && !choices.length) {
+              e.preventDefault()
+              return finishEdit(false)
+            }
             if (
               choices.length &&
               typeof mention === 'string' &&
@@ -697,6 +842,7 @@ export function Chat({ tab, ui }) {
             className="chat-settings"
             title="Chat settings"
             aria-label="Chat settings"
+            disabled={!!c.editing}
             onClick={settings}
           >
             {[provider, c.model || c.currentModel || 'Default', c.effort, c.plan && 'Plan']
@@ -704,16 +850,35 @@ export function Chat({ tab, ui }) {
               .join(' · ')}{' '}
             ▾
           </button>
-          <small className="grow">{c.tokens ? c.tokens.toLocaleString() + ' tokens' : ''}</small>
+          {c.context && <ContextGauge chat={c} />}
+          <div className="grow" />
           <Tool name="paperclip" label="Attach files" run={attach} />
-          {busy && <button onClick={() => service({ op: 'stopChat', id })}>Stop</button>}
-          {(!busy || c.draft.trim()) && (
+          <TurnTime started={c.started} elapsed={c.elapsed} status={c.status} />
+          {busy && !c.editing && !c.draft.trim() ? (
+            <button
+              aria-label="Stop"
+              title="Stop this turn · Type to queue another message"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => service({ op: 'stopChat', id })}
+            >
+              <Icon name="stop" />
+            </button>
+          ) : (
             <button
               className="ok"
+              title={
+                c.editing
+                  ? 'Enter to save changes · Esc to cancel · Shift+Enter for a new line'
+                  : busy
+                    ? 'Enter to queue · Shift+Enter for a new line'
+                    : 'Enter to send · Shift+Enter for a new line'
+              }
+              aria-label={c.editing ? 'Save queued message' : 'Send'}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={submit}
               disabled={forking || c.loading || !c.draft.trim()}
             >
-              {busy ? 'Queue' : 'Send'}
+              {c.editing ? <Icon name="check" /> : 'Send'}
             </button>
           )}
         </div>

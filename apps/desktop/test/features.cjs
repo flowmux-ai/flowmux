@@ -53,6 +53,8 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
       "document.querySelector('.reply')?.innerText.includes('Flowmux desktop integration test')",
     )
     await wait("!!document.querySelector('.tree-path[title=test-session]')")
+    await wait("document.querySelector('.chat-context')?.innerText==='20%'")
+    assert.match(await js("document.querySelector('.chat-context').title"), /41k in · 43 out/)
     console.log(
       'Restored both workspaces, Monaco document, chat session ID and browser tab without reissuing commands',
     )
@@ -275,7 +277,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await count('.chat-approval', 1)
   await wait("document.querySelector('.chat-approval pre').innerText.includes('Get-Location')")
   await capture('chat-approval')
-  await button('Allow once')
+  await button('Allow for this session')
   await wait("document.querySelector('.chat-approval strong')?.innerText==='Allow file changes'")
   await button('Deny')
   await count('.chat-approval fieldset', 2)
@@ -291,20 +293,86 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await button('Answer')
   await count('.chat-approval', 0)
   await count('.reply', 1)
-  await wait("document.querySelector('.chat-controls').innerText.includes('112')")
+  await wait("document.querySelector('.chat-context')?.innerText==='11%'")
+  assert.match(await js("document.querySelector('.chat-context').title"), /100 in · 12 out/)
+  await wait("document.querySelector('.chat-time')?.innerText.startsWith('Took ')")
   await count('.reply h2', 1)
   await count('.reply .code-copy', 1)
   await click('Find in chat')
   await count('.chat-find', 1)
   await click('Close search')
   await count('[aria-label="Fork from here"]', 1)
-  await js(`{
-    const field=document.querySelector('.compose textarea')
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Later message')
-    field.dispatchEvent(new Event('input',{bubbles:true}))
-  }`)
+  const compose = async (text) => {
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(text)})
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+  }
+  await compose('Wait for Stop')
   await button('Send')
+  await wait("document.querySelector('.chat-approval pre')?.innerText.includes('Get-Date')")
+  const firstQueued = () => js("document.querySelector('.queued span').innerText")
+  await compose('Later draft')
+  await click('Send')
+  await count('.queued', 1)
+  await compose('Another message')
+  await click('Send')
+  await count('.queued', 2)
+  await click('Move queued message down')
+  await wait("document.querySelector('.queued span').innerText==='Another message'")
+  await js('document.querySelectorAll(\'[aria-label="Move queued message up"]\')[1].click()')
+  await wait("document.querySelector('.queued span').innerText==='Later draft'")
+  await js('document.querySelectorAll(\'[aria-label="Send next"]\')[1].click()')
+  await wait("document.querySelector('.queued span').innerText==='Another message'")
+  await click('Remove queued message')
+  await count('.queued', 1)
+  await compose('Unsent draft')
+  await click('Edit queued message')
+  await wait("document.querySelector('.compose textarea').value==='Later draft'")
+  await compose('Discard edit')
+  await js(
+    "document.querySelector('.compose textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))",
+  )
+  await wait("document.querySelector('.compose textarea').value==='Unsent draft'")
+  assert.equal(await firstQueued(), 'Later draft')
+  await click('Edit queued message')
+  await compose('Later message')
+  await click('Save queued message')
+  await wait("document.querySelector('.compose textarea').value==='Unsent draft'")
+  assert.equal(await firstQueued(), 'Later message')
+  await compose('')
+  await count('[aria-label="Stop"]', 1)
+  await count('.chat-spinner', 1)
+  await capture('chat-queue')
+  await click('Stop')
+  await count('.chat-approval', 0)
+  await count('.chat-spinner', 0)
+  await wait("document.querySelector('.chat-time')?.innerText.startsWith('Stopped · ')")
+  assert.equal(await js("document.querySelectorAll('.reply').length"), 1)
+  await click('Send now')
+  await count('.queued', 0)
   await count('[aria-label="Fork from here"]', 2)
+  await wait(
+    "document.querySelector('.transcript').innerText.includes('Session approval retained · Interrupted')",
+  )
+  assert.ok(
+    !(await js("document.querySelector('.transcript').innerText.includes('Discard stale event')")),
+  )
+  const persisted = fs.readFileSync(
+    path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'),
+    'utf8',
+  )
+  assert.ok(!persisted.includes('Wait for Stop'))
+  assert.equal(JSON.parse(persisted)['test-session'].length, 4)
+  console.log(
+    'Same Codex process retained session approval, interrupted one turn and kept its queue',
+  )
+  await wait("document.querySelector('.chat-context')?.innerText==='20%'")
+  assert.match(
+    await js("document.querySelector('.chat-context').title"),
+    /41k of 200k tokens\nThis chat · 41k in · 43 out/,
+  )
   await capture('fork-prompt')
   await click('Chat settings')
   await wait("document.querySelector('dialog')?.innerText.includes('Copy session ID')")
@@ -369,7 +437,11 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await wait("document.querySelector('.chat-approval strong')?.innerText==='Allow Bash'")
   await button('Allow once')
   await wait("document.querySelector('.reply')?.innerText.includes('한글 응답')")
-  await wait("!Array.from(document.querySelectorAll('button')).some(b=>b.innerText==='Stop')")
+  await count('[aria-label="Stop"]', 0)
+  assert.match(
+    await js("document.querySelector('.chat-context').title"),
+    /41k of 200k tokens\nThis chat · 3 in · 2 out · \$0.0030/,
+  )
   assert.ok(
     !fs
       .readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'), 'utf8')
