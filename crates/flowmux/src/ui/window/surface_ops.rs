@@ -610,6 +610,10 @@ impl WindowController {
                 .await;
                 continue;
             }
+            // GTK on macOS makes each window key on its first buffer swap.
+            // Finish presentation before switching focus in either direction.
+            #[cfg(target_os = "macos")]
+            super::macos_smoke::wait_for_paint(&self.window).await;
             let previous_windows = app.windows();
             self.tear_off_surface(pane, surface).await;
             println!("A19 tear-off returned");
@@ -625,11 +629,9 @@ impl WindowController {
                 .borrow()
                 .pane_for_surface(surface)
                 .unwrap();
-            wait_for("active detached window", || window.is_active()).await;
-            // GTK on macOS makes the new window key again on its first buffer swap.
-            // Let that presentation finish before switching focus back to the main window.
             #[cfg(target_os = "macos")]
             super::macos_smoke::wait_for_paint(&window).await;
+            wait_for("active detached window", || window.is_active()).await;
             assert!(self.is_source_focused(Some(detached), Some(surface)));
             assert!(self.is_agent_surface_visible(surface));
             assert!(!self.is_source_focused(Some(detached), Some(SurfaceId::new())));
