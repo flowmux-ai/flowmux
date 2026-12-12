@@ -14,11 +14,29 @@ function parentOf(node, id) {
   if (node.first.id === id || node.second.id === id) return node
   return parentOf(node.first, id) || parentOf(node.second, id)
 }
-function answer(q, layout, send, post, pages, create, terminal) {
+function answer(q, layout, send, post, pages, create, terminal, web) {
   const spaces = layout?.spaces || [],
     panes = spaces.flatMap((w) => leaves(w.root))
   const pane = panes.find((p) => p.id === q.pane)
   const fail = () => ({ error: { code: 'not_found', message: 'No such target' } })
+  if (typeof q.verb === 'string' && q.verb.startsWith('browser_')) {
+    const pinned = q.verb === 'browser_on_surface'
+    const inner = pinned ? q.request : q
+    if (
+      !inner ||
+      typeof inner.verb !== 'string' ||
+      !inner.verb.startsWith('browser_') ||
+      inner.verb === 'browser_on_surface' ||
+      !web
+    )
+      return fail()
+    if (inner.verb === 'browser_open') return pinned ? fail() : web(inner)
+    const owner = panes.find((p) => p.id === inner.pane)
+    const id = pinned ? q.surface : owner?.content.active
+    if (!id || !owner?.content.surfaces.some((t) => t.id === id && t.kind.type === 'browser'))
+      return fail()
+    return web(inner, id, pinned)
+  }
   switch (q.verb) {
     case 'ping':
       return 'pong'
@@ -120,16 +138,6 @@ function answer(q, layout, send, post, pages, create, terminal) {
       send({ op: 'selectTab', pane: q.pane, id })
       return 'ok'
     }
-    case 'browser_url':
-    case 'browser_title':
-    case 'browser_back':
-    case 'browser_forward':
-    case 'browser_navigate':
-    case 'browser_reload': {
-      const id = pane?.content.active
-      if (!id || !pages?.has(id)) return fail()
-      return pages.remote(id, q.verb.slice(8), q.url)
-    }
     case 'notify': {
       const id = q.surface || pane?.content.active
       if (!panes.some((p) => p.content.surfaces.some((t) => t.id === id))) return fail()
@@ -150,6 +158,39 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
   const create = (spec, encode) => wait(encode, (request) => send({ op: 'create', request, spec }))
   const terminal = (spec, encode) =>
     wait(encode, (request) => post({ terminal: { ...spec, request } }))
+  async function web(query, id, pinned) {
+    const invoke = (op, q, selector) =>
+      wait(
+        (e) => e.value,
+        (request) => send({ op, request, query: q, selector }),
+      )
+    const valid = () => {
+      const owner = layout()
+        ?.spaces.flatMap((w) => leaves(w.root))
+        .find((p) => p.id === query.pane)
+      return (
+        owner &&
+        (pinned || owner.content.active === id) &&
+        owner.content.surfaces.some((t) => t.id === id && t.kind.type === 'browser')
+      )
+    }
+    try {
+      const { token, ...q } = query
+      if (!id) {
+        const address = new URL(q.url)
+        if (!['https:', 'http:'].includes(address.protocol) && address.href !== 'about:blank')
+          throw Error('Use HTTP or HTTPS')
+        const opened = await invoke('browserOpen', { ...q, url: address.href })
+        if (opened.error) return opened
+        return { browser_pane_opened: opened }
+      }
+      return await pages.remote(id, q, valid, (selector, packet = q) =>
+        invoke('browserScript', packet, selector),
+      )
+    } catch (e) {
+      return { error: { code: 'invalid_argument', message: e.message } }
+    }
+  }
   function wait(encode, dispatch) {
     if (pending.size >= 32) return { error: { code: 'busy', message: 'Too many pending requests' } }
     return new Promise((resolve) => {
@@ -188,7 +229,8 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
           if (kind !== 'request' || !Number.isSafeInteger(id)) return socket.destroy()
           if (
             win &&
-            ['pane_read_screen', 'pane_send_keys'].includes(q.verb) &&
+            (['pane_read_screen', 'pane_send_keys'].includes(q.verb) ||
+              String(q.verb).startsWith('browser_')) &&
             (!cliToken || q.token !== cliToken)
           ) {
             socket.end(
@@ -200,7 +242,8 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
             )
             return
           }
-          const result = await answer(q, layout(), send, post, pages, create, terminal)
+          if (String(q.verb).startsWith('browser_')) socket.setTimeout(125000)
+          const result = await answer(q, layout(), send, post, pages, create, terminal, web)
           const payload = typeof result === 'string' ? { [result]: null } : result
           socket.end(JSON.stringify({ id, kind: 'response', ...payload }) + '\n')
         } catch {

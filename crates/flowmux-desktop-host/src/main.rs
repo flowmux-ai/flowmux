@@ -25,6 +25,7 @@ mod windows;
 use windows as platform;
 
 mod activity;
+mod browser;
 mod daemon;
 mod desktop;
 mod gateway;
@@ -225,6 +226,15 @@ struct OpenSpec {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
+    BrowserOpen {
+        request: String,
+        query: serde_json::Value,
+    },
+    BrowserScript {
+        request: String,
+        query: serde_json::Value,
+        selector: Option<String>,
+    },
     ForkTerminal {
         id: SurfaceId,
         pane: PaneId,
@@ -688,11 +698,29 @@ impl Host {
         }
         Ok(ctx)
     }
+    fn browser_reply(&self, request: String, result: Result<serde_json::Value>) -> Result<()> {
+        self.out.json(&match result {
+            Ok(value) => serde_json::json!({"created":request,"value":value}),
+            Err(e) => serde_json::json!({"created":request,"failure":e.to_string()}),
+        })
+    }
     fn command(&mut self, cmd: Command) -> Result<()> {
         use Command::*;
         let s = &mut self.state;
         match cmd {
             ForkTerminal { id, pane, session } => return self.branch(id, pane, session),
+            BrowserOpen { request, query } => {
+                let result = browser::open(s, &query);
+                if result.is_ok() {
+                    self.out.layout(s)?;
+                }
+                return self.browser_reply(request, result);
+            }
+            BrowserScript {
+                request,
+                query,
+                selector,
+            } => return self.browser_reply(request, browser::script(&query, selector.as_deref())),
             Create { request, spec } => {
                 let result = match self.open(spec, None, None) {
                     Ok(tab) => {

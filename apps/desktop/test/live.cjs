@@ -2,7 +2,7 @@
 // Integration harness for an isolated app window, never an existing session.
 const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async (win, paths, post) => {
+module.exports = async (win, paths, post, state, connection) => {
   const wc = win.webContents
   const dimensions = {}
   const capture = async (label, wc = win.webContents) => {
@@ -47,6 +47,8 @@ module.exports = async (win, paths, post) => {
   await js("window.addEventListener('error',e=>console.error(e.error?.stack||e.message))")
   await count('.xterm', 1)
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  if (process.env.FLOWMUX_TEST_BROWSER)
+    return require('./browser-ui.cjs')({ win, state, connection, js, count, capture, context })
   if (process.env.FLOWMUX_TEST_NATIVE)
     return require('./native-ui.cjs')({ js, wait, count, context, capture, click })
   if (process.env.FLOWMUX_TEST_FEATURES) {
