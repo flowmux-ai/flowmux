@@ -82,6 +82,7 @@ body {
   left: 12px;
   right: 12px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -133,6 +134,8 @@ body {
 
 .editor-surface {
   display: none;
+  /* Keep Monaco's layers, such as the minimap at z-index 5, under the badge and banner. */
+  isolation: isolate;
 }
 
 .editor-surface.is-visible {
