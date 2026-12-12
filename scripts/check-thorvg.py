@@ -11,7 +11,7 @@ tvg_canvas_destroy tvg_canvas_add tvg_canvas_update tvg_canvas_draw tvg_canvas_s
 tvg_picture_new tvg_picture_load tvg_picture_load_data tvg_picture_load_raw
 tvg_picture_set_size tvg_picture_get_size tvg_paint_ref tvg_paint_unref tvg_paint_rel
 tvg_animation_new tvg_animation_del tvg_animation_set_frame tvg_animation_get_picture
-tvg_animation_get_total_frame tvg_animation_get_duration
+tvg_animation_get_total_frame tvg_animation_get_duration tvg_font_load
 """.split()
 
 
