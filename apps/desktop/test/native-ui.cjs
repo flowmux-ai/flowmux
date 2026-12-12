@@ -3,11 +3,11 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs'),
   path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async ({ js, wait, count, context, capture, click }) => {
-  const parent = '31fb54ca-ac7c-43eb-a449-1cf605d73528',
-    child = '2a2b0266-c3c6-42c7-9c81-fb56b83d92df'
+module.exports = async ({ js, wait, count, context, capture, click, connection }) => {
   const win = process.platform === 'win32'
   const provider = process.env.FLOWMUX_TEST_NATIVE
+  const parent = provider === 'opencode' ? 'ses_parent' : '31fb54ca-ac7c-43eb-a449-1cf605d73528',
+    child = provider === 'opencode' ? 'ses_child' : '2a2b0266-c3c6-42c7-9c81-fb56b83d92df'
   const root = process.env.FLOWMUX_DESKTOP_CWD
   const file = (name) => path.join(root, name)
   const signal = (name) => fs.writeFileSync(file(name), '')
@@ -25,6 +25,98 @@ module.exports = async ({ js, wait, count, context, capture, click }) => {
     "Array.from(document.querySelectorAll('dialog button')).find(b=>b.innerText==='Fork session')"
   const cancel = () => js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
   await delay(750)
+  const mode = process.env.FLOWMUX_TEST_HANDOFF
+  if (mode === 'restore' || mode === 'disabled') {
+    const id = process.env.FLOWMUX_TEST_SAVED_SURFACE
+    const original = fs.readFileSync(file('source'), 'utf8')
+    await count('.tab', 2)
+    const select = async (tab) => {
+      await send({ op: 'activate', id: tab })
+      await wait(
+        "document.querySelector('.tab.is-active')?.dataset.surface===" + JSON.stringify(tab),
+      )
+    }
+    const pane = await js(
+      "document.querySelector('.tab.is-active').closest('[data-pane]').dataset.pane",
+    )
+    const endpoint = win
+      ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
+      : path.join(path.dirname(connection.control), 'origin')
+    const exec = require('node:util').promisify(require('node:child_process').execFile)
+    const read = async () => {
+      const result = await exec(
+        file('flowmuxctl' + (win ? '.exe' : '')),
+        ['--json', 'read-screen', pane],
+        {
+          env: {
+            ...process.env,
+            FLOWMUX_SOCKET_PATH: endpoint,
+            FLOWMUX_CLI_TOKEN: connection.token,
+          },
+          windowsHide: true,
+          timeout: 10000,
+        },
+      )
+      return JSON.parse(result.stdout).screen_contents.text
+    }
+    await select(original)
+    await js(
+      "document.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,altKey:true,shiftKey:true,bubbles:true}))",
+    )
+    await wait("!!document.querySelector('dialog.output input')")
+    await js(`{
+      const field=document.querySelector('dialog.output input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Previous')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await wait("document.querySelector('.output-list').innerText.includes('PreviousShellHistory')")
+    assert.equal(
+      await js("document.querySelector('.output-list').innerText.includes('PreviousAgentHistory')"),
+      mode === 'disabled',
+    )
+    await cancel()
+    await count('dialog', 0)
+    await select(id)
+    if (mode === 'disabled') {
+      await delay(650)
+      assert.doesNotMatch(await read(), /hook fixture/)
+      await count('.agent-state', 0)
+      await click('Options')
+      await wait(
+        "document.querySelector('input[name=auto_resume_agent_sessions]')?.checked===false",
+      )
+      await cancel()
+      return
+    }
+    await ready('resumed')
+    assert.equal(
+      fs.readFileSync(file('resumed'), 'utf8'),
+      id +
+        ' ' +
+        { codex: 'resume ', claude: '--resume ', opencode: '--session ' }[provider] +
+        child,
+    )
+    const live = await read()
+    assert.doesNotMatch(live, /PreviousAgentHistory/)
+    assert(live.includes(child))
+    await capture('native-' + provider + '-restore')
+    signal('finish-resume')
+    await ready('resume-finished')
+    await delay(650)
+    await send({
+      op: 'input',
+      id,
+      data: win ? "Write-Host ('Shell'+'Returned')\r" : "echo Shell'Returned'\r",
+    })
+    await delay(750)
+    assert.match(await read(), /ShellReturned/)
+    await count('.tab', 2)
+    console.log(
+      provider,
+      'original surface, matching session ID, selective history and shell after exit passed',
+    )
+    return
+  }
   // Check command resolution before asking PowerShell to invoke the stub.
   const cmd = win
     ? 'if ((Get-Command ' +
@@ -60,7 +152,11 @@ module.exports = async ({ js, wait, count, context, capture, click }) => {
   await ready('child-ready')
   assert.equal(
     fs.readFileSync(file('child-ready'), 'utf8'),
-    provider === 'codex' ? 'fork ' + parent : '--resume ' + parent + ' --fork-session',
+    {
+      codex: 'fork ' + parent,
+      claude: '--resume ' + parent + ' --fork-session',
+      opencode: '--session ' + parent + ' --fork',
+    }[provider],
   )
   await click('Session Flow')
   await count('.flow-strip button[data-live=true]', 2)
@@ -80,7 +176,8 @@ module.exports = async ({ js, wait, count, context, capture, click }) => {
   await js(menu + '.click()')
   await delay(550)
   await count('.tab', 2)
-  signal('exit')
+  if (mode === 'save') fs.writeFileSync(file('source'), source)
+  else signal('exit')
   console.log(
     provider,
     'active-turn guard, native fork, parent focus and stale context action passed',

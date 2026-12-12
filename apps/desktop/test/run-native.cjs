@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A local fixture stands in for the providers. No hook config or user
 // credentials are needed, and no existing CLI is replaced.
+const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
 const fs = require('node:fs'),
   path = require('node:path'),
@@ -13,7 +14,8 @@ const [
   fixture = path.join(target, 'examples', 'hook_fixture' + suffix),
   cli = path.join(target, 'flowmux-desktop-ctl' + suffix),
 ] = process.argv
-for (const agent of ['codex', 'claude']) {
+const restore = process.argv.includes('--restore')
+for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claude']) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-hooks-'))
   console.log(agent, profile)
   const root = path.join(profile, 'fixture')
@@ -30,14 +32,53 @@ for (const agent of ['codex', 'claude']) {
   const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH')
   env[key] = [root, env[key]].join(path.delimiter)
   delete env.ELECTRON_RUN_AS_NODE
-  const run = spawnSync(require('electron'), ['.', '--integration-test'], {
-    windowsHide: true,
-    stdio: 'inherit',
-    timeout: 55000,
-    env,
-  })
-  if (run.error) throw run.error
-  if (run.status !== 0) process.exit(run.status || 1)
+  function launch(mode) {
+    if (mode) env.FLOWMUX_TEST_HANDOFF = mode
+    if (restore && process.platform !== 'win32') env.FLOWMUX_DESKTOP_SHELL = '/bin/sh'
+    const run = spawnSync(require('electron'), ['.', '--integration-test'], {
+      windowsHide: true,
+      stdio: 'inherit',
+      timeout: 55000,
+      env,
+    })
+    if (run.error) throw run.error
+    if (run.status !== 0) process.exit(run.status || 1)
+  }
+  launch(restore ? 'save' : null)
+  if (restore) {
+    const saved = path.join(profile, 'terminal-agents.json')
+    const data = fs.readFileSync(saved, 'utf8')
+    const [id] = Object.keys(JSON.parse(data))
+    const binding = JSON.parse(data)[id]
+    assert.equal(Object.keys(JSON.parse(data)).length, 1)
+    assert.deepEqual(Object.keys(binding).sort(), ['agent', 'cwd', 'session', 'store'])
+    assert.equal(binding.agent, agent)
+    assert.equal(
+      binding.session,
+      agent === 'opencode' ? 'ses_child' : '2a2b0266-c3c6-42c7-9c81-fb56b83d92df',
+    )
+    const original = fs.readFileSync(path.join(root, 'source'), 'utf8')
+    assert.notEqual(original, id)
+    env.FLOWMUX_TEST_SAVED_SURFACE = id
+    fs.writeFileSync(
+      path.join(profile, 'history.json'),
+      JSON.stringify({ [original]: 'PreviousShellHistory', [id]: 'PreviousAgentHistory' }),
+    )
+    launch('restore')
+    assert(!fs.existsSync(saved))
+    // Emulate opting out between a clean quit and the next launch.
+    fs.writeFileSync(saved, data, { flag: 'wx', mode: 0o600 })
+    fs.writeFileSync(
+      path.join(profile, 'options.json'),
+      JSON.stringify({ auto_resume_agent_sessions: false }),
+    )
+    launch('disabled')
+    assert(!fs.existsSync(saved))
+    console.log(
+      agent,
+      'one live binding restored, ended binding discarded and disabled setting respected',
+    )
+  }
   if (!process.env.FLOWMUX_CAPTURE)
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4 })
 }

@@ -126,6 +126,17 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     if(select.selectedIndex===-1)throw Error('Missing option in '+select.name)
     select.dispatchEvent(new Event('change',{bubbles:true}))
   }`)
+  const resume = "document.querySelector('input[name=auto_resume_agent_sessions]')"
+  await wait(resume + '.checked')
+  await count('input[name=agent_idle_timeout_minutes]:disabled', 1)
+  assert.equal(
+    await js("document.querySelector('input[name=agent_idle_timeout_minutes]').value"),
+    '30',
+  )
+  await js(resume + ".scrollIntoView({block:'center'});" + resume + '.click()')
+  await wait('!' + resume + '.checked')
+  assert.equal(preferences().auto_resume_agent_sessions, false)
+  await capture('session-restoration')
   await count('select[name=font_family]', 1)
   await option('font_size', 97)
   assert.equal(await js("document.querySelector('input[name=font_size]').value"), '14')
@@ -302,6 +313,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await button('General')
   await button('Reset to defaults')
   await count('dialog', 0)
+  assert.equal(preferences().auto_resume_agent_sessions, undefined)
   assert.equal(preferences().terminal_wheel_scroll_multiplier, undefined)
   assert.equal(preferences().theme, 'dark')
   assert.deepEqual(preferences().keybindings['new-chat-surface'], ['<Ctrl><Shift>j'])

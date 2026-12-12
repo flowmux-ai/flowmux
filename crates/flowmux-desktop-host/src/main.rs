@@ -32,7 +32,10 @@ mod gateway;
 mod native;
 mod offline;
 mod store_key;
+#[derive(Clone)]
 struct Launch {
+    #[cfg(unix)]
+    resume: bool,
     args: Vec<String>,
     shell: Option<PathBuf>,
     program: Option<String>,
@@ -246,6 +249,7 @@ struct OpenSpec {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
+    SaveAgents,
     CheckedClose {
         request: String,
         pane: PaneId,
@@ -589,6 +593,8 @@ impl Layout {
         self.activate(id)?;
         let (i, pane) = self.locate(id)?;
         Ok(Launch {
+            #[cfg(unix)]
+            resume: false,
             args: vec![],
             shell: None,
             program: None,
@@ -734,6 +740,7 @@ impl Host {
         use Command::*;
         let s = &mut self.state;
         match cmd {
+            SaveAgents => return self.save_agents(),
             ForkTerminal { id, pane, session } => return self.branch(id, pane, session),
             CheckedClose {
                 request,

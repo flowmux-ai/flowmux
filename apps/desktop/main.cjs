@@ -304,6 +304,12 @@ app.whenReady().then(async () => {
         }
       } catch {}
     }
+    if (firstLayout && Array.isArray(event.resumedAgents)) {
+      // A restored provider draws its own screen. Other tabs still receive
+      // their ordinary scrollback, including tabs with stale agent records.
+      for (const id of event.resumedAgents) delete settings.history[id]
+      return
+    }
     if (event.spaces) {
       if (firstLayout) {
         firstLayout = false
@@ -353,7 +359,13 @@ app.whenReady().then(async () => {
             win.close()
           }
         },
-        { ...process.env, FLOWMUX_DESKTOP_SHELL: shellPath(settings.options) },
+        {
+          ...process.env,
+          FLOWMUX_DESKTOP_SHELL: shellPath(settings.options),
+          FLOWMUX_DESKTOP_AGENT_FILE: path.join(app.getPath('userData'), 'terminal-agents.json'),
+          FLOWMUX_DESKTOP_RESUME_AGENTS:
+            settings.options.auto_resume_agent_sessions === false ? '0' : '1',
+        },
       )
     } catch (err) {
       post({ error: err.message })
@@ -593,6 +605,7 @@ app.whenReady().then(async () => {
     }
     try {
       settings.finish(win)
+      if (settings.options.auto_resume_agent_sessions !== false) host?.send({ op: 'saveAgents' })
     } catch (e) {
       console.error('Could not save profile', e.message)
     }
