@@ -1999,7 +1999,7 @@ fn present_page_dialog(
     let mut reply = reply;
     ivars.control.record("dialog", serde_json::Value::Null);
     ivars.dialogs.present(
-        &parent,
+        parent.upcast_ref(),
         &heading,
         &message.to_string(),
         kind,

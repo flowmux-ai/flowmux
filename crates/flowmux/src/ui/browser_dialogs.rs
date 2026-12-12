@@ -38,6 +38,7 @@ pub(crate) struct PageDialogs {
 struct PendingDialog {
     id: String,
     kind: &'static str,
+    shown: Rc<Cell<bool>>,
     ready: Rc<Cell<bool>>,
     message: String,
     default_text: Option<String>,
@@ -65,6 +66,14 @@ impl PageDialogs {
                     .filter(|pending| pending.id == *id)
                     .ok_or("page dialog not found or its ID is stale")?;
                 let dialog = pending.dialog.upgrade().ok_or("page dialog closed")?;
+                let accepted = matches!(action, Action::Accept { .. }) || pending.kind == "alert";
+                let response = if accepted { "ok" } else { "cancel" };
+                if !pending.shown.get() {
+                    // Its tab is hidden, so nothing is on screen to close.
+                    set_prompt_text(&pending, action)?;
+                    dialog.emit_by_name::<()>("response", &[&response]);
+                    return Ok(serde_json::json!({"dialog": null}).to_string());
+                }
                 // Adwaita opens sheets after two frame ticks; closing sooner can reopen them.
                 gtk::glib::future_with_timeout(std::time::Duration::from_secs(5), async {
                     while !pending.ready.get() {
@@ -81,18 +90,7 @@ impl PageDialogs {
                 {
                     return Err("page dialog closed before the response".into());
                 }
-                if let Action::Accept {
-                    text: Some(text), ..
-                } = action
-                {
-                    let entry = pending
-                        .entry
-                        .and_then(|entry| entry.upgrade())
-                        .ok_or("text is only valid for a page prompt")?;
-                    entry.set_text(text);
-                }
-                let accepted = matches!(action, Action::Accept { .. }) || pending.kind == "alert";
-                let response = if accepted { "ok" } else { "cancel" };
+                set_prompt_text(&pending, action)?;
                 dialog.set_close_response(response);
                 if !dialog.close() {
                     return Err("page dialog could not be closed".into());
@@ -116,6 +114,13 @@ impl PageDialogs {
         Ok(serde_json::json!({"dialog": dialog}).to_string())
     }
 
+    fn is_pending(&self, id: &str) -> bool {
+        self.pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|pending| pending.id == id)
+    }
+
     fn clear(&self, id: &str) {
         let mut pending = self.pending.borrow_mut();
         if pending.as_ref().is_some_and(|pending| pending.id == id) {
@@ -123,9 +128,11 @@ impl PageDialogs {
         }
     }
 
+    /// Shows the dialog over `anchor`'s window once `anchor` is on screen, so a page in a
+    /// hidden tab or a background workspace does not cover the workspace in view.
     pub(crate) fn present(
         &self,
-        parent: &gtk::Window,
+        anchor: &gtk::Widget,
         heading: &str,
         message: &str,
         kind: PageDialog,
@@ -164,10 +171,12 @@ impl PageDialogs {
             _ => None,
         };
         let id = uuid::Uuid::new_v4().to_string();
+        let shown = Rc::new(Cell::new(false));
         let ready = Rc::new(Cell::new(false));
         self.pending.replace(Some(PendingDialog {
             id: id.clone(),
             kind: kind_name,
+            shown: shown.clone(),
             ready: ready.clone(),
             message: message.into(),
             default_text,
@@ -183,8 +192,9 @@ impl PageDialogs {
             pending_on_unmap.borrow_mut().take();
         });
         let state = self.clone();
+        let id_on_response = id.clone();
         dialog.connect_response(None, move |_, response| {
-            state.clear(&id);
+            state.clear(&id_on_response);
             if let Some(mut reply) = pending.borrow_mut().take() {
                 reply.send((response == "ok").then(|| {
                     entry
@@ -194,18 +204,55 @@ impl PageDialogs {
                 }));
             }
         });
-        dialog.present(Some(parent));
-        let ticks = Cell::new(0);
-        dialog.add_tick_callback(move |_, _| {
-            ticks.set(ticks.get() + 1);
-            if ticks.get() >= 2 {
-                ready.set(true);
-                gtk::glib::ControlFlow::Break
-            } else {
-                gtk::glib::ControlFlow::Continue
+        let show = move |anchor: &gtk::Widget| {
+            shown.set(true);
+            dialog.present(Some(anchor));
+            let ready = ready.clone();
+            let ticks = Cell::new(0);
+            dialog.add_tick_callback(move |_, _| {
+                ticks.set(ticks.get() + 1);
+                if ticks.get() >= 2 {
+                    ready.set(true);
+                    gtk::glib::ControlFlow::Break
+                } else {
+                    gtk::glib::ControlFlow::Continue
+                }
+            });
+        };
+        if anchor.is_mapped() {
+            show(anchor);
+            return;
+        }
+        let state = self.clone();
+        let handler = Rc::new(Cell::new(None));
+        let handler_on_map = handler.clone();
+        handler.set(Some(anchor.connect_map(move |anchor| {
+            if let Some(handler) = handler_on_map.take() {
+                anchor.disconnect(handler);
             }
-        });
+            if state.is_pending(&id) {
+                show(anchor);
+            }
+        })));
     }
+}
+
+fn set_prompt_text(
+    pending: &PendingDialog,
+    action: &flowmux_ipc::protocol::BrowserDialogAction,
+) -> Result<(), String> {
+    if let flowmux_ipc::protocol::BrowserDialogAction::Accept {
+        text: Some(text), ..
+    } = action
+    {
+        let entry = pending
+            .entry
+            .as_ref()
+            .and_then(|entry| entry.upgrade())
+            .ok_or("text is only valid for a page prompt")?;
+        entry.set_text(text);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -250,6 +297,57 @@ mod tests {
             .is_err());
         parent.close();
         assert_eq!(replies.borrow().len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gtk::test]
+    fn a_hidden_tab_holds_its_dialog_until_shown_and_can_be_answered_meanwhile() {
+        use flowmux_ipc::protocol::BrowserDialogAction as Action;
+        let parent = adw::Window::new();
+        let stack = gtk::Stack::new();
+        let visible = gtk::Label::new(None);
+        let hidden = gtk::Label::new(None);
+        stack.add_child(&visible);
+        stack.add_child(&hidden);
+        stack.set_visible_child(&visible);
+        parent.set_content(Some(&stack));
+        parent.present();
+        let dialogs = PageDialogs::default();
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        let present = |message| {
+            let captured = replies.clone();
+            dialogs.present(
+                hidden.upcast_ref(),
+                "example.com says",
+                message,
+                PageDialog::Confirm,
+                PageDialogReply(Some(Box::new(move |reply| {
+                    captured.borrow_mut().push(reply)
+                }))),
+            );
+        };
+
+        present("first");
+        let first = dialogs.pending.borrow().clone().unwrap();
+        assert!(!first.shown.get());
+        gtk::glib::MainContext::default()
+            .block_on(dialogs.control(&Action::Accept {
+                id: first.id,
+                text: None,
+            }))
+            .unwrap();
+        assert_eq!(*replies.borrow(), [Some(String::new())]);
+        assert!(!dialogs.has_pending());
+
+        present("second");
+        let second = dialogs.pending.borrow().clone().unwrap();
+        stack.set_visible_child(&hidden);
+        assert!(second.shown.get());
+        let dialog = second.dialog.upgrade().unwrap();
+        assert_eq!(dialog.body(), "second");
+        dialog.emit_by_name::<()>("response", &[&"cancel"]);
+        assert_eq!(*replies.borrow(), [Some(String::new()), None]);
+        parent.close();
     }
 
     #[cfg(target_os = "linux")]

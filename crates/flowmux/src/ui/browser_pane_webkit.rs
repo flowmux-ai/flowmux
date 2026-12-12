@@ -429,12 +429,22 @@ impl BrowserPane {
                     // Leave before-unload confirmation to WebKit's existing close flow.
                     _ => return false,
                 };
-                let Some(parent) = view
+                if view
                     .root()
                     .and_then(|root| root.downcast::<gtk::Window>().ok())
-                else {
+                    .is_none()
+                {
                     return false;
-                };
+                }
+                let heading = view
+                    .uri()
+                    .and_then(|uri| gtk::glib::Uri::parse(&uri, gtk::glib::UriFlags::NONE).ok())
+                    .and_then(|uri| uri.host())
+                    .filter(|host| !host.is_empty())
+                    .map_or_else(
+                        || "This page says".to_owned(),
+                        |host| format!("{host} says"),
+                    );
                 let native = script_dialog.clone();
                 let reply = PageDialogReply(Some(Box::new(move |reply| {
                     match native.dialog_type() {
@@ -451,8 +461,8 @@ impl BrowserPane {
                     native.close();
                 })));
                 dialogs.present(
-                    &parent,
-                    "This page says",
+                    view.upcast_ref(),
+                    &heading,
                     &script_dialog.message().unwrap_or_default(),
                     kind,
                     reply,
