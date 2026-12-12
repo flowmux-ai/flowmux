@@ -25,6 +25,7 @@
   },
   "devDependencies": {
     "electron": "45.7.0",
-    "esbuild": "0.27.4"
+    "esbuild": "0.27.4",
+    "monaco-editor": "0.53.0"
   }
 }

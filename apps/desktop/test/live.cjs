@@ -50,7 +50,13 @@ module.exports = async (win, paths, post) => {
   if (process.env.FLOWMUX_TEST_NATIVE)
     return require('./native-ui.cjs')({ js, wait, count, context, capture, click })
   if (process.env.FLOWMUX_TEST_FEATURES) {
+    const renderFailures = []
+    wc.on('console-message', ({ level, message }) => {
+      if (level === 'error' && /TypeError|_actualRenderOneSelection/.test(message))
+        renderFailures.push(message)
+    })
     await require('./features.cjs')({ win, js, post, click, count, capture, wait, paths })
+    assert.deepEqual(renderFailures, [])
     if (process.env.FLOWMUX_CAPTURE && !process.env.FLOWMUX_TEST_REOPEN)
       require('node:fs').writeFileSync(
         require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'features.json'),

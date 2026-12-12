@@ -106,3 +106,7 @@ for (const family of ['inter', 'jetbrains-mono', 'noto-sans-kr']) {
     'dist/fonts/' + family + '-LICENSE.txt',
   )
 }
+require('./build-editor.cjs')().catch((e) => {
+  console.error(e)
+  process.exitCode = 1
+})
