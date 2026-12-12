@@ -1145,6 +1145,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowmux-desktop-host"
+version = "0.16.2"
+dependencies = [
+ "anyhow",
+ "flowmux-core",
+ "libc",
+ "nix 0.29.0",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "flowmux-editor"
 version = "0.16.2"
 dependencies = [

@@ -1,0 +1,522 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Opt-in desktop host. One process per window. Only structural changes send
+//! a layout; PTY bytes use separate frames and never enter the layout model.
+use anyhow::{anyhow, ensure, Result};
+use flowmux_core::{
+    pick_workspace_color, terminal_tab_title_for_cwd, Pane, PaneContent, PaneId, PaneSurface,
+    RemoveOutcome, SplitDirection, SurfaceId, WorkspaceId,
+};
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, BufReader, Read, Write},
+    path::PathBuf,
+    sync::{mpsc, Arc, Mutex},
+    thread,
+};
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as platform;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as platform;
+
+struct Launch {
+    workspace: WorkspaceId,
+    pane: PaneId,
+    id: SurfaceId,
+    cwd: PathBuf,
+}
+impl Launch {
+    fn vars(&self) -> [(&'static str, String); 7] {
+        [
+            ("FLOWMUX_WORKSPACE_ID", self.workspace.to_string()),
+            ("FLOWMUX_TAB_ID", self.workspace.to_string()),
+            ("FLOWMUX_PANE_ID", self.pane.to_string()),
+            ("FLOWMUX_SURFACE_ID", self.id.to_string()),
+            ("TERM", "xterm-256color".into()),
+            ("COLORTERM", "truecolor".into()),
+            ("TERM_PROGRAM", "flowmux".into()),
+        ]
+    }
+}
+struct Spawned {
+    process: platform::Process,
+    pid: u32,
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    wait: Box<dyn FnOnce() + Send>,
+}
+#[derive(Clone)]
+struct Output(Arc<Mutex<Box<dyn Write + Send>>>);
+impl Output {
+    fn frame(&self, tag: &[u8], data: &[u8]) -> io::Result<()> {
+        let mut out = self.0.lock().unwrap();
+        out.write_all(&((tag.len() + data.len()) as u32).to_le_bytes())?;
+        out.write_all(tag)?;
+        out.write_all(data)?;
+        out.flush()
+    }
+    fn json(&self, value: &impl Serialize) -> Result<()> {
+        self.frame(b"J", &serde_json::to_vec(value)?)?;
+        Ok(())
+    }
+}
+struct Session {
+    // Release blocked workers before closing the pseudoconsole.
+    credit: mpsc::SyncSender<()>,
+    input: mpsc::SyncSender<Vec<u8>>,
+    process: platform::Process,
+}
+enum Event {
+    Command(String),
+    Exited(SurfaceId),
+    Stop,
+}
+type Events = mpsc::SyncSender<Event>;
+impl Spawned {
+    fn attach(self, id: SurfaceId, out: Output, events: Events) -> Session {
+        let Spawned {
+            mut reader,
+            mut writer,
+            process,
+            wait,
+            ..
+        } = self;
+        // At most 32 unacknowledged 16 KiB chunks per surface. Closing drops
+        // the credit sender, unblocking even a reader stalled on a hidden view.
+        let (credit, permits) = mpsc::sync_channel(32);
+        for _ in 0..32 {
+            credit.send(()).unwrap()
+        }
+        let written = out.clone();
+        thread::spawn(move || {
+            let tag = format!("D{id}");
+            let mut buf = [0; 16384];
+            while permits.recv().is_ok() {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if out.frame(tag.as_bytes(), &buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let (input, queue) = mpsc::sync_channel::<Vec<u8>>(32);
+        thread::spawn(move || {
+            for bytes in queue {
+                if writer.write_all(&bytes).is_err()
+                    || written.json(&serde_json::json!({"written":id})).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            wait();
+            let _ = events.send(Event::Exited(id));
+        });
+        Session {
+            input,
+            credit,
+            process,
+        }
+    }
+}
+#[derive(Serialize, Clone)]
+struct Space {
+    id: WorkspaceId,
+    name: String,
+    color: String,
+    root: Pane,
+    focus: PaneId,
+}
+impl Space {
+    fn remove(&mut self, pane: PaneId) -> bool {
+        match self.root.clone().remove_leaf(pane) {
+            RemoveOutcome::Replaced(root) => {
+                self.root = root;
+                if self.focus == pane {
+                    self.focus = self.root.first_leaf_id().unwrap()
+                }
+                false
+            }
+            RemoveOutcome::EntirelyRemoved => true,
+            RemoveOutcome::NotFound(_) => false,
+        }
+    }
+    fn find(&self, id: SurfaceId) -> Option<PaneId> {
+        let mut found = None;
+        self.root.for_each_leaf(|p| {
+            if self.root.find_surface_ref(p, id).is_some() {
+                found = Some(p)
+            }
+        });
+        found
+    }
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+enum Command {
+    Workspace,
+    Reorder {
+        workspace: WorkspaceId,
+        index: usize,
+    },
+    Select {
+        workspace: WorkspaceId,
+    },
+    Name {
+        workspace: WorkspaceId,
+        name: String,
+    },
+    Color {
+        workspace: WorkspaceId,
+        color: String,
+    },
+    CloseWorkspace {
+        workspace: WorkspaceId,
+    },
+    ClosePane {
+        pane: PaneId,
+    },
+    New {
+        pane: PaneId,
+    },
+    Split {
+        pane: PaneId,
+        direction: SplitDirection,
+    },
+    Ratio {
+        pane: PaneId,
+        ratio: f32,
+    },
+    Activate {
+        id: SurfaceId,
+    },
+    Close {
+        id: SurfaceId,
+    },
+    Rename {
+        id: SurfaceId,
+        title: String,
+    },
+    Move {
+        id: SurfaceId,
+        pane: PaneId,
+        index: usize,
+    },
+    Input {
+        id: SurfaceId,
+        data: String,
+    },
+    Ack {
+        id: SurfaceId,
+    },
+    Resize {
+        id: SurfaceId,
+        cols: u16,
+        rows: u16,
+    },
+}
+#[derive(Default, Serialize)]
+struct Layout {
+    spaces: Vec<Space>,
+    current: Option<WorkspaceId>,
+    pids: HashMap<SurfaceId, u32>,
+}
+impl Layout {
+    fn pane(&self, id: PaneId) -> Result<usize> {
+        self.spaces
+            .iter()
+            .position(|w| w.root.active_surface_id(id).is_some())
+            .ok_or_else(|| anyhow!("Unknown pane"))
+    }
+    fn locate(&self, id: SurfaceId) -> Result<(usize, PaneId)> {
+        self.spaces
+            .iter()
+            .enumerate()
+            .find_map(|(i, w)| w.find(id).map(|p| (i, p)))
+            .ok_or_else(|| anyhow!("Unknown tab"))
+    }
+    fn remove_space(&mut self, i: usize) {
+        if self.current == Some(self.spaces.remove(i).id) {
+            self.current = self.spaces.get(i.saturating_sub(1)).map(|s| s.id)
+        }
+    }
+    fn remove_pane(&mut self, i: usize, pane: PaneId) {
+        if self.spaces[i].remove(pane) {
+            self.remove_space(i)
+        }
+    }
+    fn close(&mut self, id: SurfaceId) {
+        if let Ok((i, p)) = self.locate(id) {
+            if let Some((_, true)) = self.spaces[i].root.take_surface_from_leaf(p, id) {
+                self.remove_pane(i, p)
+            }
+        }
+    }
+    fn move_tab(&mut self, id: SurfaceId, pane: PaneId, index: usize) -> Result<()> {
+        let (src, from) = self.locate(id)?;
+        let dst = self.pane(pane)?;
+        if from == pane {
+            self.spaces[src]
+                .root
+                .reorder_surface_in_leaf(pane, id, index);
+        } else {
+            let (tab, empty) = self.spaces[src]
+                .root
+                .take_surface_from_leaf(from, id)
+                .unwrap();
+            self.spaces[dst]
+                .root
+                .insert_surface_into_leaf(pane, tab, index)
+                .expect("validated tab destination");
+            if empty {
+                self.remove_pane(src, from)
+            }
+        }
+        self.activate(id)
+    }
+    fn activate(&mut self, id: SurfaceId) -> Result<()> {
+        let (i, p) = self.locate(id)?;
+        let w = &mut self.spaces[i];
+        w.root.set_active_surface(p, id);
+        w.focus = p;
+        self.current = Some(w.id);
+        Ok(())
+    }
+    fn add(&mut self, at: Option<PaneId>, direction: Option<SplitDirection>) -> Result<Launch> {
+        let parent = at.map(|p| self.pane(p).map(|i| (i, p))).transpose()?;
+        let cwd = parent
+            .and_then(|(i, p)| self.spaces[i].root.terminal_surface_cwd(p))
+            .unwrap_or(std::env::current_dir()?);
+        let title = terminal_tab_title_for_cwd(Some(&cwd));
+        let tab = PaneSurface::terminal(title.clone(), Some(cwd.clone()));
+        let id = tab.id;
+        let content = || PaneContent::Tabs {
+            active: id,
+            surfaces: vec![tab.clone()],
+        };
+        if let Some((i, p)) = parent {
+            let root = &mut self.spaces[i].root;
+            if let Some(dir) = direction {
+                root.split_leaf(p, dir, 0.5, content()).unwrap();
+            } else {
+                root.add_surface_to_leaf(p, tab).unwrap();
+            }
+        } else {
+            let focus = PaneId::new();
+            let workspace = WorkspaceId::new();
+            let used = self
+                .spaces
+                .iter()
+                .map(|w| w.color.clone())
+                .collect::<Vec<_>>();
+            self.spaces.push(Space {
+                id: workspace,
+                name: title,
+                color: pick_workspace_color(&used, workspace.0.as_u128()),
+                focus,
+                root: Pane::Leaf {
+                    id: focus,
+                    content: content(),
+                },
+            });
+        }
+        self.activate(id)?;
+        let (i, pane) = self.locate(id)?;
+        Ok(Launch {
+            workspace: self.spaces[i].id,
+            pane,
+            id,
+            cwd,
+        })
+    }
+}
+struct Host {
+    state: Layout,
+    sessions: HashMap<SurfaceId, Session>,
+    out: Output,
+    events: Events,
+}
+impl Host {
+    fn publish(&mut self) -> Result<()> {
+        let spaces = &self.state.spaces;
+        self.sessions
+            .retain(|id, _| spaces.iter().any(|w| w.find(*id).is_some()));
+        self.state
+            .pids
+            .retain(|id, _| self.sessions.contains_key(id));
+        self.out.json(&self.state)
+    }
+    fn open(&mut self, p: Option<PaneId>, d: Option<SplitDirection>) -> Result<()> {
+        // Commit only once the shell has started, so a failed split leaves no ghost tab.
+        let mut next = Layout {
+            spaces: self.state.spaces.clone(),
+            current: self.state.current,
+            pids: self.state.pids.clone(),
+        };
+        let ctx = next.add(p, d)?;
+        let child = platform::spawn(&ctx)?;
+        next.pids.insert(ctx.id, child.pid);
+        self.state = next;
+        self.out.json(&self.state)?;
+        self.sessions.insert(
+            ctx.id,
+            child.attach(ctx.id, self.out.clone(), self.events.clone()),
+        );
+        Ok(())
+    }
+    fn command(&mut self, cmd: Command) -> Result<()> {
+        use Command::*;
+        let s = &mut self.state;
+        match cmd {
+            Workspace => return self.open(None, None),
+            Reorder { workspace, index } => {
+                if let Some(from) = s.spaces.iter().position(|w| w.id == workspace) {
+                    let item = s.spaces.remove(from);
+                    s.spaces.insert(index.min(s.spaces.len()), item);
+                }
+            }
+            New { pane } => return self.open(Some(pane), None),
+            Split { pane, direction } => return self.open(Some(pane), Some(direction)),
+            Select { workspace } => {
+                ensure!(
+                    s.spaces.iter().any(|w| w.id == workspace),
+                    "Unknown workspace"
+                );
+                s.current = Some(workspace)
+            }
+            CloseWorkspace { workspace } => {
+                if let Some(i) = s.spaces.iter().position(|w| w.id == workspace) {
+                    s.remove_space(i)
+                }
+            }
+            Name { workspace, name } => {
+                if let Some(w) = s.spaces.iter_mut().find(|w| w.id == workspace) {
+                    w.name = if name.trim().is_empty() {
+                        terminal_tab_title_for_cwd(w.root.terminal_surface_cwd(w.focus).as_deref())
+                    } else {
+                        name.trim().to_owned()
+                    };
+                }
+            }
+            Color { workspace, color } => {
+                if let Some(w) = s.spaces.iter_mut().find(|w| w.id == workspace) {
+                    ensure!(
+                        color.len() == 7
+                            && color.starts_with('#')
+                            && color[1..].bytes().all(|x| x.is_ascii_hexdigit()),
+                        "Invalid color"
+                    );
+                    w.color = color
+                }
+            }
+            Activate { id } => s.activate(id)?,
+            Close { id } => s.close(id),
+            ClosePane { pane } => {
+                let i = s.pane(pane)?;
+                s.remove_pane(i, pane)
+            }
+            Rename { id, title } => {
+                let (i, p) = s.locate(id)?;
+                let root = &mut s.spaces[i].root;
+                let name = if title.trim().is_empty() {
+                    terminal_tab_title_for_cwd(root.terminal_surface_cwd(p).as_deref())
+                } else {
+                    title.trim().to_owned()
+                };
+                root.rename_surface(p, id, name);
+            }
+            Move { id, pane, index } => s.move_tab(id, pane, index)?,
+            Ratio { pane, ratio } => {
+                for w in &mut s.spaces {
+                    if w.root.set_split_ratio(pane, ratio) {
+                        break;
+                    }
+                }
+            }
+            Ack { id } => {
+                if let Some(term) = self.sessions.get(&id) {
+                    let _ = term.credit.try_send(());
+                }
+                return Ok(());
+            }
+            Input { id, data } => {
+                if let Some(term) = self.sessions.get(&id) {
+                    ensure!(data.len() <= 8192, "Input chunk too large");
+                    term.input
+                        .try_send(data.into_bytes())
+                        .map_err(|_| anyhow!("Input queue full"))?;
+                }
+                return Ok(());
+            }
+            Resize { id, cols, rows } => {
+                ensure!(
+                    (2..=1000).contains(&cols) && (1..=500).contains(&rows),
+                    "Invalid terminal size"
+                );
+                if let Some(term) = self.sessions.get(&id) {
+                    term.process.resize(cols, rows)?;
+                }
+                return Ok(());
+            }
+        }
+        self.publish()
+    }
+}
+#[cfg(test)]
+mod tests;
+
+fn main() -> Result<()> {
+    let (input, output) = platform::transport()?;
+    let (tx, rx) = mpsc::sync_channel(128);
+    let mut host = Host {
+        state: Layout::default(),
+        sessions: HashMap::new(),
+        out: Output(Arc::new(Mutex::new(Box::new(output)))),
+        events: tx.clone(),
+    };
+    thread::spawn(move || {
+        for line in BufReader::new(input).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(Event::Command(line)).is_err() {
+                return;
+            }
+        }
+        let _ = tx.send(Event::Stop);
+    });
+    if let Err(e) = host.open(None, None) {
+        host.out.json(&serde_json::json!({"error":e.to_string()}))?;
+        return Err(e);
+    }
+    for event in rx {
+        match event {
+            Event::Stop => break,
+            Event::Exited(id) => {
+                if host.sessions.contains_key(&id) {
+                    host.state.close(id);
+                    host.publish()?
+                }
+            }
+            Event::Command(line) => {
+                if let Err(e) = serde_json::from_str(&line)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|c| host.command(c))
+                {
+                    host.out.json(&serde_json::json!({"error":e.to_string()}))?;
+                }
+            }
+        }
+        if host.state.spaces.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
