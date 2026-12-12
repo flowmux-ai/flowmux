@@ -3,7 +3,7 @@ const esbuild = require('esbuild')
 esbuild.buildSync({
   entryPoints: ['src/index.jsx'],
   bundle: true,
-  loader: { '.woff2': 'file' },
+  loader: { '.woff2': 'file', '.svg': 'dataurl' },
   assetNames: 'fonts/[name]-[hash]',
   minify: true,
   legalComments: 'linked',
