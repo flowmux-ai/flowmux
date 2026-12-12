@@ -1444,8 +1444,8 @@ fn activity_row_content(entry: &ActivityNowEntry) -> (gtk::Box, gtk::Label, gtk:
     (row, when, summary)
 }
 
-/// A Working agent's row shows a spinner, and status line ticks relabel it
-/// without rebuilding the row (which would restart the spinner).
+/// A Working agent's row shows the working icon, and status line ticks relabel
+/// it without rebuilding the row.
 #[cfg(test)]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn check_workspace_row_status_ticks() {
@@ -1457,11 +1457,12 @@ pub(crate) fn check_workspace_row_status_ticks() {
             child = current.next_sibling();
         }
     }
-    let spinners = |meta: &gtk::Box| {
+    let working_icons = |meta: &gtk::Box| {
         let mut all = Vec::new();
         widgets(meta.upcast_ref(), &mut all);
         all.into_iter()
-            .filter_map(|widget| widget.downcast::<gtk::Spinner>().ok())
+            .filter_map(|widget| widget.downcast::<gtk::Image>().ok())
+            .filter(|icon| icon.icon_name().as_deref() == Some("process-working-symbolic"))
             .collect::<Vec<_>>()
     };
     let sidebar = Sidebar::new(
@@ -1499,15 +1500,17 @@ pub(crate) fn check_workspace_row_status_ticks() {
     };
     sidebar.upsert_with_details(&ws, details(AgentStatus::Working, "Thinking… (1s)"));
     let meta = sidebar.row_widgets.borrow()[&ws.id].meta.clone();
-    let spinner = spinners(&meta);
-    assert_eq!(spinner.len(), 1, "a Working agent row shows one spinner");
-    assert!(spinner[0].is_spinning());
+    assert_eq!(
+        working_icons(&meta).len(),
+        1,
+        "a Working agent row shows one working icon"
+    );
 
     sidebar.upsert_with_details(&ws, details(AgentStatus::Working, "Thinking… (2s)"));
     assert_eq!(
         sidebar.row_widgets.borrow()[&ws.id].meta,
         meta,
-        "a status line tick rebuilt the row and restarted its spinner"
+        "a status line tick rebuilt the row"
     );
     assert!(sidebar.workspace_row_contains(ws.id, "Thinking… (2s)"));
     assert!(!sidebar.workspace_row_contains(ws.id, "Thinking… (1s)"));
@@ -1515,8 +1518,8 @@ pub(crate) fn check_workspace_row_status_ticks() {
     sidebar.upsert_with_details(&ws, details(AgentStatus::Idle, "Response completed"));
     let meta = sidebar.row_widgets.borrow()[&ws.id].meta.clone();
     assert!(
-        spinners(&meta).is_empty(),
-        "an idle agent row keeps no spinner"
+        working_icons(&meta).is_empty(),
+        "an idle agent row keeps no working icon"
     );
     assert!(sidebar.workspace_row_contains(ws.id, "Response completed"));
 }
@@ -1579,7 +1582,7 @@ pub(crate) async fn check_stable_activity_rows() {
         "the row itself starts the drag"
     );
     let retained_content = button.child().unwrap().downgrade();
-    let spinner = button
+    let indicator = button
         .child()
         .unwrap()
         .first_child()
@@ -1639,9 +1642,17 @@ pub(crate) async fn check_stable_activity_rows() {
     );
     assert!(
         retained_content.upgrade() == button.child(),
-        "text refresh must preserve content and spinner"
+        "text refresh must preserve content and status icon"
     );
-    assert!(spinner.upgrade().unwrap().is::<gtk::Spinner>());
+    assert_eq!(
+        indicator
+            .upgrade()
+            .and_downcast::<gtk::Image>()
+            .unwrap()
+            .icon_name()
+            .as_deref(),
+        Some("process-working-symbolic")
+    );
     assert_eq!(
         rows.borrow()[&surface].summary.label(),
         "Reviewing patch · Task 0"
@@ -1658,7 +1669,7 @@ pub(crate) async fn check_stable_activity_rows() {
         Default::default(),
     );
     assert!(retained_content.upgrade().is_none());
-    assert!(spinner.upgrade().is_none());
+    assert!(indicator.upgrade().is_none());
     assert!(rows.borrow()[&surface]
         .summary
         .has_css_class(agent_status_css_class(AgentStatus::Blocked, true)));
@@ -2009,7 +2020,7 @@ impl WorkspaceRowRenderState {
     }
 
     /// Everything but the agents' status lines matches, so the row keeps its
-    /// widgets (and running spinners) and only relabels those lines.
+    /// widgets and only relabels those lines.
     fn metadata_matches_except_status_text(&self, other: &Self) -> bool {
         let (old, new) = (&self.details, &other.details);
         old.path_lines == new.path_lines
@@ -3483,12 +3494,12 @@ mod tests {
         assert!(summary.has_css_class("flowmux-sidebar-agent-working"));
         assert!(!summary.has_css_class("dim-label"));
 
-        let spinner = widgets
+        let icon = widgets
             .iter()
-            .find_map(|widget| widget.clone().downcast::<gtk::Spinner>().ok())
-            .expect("working Agent list item must use an animated spinner");
-        assert!(spinner.is_spinning());
-        assert!(spinner.has_css_class("flowmux-sidebar-agent-working"));
+            .filter_map(|widget| widget.clone().downcast::<gtk::Image>().ok())
+            .find(|icon| icon.icon_name().as_deref() == Some("process-working-symbolic"))
+            .expect("working Agent list item must show the working icon");
+        assert!(icon.has_css_class("flowmux-sidebar-agent-working"));
 
         let scroll = widgets
             .iter()
@@ -3940,7 +3951,7 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[gtk::test]
-    fn agent_status_text_updates_in_place_and_working_shows_a_spinner() {
+    fn agent_status_text_updates_in_place_and_working_shows_its_icon() {
         check_workspace_row_status_ticks();
     }
 

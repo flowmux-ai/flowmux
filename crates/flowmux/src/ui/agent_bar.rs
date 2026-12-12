@@ -758,7 +758,7 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[gtk::test]
-    fn working_item_uses_spinner_and_highlight_class() {
+    fn working_item_uses_working_icon_and_highlight_class() {
         let (bridge, _rx) = Bridge::new();
         let bar = AgentBar::new(bridge, Default::default());
         let item = working_item();
@@ -766,16 +766,19 @@ mod tests {
         let button = bar.item_button(&item).button;
         assert!(button.has_css_class("flowmux-agent-bar-working"));
         let row = button.child().unwrap().downcast::<gtk::Box>().unwrap();
-        let spinner = row
+        let status = row
             .first_child()
             .unwrap()
             .next_sibling()
             .unwrap()
-            .downcast::<gtk::Spinner>()
+            .downcast::<gtk::Image>()
             .unwrap();
-        assert!(spinner.is_spinning());
+        assert_eq!(
+            status.icon_name().as_deref(),
+            Some("process-working-symbolic")
+        );
 
-        let text = spinner
+        let text = status
             .next_sibling()
             .unwrap()
             .downcast::<gtk::Box>()

@@ -220,19 +220,13 @@ pub(crate) fn agent_status_css_class(status: AgentStatus, seen: bool) -> &'stati
     }
 }
 
+/// A still icon, even while working: each spinning indicator redraws the window every frame,
+/// and the side panel and Agent bar show one per working agent.
 pub(crate) fn agent_status_indicator(status: AgentStatus, seen: bool) -> gtk::Widget {
-    if status == AgentStatus::Working {
-        let spinner = gtk::Spinner::new();
-        spinner.set_spinning(true);
-        spinner.set_size_request(12, 12);
-        spinner.add_css_class(agent_status_css_class(status, seen));
-        spinner.upcast()
-    } else {
-        let icon = gtk::Image::from_icon_name(agent_status_icon_name(status, seen));
-        icon.set_pixel_size(12);
-        icon.add_css_class(agent_status_css_class(status, seen));
-        icon.upcast()
-    }
+    let icon = gtk::Image::from_icon_name(agent_status_icon_name(status, seen));
+    icon.set_pixel_size(12);
+    icon.add_css_class(agent_status_css_class(status, seen));
+    icon.upcast()
 }
 
 pub(crate) fn agent_icon(agent: &str) -> gtk::Image {
