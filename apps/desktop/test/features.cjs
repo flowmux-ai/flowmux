@@ -70,18 +70,42 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await click('Options')
   await count('.opt-fields', 1)
   await capture('options')
+  const option = (name, value) =>
+    js(`{
+    const target=document.querySelector('dialog input[name="${name}"]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(target,${JSON.stringify(value)})
+    target.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await option('default_shell', 'unknown.exe')
+  await button('Apply')
+  await wait("document.querySelector('[role=alert]')?.innerText.includes('absolute path')")
+  await option(
+    'default_shell',
+    process.platform === 'win32'
+      ? path.join(process.env.SystemRoot, 'System32', 'cmd.exe')
+      : '/bin/sh',
+  )
+  await option('zoom_percent', 110)
+  await option('terminal_wheel_scroll_multiplier', 1.5)
   await button('Theme')
+  await count('.color-preview span', 16)
+  await option('background', '#fbfbfa')
   await js(
     "const theme=document.querySelector('dialog select');theme.value='light';theme.dispatchEvent(new Event('change',{bubbles:true}))",
   )
   await button('Apply')
   await wait("document.documentElement.classList.contains('light')")
+  assert(Math.abs(win.webContents.getZoomFactor() - 1.1) < 0.001)
+  await wait("document.documentElement.style.getPropertyValue('--term-bg')==='#fbfbfa'")
   await click('Options')
+  await option('default_shell', '')
+  await option('zoom_percent', 100)
   await button('Skills')
   await count('.skill', 2)
   await button('Update')
   await wait("document.querySelector('.opt-fields').innerText.includes('Desktop preview ')")
   await button('Theme')
+  await button('Reset to defaults')
   await js(
     "const nextTheme=document.querySelector('dialog select');nextTheme.value='dark';nextTheme.dispatchEvent(new Event('change',{bubbles:true}))",
   )
@@ -99,6 +123,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   )
   await button('Apply')
   await wait("!document.documentElement.classList.contains('light')")
+  assert.equal(win.webContents.getZoomFactor(), 1)
   await click('Toggle Code Review')
   await wait("document.querySelectorAll('select[aria-label=History] option').length>1")
   await js(

@@ -45,7 +45,11 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         use nix::fcntl::{fcntl, FcntlArg, FdFlag};
         fcntl(f.as_raw_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
     }
-    let shell = std::env::var_os("FLOWMUX_DESKTOP_SHELL")
+    let shell = ctx
+        .shell
+        .as_ref()
+        .map(|p| p.as_os_str().to_owned())
+        .or_else(|| std::env::var_os("FLOWMUX_DESKTOP_SHELL"))
         .or_else(|| std::env::var_os("SHELL"))
         .unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = if let Some(program) = &ctx.program {

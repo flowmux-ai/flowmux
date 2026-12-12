@@ -27,6 +27,7 @@ use windows as platform;
 mod activity;
 mod desktop;
 struct Launch {
+    shell: Option<PathBuf>,
     program: Option<String>,
     workspace: WorkspaceId,
     pane: PaneId,
@@ -199,6 +200,9 @@ enum Command {
     },
     Background {
         id: SurfaceId,
+    },
+    Shell {
+        path: Option<PathBuf>,
     },
     Extract {
         id: SurfaceId,
@@ -480,6 +484,7 @@ impl Layout {
         self.activate(id)?;
         let (i, pane) = self.locate(id)?;
         Ok(Launch {
+            shell: None,
             program: None,
             workspace: self.spaces[i].id,
             pane,
@@ -489,6 +494,7 @@ impl Layout {
     }
 }
 struct Host {
+    shell: Option<PathBuf>,
     state: Layout,
     sessions: HashMap<SurfaceId, Session>,
     out: Output,
@@ -545,6 +551,7 @@ impl Host {
             desktop::check_program(&name)?;
             ctx.program = Some(name);
         }
+        ctx.shell = self.shell.clone();
         let child = platform::spawn(&ctx)?;
         next.pids.insert(ctx.id, child.pid);
         self.state = next;
@@ -577,6 +584,16 @@ impl Host {
             }
             Surface { pane, kind, value } => s.surface(pane, &kind, value)?,
             Background { id } => s.background(id)?,
+            Shell { path } => {
+                if let Some(ref p) = path {
+                    ensure!(
+                        p.is_absolute() && p.is_file(),
+                        "Select an existing shell executable"
+                    );
+                }
+                self.shell = path;
+                return Ok(());
+            }
             Extract { id, workspace } => s.extract(id, workspace)?,
             Reorder { workspace, index } => {
                 if let Some(from) = s.spaces.iter().position(|w| w.id == workspace) {
@@ -705,6 +722,7 @@ fn main() -> Result<()> {
     let (input, output) = platform::transport()?;
     let (tx, rx) = mpsc::sync_channel(128);
     let mut host = Host {
+        shell: None,
         state: Layout::default(),
         sessions: HashMap::new(),
         out: Output(Arc::new(Mutex::new(Box::new(output)))),

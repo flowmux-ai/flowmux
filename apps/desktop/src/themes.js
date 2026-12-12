@@ -2,6 +2,17 @@
 export const themes = FLOWMUX_THEMES
 export const zoomSteps = [80, 90, 100, 110, 125, 150, 175, 200]
 export const validColor = (x) => typeof x === 'string' && /^#[a-f0-9]{6}$/i.test(x)
+export function autoFocusColor(opt) {
+  return (
+    opt.focus_border_auto ??
+    ((!opt.focus_border_color || opt.focus_border_color === '#fff4b3') &&
+      (opt.focus_border_opacity ?? 30) === 30)
+  )
+}
+export function focusColor(opt) {
+  if (!autoFocusColor(opt) && validColor(opt.focus_border_color)) return opt.focus_border_color
+  return lightTheme(opt) ? '#3d4f82' : '#fff4b3'
+}
 export function palette(options) {
   const preset = themes[options.theme]?.colors
   const colors = {
