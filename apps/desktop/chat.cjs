@@ -7,8 +7,27 @@ function parse(provider, event) {
     if (event.type === 'thread.started') return { sessionId: event.thread_id }
     if (event.type === 'item.completed' && event.item?.type === 'agent_message')
       return { text: event.item.text }
+    if (event.type === 'item.started' && event.item?.type !== 'agent_message') {
+      const item = event.item
+      const action =
+        item?.type === 'command_execution'
+          ? item.command
+          : item?.type === 'mcp_tool_call'
+            ? item.tool
+            : item?.type === 'file_change'
+              ? 'Editing files'
+              : null
+      if (action) return { activity: String(action).slice(0, 400) }
+    }
+    if (event.type === 'error') return { error: event.message || 'Provider error' }
     if (event.type === 'turn.completed') return { usage: event.usage }
     if (event.type === 'turn.failed') return { error: event.error?.message || 'Turn failed' }
+  } else if (event.type === 'system' && event.subtype === 'init') {
+    return { sessionId: event.session_id, model: event.model }
+  } else if (event.type === 'stream_event') {
+    const e = event.event
+    if (e?.delta?.type === 'text_delta') return { delta: e.delta.text }
+    if (e?.content_block?.type === 'tool_use') return { activity: e.content_block.name }
   } else if (event.type === 'result') {
     return {
       sessionId: event.session_id,
@@ -18,9 +37,45 @@ function parse(provider, event) {
   }
   return null
 }
-function chat(post) {
+function argumentsFor(provider, resume, { model, effort, files = [] } = {}) {
+  if (resume && !/^[a-zA-Z0-9_][\w-]{0,127}$/.test(resume)) throw Error('Invalid session')
+  const flags = []
+  if (model) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,99}$/.test(model)) throw Error('Invalid model name')
+    flags.push('--model', model)
+  }
+  if (effort) {
+    if (!['low', 'medium', 'high', 'xhigh'].includes(effort)) throw Error('Invalid effort')
+    if (provider === 'codex') flags.push('-c', 'model_reasoning_effort="' + effort + '"')
+    else flags.push('--effort', effort)
+  }
+  if (provider === 'claude')
+    return [
+      '-p',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--include-partial-messages',
+      ...flags,
+      ...(resume ? ['--resume', resume] : []),
+    ]
+  const images = files
+    .filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f))
+    .flatMap((f) => ['--image', f])
+  return [
+    'exec',
+    ...(resume ? ['resume'] : []),
+    '--json',
+    ...flags,
+    ...(resume ? [resume] : []),
+    ...images,
+    '--',
+    '-',
+  ]
+}
+function chat(post, spawnChild = spawn) {
   const running = new Map()
-  function start(id, provider, cwd, prompt, resume) {
+  function start(id, provider, cwd, prompt, resume, settings = {}) {
     if (
       !['codex', 'claude'].includes(provider) ||
       running.has(id) ||
@@ -28,23 +83,41 @@ function chat(post) {
       prompt.length > 100000
     )
       throw Error('Invalid chat turn')
-    if (resume && !/^[\w-]{1,128}$/.test(resume)) throw Error('Invalid session')
-    const args =
-      provider === 'codex'
-        ? ['exec', ...(resume ? ['resume'] : []), '--json', ...(resume ? [resume] : []), '-']
-        : ['-p', '--output-format', 'json', ...(resume ? ['--resume', resume] : [])]
-    const child = spawn(provider, args, { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
-    running.set(id, child)
+    const args = argumentsFor(provider, resume, settings)
+    const child = spawnChild(provider, args, {
+      cwd,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    running.set(id, {
+      child,
+      cancel() {
+        stopped = true
+        child.kill()
+      },
+    })
     let error = '',
-      out = '',
+      stopped = false,
+      sessionId = resume,
+      partial = '',
+      transcript = [],
       total = 0,
       reply = false
     const update = (data) => post({ chat: id, ...data })
     function receive(line) {
       try {
         const msg = parse(provider, JSON.parse(line))
-        if (msg?.text) reply = true
-        if (msg?.error) error = msg.error
+        if (msg?.sessionId) sessionId = msg.sessionId
+        if (msg?.delta) partial += msg.delta
+        if (msg?.text) {
+          reply = true
+          transcript.push(msg.text)
+          partial = ''
+        }
+        if (msg?.error) {
+          error = msg.error
+          return
+        }
         if (msg) update(msg)
       } catch {
         /* CLI diagnostics are not a chat message. */
@@ -62,30 +135,43 @@ function chat(post) {
       total += b.length
       if (total > 8 * 1024 * 1024) child.kill()
     })
-    if (provider === 'codex') createInterface({ input: child.stdout }).on('line', receive)
-    else
-      child.stdout.setEncoding('utf8').on('data', (b) => {
-        out += b
-      })
+    createInterface({ input: child.stdout }).on('line', receive)
     child.on('close', (code) => {
-      if (running.get(id) !== child) return
+      if (running.get(id)?.child !== child) return
       running.delete(id)
-      if (provider === 'claude') receive(out)
+      if (stopped) {
+        update({ name: provider, status: 'idle', activity: 'Stopped' })
+        return
+      }
+      if (partial && !reply && !code) {
+        reply = true
+        transcript.push(partial)
+        update({ text: partial })
+      }
+      if (!code && reply && sessionId)
+        update({ sessionId, turn: { prompt, answer: transcript.join('\n\n') } })
       update({
         name: provider,
         status: code || !reply ? 'blocked' : 'done',
         error: code || !reply ? error || 'No response from ' + provider : null,
       })
     })
-    child.stdin.end(prompt)
+    const refs =
+      settings.files?.filter((f) => provider !== 'codex' || !/\.(png|jpe?g|webp|gif)$/i.test(f)) ||
+      []
+    child.stdin.end(
+      refs.length
+        ? prompt + '\n\nAttached local files:\n' + refs.map((f) => JSON.stringify(f)).join('\n')
+        : prompt,
+    )
   }
   return {
     start,
     stop(id) {
-      running.get(id)?.kill()
+      running.get(id)?.cancel()
     },
     prune(ids) {
-      for (const [id, child] of running)
+      for (const [id, { child }] of running)
         if (!ids.has(id)) {
           running.delete(id)
           child.kill()
@@ -93,4 +179,4 @@ function chat(post) {
     },
   }
 }
-module.exports = { chat, parse }
+module.exports = { chat, parse, argumentsFor }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { palette } from './themes'
+import { lineText, restore } from '../scrollback.cjs'
 import { shortcut } from './options'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -13,23 +15,14 @@ let options = {}
 let notify = () => {}
 export const notice = (id, message) => notify(id, message)
 const style = () => {
-  const light = options.theme === 'light'
   return {
     fontSize: Math.min(48, Math.max(8, Number(options.font_size) || 14)),
     fontFamily:
       options.font_family || '"JetBrains Mono Variable","Noto Sans KR Variable",monospace',
     cursorBlink: options.cursor_blink !== false,
     scrollback: Math.max(1000, Math.min(1000000, Number(options.scrollback_lines) || 5000)),
-    theme: {
-      background: light ? '#ffffff' : '#282c34',
-      foreground: light ? '#202334' : '#e7e9ee',
-      cursor: light ? '#222222' : '#f1efde',
-      selectionBackground: light ? '#bacdee' : '#535b6d',
-      green: '#98c379',
-      blue: '#61afef',
-      cyan: '#56b6c2',
-      red: '#e06c75',
-    },
+    minimumContrastRatio: 4.5,
+    theme: palette(options),
   }
 }
 export function configure(value) {
@@ -47,17 +40,18 @@ export function snapshot() {
   let total = 0
   for (const [id, s] of sessions) {
     const buffer = s.term.buffer.normal,
+      cell = buffer.getNullCell(),
       lines = []
     let size = 0
     for (let i = buffer.length - 1; i >= 0; i--) {
-      const line = buffer.getLine(i)?.translateToString(true) || ''
-      // Four bytes per UTF-16 code unit is a conservative UTF-8 bound.
-      size += 4 * (line.length + 2)
-      if (size > 262144 || total + size > 8388608) break
+      const line = lineText(buffer.getLine(i), s.term.cols, cell)
+      const bytes = 4 * (line.length + 2) + 2 * (line.match(/\x1b/g)?.length || 0)
+      if (size + bytes > 262144 || total + size + bytes > 8388608) break
+      size += bytes
       lines.push(line)
     }
     total += size
-    saved[id] = lines.reverse().join('\r\n').trimEnd()
+    saved[id] = { version: 2, text: lines.reverse().join('\r\n').trimEnd() }
   }
   return saved
 }
@@ -179,12 +173,7 @@ export function syncSessions(pids, history = {}) {
     if (!sessions.has(id)) {
       const s = make(id)
       if (history[id] && options.restore_terminal_scrollback !== false)
-        s.term.write(
-          String(history[id]).replace(
-            /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/g,
-            '',
-          ) + '\r\n',
-        )
+        s.term.write(restore(history[id]) + '\r\n')
     }
 }
 export function receive({ id, bytes, written, fixture }) {

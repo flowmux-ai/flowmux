@@ -1,5 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const esbuild = require('esbuild')
+const fs = require('node:fs')
+const config = '../../crates/flowmux-config/'
+const labels = fs.readFileSync(config + 'src/presets.rs', 'utf8')
+const names =
+  'black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite'.split(
+    ' ',
+  )
+const themes = {}
+for (const [, id, name] of labels.matchAll(
+  /id: "([^"]+)",\s*name: "([^"]+)",\s*source: include_str!/g,
+)) {
+  const source = fs.readFileSync(config + 'themes/' + id + '.theme', 'utf8')
+  const colors = {}
+  const keys = {
+    'cursor-color': 'cursor',
+    'selection-background': 'selectionBackground',
+    'selection-foreground': 'selectionForeground',
+  }
+  for (const [, key, index, color] of source.matchAll(
+    /^([\w-]+)\s*=\s*(?:(\d+)=)?(#[\da-f]{6})/gim,
+  )) {
+    colors[key === 'palette' ? names[index] : keys[key] || key] = color
+  }
+  if (!colors.background || names.some((k) => !colors[k])) throw Error('Incomplete palette ' + id)
+  themes[id] = { name, colors }
+}
+if (!themes['one-dark']) throw Error('Missing Flowmux themes')
 // Share the action IDs, labels and platform accelerators with the GTK build.
 const bindings = require('node:fs').readFileSync(
   '../../crates/flowmux-config/src/keybindings.rs',
@@ -27,7 +54,11 @@ esbuild.buildSync({
   assetNames: 'fonts/[name]-[hash]',
   minify: true,
   legalComments: 'linked',
-  define: { FLOWMUX_SHORTCUTS: JSON.stringify(shortcuts), 'process.env.NODE_ENV': '"production"' },
+  define: {
+    FLOWMUX_THEMES: JSON.stringify(themes),
+    FLOWMUX_SHORTCUTS: JSON.stringify(shortcuts),
+    'process.env.NODE_ENV': '"production"',
+  },
   outfile: 'dist/desktop.js',
 })
 esbuild.buildSync({
