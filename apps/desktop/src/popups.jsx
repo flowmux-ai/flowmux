@@ -58,7 +58,7 @@ function TabColor({ value }) {
     </div>
   )
 }
-export function Popup({ model, close, children }) {
+export function Popup({ model, close, onCancel, children }) {
   const ref = useRef(null),
     list = useRef(null)
   const [sub, setSub] = useState(null)
@@ -134,10 +134,25 @@ export function Popup({ model, close, children }) {
       d.style.top = Math.max(5, Math.min(y, innerHeight - d.offsetHeight - 6)) + 'px'
     }
     position()
+    // GTK defers deactivation until the event loop is idle. A transient
+    // focus transfer inside the same window must not dismiss the menu.
+    let dismiss
+    const focus = () => window.clearTimeout(dismiss)
+    const blur = () => {
+      focus()
+      dismiss = window.setTimeout(close, 0)
+    }
+    if (menu) {
+      window.addEventListener('blur', blur)
+      window.addEventListener('focus', focus)
+    }
     const observer = new ResizeObserver(position)
     observer.observe(d)
     window.addEventListener('resize', position)
     return () => {
+      focus()
+      window.removeEventListener('blur', blur)
+      window.removeEventListener('focus', focus)
       observer.disconnect()
       window.removeEventListener('resize', position)
     }
@@ -194,7 +209,7 @@ export function Popup({ model, close, children }) {
       onCancel={(e) => {
         e.preventDefault()
         if (sub) back()
-        else close()
+        else onCancel()
       }}
       onKeyDown={keys}
       onPointerDown={(e) => {

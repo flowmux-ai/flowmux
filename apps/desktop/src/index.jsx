@@ -298,6 +298,7 @@ function App({
     root.style.setProperty('--map-alpha', (options.terminal_minimap_opacity ?? 50) / 100)
   }, [options, document])
   const [popup, setPopup] = useState(null)
+  const menuFocus = React.useRef(null)
   const [toast, setToast] = useState('')
   useEffect(() => {
     if (!toast) return
@@ -376,9 +377,17 @@ function App({
     setReview((old) => (all.some((x) => x.t.id === old) ? old : null))
   }, [layout])
   useLayoutEffect(() => {
+    const previous = menuFocus.current
+    menuFocus.current = null
     if (!layout?.current) return
     const w = layout.spaces.find((w) => w.id === layout.current)
     if (overview || popup || suspended) return
+    // Pane effects focus xterm after dismissal. Escape should leave keyboard
+    // navigation at the control that had focus when the menu opened.
+    if (previous?.isConnected && previous !== document.body) {
+      previous.focus({ preventScroll: true })
+      if (document.activeElement === previous) return
+    }
     focusTerminal(leaves(w.root).find((p) => p.id === w.focus).content.active)
   }, [popup, overview, layout?.current, zoom, suspended])
   const all = [...spaces, ...layout.background].flatMap((x) =>
@@ -425,6 +434,7 @@ function App({
     setPopup({
       kind,
       browser,
+      previousFocus: kind === 'menu' ? document.activeElement : null,
       above: atPointer ? 0 : r.top - 3,
       x: atPointer ? e.clientX : r.left,
       y: atPointer ? e.clientY : r.bottom + 3,
@@ -931,7 +941,15 @@ function App({
         </div>
       )}
       {popup && (
-        <Popup key={popup.kind} model={popup} close={() => setPopup(null)}>
+        <Popup
+          key={popup.kind}
+          model={popup}
+          close={() => setPopup(null)}
+          onCancel={() => {
+            menuFocus.current = popup.previousFocus
+            setPopup(null)
+          }}
+        >
           {popup.kind === 'office' ? (
             <Office ui={ui} close={() => setPopup(null)} />
           ) : popup.kind === 'agent' ? (

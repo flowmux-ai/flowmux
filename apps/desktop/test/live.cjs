@@ -84,6 +84,25 @@ module.exports = async (win, paths, post, state, connection) => {
   await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
   await count('dialog', 0)
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  const focusedTab = '.tab.is-active [role=tab]'
+  await js("document.querySelector('.tab.is-active [role=tab]').focus()")
+  await context(focusedTab)
+  await count('dialog.menu', 1)
+  await js("document.querySelector('dialog').dispatchEvent(new Event('cancel',{cancelable:true}))")
+  await count('dialog', 0)
+  assert.equal(
+    await js("document.activeElement.matches('.tab.is-active [role=tab]')"),
+    true,
+    'Escape must restore focus to the previous tab button',
+  )
+  await context(focusedTab)
+  await count('dialog.menu', 1)
+  await js("window.dispatchEvent(new Event('blur'));window.dispatchEvent(new Event('focus'))")
+  await js('new Promise(resolve=>setTimeout(()=>resolve(true),20))')
+  await count('dialog.menu', 1)
+  await js("window.dispatchEvent(new Event('blur'))")
+  await count('dialog', 0)
+  await count('.tab', 2)
   await click('Split right')
   await count('.pane', 2)
   await click('Maximize pane')
