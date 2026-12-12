@@ -279,6 +279,8 @@ app.whenReady().then(async () => {
             },
             event.turn,
           )
+          if (event.turn?.checkpoint)
+            wc.send('desktop:event', { chat: t.id, checkpoint: event.turn.checkpoint })
         } catch (err) {
           wc.send('desktop:event', { error: 'Cannot save conversation: ' + err.message })
         }
@@ -500,12 +502,14 @@ app.whenReady().then(async () => {
           chat.busy(q.id)
         )
           throw Error('Select an idle conversation to fork')
+        const rows = settings.transcript(q.sessionId, q.checkpoint)
         const next = await require('./fork.cjs').fork(
           parent,
           test ? require('./test/chat-fixture.cjs') : undefined,
+          q.checkpoint,
         )
         if (settings.sessions[next.sessionId]) throw Error('Session already exists')
-        settings.remember(next)
+        settings.remember(next, undefined, rows)
         return next
       }
       if (q.op === 'transcript') {
@@ -537,6 +541,7 @@ app.whenReady().then(async () => {
         effort: q.effort,
         plan: q.plan === true,
         forkFrom: session?.pendingFork ? session.parentId : undefined,
+        forkAt: session?.pendingFork ? session.forkAt : undefined,
         files,
       })
       for (const file of files) attachments.get(q.id)?.delete(file)

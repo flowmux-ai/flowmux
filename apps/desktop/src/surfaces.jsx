@@ -29,6 +29,10 @@ function conversation(id) {
 export function viewEvent(event) {
   if (event.chat) {
     const c = conversation(event.chat)
+    if (event.checkpoint) {
+      const own = c.messages.findLastIndex((m) => m.own)
+      if (own !== -1) c.messages[own] = { ...c.messages[own], checkpoint: event.checkpoint }
+    }
     if (event.preferences) Object.assign(c, event.preferences)
     if (event.draft !== undefined) c.draft = event.draft
     if (event.model) c.currentModel = event.model
@@ -98,7 +102,7 @@ function renderAnswer(text) {
   }
   return markdown.render(text)
 }
-const Message = React.memo(function Message({ message: m }) {
+const Message = React.memo(function Message({ message: m, fork }) {
   const ref = useRef()
   const html = React.useMemo(
     () => (m.own || m.error || m.body.length > 200000 ? null : renderAnswer(m.body)),
@@ -116,6 +120,7 @@ const Message = React.memo(function Message({ message: m }) {
   }, [html])
   return (
     <div className={'chat-message ' + (m.own ? 'question' : m.error ? 'reply warning' : 'reply')}>
+      {fork && <Tool name="branch" label="Fork from here" run={() => fork(m.checkpoint)} />}
       <Tool name="copy" label="Copy message" run={() => window.flowmux.copy(m.body)} />
       {html ? (
         <div ref={ref} className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />
@@ -363,11 +368,12 @@ export function Chat({ tab, ui }) {
     } else sendTurn(id, c, turn)
     focus()
   }
-  async function forkConversation() {
+  const canFork = c.sessionId && !busy && !forking && !c.loading && !c.queue.length
+  async function forkConversation(checkpoint) {
     setForking(true)
     fail('')
     try {
-      const child = await service({ op: 'forkChat', id, sessionId: c.sessionId })
+      const child = await service({ op: 'forkChat', id, sessionId: c.sessionId, checkpoint })
       if (chats.get(id) === c) ui.resume({ ...child, preferences: preferences() })
     } catch (e) {
       fail(e.message)
@@ -421,10 +427,7 @@ export function Chat({ tab, ui }) {
         },
       ],
       ['New conversation', !busy && !forking && !c.loading && !c.queue.length && fresh],
-      [
-        'Fork conversation',
-        c.sessionId && !busy && !forking && !c.loading && !c.queue.length && forkConversation,
-      ],
+      ['Fork conversation', canFork && (() => forkConversation())],
       ['Hand off to another agent', !!c.messages.length && !busy && handoff],
       ['Copy session ID', c.sessionId && (() => window.flowmux.copy(c.sessionId))],
       ['End session', busy ? () => service({ op: 'stopChat', id }) : () => ui.closeTab(ui.p, tab)],
@@ -523,7 +526,10 @@ export function Chat({ tab, ui }) {
       >
         {c.messages.map((m, i) => (
           <div key={i} className={find && matches[position] === i ? 'match' : ''}>
-            <Message message={m} />
+            <Message
+              message={m}
+              fork={m.own && m.checkpoint && canFork ? forkConversation : null}
+            />
           </div>
         ))}
         {c.partial && <div className="reply">{c.partial}</div>}
