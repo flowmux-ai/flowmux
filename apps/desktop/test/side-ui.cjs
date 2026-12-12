@@ -33,10 +33,26 @@ module.exports = async ({ js, wait, count, capture, click }) => {
     JSON.parse(
       fs.readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, name + '.json'), 'utf8'),
     )
+  const { dialog, nativeImage } = require('electron')
+  const file = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'sample.png')
+  fs.writeFileSync(
+    file,
+    nativeImage.createFromBitmap(Buffer.from([12, 35, 63, 255]), { width: 1, height: 1 }).toPNG(),
+  )
+  async function attach() {
+    const choose = dialog.showOpenDialog
+    dialog.showOpenDialog = async () => ({ filePaths: [file] })
+    try {
+      await click('Attach files')
+      await count('.compose .files button', 1)
+    } finally {
+      dialog.showOpenDialog = choose
+    }
+  }
   const parent = await open('codex')
   await draft('/')
-  await count('.mention-menu button', 3)
-  await select('ArrowDown')
+  await count('.mention-menu button', 6)
+  for (let n = 0; n < 4; n++) await select('ArrowDown')
   await wait(
     "document.querySelector('.mention-menu [aria-selected=true]')?.innerText.includes('/side')",
   )
@@ -56,6 +72,7 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   await count('.mention-menu button', 1)
   await select('Tab')
   await wait(field + ".value==='/btw '")
+  await attach()
   await draft('/btw 별도 질문')
   await click('Send')
   await count('.queued', 1)
@@ -69,7 +86,15 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   await wait("document.querySelector('.transcript')?.innerText.includes('Independent reply')")
   await count('.reply', 2)
   await count('.question', 2)
+  await count('.question small', 1)
   await capture('chat-side')
+  await select('ArrowUp')
+  await wait(field + ".value==='별도 질문'")
+  await count('.compose .files button', 1)
+  await capture('chat-recall-image')
+  await select('ArrowDown')
+  await wait(field + ".value===''")
+  await count('.compose .files button', 0)
   const child = await js(active)
   assert.notEqual(child, parent)
   const parentMessages = stored('chat-history')['test-session']
@@ -88,6 +113,42 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   console.log(
     'Codex queue delivered a side question once to the child, preserving parent history and draft',
   )
+  await draft('/no')
+  await count('.mention-menu button', 1)
+  await select('Tab')
+  await wait(field + ".value==='/notes '")
+  for (const [prompt, reply] of [
+    ['/notes 오늘', 'Notes checked.'],
+    ['/compact', 'Conversation compacted.'],
+    ['/review Check tests', 'Reviewed tests.'],
+    ['/goal 테스트 확인', 'All tests passed.'],
+  ]) {
+    await draft(prompt)
+    await click('Send')
+    await wait(
+      "document.querySelector('.transcript')?.innerText.includes(" + JSON.stringify(reply) + ')',
+    )
+    await count('.chat-spinner', 0)
+    assert.equal(await js(active), parent)
+  }
+  await count('.question', 6)
+  await count('.reply', 6)
+  await draft('/')
+  await count('.mention-menu button', 7)
+  assert.ok(
+    await js(
+      "Array.from(document.querySelectorAll('.suggest-hint')).every(el=>el.scrollWidth<=el.clientWidth+1)",
+    ),
+  )
+  await capture('chat-codex-commands')
+  const answers = stored('chat-history')['test-session'].map((m) => m.body)
+  assert.deepEqual(answers.slice(-4), [
+    '/goal 테스트 확인',
+    'Goal · Active · 테스트 확인',
+    'Codex continues toward the goal: 테스트 확인',
+    'All tests passed.',
+  ])
+  console.log('Codex skills, compact, review, goal and follow-up persisted in the parent')
   const claude = await open('claude')
   await draft('/side missing')
   await click('Send')
@@ -108,6 +169,7 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   await wait(field + ".value==='/team:notes '")
   await select('Escape')
   await count('.mention-menu', 0)
+  await attach()
   await draft('/side 클로드 질문')
   await click('Send')
   await count('.tab', 5)

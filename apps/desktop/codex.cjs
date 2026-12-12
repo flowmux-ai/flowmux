@@ -68,7 +68,11 @@ function inputItems(text, files = []) {
     .map((path) => ({ type: 'localImage', path }))
   return [{ type: 'text', text, text_elements: [] }, ...images]
 }
-function codex(child) {
+const { skills, command: slashCommand, goalLine } = require('./codex-commands.cjs')
+function codex(child, automatic) {
+  let paths = new Map(),
+    goal
+  const recent = new Set()
   let thread,
     total,
     current,
@@ -100,6 +104,14 @@ function codex(child) {
   function start(context, emit, finish) {
     if (current || (thread && context.resume !== thread)) throw Error('Unexpected Codex session')
     if (!thread && !context.resume) total = { input: 0, output: 0 }
+    begin(context, emit, finish)
+    if (thread) return submit()
+    call('initialize', {
+      clientInfo: { name: 'flowmux', title: 'Flowmux', version: require('./package.json').version },
+      capabilities: { experimentalApi: true },
+    })
+  }
+  function begin(context, emit, finish) {
     current = {
       before: total,
       context,
@@ -110,17 +122,24 @@ function codex(child) {
       queue: promptQueue('codex', emit, (id, result) => send({ id, result })),
       timer: setTimeout(() => end('Codex did not start a turn'), 30000),
     }
-    if (thread) return submit()
-    call('initialize', {
-      clientInfo: { name: 'flowmux', title: 'Flowmux', version: require('./package.json').version },
-      capabilities: { experimentalApi: true },
-    })
   }
   function submit() {
     const { settings, input } = current.context
+    const action = !settings.files?.length && slashCommand(thread, input)
+    if (action) {
+      current.action = action[0]
+      return call(...action)
+    }
+    const name = input.startsWith('/') && input.slice(1).split(/\s/u, 1)[0]
+    const skill = paths.get(name)
+    const prefix = settings.plan
+      ? 'Plan only. Investigate the request and present a concrete plan. Do not change files.\n\n'
+      : ''
+    const items = inputItems(prefix + (skill ? '$' + input.slice(1) : input), settings.files)
+    if (skill) items.push({ type: 'skill', name, path: skill })
     call('turn/start', {
       threadId: thread,
-      input: inputItems(input, settings.files),
+      input: items,
       effort: settings.effort || undefined,
       model: settings.model || undefined,
       approvalPolicy: 'on-request',
@@ -128,7 +147,7 @@ function codex(child) {
     })
   }
   function steer(text, files, reply) {
-    if (!current?.turn || current.stopping || current.steer || current.completed)
+    if (!current?.turn || current.action || current.stopping || current.steer || current.completed)
       throw Error('The running turn cannot take another message now.')
     const id = ++serial
     send({
@@ -157,7 +176,7 @@ function codex(child) {
     send({
       method: 'turn/interrupt',
       id: interruptId,
-      params: { threadId: thread, turnId: current.turn },
+      params: { threadId: current.reviewThread || thread, turnId: current.turn },
     })
   }
   function request({ id, method, params }) {
@@ -165,7 +184,7 @@ function codex(child) {
     if (
       current.stopping ||
       !turn ||
-      params?.threadId !== thread ||
+      params?.threadId !== (current.reviewThread || thread) ||
       params.turnId !== turn ||
       queue.has(id)
     )
@@ -191,10 +210,15 @@ function codex(child) {
     if (!pending || id !== pending.id) return
     const { method } = pending
     pending = null
-    if (error) return end(error.message || 'Codex request failed')
+    if (error && method !== 'skills/list') return end(error.message || 'Codex request failed')
     const { cwd, resume, settings } = current.context
     if (method === 'initialize') {
       send({ method: 'initialized', params: {} })
+      call('skills/list', { cwds: [cwd] })
+    } else if (method === 'skills/list') {
+      const list = skills(result?.data)
+      paths = list.paths
+      current.emit({ commands: list.entries })
       call(resume ? 'thread/resume' : 'thread/start', {
         cwd,
         model: settings.model || undefined,
@@ -204,7 +228,7 @@ function codex(child) {
         approvalPolicy: 'on-request',
         approvalsReviewer: 'user',
       })
-    } else if (method !== 'turn/start') {
+    } else if (method === 'thread/start' || method === 'thread/resume') {
       thread = result?.thread?.id
       if (
         typeof thread !== 'string' ||
@@ -215,17 +239,20 @@ function codex(child) {
       current.emit({ sessionId: thread, model: result.model })
       if (current.stopping) return end('Stopped before submitting a turn')
       submit()
+    } else if (method.startsWith('thread/goal/')) {
+      const clear = method === 'thread/goal/clear'
+      if (!clear && result?.goal === undefined) return end('Missing Codex goal')
+      goal = clear ? null : result.goal
+      current.emit({ text: clear ? 'Goal cleared.' : goalLine(goal) })
+      const early = current.early
+      end()
+      for (const frame of early) receive(frame)
     } else {
       const turn = result?.turn?.id
-      if (typeof turn !== 'string' || !turn) return end('Missing Codex turn ID')
-      current.turn = turn
-      if (current.stopping) sendInterrupt()
-      else {
-        clearTimeout(current.timer)
-        current.emit({ steerReady: true })
-      }
-      // The result identifies the authoritative turn. A late turn/started
-      // from the previous submission must never take over the new prompt.
+      if (method === 'review/start') current.reviewThread = result?.reviewThreadId
+      // Compaction may return an empty object and only notify thread/compacted.
+      if (typeof turn === 'string' && turn) bind(turn)
+      else if (method !== 'thread/compact/start') return end('Missing Codex turn ID')
       const active = current
       for (const frame of active.early.splice(0)) {
         if (active !== current) break
@@ -233,9 +260,45 @@ function codex(child) {
       }
     }
   }
+  function bind(turn) {
+    current.turn = turn
+    recent.add(turn)
+    if (recent.size > 128) recent.delete(recent.values().next().value)
+    if (current.stopping) sendInterrupt()
+    else {
+      clearTimeout(current.timer)
+      if (!current.action) current.emit({ steerReady: true })
+    }
+  }
   function receive(event) {
     if (!event || event.params === null) return
     const { method, params: p = {} } = event
+    const startId = method === 'turn/started' && p.turn?.id
+    const fresh =
+      thread &&
+      p.threadId === thread &&
+      typeof startId === 'string' &&
+      startId &&
+      !recent.has(startId)
+    if (
+      thread &&
+      p.threadId === thread &&
+      event.id == null &&
+      (method === 'thread/goal/updated' || method === 'thread/goal/cleared')
+    ) {
+      goal = method === 'thread/goal/cleared' ? null : p.goal
+      current?.emit({ activity: goal ? goalLine(goal) : 'Goal cleared.' })
+      return
+    }
+    if (!current && fresh && goal?.status === 'active' && event.id == null) {
+      const next = automatic?.(
+        'Codex continues toward the goal: ' + String(goal.objective || '').slice(0, 200),
+      )
+      if (next) {
+        begin(next.context, next.emit, next.finish)
+        bind(startId)
+      }
+    }
     if (!current) {
       if (method && event.id != null)
         send({ id: event.id, error: { code: -32602, message: 'No active turn' } })
@@ -243,16 +306,27 @@ function codex(child) {
     }
     if (!method) return response(event)
     if (current.completed) return
-    if (!current.turn && pending?.method === 'turn/start' && p.threadId === thread) {
+    // Wait for the authoritative ID before routing early review or chat requests.
+    if (
+      !current.turn &&
+      pending &&
+      (pending.method === 'turn/start' || current.action) &&
+      (p.threadId === thread || pending.method === 'review/start')
+    ) {
       if (current.early.length >= 256) return end('Too many events before Codex turn ID')
       current.early.push(event)
       return
     }
     if (event.id != null) return request(event)
+    if (current.action === 'thread/compact/start' && p.threadId === thread && !current.turn) {
+      if (fresh) bind(startId)
+      else if (method === 'thread/compacted' && !recent.has(p.turnId)) return compacted()
+      else if (method === 'turn/completed' && p.turn?.id && !recent.has(p.turn.id)) bind(p.turn.id)
+    }
     const { turn, queue, items, emit } = current
     if (
       !turn ||
-      p.threadId !== thread ||
+      p.threadId !== (current.reviewThread || thread) ||
       (p.turnId && p.turnId !== turn) ||
       (p.turn?.id && p.turn.id !== turn)
     )
@@ -275,6 +349,7 @@ function codex(child) {
         break
       case 'item/completed':
         if (item?.id) items.delete(item.id)
+        if (item?.type === 'exitedReviewMode' && item.review) emit({ text: item.review })
         if (['agentMessage', 'plan'].includes(item?.type) && item.text) emit({ text: item.text })
         break
       case 'thread/tokenUsage/updated': {
@@ -302,6 +377,10 @@ function codex(child) {
       case 'serverRequest/resolved':
         queue.remove(p.requestId)
         break
+      case 'thread/compacted':
+        if (current.action === 'thread/compact/start') return compacted()
+        emit({ activity: 'Conversation compacted.' })
+        break
       case 'turn/completed':
         if (p.turn?.id !== turn) break
         // The RPC result can arrive after completion. Keep ownership of the
@@ -320,11 +399,17 @@ function codex(child) {
         break
     }
   }
+  function compacted() {
+    if (!current.stopping) current.emit({ text: 'Conversation compacted.' })
+    end()
+  }
   function finishTurn(turn) {
     if (current.stopping && ['interrupted', 'completed'].includes(turn.status)) return end()
     if (turn.status === 'completed') {
+      if (current.action === 'thread/compact/start') return compacted()
       if (current.usage) current.emit({ usage: current.usage })
-      current.emit({ checkpoint: turn.id })
+      if (!current.reviewThread || current.reviewThread === thread)
+        current.emit({ checkpoint: turn.id })
     }
     end(turn.status === 'completed' ? null : turn.error?.message || 'Turn failed')
   }

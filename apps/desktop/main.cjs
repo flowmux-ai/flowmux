@@ -221,16 +221,8 @@ app.whenReady().then(async () => {
     post,
     test ? require('./test/chat-fixture.cjs') : undefined,
   )
-  const attachments = new Map()
+  const attachments = require('./attachments.cjs').attachments()
   const branching = new Set()
-  function checkAttachments(id, files) {
-    if (
-      !Array.isArray(files) ||
-      files.length > 12 ||
-      !files.every((f) => attachments.get(id)?.has(f))
-    )
-      throw Error('Select files again')
-  }
   const skills = require('./skills.cjs').manager(
     app.getPath(test ? 'userData' : 'home'),
     test ? {} : process.env,
@@ -336,7 +328,7 @@ app.whenReady().then(async () => {
       editors.prune()
       pages.prune(tabs)
       chat.prune(tabs)
-      for (const id of attachments.keys()) if (!tabs.has(id)) attachments.delete(id)
+      attachments.prune(tabs)
       for (const id of urls.keys()) if (!tabs.has(id)) urls.delete(id)
       for (const t of tabs.values()) {
         t.kind.cwd = paths.get(t.id)
@@ -527,14 +519,13 @@ app.whenReady().then(async () => {
           BrowserWindow.getFocusedWindow() || win,
           { properties: ['openFile', 'multiSelections'], defaultPath: tab.kind.cwd },
         )
-        const selected = result.filePaths.slice(0, 12)
-        attachments.set(q.id, new Set([...(attachments.get(q.id) || []), ...selected]))
-        return selected
+        if (!tabs.has(q.id)) return []
+        return attachments.select(q.id, result.filePaths)
       }
       if (q.op === 'newConversation') {
         chat.detach(q.id)
         settings.detachChat(q.id)
-        attachments.delete(q.id)
+        attachments.clear(q.id)
         return
       }
       if (q.op === 'forkChat') {
@@ -542,7 +533,8 @@ app.whenReady().then(async () => {
         const { cwd, agent } = tab.kind
         const question = q.question
         const files = question?.files ?? []
-        checkAttachments(q.id, files)
+        await attachments.check(q.id, files)
+        if (!tabs.has(q.id)) throw Error('Chat closed')
         if (question && (!question.prompt?.trim() || question.prompt.length > 100000))
           throw Error('Invalid side question')
         if (!q.sessionId && question && agent === 'claude')
@@ -580,10 +572,7 @@ app.whenReady().then(async () => {
           if (!valid() || target?.type !== 'chat' || target.agent !== agent || target.cwd !== cwd)
             throw Error('Could not open a copy of the conversation.')
           if (next) settings.remember({ ...next, surface: child }, undefined, rows)
-          if (files.length) {
-            attachments.set(child, new Set(files))
-            for (const file of files) attachments.get(q.id)?.delete(file)
-          }
+          attachments.use(q.id, files, child)
           // Publish only after the host has identified this exact child.
           // Neither side questions nor permissions enter the parent's history.
           const { model, effort, plan } = q.preferences || {}
@@ -607,6 +596,8 @@ app.whenReady().then(async () => {
         if (s.surface !== q.id) {
           if (s.surface) chat.detach(s.surface)
           chat.detach(q.id)
+          attachments.clear(s.surface)
+          attachments.clear(q.id)
           settings.remember({ ...s, surface: q.id })
         }
         return settings.transcript(s.sessionId)
@@ -614,7 +605,8 @@ app.whenReady().then(async () => {
     }
     if ((q.op === 'chat' || q.op === 'steerChat') && tab.kind.type === 'chat') {
       const files = q.files || []
-      checkAttachments(q.id, files)
+      await attachments.check(q.id, files)
+      if (!tabs.has(q.id)) throw Error('Chat closed')
       if (q.op === 'steerChat') {
         const result = await chat.steer(q.id, q.key, {
           prompt: q.prompt,
@@ -623,8 +615,7 @@ app.whenReady().then(async () => {
           effort: q.effort,
           plan: q.plan === true,
         })
-        if (result.status === 'accepted')
-          for (const file of files) attachments.get(q.id)?.delete(file)
+        if (result.status === 'accepted') attachments.use(q.id, files)
         return result
       }
       const session = q.resume ? settings.sessions[q.resume] : null
@@ -644,7 +635,7 @@ app.whenReady().then(async () => {
         forkAt: session?.pendingFork ? session.forkAt : undefined,
         files,
       })
-      for (const file of files) attachments.get(q.id)?.delete(file)
+      attachments.use(q.id, files)
       return
     }
     if (q.op === 'stopChat') return chat.stop(q.id)

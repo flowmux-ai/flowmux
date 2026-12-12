@@ -20,6 +20,59 @@ if (require.main === module) {
         if (initialized) process.exit(4)
         initialized = true
         send({ id, result: {} })
+      } else if (method === 'skills/list') {
+        send({
+          id,
+          result: {
+            data: [
+              {
+                skills: [
+                  { name: 'notes', path: '/fixture/SKILL.md', description: 'Check project notes' },
+                ],
+              },
+            ],
+          },
+        })
+      } else if (method === 'thread/compact/start') {
+        send({ id, result: {} })
+        event('thread/compacted', { turnId: 'compact' })
+      } else if (
+        method === 'review/start' &&
+        params.delivery === 'inline' &&
+        params.target.instructions === 'Check tests'
+      ) {
+        send({ id, result: { turn: { id: 'review' }, reviewThreadId: 'review-only' } })
+        const info = { threadId: 'review-only', turnId: 'review' }
+        event('item/completed', {
+          ...info,
+          item: { type: 'exitedReviewMode', review: 'Reviewed tests.' },
+        })
+        event('turn/completed', { ...info, turn: { id: 'review', status: 'completed' } })
+      } else if (
+        method === 'thread/goal/set' &&
+        params.objective === '테스트 확인' &&
+        params.origin === 'user'
+      ) {
+        const goal = { objective: params.objective, status: 'active' }
+        send({ id, result: { goal } })
+        event('turn/started', { turnId: 'auto', turn: { id: 'auto' } })
+        event('thread/goal/updated', { turnId: 'auto', goal: { ...goal, status: 'complete' } })
+        event('item/completed', {
+          turnId: 'auto',
+          item: { type: 'agentMessage', text: 'All tests passed.' },
+        })
+        event('turn/completed', { turnId: 'auto', turn: { id: 'auto', status: 'completed' } })
+      } else if (
+        method === 'turn/start' &&
+        params.input[0].text === '$notes 오늘' &&
+        params.input[1]?.path === '/fixture/SKILL.md'
+      ) {
+        send({ id, result: { turn: { id: 'skill' } } })
+        event('item/completed', {
+          turnId: 'skill',
+          item: { type: 'agentMessage', text: 'Notes checked.' },
+        })
+        event('turn/completed', { turnId: 'skill', turn: { id: 'skill', status: 'completed' } })
       } else if (method === 'thread/fork' && params.threadId === threadId)
         send({
           id,
@@ -121,6 +174,8 @@ if (require.main === module) {
       } else if (
         method === 'turn/start' &&
         params.input[0].text === '별도 질문' &&
+        params.input[1]?.type === 'localImage' &&
+        params.input[1].path.endsWith('sample.png') &&
         threadId === branchId
       ) {
         send({ id, result: { turn: { id: turnId } } })

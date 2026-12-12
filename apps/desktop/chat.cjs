@@ -141,7 +141,11 @@ function chat(post, spawnChild = spawn) {
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     const session = { id, provider, cwd, plan, child, turn: null, total: 0 }
-    if (provider === 'codex') session.rpc = require('./codex.cjs').codex(child)
+    if (provider === 'codex')
+      session.rpc = require('./codex.cjs').codex(child, (prompt) => {
+        if (sessions.get(id) !== session || session.turn) return
+        return begin(session, prompt, { plan }, true)
+      })
     sessions.set(id, session)
     // Only the current transport may report results. An old process can exit
     // after a replacement has already been started for the same tab.
@@ -207,14 +211,18 @@ function chat(post, spawnChild = spawn) {
       close(id)
       session = null
     }
-    const input =
-      settings.plan && provider === 'codex'
-        ? 'Plan only. Investigate the request and present a concrete plan. Do not change files.\n\n' +
-          prompt
-        : prompt
-    const body = withFiles(provider, input, settings.files)
     session ??= connect(id, provider, cwd, args, plan)
     session.thread = resume
+    const { context, emit, finish } = begin(session, prompt, settings)
+    try {
+      if (provider === 'codex') session.rpc.start(context, emit, finish)
+      else session.rpc = require('./claude.cjs').claude(session.child, context, emit, finish, parse)
+    } catch (e) {
+      finish(e.message)
+    }
+  }
+  function begin(session, prompt, settings, automatic = false) {
+    const { id, provider, cwd, thread: resume } = session
     session.total = 0
     const turn = {
       prompt,
@@ -252,7 +260,7 @@ function chat(post, spawnChild = spawn) {
       }
       post({ chat: id, ...msg })
     }
-    const context = { cwd, resume, settings, input: body }
+    const context = { cwd, resume, settings, input: withFiles(provider, prompt, settings.files) }
     const finish = (reason) => {
       if (session.turn !== turn) return
       if (provider === 'claude' && !reason) {
@@ -262,13 +270,8 @@ function chat(post, spawnChild = spawn) {
         shutdown(session.child)
       } else complete(session, reason)
     }
-    emit({ status: 'working', name: provider })
-    try {
-      if (provider === 'codex') session.rpc.start(context, emit, finish)
-      else session.rpc = require('./claude.cjs').claude(session.child, context, emit, finish, parse)
-    } catch (e) {
-      finish(e.message)
-    }
+    emit({ status: 'working', name: provider, ...(automatic ? { automatic: prompt } : {}) })
+    return { context, emit, finish }
   }
   return {
     start,

@@ -126,6 +126,7 @@ export function viewEvent(event) {
     }
     if (event.preferences) Object.assign(c, event.preferences)
     if (event.commands) c.commands = event.commands
+    if (event.automatic) c.messages.push({ body: event.automatic, own: true, automatic: true })
     if (event.branch) {
       const { sessionId, rows, question } = event.branch
       c.sessionId = sessionId
@@ -324,7 +325,9 @@ const Message = React.memo(function Message({ message: m, fork }) {
         m.body
       )}
       {m.files?.map((path) => (
-        <small key={path}>{path}</small>
+        <small key={path} title={path}>
+          {path.split(/[\\/]/).pop()}
+        </small>
       ))}
     </div>
   )
@@ -1040,7 +1043,7 @@ export function Chat({ tab, ui }) {
                 : c.draft.slice(end).includes('\n')
             )
               return
-            const prompts = c.messages.filter((m) => m.own).reverse()
+            const prompts = c.messages.filter((m) => m.own && !m.automatic).reverse()
             const index = (c.recall?.index ?? -1) + (older ? 1 : -1)
             if (index >= prompts.length) return
             e.preventDefault()
@@ -1052,7 +1055,8 @@ export function Chat({ tab, ui }) {
             } else {
               c.recall ??= { draft: c.draft, files: c.files, caret: start, open }
               c.recall.index = index
-              c.files = []
+              c.files =
+                prompts[index].files?.filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f)) || []
               const body = prompts[index].body
               replaceDraft(body, older ? 0 : body.length, false)
             }

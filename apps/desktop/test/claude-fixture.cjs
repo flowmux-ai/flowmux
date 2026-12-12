@@ -44,7 +44,8 @@ require('node:readline')
       const text = event.message.content[0].text
       if (
         isFork &&
-        text === '클로드 질문' &&
+        text.startsWith('클로드 질문\n\nAttached local files:') &&
+        text.includes('sample.png') &&
         process.argv[process.argv.indexOf('--resume') + 1] === original &&
         session_id !== original
       ) {

@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const esbuild = require('esbuild')
 const fs = require('node:fs')
+// GTK and the shared desktop use the same names, descriptions and argument hints.
+const source = fs.readFileSync('../../crates/flowmux-daemon/src/chat_runtime/commands.rs', 'utf8')
+const commands = Array.from(
+  source.matchAll(
+    /Builtin \{\s*name: "([^"]+)",\s*description: "([^"]+)",\s*hint: "([^"]*)",\s*run: Run::(\w+),/g,
+  ),
+  ([, name, description, hint, run]) => ({ name, description, hint, run }),
+)
+if (
+  commands.length !== source.match(/run: Run::/g)?.length ||
+  commands.map((c) => c.run).join() !== 'Compact,Review,Goal'
+)
+  throw Error('Review Codex command handling in the desktop adapter')
+fs.mkdirSync('dist', { recursive: true })
+fs.writeFileSync('dist/codex-commands.json', JSON.stringify(commands))
 const config = '../../crates/flowmux-config/'
 const labels = fs.readFileSync(config + 'src/presets.rs', 'utf8')
 const names =
