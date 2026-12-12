@@ -842,12 +842,128 @@ export function Bookmarks({ id, blank, open, close }) {
     </>
   )
 }
+const taskPhases = {
+  running: 'Running',
+  user_needed: 'Your input needed',
+  paused: 'You have control',
+  stopped: 'Stopped',
+  completed: 'Completed',
+}
+function BrowserTask({ task, run, downloads, children, expanded, setExpanded }) {
+  const toggle = useRef()
+  const open = !!task && expanded === task.task_id
+  const { details, state, results, action_in_progress: busy } = task || {}
+  const ended = state === 'completed' || state === 'stopped'
+  const act = (command) => run('task', { command, task: task.task_id, revision: task.revision })
+  const summary =
+    task &&
+    [taskPhases[state], details.name, details.waiting ?? details.step].filter(Boolean).join(' · ')
+  const close = () => {
+    setExpanded(null)
+    toggle.current?.focus()
+  }
+  return (
+    <>
+      {task && (
+        <div
+          className={'browser-task-bar row ' + state}
+          title="Stopping prevents new actions. Already dispatched site actions may still complete. The tab stays open."
+        >
+          <span className="grow" role="status" title={summary}>
+            {summary}
+          </span>
+          {state === 'running' && (
+            <button className="browser-primary" onClick={() => act('pause')}>
+              Take control
+            </button>
+          )}
+          {!ended && state !== 'running' && (
+            <button className="browser-primary" disabled={busy} onClick={() => act('resume')}>
+              Continue
+            </button>
+          )}
+          {!ended && (
+            <button className="browser-stop" onClick={() => act('stop')}>
+              Stop
+            </button>
+          )}
+          <button
+            ref={toggle}
+            aria-expanded={open}
+            disabled={busy}
+            title="Show task details and results"
+            onClick={() => setExpanded(open ? null : task.task_id)}
+          >
+            {results.length ? 'Results ' + results.length : 'Details'}
+          </button>
+        </div>
+      )}
+      <div className="grow browser-body">
+        {children}
+        {open && (
+          <section className="browser-detail">
+            <div className="row">
+              <strong className="grow">Task details</strong>
+              <Tool label="Close task details" name="x" run={busy ? null : close} />
+            </div>
+            <div className="grow browser-detail-content">
+              {Object.entries({
+                name: 'Task',
+                step: 'Step',
+                waiting: 'Waiting',
+                user_action: 'Your action',
+              }).map(
+                ([key, label]) =>
+                  details[key] && (
+                    <div key={key}>
+                      <strong>{label}: </strong>
+                      <bdi>{details[key]}</bdi>
+                    </div>
+                  ),
+              )}
+              <strong>Results</strong>
+              {results.map((item) => {
+                const available =
+                  item.complete &&
+                  downloads?.some((d) => d.id === item.download_id && d.status === 'Complete')
+                const file = (command) => run('download', { command, download: item.download_id })
+                return (
+                  <div className="browser-result" key={item.key}>
+                    <strong>{item.title}</strong>
+                    <details>
+                      <summary>Details</summary>
+                      <bdi>{item.detail}</bdi>
+                    </details>
+                    {available && (
+                      <div className="row">
+                        <button onClick={() => file('open')}>Open file</button>
+                        <button onClick={() => file('reveal')}>Open folder</button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+              {ended && (
+                <button className="clear-task" disabled={busy} onClick={() => act('clear')}>
+                  Clear task display
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+      </div>
+    </>
+  )
+}
+
 export function Browser({ tab, ui, covered }) {
   const { id } = tab,
     box = useRef(),
     field = useRef()
   useView(id)
   const current = browserState.get(id) || {}
+  const [expanded, setExpanded] = useState(null)
+  const taskId = current.task?.task_id
   const blank = !current.url || current.url === 'about:blank'
   const [compact, setCompact] = useState(false)
   const active = current.downloads?.filter((r) => r.active).length
@@ -899,12 +1015,12 @@ export function Browser({ tab, ui, covered }) {
     if (current.url && field.current !== ui.document.activeElement)
       field.current.value = current.url === 'about:blank' ? '' : current.url
   }, [current.url])
-  useLayoutEffect(
-    () => () => {
+  useLayoutEffect(() => {
+    run('syncTask')
+    return () => {
       run('hide')
-    },
-    [id, ui.windowKey],
-  )
+    }
+  }, [id, ui.windowKey])
   useLayoutEffect(() => {
     const el = box.current,
       view = el.ownerDocument.defaultView
@@ -952,7 +1068,9 @@ export function Browser({ tab, ui, covered }) {
       observer.disconnect()
       view.removeEventListener('resize', position)
     }
-  }, [id, covered, ui.dialogOpen, ui.windowKey, ui.panels, blank])
+    // Synchronize native bounds during this commit. ResizeObserver callbacks
+    // can be throttled while a window is in the background.
+  }, [id, covered, ui.dialogOpen, ui.windowKey, ui.panels, blank, taskId, expanded, search])
   return (
     <div
       className="web-pane"
@@ -1063,13 +1181,21 @@ export function Browser({ tab, ui, covered }) {
         </div>
       )}
       {error && <span className="warning">{error}</span>}
-      <div className="grow web-content" ref={box}>
-        {blank && (
-          <div className="blank-page">
-            <img src="dist/flowmux.svg" alt="Flowmux" />
-          </div>
-        )}
-      </div>
+      <BrowserTask
+        expanded={expanded}
+        setExpanded={setExpanded}
+        task={current.task}
+        run={run}
+        downloads={current.downloads}
+      >
+        <div className="grow web-content" ref={box}>
+          {blank && (
+            <div className="blank-page">
+              <img src="dist/flowmux.svg" alt="Flowmux" />
+            </div>
+          )}
+        </div>
+      </BrowserTask>
     </div>
   )
 }

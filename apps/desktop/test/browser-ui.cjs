@@ -188,6 +188,163 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
       await count('dialog', 0)
       await count('.page-still', 0)
     }
+    const status = async () => JSON.parse(await cmd('control', p, 'status'))
+    const task = JSON.parse(await cmd('control', p, 'start'))
+    assert.equal(task.surface_id, surface)
+    assert.equal(task.state, 'running')
+    const owned = (...args) => cmd('--surface', surface, '--task', task.task_id, ...args)
+    const clickTask = async (selector) => {
+      await count(selector + ':not(:disabled)', 1)
+      await js('document.querySelector(' + JSON.stringify(selector) + ').click()')
+    }
+    await count('.browser-task-bar.running', 1)
+    await assert.rejects(cmd('snapshot', p), /control/i)
+    await assert.rejects(cmd('fill', p, field, 'discard'), /control/i)
+    await assert.rejects(cmd('control', p, 'finish'), /owning/i)
+    assert.equal(await cmd('value', p, field), '한글 입력')
+    const meta = JSON.parse(await owned('task', p, '--name', 'Project A', '--step', 'Edit title'))
+    assert.equal(meta.details.step, 'Edit title')
+    await assert.rejects(owned('task', p, '--name', 'a'.repeat(501)), /500/)
+    const changed = JSON.parse(
+      await owned(
+        'fill',
+        p,
+        field,
+        '초안 검토',
+        '--receipt',
+        '--expect',
+        JSON.stringify({ ValueChanged: { selector: '#field' } }),
+      ),
+    )
+    assert.equal(changed.status, 'outcome_confirmed')
+    assert.equal(changed.outcome_met, true)
+    assert.equal(changed.automatic_retry, false)
+    assert.equal(changed.control.results, undefined)
+    assert.equal(changed.control.action_in_progress, false)
+    const read = JSON.parse(await cmd('title', p, '--receipt'))
+    assert.equal(read.status, 'action_returned')
+    assert.equal(read.value, 'Edited')
+    assert.equal(read.side_effects_possible, false)
+    const missed = JSON.parse(
+      await owned(
+        'focus',
+        p,
+        field,
+        '--receipt',
+        '--expect-text',
+        'absent',
+        '--outcome-timeout-ms',
+        '90',
+      ),
+    )
+    assert.equal(missed.status, 'outcome_unknown')
+    assert.equal(missed.outcome_met, false)
+    await owned(
+      'task',
+      p,
+      '--waiting',
+      'Review title',
+      '--user-action',
+      'Check the title, then choose Continue.',
+    )
+    await owned('control', p, 'handoff')
+    await count('.browser-task-bar.user_needed', 1)
+    await assert.rejects(owned('fill', p, field, 'discard'), /control/i)
+    await assert.rejects(owned('control', p, 'resume'))
+    await clickTask('.browser-task-bar [aria-expanded]')
+    await count('.browser-detail', 1)
+    await count('.browser-result', 3)
+    assert.match(await js("document.querySelector('.browser-detail').innerText"), /Check the title/)
+    const diagnosis = JSON.parse(await owned('diagnose', p))
+    assert.equal(diagnosis.control.state, 'user_needed')
+    assert.equal(diagnosis.native_input.environment_ready, true)
+    assert.ok(diagnosis.observation.document_generation > 0)
+    const body = await js("document.querySelector('.browser-body').getBoundingClientRect().height")
+    const page = await js("document.querySelector('.web-content').getBoundingClientRect().height")
+    assert.ok(Math.abs(page / body - 0.6) < 0.01)
+    if (process.env.FLOWMUX_CAPTURE) {
+      await new Promise((resolve) => setTimeout(resolve, 350))
+      assert.equal(view.getBounds().height, Math.round(page))
+      await context('.screen')
+      await count('dialog.menu', 1)
+      await count('.page-still', 1)
+      await capture('browser-task')
+      await js("document.querySelector('dialog.menu').dispatchEvent(new Event('cancel'))")
+      await count('dialog', 0)
+      await count('.page-still', 0)
+    }
+    await clickTask('.pane:has(.web-pane) [aria-label="Maximize pane"]')
+    await count('.zoom-badge', 1)
+    const showDetails = async () => {
+      if (!(await js("!!document.querySelector('.browser-detail')")))
+        await clickTask('.browser-task-bar [aria-expanded]')
+      await count('.browser-detail', 1)
+    }
+    await showDetails()
+    const detailWidth = await js(
+      "document.querySelector('.browser-detail').getBoundingClientRect().width",
+    )
+    assert.equal(detailWidth, 320)
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    const right = await js("document.querySelector('.browser-detail').getBoundingClientRect().left")
+    assert.equal(view.getBounds().x + view.getBounds().width, Math.round(right))
+    if (process.env.FLOWMUX_CAPTURE) {
+      await context('.tab.is-active')
+      await count('dialog.menu', 1)
+      await count('.page-still', 1)
+      await capture('browser-task-wide')
+      await js("document.querySelector('dialog.menu').dispatchEvent(new Event('cancel'))")
+      await count('dialog', 0)
+      await count('.page-still', 0)
+    }
+    await clickTask('.pane:has(.web-pane) [aria-label="Restore pane"]')
+    await count('.zoom-badge', 0)
+    await showDetails()
+    await clickTask('.browser-task-bar .browser-primary')
+    await count('.browser-task-bar.running', 1)
+    await clickTask('.browser-task-bar [aria-expanded]')
+    await count('.browser-detail', 0)
+    assert.equal(await owned('value', p, field), '초안 검토')
+    const pending = owned(
+      'fill',
+      p,
+      field,
+      '검토 완료',
+      '--receipt',
+      '--expect-text',
+      'absent',
+      '--outcome-timeout-ms',
+      '8000',
+    )
+    await count('.browser-task-bar [aria-expanded]:disabled', 1)
+    assert.equal((await status()).action_in_progress, true)
+    await assert.rejects(owned('control', p, 'finish'), /running/i)
+    await assert.rejects(owned('fill', p, field, 'discard'), /in progress/i)
+    await clickTask('.browser-task-bar .browser-primary')
+    await count('.browser-task-bar.paused', 1)
+    const cancelled = JSON.parse(await pending)
+    assert.equal(cancelled.status, 'control_changed')
+    assert.equal(cancelled.automatic_retry, false)
+    assert.equal(await cmd('value', p, field), '검토 완료')
+    await clickTask('.browser-stop')
+    await count('.browser-task-bar.stopped', 1)
+    await assert.rejects(cmd('control', p, 'start'), /already/i)
+    await clickTask('.browser-task-bar [aria-expanded]')
+    await clickTask('.clear-task')
+    await count('.browser-task-bar', 0)
+    assert.equal((await status()).state, 'unmanaged')
+    await assert.rejects(owned('snapshot', p), /control/i)
+    const other = JSON.parse(await cmd('control', p, 'start'))
+    assert.notEqual(other.task_id, task.task_id)
+    assert.equal(other.results.length, 0)
+    await cmd('--task', other.task_id, 'control', p, 'finish')
+    await count('.browser-task-bar.completed', 1)
+    await clickTask('.browser-task-bar [aria-expanded]')
+    await clickTask('.clear-task')
+    await count('.browser-task-bar', 0)
+    console.log(
+      'Task ownership, handoff, confirmed and expired receipts, UI pause during a wait, stop, finish and clear passed',
+    )
     const moved = JSON.parse(await cmd('scroll', p, '--pages', '0.5'))
     assert.equal(moved.moved, true)
     await cmd('scroll', p, '--pages', '-1')

@@ -4,7 +4,7 @@ const path = require('node:path')
 
 // One list per browser surface. The selected path stays in the main process.
 // A renderer action identifies a row, never a path or shell command.
-module.exports = function downloads(update, shell) {
+module.exports = function downloads(update, shell, observe) {
   const rows = new Map()
   let sequence = 0,
     pending,
@@ -37,6 +37,7 @@ module.exports = function downloads(update, shell) {
       progress: null,
     }
     rows.set(id, row)
+    observe?.(row, true)
     function progress() {
       if (!row.item || closed || row.status) return
       const total = item.getTotalBytes()
@@ -55,10 +56,12 @@ module.exports = function downloads(update, shell) {
         row.status = 'Complete'
         row.progress = 1
       } else row.status = 'Failed: interrupted'
+      observe?.(row, false)
       publish()
     })
     progress()
     publish()
+    return id
   }
   async function act(action, id) {
     if (action === 'clear') {

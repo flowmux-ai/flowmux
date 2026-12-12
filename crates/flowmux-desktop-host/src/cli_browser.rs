@@ -3,6 +3,27 @@
 use super::*;
 use serde::Serialize;
 
+#[derive(clap::Args)]
+pub(super) struct Receipt {
+    /// Include observed events and the result of a page condition.
+    #[arg(long = "receipt", global = true)]
+    enabled: bool,
+    #[arg(
+        long,
+        global = true,
+        requires = "enabled",
+        conflicts_with = "expect_url"
+    )]
+    expect_text: Option<String>,
+    #[arg(long, global = true, requires = "enabled")]
+    expect_url: Option<String>,
+    /// Typed page condition (JSON).
+    #[arg(long="expect",global=true,requires="enabled",conflicts_with_all=["expect_text","expect_url"])]
+    expectation: Option<String>,
+    #[arg(long,global=true,default_value_t=5000,value_parser=clap::value_parser!(u64).range(1..=60000))]
+    outcome_timeout_ms: u64,
+}
+
 #[derive(clap::Args, Serialize)]
 pub(super) struct InspectArgs {
     /// Omit duplicate Markdown and per-element selectors from the returned JSON.
@@ -60,6 +81,28 @@ pub(super) struct Load {
 #[derive(Subcommand, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub(super) enum Op {
+    /// Reserve, hand off or end a browser task. Only the user can resume it.
+    Control {
+        pane: String,
+        #[arg(value_parser=["start","status","handoff","pause","stop","finish"])]
+        action: String,
+    },
+    /// Update task details. Use an empty string to clear an individual field.
+    Task {
+        pane: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        step: Option<String>,
+        #[arg(long)]
+        waiting: Option<String>,
+        #[arg(long)]
+        user_action: Option<String>,
+    },
+    /// Inspect the active browser backend, task, recent events and input readiness.
+    Diagnose {
+        pane: String,
+    },
     Screenshot {
         pane: String,
         path: PathBuf,
@@ -357,11 +400,21 @@ impl Op {
     pub fn compact(&self) -> bool {
         matches!(self,Self::Snapshot{options,..} if options.compact || options.dense)
     }
-    pub fn packet(&self, surface: Option<&str>) -> Result<Value> {
+    pub fn packet(
+        &self,
+        surface: Option<&str>,
+        task: Option<uuid::Uuid>,
+        receipt: Receipt,
+    ) -> Result<Value> {
         let mut q = serde_json::to_value(self)?;
         let op = q.as_object_mut().unwrap().remove("op").unwrap();
         let name = op.as_str().unwrap();
+        ensure!(
+            !receipt.enabled || !matches!(name, "control" | "task" | "open" | "diagnose"),
+            "--receipt requires a browser action"
+        );
         if name == "open" {
+            ensure!(task.is_none(), "--task cannot target browser open");
             ensure!(surface.is_none(), "--surface cannot target browser open");
             let from = q["pane"].as_str().map(key);
             return Ok(
@@ -371,6 +424,10 @@ impl Op {
         let pane = key(q["pane"].as_str().unwrap()).to_owned();
         q["pane"] = json!(pane);
         match name {
+            "task" => {
+                q.as_object_mut().unwrap().remove("pane");
+                q = json!({"verb":"browser_task","pane":pane,"details":q});
+            }
             "navigate" | "forward" | "back" | "reload" if q["wait"] == true => {
                 let action = match name {
                     "navigate" => json!({"Navigate":q["url"]}),
@@ -433,6 +490,21 @@ impl Op {
             }
             _ => q["verb"] = json!(format!("browser_{name}")),
         }
+        if receipt.enabled {
+            let condition = if let Some(raw) = receipt.expectation {
+                serde_json::from_str(&raw)?
+            } else if let Some(text) = receipt.expect_text {
+                json!({"Text":text})
+            } else if let Some(url) = receipt.expect_url {
+                json!({"Url":url})
+            } else {
+                Value::Null
+            };
+            q = json!({"verb":"browser_receipt","request":q,"condition":condition,"timeout_ms":receipt.outcome_timeout_ms});
+        }
+        if let Some(task) = task {
+            q = json!({"verb":"browser_with_task","request":q,"task":task});
+        }
         if let Some(id) = surface {
             return Ok(json!({"verb":"browser_on_surface","surface":key(id),"request":q}));
         }
@@ -442,6 +514,15 @@ impl Op {
 pub fn shorten(result: &mut Value) -> Result<()> {
     let value = &mut result["browser_result"]["value"];
     let mut doc: Value = serde_json::from_str(value.as_str().context("Expected a snapshot")?)?;
+    if doc.get("action_id").is_some() {
+        if doc["value"].is_string() {
+            let mut snapshot = json!({"browser_result":{"value":doc["value"].take()}});
+            shorten(&mut snapshot)?;
+            doc["value"] = snapshot["browser_result"]["value"].take();
+            *value = json!(doc.to_string());
+        }
+        return Ok(());
+    }
     doc.as_object_mut()
         .context("Invalid snapshot")?
         .remove("markdown");
@@ -466,10 +547,45 @@ mod tests {
                 .into_iter()
                 .chain(args.iter().copied()),
         )?;
-        let Action::Browser { action, surface } = cli.command else {
+        let Action::Browser {
+            action,
+            surface,
+            task,
+            receipt,
+        } = cli.command
+        else {
             unreachable!()
         };
-        action.packet(surface.as_deref())
+        action.packet(surface.as_deref(), task, receipt)
+    }
+    #[test]
+    fn task_receipts_match_flowmuxctl() {
+        let id = "84cc5f04-e57d-4a50-a36d-2a67b5a89db7";
+        let p = packet(&[
+            "--surface",
+            "A",
+            "--task",
+            id,
+            "click",
+            "B",
+            "ref",
+            "--receipt",
+            "--expect-text",
+            "Saved",
+        ])
+        .unwrap();
+        assert_eq!(p["request"]["task"], id);
+        let receipt = &p["request"]["request"];
+        assert_eq!(receipt["verb"], "browser_receipt");
+        assert_eq!(receipt["condition"]["Text"], "Saved");
+        assert_eq!(receipt["request"]["verb"], "browser_click");
+        assert_eq!(
+            packet(&["task", "B", "--step", "Ready"]).unwrap()["details"]["step"],
+            "Ready"
+        );
+        assert!(packet(&["control", "B", "resume"]).is_err());
+        assert!(packet(&["control", "B", "status", "--receipt"]).is_err());
+        assert!(packet(&["--task", id, "open", "https://test.local"]).is_err());
     }
     #[test]
     fn pinned_browser_preserves_target_and_options() {

@@ -89,6 +89,102 @@ dialog.alert .keep {
   width: 100%;
   border: 0;
 }
+.web-pane {
+  container: browser / inline-size;
+}
+.browser-task-bar.row {
+  padding: 4px 12px;
+  gap: 6px;
+  background: var(--side-bg);
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid var(--focus);
+}
+.browser-task-bar.user_needed {
+  border-left-color: #e4a354;
+}
+.browser-task-bar:is(.paused, .completed, .stopped) {
+  border-left-color: var(--line);
+}
+.browser-task-bar span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.95em;
+}
+.browser-task-bar button,
+.browser-detail button {
+  min-height: 30px;
+  padding: 4px 9px;
+}
+.browser-task-bar .browser-primary,
+.browser-task-bar [aria-expanded='true'],
+.browser-detail .clear-task {
+  background: color-mix(in srgb, var(--focus) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--focus) 25%, transparent);
+}
+.browser-task-bar .browser-stop:hover {
+  background: #f65f5f24;
+  color: #ec7474;
+}
+.browser-body {
+  display: flex;
+}
+.browser-detail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  flex: 0 0 320px;
+  background: var(--side-bg);
+  border-left: 1px solid var(--line);
+  border-top: 1px solid var(--line);
+}
+.browser-detail > .row {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.browser-detail-content {
+  overflow: auto;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.browser-detail-content > strong {
+  display: block;
+  margin: 10px 0 6px;
+}
+.browser-result {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 12px;
+  margin-bottom: 8px;
+}
+.browser-result details {
+  font-size: 0.95em;
+  color: var(--dim);
+}
+.browser-result summary {
+  cursor: pointer;
+}
+@container browser (width < 900px) {
+  .browser-body {
+    flex-direction: column;
+  }
+  .browser-detail {
+    flex-basis: 40%;
+  }
+}
+@container browser (width < 390px) {
+  .browser-task-bar.row {
+    flex-wrap: wrap;
+    gap: 3px;
+    padding: 4px;
+  }
+  .browser-task-bar span {
+    flex-basis: 100%;
+  }
+}
 .web-content {
   position: relative;
 }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+const BrowserTask = require('./browser-task.cjs')
 const downloads = require('./downloads.cjs')
 const { WebContentsView, session, shell, screen } = require('electron')
 function http(input) {
@@ -13,6 +14,7 @@ module.exports = function browsers(post, settings) {
     const tab = tabs.get(id)
     if (!tab) return
     tabs.delete(id)
+    tab.control.revision++
     tab.downloads.close()
     if (tab.parent && !tab.parent.isDestroyed()) tab.parent.contentView.removeChildView(tab.view)
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close()
@@ -98,7 +100,11 @@ module.exports = function browsers(post, settings) {
           // Preserve Chromium's Save As prompt. Only the initiating tab owns
           // the item, even if other browser views share this session.
           for (const t of tabs.values()) {
-            if (t.view.webContents === source) return t.downloads.add(item)
+            if (t.view.webContents === source) {
+              const key = t.downloads.add(item)
+              t.control.record('download', t.generation, key)
+              return
+            }
           }
           event.preventDefault()
         })
@@ -125,7 +131,26 @@ module.exports = function browsers(post, settings) {
         view,
         parent: null,
         zoom: 100,
-        downloads: downloads((items) => post({ browser: id, downloads: items }), shell),
+        generation: 0,
+        control: new BrowserTask(id, (task) => {
+          if (tabs.get(id) === tab) post({ browser: id, task })
+        }),
+        downloads: downloads(
+          (items) => post({ browser: id, downloads: items }),
+          shell,
+          (row, started) => {
+            if (!tab.control.id) return
+            const key = 'download:' + row.id
+            if (!started && !tab.control.results.some((r) => r.key === key)) return
+            tab.control.result({
+              key,
+              title: started ? 'Download started' : row.status,
+              detail: row.name,
+              download_id: row.id,
+              complete: !!row.file,
+            })
+          },
+        ),
       }
       wc.on('before-input-event', (event, input) => {
         if (
@@ -182,7 +207,7 @@ module.exports = function browsers(post, settings) {
         wc.on(e, changed)
       wc.on('did-start-navigation', (_event, _url, _inPlace, main) => {
         if (main !== false) {
-          tab.generation = (tab.generation || 0) + 1
+          tab.control.record('navigation', ++tab.generation)
           tab.refs = undefined
         }
       })
@@ -190,6 +215,10 @@ module.exports = function browsers(post, settings) {
     }
     const { view } = tab,
       wc = view.webContents
+    if (q.action === 'task') {
+      if (win === tab.parent && !tab.covered) tab.control.user(q.task, q.revision, q.command)
+      return
+    }
     if (q.action === 'download') return tab.downloads.act(q.command, q.download)
     if (q.action === 'bookmarks') return settings.bookmarks()
     if (q.action === 'removeBookmark') return settings.bookmarks({ url: http(q.url), remove: true })
@@ -198,6 +227,10 @@ module.exports = function browsers(post, settings) {
       if (address.username || address.password)
         throw Error('Cannot bookmark a URL with credentials.')
       return settings.bookmarks({ url: address.href, title: wc.getTitle() })
+    }
+    if (q.action === 'syncTask') {
+      if (tab.control.id) tab.control.publish()
+      return
     }
     if (q.action === 'bounds') {
       if (!win || win.isDestroyed()) return
@@ -266,8 +299,16 @@ module.exports = function browsers(post, settings) {
   return {
     call,
     has: (id) => tabs.has(id),
-    remote(id, query, valid, compile) {
-      return require('./automation.cjs').remote({ id, query, valid, compile, tabs, call })
+    remote(id, query, valid, options, compile) {
+      return require('./automation.cjs').remote({
+        id,
+        query,
+        valid,
+        compile,
+        tabs,
+        call,
+        ...options,
+      })
     },
     prune(ids) {
       for (const id of tabs.keys()) if (!ids.has(id)) remove(id)
