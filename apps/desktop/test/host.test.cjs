@@ -74,6 +74,14 @@ test(
     host.send({ op: 'move', id: sibling, pane, index: 0 })
     await until(() => state.spaces[0].root.kind === 'leaf')
     assert.equal(state.spaces[0].root.content.surfaces[0].id, sibling)
+    const pidsBeforeSplit = { ...state.pids }
+    host.send({ op: 'splitTab', id: second, pane, direction: 'horizontal' })
+    await until(() => state.spaces[0].root.kind === 'split')
+    assert.deepEqual(state.pids, pidsBeforeSplit)
+    assert.equal(state.spaces[0].root.second.content.active, second)
+    host.send({ op: 'move', id: second, pane, index: 1 })
+    await until(() => state.spaces[0].root.kind === 'leaf')
+    assert.deepEqual(state.pids, pidsBeforeSplit)
     host.send({ op: 'workspace' })
     await until(() => state.spaces.length === 2)
     const target = state.spaces[1]
