@@ -157,6 +157,7 @@ async function run() {
     assert.ok(branch.includes('로컬 호출 테스트'))
     assert.ok(!branch.includes('나중 질문'))
     console.log('Claude CLI question, write denial, stream, resume and checkpoint fork passed')
+    if (process.env.FLOWMUX_TEST_TERMINAL_CLAUDE) await require('./terminal-claude.cjs')(dir, env)
   } finally {
     server.close()
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 })

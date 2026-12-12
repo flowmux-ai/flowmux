@@ -4,11 +4,20 @@ import { thread } from './surfaces'
 import './flow.css'
 
 // Limit the scene to known relationships. A layout UUID is never a provider ID.
+function sessionKey(s, id = s.sessionId) {
+  return [s.terminalSurface ? 'terminal' : 'chat', s.provider, id].join(':')
+}
+
 function arrange(rows) {
-  const byId = new Map(rows.map((s) => [s.sessionId, { ...s, children: [] }]))
+  const byId = new Map(
+    rows.map((s) => {
+      const key = sessionKey(s)
+      return [key, { ...s, key, parentKey: s.parentId && sessionKey(s, s.parentId), children: [] }]
+    }),
+  )
   const roots = []
   for (const node of byId.values()) {
-    const parent = byId.get(node.parentId)
+    const parent = byId.get(node.parentKey)
     if (parent) parent.children.push(node)
     else roots.push(node)
   }
@@ -31,7 +40,11 @@ export function SessionFlow({ ui, tab }) {
   const [nodes, setNodes] = useState([]),
     [revision, bump] = useState(0),
     [error, fail] = useState('')
-  const active = thread(tab?.id)?.sessionId
+  const current = ui.terminals.find((s) => s.terminalSurface === tab?.id)
+  const active = current
+    ? sessionKey(current)
+    : sessionKey({ provider: tab?.kind.agent, sessionId: thread(tab?.id)?.sessionId })
+  const live = JSON.stringify(ui.terminals)
   const surface = useRef(),
     drag = useRef(),
     space = useRef(false)
@@ -48,7 +61,7 @@ export function SessionFlow({ ui, tab }) {
     window.flowmux
       .service({ op: 'sessions', id: tab.id })
       .then((rows) => {
-        if (alive) setNodes(arrange(rows))
+        if (alive) setNodes(arrange([...rows, ...JSON.parse(live)]))
       })
       .catch((e) => {
         if (alive) fail(e.message)
@@ -56,7 +69,7 @@ export function SessionFlow({ ui, tab }) {
     return () => {
       alive = false
     }
-  }, [tab?.id, tab?.kind.cwd, active, revision, ui.chats.length, ui.agents.length])
+  }, [tab?.id, tab?.kind.cwd, active, live, revision, ui.chats.length, ui.agents.length])
   useLayoutEffect(() => {
     const el = surface.current
     const observer = new el.ownerDocument.defaultView.ResizeObserver(() =>
@@ -89,10 +102,10 @@ export function SessionFlow({ ui, tab }) {
     Math.max(0.05, Math.min(1, (size.w - 24) / (w + 142), (size.h - 10) / (h + 58))) * view.scale
   const points = new Map(
     nodes.map((n) => [
-      n.sessionId,
+      n.key,
       {
-        x: (n.x - w / 2 + (view.offsets[n.sessionId]?.x || 0)) * scale + size.w / 2 + view.x,
-        y: (n.y - h / 2 + (view.offsets[n.sessionId]?.y || 0)) * scale + size.h / 2 + view.y - 8,
+        x: (n.x - w / 2 + (view.offsets[n.key]?.x || 0)) * scale + size.w / 2 + view.x,
+        y: (n.y - h / 2 + (view.offsets[n.key]?.y || 0)) * scale + size.h / 2 + view.y - 8,
       },
     ]),
   )
@@ -141,7 +154,7 @@ export function SessionFlow({ ui, tab }) {
         onPointerDown={(e) => {
           if (e.button > 1) return
           const target = e.target.closest('button')
-          const id = e.button === 0 && !space.current && target?.dataset.id
+          const id = e.button === 0 && !space.current && target?.dataset.key
           drag.current = { id, view, x: e.clientX, y: e.clientY, moved: !id }
           ;(target || surface.current).setPointerCapture(e.pointerId)
         }}
@@ -180,20 +193,27 @@ export function SessionFlow({ ui, tab }) {
           ))}
         <svg aria-hidden="true">
           {nodes.map((n) => {
-            const from = points.get(n.parentId),
-              to = points.get(n.sessionId)
-            return from && <line key={n.sessionId} x1={from.x} y1={from.y} x2={to.x} y2={to.y} />
+            const from = points.get(n.parentKey),
+              to = points.get(n.key)
+            return from && <line key={n.key} x1={from.x} y1={from.y} x2={to.x} y2={to.y} />
           })}
         </svg>
         {nodes.map((n) => {
-          const { x, y } = points.get(n.sessionId)
-          const alive = ui.chats.some((c) => thread(c.t.id)?.sessionId === n.sessionId)
+          const { x, y } = points.get(n.key)
+          const alive = n.terminalSurface
+            ? ui.terminals.some(
+                (s) => s.terminalSurface === n.terminalSurface && sessionKey(s) === n.key,
+              )
+            : ui.chats.some(
+                (c) => c.t.kind.agent === n.provider && thread(c.t.id)?.sessionId === n.sessionId,
+              )
           return (
             <button
-              key={n.sessionId}
+              key={n.key}
               data-id={n.sessionId}
+              data-key={n.key}
               data-live={alive}
-              aria-current={n.sessionId === active}
+              aria-current={n.key === active}
               title={n.provider + ' · ' + n.sessionId}
               style={{ left: x, top: y }}
               onClick={(e) => {

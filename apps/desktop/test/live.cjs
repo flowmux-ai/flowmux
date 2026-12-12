@@ -47,6 +47,8 @@ module.exports = async (win, paths, post) => {
   await js("window.addEventListener('error',e=>console.error(e.error?.stack||e.message))")
   await count('.xterm', 1)
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  if (process.env.FLOWMUX_TEST_NATIVE)
+    return require('./native-ui.cjs')({ js, wait, count, context, capture, click })
   if (process.env.FLOWMUX_TEST_FEATURES) {
     await require('./features.cjs')({ win, js, post, click, count, capture, wait, paths })
     if (process.env.FLOWMUX_CAPTURE && !process.env.FLOWMUX_TEST_REOPEN)

@@ -145,6 +145,7 @@ impl Layout {
                             .unwrap_or(std::env::current_dir()?);
                         w.root.set_surface_cwd(pane, tab.id, cwd.clone());
                         launches.push(Launch {
+                            args: vec![],
                             shell: None,
                             workspace: w.id,
                             pane,

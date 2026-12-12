@@ -19,10 +19,27 @@ export const statusText = {
 }
 export function presence(old, event) {
   const { presence: id, name, status } = event
-  if ((!name && !old[id]) || (old[id]?.name === name && old[id].status === (status || 'unknown')))
+  const last = old[id]
+  const { sessionId, parentId, forkable } = event
+  if (
+    (!name && !last) ||
+    (last?.name === name &&
+      last.status === (status || 'unknown') &&
+      last.sessionId === sessionId &&
+      last.parentId === parentId &&
+      last.forkable === forkable)
+  )
     return old
   const next = { ...old }
-  if (name) next[id] = { name, status: status || 'unknown', since: Date.now() }
+  if (name)
+    next[id] = {
+      name,
+      status: status || 'unknown',
+      since: Date.now(),
+      sessionId,
+      parentId,
+      forkable,
+    }
   else delete next[id]
   return next
 }

@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Only validated local processes and provider hooks bind sessions. The
+//! runtime ledger stays in the PTY host across an Electron reconnect.
+use super::*;
+use activity::Provider;
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Hook {
+    agent: String,
+    session: String,
+    event: String,
+    seq: String,
+    turn: String,
+    child: String,
+    item: String,
+    scope: String,
+    resume: bool,
+    caller: Option<u32>,
+    cwd: Option<PathBuf>,
+    store: Option<String>,
+}
+
+#[derive(Default)]
+struct Turn {
+    id: String,
+    start: u64,
+    progress: u64,
+    stop: Option<(u64, Instant)>,
+    ready: bool,
+    done: bool,
+    children: HashMap<String, (String, u64, bool)>,
+    waits: HashSet<String>,
+    resolved: HashSet<String>,
+    permissions: HashSet<String>,
+    session_waits: HashSet<String>,
+    batch: u64,
+    overflow: bool,
+}
+
+impl Turn {
+    fn waiting(&self) -> bool {
+        self.overflow
+            || !self.waits.is_empty()
+            || !self.permissions.is_empty()
+            || !self.session_waits.is_empty()
+    }
+    fn working(&self) -> bool {
+        self.children.values().any(|(_, _, active)| *active)
+    }
+    fn settle(&mut self, now: Instant) {
+        if let Some((seq, time)) = self.stop {
+            if !self.working() && now >= time && seq >= self.progress {
+                self.done = true;
+                self.stop = None;
+                self.waits.clear();
+                self.session_waits.clear();
+                self.permissions.clear();
+                self.overflow = false;
+            }
+        }
+    }
+    fn reduce(&mut self, h: &Hook, seq: u64) -> bool {
+        if seq < self.start {
+            return false;
+        }
+        let root = h.child.is_empty() && h.scope.is_empty();
+        if root
+            && !h.turn.is_empty()
+            && !self.id.is_empty()
+            && self.id != h.turn
+            && h.event != "turn_started"
+        {
+            return false;
+        }
+        if h.event == "turn_started" {
+            if seq <= self.progress || (!h.turn.is_empty() && self.id == h.turn) {
+                return false;
+            }
+            *self = Self {
+                id: h.turn.clone(),
+                start: seq,
+                progress: seq,
+                ..Default::default()
+            };
+            return true;
+        }
+        if self.done
+            && !matches!(
+                h.event.as_str(),
+                "codex_root_progress_observed" | "progress_observed"
+            )
+        {
+            return false;
+        }
+        if self.stop.is_some_and(|(s, _)| {
+            seq <= s && root && !matches!(h.event.as_str(), "wait_resolved" | "tool_batch_finished")
+        }) {
+            return false;
+        }
+        match h.event.as_str() {
+            "codex_subagent_started"
+            | "codex_child_progress_observed"
+            | "codex_subagent_stopped" => {
+                if h.child.is_empty() || h.turn.is_empty() {
+                    return false;
+                }
+                let active = h.event != "codex_subagent_stopped";
+                if let Some((turn, last, alive)) = self.children.get(&h.child) {
+                    if *last >= seq
+                        || (!active && *turn != h.turn)
+                        || (active && !alive && *turn == h.turn)
+                    {
+                        return false;
+                    }
+                } else if self.children.len() >= 128 {
+                    self.overflow = true;
+                    return true;
+                }
+                self.children
+                    .insert(h.child.clone(), (h.turn.clone(), seq, active));
+                if !active {
+                    self.permissions.remove(&h.turn);
+                    self.session_waits.remove(&h.turn);
+                }
+                return true;
+            }
+            "codex_turn_interrupted" | "idle" | "turn_finished" | "turn_stopped" => {
+                if seq < self.progress {
+                    return false;
+                }
+                *self = Self {
+                    done: true,
+                    id: self.id.clone(),
+                    start: seq,
+                    progress: seq,
+                    ..Default::default()
+                };
+                return true;
+            }
+            "codex_turn_stopped" | "turn_stop_requested" => {
+                if seq < self.progress {
+                    return false;
+                }
+                self.stop = Some((seq, Instant::now() + Duration::from_millis(600)));
+                return true;
+            }
+            "permission_wait_started" => {
+                if seq <= self.batch {
+                    return false;
+                }
+                if self.permissions.len() >= 128 {
+                    self.overflow = true;
+                } else {
+                    self.permissions.insert(h.scope.clone());
+                }
+            }
+            "tool_batch_finished" => {
+                self.batch = self.batch.max(seq);
+                if h.agent == "claude" && seq >= self.progress {
+                    self.permissions.remove("");
+                }
+            }
+            "wait_started" | "wait_resolved" => {
+                if h.item.is_empty() || self.resolved.contains(&h.item) {
+                    return false;
+                }
+                if self.waits.len() + self.resolved.len() >= 1024 {
+                    self.overflow = true;
+                    return true;
+                }
+                if h.event == "wait_resolved" {
+                    self.waits.remove(&h.item);
+                    self.resolved.insert(h.item.clone());
+                } else {
+                    self.waits.insert(h.item.clone());
+                }
+            }
+            "session_wait_started" => {
+                if self.session_waits.len() >= 128 {
+                    self.overflow = true
+                } else {
+                    self.session_waits.insert(h.scope.clone());
+                }
+            }
+            "session_wait_resolved" => {
+                if !self.session_waits.remove(&h.scope) {
+                    return false;
+                }
+                if !h.resume && !self.waiting() && !self.working() {
+                    self.done = true
+                }
+            }
+            "codex_root_progress_observed" | "progress_observed" => {
+                if seq <= self.progress {
+                    return false;
+                }
+                self.done = false;
+            }
+            _ => return false,
+        }
+        if root && seq > self.progress {
+            self.progress = seq;
+            self.stop = None;
+        }
+        true
+    }
+}
+
+pub struct Binding {
+    provider: Provider,
+    session: String,
+    parent: Option<String>,
+    epoch: u64,
+    latest: u64,
+    cwd: PathBuf,
+    turn: Turn,
+}
+
+impl Binding {
+    fn status(&self) -> &'static str {
+        if self.turn.waiting() {
+            "blocked"
+        } else if self.turn.ready
+            && self.turn.progress == 0
+            && self.turn.stop.is_none()
+            && !self.turn.working()
+        {
+            "idle"
+        } else if self.turn.done {
+            "done"
+        } else if self.turn.progress > 0 || self.turn.working() || self.turn.stop.is_some() {
+            "working"
+        } else {
+            "unknown"
+        }
+    }
+    pub fn live(&self) -> bool {
+        !self.session.is_empty()
+    }
+    pub fn event(&self, id: SurfaceId) -> Value {
+        json!({"presence":id,"name":self.provider.name,"status":self.status(),"process":true,
+            "sessionId":self.live().then_some(&self.session),"parentId":self.parent,"forkable":self.live()&&matches!(self.status(),"idle"|"done")})
+    }
+}
+
+fn fork_args(name: &str, key: &str) -> Result<Vec<String>> {
+    let args = match name {
+        "codex" | "claude" => {
+            let id = uuid::Uuid::parse_str(key)?;
+            ensure!(!id.is_nil() && id.to_string() == key, "Invalid session ID");
+            if name == "codex" {
+                vec!["fork".into(), key.into()]
+            } else {
+                vec!["--resume".into(), key.into(), "--fork-session".into()]
+            }
+        }
+        "opencode"
+            if key.starts_with("ses_")
+                && (5..=128).contains(&key.len())
+                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+        {
+            vec!["--session".into(), key.into(), "--fork".into()]
+        }
+        _ => return Err(anyhow!("Unsupported provider or invalid session ID")),
+    };
+    Ok(args)
+}
+
+impl Host {
+    pub fn native_packet(&mut self, peer: u32, q: &Value) -> Result<Value> {
+        let agent = q["agent"]
+            .as_str()
+            .ok_or_else(|| anyhow!("Missing provider"))?;
+        let verb = q["verb"].as_str().unwrap_or_default();
+        if matches!(verb, "agent_surface_current" | "agent_surface_resolve") {
+            let mut sources = activity::snapshot(&self.state.pids, Some(peer));
+            sources.retain(|_, p| p.name == agent && p.birth.is_some());
+            let id = *sources
+                .keys()
+                .next()
+                .ok_or_else(|| anyhow!("No direct provider ancestor"))?;
+            let (_, pane) = self.state.locate(id)?;
+            let session = self
+                .bindings
+                .get(&id)
+                .filter(|b| b.live() && b.provider == sources[&id])
+                .map(|b| &b.session);
+            if verb == "agent_surface_resolve" {
+                ensure!(
+                    session.is_some_and(|key| q["session_id"] == *key),
+                    "No matching session"
+                )
+            }
+            return Ok(json!({"agent_surface":{"surface":id,"pane":pane,"session_id":session}}));
+        }
+        let id: SurfaceId = serde_json::from_value(q["surface"].clone())?;
+        let l = &q["lifecycle"];
+        let event = match verb {
+            "agent_activity_update" if q["source"] == "flowmux:hook" => {
+                match q["status"].as_str() {
+                    Some("unknown") => "session_start",
+                    Some("idle") if q["custom_status"] == "Ready" => "session_start",
+                    Some("idle") => "idle",
+                    Some("working") => "progress_observed",
+                    Some("done") => "turn_stopped",
+                    Some("blocked") => "session_wait_started",
+                    None if q["activity"].is_null() => "session_end",
+                    _ => return Err(anyhow!("Unknown activity")),
+                }
+            }
+            "agent_lifecycle_update" => l["event"].as_str().unwrap_or_default(),
+            _ => return Err(anyhow!("Unsupported agent update")),
+        };
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let h = Hook {
+            agent: agent.to_string(),
+            session: text(&q["session_id"]),
+            event: event.to_string(),
+            seq: q["seq"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| text(&q["seq"])),
+            caller: Some(peer),
+            store: q["store"].as_str().map(str::to_string),
+            turn: text(&l["turn_id"]),
+            child: text(&l["agent_id"]),
+            item: text(&l["item_id"]),
+            scope: text(&l["scope"]),
+            cwd: q["cwd"].as_str().map(PathBuf::from),
+            resume: l["resume"] == true,
+        };
+        self.observe(id, h)?;
+        Ok(json!({"ok":null}))
+    }
+
+    fn observe(&mut self, id: SurfaceId, h: Hook) -> Result<()> {
+        fork_args(&h.agent, &h.session)?;
+        ensure!(
+            [&h.turn, &h.child, &h.item, &h.scope]
+                .iter()
+                .all(|s| s.len() <= 256),
+            "Invalid lifecycle identifier"
+        );
+        let seq = h.seq.parse::<u64>()?;
+        ensure!(seq != 0, "Missing event sequence");
+        let (i, p) = self.state.locate(id)?;
+        let entry = self.state.spaces[i]
+            .root
+            .find_surface_ref(p, id)
+            .ok_or_else(|| anyhow!("Unknown terminal"))?;
+        let flowmux_core::SurfaceKind::Terminal { cwd, .. } = &entry.kind else {
+            return Err(anyhow!("Expected terminal"));
+        };
+        let directory = cwd.clone().unwrap_or(std::env::current_dir()?);
+        let proc = activity::snapshot(&self.state.pids, h.caller)
+            .remove(&id)
+            .ok_or_else(|| anyhow!("No unique live provider in terminal"))?;
+        ensure!(
+            proc.name == h.agent && proc.birth.is_some(),
+            "Provider mismatch"
+        );
+        if let Some(store) = &h.store {
+            ensure!(
+                store == &super::store_key::for_agent(&h.agent),
+                "Session store differs from the desktop profile"
+            );
+        }
+        let same = self
+            .bindings
+            .get(&id)
+            .is_some_and(|old| old.provider == proc);
+        let start = h.event == "session_start";
+        if same {
+            let old = &self.bindings[&id];
+            if seq <= old.epoch || ((start || h.event == "session_end") && seq <= old.latest) {
+                return Ok(());
+            }
+            if !start && old.session != h.session {
+                return Ok(());
+            }
+            if start && old.session == h.session {
+                return Ok(());
+            }
+        }
+        if !same || start {
+            if !start
+                && !matches!(
+                    h.event.as_str(),
+                    "turn_started" | "progress_observed" | "codex_root_progress_observed"
+                )
+            {
+                return Ok(());
+            }
+            let cwd = h.cwd.clone().unwrap_or(directory);
+            desktop::check_dir(&cwd)?;
+            let parent = self
+                .forks
+                .remove(&id)
+                .and_then(|(agent, key)| (agent == h.agent && key != h.session).then_some(key));
+            self.bindings.insert(
+                id,
+                Binding {
+                    provider: proc.clone(),
+                    session: h.session.clone(),
+                    parent,
+                    epoch: seq,
+                    latest: seq,
+                    cwd,
+                    turn: Turn {
+                        ready: start && h.agent == "claude",
+                        ..Default::default()
+                    },
+                },
+            );
+        }
+        let b = self.bindings.get_mut(&id).unwrap();
+        b.latest = b.latest.max(seq);
+        if h.event == "session_end" {
+            b.session.clear();
+            b.parent = None;
+            b.epoch = seq;
+            b.turn = Turn::default();
+        } else if !start && !b.turn.reduce(&h, seq) {
+            return Ok(());
+        }
+        self.detected.insert(id, proc);
+        self.out.json(&b.event(id))
+    }
+
+    pub fn refresh_agents(&mut self) -> Result<()> {
+        let detected = activity::scan(&self.state.pids);
+        for id in self.state.pids.keys().copied() {
+            let new = detected.get(&id);
+            if self.detected.get(&id) != new {
+                self.bindings.remove(&id);
+                self.out
+                    .json(&json!({"presence":id,"name":new.map(|p|&p.name),"process":true}))?;
+            } else if let Some(b) = self.bindings.get_mut(&id) {
+                let before = b.status();
+                b.turn.settle(Instant::now());
+                if b.status() != before {
+                    self.out.json(&b.event(id))?;
+                }
+            }
+        }
+        self.detected = detected;
+        Ok(())
+    }
+
+    pub fn branch(&mut self, id: SurfaceId, pane: PaneId, key: String) -> Result<()> {
+        let (i, p) = self.state.locate(id)?;
+        ensure!(
+            p == pane && self.state.spaces[i].root.active_surface_id(p) == Some(id),
+            "Source tab changed"
+        );
+        let b = self
+            .bindings
+            .get(&id)
+            .ok_or_else(|| anyhow!("No live provider session"))?;
+        ensure!(
+            b.session == key && matches!(b.status(), "idle" | "done"),
+            "Wait for this session's current turn to finish before forking"
+        );
+        ensure!(
+            activity::scan(&self.state.pids).get(&id) == Some(&b.provider),
+            "Source process changed"
+        );
+        let name = b.provider.name.clone();
+        let args = fork_args(&name, &key)?;
+        let ctx = self.open(
+            OpenSpec {
+                pane: Some(p),
+                cwd: Some(b.cwd.clone()),
+                args,
+                ..Default::default()
+            },
+            None,
+            Some(name.clone()),
+        )?;
+        self.forks.insert(ctx.id, (name, key));
+        Ok(())
+    }
+}
+
+// Native event order matters even when the tab is hidden. Never treat an
+// unrelated tool finishing as resolution of another request.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn event(name: &str) -> Hook {
+        Hook {
+            agent: "claude".into(),
+            event: name.into(),
+            ..Default::default()
+        }
+    }
+    fn codex(name: &str, turn: &str, agent: &str) -> Hook {
+        Hook {
+            agent: "codex".into(),
+            event: name.into(),
+            turn: turn.into(),
+            child: agent.into(),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn batch_completion_does_not_clear_a_different_tool_or_quota() {
+        let mut t = Turn::default();
+        let tool = |name| Hook {
+            item: "ask".into(),
+            ..event(name)
+        };
+        assert!(t.reduce(&event("turn_started"), 1));
+        t.reduce(&event("permission_wait_started"), 2);
+        t.reduce(&tool("wait_started"), 3);
+        t.reduce(&event("session_wait_started"), 4);
+        t.reduce(&event("progress_observed"), 5);
+        assert!(t.waiting());
+        t.reduce(&event("tool_batch_finished"), 6);
+        assert!(t.waiting());
+        assert!(!t.reduce(&event("permission_wait_started"), 2));
+        t.reduce(&tool("wait_resolved"), 7);
+        assert!(t.waiting());
+        assert!(!t.reduce(&tool("wait_started"), 8));
+        t.reduce(
+            &Hook {
+                resume: true,
+                ..event("session_wait_resolved")
+            },
+            9,
+        );
+        assert!(!t.waiting() && !t.done);
+        t.reduce(&event("turn_stop_requested"), 10);
+        t.settle(Instant::now() + Duration::from_secs(1));
+        assert!(t.done);
+    }
+    #[test]
+    fn root_stop_waits_for_observed_children_with_distinct_turn_ids() {
+        let mut t = Turn::default();
+        let root = |name| codex(name, "r", "");
+        let child = |name| codex(name, "one", "worker");
+        t.reduce(&root("turn_started"), 1);
+        t.reduce(&child("codex_child_progress_observed"), 2);
+        t.reduce(&root("codex_turn_stopped"), 3);
+        t.settle(Instant::now() + Duration::from_secs(2));
+        assert!(!t.done);
+        assert!(!t.reduce(&codex("codex_subagent_stopped", "old", "worker"), 4));
+        t.reduce(&child("codex_subagent_stopped"), 5);
+        assert!(!t.reduce(&child("codex_subagent_started"), 2));
+        t.settle(Instant::now() + Duration::from_secs(2));
+        assert!(t.done);
+        t.reduce(&codex("turn_started", "new", ""), 6);
+        assert!(!t.reduce(&root("codex_turn_stopped"), 7));
+        assert!(!t.done);
+    }
+    #[test]
+    fn progress_cancels_pending_stop_and_parallel_events_leave_permissions_intact() {
+        let mut t = Turn::default();
+        let root = |name| codex(name, "r", "");
+        t.reduce(&root("turn_started"), 1);
+        t.reduce(&root("permission_wait_started"), 2);
+        t.reduce(&root("codex_turn_stopped"), 3);
+        t.reduce(&root("codex_root_progress_observed"), 4);
+        t.settle(Instant::now() + Duration::from_secs(2));
+        assert!(t.waiting() && !t.done);
+        assert!(!t.reduce(&root("codex_turn_stopped"), 3));
+        t.reduce(&root("codex_turn_interrupted"), 5);
+        assert!(!t.waiting() && t.done);
+    }
+    #[test]
+    fn only_canonical_session_arguments_reach_the_spawn_path() {
+        let id = "31fb54ca-ac7c-43eb-a449-1cf605d73528";
+        assert_eq!(
+            fork_args("claude", id).unwrap(),
+            ["--resume", id, "--fork-session"]
+        );
+        assert_eq!(fork_args("codex", id).unwrap(), ["fork", id]);
+        assert_eq!(
+            fork_args("opencode", "ses_abcd").unwrap(),
+            ["--session", "ses_abcd", "--fork"]
+        );
+        for bad in ["--last", "", "ses_a;echo", "ses_b c", "ses_a'", "\n"] {
+            for name in ["claude", "codex", "opencode"] {
+                assert!(fork_args(name, bad).is_err());
+            }
+        }
+        assert!(fork_args("gemini", id).is_err());
+    }
+    #[test]
+    fn unowned_hook_cannot_claim_a_surface() {
+        let empty = HashMap::new();
+        assert!(activity::snapshot(&empty, Some(std::process::id())).is_empty());
+    }
+}

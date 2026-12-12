@@ -22,10 +22,23 @@ module.exports = async (win, paths, post, state) => {
     js('window.flowmux.send(' + JSON.stringify({ op: 'input', data: data + '\r', id }) + ')')
   await delay(600)
   if (process.env.FLOWMUX_TEST_RECONNECT === 'start') {
+    const cli =
+      process.env.FLOWMUX_TEST_CLI || (windows && path.resolve(__dirname, '../bin/cli/flowmux.exe'))
+    const tree = cli
+      ? windows
+        ? "& '" +
+          cli.replaceAll("'", "''") +
+          "' --json tree | Out-File -Encoding utf8 offline.json;"
+        : "'" + cli.replaceAll("'", "'\\''") + "' --json tree >offline.json;"
+      : ''
     await send(
       windows
-        ? "$global:proof='Flow'+'Continued';New-Item ready -ItemType File | Out-Null;while(!(Test-Path go)){Start-Sleep -Milliseconds 50};Write-Host ($proof+'After') -ForegroundColor Green;New-Item done -ItemType File | Out-Null"
-        : "proof=Flow'Continued';touch ready;while [ ! -f go ];do sleep .05;done;printf '\\033[32m%sAfter\\033[0m\\n' \"$proof\";touch done",
+        ? "$global:proof='Flow'+'Continued';New-Item ready -ItemType File | Out-Null;while(!(Test-Path go)){Start-Sleep -Milliseconds 50};" +
+            tree +
+            "Write-Host ($proof+'After') -ForegroundColor Green;New-Item done -ItemType File | Out-Null"
+        : "proof=Flow'Continued';touch ready;while [ ! -f go ];do sleep .05;done;" +
+            tree +
+            'printf \'\\033[32m%sAfter\\033[0m\\n\' "$proof";touch done',
     )
     await wait(() => fs.existsSync(path.join(profile, 'ready')))
     fs.writeFileSync(proof, JSON.stringify({ id, pid }))

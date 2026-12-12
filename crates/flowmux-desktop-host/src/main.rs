@@ -27,7 +27,11 @@ use windows as platform;
 mod activity;
 mod daemon;
 mod desktop;
+mod gateway;
+mod native;
+mod store_key;
 struct Launch {
+    args: Vec<String>,
     shell: Option<PathBuf>,
     program: Option<String>,
     workspace: WorkspaceId,
@@ -51,7 +55,12 @@ impl Launch {
             vars.push(("FLOWMUX_CLI_TOKEN", token));
         }
         if let Ok(endpoint) = std::env::var("FLOWMUX_DESKTOP_SOCKET") {
-            vars.push(("FLOWMUX_SOCKET_PATH", endpoint))
+            let socket = if std::env::var_os("FLOWMUX_DESKTOP_ENDPOINT").is_some() {
+                gateway::path(&endpoint)
+            } else {
+                endpoint
+            };
+            vars.push(("FLOWMUX_SOCKET_PATH", socket))
         }
         vars
     }
@@ -90,6 +99,11 @@ enum Event {
     Attach(daemon::Client),
     Detach,
     Scan,
+    Native {
+        peer: u32,
+        packet: serde_json::Value,
+        reply: tokio::sync::oneshot::Sender<serde_json::Value>,
+    },
     Command(String),
     Exited(SurfaceId),
     Stop,
@@ -197,6 +211,8 @@ impl Space {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct OpenSpec {
+    #[serde(skip)]
+    args: Vec<String>,
     template: bool,
     pane: Option<PaneId>,
     direction: Option<SplitDirection>,
@@ -209,6 +225,11 @@ struct OpenSpec {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
+    ForkTerminal {
+        id: SurfaceId,
+        pane: PaneId,
+        session: String,
+    },
     Create {
         request: String,
         spec: OpenSpec,
@@ -532,6 +553,7 @@ impl Layout {
         self.activate(id)?;
         let (i, pane) = self.locate(id)?;
         Ok(Launch {
+            args: vec![],
             shell: None,
             program: None,
             workspace: self.spaces[i].id,
@@ -547,7 +569,9 @@ struct Host {
     sessions: HashMap<SurfaceId, Session>,
     out: Output,
     events: Events,
-    detected: HashMap<SurfaceId, String>,
+    detected: HashMap<SurfaceId, activity::Provider>,
+    bindings: HashMap<SurfaceId, native::Binding>,
+    forks: HashMap<SurfaceId, (String, String)>,
 }
 impl Host {
     fn publish(&mut self) -> Result<()> {
@@ -557,6 +581,9 @@ impl Host {
         self.state
             .pids
             .retain(|id, _| self.sessions.contains_key(id));
+        self.bindings.retain(|id, _| self.sessions.contains_key(id));
+        self.forks.retain(|id, _| self.sessions.contains_key(id));
+        self.detected.retain(|id, _| self.sessions.contains_key(id));
         self.out.layout(&self.state)
     }
     fn open(
@@ -566,6 +593,7 @@ impl Host {
         program: Option<String>,
     ) -> Result<Launch> {
         let OpenSpec {
+            args,
             template,
             pane: p,
             direction: d,
@@ -604,6 +632,7 @@ impl Host {
         if let Some(name) = program {
             desktop::check_program(&name)?;
             ctx.program = Some(name);
+            ctx.args = args;
         }
         if p.is_none() {
             if let Some(label) = name.filter(|s| !s.trim().is_empty()) {
@@ -663,6 +692,7 @@ impl Host {
         use Command::*;
         let s = &mut self.state;
         match cmd {
+            ForkTerminal { id, pane, session } => return self.branch(id, pane, session),
             Create { request, spec } => {
                 let result = match self.open(spec, None, None) {
                     Ok(tab) => {
@@ -857,8 +887,10 @@ impl Host {
             TitleSignal { id, title } => {
                 // OSC titles are hints for display only. They never authorize
                 // a command, replace a user title or identify a process.
-                if self.sessions.contains_key(&id) {
-                    let name = self.detected.get(&id).map(String::as_str).or_else(|| {
+                if self.sessions.contains_key(&id)
+                    && !self.bindings.get(&id).is_some_and(native::Binding::live)
+                {
+                    let name = self.detected.get(&id).map(|p| p.name.as_str()).or_else(|| {
                         flowmux_core::detect_agent_name_from_signals(None, Some(&title))
                     });
                     let status = name.and_then(|_| {
@@ -937,6 +969,8 @@ fn main() -> Result<()> {
         out: Output(Arc::new(Mutex::new(sink))),
         events: tx.clone(),
         detected: HashMap::new(),
+        bindings: HashMap::new(),
+        forks: HashMap::new(),
     };
     if let Err(error) = host.restore() {
         eprintln!("Cannot restore the desktop layout: {error}");
@@ -959,9 +993,15 @@ fn main() -> Result<()> {
             Event::Stop => break,
             Event::Attach(client) => {
                 host.out.0.lock().unwrap().reconnect(client, &host.state)?;
-                for (id, name) in &host.detected {
-                    host.out
-                        .json(&serde_json::json!({"presence":id,"name":name,"process":true}))?;
+                host.refresh_agents()?;
+                for (id, proc) in &host.detected {
+                    if let Some(b) = host.bindings.get(id) {
+                        host.out.json(&b.event(*id))?;
+                    } else {
+                        host.out.json(
+                            &serde_json::json!({"presence":id,"name":proc.name,"process":true}),
+                        )?;
+                    }
                 }
             }
             Event::Detach => {
@@ -978,15 +1018,7 @@ fn main() -> Result<()> {
                 if host.state.pids.is_empty() {
                     continue;
                 }
-                let detected = activity::scan(&host.state.pids);
-                for id in host.state.pids.keys() {
-                    let new = detected.get(id);
-                    if host.detected.get(id) != new {
-                        host.out
-                            .json(&serde_json::json!({"presence":id,"name":new,"process":true}))?;
-                    }
-                }
-                host.detected = detected;
+                host.refresh_agents()?;
                 #[cfg(target_os = "linux")]
                 {
                     let mut changed = false;
@@ -1007,6 +1039,16 @@ fn main() -> Result<()> {
                     host.state.close(id);
                     host.publish()?
                 }
+            }
+            Event::Native {
+                peer,
+                packet,
+                reply,
+            } => {
+                let answer = host.cli_packet(peer,&packet).unwrap_or_else(|error| {
+                    serde_json::json!({"error":{"code":"invalid_argument","message":error.to_string()}})
+                });
+                let _ = reply.send(answer);
             }
             Event::Command(line) => {
                 if let Err(e) = serde_json::from_str(&line)

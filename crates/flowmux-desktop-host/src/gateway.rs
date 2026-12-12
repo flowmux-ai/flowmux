@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Terminal CLI ingress. Native events require OS peer identity, which the
+//! renderer and JavaScript net.Socket cannot provide. Keep the CLI connection
+//! open for the original flowmuxctl's multi-request hook transactions.
+use super::*;
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::{oneshot, Semaphore},
+    time::{timeout, Duration},
+};
+
+pub fn path(control: &str) -> String {
+    #[cfg(windows)]
+    return control.replacen(r"\pipe\flowmux-", r"\pipe\flowmux-origin-", 1);
+    #[cfg(unix)]
+    return PathBuf::from(control)
+        .with_file_name("origin")
+        .to_string_lossy()
+        .into_owned();
+}
+
+pub async fn listen(control: String, events: Events) -> Result<()> {
+    let endpoint = path(&control);
+    let limit = Arc::new(Semaphore::new(32));
+    #[cfg(unix)]
+    let listener = tokio::net::UnixListener::bind(&endpoint)?;
+    #[cfg(windows)]
+    let mut listener = tokio::net::windows::named_pipe::ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(&endpoint)?;
+    loop {
+        #[cfg(unix)]
+        let (stream, peer) = {
+            let stream = listener.accept().await?.0;
+            let Ok(cred) = stream.peer_cred() else {
+                continue;
+            };
+            // SAFETY: geteuid is a read-only process credential query.
+            if cred.uid() != unsafe { libc::geteuid() } {
+                continue;
+            }
+            let pid = cred
+                .pid()
+                .and_then(|p| u32::try_from(p).ok())
+                .unwrap_or_default();
+            (stream, pid)
+        };
+        #[cfg(windows)]
+        let (stream, peer) = {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+            let accepted = listener.connect().await;
+            let next = tokio::net::windows::named_pipe::ServerOptions::new()
+                .reject_remote_clients(true)
+                .create(&endpoint)?;
+            let pipe = std::mem::replace(&mut listener, next);
+            if let Err(error) = accepted {
+                if error.raw_os_error() == Some(232) {
+                    continue;
+                }
+                return Err(error.into());
+            }
+            let mut pid = 0;
+            // SAFETY: the connected local pipe owns the handle throughout the query.
+            if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+                continue;
+            }
+            (pipe, pid)
+        };
+        let Ok(permit) = limit.clone().try_acquire_owned() else {
+            continue;
+        };
+        let tx = events.clone();
+        let socket = control.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = timeout(Duration::from_secs(15), serve(stream, peer, tx, &socket)).await;
+        });
+    }
+}
+
+async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    peer: u32,
+    events: Events,
+    control: &str,
+) -> Result<()> {
+    let mut reader = tokio::io::BufReader::new(stream);
+    loop {
+        let mut line = String::new();
+        let n = (&mut reader).take(65536).read_line(&mut line).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        ensure!(line.ends_with('\n'), "Incomplete CLI request");
+        let packet: Value = serde_json::from_str(&line)?;
+        ensure!(packet["kind"] == "request", "Unexpected packet");
+        let id = packet["id"]
+            .as_u64()
+            .ok_or_else(|| anyhow!("No request identifier"))?;
+        let verb = packet["verb"].as_str().unwrap_or_default();
+        if matches!(
+            verb,
+            "agent_surface_current"
+                | "agent_surface_resolve"
+                | "agent_activity_update"
+                | "agent_lifecycle_update"
+                | "ping"
+                | "workspace_current"
+                | "workspace_tree"
+                | "workspace_list"
+                | "workspace_create"
+                | "workspace_focus"
+                | "surface_create"
+                | "pane_split"
+                | "pane_resize"
+                | "pane_focus"
+                | "surface_focus"
+        ) {
+            ensure!(peer > 0, "Missing peer identity");
+            #[cfg(windows)]
+            ensure!(
+                packet["token"].as_str()
+                    == Some(std::env::var("FLOWMUX_DESKTOP_CLI_TOKEN")?.as_str()),
+                "Missing profile capability"
+            );
+            let (reply, rx) = oneshot::channel();
+            daemon::send(
+                &events,
+                Event::Native {
+                    peer,
+                    packet,
+                    reply,
+                },
+            )
+            .await?;
+            let mut value = rx.await?;
+            value["kind"] = json!("response");
+            value["id"] = json!(id);
+            reader
+                .get_mut()
+                .write_all(format!("{value}\n").as_bytes())
+                .await?;
+        } else {
+            #[cfg(unix)]
+            let mut bridge = tokio::net::UnixStream::connect(control).await?;
+            #[cfg(windows)]
+            let mut bridge = tokio::net::windows::named_pipe::ClientOptions::new().open(control)?;
+            bridge.write_all(line.as_bytes()).await?;
+            let mut output = tokio::io::BufReader::new(bridge.take(4 * 1024 * 1024));
+            let mut response = Vec::new();
+            output.read_until(b'\n', &mut response).await?;
+            ensure!(response.ends_with(b"\n"), "Incomplete response");
+            reader.get_mut().write_all(&response).await?;
+        }
+        reader.get_mut().flush().await?;
+    }
+}
+
+// Layout commands use the same live PTYs with or without a frontend. Only
+// operations needing rendered content are forwarded to Electron.
+impl Host {
+    pub fn cli_packet(&mut self, peer: u32, q: &Value) -> Result<Value> {
+        let verb = q["verb"].as_str().unwrap_or_default();
+        if verb.starts_with("agent_") {
+            return self.native_packet(peer, q);
+        }
+        let workspace = || serde_json::from_value::<WorkspaceId>(q["workspace"].clone());
+        let pane = || serde_json::from_value::<PaneId>(q["pane"].clone());
+        let mut spec = OpenSpec {
+            background: true,
+            ..Default::default()
+        };
+        match verb {
+            "ping" => return Ok(json!({"pong":null})),
+            "workspace_tree" => return self.state.tree(),
+            "workspace_current" => {
+                return Ok(json!({"workspace_current":{"id":self.state.current}}))
+            }
+            "workspace_list" => {
+                return Ok(
+                    json!({"workspace_list":{"ids":self.state.spaces.iter().map(|w|w.id).collect::<Vec<_>>()}}),
+                )
+            }
+            "workspace_create" => {
+                spec.cwd = Some(serde_json::from_value(q["root"].clone())?);
+                spec.name = serde_json::from_value(q["name"].clone())?;
+                ensure!(
+                    spec.name
+                        .as_ref()
+                        .is_none_or(|name| name.chars().count() <= 256),
+                    "Invalid workspace name"
+                );
+                spec.team = q["team"] == true;
+                spec.background = q["background"] == true;
+                let ctx = self.open(spec, None, None)?;
+                return Ok(json!({"workspace_created":{"id":ctx.workspace}}));
+            }
+            "surface_create" => {
+                let workspace = workspace()?;
+                let space = self
+                    .state
+                    .spaces
+                    .iter()
+                    .find(|w| w.id == workspace && w.background.is_none())
+                    .ok_or_else(|| anyhow!("Unknown workspace"))?;
+                ensure!(q["shell"].is_null(), "Use the default shell");
+                spec.pane = Some(space.focus);
+                spec.cwd = serde_json::from_value(q["cwd"].clone())?;
+                let ctx = self.open(spec, None, None)?;
+                return Ok(json!({"surface_created":{"id":ctx.id,"pane":ctx.pane}}));
+            }
+            "pane_split" => {
+                spec.pane = Some(pane()?);
+                spec.direction = Some(serde_json::from_value(q["direction"].clone())?);
+                let ctx = self.open(spec, None, None)?;
+                return Ok(json!({"pane_split_done":{"new_pane":ctx.pane}}));
+            }
+            "workspace_focus" => self.command(Command::Select {
+                workspace: workspace()?,
+            })?,
+            "surface_focus" | "pane_focus" => {
+                let pane = pane()?;
+                let i = self.state.pane(pane)?;
+                let id = if verb == "surface_focus" {
+                    serde_json::from_value(q["surface"].clone())?
+                } else {
+                    self.state.spaces[i]
+                        .root
+                        .active_surface_id(pane)
+                        .ok_or_else(|| anyhow!("No active tab"))?
+                };
+                self.command(Command::SelectTab { pane, id })?
+            }
+            "pane_resize" => {
+                let pane = pane()?;
+                let i = self.state.pane(pane)?;
+                let parent = self.state.spaces[i]
+                    .root
+                    .parent_split_id(pane)
+                    .ok_or_else(|| anyhow!("No parent split"))?;
+                let ratio = serde_json::from_value(q["ratio"].clone())?;
+                ensure!(ratio > 0.0 && ratio < 1.0, "Invalid split ratio");
+                self.command(Command::Ratio {
+                    pane: parent,
+                    ratio,
+                })?
+            }
+            _ => anyhow::bail!("Unsupported CLI operation"),
+        }
+        Ok(json!({"ok":null}))
+    }
+}
+
+impl Layout {
+    fn tree(&self) -> Result<Value> {
+        use flowmux_core::SurfaceKind;
+        let mut spaces = vec![];
+        for w in &self.spaces {
+            let mut panes = vec![];
+            let mut cwd = None;
+            w.root.for_each_leaf(|pane| {
+                if let Some(PaneContent::Tabs { active, surfaces }) = w.root.find_leaf_content(pane)
+                {
+                    let tabs = surfaces
+                        .iter()
+                        .map(|t| {
+                            let kind = match &t.kind {
+                                SurfaceKind::Terminal { cwd: path, .. } => {
+                                    if cwd.is_none() {
+                                        cwd = path.clone()
+                                    }
+                                    "terminal"
+                                }
+                                SurfaceKind::Chat { cwd: path, .. } => {
+                                    cwd.get_or_insert_with(|| path.clone());
+                                    "chat"
+                                }
+                                SurfaceKind::Editor { workspace_root, .. } => {
+                                    cwd.get_or_insert_with(|| workspace_root.clone());
+                                    "editor"
+                                }
+                                SurfaceKind::Browser { .. } => "browser",
+                                SurfaceKind::SshTerminal { .. } => "ssh_terminal",
+                            };
+                            json!({"id":t.id,"title":t.title,"kind":kind,"active":active==t.id})
+                        })
+                        .collect::<Vec<_>>();
+                    panes.push(json!({"id":pane,"tabs":tabs}));
+                }
+            });
+            let root = cwd.unwrap_or(std::env::current_dir()?);
+            spaces.push(json!({"id":w.id,"name":w.name,"root":root,"location": {"type":if w.team{"team"}else{"local"},"root_dir":root},"panes":panes}));
+        }
+        Ok(json!({"tree":{"workspaces":spaces}}))
+    }
+}

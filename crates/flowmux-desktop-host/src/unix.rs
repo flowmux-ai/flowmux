@@ -58,7 +58,9 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
             c.arg("--").arg(dest);
             c
         } else {
-            Command::new(program)
+            let mut c = Command::new(program);
+            c.args(&ctx.args);
+            c
         }
     } else {
         let mut c = Command::new(&shell);

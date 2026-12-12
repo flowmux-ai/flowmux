@@ -114,6 +114,15 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
                 ));
             } else {
                 command.push_str(&format!(" & '{program}'"));
+                // Only native::fork_args can populate these arguments.
+                for arg in &ctx.args {
+                    ensure!(
+                        arg.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
+                        "Invalid provider argument"
+                    );
+                    command.push_str(&format!(" '{arg}'"));
+                }
             }
         }
         command.push('"');
