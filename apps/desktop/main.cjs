@@ -6,7 +6,7 @@ const { pathToFileURL } = require('node:url')
 protocol.registerSchemesAsPrivileged([
   { scheme: 'flowmux-doc', privileges: { standard: true, secure: true } },
 ])
-const { project, fileData, writeFile } = require('./project.cjs')
+const { project, imageData } = require('./project.cjs')
 const { profileHost } = require('./daemon.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
 const bench = process.argv.includes('--memory-test')
@@ -215,6 +215,7 @@ app.whenReady().then(async () => {
     firstLayout = true
   const urls = new Map()
   const pages = require('./browser.cjs')(post, settings)
+  const editors = require('./editor.cjs')(app.getPath('userData'), tabs, post, (m) => host?.send(m))
   const chat = require('./chat.cjs').chat(
     post,
     test ? require('./test/chat-fixture.cjs') : undefined,
@@ -237,6 +238,7 @@ app.whenReady().then(async () => {
   if (settings.layoutFile) process.env.FLOWMUX_DESKTOP_LAYOUT = settings.layoutFile
   else delete process.env.FLOWMUX_DESKTOP_LAYOUT
   win.once('closed', () => {
+    editors.stop()
     ctl.close()
     pages.prune(new Set())
     chat.prune(new Set())
@@ -244,11 +246,7 @@ app.whenReady().then(async () => {
   function collect(p) {
     if (p.kind === 'leaf') {
       for (const t of p.content.surfaces) {
-        const cwd =
-          t.kind.cwd ||
-          (t.kind.workspace_root ? path.dirname(t.kind.workspace_root) : null) ||
-          paths.get(t.id) ||
-          root
+        const cwd = t.kind.cwd || t.kind.workspace_root || paths.get(t.id) || root
         paths.set(t.id, cwd)
         tabs.set(t.id, t)
       }
@@ -319,6 +317,7 @@ app.whenReady().then(async () => {
       tabs.clear()
       for (const w of event.spaces) collect(w.root)
       for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
+      editors.prune()
       pages.prune(tabs)
       chat.prune(tabs)
       for (const id of attachments.keys()) if (!tabs.has(id)) attachments.delete(id)
@@ -361,6 +360,7 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('desktop:command', (e, m) => {
     if (!trusted(e) || !m) return
+    if (m.op === 'editor') return editors.handle(m)
     if (m.op === 'terminalResult')
       return ctl.complete({ created: m.request, text: m.text, failure: m.failure })
     if (m.op === 'notify') {
@@ -551,9 +551,8 @@ app.whenReady().then(async () => {
       return
     }
     if (q.op === 'stopChat') return chat.stop(q.id)
-    if (q.op === 'read' && tab.kind.type === 'editor') return fileData(tab.kind.workspace_root)
-    if (q.op === 'save' && tab.kind.type === 'editor')
-      return writeFile(tab.kind.workspace_root, q.content, q.version)
+    if (q.op === 'image' && tab.kind.type === 'editor')
+      return imageData(tab.kind.session.active_file)
     return project(paths.get(q.id), q)
   })
   win.on('close', (e) => {
