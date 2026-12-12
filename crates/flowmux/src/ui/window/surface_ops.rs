@@ -626,6 +626,10 @@ impl WindowController {
                 .pane_for_surface(surface)
                 .unwrap();
             wait_for("active detached window", || window.is_active()).await;
+            // GTK on macOS makes the new window key again on its first buffer swap.
+            // Let that presentation finish before switching focus back to the main window.
+            #[cfg(target_os = "macos")]
+            super::macos_smoke::wait_for_paint(&window).await;
             assert!(self.is_source_focused(Some(detached), Some(surface)));
             assert!(self.is_agent_surface_visible(surface));
             assert!(!self.is_source_focused(Some(detached), Some(SurfaceId::new())));
