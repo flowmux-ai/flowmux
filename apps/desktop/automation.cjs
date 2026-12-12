@@ -160,9 +160,17 @@ function matches(state, q, target) {
       return el.matches(':invalid,[aria-invalid=true]')
   }
 }
+function downloadId(condition) {
+  if (!Object.hasOwn(condition ?? {}, 'DownloadComplete')) return null
+  const id = condition.DownloadComplete?.id
+  if (Object.keys(condition).length !== 1 || !Number.isSafeInteger(id) || id < 1)
+    throw Error('Expected a positive download ID')
+  return id
+}
 async function waitFor(ctx) {
   const { tabs, id, valid, query: q } = ctx
   let script
+  const download = downloadId(q.condition)
   if (
     !Number.isSafeInteger(q.timeout_ms) ||
     !Number.isSafeInteger(q.poll_ms) ||
@@ -174,7 +182,9 @@ async function waitFor(ctx) {
   do {
     if (!valid()) throw Error('Browser target changed')
     const wc = tabs.get(id)?.view.webContents
-    if (wc?.getURL()) {
+    if (download != null) {
+      if (tabs.get(id)?.downloads.complete(download)) return bool(true)
+    } else if (wc?.getURL()) {
       try {
         script ??= probe(tabs.get(id), q.condition)
         const result = await run(wc, script)
@@ -526,6 +536,8 @@ async function dispatch(ctx) {
   if (!valid() || !tab) throw Error('No such live browser tab')
   const wc = tab.view.webContents
   const action = q.verb.slice(8)
+  if (action === 'download')
+    return value(JSON.stringify(await tab.downloads.control(q.action, valid)))
   if (action === 'title') return value(wc.getTitle())
   if (action === 'url') return value(wc.getURL() || 'about:blank')
   if (['navigate', 'back', 'forward', 'reload'].includes(action)) {
@@ -664,7 +676,7 @@ async function prepareOutcome(tab, receipt) {
   )
     throw Error('Invalid outcome timeout')
   const condition = receipt.condition
-  if (condition == null) return
+  if (condition == null || downloadId(condition) != null) return
   // Validate before dispatch. A change expectation needs its original value
   // here, before the page can react synchronously to an action.
   const script = probe(tab, condition)
@@ -729,6 +741,7 @@ async function remote(ctx) {
       'is_checked',
       'screenshot',
     ].includes(action) ||
+    (action === 'download' && q.action?.op === 'list') ||
     (action === 'media' && q.action?.op === 'status')
   const revision = c.revision,
     owner = c.id
