@@ -1361,6 +1361,16 @@ impl PaneRegistry {
                 }
             }
         }
+        // GTK 4.22 can retain a focused child in its old window after a move.
+        // Release focus while the old widget hierarchy is still intact.
+        if let Some(root) = content.root() {
+            if root
+                .focus()
+                .is_some_and(|focus| focus == content || focus.is_ancestor(&content))
+            {
+                root.set_focus(gtk::Widget::NONE);
+            }
+        }
         stack.remove(&content);
         self.surface_tab_labels.remove(&surface);
         self.surface_workspace.remove(&surface);
