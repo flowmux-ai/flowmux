@@ -80,6 +80,20 @@ pub(super) struct Load {
 
 #[derive(Subcommand, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+pub(super) enum DialogAction {
+    Status,
+    Accept {
+        id: String,
+        #[arg(long)]
+        text: Option<String>,
+    },
+    Dismiss {
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
 pub(super) enum DownloadAction {
     List,
     Cancel {
@@ -120,6 +134,12 @@ pub(super) enum Op {
     /// Inspect the active browser backend, task, recent events and input readiness.
     Diagnose {
         pane: String,
+    },
+    /// Inspect or respond to an alert, confirmation or prompt in this tab.
+    Dialog {
+        pane: String,
+        #[command(subcommand)]
+        action: DialogAction,
     },
     /// Inspect downloads, cancel one, or choose this tab's download directory.
     Download {
@@ -639,6 +659,23 @@ mod tests {
         assert_eq!(p["request"]["options"]["dense"], true);
         assert_eq!(p["request"]["pane"], "B");
         assert!(packet(&["--surface", "A", "open", "https://test.local"]).is_err());
+    }
+    #[test]
+    fn page_dialog_commands_match_flowmuxctl() {
+        assert_eq!(
+            packet(&["dialog", "pane:B", "status"]).unwrap(),
+            json!({"verb":"browser_dialog","pane":"B","action":{"op":"status"}})
+        );
+        assert_eq!(
+            packet(&["dialog", "B", "accept", "uuid", "--text", "안녕"]).unwrap()["action"],
+            json!({"op":"accept","id":"uuid","text":"안녕"})
+        );
+        assert_eq!(
+            packet(&["dialog", "B", "accept", "uuid"]).unwrap()["action"]["text"],
+            Value::Null
+        );
+        assert!(packet(&["dialog", "B", "dismiss", "uuid", "--text", "x"]).is_err());
+        assert!(packet(&["dialog", "B", "dismiss"]).is_err());
     }
     #[test]
     fn download_commands_match_flowmuxctl() {

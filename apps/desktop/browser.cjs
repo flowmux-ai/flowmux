@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { randomUUID } = require('node:crypto')
+const { PageDialogs } = require('./page-dialogs.cjs')
+const dialogPreload = require.resolve('./dialog-preload.cjs')
 const BrowserTask = require('./browser-task.cjs')
 const downloads = require('./downloads.cjs')
 const { app, WebContentsView, session, shell, screen } = require('electron')
@@ -18,6 +20,7 @@ module.exports = function browsers(post, settings, send) {
     clearTimeout(tab.pending)
     clearTimeout(tab.titleTimer)
     tab.control.revision++
+    tab.dialogs.close()
     tab.downloads.close()
     if (tab.parent && !tab.parent.isDestroyed()) tab.parent.contentView.removeChildView(tab.view)
     // window.close() destroys the native child before the layout removes its tab.
@@ -56,6 +59,7 @@ module.exports = function browsers(post, settings, send) {
             contextIsolation: true,
             nodeIntegration: false,
             session: wc.session,
+            preload: dialogPreload,
           },
         },
         createWindow(options) {
@@ -170,6 +174,7 @@ module.exports = function browsers(post, settings, send) {
           contextIsolation: true,
           nodeIntegration: false,
           session: ses,
+          preload: dialogPreload,
         },
       })
       const wc = view.webContents
@@ -244,6 +249,11 @@ module.exports = function browsers(post, settings, send) {
         post({ browser: id, matches: 0, ordinal: 0, zoom: tab.zoom })
       })
       tabs.set(id, tab)
+      tab.dialogs = new PageDialogs(wc, (dialog) => {
+        if (tabs.get(id) !== tab) return
+        if (dialog) tab.control.record('dialog', tab.generation)
+        post({ browser: id, pageDialog: dialog })
+      })
       popups(tab, id)
       const changed = () => {
         if (tabs.get(id) !== tab || wc.isDestroyed()) return
@@ -303,6 +313,11 @@ module.exports = function browsers(post, settings, send) {
     if (q.action === 'task') {
       if (win === tab.parent && !tab.covered) tab.control.user(q.task, q.revision, q.command)
       return
+    }
+    if (q.action === 'answerDialog') {
+      // A child may ask a question before it ever receives its first bounds.
+      if (!win || (tab.parent && win !== tab.parent)) throw Error('Browser target changed')
+      return tab.dialogs.control(q.answer)
     }
     if (q.action === 'download') return tab.downloads.act(q.command, q.download)
     if (q.action === 'bookmarks') return settings.bookmarks()

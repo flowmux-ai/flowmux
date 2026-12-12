@@ -10,7 +10,7 @@ module.exports = async (win, paths, post, state, connection) => {
     await wc.executeJavaScript('document.fonts.ready.then(()=>true)')
     await delay(580)
     dimensions[label] =
-      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen','.project-panel','.editor:not([style*="none"])','.review-notes','.opt-fields','.opt-header','.key-list','.option-modal','.option-modal .option-modal','.compose','.flow-strip','.md-actions','.web-pane form','.blank-page img','.page-still','.bookmark-entry','.download-row','.download-file','.download-list','.chat-approval'].map(selector=>{
+      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen','.project-panel','.editor:not([style*="none"])','.review-notes','.opt-fields','.opt-header','.key-list','.option-modal','.option-modal .option-modal','.compose','.flow-strip','.md-actions','.web-pane form','.blank-page img','.page-still','.bookmark-entry','.download-row','.download-file','.download-list','.chat-approval','.page-dialog h2','.page-dialog p','.page-dialog input','.page-dialog .actions','.page-dialog button','.page-dialog button[type=submit]','.browser-task-bar','.browser-detail','.browser-result','.pane:has(.web-pane) .tab.is-active'].map(selector=>{
       const r=document.querySelector(selector)?.getBoundingClientRect()
       return r?[selector,...[r.x,r.y,r.width,r.height].map(Math.round)]:null
     }).filter(Boolean)`)
@@ -47,8 +47,15 @@ module.exports = async (win, paths, post, state, connection) => {
   await js("window.addEventListener('error',e=>console.error(e.error?.stack||e.message))")
   await count('.xterm', 1)
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
-  if (process.env.FLOWMUX_TEST_BROWSER)
-    return require('./browser-ui.cjs')({ win, state, connection, js, count, capture, context })
+  if (process.env.FLOWMUX_TEST_BROWSER) {
+    await require('./browser-ui.cjs')({ win, state, connection, js, count, capture, context })
+    if (process.env.FLOWMUX_CAPTURE)
+      require('node:fs').writeFileSync(
+        require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'browser-scenes.json'),
+        JSON.stringify(dimensions, null, 2),
+      )
+    return
+  }
   if (process.env.FLOWMUX_TEST_NATIVE)
     return require('./native-ui.cjs')({ js, wait, count, context, capture, click, connection })
   if (process.env.FLOWMUX_TEST_FEATURES) {

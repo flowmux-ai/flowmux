@@ -39,6 +39,10 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
       return
     }
     res.writeHead(200, { 'Content-Type': 'text/html;charset=utf-8' })
+    if (req.url === '/during-load')
+      return res.end(
+        '<!doctype html><title>Ready</title><body><script>document.body.textContent=confirm("Continue loading?")?"Accepted":"Dismissed"</script></body>',
+      )
     res.end(html(req.url === '/a' ? 'A' : req.url === '/popup' ? 'Report' : 'B'))
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -78,6 +82,8 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
         }),
         /Run inside a Flowmux terminal/,
       )
+    if (process.env.FLOWMUX_TEST_DIALOG)
+      return await require('./dialog-ui.cjs')({ win, js, count, capture, base, open, cmd, p })
     const snap = JSON.parse(
       await cmd(
         'snapshot',

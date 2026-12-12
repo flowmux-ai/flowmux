@@ -4,20 +4,23 @@
 // Chromium world and is replaced on each snapshot.
 const { setTimeout: delay } = require('node:timers/promises')
 const { randomUUID } = require('node:crypto')
+const { DialogPending, whileReady } = require('./page-dialogs.cjs')
 const world = 1101
 let serial = 0
 const value = (text) => ({ browser_result: { value: String(text) } })
 const bool = (value) => ({ browser_bool_result: { value } })
 const takeRef = (ref) => String(ref).replace(/^@/, '')
 async function run(wc, code) {
-  const result = await wc.executeJavaScriptInIsolatedWorld(world, [
-    {
-      code:
-        '(async()=>{try{return {ok:await (' +
-        code +
-        '\n)}}catch(e){return {failure:String(e.message||e)}}})()',
-    },
-  ])
+  const result = await whileReady(wc, () =>
+    wc.executeJavaScriptInIsolatedWorld(world, [
+      {
+        code:
+          '(async()=>{try{return {ok:await (' +
+          code +
+          '\n)}}catch(e){return {failure:String(e.message||e)}}})()',
+      },
+    ]),
+  )
   if (!result || result.failure)
     throw Error(result?.failure || 'Page changed during browser action')
   return result.ok
@@ -223,7 +226,7 @@ async function waitFor(ctx) {
           return bool(true)
         }
       } catch (e) {
-        if (wc.isDestroyed() || !wc.isLoadingMainFrame()) throw e
+        if (e instanceof DialogPending || wc.isDestroyed() || !wc.isLoadingMainFrame()) throw e
       }
     }
     const left = deadline - performance.now()
@@ -343,6 +346,7 @@ async function form(ctx, tab, guard) {
   for (const t of tasks) {
     const target = t.target
     if (
+      tab.dialogs?.current ||
       performance.now() >= deadline ||
       !ctx.valid() ||
       wc.isDestroyed() ||
@@ -364,7 +368,8 @@ async function form(ctx, tab, guard) {
         validation,
       })
     } catch (e) {
-      rows.push({ target, status: 'failed', error: e.message })
+      if (e instanceof DialogPending) rows.push({ target, status: 'dialog_pending' })
+      else rows.push({ target, status: 'failed', error: e.message })
     }
   }
   return value(JSON.stringify({ fields: rows, submit_command_sent: false, automatic_retry: false }))
@@ -397,6 +402,7 @@ async function navigate(ctx, tab) {
       wc.off('did-navigate-in-page', within)
       wc.off('did-fail-load', failed)
       wc.off('destroyed', closed)
+      tab.dialogs?.waiters.delete(dialog)
       resolve(reason)
     }
     const completed = () => finish(null)
@@ -410,6 +416,8 @@ async function navigate(ctx, tab) {
       if (main) finish('load_failed')
     }
     const closed = () => finish('closed')
+    const dialog = () => finish('dialog')
+    tab.dialogs?.waiters.add(dialog)
     const timer = setTimeout(() => finish('timeout'), Math.min(120000, q.timeout_ms))
     wc.once('did-finish-load', completed)
     wc.on('did-navigate-in-page', within)
@@ -429,6 +437,7 @@ async function navigate(ctx, tab) {
       moved,
       loaded: outcome === null,
       reason: outcome,
+      dialog_pending: !!tab.dialogs?.current,
       url: wc.getURL(),
       title: wc.getTitle(),
       ready_state: outcome ? null : 'complete',
@@ -562,10 +571,12 @@ async function dispatch(ctx) {
   if (!valid() || !tab) throw Error('No such live browser tab')
   const wc = tab.view.webContents
   const action = q.verb.slice(8)
+  if (action === 'dialog') return value(JSON.stringify(tab.dialogs.control(q.action)))
   if (action === 'download')
     return value(JSON.stringify(await tab.downloads.control(q.action, valid)))
   if (action === 'title') return value(wc.getTitle())
   if (action === 'url') return value(wc.getURL() || 'about:blank')
+  if (tab.dialogs?.current) throw new DialogPending()
   if (['navigate', 'back', 'forward', 'reload'].includes(action)) {
     const loading = call(tab.parent, { id, action, url: q.url })
     if (loading) loading.catch(() => {})
@@ -612,7 +623,18 @@ async function dispatch(ctx) {
     const visible = () => ctx.active && tab.view.getVisible() && !tab.covered
     if (plan.finish && !visible()) throw Error('Show the browser tab before native input')
     if (plan.finish) hold()
-    const result = await run(wc, plan.code)
+    let result
+    try {
+      result = await run(wc, plan.code)
+    } catch (e) {
+      // Editing may synchronously show a dialog from an input/change listener.
+      if (
+        e instanceof DialogPending &&
+        ['fill', 'select', 'check', 'uncheck', 'focus', 'blur'].includes(action)
+      )
+        return 'browser_ok'
+      throw e
+    }
     if (snapshot) {
       guard()
       const doc = JSON.parse(result)
@@ -628,7 +650,7 @@ async function dispatch(ctx) {
       try {
         guard()
         if (!visible()) throw Error('Browser tab is no longer visible')
-        if (action === 'type') await wc.insertText(q.text)
+        if (action === 'type') await whileReady(wc, () => wc.insertText(q.text))
         else if (action === 'press') await keypress(wc, plan)
         else
           pointer(
@@ -641,6 +663,9 @@ async function dispatch(ctx) {
           )
         checked(await run(wc, plan.finish))
       } catch (e) {
+        // The input was delivered. Page JavaScript cannot finish while its
+        // dialog is up, so report the interruption and never replay input.
+        if (e instanceof DialogPending) return 'browser_ok'
         if (!wc.isDestroyed() && tab.generation === generation)
           await run(wc, plan.cancel || plan.finish).catch(() => {})
         throw e
@@ -654,13 +679,18 @@ async function dispatch(ctx) {
 }
 function diagnose(tab, active) {
   const visible = tab.view.getVisible() && !tab.covered
-  const ready = active && visible
+  const pending = !!tab.dialogs?.current
+  const ready = active && visible && !pending
   const input = {
     supported: true,
     environment_ready: ready,
     requires_visible_active_tab: true,
-    reason: ready ? null : active ? 'tab_not_visible' : 'inactive_tab',
-    next_action: ready ? null : 'Show the target workspace and browser tab before native input',
+    reason: pending ? 'dialog_pending' : ready ? null : active ? 'tab_not_visible' : 'inactive_tab',
+    next_action: pending
+      ? 'Inspect and answer the pending browser dialog'
+      : ready
+        ? null
+        : 'Show the target workspace and browser tab before native input',
   }
   const c = tab.control
   return {
@@ -669,8 +699,8 @@ function diagnose(tab, active) {
     surface_id: c.surface,
     active,
     visible,
-    navigation_enabled: true,
-    pending_dialog: null,
+    navigation_enabled: !pending,
+    pending_dialog: pending,
     native_input_supported: true,
     native_input: {
       ...input,
@@ -730,6 +760,7 @@ function card(action, status, result) {
       'Input may have completed. Inspect the page before retrying.',
     ],
     input_delivered: ['Input delivered', 'No business outcome was verified.'],
+    dialog_pending: ['Waiting for dialog', 'Inspect the page dialog or take control.'],
     popup_created: ['Popup created', 'A new browser tab opened in this pane.'],
     download_started: ['Download started', 'Waiting for the file to finish.'],
     action_returned: ['Action returned', 'No business outcome was verified.'],
@@ -773,6 +804,7 @@ async function remote(ctx) {
       'is_checked',
       'screenshot',
     ].includes(action) ||
+    (action === 'dialog' && q.action?.op === 'status') ||
     (action === 'download' && q.action?.op === 'list') ||
     (action === 'media' && q.action?.op === 'status')
   const revision = c.revision,
@@ -811,7 +843,7 @@ async function remote(ctx) {
         throw e
       }
     }
-    if (receipt?.condition && !error) {
+    if (receipt?.condition && !error && !tab.dialogs?.current) {
       try {
         const waited = await waitFor({
           ...ctx,
@@ -827,19 +859,21 @@ async function remote(ctx) {
     release?.()
   }
   const events = c.events.filter((e) => e.sequence > sequence)
-  const status = !observed()
-    ? 'control_changed'
-    : error || outcome_error || outcome_met === false
-      ? 'outcome_unknown'
-      : outcome_met
-        ? 'outcome_confirmed'
-        : events.some((e) => e.kind === 'download')
-          ? 'download_started'
-          : events.some((e) => e.kind === 'popup')
-            ? 'popup_created'
-            : readOnly
-              ? 'action_returned'
-              : 'input_delivered'
+  const status = tab.dialogs?.current
+    ? 'dialog_pending'
+    : !observed()
+      ? 'control_changed'
+      : error || outcome_error || outcome_met === false
+        ? 'outcome_unknown'
+        : outcome_met
+          ? 'outcome_confirmed'
+          : events.some((e) => e.kind === 'download')
+            ? 'download_started'
+            : events.some((e) => e.kind === 'popup')
+              ? 'popup_created'
+              : readOnly
+                ? 'action_returned'
+                : 'input_delivered'
   const original = result?.browser_result?.value ?? result?.browser_bool_result?.value ?? null
   if (owner && owner === c.id) {
     if (receipt || (!readOnly && !snapshot)) c.result(card(action, status, original))
