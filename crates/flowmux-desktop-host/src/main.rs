@@ -178,6 +178,7 @@ impl Space {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct OpenSpec {
+    template: bool,
     pane: Option<PaneId>,
     direction: Option<SplitDirection>,
     cwd: Option<PathBuf>,
@@ -202,6 +203,8 @@ enum Command {
         cwd: PathBuf,
     },
     Launch {
+        #[serde(default)]
+        template: bool,
         #[serde(default)]
         team: bool,
         pane: Option<PaneId>,
@@ -540,6 +543,7 @@ impl Host {
         program: Option<String>,
     ) -> Result<Launch> {
         let OpenSpec {
+            template,
             pane: p,
             direction: d,
             cwd,
@@ -587,6 +591,35 @@ impl Host {
             next.current = self.state.current;
         }
         ctx.shell = self.shell.clone();
+        let mut tests = None;
+        if template {
+            ensure!(
+                p.is_none() && ctx.program.is_none(),
+                "Expected a new terminal workspace"
+            );
+            let space = next.spaces.last_mut().unwrap();
+            space.name = "Agent + tests + browser".into();
+            space.root.rename_surface(ctx.pane, ctx.id, "agent".into());
+            let browser = PaneSurface::browser("browser", "about:blank".into());
+            let content = PaneContent::Tabs {
+                active: browser.id,
+                surfaces: vec![browser],
+            };
+            space
+                .root
+                .split_leaf(ctx.pane, SplitDirection::Vertical, 0.5, content)
+                .ok_or_else(|| anyhow!("Invalid template pane"))?;
+            let mut cmd = next.add(Some(ctx.pane), Some(SplitDirection::Horizontal))?;
+            next.spaces
+                .last_mut()
+                .unwrap()
+                .root
+                .rename_surface(cmd.pane, cmd.id, "tests".into());
+            cmd.shell = ctx.shell.clone();
+            let process = platform::spawn(&cmd)?;
+            next.pids.insert(cmd.id, process.pid);
+            tests = Some((cmd.id, process));
+        }
         let child = platform::spawn(&ctx)?;
         next.pids.insert(ctx.id, child.pid);
         self.state = next;
@@ -595,6 +628,12 @@ impl Host {
             ctx.id,
             child.attach(ctx.id, self.out.clone(), self.events.clone()),
         );
+        if let Some((id, process)) = tests {
+            self.sessions.insert(
+                id,
+                process.attach(id, self.out.clone(), self.events.clone()),
+            );
+        }
         Ok(ctx)
     }
     fn command(&mut self, cmd: Command) -> Result<()> {
@@ -623,6 +662,7 @@ impl Host {
                 return self.open(OpenSpec::default(), workspace, None).map(drop)
             }
             Launch {
+                template,
                 pane,
                 workspace,
                 cwd,
@@ -632,6 +672,7 @@ impl Host {
                 return self
                     .open(
                         OpenSpec {
+                            template,
                             pane,
                             cwd,
                             team,
