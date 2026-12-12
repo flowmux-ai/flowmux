@@ -11,6 +11,9 @@ use gtk::{glib, graphene};
 /// GTK's autohide grab can consume the first press outside the popup.
 pub fn set_menu_popover(button: &gtk::MenuButton, popover: &gtk::Popover) {
     keep_outside_presses(popover, true);
+    // GDK macOS can thaw a reused popup surface twice when the menu reopens.
+    #[cfg(target_os = "macos")]
+    popover.connect_closed(gtk::prelude::WidgetExt::unrealize);
     button.set_popover(Some(popover));
     button.connect_unmap(|button| button.popdown());
     let weak = button.downgrade();
@@ -560,6 +563,11 @@ pub(crate) async fn menu_toggle_smoke() {
         // native popup finish unmapping before opening its surface again.
         gtk::glib::timeout_future(Duration::from_millis(50)).await;
         assert!(!menu.is_active());
+        #[cfg(target_os = "macos")]
+        assert!(
+            !popover.is_realized(),
+            "closed menu retained its native surface"
+        );
         assert_eq!(opens.get(), expected, "closing must not reopen the popup");
     }
     // Unmap/remap must detach and install exactly one window controller.

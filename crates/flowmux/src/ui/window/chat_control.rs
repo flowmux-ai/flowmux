@@ -318,6 +318,7 @@ mod tests {
             text("n:0", "Done", true),
             permission.clone(),
             Record::Finished {
+                verifications: Vec::new(),
                 status: "Completed".into(),
                 detail: None,
                 elapsed: 1,

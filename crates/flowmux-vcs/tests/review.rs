@@ -743,12 +743,21 @@ fn current_checkout_combines_git_states_and_refreshes_after_commit() {
     git(root, &["switch", "-c", "feature"]);
     std::fs::write(root.join("already-committed.txt"), "committed\n").unwrap();
     commit(root);
+    let head = flowmux_vcs::review::checkout_revision(root).unwrap();
+    assert_eq!(
+        Some(&head),
+        load(root, Scope::WorkingTree).unwrap().base.as_ref()
+    );
     std::fs::write(root.join("staged.txt"), "staged only\n").unwrap();
     std::fs::write(root.join("both.txt"), "intermediate\n").unwrap();
     git(root, &["add", "staged.txt", "both.txt"]);
     std::fs::write(root.join("both.txt"), "final contents\n").unwrap();
     std::fs::write(root.join("unstaged.txt"), "unstaged only\n").unwrap();
     std::fs::write(root.join("new.txt"), "new file\n").unwrap();
+    assert_eq!(
+        flowmux_vcs::review::checkout_revision(root).unwrap(),
+        format!("{head} (dirty)")
+    );
     let current = load(root, Scope::WorkingTree).unwrap();
     assert_eq!(
         current.files.iter().map(|f| f.label()).collect::<Vec<_>>(),

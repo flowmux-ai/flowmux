@@ -447,6 +447,7 @@ async fn run(
                     let first = state.first_message.take();
                     let spent = state.spent.take();
                     state.started.take().map(|start| Record::Finished {
+                        verifications: Vec::new(),
                         status: status.to_owned(), detail, elapsed: start.elapsed().as_secs(),
                         checkpoint, start: first, spent,
                     })
@@ -577,6 +578,7 @@ async fn run(
     if let Some(started) = state.started.take() {
         let status = "Interrupted".to_owned();
         let record = Record::Finished {
+            verifications: Vec::new(),
             status: status.clone(),
             detail: None,
             elapsed: started.elapsed().as_secs(),

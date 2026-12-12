@@ -20,6 +20,7 @@ mod media;
 mod selection;
 mod tex;
 mod undo;
+mod verification;
 mod viewer;
 
 type OpenFile = dyn Fn(&str, Option<u32>);
@@ -53,6 +54,9 @@ struct View {
     root: gtk::Box,
     /// Relative media paths in answers resolve against the chat's working directory.
     base: std::path::PathBuf,
+    history_id: flowmux_core::SurfaceId,
+    completed: Cell<usize>,
+    checks: RefCell<HashMap<usize, Rc<verification::Panel>>>,
     outline: gtk::MenuButton,
     history: gtk::Box,
     scroller: gtk::ScrolledWindow,
@@ -653,7 +657,7 @@ fn set_title(expander: &gtk::Expander, title: &str) {
 }
 
 impl Transcript {
-    pub fn new(base: std::path::PathBuf) -> Self {
+    pub fn new(base: std::path::PathBuf, history_id: flowmux_core::SurfaceId) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.set_vexpand(true);
         let history = gtk::Box::new(gtk::Orientation::Vertical, 16);
@@ -792,6 +796,9 @@ impl Transcript {
         let view = Rc::new(View {
             root: root.clone(),
             base,
+            history_id,
+            completed: Cell::new(0),
+            checks: RefCell::default(),
             outline: outline.clone(),
             history,
             scroller,
@@ -1184,11 +1191,18 @@ impl Transcript {
         records: Vec<Record>,
         running: Option<u64>,
         skipped: usize,
+        skipped_completed: usize,
         skipped_spent: Option<(u64, u64, Option<f64>)>,
     ) {
         self.view.skipped.set(skipped);
+        self.view.completed.set(skipped_completed);
         self.view.skipped_spent.set(skipped_spent);
         self.rebuild(records, running);
+        let loaded = skipped_completed..self.view.completed.get();
+        self.view
+            .checks
+            .borrow_mut()
+            .retain(|index, panel| loaded.contains(index) || panel.running());
         self.view
             .older
             .set_visible(self.view.first.get() > 0 || skipped > 0);
@@ -1413,7 +1427,7 @@ impl Transcript {
     /// has run, when it is still running.
     #[cfg(test)]
     pub fn replay(&self, records: Vec<Record>, running: Option<u64>) {
-        self.replay_tail(records, running, 0, None);
+        self.replay_tail(records, running, 0, 0, None);
     }
 
     fn rebuild(&self, records: Vec<Record>, running: Option<u64>) {
@@ -1493,12 +1507,13 @@ impl Transcript {
                     detail,
                     elapsed,
                     spent,
+                    verifications,
                     ..
                 } if active => {
                     if let Some(spent) = spent {
                         self.spent(spent.input, spent.output, spent.cost);
                     }
-                    self.finish(&status, detail.as_deref(), elapsed);
+                    self.finish_with_checks(&status, detail.as_deref(), elapsed, verifications);
                     active = false;
                 }
                 _ => {}
@@ -2216,6 +2231,16 @@ impl Transcript {
     }
 
     pub fn finish(&self, status: &str, detail: Option<&str>, elapsed: u64) {
+        self.finish_with_checks(status, detail, elapsed, Vec::new());
+    }
+
+    fn finish_with_checks(
+        &self,
+        status: &str,
+        detail: Option<&str>,
+        elapsed: u64,
+        checks: Vec<flowmux_state::chat_history::Verification>,
+    ) {
         let mut turns = self.view.turns.borrow_mut();
         let index = turns.len().saturating_sub(1);
         let Some(turn) = turns.last_mut() else {
@@ -2296,6 +2321,21 @@ impl Transcript {
             answer.root.append(&copy);
         }
         turn.summarize(&self.view.open_file.borrow(), &self.view.base);
+        if status == "Completed" {
+            let completed = self.view.completed.get();
+            self.view.completed.set(completed + 1);
+            if !turn.own {
+                let mut panels = self.view.checks.borrow_mut();
+                let panel = panels.entry(completed).or_insert_with(|| {
+                    verification::Panel::new(&self.view.base, self.view.history_id, completed)
+                });
+                if let Some(parent) = panel.root.parent().and_downcast::<gtk::Box>() {
+                    parent.remove(&panel.root);
+                }
+                panel.restore(checks, false);
+                turn.result.append(&panel.root);
+            }
+        }
         if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
             turn.result.append(&text_label(detail));
         }
@@ -2408,7 +2448,7 @@ impl Turn {
                 .as_ref()
                 .filter(|_| !row.work.read || row.work.failed)
             {
-                checks.push((check, row.work.failed));
+                checks.push((check, row));
             }
         }
         if !changes.is_empty() {
@@ -2525,19 +2565,31 @@ impl Turn {
             self.summary.append(&heading);
         }
         if !checks.is_empty() {
-            checks.sort_unstable();
-            let failures = checks.iter().filter(|(_, failed)| *failed).count();
+            let failures = checks.iter().filter(|(_, row)| row.work.failed).count();
             let title = if failures > 0 {
-                format!("Checks · {} · {failures} failed", checks.len())
+                format!("Agent commands · {} · {failures} failed", checks.len())
             } else {
-                format!("Checks · {}", checks.len())
+                format!("Agent commands · {}", checks.len())
             };
             let heading = expander(&title);
             let list = gtk::Box::new(gtk::Orientation::Vertical, 5);
-            for (check, failed) in checks {
-                let check = text_label(&format!("{} {check}", if failed { "✕" } else { "✓" }));
-                check.add_css_class(if failed { "error" } else { "dim-label" });
-                list.append(&check);
+            for (check, source) in checks {
+                let row = gtk::Expander::new(None);
+                let title = text_label(check);
+                title.set_hexpand(true);
+                row.set_label_widget(Some(&title));
+                if source.work.failed {
+                    row.add_css_class("error");
+                }
+                let detail = source.detail.downgrade();
+                row.connect_expanded_notify(move |row| {
+                    if row.is_expanded() && row.child().is_none() {
+                        if let Some(label) = detail.upgrade() {
+                            row.set_child(Some(&verification::log(&label.text())));
+                        }
+                    }
+                });
+                list.append(&row);
             }
             heading.set_child(Some(&list));
             self.summary.append(&heading);
@@ -3832,7 +3884,7 @@ mod tests {
     #[gtk::test]
     fn a_tail_counts_the_turns_left_out_and_asks_for_them() {
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         let begin = |prompt: &str| Record::Begin {
             prompt: prompt.into(),
             images: Vec::new(),
@@ -3841,6 +3893,7 @@ mod tests {
             own: false,
         };
         let finished = || Record::Finished {
+            verifications: Vec::new(),
             status: "Completed".into(),
             detail: None,
             elapsed: 1,
@@ -3855,6 +3908,7 @@ mod tests {
         transcript.replay_tail(
             vec![begin("third"), finished(), begin("fourth"), finished()],
             None,
+            2,
             2,
             Some((100, 10, None)),
         );
@@ -3906,7 +3960,7 @@ mod tests {
             }
         }
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         let long = "text ".repeat(40);
         transcript.begin(Message {
             text: long.clone(),
@@ -3952,7 +4006,7 @@ mod tests {
     #[gtk::test]
     fn transcript_reflows_long_rows_instead_of_widening() {
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         transcript.begin(Message {
             text: "word ".repeat(200),
             ..Message::default()
@@ -4020,7 +4074,7 @@ mod tests {
     #[gtk::test]
     fn showing_the_latest_follows_the_conversation_again() {
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         transcript.begin(Message::default());
         transcript.finish("Completed", None, 1);
         // A reader scrolled up is told of a new message and stays in place.
@@ -4051,7 +4105,7 @@ mod tests {
             }
         }
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         transcript.begin(Message::default());
         let long = format!(
             "{}```yaml\n{}```",
@@ -4108,7 +4162,7 @@ mod tests {
             false
         }
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         let stack = gtk::Stack::new();
         stack.add_named(&transcript.root, Some("chat"));
         stack.add_named(&gtk::Label::new(Some("other tab")), Some("other"));
@@ -4150,7 +4204,7 @@ mod tests {
             }
         }
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         transcript.begin(Message::default());
         let context = glib::MainContext::default();
         // The transcript's height in the frame after `text` arrives, then once idle work is done.
@@ -4210,7 +4264,7 @@ mod tests {
     #[gtk::test]
     fn finished_turn_folds_its_tools_and_keeps_the_text_between_them() {
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         transcript.begin(Message::default());
         transcript.text("first".into(), TextKind::Answer, "Checking.".into(), false);
         transcript.work(work("a", "Command · ls", false));
@@ -4247,7 +4301,7 @@ mod tests {
     #[gtk::test]
     fn prompt_choices_sit_side_by_side() {
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         transcript.begin(Message {
             text: "Go".into(),
             ..Message::default()
@@ -4302,7 +4356,7 @@ mod tests {
     #[gtk::test]
     fn claude_text_repeated_under_another_block_shows_once() {
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         transcript.begin(Message::default());
         let long = "x".repeat(TEXT_LIMIT + 1);
         for (id, kind, text, append) in [
@@ -4368,7 +4422,7 @@ mod tests {
     fn subagent_rows_show_state_totals_activity_and_reply() {
         use flowmux_state::chat_history::Subagent;
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         transcript.begin(Message::default());
         let agent = |id: &str, title: &str| {
             let mut work = work(id, title, false);
@@ -4459,7 +4513,7 @@ mod tests {
     #[gtk::test]
     fn subagent_rows_nest_under_their_agent_call() {
         adw::init().unwrap();
-        let transcript = Transcript::new(std::env::temp_dir());
+        let transcript = Transcript::new(std::env::temp_dir(), flowmux_core::SurfaceId::new());
         transcript.begin(Message::default());
         let mut agent = work("agent", "Agent · Find callers", false);
         agent.running = true;

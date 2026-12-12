@@ -48,6 +48,7 @@ impl ChatPane {
     pub(crate) fn connect_for_test(&self) -> async_channel::Receiver<runtime::Input> {
         let (input, sent) = async_channel::unbounded();
         *self.ui.commands.borrow_mut() = Some(input);
+        self.ui.notice.set_visible(false);
         sent
     }
 

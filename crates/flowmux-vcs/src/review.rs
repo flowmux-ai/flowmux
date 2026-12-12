@@ -203,6 +203,18 @@ fn empty_tree(root: &Repository) -> Result<String, String> {
     .into())
 }
 
+/// The revision a local check starts on, with uncommitted changes called out.
+pub fn checkout_revision(start: &Path) -> Result<String, String> {
+    let root = Repository::local(start);
+    let head = revision(&root, "HEAD^{commit}")?;
+    let status = git(&root, &args(&["status", "--porcelain", "-unormal"]), false)?;
+    Ok(if status.is_empty() {
+        head
+    } else {
+        format!("{head} (dirty)")
+    })
+}
+
 pub fn repository_root(start: &Path) -> Result<PathBuf, String> {
     Ok(Repository::local(start).discover()?.root)
 }

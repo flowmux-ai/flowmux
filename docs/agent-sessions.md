@@ -380,6 +380,35 @@ the chat as Codex's own turn. `/goal` shows the goal, `/goal pause` and
 changes Codex reports show below the composer. A Codex release without goals
 refuses the command, and the chat says why.
 
+## Verify a completed chat turn
+
+Choose **Verify** under a completed reply. Pick a check type, enter a command
+such as `cargo test --locked`, and choose **Run**. Flowmux starts the program
+in the chat folder with your local account's access. Use only commands and
+projects you trust. Arguments support quoting. Pipes, redirection and variable
+expansion require an explicit shell. The program runs without interactive input.
+
+**Agent commands** shows exit codes and output reported by the provider when
+available. Local checks have their own rows. An exit code of zero means the
+selected command succeeded. The check type is a label you choose. Expand a row
+to see the command, working directory, Git HEAD at launch when available,
+elapsed time and the last 16 KiB of combined output. A dirty checkout can
+contain changes outside that commit. **View diff** opens the current checkout
+in [Code Review](diff-review.md).
+
+For **Visual comparison**, enter two PNG paths relative to the chat folder or
+absolute paths. Flowmux saves the first image before the command runs and the
+second after it exits (up to 5 MiB each). Open the row to inspect both.
+Choose a comparison command if you want its exit code to reflect the differences.
+
+Searching the conversation or loading earlier messages keeps a check running.
+**Stop check** interrupts only that check. Checks time out after one hour.
+When several windows are open, a check runs with the chat ID and socket of
+the window that started it. **View diff** opens in the window showing the chat.
+**Verify again** lets you review or edit the last command before running it.
+The original turn keeps each result, including failures, in local history.
+Avoid secrets in commands, output and images. Checks do not send a chat message.
+
 ## Chat tab features on hold
 
 Dictation in a chat tab is on hold. On macOS the composer can start the

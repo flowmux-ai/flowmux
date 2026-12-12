@@ -119,6 +119,20 @@ pub struct Spent {
     pub cost: Option<f64>,
 }
 
+/// A local check requested by the user, independent of a provider's tool reports.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Verification {
+    pub kind: String,
+    pub command: String,
+    pub cwd: String,
+    pub revision: Option<String>,
+    pub started: i64,
+    pub elapsed_ms: u64,
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub images: Option<[String; 2]>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Record {
@@ -157,6 +171,8 @@ pub enum Record {
         answers: Vec<String>,
     },
     Finished {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        verifications: Vec<Verification>,
         status: String,
         detail: Option<String>,
         elapsed: u64,
@@ -196,6 +212,7 @@ pub fn imported(messages: &[crate::session_history::HistoryMessage], claude: boo
     let finish = |records: &mut Vec<Record>, turn: Option<(Option<String>, Option<String>)>| {
         if let Some((start, checkpoint)) = turn {
             records.push(Record::Finished {
+                verifications: Vec::new(),
                 status: "Completed".into(),
                 detail: None,
                 elapsed: 0,
@@ -259,6 +276,8 @@ pub struct Tail {
     pub history: History,
     /// Turns before the loaded ones.
     pub skipped: usize,
+    /// Saved completions preceding the loaded page, including agent-initiated turns.
+    pub skipped_completed: usize,
     /// What the turns left out read, wrote and cost.
     pub skipped_spent: Spent,
 }
@@ -621,6 +640,7 @@ impl Store {
             });
         };
         let mut skipped = 0;
+        let mut skipped_completed = 0;
         let mut skipped_spent = Spent::default();
         let mut statement = self.0.prepare(&format!(
             "SELECT CASE WHEN payload LIKE ?3 THEN payload END
@@ -633,10 +653,11 @@ impl Store {
                 skipped += 1;
                 continue;
             };
-            if let Ok(Record::Finished {
-                spent: Some(spent), ..
-            }) = serde_json::from_str(&payload)
-            {
+            let Ok(Record::Finished { status, spent, .. }) = serde_json::from_str(&payload) else {
+                continue;
+            };
+            skipped_completed += usize::from(status == "Completed");
+            if let Some(spent) = spent {
                 skipped_spent.input += spent.input;
                 skipped_spent.output += spent.output;
                 if let Some(cost) = spent.cost {
@@ -647,6 +668,7 @@ impl Store {
         Ok(Tail {
             history,
             skipped,
+            skipped_completed,
             skipped_spent,
         })
     }
@@ -742,6 +764,37 @@ impl Store {
         Ok(())
     }
 
+    /// Count only completed replies. A refused send may have a UI row but no database
+    /// record, and even saved refusals, steers and interrupted turns are not completions.
+    pub fn save_verification(
+        &self,
+        chat: SurfaceId,
+        completed_index: usize,
+        check: &Verification,
+    ) -> Result<Vec<Verification>, Error> {
+        let saved: Option<String> = self
+            .0
+            .query_row(
+                "UPDATE chat_records SET payload = json_insert(
+                 json_insert(payload, '$.verifications', json_array()),
+                 '$.verifications[#]', json(?3))
+             WHERE rowid = (
+                 SELECT rowid FROM chat_records WHERE chat_id = ?1
+                 AND payload LIKE '{\"type\":\"finished\"%'
+                 AND payload ->> '$.status' = 'Completed'
+                 ORDER BY rowid LIMIT 1 OFFSET ?2)
+             RETURNING payload -> '$.verifications'",
+                params![
+                    chat.to_string(),
+                    completed_index,
+                    serde_json::to_string(check)?
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(serde_json::from_str(&saved.ok_or(Error::InvalidChat)?)?)
+    }
+
     pub fn last_record(&self, id: SurfaceId) -> Result<i64, Error> {
         Ok(self.0.query_row(
             "SELECT COALESCE(MAX(rowid), 0) FROM chat_records WHERE chat_id = ?1",
@@ -831,6 +884,7 @@ mod tests {
     #[test]
     fn a_turns_spending_is_saved_and_older_turns_still_load() {
         let saved = serde_json::to_string(&Record::Finished {
+            verifications: Vec::new(),
             status: "Completed".into(),
             detail: None,
             elapsed: 2,
@@ -882,6 +936,7 @@ mod tests {
             own: false,
         };
         let finished = |input| Record::Finished {
+            verifications: Vec::new(),
             status: "Completed".into(),
             detail: None,
             elapsed: 1,
@@ -932,6 +987,59 @@ mod tests {
         // A chat with fewer turns loads whole.
         let all = store.load_tail(id, None, 10).unwrap();
         assert_eq!((all.skipped, all.history.records.len()), (0, 7));
+
+        let mut check = Verification {
+            kind: "Build".into(),
+            command: "make".into(),
+            cwd: "/".into(),
+            revision: None,
+            started: 1,
+            elapsed_ms: 2,
+            exit_code: Some(1),
+            output: "failed".into(),
+            images: None,
+        };
+        assert_eq!(store.save_verification(id, 1, &check).unwrap().len(), 1);
+        check.exit_code = Some(0);
+        let second = Store::open_at(&directory.path().join("chats.sqlite3")).unwrap();
+        assert_eq!(second.save_verification(id, 1, &check).unwrap().len(), 2);
+        let saved = store.recent_records(id, 2).unwrap();
+        assert!(matches!(&saved[2], Record::Finished { verifications, .. }
+            if verifications.len() == 2 && verifications[0].exit_code == Some(1) && verifications[1].exit_code == Some(0)));
+        assert!(
+            matches!(&saved[4], Record::Finished { verifications, .. } if verifications.is_empty())
+        );
+        assert!(store.save_verification(id, 3, &check).is_err());
+        store
+            .append(
+                id,
+                "Claude",
+                Path::new("/"),
+                &[
+                    begin("interrupted", false),
+                    begin("rejected", false),
+                    Record::Finished {
+                        status: "Not sent".into(),
+                        verifications: Vec::new(),
+                        detail: None,
+                        elapsed: 0,
+                        checkpoint: None,
+                        start: None,
+                        spent: None,
+                    },
+                    begin("next", false),
+                    finished(5),
+                ],
+            )
+            .unwrap();
+        let tail = store.load_tail(id, None, 1).unwrap();
+        assert_eq!((tail.skipped, tail.skipped_completed), (5, 3));
+        store
+            .save_verification(id, tail.skipped_completed, &check)
+            .unwrap();
+        assert!(matches!(store.recent_records(id, 1).unwrap().last(),
+            Some(Record::Finished { verifications, .. }) if verifications.len() == 1));
+        assert!(store.save_verification(id, 4, &check).is_err());
     }
 
     #[test]
@@ -1305,6 +1413,7 @@ mod tests {
                         answers: vec!["제출한 답변".into()],
                     },
                     Record::Finished {
+                        verifications: Vec::new(),
                         status: "Completed".into(),
                         detail: None,
                         elapsed: 3,

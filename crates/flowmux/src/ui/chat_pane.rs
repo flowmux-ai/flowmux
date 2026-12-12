@@ -467,7 +467,7 @@ impl ChatPane {
         queue_clamp.set_maximum_size(COMPOSER_MAX_WIDTH);
         queue_clamp.set_child(Some(&queue_panel));
 
-        let transcript = Transcript::new(cwd.clone());
+        let transcript = Transcript::new(cwd.clone(), history_id);
         header.append(&transcript.outline);
         // The command menu floats over the conversation, just above the composer.
         let menu = commands::Menu::new(agent);
@@ -592,9 +592,6 @@ impl ChatPane {
             // Leaves space for the popover's arrow, padding and shadow.
             scroller.set_max_content_height((room - 96).max(160));
         });
-        // GDK macOS thaws a reused popup surface twice when this menu reopens.
-        #[cfg(target_os = "macos")]
-        popover.connect_closed(gtk::prelude::WidgetExt::unrealize);
         // The current settings are the button, so the summary also opens them.
         let settings_summary = label("Settings");
         settings_summary.set_wrap(false);
@@ -1993,6 +1990,7 @@ impl ChatUi {
                     tail.history.records,
                     None,
                     tail.skipped,
+                    tail.skipped_completed,
                     spent_totals(&tail.skipped_spent),
                 );
             } else {
@@ -2052,6 +2050,7 @@ impl ChatUi {
                         tail.history.records,
                         None,
                         tail.skipped,
+                        tail.skipped_completed,
                         spent_totals(&tail.skipped_spent),
                     );
                     for work in running {
@@ -4106,6 +4105,7 @@ impl ChatUi {
             Event::Attached {
                 records,
                 skipped,
+                skipped_completed,
                 skipped_spent,
                 busy,
                 elapsed,
@@ -4167,6 +4167,7 @@ impl ChatUi {
                     records,
                     busy.then(|| elapsed.unwrap_or(0)),
                     skipped,
+                    skipped_completed,
                     spent_totals(&skipped_spent),
                 );
                 // A request that waited before this window attached is answered now; one
@@ -4724,6 +4725,7 @@ mod tests {
                 }),
             ],
             skipped: 0,
+            skipped_completed: 0,
             skipped_spent: Default::default(),
             busy: true,
             elapsed: Some(1),
@@ -4852,6 +4854,7 @@ mod tests {
             own: false,
         };
         let finish = |status: &str| Record::Finished {
+            verifications: Vec::new(),
             status: status.into(),
             detail: None,
             elapsed: 1,

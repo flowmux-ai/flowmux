@@ -538,6 +538,7 @@ pub(super) fn hosted(
                     .send(Event::Attached {
                         records: tail.history.records,
                         skipped: tail.skipped,
+                        skipped_completed: tail.skipped_completed,
                         skipped_spent: tail.skipped_spent,
                         busy,
                         elapsed,

@@ -242,6 +242,8 @@ pub enum Event {
         #[serde(default)]
         skipped: usize,
         #[serde(default)]
+        skipped_completed: usize,
+        #[serde(default)]
         skipped_spent: flowmux_state::chat_history::Spent,
         busy: bool,
         /// Seconds the running turn has taken.

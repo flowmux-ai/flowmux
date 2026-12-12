@@ -105,6 +105,7 @@ mod tests {
 
     fn finished(status: &str, checkpoint: Option<&str>) -> Record {
         Record::Finished {
+            verifications: Vec::new(),
             status: status.into(),
             detail: None,
             elapsed: 1,
