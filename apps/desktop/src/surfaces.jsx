@@ -753,12 +753,28 @@ export function Browser({ tab, ui, covered }) {
               [
                 'Page zoom · ' + zoom + '%',
                 [
-                  ['Zoom out', zoom > 50 ? () => run('out') : null, 'Ctrl+-'],
-                  ['Reset page zoom', () => run('reset'), 'Ctrl+0'],
-                  ['Zoom in', zoom < 300 ? () => run('in') : null, 'Ctrl++'],
+                  [
+                    'Zoom out',
+                    zoom > 50 ? () => run('out') : null,
+                    (window.flowmux.platform === 'darwin' ? 'Cmd' : 'Ctrl') + '+-',
+                  ],
+                  [
+                    'Reset page zoom',
+                    () => run('reset'),
+                    (window.flowmux.platform === 'darwin' ? 'Cmd' : 'Ctrl') + '+0',
+                  ],
+                  [
+                    'Zoom in',
+                    zoom < 300 ? () => run('in') : null,
+                    (window.flowmux.platform === 'darwin' ? 'Cmd' : 'Ctrl') + '++',
+                  ],
                 ],
               ],
-              ['Find in page', openSearch, 'Ctrl+F'],
+              [
+                'Find in page',
+                openSearch,
+                (window.flowmux.platform === 'darwin' ? 'Cmd' : 'Ctrl') + '+F',
+              ],
               ['Developer tools', () => run('inspect')],
             ])
           }

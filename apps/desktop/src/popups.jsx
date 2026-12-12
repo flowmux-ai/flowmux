@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import { shortcutForPlatform } from './icons'
 // Window-local palette history follows the GTK 20-entry policy.
 let recent = []
 function rank(row) {
@@ -239,7 +238,7 @@ export function Popup({ model, close, children }) {
                 onClick={() => choose(i)}
               >
                 {name}
-                {key && key !== 'separator' && <small>{shortcutForPlatform(key)}</small>}
+                {key && key !== 'separator' && <small>{key}</small>}
               </button>
             ))}
             {!rows.length && <p>No matching commands</p>}

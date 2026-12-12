@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React from 'react'
+import { KeyHints } from './options'
 const icons = {
   brand: 'M4 7 11 3H21L14 7ZM4 14 11 10H20L13 14ZM4 21 11 17H14L7 21Z',
   left: 'M3 4H21V20H3ZM9 4V20',
@@ -62,39 +63,35 @@ export function Icon({ name }) {
     </svg>
   )
 }
-const shortcuts = {
-  'New workspace': 'Ctrl+N',
-  'Maximize pane': 'Ctrl+Alt+M',
-  'Restore pane': 'Ctrl+Alt+M',
-  'Split right': 'Ctrl+Shift+Page Up',
-  'Split down': 'Ctrl+Shift+Page Down',
-  'Add tab': 'Ctrl+Shift+T',
-  'Add browser tab': 'Ctrl+Shift+B',
-  'Close tab': 'Alt+W',
-  'Session Flow': 'Ctrl+Alt+B',
-  'AI usage': 'Ctrl+Alt+U',
-  'Toggle Code Review': 'Ctrl+Alt+E',
-  'Workspace overview': 'Ctrl+Alt+K',
-  Worktrees: 'Ctrl+Alt+W',
-  'File browser': 'Ctrl+Alt+F',
-  'Search all terminals': 'Ctrl+Alt+Shift+F',
-  'Agent sessions': 'Ctrl+Alt+J',
-  AgentOffice: 'Ctrl+Alt+O',
-}
-export function shortcutForPlatform(shortcut) {
-  if (!shortcut || window.flowmux.platform !== 'darwin') return shortcut
-  if (/^Ctrl\+(N|Shift\+(N|T|Page Up|Page Down|P|K|B|W)|Alt\+(W|F|U))$/.test(shortcut))
-    return shortcut.replace('Ctrl', 'Cmd')
-  return shortcut
+const actions = {
+  'New workspace': 'new-workspace',
+  'Maximize pane': 'toggle-pane-zoom',
+  'Restore pane': 'toggle-pane-zoom',
+  'Split right': 'split-right',
+  'Split down': 'split-down',
+  'Add tab': 'new-surface',
+  'Add chat': 'new-chat-surface',
+  'Add browser tab': 'new-browser-surface',
+  'Close tab': 'close-surface',
+  'Session Flow': 'toggle-session-flow',
+  'AI usage': 'toggle-usage-popover',
+  'Toggle Code Review': 'open-diff-review',
+  'Workspace overview': 'toggle-workspace-overview',
+  Worktrees: 'toggle-worktree-panel',
+  'File browser': 'toggle-file-browser',
+  'Search all terminals': 'search-all-terminals',
+  'Agent sessions': 'toggle-session-panel',
+  AgentOffice: 'toggle-agent-office',
 }
 export function Tool({ label, name, run, pressed }) {
+  const hint = React.useContext(KeyHints)[actions[label]]
   return (
     <button
       className="tool"
       type="button"
       aria-label={label}
       aria-pressed={pressed}
-      title={shortcuts[label] ? label + ' (' + shortcutForPlatform(shortcuts[label]) + ')' : label}
+      title={hint ? label + ' (' + hint + ')' : label}
       onClick={run}
       disabled={!run}
     >
