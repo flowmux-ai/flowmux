@@ -265,8 +265,65 @@ dialog.bookmarks > button {
   max-height: 18vh;
   overflow: auto;
 }
+.chat-approval fieldset {
+  margin: 12px 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+.chat-approval legend {
+  font-weight: 600;
+  padding: 0 0 6px;
+}
+.chat-approval label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 4px;
+  cursor: pointer;
+}
+.chat-approval input[type='radio'],
+.chat-approval input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  padding: 0;
+  margin: 0;
+  align-self: flex-start;
+  margin-top: 3px;
+  accent-color: #ea713c;
+}
+.chat-approval label small {
+  color: var(--dim);
+  margin-inline-start: 8px;
+}
+.chat-approval fieldset > input {
+  display: block;
+  margin-top: 6px;
+  padding: 7px 10px;
+  width: 100%;
+  border-radius: 6px;
+  border: 1px solid var(--chat-rule);
+  background: var(--chat-fill);
+  color: inherit;
+  font: inherit;
+}
+.approval-plan {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.approval-plan h2 {
+  font-size: 1.1em;
+  text-align: left;
+  margin: 10px 0;
+}
 .chat-approval .row {
   gap: 6px;
+  position: sticky;
+  bottom: 0;
+  background: var(--selected);
+  border-radius: 6px;
   flex-wrap: wrap;
 }
 .chat-approval button {

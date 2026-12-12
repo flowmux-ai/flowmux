@@ -32,6 +32,28 @@ if (require.main === module) {
       } else if (id === 100 && result?.decision === 'accept') {
         event('serverRequest/resolved', { requestId: 100 })
       } else if (id === 101 && result?.decision === 'decline') {
+        event(
+          'item/tool/requestUserInput',
+          {
+            questions: [
+              {
+                id: 'name',
+                question: 'Which shell?',
+                options: [
+                  { label: 'PowerShell', description: 'Windows default' },
+                  { label: 'Bash' },
+                ],
+              },
+              { id: 'private', question: 'Private answer', isSecret: true },
+            ],
+          },
+          102,
+        )
+      } else if (
+        id === 102 &&
+        result?.answers?.name?.answers?.[0] === 'PowerShell' &&
+        result?.answers?.private?.answers?.[0] === 'local-only-test'
+      ) {
         event('item/agentMessage/delta', { delta: '## Flowmux desktop' })
         event('item/completed', {
           item: {
@@ -46,8 +68,12 @@ if (require.main === module) {
       } else if (method !== 'initialized') process.exit(3)
     })
 } else
-  module.exports = (_provider, args) =>
-    require('node:child_process').spawn(process.execPath, [__filename, ...args], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      windowsHide: true,
-    })
+  module.exports = (provider, args) =>
+    require('node:child_process').spawn(
+      process.execPath,
+      [provider === 'claude' ? require.resolve('./claude-fixture.cjs') : __filename, ...args],
+      {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        windowsHide: true,
+      },
+    )

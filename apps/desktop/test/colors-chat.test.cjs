@@ -4,7 +4,6 @@ const assert = require('node:assert/strict')
 const { Terminal } = require('@xterm/xterm')
 const { restore, lineText } = require('../scrollback.cjs')
 const { chat, argumentsFor } = require('../chat.cjs')
-const { spawn } = require('node:child_process')
 test('Restored xterm retains ANSI, 256-color and truecolor attributes without replaying commands', async () => {
   const t = new Terminal({ cols: 30, rows: 4 })
   const write = (data) => new Promise((resolve) => t.write(data, resolve))
@@ -49,26 +48,12 @@ test('Claude CLI transport, session, usage and completed turn', async () => {
   const provider = 'claude'
   const events = []
   const input = '한글 테스트'
-  const lines = [
-    { type: 'system', subtype: 'init', session_id: 'flow-test' },
-    { type: 'stream_event', event: { delta: { type: 'text_delta', text: '안' } } },
-    { type: 'result', session_id: 'flow-test', result: '안녕', usage: { input_tokens: 3 } },
-  ]
   const start = (name, args) => {
     assert.equal(name, provider)
     assert.ok(!args.includes(input))
-    return spawn(
-      process.execPath,
-      [
-        '-e',
-        "const text=require('fs').readFileSync(0,'utf8'); if(text!==" +
-          JSON.stringify(input) +
-          ')process.exit(1); for(const line of ' +
-          JSON.stringify(lines) +
-          ')console.log(JSON.stringify(line))',
-      ],
-      { windowsHide: true },
-    )
+    assert.equal(args[args.indexOf('--permission-prompt-tool') + 1], 'stdio')
+    assert.equal(args[args.indexOf('--input-format') + 1], 'stream-json')
+    return require('./chat-fixture.cjs')(name, args)
   }
   const end = Promise.withResolvers()
   const worker = chat((e) => {
@@ -78,8 +63,8 @@ test('Claude CLI transport, session, usage and completed turn', async () => {
   worker.start('tab', provider, process.cwd(), input)
   const result = await end.promise
   assert.equal(result.status, 'done')
-  assert.deepEqual(events.find((e) => e.turn).turn, { prompt: input, answer: '안녕' })
-  assert.ok(events.some((e) => e.sessionId === 'flow-test'))
+  assert.deepEqual(events.find((e) => e.turn).turn, { prompt: input, answer: '한글 응답' })
+  assert.ok(events.some((e) => e.sessionId === 'aaaa0000-aaaa-4444-8888-dddddddddddd'))
   assert.ok(events.some((e) => e.usage?.input_tokens === 3))
   assert.ok(events.some((e) => e.delta || e.activity))
 })

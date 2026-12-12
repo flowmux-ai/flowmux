@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Provider IDs, the original tool input and possible RPC replies stay in
+// the main process. Each decision is valid only once, on its own tab.
+const { randomUUID } = require('node:crypto')
+function questions(provider, list, input) {
+  if (!Array.isArray(list) || !list.length || list.length > 12) return
+  const claude = provider === 'claude'
+  const ids = list.map((q) => (claude ? q?.question : q?.id))
+  if (ids.some((id) => typeof id !== 'string' || !id.trim()) || new Set(ids).size !== list.length)
+    return
+  const rows = []
+  for (const q of list) {
+    if (typeof q.question !== 'string' || !q.question.trim() || q.question.length > 4096) return
+    const choices = q.options ?? []
+    if (!Array.isArray(choices) || choices.length > 64) return
+    const options = choices.map((o) => ({ label: o?.label, description: o?.description ?? '' }))
+    if (options.some((o) => typeof o.label !== 'string' || typeof o.description !== 'string'))
+      return
+    rows.push({
+      title: q.question,
+      secret: q.isSecret === true,
+      multiple: claude && q.multiSelect === true,
+      options,
+    })
+  }
+  const answer = (values) => {
+    if (
+      !Array.isArray(values) ||
+      values.length !== ids.length ||
+      ids.some(
+        (_, i) => typeof values[i] !== 'string' || !values[i].trim() || values[i].length > 16384,
+      )
+    )
+      throw Error('Answer every question before sending.')
+    const answers = Object.fromEntries(
+      ids.map((id, i) => [id, claude ? values[i] : { answers: [values[i]] }]),
+    )
+    return claude ? { behavior: 'allow', updatedInput: { ...input, answers } } : { answers }
+  }
+  const choices = [['Answer', answer]]
+  if (claude)
+    choices.push(['Skip', { behavior: 'deny', message: 'The user skipped the questions.' }])
+  return {
+    title: claude ? 'Question from Claude' : 'Question from Codex',
+    questions: rows,
+    choices,
+  }
+}
+function promptQueue(name, emit, send) {
+  const queue = []
+  const show = () => emit({ approval: queue[0]?.view || null, name })
+  return {
+    has: (id) => queue.some((q) => q.id === id),
+    add(id, prompt) {
+      if (queue.length >= 16) throw Error('Too many simultaneous approval requests')
+      const { choices, ...fields } = prompt
+      queue.push({
+        id,
+        choices,
+        view: { ...fields, key: randomUUID(), labels: choices.map((c) => c[0]) },
+      })
+      if (queue.length === 1) show()
+    },
+    remove(id) {
+      const i = queue.findIndex((q) => q.id === id)
+      if (i === -1) return
+      queue.splice(i, 1)
+      if (!i) show()
+    },
+    clear() {
+      queue.length = 0
+    },
+    answer(key, label, answers) {
+      const head = queue[0]
+      const choice = head?.choices.find(([name]) => name === label)
+      if (!choice || head.view.key !== key) throw Error('This approval is no longer available')
+      const result = typeof choice[1] === 'function' ? choice[1](answers) : choice[1]
+      send(head.id, result)
+      queue.shift()
+      show()
+    },
+  }
+}
+module.exports = { promptQueue, questions }

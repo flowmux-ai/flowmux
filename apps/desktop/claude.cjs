@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { randomUUID } = require('node:crypto')
+const { questions, promptQueue } = require('./prompts.cjs')
+function permission(request) {
+  const { tool_name: name, input, permission_suggestions: rules } = request
+  if (
+    request.subtype !== 'can_use_tool' ||
+    typeof name !== 'string' ||
+    !name ||
+    !input ||
+    typeof input !== 'object' ||
+    Array.isArray(input)
+  )
+    return
+  const detail = JSON.stringify(input, null, 2)
+  if (detail.length > 32768) return
+  if (name === 'AskUserQuestion') return questions('claude', input.questions, input)
+  const allow = { behavior: 'allow', updatedInput: input }
+  const deny = { behavior: 'deny', message: 'The user declined the request.' }
+  if (name === 'ExitPlanMode') {
+    if (typeof input.plan !== 'string' || !input.plan.trim()) return
+    return {
+      title: "Approve Claude's plan?",
+      detail: input.plan,
+      markdown: true,
+      choices: [
+        ['Approve plan', allow],
+        ['Keep planning', deny],
+      ],
+    }
+  }
+  const choices = [['Allow once', allow]]
+  let text = detail
+  if (Array.isArray(rules) && rules.length) {
+    const info = JSON.stringify(rules, null, 2)
+    if (detail.length + info.length <= 32768) {
+      text += '\n\nAlways allow\n' + info
+      choices.push(['Always allow', { ...allow, updatedPermissions: rules }])
+    }
+  }
+  choices.push(['Deny', deny])
+  return { title: 'Allow ' + name, detail: text, choices }
+}
+function claude(child, { resume, input }, emit, finish, parse) {
+  const start = randomUUID()
+  let ready = false,
+    done = false
+  const send = (data) => {
+    if (!done && child.stdin.writable) child.stdin.write(JSON.stringify(data) + '\n')
+  }
+  const reply = (id, fields) =>
+    send({ type: 'control_response', response: { request_id: id, ...fields } })
+  const queue = promptQueue('claude', emit, (id, response) =>
+    reply(id, { subtype: 'success', response }),
+  )
+  const timer = setTimeout(() => end('Claude did not initialize'), 30000)
+  function dispose() {
+    done = true
+    clearTimeout(timer)
+    queue.clear()
+  }
+  function end(reason) {
+    if (done) return
+    dispose()
+    finish(reason)
+  }
+  function receive(event) {
+    if (done || !event) return
+    const { type, request_id: id, request, response } = event
+    if (!ready && type === 'control_response' && response?.request_id === start) {
+      if (response.subtype !== 'success')
+        return end(response.error || 'Claude initialization failed')
+      ready = true
+      clearTimeout(timer)
+      send({
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'text', text: input }] },
+        parent_tool_use_id: null,
+        session_id: resume || '',
+      })
+      return
+    }
+    if (type === 'control_cancel_request') return queue.remove(id)
+    if (type === 'control_request') {
+      if (typeof id !== 'string' || !id || queue.has(id)) return end('Invalid Claude request ID')
+      const prompt = ready && request && permission(request)
+      if (!prompt)
+        return reply(id, { subtype: 'error', error: 'Request unavailable in Flowmux Chat' })
+      return queue.add(id, prompt)
+    }
+    if (!ready) return
+    const msg = parse('claude', event)
+    if (msg) emit(msg)
+    if (type === 'result')
+      end(event.is_error ? event.result || event.errors?.join('\n') || 'Claude turn failed' : null)
+  }
+  send({
+    type: 'control_request',
+    request_id: start,
+    request: { subtype: 'initialize', hooks: {} },
+  })
+  return { receive, answer: queue.answer, dispose }
+}
+module.exports = { claude, permission }
