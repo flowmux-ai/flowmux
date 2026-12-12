@@ -36,6 +36,20 @@ test('Provider flags keep model, effort, session and images separate from stdin'
   )
   assert.throws(() => argumentsFor('codex', null, { model: '--bad' }))
   assert.throws(() => argumentsFor('claude', '-option'))
+  assert.ok(argumentsFor('codex', 'id', { plan: true }).includes('sandbox_mode="read-only"'))
+  assert.ok(argumentsFor('claude', null, { plan: true }).includes('plan'))
+  const parentId = 'aaaaaaaa-aaaa-4444-8888-dddddddddddd'
+  const child = require('../fork.cjs').fork({ provider: 'claude', sessionId: parentId })
+  const argv = argumentsFor('claude', child.sessionId, { forkFrom: child.parentId })
+  assert.deepEqual(argv.slice(-5), [
+    '--resume',
+    parentId,
+    '--fork-session',
+    '--session-id',
+    child.sessionId,
+  ])
+  assert.throws(() => argumentsFor('claude', parentId, { forkFrom: parentId }))
+  assert.throws(() => require('../fork.cjs').fork(child))
 })
 for (const provider of ['codex', 'claude'])
   test(provider + ' CLI transport, session, usage and completed turn', async () => {

@@ -37,9 +37,19 @@ function parse(provider, event) {
   }
   return null
 }
-function argumentsFor(provider, resume, { model, effort, files = [] } = {}) {
+function argumentsFor(provider, resume, { model, effort, files = [], plan, forkFrom } = {}) {
   if (resume && !/^[a-zA-Z0-9_][\w-]{0,127}$/.test(resume)) throw Error('Invalid session')
   const flags = []
+  if (plan) {
+    if (provider === 'claude') flags.push('--permission-mode', 'plan')
+    else flags.push('-c', 'sandbox_mode="read-only"')
+  }
+  if (forkFrom) {
+    const { uuid } = require('./fork.cjs')
+    if (provider !== 'claude' || !uuid.test(forkFrom) || !uuid.test(resume) || resume === forkFrom)
+      throw Error('Invalid fork')
+    flags.push('--resume', forkFrom, '--fork-session', '--session-id', resume)
+  }
   if (model) {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,99}$/.test(model)) throw Error('Invalid model name')
     flags.push('--model', model)
@@ -57,7 +67,7 @@ function argumentsFor(provider, resume, { model, effort, files = [] } = {}) {
       '--verbose',
       '--include-partial-messages',
       ...flags,
-      ...(resume ? ['--resume', resume] : []),
+      ...(resume && !forkFrom ? ['--resume', resume] : []),
     ]
   const images = files
     .filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f))
@@ -159,14 +169,20 @@ function chat(post, spawnChild = spawn) {
     const refs =
       settings.files?.filter((f) => provider !== 'codex' || !/\.(png|jpe?g|webp|gif)$/i.test(f)) ||
       []
+    const input =
+      settings.plan && provider === 'codex'
+        ? 'Plan only. Investigate the request and present a concrete plan. Do not change files.\n\n' +
+          prompt
+        : prompt
     child.stdin.end(
       refs.length
-        ? prompt + '\n\nAttached local files:\n' + refs.map((f) => JSON.stringify(f)).join('\n')
-        : prompt,
+        ? input + '\n\nAttached local files:\n' + refs.map((f) => JSON.stringify(f)).join('\n')
+        : input,
     )
   }
   return {
     start,
+    busy: (id) => running.has(id),
     stop(id) {
       running.get(id)?.cancel()
     },
