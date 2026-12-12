@@ -9,6 +9,8 @@ mod keys;
 mod store_key;
 use anyhow::{ensure, Context, Result};
 use clap::{Parser, Subcommand};
+#[path = "../cli_batch.rs"]
+mod cli_batch;
 #[path = "../cli_browser.rs"]
 mod cli_browser;
 use serde_json::{json, Value};
@@ -228,17 +230,10 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let compact = matches!(&args.command,Action::Browser{action,..} if action.compact());
-    let msg = request(args.command)?;
-    let endpoint = std::env::var("FLOWMUX_SOCKET_PATH").context("Run inside a Flowmux terminal")?;
-    let mut io = connect(&endpoint)?;
-    writeln!(io, "{msg}")?;
-    let mut line = String::new();
-    BufReader::new(io.take(4 * 1024 * 1024)).read_line(&mut line)?;
-    let mut result: Value = serde_json::from_str(&line)?;
-    ensure!(
-        result["id"] == 1 && result["kind"] == "response",
-        "Unexpected IPC response"
-    );
+    let mut result = match cli_batch::try_run(&args.command)? {
+        Some(batch) => json!({"browser_result":{"value":batch.to_string()}}),
+        None => exchange(request(args.command)?)?,
+    };
     if let Some(error) = result["error"]["message"].as_str() {
         anyhow::bail!("{error}")
     }
@@ -295,4 +290,18 @@ fn main() -> Result<()> {
     }
     println!("{result}");
     Ok(())
+}
+
+fn exchange(msg: Value) -> Result<Value> {
+    let endpoint = std::env::var("FLOWMUX_SOCKET_PATH").context("Run inside a Flowmux terminal")?;
+    let mut io = connect(&endpoint)?;
+    writeln!(io, "{msg}")?;
+    let mut line = String::new();
+    BufReader::new(io.take(4 * 1024 * 1024)).read_line(&mut line)?;
+    let result: Value = serde_json::from_str(&line)?;
+    ensure!(
+        result["id"] == 1 && result["kind"] == "response",
+        "Unexpected IPC response"
+    );
+    Ok(result)
 }

@@ -169,7 +169,9 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     console.log('Viewport, field and full page PNG dimensions:', viewport, fieldClip, full)
     // Verify the actual PTY receives the CLI endpoint and can read the page.
     const run = windows ? 'flowmux' : "'" + cli.replaceAll("'", "'\\''") + "'"
-    const data = run + ' browser title ' + p + '\r'
+    const jsonSteps = "'" + JSON.stringify([['title'], ['is-visible', field]]) + "'"
+    const pipe = windows ? jsonSteps : 'echo ' + jsonSteps
+    const data = pipe + ' | ' + run + ' browser run ' + p + ' -\r'
     await js('window.flowmux.send(' + JSON.stringify({ op: 'input', id: terminal, data }) + ')')
     let screen = ''
     for (let i = 0; i < 35 && !screen.includes('Edited'); i++) {
@@ -179,6 +181,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
       ).stdout
     }
     assert.match(screen, /Edited/)
+    assert.match(screen.replace(/\s/g, ''), /"completed":2/)
     if (process.env.FLOWMUX_CAPTURE) {
       await context('.screen')
       await count('dialog.menu', 1)
@@ -337,6 +340,36 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     const other = JSON.parse(await cmd('control', p, 'start'))
     assert.notEqual(other.task_id, task.task_id)
     assert.equal(other.results.length, 0)
+    const batch = async (steps, ...flags) =>
+      JSON.parse(await cmd(...flags, 'run', p, JSON.stringify(steps)))
+    const pin = ['--surface', surface, '--task', other.task_id]
+    await assert.rejects(batch([['fill', field, 'discard'], ['unknown-command']], ...pin))
+    await assert.rejects(batch(Array(21).fill(['title']), ...pin))
+    await assert.rejects(batch([['title', '--surface', surface]], ...pin))
+    assert.equal(await cmd('value', p, field), '검토 완료')
+    const sequence = await batch(
+      [
+        ['fill', field, '일괄 확인'],
+        ['value', field],
+        ['wait', '--selector', '#missing', '--timeout-ms', '120'],
+        ['fill', field, 'discard'],
+      ],
+      ...pin,
+    )
+    assert.equal(sequence.completed, 2)
+    assert.equal(sequence.automatic_retry, false)
+    assert.deepEqual(sequence.stopped, { index: 2, reason: 'condition_not_met' })
+    assert.deepEqual(
+      sequence.steps.map((s) => s.status),
+      ['ok', 'ok', 'not_met', 'not_run'],
+    )
+    assert.ok(sequence.steps[0].receipt)
+    assert.equal(sequence.steps[1].result, '일괄 확인')
+    assert.equal(await cmd('value', p, field), '일괄 확인')
+    const failure = await batch([['value', ref('Secret')], ['title']], ...pin)
+    assert.equal(failure.steps[0].status, 'failed')
+    assert.equal(failure.stopped.reason, 'error')
+    assert.equal(failure.steps[1].status, 'not_run')
     await cmd('--task', other.task_id, 'control', p, 'finish')
     await count('.browser-task-bar.completed', 1)
     await clickTask('.browser-task-bar [aria-expanded]')
@@ -377,6 +410,23 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     const back = JSON.parse(await cmd('back', p, '--wait'))
     assert.equal(back.loaded, true)
     assert.equal(back.title, 'Project B')
+    const navigation = await batch([
+      ['navigate', base + '/a', '--wait'],
+      ['title'],
+      ['snapshot', '--compact'],
+      ['navigate', base + '/b'],
+      ['title'],
+    ])
+    assert.equal(navigation.completed, 4)
+    assert.equal(navigation.steps[1].result, 'Project A')
+    assert.ok(navigation.steps[2].result.refs)
+    assert.equal(navigation.steps[2].result.markdown, undefined)
+    assert.deepEqual(navigation.stopped, { index: 3, reason: 'navigation_started' })
+    assert.equal(navigation.steps[4].status, 'not_run')
+    assert.equal(await cmd('wait', p, '--url', '/b'), 'true')
+    console.log(
+      'Browser run preflight, task binding, receipts, unmet conditions, errors and navigation stops passed',
+    )
     assert.equal(state().pids[terminal], pid)
     console.log(
       'Trusted input, invalidated refs, preserved shell, sibling reuse, pinned, closed and foreign targets passed',
