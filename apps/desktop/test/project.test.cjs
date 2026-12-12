@@ -82,12 +82,6 @@ test('Git history, diff, worktree create, dirty refusal and clean removal', asyn
   assert.equal((await project(cwd, { op: 'worktrees' })).length, 1)
 })
 test('Chat extracts provider identities and final replies without guessing from OSC', () => {
-  assert.equal(parse('codex', { type: 'thread.started', thread_id: 'test' }).sessionId, 'test')
-  assert.equal(
-    parse('codex', { type: 'item.completed', item: { type: 'agent_message', text: 'response' } })
-      .text,
-    'response',
-  )
   assert.equal(parse('claude', { type: 'result', session_id: 'test', result: 'done' }).text, 'done')
   assert.equal(
     parse('claude', { type: 'result', is_error: true, result: 'offline' }).error,

@@ -193,6 +193,42 @@ dialog.alert .keep {
   outline-offset: -2px;
   border-radius: 12px;
 }
+.chat-approval {
+  margin: 6px 5%;
+  padding: 12px 14px;
+  border: 1px solid var(--chat-rule);
+  border-radius: 12px;
+  background: var(--hover);
+  max-height: 45%;
+  overflow: auto;
+  user-select: text;
+}
+.conversation .chat-approval pre {
+  margin: 9px 0 10px;
+  border-radius: 7px;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.92em;
+  max-height: 18vh;
+  overflow: auto;
+}
+.chat-approval .row {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.chat-approval button {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 10px;
+}
+.chat-approval button:not(:last-child):first-child {
+  background: var(--chat-fill);
+  border-color: var(--chat-rule);
+}
+.chat-approval button:last-child {
+  margin-left: auto;
+}
 .chat-find {
   justify-content: flex-end;
   gap: 6px;
