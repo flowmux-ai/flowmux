@@ -156,6 +156,51 @@ the macOS gate passes and publishes the release
 only after both Linux and macOS builds succeed.
 There is no native Windows build or installer in this tree.
 
+## macOS memory after closing windows
+
+Flowmux shares usage collection between a main window and its detached
+windows. Separate processes keep their own collectors. GTK 4.24.2 on macOS
+also retains the last tile array, opaque region and mouse tracking areas
+when closing windows. This reproduces in a standalone GTK program.
+
+The optional [GTK patch](../scripts/patches/gtk4-macos-window-lifetime.patch)
+releases those allocations in the macOS backend. A regular Flowmux build
+continues to use the installed GTK. To compare both builds without replacing
+Homebrew libraries, start in the Flowmux repository with a clean GTK 4.24.2
+source tree and its build dependencies:
+
+```bash
+src=/absolute/path/to/gtk-4.24.2
+patch="$PWD/scripts/patches/gtk4-macos-window-lifetime.patch"
+work=$(mktemp -d)
+git -C "$src" apply --check "$patch"
+cc -g -Wall -Wextra -Werror scripts/test-gtk-macos-window-lifetime.c \
+  $(pkg-config --cflags --libs gtk4) -o "$work/probe"
+meson setup "$work/build" "$src" --buildtype=release --prefix="$work/prefix" \
+  -Dmacos-backend=true -Dx11-backend=false -Dvulkan=disabled \
+  -Dintrospection=disabled -Dmedia-gstreamer=disabled -Dman-pages=false \
+  -Dbuild-tests=false -Dbuild-examples=false -Dbuild-demos=false
+for variant in original patched; do
+  if [ "$variant" = patched ]; then git -C "$src" apply "$patch" || exit 1; fi
+  ninja -C "$work/build" gtk/libgtk-4.1.dylib || exit 1
+  for renderer in gl cairo; do
+    log="$work/$variant-$renderer.log"
+    status=0
+    DYLD_LIBRARY_PATH="$work/build/gtk" DYLD_PRINT_LIBRARIES=1 \
+      GSK_RENDERER="$renderer" MallocStackLogging=lite "$work/probe" \
+      >"$log" 2>&1 || status=$?
+    echo "$variant $renderer exit $status ($log)"
+    grep -E 'libgtk-4.1.dylib$|Renderer |total leaked bytes' "$log"
+  done
+done
+```
+
+On a logged-in desktop the probe opens and closes 15 windows, keeps the
+first window alive and checks allocation stacks with macOS `leaks`. Confirm
+the library path and renderer in each log. Exit 1 indicates a matching
+allocation stack, 0 means no match and 2 means the inspection was inconclusive.
+Other system allocations can still appear in the report.
+
 ## GTK 4.14.5 icon-cache crash
 
 GTK 4.14.5 can race an icon preload worker's final release against a cache

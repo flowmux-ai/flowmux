@@ -1,0 +1,52 @@
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+GTK macOS: release the last tile layout and tracking areas.
+
+The last layout has no successor to release its array. The layer also
+owns a copy of its opaque region. Leave the sublayers to Core Animation.
+Balance the view's alloc/init of each tracking area on replacement and
+at teardown, independently of AppKit's ownership.
+
+Tested against GTK 4.24.2. Regression: scripts/test-gtk-macos-window-lifetime.c.
+--- a/gdk/macos/GdkMacosLayer.c
++++ b/gdk/macos/GdkMacosLayer.c
+@@ -28,7 +28,15 @@
+ @end
+
+ @implementation GdkMacosLayer
++
++-(void)dealloc
++{
++  g_clear_pointer (&self->_tiles, g_array_unref);
++  g_clear_pointer (&self->_opaqueRegion, cairo_region_destroy);
+
++  [super dealloc];
++}
++
+ #define TILE_MAX_SIZE 128
+ #define TILE_EDGE_MAX_SIZE 512
+
+--- a/gdk/macos/GdkMacosBaseView.c
++++ b/gdk/macos/GdkMacosBaseView.c
+@@ -31,6 +31,13 @@
+ #include "gdkdebugprivate.h"
+
+ @implementation GdkMacosBaseView
++
++-(void)dealloc
++{
++  [trackingArea release];
++
++  [super dealloc];
++}
+
+ -(id)initWithFrame:(NSRect)frameRect
+ {
+@@ -62,6 +69,7 @@
+   NSTrackingAreaOptions options;
+
+   [self removeTrackingArea:trackingArea];
++  [trackingArea release];
+
+   options = (NSTrackingMouseEnteredAndExited |
+              NSTrackingMouseMoved |
