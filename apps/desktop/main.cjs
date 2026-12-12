@@ -249,6 +249,7 @@ app.whenReady().then(async () => {
     }
   }
   function post(event) {
+    if (event.created) return ctl.complete(event)
     if (win.isDestroyed()) return
     if (
       event.chat &&

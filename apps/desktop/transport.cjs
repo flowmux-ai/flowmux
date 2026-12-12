@@ -34,6 +34,11 @@ function decode(onMessage) {
 function connect(cwd, onMessage, onExit, env = process.env) {
   const file = binary()
   if (!file) throw Error('Build flowmux-desktop-host first. See apps/desktop/README.md.')
+  const cli = join(__dirname, 'bin', 'cli')
+  if (process.platform === 'win32' && existsSync(join(cli, 'flowmux.exe'))) {
+    const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'Path'
+    env = { ...env, [key]: [cli, env[key]].filter(Boolean).join(';') }
+  }
   const child = spawn(file, [], { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
   const consume = decode(onMessage)
   child.stdout.on('data', (b) => {
