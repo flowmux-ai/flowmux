@@ -153,7 +153,208 @@
   background: transparent;
   border: 0;
 }
-.compose button {
+.conversation {
+  --chat-fill: color-mix(in srgb, currentColor 4.5%, transparent);
+  --chat-rule: color-mix(in srgb, currentColor 14%, transparent);
+  gap: 5px;
+  min-width: 0;
+}
+.conversation .location {
+  padding-bottom: 4px;
+  color: var(--dim);
+  border-color: var(--chat-rule);
+}
+.location span,
+.chat-activity,
+.queued span,
+.chat-settings {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.chat-activity,
+.queued,
+.chat-message small {
+  color: var(--dim);
+  font-size: 0.85em;
+}
+.transcript {
+  padding: 0 2px;
+}
+.transcript .match {
+  outline: 2px solid #da602a;
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+.chat-find {
+  justify-content: flex-end;
+  gap: 6px;
+}
+.chat-find input {
+  background: var(--chat-fill);
+  padding: 6px 10px;
+}
+.chat-message {
+  position: relative;
+}
+.chat-message > .tool {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  visibility: hidden;
+}
+.chat-message:hover > .tool,
+.chat-message:focus-within > .tool {
+  visibility: visible;
+}
+.chat-message small {
+  display: block;
+}
+.chat-message.question {
+  border-radius: 12px;
+  padding: 8px 38px 8px 13px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  max-width: 92%;
+  margin-block: 12px;
+}
+.chat-message.reply {
+  padding: 10px 34px 10px 12px;
+  border-color: var(--chat-rule);
+  background: var(--chat-fill);
+}
+.chat-md {
+  white-space: normal;
+}
+.chat-md > :first-child {
+  margin-top: 0;
+}
+.chat-md > :last-child {
+  margin-bottom: 0;
+}
+.chat-md h1 {
+  font-size: 1.29em;
+}
+.chat-md h2 {
+  text-align: left;
+  margin: 1em 0 0.6em;
+  font-size: 1.14em;
+}
+.chat-md h3 {
+  font-size: 1.07em;
+}
+.chat-md pre,
+.chat-md code {
+  font:
+    1em/1.55 'JetBrains Mono Variable',
+    monospace;
+  background: var(--chat-fill);
+  border-radius: 3px;
+}
+.chat-md pre {
+  padding: 10px;
+  border-radius: 8px;
+  overflow: auto;
+}
+.chat-md pre code {
+  background: none;
+}
+.chat-md table {
+  border-collapse: collapse;
+  display: block;
+  overflow: auto;
+}
+.chat-md th,
+.chat-md td {
+  border: 1px solid var(--chat-rule);
+  padding: 4px 8px;
+}
+.chat-md blockquote {
+  border-left: 3px solid var(--chat-rule);
+  padding-left: 10px;
+  margin-left: 6px;
+}
+.code-copy {
+  float: right;
+  font-size: 0.85em;
+  color: var(--dim);
+}
+.compose {
+  position: relative;
+  margin: 0 auto 6px;
+  width: min(100%, 1092px);
+  padding: 8px 10px 5px;
+  border-radius: 16px;
+  border-color: var(--chat-rule);
+  background: var(--chat-fill);
+}
+.compose textarea {
+  width: 100%;
+  field-sizing: content;
+  min-height: 46px;
+  max-height: 26vh;
+  resize: none;
+}
+.mention-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  max-height: min(34vh, 260px);
+  max-width: 100%;
+  min-width: min(320px, 100%);
+  overflow: auto;
+  background: var(--popup);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 4px 24px #0003;
+  padding: 6px;
+  z-index: 1;
+}
+.mention-menu button {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.mention-menu [aria-selected='true'] {
+  background: var(--hover);
+}
+.compose .slash {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  background: var(--popup);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px;
+  box-shadow: 0 4px 24px #0003;
+}
+.compose .files {
+  flex-wrap: wrap;
+  max-height: 72px;
+  overflow: auto;
+}
+.compose .files button {
+  font-size: 0.85em;
+  background: var(--hover);
+  margin: 2px;
+}
+.chat-controls {
+  gap: 5px;
+}
+.chat-controls .tool {
+  flex-shrink: 0;
+}
+.chat-controls small {
+  font-size: 0.85em;
+  color: var(--dim);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.chat-settings {
+  padding: 4px;
+  max-width: 60%;
+  display: block;
+  font-weight: normal;
+}
+.compose button.ok {
   background: #da602a;
   border-radius: 17px;
   color: white;

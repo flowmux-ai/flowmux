@@ -21,6 +21,8 @@ const icons = {
   rightArrow: 'M9 5L16 12L9 19',
   min: 'M3 12H21',
   max: 'M4 4H20V20H4Z',
+  paperclip: 'M20 11 11 20A6 6 0 0 1 3 12L13 2A4 4 0 1 1 19 8L9 18A2 2 0 1 1 6 15L15 6',
+  copy: 'M9 9H20V21H9ZM15 6V3H3V15H6',
   sliders:
     'M3 7H7M11 7H21M3 17H13M17 17H21M11 7A2 2 0 1 1 7 7A2 2 0 1 1 11 7M17 17A2 2 0 1 1 13 17A2 2 0 1 1 17 17',
   reset: 'M3 4V10H9M3 10A9 9 0 1 1 4 17',

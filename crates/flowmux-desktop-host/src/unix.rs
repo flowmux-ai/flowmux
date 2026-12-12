@@ -75,6 +75,9 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
             cmd.env_remove(k);
         }
     }
+    if std::env::var("TERM").is_ok_and(|v| v == "dumb") {
+        cmd.env_remove("NO_COLOR");
+    }
     cmd.envs(ctx.vars())
         .current_dir(&ctx.cwd)
         .stdin(slave.try_clone()?)

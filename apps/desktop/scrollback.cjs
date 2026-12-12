@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Encode only the visual attributes of normal-buffer cells. Never replay OSC,
+// input requests, hyperlinks, cursor movement or arbitrary terminal output.
+function lineText(line, cols, cell) {
+  let text = '',
+    last = ''
+  for (let col = 0; col < cols; col++) {
+    const c = line.getCell(col, cell)
+    if (!c || c.getWidth() === 0) continue
+    let style = ''
+    const fg = c.getFgColor(),
+      bg = c.getBgColor()
+    if (c.isFgPalette()) style += ';38;5;' + fg
+    else if (c.isFgRGB())
+      style += ';38;2;' + (fg >> 16) + ';' + ((fg >> 8) & 255) + ';' + (fg & 255)
+    if (c.isBgPalette()) style += ';48;5;' + bg
+    else if (c.isBgRGB())
+      style += ';48;2;' + (bg >> 16) + ';' + ((bg >> 8) & 255) + ';' + (bg & 255)
+    if (c.isBold()) style += ';1'
+    if (c.isItalic()) style += ';3'
+    if (c.isUnderline()) style += ';4'
+    if (c.isInverse()) style += ';7'
+    if (c.isInvisible()) style += ';8'
+    if (style !== last) {
+      text += '\x1b[0' + style + 'm'
+      last = style
+    }
+    text += c.getChars() || ' '
+  }
+  return text.trimEnd() + (last ? '\x1b[0m' : '')
+}
+function restore(value) {
+  // Old profiles have plain strings. Only a new snapshot can contain SGR.
+  const sgr = value?.version === 2 && typeof value.text === 'string'
+  const text = sgr ? value.text : typeof value === 'string' ? value : ''
+  return text.replace(
+    /\x1b\[0(?:;\d{1,3}){0,18}m|[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/g,
+    (s) => (sgr && s.length > 1 ? s : ''),
+  )
+}
+module.exports = { lineText, restore }

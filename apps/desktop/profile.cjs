@@ -62,7 +62,41 @@ function profile(dir, test, screen) {
   return {
     history: options.restore_terminal_scrollback === false ? {} : read(file('history')),
     sessions: read(file('sessions')),
-    remember(session) {
+    detachChat(id) {
+      for (const session of Object.values(this.sessions))
+        if (session.surface === id) delete session.surface
+      save(file('sessions'), this.sessions)
+    },
+    transcript(sessionId) {
+      return read(file('chat-history'))[sessionId] || []
+    },
+    remember(session, turn) {
+      if (turn) {
+        // Keep just the visible exchange, never CLI diagnostics, files or tool calls.
+        const history = read(file('chat-history'))
+        const rows = [
+          ...(history[session.sessionId] || []),
+          { body: turn.prompt, own: true },
+          { body: turn.answer },
+        ]
+        const recent = []
+        let size = 0
+        for (const row of rows.reverse()) {
+          size += Buffer.byteLength(JSON.stringify(row)) + 1
+          if (size > 512 * 1024 || recent.length === 200) break
+          recent.push(row)
+        }
+        const keep = { [session.sessionId]: recent.reverse() }
+        for (const [key, messages] of Object.entries(history)) {
+          if (key === session.sessionId) continue
+          size += Buffer.byteLength(JSON.stringify(messages)) + key.length + 8
+          if (size > 4 * 1024 * 1024) break
+          keep[key] = messages
+        }
+        save(file('chat-history'), keep)
+      }
+      for (const s of Object.values(this.sessions))
+        if (s.surface === session.surface) delete s.surface
       const next = { ...this.sessions, [session.sessionId]: session }
       this.sessions = Object.fromEntries(
         Object.entries(next)

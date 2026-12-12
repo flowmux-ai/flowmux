@@ -461,8 +461,11 @@ nav svg {
 .xterm {
   height: 100%;
 }
+.screen,
 .terminal .xterm-viewport {
-  background-color: var(--bg);
+  background-color: var(--term-bg, var(--bg));
+}
+.terminal .xterm-viewport {
   scrollbar-width: none;
 }
 .minimap {
