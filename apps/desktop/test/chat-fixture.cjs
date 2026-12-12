@@ -3,6 +3,10 @@
 if (require.main === module) {
   if (!process.argv.includes('app-server')) process.exit(2)
   const send = (e) => console.log(JSON.stringify(e))
+  let allowed = false,
+    interrupted = false,
+    initialized = false,
+    attached = false
   const threadId = 'test-session',
     turnId = 'test-turn'
   const event = (method, params, id) =>
@@ -11,8 +15,11 @@ if (require.main === module) {
     .createInterface({ input: process.stdin })
     .on('line', (line) => {
       const { method, params, id, result } = JSON.parse(line)
-      if (method === 'initialize') send({ id, result: {} })
-      else if (method === 'thread/fork' && params.threadId === threadId)
+      if (method === 'initialize') {
+        if (initialized) process.exit(4)
+        initialized = true
+        send({ id, result: {} })
+      } else if (method === 'thread/fork' && params.threadId === threadId)
         send({
           id,
           result: {
@@ -24,29 +31,76 @@ if (require.main === module) {
             },
           },
         })
-      else if (method === 'thread/resume' && params.threadId === threadId)
+      else if (method === 'thread/resume' && params.threadId === threadId) {
+        if (attached) process.exit(5)
+        attached = true
         send({ id, result: { thread: { id: threadId } } })
-      else if (method === 'turn/start' && params.input[0].text === 'Later message') {
+      } else if (method === 'turn/start' && params.input[0].text === 'Wait for Stop') {
+        send({ id, result: { turn: { id: 'pending' } } })
+        event(
+          'item/commandExecution/requestApproval',
+          { turnId: 'pending', command: 'Get-Date' },
+          110,
+        )
+      } else if (
+        method === 'turn/interrupt' &&
+        params.threadId === threadId &&
+        params.turnId === 'pending'
+      ) {
+        interrupted = true
+        send({ id, result: {} })
+        event('turn/completed', {
+          turnId: 'pending',
+          turn: { id: 'pending', status: 'interrupted' },
+        })
+      } else if (method === 'turn/start' && params.input[0].text === 'Exit during request') {
+        process.exit(6)
+      } else if (method === 'turn/start' && params.input[0].text.endsWith('Later message')) {
         const turnId = 'later'
+        event('turn/completed', { turn: { id: 'test-turn', status: 'completed' } })
+        event('item/completed', {
+          turnId: 'test-turn',
+          item: { type: 'agentMessage', text: 'Discard stale event' },
+        })
         send({ id, result: { turn: { id: turnId } } })
-        event('item/completed', { turnId, item: { type: 'agentMessage', text: 'Later response' } })
+        event('thread/tokenUsage/updated', {
+          turnId,
+          tokenUsage: {
+            last: { totalTokens: 40527 },
+            total: { inputTokens: 41000, outputTokens: 43 },
+            modelContextWindow: 200000,
+          },
+        })
+        const text =
+          'Later response' +
+          (allowed ? ' · Session approval retained' : '') +
+          (interrupted ? ' · Interrupted' : '')
+        event('item/completed', { turnId, item: { type: 'agentMessage', text } })
         event('turn/completed', { turnId, turn: { id: turnId, status: 'completed' } })
-      } else if (method === 'thread/start') send({ id, result: { thread: { id: threadId } } })
-      else if (method === 'turn/start' && params.input[0].text === '한글 입력') {
+      } else if (method === 'thread/start') {
+        if (attached) process.exit(5)
+        attached = true
+        send({ id, result: { thread: { id: threadId } } })
+      } else if (method === 'turn/start' && params.input[0].text === '한글 입력') {
         send({ id, result: { turn: { id: turnId } } })
         event('item/started', {
           item: { id: 'a', type: 'commandExecution', command: 'Get-Location' },
         })
         event(
           'item/commandExecution/requestApproval',
-          { itemId: 'a', command: 'Get-Location', availableDecisions: ['accept', 'decline'] },
+          {
+            itemId: 'a',
+            command: 'Get-Location',
+            availableDecisions: ['accept', 'acceptForSession', 'decline'],
+          },
           100,
         )
         event('item/started', {
           item: { id: 'b', type: 'fileChange', changes: [{ path: 'hello.md', diff: '+ example' }] },
         })
         event('item/fileChange/requestApproval', { itemId: 'b' }, 101)
-      } else if (id === 100 && result?.decision === 'accept') {
+      } else if (id === 100 && ['accept', 'acceptForSession'].includes(result?.decision)) {
+        allowed = result.decision === 'acceptForSession'
         event('serverRequest/resolved', { requestId: 100 })
       } else if (id === 101 && result?.decision === 'decline') {
         event(
@@ -78,9 +132,14 @@ if (require.main === module) {
             text: '## Flowmux desktop integration test\n\n**Ready** · 한글 입력\n\n```powershell\nGet-Location\n```',
           },
         })
-        event('thread/tokenUsage/updated', {
-          tokenUsage: { last: { inputTokens: 100, outputTokens: 12 } },
-        })
+        for (let i = 0; i < 2; i++)
+          event('thread/tokenUsage/updated', {
+            tokenUsage: {
+              last: { inputTokens: 100, outputTokens: 12, totalTokens: 112 },
+              total: { inputTokens: 100, outputTokens: 12 },
+              modelContextWindow: 1024,
+            },
+          })
         event('turn/completed', { turn: { id: turnId, status: 'completed' } })
       } else if (method !== 'initialized') process.exit(3)
     })

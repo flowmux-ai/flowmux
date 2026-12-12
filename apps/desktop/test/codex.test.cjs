@@ -29,8 +29,8 @@ test('Codex approvals restrict plan, incomplete, oversized and provider-restrict
 test('Codex resume binds model, effort, image, thread, turn and one-shot response', (t) => {
   const calls = [],
     events = []
-  const rpc = codex(
-    { stdin: { writable: true, write: (s) => calls.push(JSON.parse(s)) } },
+  const rpc = codex({ stdin: { writable: true, write: (s) => calls.push(JSON.parse(s)) } })
+  rpc.start(
     {
       resume: 'test',
       settings: { model: 'gpt-5', effort: 'high', files: ['a b.png'] },
@@ -64,7 +64,7 @@ test('Codex resume binds model, effort, image, thread, turn and one-shot respons
 test(
   'Codex subprocess queues approvals, rejects stale replies and streams one answer',
   { timeout: 10000 },
-  async () => {
+  async (t) => {
     const events = [],
       done = Promise.withResolvers()
     const worker = chat((e) => {
@@ -85,6 +85,7 @@ test(
       }
       if (e.status === 'done' || e.status === 'blocked') done.resolve(e)
     }, require('./chat-fixture.cjs'))
+    t.after(() => worker.prune(new Set()))
     worker.start('tab', 'codex', process.cwd(), '한글 입력')
     assert.equal((await done.promise).status, 'done')
     assert.equal(events.filter((e) => e.approval).length, 3)
@@ -93,5 +94,141 @@ test(
     assert.ok(events.some((e) => e.usage?.output_tokens === 12))
     assert.ok(events.some((e) => e.turn?.answer.includes('한글 입력')))
     assert.equal(worker.busy('tab'), false)
+  },
+)
+// The provider owns the grant. Its child process is the only place where
+// the fixture remembers it. Replaying an approval is a test failure.
+function conversation(t) {
+  const children = [],
+    messages = []
+  let pending
+  const cli = chat(
+    (e) => {
+      messages.push(e)
+      if (pending?.when(e)) {
+        pending.resolve(e)
+        pending = null
+      }
+    },
+    (name, args, opts) => {
+      const child = require('./chat-fixture.cjs')(name, args, opts)
+      const closed = new Promise((resolve) => child.once('close', resolve))
+      children.push({ child, closed })
+      return child
+    },
+  )
+  t.after(async () => {
+    cli.prune(new Set())
+    await Promise.all(children.map((c) => c.closed))
+  })
+  const until = (when, act) => {
+    assert.ok(!pending)
+    const { resolve, promise } = Promise.withResolvers()
+    pending = { when, resolve }
+    act()
+    return promise
+  }
+  const start = (prompt, resume, settings, tab = 'tab') =>
+    cli.start(tab, 'codex', process.cwd(), prompt, resume, settings)
+  const approval = (act) => until((e) => e.approval, act).then((e) => e.approval)
+  const finished = (act) => until((e) => ['done', 'idle', 'blocked'].includes(e.status), act)
+  const answer = (q, label, answers) => cli.answer('tab', q.key, label, answers)
+  async function grant(label) {
+    const command = await approval(() => start('한글 입력'))
+    const file = await approval(() => answer(command, label))
+    const question = await approval(() => answer(file, 'Deny'))
+    const reply = await finished(() =>
+      answer(question, 'Answer', ['PowerShell', 'local-only-test']),
+    )
+    assert.equal(reply.status, 'done')
+    return command
+  }
+  async function later(settings, tab, resume = 'test-session') {
+    const before = messages.length
+    const result = await finished(() => start('Later message', resume, settings, tab))
+    assert.equal(result.status, 'done', result.error)
+    const turns = messages.slice(before).filter((e) => e.turn)
+    assert.equal(turns.length, 1)
+    assert.equal(turns[0].turn.checkpoint, 'later')
+    return turns[0].turn.answer
+  }
+  return { cli, children, messages, approval, finished, start, answer, grant, later }
+}
+test(
+  'Session grant stays with the live process through an interrupted turn, not a plan or another tab',
+  { timeout: 12000 },
+  async (t) => {
+    const { cli, children, messages, approval, finished, start, answer, grant, later } =
+      conversation(t)
+    const stale = await grant('Allow for this session')
+    assert.equal(await later(), 'Later response · Session approval retained')
+    const wait = await approval(() => start('Wait for Stop', 'test-session'))
+    assert.throws(() => answer(stale, 'Allow for this session'))
+    assert.throws(() => cli.detach('tab'))
+    assert.throws(() => start('Later message', 'test-session'))
+    assert.equal((await finished(() => cli.stop('tab'))).status, 'idle')
+    assert.throws(() => answer(wait, 'Allow once'))
+    assert.equal(
+      await later({ effort: 'medium' }),
+      'Later response · Session approval retained · Interrupted',
+    )
+    assert.equal(children.length, 1)
+    assert.equal(messages.filter((e) => e.turn).length, 3)
+    assert.equal(await later({}, 'other'), 'Later response')
+    assert.equal(children.length, 2)
+    cli.prune(new Set(['tab']))
+    await children[1].closed
+    assert.equal(children[0].child.exitCode, null)
+    assert.equal(await later({ plan: true }), 'Later response')
+    await children[0].closed
+    assert.equal(children.length, 3)
+    cli.detach('tab')
+    await children[2].closed
+    assert.equal(await later({ plan: true }), 'Later response')
+    assert.equal(children.length, 4)
+  },
+)
+test(
+  'Allow once expires even when the next submission reuses the same process',
+  { timeout: 10000 },
+  async (t) => {
+    const { children, grant, later } = conversation(t)
+    await grant('Allow once')
+    assert.equal(await later(), 'Later response')
+    assert.equal(children.length, 1)
+  },
+)
+test(
+  'An app-server exit blocks only its active turn and never automatically replays it',
+  { timeout: 10000 },
+  async (t) => {
+    const { children, messages, grant, later, start, finished } = conversation(t)
+    await grant('Allow for this session')
+    assert.equal(
+      (await finished(() => start('Exit during request', 'test-session'))).status,
+      'blocked',
+    )
+    await children[0].closed
+    assert.equal(children.length, 1)
+    assert.equal(await later(), 'Later response')
+    assert.equal(children.length, 2)
+    assert.equal(messages.filter((e) => e.turn).length, 2)
+  },
+)
+test(
+  'Starting new and closing an active tab both retire the old process',
+  { timeout: 10000 },
+  async (t) => {
+    const { cli, children, messages, grant, later, start, approval } = conversation(t)
+    await grant('Allow for this session')
+    assert.equal(await later({}, 'tab', null), 'Later response')
+    await children[0].closed
+    const request = await approval(() => start('Wait for Stop', 'test-session'))
+    const size = messages.length
+    cli.prune(new Set())
+    await children[1].closed
+    assert.equal(messages.length, size)
+    assert.throws(() => cli.answer('tab', request.key, 'Allow once'))
+    assert.equal(cli.busy('tab'), false)
   },
 )

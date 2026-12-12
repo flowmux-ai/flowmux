@@ -42,6 +42,7 @@ function permission(request) {
   return { title: 'Allow ' + name, detail: text, choices }
 }
 function claude(child, { resume, input }, emit, finish, parse) {
+  let used
   const start = randomUUID()
   let ready = false,
     done = false
@@ -92,6 +93,17 @@ function claude(child, { resume, input }, emit, finish, parse) {
     if (type === 'assistant' && !event.parent_tool_use_id && event.uuid)
       emit({ checkpoint: event.uuid })
     const msg = parse('claude', event)
+    if (msg?.used) {
+      used = msg.used
+      return
+    }
+    if (type === 'result' && used) {
+      const window = Object.values(event.modelUsage || {}).reduce(
+        (max, m) => (Number.isSafeInteger(m?.contextWindow) ? Math.max(max, m.contextWindow) : max),
+        0,
+      )
+      if (window) emit({ context: { used, window } })
+    }
     if (msg) emit(msg)
     if (type === 'result')
       end(event.is_error ? event.result || event.errors?.join('\n') || 'Claude turn failed' : null)
