@@ -30,6 +30,7 @@ mod daemon;
 mod desktop;
 mod gateway;
 mod native;
+mod offline;
 mod store_key;
 struct Launch {
     args: Vec<String>,
@@ -90,10 +91,16 @@ impl Output {
         Ok(())
     }
 }
+struct InputChunk {
+    bytes: Vec<u8>,
+    // CLI writes have no renderer credit to release.
+    receipt: Option<tokio::sync::oneshot::Sender<io::Result<()>>>,
+}
 struct Session {
     // Release blocked workers before closing the pseudoconsole.
     credit: Arc<mpsc::SyncSender<()>>,
-    input: mpsc::SyncSender<Vec<u8>>,
+    input: mpsc::SyncSender<InputChunk>,
+    size: offline::Size,
     process: platform::Process,
 }
 enum Event {
@@ -104,6 +111,10 @@ enum Event {
         peer: u32,
         packet: serde_json::Value,
         reply: tokio::sync::oneshot::Sender<serde_json::Value>,
+    },
+    Terminal {
+        packet: serde_json::Value,
+        reply: tokio::sync::oneshot::Sender<Result<offline::Route>>,
     },
     Command(String),
     Exited(SurfaceId),
@@ -150,12 +161,20 @@ impl Spawned {
                 }
             }
         });
-        let (input, queue) = mpsc::sync_channel::<Vec<u8>>(32);
+        let (input, queue) = mpsc::sync_channel::<InputChunk>(32);
         thread::spawn(move || {
-            for bytes in queue {
-                if writer.write_all(&bytes).is_err()
-                    || written.json(&serde_json::json!({"written":id})).is_err()
-                {
+            for chunk in queue {
+                if chunk.receipt.as_ref().is_some_and(|tx| tx.is_closed()) {
+                    continue;
+                }
+                let result = writer.write_all(&chunk.bytes);
+                let failed = result.is_err();
+                if let Some(receipt) = chunk.receipt {
+                    let _ = receipt.send(result);
+                } else if !failed && written.json(&serde_json::json!({"written":id})).is_err() {
+                    break;
+                }
+                if failed {
                     break;
                 }
             }
@@ -165,6 +184,7 @@ impl Spawned {
             let _ = events.send(Event::Exited(id));
         });
         Session {
+            size: offline::Size::INITIAL,
             input,
             credit,
             process,
@@ -939,7 +959,10 @@ impl Host {
                 if let Some(term) = self.sessions.get(&id) {
                     ensure!(data.len() <= 8192, "Input chunk too large");
                     term.input
-                        .try_send(data.into_bytes())
+                        .try_send(InputChunk {
+                            bytes: data.into_bytes(),
+                            receipt: None,
+                        })
                         .map_err(|_| anyhow!("Input queue full"))?;
                 }
                 return Ok(());
@@ -949,8 +972,9 @@ impl Host {
                     (2..=1000).contains(&cols) && (1..=500).contains(&rows),
                     "Invalid terminal size"
                 );
-                if let Some(term) = self.sessions.get(&id) {
+                if let Some(term) = self.sessions.get_mut(&id) {
                     term.process.resize(cols, rows)?;
+                    term.size = offline::Size { cols, rows };
                 }
                 return Ok(());
             }
@@ -1066,6 +1090,11 @@ fn main() -> Result<()> {
                 if host.sessions.contains_key(&id) {
                     host.state.close(id);
                     host.publish()?
+                }
+            }
+            Event::Terminal { packet, reply } => {
+                if !reply.is_closed() {
+                    let _ = reply.send(host.terminal_route(&packet));
                 }
             }
             Event::Native {

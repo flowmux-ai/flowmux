@@ -1148,6 +1148,7 @@ dependencies = [
 name = "flowmux-desktop-host"
 version = "0.16.2"
 dependencies = [
+ "alacritty_terminal",
  "anyhow",
  "clap",
  "flowmux-browser",
