@@ -361,20 +361,19 @@ fn build_terminal_search_overlay(term: &vte::Terminal) -> (gtk::Revealer, gtk::S
         .reveal_child(false)
         .child(&row)
         .build();
-    // Push the rows below the bar instead of covering the first ones.
-    revealer.connect_reveal_child_notify({
-        let term = term.downgrade();
-        move |revealer| {
-            let Some(term) = term.upgrade() else {
-                return;
-            };
-            let height = match revealer.child() {
-                Some(row) if revealer.reveals_child() => {
-                    row.measure(gtk::Orientation::Vertical, -1).1
-                }
-                _ => 0,
-            };
-            term.set_margin_top(height);
+    // Push the rows, scrollbar and minimap below the bar instead of
+    // covering the first rows or letting the minimap cover the bar's buttons.
+    revealer.connect_reveal_child_notify(|revealer| {
+        let height = match revealer.child() {
+            Some(row) if revealer.reveals_child() => row.measure(gtk::Orientation::Vertical, -1).1,
+            _ => 0,
+        };
+        let mut sibling = revealer.parent().and_then(|overlay| overlay.first_child());
+        while let Some(widget) = sibling {
+            if &widget != revealer.upcast_ref::<gtk::Widget>() {
+                widget.set_margin_top(height);
+            }
+            sibling = widget.next_sibling();
         }
     });
 
@@ -3994,6 +3993,7 @@ mod tests {
         window.present();
         glib::timeout_future(Duration::from_millis(100)).await;
 
+        pane.set_minimap(true, 40, 20);
         pane.show_search();
         let bar = pane.search_revealer.child().unwrap();
         assert!(pane.widget.margin_top() > 0);
@@ -4001,9 +4001,19 @@ mod tests {
             pane.widget.margin_top(),
             bar.measure(gtk::Orientation::Vertical, -1).1
         );
+        // The right-edge overlays start below the bar so they cannot cover its close button.
+        assert_eq!(
+            pane.terminal_minimap.widget().margin_top(),
+            pane.widget.margin_top()
+        );
+        assert_eq!(
+            pane.terminal_scrollbar.margin_top(),
+            pane.widget.margin_top()
+        );
 
         pane.search_revealer.set_reveal_child(false);
         assert_eq!(pane.widget.margin_top(), 0);
+        assert_eq!(pane.terminal_minimap.widget().margin_top(), 0);
         window.destroy();
     }
 
