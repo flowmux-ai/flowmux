@@ -41,7 +41,11 @@ if (sidebar) document.documentElement.style.setProperty('--side', sidebar)
 const closeAll = (count) => ({
   kind: 'alert',
   title: 'Close all tabs?',
-  body: 'This will close all ' + count + ' workspaces and stop their tabs.',
+  body:
+    'Close all stops all tabs in ' +
+    count +
+    ' workspaces. Keep running leaves the sessions in Background. Open Flowmux again to return.',
+  keep: () => send({ op: 'keepRunning' }),
   action: 'Close all',
   destructive: true,
   accept: () => send({ op: 'quit', history: snapshot() }),
@@ -53,6 +57,7 @@ const fileItems = (t) => [
 function Desktop() {
   const [options, setOptions] = useState({})
   const [layout, setLayout] = useState(null)
+  const [suspended, suspend] = useState(false)
   const [request, setRequest] = useState(null)
   const [signals, setSignals] = useState({})
   const [bar, setBar] = useState(() => localStorage.getItem('agentBar') === 'true')
@@ -78,6 +83,10 @@ function Desktop() {
       setNotices((old) => [notice, ...old].slice(0, 50))
     })
     window.flowmux.start((event) => {
+      if (typeof event.suspended === 'boolean') {
+        suspend(event.suspended)
+        return
+      }
       if (event.history) {
         history = event.history
         for (const s of event.sessions || [])
@@ -153,6 +162,7 @@ function Desktop() {
       <App
         options={options}
         layout={view}
+        suspended={suspended}
         views={views}
         total={layout.spaces.length}
         signals={signals}
@@ -171,6 +181,7 @@ function App({
   options,
   layout,
   views,
+  suspended,
   total,
   signals,
   bar,
@@ -264,10 +275,10 @@ function App({
   useLayoutEffect(() => {
     if (!layout?.current) return
     const w = layout.spaces.find((w) => w.id === layout.current)
-    if (overview || popup) return
+    if (overview || popup || suspended) return
     focusTerminal(leaves(w.root).find((p) => p.id === w.focus).content.active)
-  }, [popup, overview, layout?.current, zoom])
-  const all = spaces.flatMap((x) =>
+  }, [popup, overview, layout?.current, zoom, suspended])
+  const all = [...spaces, ...layout.background].flatMap((x) =>
     leaves(x.root).flatMap((n) => n.content.surfaces.map((t) => ({ w: x, p: n, t }))),
   )
   const running = React.useRef(new Set()).current
@@ -315,14 +326,23 @@ function App({
       items,
     })
   }
-  const closeWorkspace = (x) =>
+  const closeWorkspace = (x) => {
+    const sessions = leaves(x.root).flatMap((n) => n.content.surfaces)
+    const keep = sessions.filter((t) => ['terminal', 'chat'].includes(t.kind.type))
     setPopup({
+      keep:
+        keep.length && keep.length === sessions.length
+          ? () => keep.forEach((t) => send({ op: 'background', id: t.id }))
+          : null,
       kind: 'alert',
       title: 'Close workspace?',
       body:
         'This will close “' +
         x.name +
         '” and stop its tabs.' +
+        (keep.length === sessions.length
+          ? ' Choose Keep running to reopen them from Agents.'
+          : '') +
         (all
           .filter((a) => a.w === x)
           .map((a) => warning(a.t))
@@ -331,6 +351,7 @@ function App({
       destructive: true,
       accept: () => send({ op: 'closeWorkspace', workspace: x.id }),
     })
+  }
   const closePane = (node) => {
     if (panes.length === 1) return closeWorkspace(w)
     setPopup({
@@ -346,10 +367,13 @@ function App({
   }
   const closeTab = (node, t) => {
     const last = node.content.surfaces.length === 1
+    const chat = t.kind.type === 'chat'
+    const canKeep = chat || t.kind.type === 'terminal'
     if (last && panes.length === 1) return closeWorkspace(w)
     setPopup({
       kind: 'alert',
-      title: 'Close tab?',
+      title: chat ? 'Close chat tab?' : 'Close tab?',
+      keep: canKeep ? () => send({ op: 'background', id: t.id }) : null,
       body:
         'This will close “' +
         t.title +
@@ -357,7 +381,8 @@ function App({
         (last
           ? ', stop its running process, and remove this pane.'
           : ' and stop its running process.') +
-        warning(t),
+        warning(t) +
+        (canKeep ? ' Choose Keep running to reopen it from Agents.' : ''),
       action: 'Close',
       destructive: true,
       accept: () => send({ op: 'close', id: t.id }),
@@ -510,7 +535,16 @@ function App({
         leaves(w.root).some((p) => p.content.surfaces.some((t) => t.id === id)),
       ),
     )
+    const parked = layout.background.find((space) =>
+      leaves(space.root).some((p) => p.content.active === id),
+    )
+    const owner =
+      parked &&
+      views.find((v) =>
+        v.spaces.some((space) => leaves(space.root).some((p) => p.id === parked.background)),
+      )
     activate(id)
+    if (owner?.target.key) send({ op: 'showWindow', workspace: owner.target.key })
     if (dest && dest.target.key !== key) send({ op: 'showWindow', workspace: dest.target.key })
   }
   const unread = notices.filter((n) => !n.read)
@@ -596,7 +630,8 @@ function App({
     options,
     launch,
     newAgent,
-    covered: !!popup || overview,
+    suspended,
+    covered: suspended || !!popup || overview,
     focusAgent: (id) => {
       setPopup(null)
       jump(id)
@@ -604,7 +639,16 @@ function App({
     positions: layout.positions,
     newWindow: () => openWindow(),
     chats: all.filter((x) => x.t.kind.type === 'chat'),
-    agents: all.filter(({ t }) => signals[t.id]).map((x) => ({ ...x, agent: signals[x.t.id] })),
+    agents: all
+      .filter(({ t, w }) => signals[t.id] || w.background)
+      .map((x) => ({
+        ...x,
+        agent: signals[x.t.id] || {
+          name: x.t.kind.agent || x.t.title,
+          status: 'idle',
+          since: Date.now(),
+        },
+      })),
     bar,
     toggleBar: () => {
       localStorage.setItem('agentBar', String(!bar))

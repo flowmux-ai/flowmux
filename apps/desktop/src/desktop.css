@@ -1,4 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+dialog.alert:has(.keep) {
+  width: 420px;
+}
+dialog.alert .keep {
+  white-space: nowrap;
+}
 .review-notes {
   padding: 10px;
   border-top: 1px solid var(--line);

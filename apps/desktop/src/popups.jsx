@@ -267,6 +267,11 @@ export function Popup({ model, close, children }) {
               <button type="submit" value="commit" className={model.destructive ? 'danger' : 'ok'}>
                 {model.action || 'OK'}
               </button>
+              {model.keep && (
+                <button type="button" className="ok keep" onClick={() => run(model.keep)}>
+                  Keep running
+                </button>
+              )}
             </div>
           </form>
         ))}

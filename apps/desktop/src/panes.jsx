@@ -10,10 +10,13 @@ export const leaves = (n) => (n.kind === 'leaf' ? [n] : [...leaves(n.first), ...
 export const activeTab = (p) => p.content.surfaces.find((t) => t.id === p.content.active)
 export const activate = (id) => send({ op: 'activate', id })
 export const move = (id, pane, index) => send({ op: 'move', id, pane, index })
-function Terminal({ id, menu }) {
+function Terminal({ id, menu, suspended }) {
   const ref = useRef(null),
     map = useRef(null)
-  useLayoutEffect(() => mount(id, ref.current, map.current), [id])
+  useLayoutEffect(
+    () => (suspended ? undefined : mount(id, ref.current, map.current)),
+    [id, suspended],
+  )
   return (
     <div className="screen" onContextMenu={menu} ref={ref}>
       <canvas width="40" ref={map} className="minimap" aria-hidden="true" />
@@ -391,7 +394,7 @@ function Pane({ pane: p, ui }) {
       ) : tab.kind.type === 'chat' ? (
         <Chat key={tab.id} tab={tab} ui={ui} />
       ) : (
-        <Terminal id={tab.id} menu={(e) => ui.terminalMenu(e, p)} />
+        <Terminal suspended={ui.suspended} id={tab.id} menu={(e) => ui.terminalMenu(e, p)} />
       )}
     </div>
   )
