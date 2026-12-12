@@ -69,6 +69,8 @@ pub(crate) async fn check(usage: &UsagePopover) {
 
     {
         let mut state = usage.pins.state.borrow_mut();
+        // Compare the full labels across redraws without crossing a minute boundary.
+        let resets_at = Utc::now() + chrono::Duration::hours(2) + chrono::Duration::seconds(30);
         for provider in [Provider::Claude, Provider::Codex] {
             state.apply(ProviderRefresh {
                 provider,
@@ -86,7 +88,7 @@ pub(crate) async fn check(usage: &UsagePopover) {
                             scope: None,
                             used_percent: value,
                             duration_minutes: Some(duration),
-                            resets_at: Some(Utc::now() + chrono::Duration::hours(2)),
+                            resets_at: Some(resets_at),
                         })
                         .collect(),
                 ),
