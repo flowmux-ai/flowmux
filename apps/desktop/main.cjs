@@ -455,6 +455,7 @@ app.whenReady().then(async () => {
       return String((await res.json()).tag_name).slice(0, 80)
     }
     if (q.op === 'skills') return skills.scan()
+    if (q.op === 'checkTeam') return skills.checkTeam()
     if (q.op === 'manageSkill') return skills.change(q)
     if (q.op === 'options') {
       if (q.options && q.options.default_shell !== settings.options.default_shell)
