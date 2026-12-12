@@ -47,6 +47,7 @@ const generalFields = [
   'usage_bar_enabled',
   'editor_minimap_enabled',
   'cursor_blink',
+  'cursor_blink_interval_ms',
 ]
 function applyChanges(options, changes, resetGeneral) {
   if (resetGeneral) {
