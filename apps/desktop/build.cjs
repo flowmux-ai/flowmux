@@ -69,6 +69,7 @@ esbuild.buildSync({
   outfile: 'dist/markdown-view.js',
 })
 const { copyFileSync, cpSync } = require('node:fs')
+copyFileSync('../../resources/icons/flowmux.svg', 'dist/flowmux.svg')
 cpSync('office', 'dist/office', { recursive: true })
 // Keep the existing Monaco and Markdown bundle off the startup path.
 cpSync('../../editor/flowmux-editor-web/dist', 'dist/editor', { recursive: true })

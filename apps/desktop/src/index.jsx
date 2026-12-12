@@ -21,6 +21,7 @@ import { SessionFlow } from './flow'
 import { Office } from './office'
 import { Agents, presence } from './agents'
 import Sidebar from './sidebar'
+import { Bookmarks } from './surfaces'
 import { Popup } from './popups'
 import { Tool, Icon } from './icons'
 import '@fontsource-variable/inter'
@@ -345,12 +346,13 @@ function App({
     setZoom(null)
     send({ op: 'select', workspace: space.id })
   }
-  const menu = (e, items, kind = 'menu') => {
+  const menu = (e, items, kind = 'menu', browser) => {
     e.preventDefault()
     const r = e.currentTarget.getBoundingClientRect(),
       atPointer = e.type === 'contextmenu'
     setPopup({
       kind,
+      browser,
       above: atPointer ? 0 : r.top - 3,
       x: atPointer ? e.clientX : r.left,
       y: atPointer ? e.clientY : r.bottom + 3,
@@ -818,6 +820,8 @@ function App({
             )
           ) : popup.kind === 'output' ? (
             <OutputSearch sources={popup.sources} jump={jump} close={() => setPopup(null)} />
+          ) : popup.kind === 'bookmarks' ? (
+            <Bookmarks {...popup.browser} close={() => setPopup(null)} />
           ) : popup.kind === 'notifications' ? (
             <Inbox items={notices} spaces={spaces} update={setNotices} open={openNotice} />
           ) : null}

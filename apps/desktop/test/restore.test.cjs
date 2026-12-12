@@ -7,6 +7,20 @@ const path = require('node:path'),
 const { setTimeout: delay } = require('node:timers/promises')
 const { connect } = require('../transport.cjs')
 const { profile } = require('../profile.cjs')
+test('Bookmarks survive restart in one profile, deduplicate by URL and retain newest first', async (t) => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-marks-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const p = profile(folder, true, {})
+  const url = 'https://example.org/a?b=1#c'
+  const other = { url: 'https://example.org/d', title: 'another' }
+  p.bookmarks({ url, title: 'first' })
+  p.bookmarks(other)
+  p.bookmarks({ url, title: 'new' })
+  const second = profile(folder, true, {})
+  assert.deepEqual(second.bookmarks(), [{ url, title: 'new' }, other])
+  assert.deepEqual(second.bookmarks({ url, remove: true }), [other])
+  assert.deepEqual(p.bookmarks(), [other])
+})
 test('Opting out discards old scrollback and keeps unrelated options', async (t) => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-profile-'))
   t.after(() => fs.rm(folder, { recursive: true, force: true }))

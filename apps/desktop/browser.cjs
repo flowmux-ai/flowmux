@@ -107,6 +107,14 @@ module.exports = function browsers(post, settings) {
     }
     const { view } = tab,
       wc = view.webContents
+    if (q.action === 'bookmarks') return settings.bookmarks()
+    if (q.action === 'removeBookmark') return settings.bookmarks({ url: http(q.url), remove: true })
+    if (q.action === 'bookmark') {
+      const address = new URL(http(wc.getURL()))
+      if (address.username || address.password)
+        throw Error('Cannot bookmark a URL with credentials.')
+      return settings.bookmarks({ url: address.href, title: wc.getTitle() })
+    }
     if (q.action === 'bounds') {
       if (!win || win.isDestroyed()) return
       if (tab.parent !== win) {
@@ -132,7 +140,7 @@ module.exports = function browsers(post, settings) {
       )
         return view.setVisible(false)
       view.setBounds({ x, y, width, height })
-      view.setVisible(true)
+      view.setVisible(!q.blank)
       if (!tab.started) {
         tab.started = true
         if (q.url && q.url !== 'about:blank') return wc.loadURL(http(q.url))

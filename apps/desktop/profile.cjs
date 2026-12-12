@@ -61,6 +61,27 @@ function profile(dir, test, screen) {
   }
   return {
     history: options.restore_terminal_scrollback === false ? {} : read(file('history')),
+    bookmarks(change) {
+      const path = file('bookmarks')
+      let items = []
+      if (fs.existsSync(path)) {
+        if (fs.statSync(path).size > 8 * 1024 * 1024) throw Error('Bookmarks file is too large')
+        items = JSON.parse(fs.readFileSync(path, 'utf8'))
+        if (
+          !Array.isArray(items) ||
+          items.some((b) => typeof b?.title !== 'string' || typeof b?.url !== 'string')
+        )
+          throw Error('Invalid bookmarks file')
+      }
+      if (change) {
+        items = items.filter((item) => item.url !== change.url)
+        if (!change.remove) items.unshift({ title: change.title || change.url, url: change.url })
+        if (Buffer.byteLength(JSON.stringify(items)) > 8 * 1024 * 1024)
+          throw Error('Bookmarks file is too large')
+        save(path, items)
+      }
+      return items
+    },
     sessions: read(file('sessions')),
     detachChat(id) {
       for (const session of Object.values(this.sessions))
