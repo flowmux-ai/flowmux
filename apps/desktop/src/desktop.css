@@ -438,6 +438,40 @@ dialog.alert .keep {
   width: 48%;
   margin: 3px 0 3px auto;
 }
+.opt-fields h4 {
+  margin: 16px 0 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.opt-fields h4:first-child {
+  margin-top: 4px;
+}
+.opt-fields label span {
+  margin-left: auto;
+  width: 48%;
+}
+.opt-fields .option-toggle {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+}
+.opt-fields input[type='color'] {
+  height: 28px;
+  padding: 1px;
+}
+.color-preview {
+  margin: 8px 0;
+  padding: 10px;
+  border-radius: 6px;
+  font-family: 'JetBrains Mono Variable', monospace;
+}
+.color-preview div {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  margin-top: 8px;
+}
+.color-preview span {
+  height: 14px;
+}
 .opt-fields input[type='checkbox'] {
   width: 16px;
   height: 16px;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState } from 'react'
-import { themes, zoomSteps } from './themes'
+import { autoFocusColor, focusColor, palette, themes, zoomSteps } from './themes'
 const mac = window.flowmux.platform === 'darwin'
 export const shortcuts = FLOWMUX_SHORTCUTS
 function binding([id, , other, apple], options) {
@@ -185,7 +185,7 @@ export function Options({ options, close }) {
     [error, fail] = useState('')
   const field = (k, v) => set((d) => ({ ...d, [k]: v }))
   const flag = (label, k, defaultValue = true) => (
-    <label>
+    <label className="option-toggle">
       <input
         type="checkbox"
         checked={draft[k] ?? defaultValue}
@@ -194,16 +194,37 @@ export function Options({ options, close }) {
       {label}
     </label>
   )
-  const number = (label, k, value, min, max) => (
+  const number = (label, k, value, min, max, step = 1) => (
     <label>
       {label}
       <input
         type="number"
+        step={step}
+        name={k}
         value={draft[k] ?? value}
         min={min}
         max={max}
         onChange={(e) => field(k, +e.target.value)}
       />
+    </label>
+  )
+  const colors = palette(draft)
+  function override(key, color) {
+    const next = { ...draft.theme_overrides }
+    if (color) next[key] = color
+    else delete next[key]
+    field('theme_overrides', next)
+  }
+  const percent = (label, k, steps, value) => (
+    <label>
+      {label}
+      <select name={k} value={draft[k] || value} onChange={(e) => field(k, Number(e.target.value))}>
+        {steps.map((step) => (
+          <option key={step} value={step}>
+            {step}%
+          </option>
+        ))}
+      </select>
     </label>
   )
   return (
@@ -219,7 +240,7 @@ export function Options({ options, close }) {
       }}
     >
       <div className="row opt-nav">
-        {['General', 'Theme', 'Chat', 'Keybindings', 'Update', 'Skills'].map((name) => (
+        {['General', 'Theme', 'Keybindings', 'Update', 'Skills'].map((name) => (
           <button
             type="button"
             key={name}
@@ -230,20 +251,70 @@ export function Options({ options, close }) {
           </button>
         ))}
       </div>
-      <div className="opt-fields">
+      <div key={section} className="opt-fields">
         {section === 'General' && (
           <>
-            {number('Scrollback lines', 'scrollback_lines', 5000, 1000, 1000000)}
+            <h4>Display</h4>
+            {number('Global zoom (%)', 'zoom_percent', 100, 50, 200)}
+            <label>
+              Terminal font
+              <input
+                value={draft.font_family || ''}
+                placeholder="JetBrains Mono"
+                onChange={(e) => field('font_family', e.target.value || null)}
+              />
+            </label>
+            {number('Font size (pt)', 'font_size', 14, 8, 48)}
+            <label>
+              Browser web view<span>Chromium</span>
+            </label>
+            <h4>Chat</h4>
+            {percent('Text size', 'chat_text_percent', zoomSteps, 100)}
+            {percent('Line height', 'chat_line_height_percent', [130, 140, 150, 160, 180], 150)}
+            <h4>Focus</h4>
+            {flag('Automatic focus colors', 'focus_border_auto', autoFocusColor(draft))}
+            <label>
+              Focus border color
+              <input
+                type="color"
+                disabled={autoFocusColor(draft)}
+                value={focusColor(draft)}
+                onChange={(e) => field('focus_border_color', e.target.value)}
+              />
+            </label>
+            {number('Focus border opacity (%)', 'focus_border_opacity', 30, 0, 100)}
+            <h4>Session restoration</h4>
+            {flag('Keep browser session data', 'persist_browser_session')}
             {flag('Restore terminal scrollback', 'restore_terminal_scrollback')}
-            {flag('Persist browser session', 'persist_browser_session')}
-            {flag('System notifications', 'system_notifications_enabled')}
-            {flag('Agents bar', 'agent_bar_mode', false)}
-            {flag('Show AI usage', 'usage_bar_enabled')}
-            {flag('Blink cursor', 'cursor_blink')}
-            {flag('Editor minimap', 'editor_minimap_enabled')}
+            <h4>Terminal</h4>
+            {number('Terminal scrollback lines', 'scrollback_lines', 5000, 1000, 1000000)}
+            {number(
+              'Terminal mouse wheel speed (×)',
+              'terminal_wheel_scroll_multiplier',
+              1,
+              0.5,
+              5,
+              0.5,
+            )}
             {flag('Terminal minimap', 'terminal_minimap_enabled')}
-            {number('Minimap width', 'terminal_minimap_width', 40, 12, 96)}
-            {number('Minimap opacity (%)', 'terminal_minimap_opacity', 50, 0, 100)}
+            {number('Terminal minimap width (px)', 'terminal_minimap_width', 40, 12, 96)}
+            {number('Terminal minimap opacity (%)', 'terminal_minimap_opacity', 50, 0, 100)}
+            <label>
+              Default shell
+              <input
+                name="default_shell"
+                placeholder={window.flowmux.platform === 'win32' ? 'PowerShell' : 'Login shell'}
+                value={draft.default_shell || ''}
+                onChange={(e) => field('default_shell', e.target.value || null)}
+              />
+            </label>
+            <h4>Notifications and activity</h4>
+            {flag('System notifications', 'system_notifications_enabled')}
+            {flag('Agents bar mode', 'agent_bar_mode', false)}
+            {flag('AI Usage bar', 'usage_bar_enabled')}
+            <h4>Editor and cursor</h4>
+            {flag('Editor minimap', 'editor_minimap_enabled')}
+            {flag('Cursor blink', 'cursor_blink')}
           </>
         )}
         {section === 'Theme' && (
@@ -264,33 +335,53 @@ export function Options({ options, close }) {
                 ))}
               </select>
             </label>
-            <label>
-              Font family
-              <input
-                value={draft.font_family || ''}
-                placeholder="JetBrains Mono"
-                onChange={(e) => field('font_family', e.target.value || null)}
-              />
-            </label>
-            {number('Font size', 'font_size', 14, 8, 48)}
-          </>
-        )}
-        {section === 'Chat' && (
-          <>
-            <label>
-              Text size
-              <select
-                value={draft.chat_text_percent || 100}
-                onChange={(e) => field('chat_text_percent', Number(e.target.value))}
-              >
-                {zoomSteps.map((n) => (
-                  <option key={n} value={n}>
-                    {n}%
-                  </option>
-                ))}
-              </select>
-            </label>
-            {number('Line height (%)', 'chat_line_height_percent', 150, 100, 200)}
+            <div
+              className="color-preview"
+              style={{ background: colors.background, color: colors.foreground }}
+            >
+              Flowmux
+              <div>
+                {'black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite'
+                  .split(' ')
+                  .map((key) => (
+                    <span key={key} title={key} style={{ background: colors[key] }} />
+                  ))}
+              </div>
+            </div>
+            {[
+              ['Background', 'background', colors.background],
+              ['Foreground', 'foreground', colors.foreground],
+              ['Cursor', 'cursor', colors.cursor],
+              ['Selection background', 'selection_background', colors.selectionBackground],
+              ['Selection foreground', 'selection_foreground', colors.selectionForeground],
+              [
+                'Chat background',
+                'chat_background',
+                draft.theme_overrides?.chat_background || colors.background,
+              ],
+            ].map(([label, key, color]) => (
+              <div key={key} className="key-row">
+                <label>
+                  {label}
+                  <input
+                    name={key}
+                    type="color"
+                    value={color || colors.foreground}
+                    onChange={(e) => override(key, e.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={!draft.theme_overrides?.[key]}
+                  onClick={() => override(key)}
+                >
+                  Reset
+                </button>
+              </div>
+            ))}
+            <button type="button" onClick={() => field('theme_overrides', {})}>
+              Reset to defaults
+            </button>
           </>
         )}
         {section === 'Keybindings' && (
@@ -306,8 +397,12 @@ export function Options({ options, close }) {
         {['Update', 'Skills'].includes(section) && (
           <SystemSettings section={section} key={section} />
         )}
-        {error && <p className="warning">{error}</p>}
       </div>
+      {error && (
+        <p className="warning" role="alert">
+          {error}
+        </p>
+      )}
       <div className="actions">
         <button type="button" onClick={close}>
           Cancel

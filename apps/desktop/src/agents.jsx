@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import { Icon, Tool } from './icons'
 const lastScroll = { bar: 0, list: 0 }
+const modes = ['attention', 'workspace', 'recently_finished', 'oldest_finished']
 const sorts = [
   'Sort: input, failures, results, then activity',
   'Sort: workspace order',
@@ -70,7 +71,9 @@ function elapsed(since, now) {
   return Math.floor(seconds / 3600) + 'h'
 }
 export function Agents({ ui, bar = false }) {
-  const [order, setOrder] = useState(() => Number(localStorage.getItem('agentSort')) || 0)
+  const order = modes.includes(ui.options.agent_sort_mode)
+    ? modes.indexOf(ui.options.agent_sort_mode)
+    : Number(localStorage.getItem('agentSort')) || 0
   const [now, setNow] = useState(Date.now)
   const root = useRef()
   const active = ui.p?.content.active
@@ -134,7 +137,10 @@ export function Agents({ ui, bar = false }) {
               run={() => {
                 const next = (order + 1) % 4
                 localStorage.setItem('agentSort', String(next))
-                setOrder(next)
+                window.flowmux.service({
+                  op: 'options',
+                  options: { ...ui.options, agent_sort_mode: modes[next] },
+                })
               }}
             />
             <Tool label="New Agent…" name="plus" run={ui.newAgent} />

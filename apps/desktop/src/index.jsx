@@ -24,7 +24,7 @@ import { Tool, Icon } from './icons'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
-import { lightTheme, palette as terminalPalette } from './themes'
+import { focusColor, lightTheme, palette as terminalPalette } from './themes'
 import { Options, shortcut } from './options'
 import { AgentPicker, Panel, People } from './panels'
 import { viewEvent, thread, pruneViews, dirty } from './surfaces'
@@ -219,6 +219,14 @@ function App({
   useLayoutEffect(() => {
     const root = document.documentElement
     root.classList.toggle('light', lightTheme(options))
+    const opacity = Math.min(100, Math.max(0, options.focus_border_opacity ?? 30))
+    root.style.setProperty(
+      '--pane-focus',
+      focusColor(options) +
+        Math.round(opacity * 2.55)
+          .toString(16)
+          .padStart(2, '0'),
+    )
     root.style.setProperty('--term-bg', terminalPalette(options).background)
     root.style.setProperty(
       '--map-width',
