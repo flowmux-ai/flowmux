@@ -29,6 +29,7 @@ function conversation(id) {
 export function viewEvent(event) {
   if (event.chat) {
     const c = conversation(event.chat)
+    if (event.preferences) Object.assign(c, event.preferences)
     if (event.draft !== undefined) c.draft = event.draft
     if (event.model) c.currentModel = event.model
     if (event.delta) c.partial = (c.partial || '') + event.delta
@@ -154,6 +155,8 @@ export function Chat({ tab, ui }) {
     [match, selectMatch] = useState(0)
   const [open, setOpen] = useState(false),
     [error, fail] = useState('')
+  const [forking, setForking] = useState(false)
+  const preferences = () => ({ model: c.model, effort: c.effort, plan: c.plan })
   const matches = []
   if (find)
     c.messages.forEach((m, i) => {
@@ -241,7 +244,9 @@ export function Chat({ tab, ui }) {
     if (busy || c.loading || c.queue.length) return
     try {
       await service({ op: 'newConversation', id })
+      const previous = preferences()
       chats.delete(id)
+      Object.assign(conversation(id), previous)
       ui.freshChat(id)
       setOpen(false)
       fail('')
@@ -255,7 +260,8 @@ export function Chat({ tab, ui }) {
   function submit() {
     if (!c.draft.trim() || c.loading) return
     if (c.draft.trim() === '/clear') return fresh()
-    const turn = { prompt: c.draft, files: c.files, model: c.model, effort: c.effort }
+    if (forking) return
+    const turn = { prompt: c.draft, files: c.files, ...preferences() }
     c.files = []
     draft('')
     setOpen(false)
@@ -266,6 +272,18 @@ export function Chat({ tab, ui }) {
       redraw()
     } else sendTurn(id, c, turn)
     focus()
+  }
+  async function forkConversation() {
+    setForking(true)
+    fail('')
+    try {
+      const child = await service({ op: 'forkChat', id, sessionId: c.sessionId })
+      if (chats.get(id) === c) ui.resume({ ...child, preferences: preferences() })
+    } catch (e) {
+      fail(e.message)
+    } finally {
+      setForking(false)
+    }
   }
   const handoff = () => {
     const history = c.messages
@@ -305,7 +323,18 @@ export function Chat({ tab, ui }) {
           ],
         ),
       ],
-      ['New conversation', !busy && !c.loading && !c.queue.length && fresh],
+      [
+        c.plan ? '✓ Plan' : 'Plan',
+        () => {
+          c.plan = !c.plan
+          redraw()
+        },
+      ],
+      ['New conversation', !busy && !forking && !c.loading && !c.queue.length && fresh],
+      [
+        'Fork conversation',
+        c.sessionId && !busy && !forking && !c.loading && !c.queue.length && forkConversation,
+      ],
       ['Hand off to another agent', !!c.messages.length && !busy && handoff],
       ['Copy session ID', c.sessionId && (() => window.flowmux.copy(c.sessionId))],
       ['End session', busy ? () => service({ op: 'stopChat', id }) : () => ui.closeTab(ui.p, tab)],
@@ -335,15 +364,17 @@ export function Chat({ tab, ui }) {
           {kind.cwd}
         </span>
         <small>
-          {c.loading
-            ? 'Loading history…'
-            : busy
-              ? 'Working…'
-              : c.status === 'blocked'
-                ? 'Error'
-                : c.sessionId
-                  ? 'Ready'
-                  : 'Ready to connect'}
+          {forking
+            ? 'Forking…'
+            : c.loading
+              ? 'Loading history…'
+              : busy
+                ? 'Working…'
+                : c.status === 'blocked'
+                  ? 'Error'
+                  : c.sessionId
+                    ? 'Ready'
+                    : 'Ready to connect'}
         </small>
         <Tool
           name="search"
@@ -546,7 +577,7 @@ export function Chat({ tab, ui }) {
             aria-label="Chat settings"
             onClick={settings}
           >
-            {[provider, c.model || c.currentModel || 'Default', c.effort]
+            {[provider, c.model || c.currentModel || 'Default', c.effort, c.plan && 'Plan']
               .filter(Boolean)
               .join(' · ')}{' '}
             ▾
@@ -555,7 +586,11 @@ export function Chat({ tab, ui }) {
           <Tool name="paperclip" label="Attach files" run={attach} />
           {busy && <button onClick={() => service({ op: 'stopChat', id })}>Stop</button>}
           {(!busy || c.draft.trim()) && (
-            <button className="ok" onClick={submit} disabled={c.loading || !c.draft.trim()}>
+            <button
+              className="ok"
+              onClick={submit}
+              disabled={forking || c.loading || !c.draft.trim()}
+            >
               {busy ? 'Queue' : 'Send'}
             </button>
           )}

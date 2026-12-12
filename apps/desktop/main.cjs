@@ -265,6 +265,7 @@ app.whenReady().then(async () => {
               provider: t.kind.agent,
               cwd: t.kind.cwd,
               sessionId: event.sessionId,
+              pendingFork: false,
               updated: Date.now(),
             },
             event.turn,
@@ -494,6 +495,24 @@ app.whenReady().then(async () => {
         attachments.delete(q.id)
         return
       }
+      if (q.op === 'forkChat') {
+        const parent = settings.sessions[q.sessionId]
+        if (
+          !parent ||
+          parent.surface !== q.id ||
+          parent.cwd !== tab.kind.cwd ||
+          parent.provider !== tab.kind.agent ||
+          chat.busy(q.id)
+        )
+          throw Error('Select an idle conversation to fork')
+        const next = await require('./fork.cjs').fork(
+          parent,
+          test ? require('./test/chat-fixture.cjs') : undefined,
+        )
+        if (settings.sessions[next.sessionId]) throw Error('Session already exists')
+        settings.remember(next)
+        return next
+      }
       if (q.op === 'transcript') {
         const s = settings.sessions[q.sessionId]
         if (!s || s.cwd !== tab.kind.cwd || s.provider !== tab.kind.agent) return []
@@ -509,9 +528,20 @@ app.whenReady().then(async () => {
         !files.every((f) => attachments.get(q.id)?.has(f))
       )
         throw Error('Select files again')
+      const session = q.resume ? settings.sessions[q.resume] : null
+      if (
+        q.resume &&
+        (!session ||
+          session.surface !== q.id ||
+          session.provider !== tab.kind.agent ||
+          session.cwd !== tab.kind.cwd)
+      )
+        throw Error('Resume this conversation from Agent sessions')
       chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
         model: q.model,
         effort: q.effort,
+        plan: q.plan === true,
+        forkFrom: session?.pendingFork ? session.parentId : undefined,
         files,
       })
       for (const file of files) attachments.get(q.id)?.delete(file)

@@ -71,13 +71,14 @@ function profile(dir, test, screen) {
       return read(file('chat-history'))[sessionId] || []
     },
     remember(session, turn) {
-      if (turn) {
+      const previous = this.sessions[session.sessionId]
+      session = { ...previous, ...session }
+      if (turn || (session.parentId && !previous)) {
         // Keep just the visible exchange, never CLI diagnostics, files or tool calls.
         const history = read(file('chat-history'))
         const rows = [
-          ...(history[session.sessionId] || []),
-          { body: turn.prompt, own: true },
-          { body: turn.answer },
+          ...(history[session.sessionId] || (!previous && history[session.parentId]) || []),
+          ...(turn ? [{ body: turn.prompt, own: true }, { body: turn.answer }] : []),
         ]
         const recent = []
         let size = 0
@@ -96,7 +97,7 @@ function profile(dir, test, screen) {
         save(file('chat-history'), keep)
       }
       for (const s of Object.values(this.sessions))
-        if (s.surface === session.surface) delete s.surface
+        if (session.surface && s.surface === session.surface) delete s.surface
       const next = { ...this.sessions, [session.sessionId]: session }
       this.sessions = Object.fromEntries(
         Object.entries(next)
