@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-const { app, BrowserWindow, ipcMain, clipboard, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, clipboard, shell, screen, Notification } = require('electron')
 const path = require('node:path')
-const { execFile } = require('node:child_process')
-const { promisify } = require('node:util')
+const { protocol, net } = require('electron')
+const { pathToFileURL } = require('node:url')
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'flowmux-doc', privileges: { standard: true, secure: true } },
+])
+const { project, fileData, writeFile } = require('./project.cjs')
 const { connect } = require('./transport.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
 const bench = process.argv.includes('--memory-test')
@@ -13,6 +17,9 @@ if (process.env.FLOWMUX_DESKTOP_PROFILE)
   app.setPath('userData', path.resolve(process.env.FLOWMUX_DESKTOP_PROFILE))
 else app.setPath('userData', path.join(app.getPath('appData'), 'flowmux-desktop-preview'))
 const actions = new Set([
+  'surface',
+  'directory',
+  'launch',
   'input',
   'resize',
   'ack',
@@ -35,9 +42,23 @@ const actions = new Set([
   'rename',
 ])
 app.whenReady().then(async () => {
+  // Keep untrusted Markdown in an opaque frame with access to three static assets only.
+  const documents = new Map(
+    ['markdown.html', 'dist/markdown-view.js', 'dist/editor/markdown.js'].map((file) => [
+      'flowmux-doc://preview/' + file,
+      pathToFileURL(path.join(__dirname, file)).href,
+    ]),
+  )
+  protocol.handle('flowmux-doc', (req) => {
+    const url = documents.get(req.url)
+    return url ? net.fetch(url) : new Response(null, { status: 404 })
+  })
+  if (process.platform === 'win32') app.setAppUserModelId('org.flowmux.desktop.preview')
+  const settings = require('./profile.cjs').profile(app.getPath('userData'), test, screen)
   const options = {
     width: 1280,
     height: 820,
+    ...settings.bounds,
     minWidth: 600,
     minHeight: 350,
     show: false,
@@ -79,6 +100,8 @@ app.whenReady().then(async () => {
       action: 'allow',
       overrideBrowserWindowOptions: {
         ...options,
+        x: undefined,
+        y: undefined,
         height: 800,
         show: false,
         webPreferences: {
@@ -123,10 +146,38 @@ app.whenReady().then(async () => {
   if (process.platform !== 'darwin') win.removeMenu()
   let host,
     quitting = false
-  const paths = new Map()
+  const paths = new Map(),
+    tabs = new Map()
+  let latest,
+    firstLayout = true
+  const urls = new Map()
+  const pages = require('./browser.cjs')(post, settings)
+  const chat = require('./chat.cjs').chat(post)
+  const ctl = require('./control.cjs').control(
+    () => latest,
+    (m) => host?.send(m),
+    post,
+    pages,
+  )
+  process.env.FLOWMUX_DESKTOP_SOCKET = ctl.endpoint
+  if (settings.layoutFile) process.env.FLOWMUX_DESKTOP_LAYOUT = settings.layoutFile
+  else delete process.env.FLOWMUX_DESKTOP_LAYOUT
+  win.once('closed', () => {
+    ctl.close()
+    pages.prune(new Set())
+    chat.prune(new Set())
+  })
   function collect(p) {
     if (p.kind === 'leaf') {
-      for (const t of p.content.surfaces) paths.set(t.id, t.kind.cwd)
+      for (const t of p.content.surfaces) {
+        const cwd =
+          t.kind.cwd ||
+          (t.kind.workspace_root ? path.dirname(t.kind.workspace_root) : null) ||
+          paths.get(t.id) ||
+          root
+        paths.set(t.id, cwd)
+        tabs.set(t.id, t)
+      }
     } else {
       collect(p.first)
       collect(p.second)
@@ -134,9 +185,65 @@ app.whenReady().then(async () => {
   }
   function post(event) {
     if (win.isDestroyed()) return
+    if (
+      event.chat &&
+      event.sessionId &&
+      tabs.has(event.chat) &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(event.sessionId)
+    ) {
+      const t = tabs.get(event.chat)
+      if (t.kind.type === 'chat') {
+        settings.remember({
+          surface: t.id,
+          provider: t.kind.agent,
+          cwd: t.kind.cwd,
+          sessionId: event.sessionId,
+          updated: Date.now(),
+        })
+      }
+    }
+    if (
+      event.browser &&
+      tabs.has(event.browser) &&
+      event.url &&
+      settings.options.persist_browser_session !== false
+    ) {
+      try {
+        const url = new URL(event.url)
+        if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
+          url.hash = ''
+          url.search = ''
+          urls.set(event.browser, url.href)
+          tabs.get(event.browser).kind.initial_url = url.href
+          settings.update(latest)
+        }
+      } catch {}
+    }
     if (event.spaces) {
-      paths.clear()
+      if (firstLayout) {
+        firstLayout = false
+        wc.send('desktop:event', {
+          history: settings.history,
+          sessions: Object.values(settings.sessions),
+        })
+        settings.history = {}
+      }
+      latest = event
+      settings.update(event)
+      tabs.clear()
       for (const w of event.spaces) collect(w.root)
+      for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
+      pages.prune(tabs)
+      chat.prune(tabs)
+      for (const id of urls.keys()) if (!tabs.has(id)) urls.delete(id)
+      for (const t of tabs.values()) {
+        t.kind.cwd = paths.get(t.id)
+        if (t.kind.type === 'browser') {
+          if (settings.options.persist_browser_session === false) t.kind.initial_url = 'about:blank'
+          else if (urls.has(t.id)) t.kind.initial_url = urls.get(t.id)
+          else if (t.kind.initial_url) urls.set(t.id, t.kind.initial_url)
+        }
+      }
     }
     wc.send('desktop:event', event)
   }
@@ -144,6 +251,7 @@ app.whenReady().then(async () => {
   ipcMain.on('desktop:start', (e) => {
     if (!trusted(e) || host) return
     try {
+      post({ settings: settings.options })
       host = connect(root, post, (code) => {
         host = null
         if (code !== 0 && !quitting)
@@ -159,7 +267,26 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('desktop:command', (e, m) => {
     if (!trusted(e) || !m) return
-    if (m.op === 'releaseWindow') {
+    if (m.op === 'notify') {
+      if (
+        !test &&
+        settings.options.system_notifications_enabled !== false &&
+        !BrowserWindow.getFocusedWindow() &&
+        Notification.isSupported()
+      ) {
+        const notification = new Notification({
+          title: 'Flowmux',
+          body: String(m.message).slice(0, 300),
+        })
+        notification.on('click', () => {
+          if (!win.isDestroyed()) {
+            win.show()
+            post({ focusSurface: m.id })
+          }
+        })
+        notification.show()
+      }
+    } else if (m.op === 'releaseWindow') {
       const child = children.get(m.workspace)
       children.delete(m.workspace)
       child?.destroy()
@@ -170,6 +297,12 @@ app.whenReady().then(async () => {
         target?.focus()
       }
     } else if (m.op === 'quit') {
+      try {
+        settings.snapshot(m.history || {})
+      } catch (e) {
+        post({ error: e.message })
+        return
+      }
       quitting = true
       win.close()
     } else if (m.op === 'reveal' && paths.get(m.id))
@@ -187,24 +320,85 @@ app.whenReady().then(async () => {
     if (focused && (focused === win || Array.from(children.values()).includes(focused)))
       focused.webContents.paste()
   })
-  ipcMain.handle('desktop:review', async (e, id) => {
-    if (!trusted(e) || !paths.has(id)) throw Error('Unknown surface')
+  ipcMain.handle('desktop:review', async (e, id, commit) => {
+    if (!trusted(e) || !tabs.has(id)) throw Error('Unknown surface')
     try {
-      const { stdout } = await promisify(execFile)(
-        'git',
-        ['--no-pager', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD', '--'],
-        { cwd: paths.get(id), windowsHide: true, maxBuffer: 4 * 1024 * 1024, timeout: 10000 },
-      )
-      return { diff: stdout }
+      return { diff: await project(paths.get(id), { op: 'review', commit }) }
     } catch (err) {
       return { error: err.message }
     }
+  })
+  ipcMain.handle('desktop:service', async (e, q) => {
+    if (!trusted(e)) throw Error('Unknown frame')
+    if (q.op === 'version') return app.getVersion()
+    if (q.op === 'releases')
+      return shell.openExternal('https://github.com/flowmux-ai/flowmux/releases')
+    if (q.op === 'latest') {
+      const res = await require('electron').net.fetch(
+        'https://api.github.com/repos/flowmux-ai/flowmux/releases/latest',
+        {
+          credentials: 'omit',
+          redirect: 'error',
+          signal: AbortSignal.timeout(10000),
+        },
+      )
+      if (!res.ok) throw Error('GitHub release check failed (' + res.status + ')')
+      return String((await res.json()).tag_name).slice(0, 80)
+    }
+    if (q.op === 'skills') {
+      const home = test ? app.getPath('userData') : app.getPath('home')
+      const folders = {
+        Codex: '.agents',
+        'Claude Code': '.claude',
+        'Gemini CLI': '.gemini',
+        OpenCode: '.config/opencode',
+        Cline: '.cline',
+      }
+      return ['flowmux-browser', 'flowmux-team'].map((name) => ({
+        name,
+        targets: Object.entries(folders)
+          .filter(([, dir]) =>
+            require('node:fs').existsSync(path.join(home, dir, 'skills', name, 'SKILL.md')),
+          )
+          .map(([target]) => target),
+      }))
+    }
+    if (q.op === 'options') {
+      const next = settings.configure(q.options)
+      if (next.persist_browser_session === false) {
+        urls.clear()
+        for (const tab of tabs.values())
+          if (tab.kind.type === 'browser') tab.kind.initial_url = 'about:blank'
+        if (latest) settings.update(latest)
+      }
+      post({ settings: next })
+      return next
+    }
+    const tab = tabs.get(q.id)
+    if (!tab) throw Error('Tab closed')
+    if (q.op === 'sessions')
+      return Object.values(settings.sessions).filter((s) => s.cwd === paths.get(q.id))
+    if (q.op === 'browser' && tab.kind.type === 'browser')
+      return pages.call(q.window ? children.get(q.window) : win, q)
+    if (test && q.op === 'chat') throw Error('Agent requests are disabled in tests')
+    if (q.op === 'chat' && tab.kind.type === 'chat')
+      return chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume)
+    if (q.op === 'stopChat') return chat.stop(q.id)
+    if (q.op === 'read' && tab.kind.type === 'editor') return fileData(tab.kind.workspace_root)
+    if (q.op === 'save' && tab.kind.type === 'editor')
+      return writeFile(tab.kind.workspace_root, q.content, q.version)
+    return project(paths.get(q.id), q)
   })
   win.on('close', (e) => {
     if (!quitting && host && paths.size && !test) {
       e.preventDefault()
       post({ confirmQuit: true })
       return
+    }
+    try {
+      settings.finish(win)
+    } catch (e) {
+      console.error('Could not save profile', e.message)
     }
     host?.close()
   })

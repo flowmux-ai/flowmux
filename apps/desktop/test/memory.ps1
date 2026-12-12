@@ -1,14 +1,29 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+param([switch]$Mixed)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $folder = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "flowmux-$(New-Guid)")).FullName
 Write-Output "Measurement folder $folder"
 $previous = $env:FLOWMUX_DESKTOP_PROFILE
+$oldFeature = $env:FLOWMUX_TEST_FEATURES
+$oldMixed = $env:FLOWMUX_MIXED_BENCH
+$mode = '--memory-test'
+$lastStage = 'full12'
+if ($Mixed) {
+    $mode = '--integration-test'
+    $lastStage = 'browser'
+}
 try {
     $env:FLOWMUX_DESKTOP_PROFILE = $folder
-    $p = Start-Process -WindowStyle Hidden -FilePath "$root\node_modules\electron\dist\electron.exe" -ArgumentList '.', '--memory-test' -PassThru -WorkingDirectory $root -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
+    if ($Mixed) {
+        $env:FLOWMUX_TEST_FEATURES = '1'
+        $env:FLOWMUX_MIXED_BENCH = '1'
+    }
+    $p = Start-Process -WindowStyle Hidden -FilePath "$root\node_modules\electron\dist\electron.exe" -ArgumentList '.', $mode -PassThru -WorkingDirectory $root -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
 } finally {
     $env:FLOWMUX_DESKTOP_PROFILE = $previous
+    $env:FLOWMUX_TEST_FEATURES = $oldFeature
+    $env:FLOWMUX_MIXED_BENCH = $oldMixed
 }
 $watch = [Diagnostics.Stopwatch]::StartNew()
 while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt 180) {
@@ -36,4 +51,4 @@ while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt 180) {
     Start-Sleep -Milliseconds 120
 }
 Get-Content "$folder\err.txt" -Tail 5
-if (!$p.HasExited -or $p.ExitCode -ne 0 -or !(Test-Path "$folder\full12.ok")) { throw 'Benchmark incomplete' }
+if (!$p.HasExited -or $p.ExitCode -ne 0 -or !(Test-Path "$folder\$lastStage.ok")) { throw 'Benchmark incomplete' }

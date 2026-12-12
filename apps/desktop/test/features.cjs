@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const fs = require('node:fs'),
+  path = require('node:path'),
+  assert = require('node:assert/strict')
+const { setTimeout: delay } = require('node:timers/promises')
+module.exports = async ({ win, js, post, click, count, capture, wait, paths }) => {
+  const root = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'sample')
+  fs.mkdirSync(root, { recursive: true })
+  if (!process.env.FLOWMUX_TEST_REOPEN)
+    fs.writeFileSync(
+      path.join(root, 'hello.md'),
+      '# Flowmux\n\nShared desktop\n\n```mermaid\nflowchart LR\n  Shell --> Editor\n  Editor --> Review\n```\n\n<kbd>Ctrl</kbd> + <kbd>S</kbd>',
+    )
+  const command = (q) => js('window.flowmux.send(' + JSON.stringify(q) + ')')
+  const id = () => js("document.querySelector('.tab.is-active').dataset.surface")
+  const initial = await id()
+  async function sample(stage, tabs = 2) {
+    if (!process.env.FLOWMUX_MIXED_BENCH) return
+    await delay(1400)
+    const file = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, stage)
+    fs.writeFileSync(file + '.tmp', JSON.stringify({ pid: process.pid, tabs }))
+    fs.renameSync(file + '.tmp', file + '.stage')
+    for (let i = 0; i < 500; i++) {
+      if (fs.existsSync(file + '.ok')) return
+      await delay(60)
+    }
+    throw Error('No benchmark acknowledgement')
+  }
+  await sample('startup', 1)
+  const cancel = () => js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
+  const button = (label) =>
+    js(
+      "Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()===" +
+        JSON.stringify(label) +
+        ').click()',
+    )
+  if (process.env.FLOWMUX_TEST_REOPEN) {
+    await count('.workspace', 2)
+    assert.equal(paths.size, 5)
+    await js("document.querySelectorAll('.ws-target')[1].click()")
+    await count('.tab', 4)
+    await js("document.querySelectorAll('[role=tab]')[1].click()")
+    await wait(
+      "document.querySelector('iframe')?.contentDocument?.querySelector('.view-lines')?.textContent.includes('Saved')",
+    )
+    await js("document.querySelectorAll('[role=tab]')[2].click()")
+    await click('Agent sessions')
+    await wait("!!document.querySelector('.tree-path[title=test-session]')")
+    console.log(
+      'Restored both workspaces, Monaco document, chat session ID and browser tab without reissuing commands',
+    )
+    return
+  }
+  await click('Options')
+  await count('.opt-fields', 1)
+  await capture('options')
+  await button('Theme')
+  await js(
+    "const theme=document.querySelector('dialog select');theme.value='light';theme.dispatchEvent(new Event('change',{bubbles:true}))",
+  )
+  await button('Apply')
+  await wait("document.documentElement.classList.contains('light')")
+  await click('Options')
+  await button('Skills')
+  await count('.skill', 2)
+  await button('Update')
+  await wait("document.querySelector('.opt-fields').innerText.includes('Desktop preview ')")
+  await button('Theme')
+  await js(
+    "const nextTheme=document.querySelector('dialog select');nextTheme.value='dark';nextTheme.dispatchEvent(new Event('change',{bubbles:true}))",
+  )
+  await button('Keybindings')
+  await capture('keys')
+  const captureButton = "document.querySelector('[data-action=new-chat-surface] button')"
+  await js(captureButton + '.click()')
+  await wait(captureButton + ".innerText.includes('Press')")
+  await js(
+    captureButton +
+      ".dispatchEvent(new KeyboardEvent('keydown',{key:'j',ctrlKey:true,shiftKey:true,bubbles:true}))",
+  )
+  await wait(
+    "document.querySelector('[data-action=new-chat-surface] input').value==='<Ctrl><Shift>j'",
+  )
+  await button('Apply')
+  await wait("!document.documentElement.classList.contains('light')")
+  await click('Toggle Code Review')
+  await wait("document.querySelectorAll('select[aria-label=History] option').length>1")
+  await js(
+    "const revisions=document.querySelector('select[aria-label=History]');revisions.selectedIndex=1;revisions.dispatchEvent(new Event('change',{bubbles:true}))",
+  )
+  await wait("!!document.querySelector('.review-notes textarea')")
+  await capture('review')
+  await js(`{
+   const comment=document.querySelector('.review-notes textarea')
+   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(comment,'review draft')
+   comment.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await wait("!!document.querySelector('.review-notes button:enabled')")
+  await click('Back to previous tab')
+  await click('Worktrees')
+  await wait(
+    '!!document.querySelector(".tree-path")||!!document.querySelector(".project-panel .warning")',
+  )
+  await capture('worktrees')
+  await click('Close Worktrees')
+  await command({ op: 'launch', cwd: root })
+  await count('.workspace', 2)
+  await wait("document.querySelector('.workspace.active').innerText.includes('sample')")
+  const terminal = await id()
+  await sample('twoShells')
+  await click('File browser')
+  await count('.file-row', 1)
+  await js("document.querySelector('.file-row').click()")
+  await count('iframe.editor', 1)
+  await wait(
+    "document.querySelector('iframe').contentDocument?.querySelector('.view-lines')?.textContent.includes('Flowmux')",
+  )
+  await capture('editor')
+  await sample('editor')
+  if (!process.env.FLOWMUX_MIXED_BENCH) {
+    await button('Markdown Preview')
+    await count('iframe.markdown', 1)
+    const preview = () =>
+      win.webContents.mainFrame.frames.find((f) => f.url.endsWith('/markdown.html'))
+    for (let i = 0; i < 120; i++) {
+      if (
+        preview() &&
+        (await preview().executeJavaScript("!!document.querySelector('.mermaid-chart svg')"))
+      )
+        break
+      await delay(80)
+    }
+    assert.equal(
+      await preview().executeJavaScript("document.querySelector('main h1')?.innerText"),
+      'Flowmux',
+    )
+    assert.ok(
+      await preview().executeJavaScript(
+        "!!document.querySelector('.mermaid-chart svg') && !document.querySelector('main kbd')",
+      ),
+    )
+    await capture('markdown')
+    await button('Edit')
+    await count('iframe.markdown', 0)
+  }
+  await js(
+    "document.querySelector('iframe').contentWindow.flowmuxEditorHost.receive({protocolVersion:1,type:'flush_changes',surfaceId:document.querySelector('.tab.is-active').dataset.surface,requestId:1})",
+  )
+  const editorId = await id()
+  await js(
+    "document.querySelector('iframe').contentWindow.webkit.messageHandlers.flowmuxEditor.postMessage(JSON.stringify({surfaceId:" +
+      JSON.stringify(editorId) +
+      ',documentId:' +
+      JSON.stringify(editorId) +
+      ",type:'save_requested',content:'# Saved',documentVersion:2,changeSequence:1}))",
+  )
+  assert.equal(fs.readFileSync(path.join(root, 'hello.md'), 'utf8'), '# Saved')
+  await click('Close File browser')
+  await command({ op: 'activate', id: terminal })
+  await count('.xterm', 1)
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'j',ctrlKey:true,shiftKey:true,bubbles:true}))",
+  )
+  await count('dialog.agent', 1)
+  await button('Open')
+  await count('.compose', 1)
+  await js(`{
+    const field=document.querySelector('.compose textarea')
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'한글 입력')
+    field.dispatchEvent(new Event('input',{bubbles:true}))
+    field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,isComposing:true}))
+  }`)
+  await count('.question', 0)
+  assert.equal(await js("document.querySelector('.compose textarea').value"), '한글 입력')
+  const chat = await id()
+  post({ chat, name: 'codex', status: 'working' })
+  post({
+    chat,
+    text: 'Flowmux desktop integration test',
+    sessionId: 'test-session',
+    usage: { input_tokens: 100, output_tokens: 12 },
+  })
+  post({ chat, name: 'codex', status: 'done' })
+  await count('.reply', 1)
+  await count('.agent-entry', 1)
+  await click('Agent sessions')
+  await click('Session Flow')
+  await capture('chat')
+  await sample('chat')
+  await click('AgentOffice')
+  await count('dialog .people', 1)
+  await cancel()
+  await click('Close Agent sessions')
+  await click('Session Flow')
+  await click('Add browser tab')
+  await count('.web-pane', 1)
+  const server = require('node:http').createServer((_, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end('<title>Local Flowmux fixture</title><h1>Local page</h1>')
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const url = 'http://127.0.0.1:' + server.address().port + '/'
+    await js(
+      "document.querySelector('.web-pane input').value=" +
+        JSON.stringify(url) +
+        ";document.querySelector('.web-pane form').requestSubmit()",
+    )
+    const page = () => win.contentView.children.find((c) => c.webContents?.getURL() === url)
+    for (let n = 0; n < 100 && page()?.webContents.getTitle() !== 'Local Flowmux fixture'; n++)
+      await delay(70)
+    assert.equal(page()?.webContents.getTitle(), 'Local Flowmux fixture')
+    assert.equal(
+      await page().webContents.executeJavaScript('typeof window.flowmux+typeof require'),
+      'undefinedundefined',
+    )
+    await sample('browser')
+    await click('Options')
+    await delay(150)
+    assert.ok(!page().getVisible())
+    await cancel()
+    await command({ op: 'activate', id: terminal })
+    await count('.xterm', 1)
+    await count('.tab', 4)
+    await delay(500)
+    assert.equal(paths.get(terminal), root)
+    await command({ op: 'activate', id: initial })
+    await count('.tab', 1)
+  } finally {
+    server.close()
+  }
+  console.log(
+    'Options, theme, shortcuts, worktrees, files, Monaco, chat fixture, sessions, usage and sandboxed browser passed',
+  )
+}

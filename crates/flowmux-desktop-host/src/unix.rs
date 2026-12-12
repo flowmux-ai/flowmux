@@ -48,14 +48,34 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     let shell = std::env::var_os("FLOWMUX_DESKTOP_SHELL")
         .or_else(|| std::env::var_os("SHELL"))
         .unwrap_or_else(|| "/bin/sh".into());
-    let mut cmd = Command::new(shell);
+    let mut cmd = if let Some(program) = &ctx.program {
+        if let Some(dest) = program.strip_prefix("ssh:") {
+            let mut c = Command::new("ssh");
+            c.arg("--").arg(dest);
+            c
+        } else {
+            Command::new(program)
+        }
+    } else {
+        let mut c = Command::new(&shell);
+        c.arg("-l");
+        if std::path::Path::new(&shell)
+            .file_name()
+            .is_some_and(|s| s == "bash")
+        {
+            c.env(
+                "PROMPT_COMMAND",
+                r#"printf '\033]7;file://%s\007\033]133;A\007' "$PWD""#,
+            );
+        }
+        c
+    };
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("FLOWMUX_") {
             cmd.env_remove(k);
         }
     }
-    cmd.arg("-l")
-        .envs(ctx.vars())
+    cmd.envs(ctx.vars())
         .current_dir(&ctx.cwd)
         .stdin(slave.try_clone()?)
         .stdout(slave.try_clone()?)

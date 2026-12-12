@@ -141,21 +141,21 @@ export default function Sidebar({ ui }) {
       </div>
       {!ui.bar && ui.agents.length > 0 && <Agents ui={ui} />}
       <nav aria-label="Workspace actions">
-        <Tool label="Options" name="gear" />
+        <Tool label="Options" name="gear" run={() => ui.show('Options')} />
         <div className="nav-items" onWheel={(e) => (e.currentTarget.scrollLeft += e.deltaY)}>
           <Tool label="Agents bar" name="list" run={ui.toggleBar} pressed={ui.bar} />
-          <Tool label="Session Flow" name="flow" />
-          <Tool label="AI usage" name="usage" />
+          <Tool label="Session Flow" name="flow" run={() => ui.toggle('Session Flow')} />
+          <Tool label="AI usage" name="usage" run={() => ui.show('AI usage')} />
           <Tool
             label="Toggle Code Review"
             name="diff"
             run={ui.p ? () => ui.toggleReview(ui.p) : null}
           />
           <Tool label="Workspace overview" name="grid" run={ui.overview} />
-          <Tool label="Worktrees" name="branch" />
-          <Tool label="File browser" name="folder" />
+          <Tool label="Worktrees" name="branch" run={() => ui.toggle('Worktrees')} />
+          <Tool label="File browser" name="folder" run={() => ui.toggle('File browser')} />
           <Tool label="Search all terminals" name="search" run={ui.search} />
-          <Tool label="Agent sessions" name="reset" />
+          <Tool label="Agent sessions" name="reset" run={() => ui.toggle('Agent sessions')} />
         </div>
       </nav>
       <div className="sidebar-grip" role="separator" onPointerDown={resize} />

@@ -87,7 +87,27 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         shell.display()
     );
     let exe = wide(&shell);
-    let mut cmd = wide(format!("\"{}\"", shell.display()));
+    let mut command = format!("\"{}\"", shell.display());
+    let powershell = shell
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("powershell") || s.eq_ignore_ascii_case("pwsh"));
+    if powershell {
+        // Keep the user's profile and prompt. The console forwards OSC 9;9 to the renderer.
+        command.push_str(r#" -NoExit -Command "$global:FlowmuxSavedPrompt=$function:prompt;function global:prompt { $e=[char]27;[Console]::Write((''+$e+']9;9;'+$PWD.ProviderPath+[char]7)); & $global:FlowmuxSavedPrompt };"#);
+        if let Some(program) = &ctx.program {
+            if let Some(host) = program.strip_prefix("ssh:") {
+                command.push_str(&format!(
+                    " & ($env:SystemRoot+'\\System32\\OpenSSH\\ssh.exe') -- '{host}'"
+                ));
+            } else {
+                command.push_str(&format!(" & '{program}'"));
+            }
+        }
+        command.push('"');
+    } else {
+        ensure!(ctx.program.is_none(), "Direct launch requires PowerShell");
+    }
+    let mut cmd = wide(command);
     let cwd = wide(&ctx.cwd);
     let mut env: Vec<_> = std::env::vars_os()
         .filter(|(k, _)| {
