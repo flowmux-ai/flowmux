@@ -19,7 +19,7 @@ function parse(provider, event) {
   }
   return null
 }
-function argumentsFor(provider, resume, { model, effort, plan, forkFrom } = {}) {
+function argumentsFor(provider, resume, { model, effort, plan, forkFrom, forkAt } = {}) {
   if (resume && !/^[a-zA-Z0-9_][\w-]{0,127}$/.test(resume)) throw Error('Invalid session')
   const flags = []
   if (plan && provider === 'claude') flags.push('--permission-mode', 'plan')
@@ -28,6 +28,10 @@ function argumentsFor(provider, resume, { model, effort, plan, forkFrom } = {}) 
     if (provider !== 'claude' || !uuid.test(forkFrom) || !uuid.test(resume) || resume === forkFrom)
       throw Error('Invalid fork')
     flags.push('--resume', forkFrom, '--fork-session', '--session-id', resume)
+    if (forkAt) {
+      if (!uuid.test(forkAt)) throw Error('Invalid Claude checkpoint')
+      flags.push('--resume-session-at', forkAt)
+    }
   }
   if (model) {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,99}$/.test(model)) throw Error('Invalid model name')
@@ -86,12 +90,17 @@ function chat(post, spawnChild = spawn) {
     let error = '',
       stopped = false,
       sessionId = resume,
+      checkpoint,
       partial = '',
       transcript = [],
       total = 0,
       reply = false
     const update = (data) => post({ chat: id, ...data })
     function receive(msg) {
+      if (msg?.checkpoint) {
+        if (/^[\w-]{1,128}$/.test(msg.checkpoint)) checkpoint = msg.checkpoint
+        return
+      }
       if (msg?.sessionId) sessionId = msg.sessionId
       if (msg?.delta) partial += msg.delta
       if (msg?.text) {
@@ -151,7 +160,10 @@ function chat(post, spawnChild = spawn) {
         update({ text: partial })
       }
       if (!code && reply && sessionId)
-        update({ sessionId, turn: { prompt, answer: transcript.join('\n\n') } })
+        update({
+          sessionId,
+          turn: { prompt, answer: transcript.join('\n\n'), ...(checkpoint ? { checkpoint } : {}) },
+        })
       update({
         name: provider,
         status: code || !reply ? 'blocked' : 'done',

@@ -88,18 +88,28 @@ function profile(dir, test, screen) {
         if (session.surface === id) delete session.surface
       save(file('sessions'), this.sessions)
     },
-    transcript(sessionId) {
-      return read(file('chat-history'))[sessionId] || []
+    transcript(sessionId, through) {
+      const rows = read(file('chat-history'))[sessionId] || []
+      if (through === undefined) return rows
+      const i = rows.findIndex((row) => row.own && row.checkpoint === through)
+      if (!through || i < 0 || !rows[i + 1] || rows[i + 1].own)
+        throw Error('This turn is no longer available.')
+      return rows.slice(0, i + 2)
     },
-    remember(session, turn) {
+    remember(session, turn, forkRows) {
       const previous = this.sessions[session.sessionId]
       session = { ...previous, ...session }
       if (turn || (session.parentId && !previous)) {
         // Keep just the visible exchange, never CLI diagnostics, files or tool calls.
         const history = read(file('chat-history'))
         const rows = [
-          ...(history[session.sessionId] || (!previous && history[session.parentId]) || []),
-          ...(turn ? [{ body: turn.prompt, own: true }, { body: turn.answer }] : []),
+          ...(history[session.sessionId] ||
+            forkRows ||
+            (!previous && history[session.parentId]) ||
+            []),
+          ...(turn
+            ? [{ body: turn.prompt, own: true, checkpoint: turn.checkpoint }, { body: turn.answer }]
+            : []),
         ]
         const recent = []
         let size = 0

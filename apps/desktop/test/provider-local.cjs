@@ -98,6 +98,7 @@ requires_openai_auth=false
   function launch(cmd, args, opts) {
     return spawn(cmd, args, { ...opts, env, timeout: 30000 })
   }
+  const checkpoints = []
   async function turn(prompt, resume) {
     const events = []
     const done = Promise.withResolvers()
@@ -112,6 +113,7 @@ requires_openai_auth=false
       'Expected streaming output',
     )
     assert.equal(events.find((e) => e.turn)?.turn.answer, '로컬 응답 ' + requests.length)
+    checkpoints.push(events.find((e) => e.turn).turn.checkpoint)
     return events.find((e) => e.turn).sessionId
   }
   try {
@@ -125,8 +127,16 @@ requires_openai_auth=false
     assert.equal(await turn('원본 재개', sessionId), sessionId)
     assert.ok(JSON.stringify(requests[1].input).includes('원래 대화'))
     assert.ok(!JSON.stringify(requests[2].input).includes('분기 대화'))
+    assert.ok(checkpoints[0])
+    const earlier = await fork({ cwd, provider: 'codex', sessionId }, launch, checkpoints[0])
+    assert.equal(requests.length, 3)
+    assert.equal(await turn('중간 분기', earlier.sessionId), earlier.sessionId)
+    const history = JSON.stringify(requests[3].input)
+    assert.ok(history.includes('원래 대화'))
+    assert.ok(!history.includes('원본 재개'), 'Older fork included later prompt')
+    assert.ok(!history.includes('분기 대화'))
     console.log(
-      'Local Codex CLI: plan, fork without a turn, isolated child and parent resume passed',
+      'Local Codex CLI: plan, full and checkpoint forks, isolated child and parent resume passed',
     )
   } finally {
     server.close()

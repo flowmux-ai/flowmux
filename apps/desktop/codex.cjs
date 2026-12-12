@@ -162,6 +162,7 @@ function codex(child, { cwd, resume, settings, input }, emit, finish) {
       }
       case 'turn/completed':
         if (turn && p.turn?.id !== turn) break
+        if (p.turn?.status === 'completed' && p.turn.id) emit({ checkpoint: p.turn.id })
         end(p.turn?.status === 'completed' ? null : p.turn?.error?.message || 'Turn failed')
         break
     }
