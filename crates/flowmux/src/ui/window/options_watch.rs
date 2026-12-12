@@ -5,6 +5,36 @@ use super::*;
 use flowmux_config::options::Options;
 
 impl WindowController {
+    /// Flowmux uses default settings while the options file is invalid, and Settings cannot
+    /// save over it, so say so once the window shows instead of only logging it.
+    pub(super) fn report_invalid_options(&self) {
+        let Some(error) = flowmux_config::options::load_error() else {
+            return;
+        };
+        let window = self.window.clone();
+        glib::spawn_future_local(async move {
+            if !window.is_mapped() {
+                let (tx, rx) = oneshot::channel();
+                let tx = Cell::new(Some(tx));
+                let handler = window.connect_map(move |_| {
+                    if let Some(tx) = tx.take() {
+                        let _ = tx.send(());
+                    }
+                });
+                let shown = rx.await.is_ok();
+                window.disconnect(handler);
+                if !shown {
+                    return;
+                }
+            }
+            let detail = format!(
+                "{error}\n\nFlowmux is using default settings. Changes made in Settings are not \
+                 saved until the file is fixed."
+            );
+            super::show_error_dialog(&window, "The options file is invalid", &detail).await;
+        });
+    }
+
     /// Each window is its own process: it reads the options file as it starts and then keeps
     /// its own copy, which only its Options dialog updates. The experimental option that
     /// allows chat permission requests without asking must not stay on in this window after

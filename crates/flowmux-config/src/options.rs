@@ -723,6 +723,18 @@ pub fn load() -> Options {
     normalize_options(opts)
 }
 
+/// Why [`load`] fell back to defaults: the options file exists but cannot be
+/// read or parsed. Names the file and, for a parse error, the position.
+pub fn load_error() -> Option<String> {
+    let path = options_path()?;
+    let error = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str::<Options>(&text).err()?.to_string(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => error.to_string(),
+    };
+    Some(format!("{}: {error}", path.display()))
+}
+
 fn normalize_options(opts: Options) -> Options {
     let focus_border_color = if is_valid_hex_color(&opts.focus_border_color) {
         opts.focus_border_color
@@ -1130,6 +1142,14 @@ mod tests {
             std::fs::write(&path, "{not json").unwrap();
             let opts = load();
             assert_eq!(opts, Options::default());
+            let error = load_error().unwrap();
+            assert!(error.starts_with(&path.display().to_string()), "{error}");
+            assert!(error.contains("line 1 column 2"), "{error}");
+
+            std::fs::write(&path, "{}").unwrap();
+            assert_eq!(load_error(), None);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(load_error(), None);
         });
     }
 

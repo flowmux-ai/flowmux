@@ -153,7 +153,30 @@ pub async fn collect(home: &Path, codex_home: Option<&Path>, socket: Option<Path
 fn section_diagnostics() -> Section {
     Section {
         title: "Diagnostics".into(),
-        entries: vec![log_directory_entry(), install_locations_entry()],
+        entries: vec![
+            options_file_entry(),
+            log_directory_entry(),
+            install_locations_entry(),
+        ],
+    }
+}
+
+/// Flowmux uses default settings, and Settings cannot save, while the options file is invalid.
+fn options_file_entry() -> Entry {
+    let name = "options file".to_owned();
+    match flowmux_config::options::load_error() {
+        Some(error) => Entry {
+            name,
+            status: Status::Error,
+            detail: format!("{error} (using default settings)"),
+        },
+        None => Entry {
+            name,
+            status: Status::Ok,
+            detail: flowmux_config::options::options_path()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+        },
     }
 }
 

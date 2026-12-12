@@ -36,24 +36,28 @@ fn displayed_codex_session(screen: &str) -> Option<uuid::Uuid> {
     displayed
 }
 
+fn options_dialog_for(window: &adw::ApplicationWindow) -> Option<gtk::Window> {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .find(|dialog| {
+            dialog.widget_name() == "flowmux-options-dialog"
+                && dialog.transient_for().as_ref() == Some(window.upcast_ref())
+        })
+}
+
 impl WindowController {
     pub(super) async fn dispatch_window_chrome_command(&self, cmd: GtkCommand) {
         match cmd {
             GtkCommand::CloseWindow => self.close_window().await,
             GtkCommand::ShowOptionsDialog => {
-                if let Some(dialog) = gtk::Window::list_toplevels()
-                    .into_iter()
-                    .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
-                    .find(|window| {
-                        window.widget_name() == "flowmux-options-dialog"
-                            && window.transient_for().as_ref() == Some(self.window.upcast_ref())
-                    })
-                {
+                if let Some(dialog) = options_dialog_for(&self.window) {
                     dialog.close();
                     return;
                 }
                 let current = self.options.borrow().clone();
                 let previous_dialog = RefCell::new(current.clone());
+                let save_error_shown = Cell::new(false);
                 let options_cell = self.options.clone();
                 let window = self.window.clone();
                 let controller = self.clone();
@@ -93,6 +97,16 @@ impl WindowController {
                             Ok(saved) => saved,
                             Err(e) => {
                                 tracing::warn!(error = %e, "options save failed");
+                                if !save_error_shown.replace(true) {
+                                    let detail = flowmux_config::options::load_error()
+                                        .unwrap_or_else(|| e.to_string());
+                                    gtk::AlertDialog::builder()
+                                        .message("Settings were not saved")
+                                        .detail(detail)
+                                        .modal(true)
+                                        .build()
+                                        .show(options_dialog_for(&window).as_ref());
+                                }
                                 return;
                             }
                         };

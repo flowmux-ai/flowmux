@@ -2157,6 +2157,7 @@ impl WindowController {
         controller.install_agent_process_polling();
         controller.install_agent_view_polling();
         controller.install_chat_auto_allow_watch();
+        controller.report_invalid_options();
         polling::install_heap_trim();
         controller
     }

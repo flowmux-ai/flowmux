@@ -964,6 +964,7 @@ impl WindowController {
         rx.await.unwrap_or(false)
     }
     pub(super) fn reload_runtime_config(&self) {
+        self.report_invalid_options();
         let opts = flowmux_config::options::load();
         *self.options.borrow_mut() = opts.clone();
 
