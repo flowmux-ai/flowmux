@@ -17,6 +17,15 @@ export function reviewNotes(id) {
   if (!reviews.has(id)) reviews.set(id, {})
   return reviews.get(id)
 }
+export function insertSnippet(id, text) {
+  const c = conversation(id)
+  const at = Math.min(c.caret ?? c.draft.length, c.draft.length)
+  const prefix = c.draft.slice(0, at)
+  const insertion = (prefix && !prefix.endsWith('\n') ? '\n' : '') + text
+  c.caret = at + insertion.length
+  c.focusSnippet = true
+  viewEvent({ chat: id, draft: prefix + insertion + c.draft.slice(at) })
+}
 export function prepareReview(id, body) {
   const c = conversation(id)
   viewEvent({ chat: id, draft: [c.draft, body].filter(Boolean).join('\n\n') })
@@ -246,6 +255,12 @@ export function Chat({ tab, ui }) {
   const input = useRef(),
     scroll = useRef(),
     follow = useRef(true)
+  useLayoutEffect(() => {
+    if (!c.focusSnippet || !input.current) return
+    c.focusSnippet = false
+    input.current.focus()
+    input.current.setSelectionRange(c.caret, c.caret)
+  })
   const [find, setFind] = useState(null),
     [match, selectMatch] = useState(0)
   const [open, setOpen] = useState(false),
@@ -614,6 +629,12 @@ export function Chat({ tab, ui }) {
           placeholder="Message…   / for commands"
           aria-label="Message"
           value={c.draft}
+          onSelect={(e) => {
+            c.caret = e.target.selectionStart
+          }}
+          onBlur={(e) => {
+            c.caret = e.target.selectionStart
+          }}
           onChange={(e) => {
             draft(e.target.value)
             setOpen(true)
@@ -1022,161 +1043,218 @@ export function Browser({ tab, ui, covered }) {
   )
 }
 const editorURL = new URL('dist/editor/index.html', window.location.href)
-export function Editor({ tab, ui }) {
-  const { id } = tab,
-    frame = useRef()
-  const [preview, showPreview] = useState(false)
-  const [data, set] = useState(docs.get(id)),
-    [error, fail] = useState('')
-  useEffect(() => {
-    let live = true
-    if (!data)
-      service({ op: 'read', id })
-        .then((file) => {
-          if (live) {
-            docs.set(id, file)
-            set(file)
-          }
+let editorEpoch = 0
+const closing = new Map()
+export async function finishEditors(tabs, choice) {
+  const entries = tabs.filter((t) => {
+    const view = docs.get(t.id)
+    return t.kind.type === 'editor' && (view?.initialized || view?.dirty)
+  })
+  const results = await Promise.all(
+    entries.map(async ({ id }) => {
+      const view = docs.get(id)
+      await view.flush?.()
+      if (view !== docs.get(id)) throw Error('Editor changed during synchronization.')
+      return new Promise((resolve, reject) => {
+        const request = crypto.randomUUID()
+        const timer = setTimeout(() => {
+          closing.delete(request)
+          reject(Error('Could not synchronize editor changes.'))
+        }, 10000)
+        closing.set(request, (event) => {
+          clearTimeout(timer)
+          closing.delete(request)
+          if (event.warning) return reject(Error(event.warning))
+          if (choice !== 'check' && event.dirty)
+            return reject(Error('There are still unsaved changes.'))
+          resolve(event.files)
         })
-        .catch((e) => {
-          if (live) fail(e.message)
-        })
-    return () => {
-      live = false
-    }
-  }, [id])
-  useLayoutEffect(
-    () => () => {
-      data?.flush?.()
-      if (data) delete data.flush
-    },
-    [data],
+        send({ op: 'editor', id, epoch: view.epoch, action: 'finish', request, choice })
+      })
+    }),
   )
+  return [...new Set(results.flat())]
+}
+export function editorEvent(event) {
+  const view = docs.get(event.editor)
+  if (!view || event.epoch !== view.epoch) return
+  if (typeof event.dirty === 'boolean') view.dirty = event.dirty
+  view.deliver?.(event)
+  if (event.request) closing.get(event.request)?.(event)
+}
+export function Editor({ tab, ui }) {
+  const { id } = tab
+  const frame = useRef(),
+    current = useRef(ui)
+  current.current = ui
+  const [preview, showPreview] = useState(false)
+  const [image, setImage] = useState()
+  const [name, setName] = useState('')
+  const [error, fail] = useState('')
+  const picture = /\.(png|jpe?g|gif|webp|bmp)$/i.test(tab.kind.session?.active_file || '')
+  const mount = useRef()
+  useEffect(() => {
+    if (!picture) return
+    service({ op: 'image', id })
+      .then(setImage)
+      .catch((e) => fail(e.message))
+  }, [id, picture])
+  useLayoutEffect(() => () => mount.current?.dispose(), [id])
   const attach = () => {
+    mount.current?.dispose()
+    const epoch = ++editorEpoch
     const child = frame.current.contentWindow
     const emit = (message) =>
       child.flowmuxEditorHost.receive({ protocolVersion: 1, surfaceId: id, ...message })
-    data.flush = () => emit({ type: 'flush_changes', requestId: 1 })
+    const request = (action, raw) => send({ op: 'editor', id, epoch, action, raw })
+    const files = new Map()
+    let active
+    function remember(doc) {
+      // Retain text only for Markdown previews. Keep everything else
+      // in Monaco and the native document service.
+      files.set(doc.id, {
+        name: doc.name,
+        content: /\.(md|markdown|mdown)$/i.test(doc.name) ? doc.content : undefined,
+      })
+    }
+    const pending = new Map()
+    let flushId = 2
+    const view = { epoch, dirty: dirty(id) || false }
+    docs.set(id, view)
+    const select = (key) => {
+      active = key
+      setName(files.get(key)?.name || '')
+    }
     child.webkit = {
       messageHandlers: {
         flowmuxEditor: {
-          postMessage: async (raw) => {
+          postMessage(raw) {
+            if (view !== docs.get(id)) return
             const m = JSON.parse(raw)
-            if (m.surfaceId !== id || m.documentId !== id) return
-            const ack = {
-              documentId: id,
-              documentVersion: m.documentVersion,
-              changeSequence: m.changeSequence,
+            if (m.surfaceId !== id) return
+            if (m.type === 'native_edit_requested') {
+              if (m.action === 'copy' && typeof m.text === 'string') window.flowmux.copy(m.text)
+              if (m.action === 'paste') window.flowmux.paste()
+              return
             }
-            if (m.type === 'document_dirty') data.dirty = true
-            if (m.type === 'document_changed') {
-              data.content = m.content
-              data.dirty = true
-              emit({ ...ack, type: 'document_change_applied' })
+            if (m.type === 'close_tab_requested') return current.current.closeEditor(id)
+            if (m.type === 'focus_direction_requested')
+              return current.current.focusDirection(m.direction, id)
+            if (m.type === 'active_document_changed') select(m.documentId)
+            if (m.type === 'document_dirty' || m.type === 'document_changed') view.dirty = true
+            if (m.type === 'document_changed' || m.type === 'save_requested') {
+              const file = files.get(m.documentId)
+              if (file?.content !== undefined) file.content = m.content
             }
-            if (m.type === 'save_requested') {
-              try {
-                data.version = await service({
-                  op: 'save',
-                  id,
-                  version: data.version,
-                  content: m.content,
-                })
-                if (data.content === m.content) data.dirty = false
-                if (frame.current?.contentWindow === child) emit({ ...ack, type: 'save_completed' })
-              } catch (e) {
-                if (frame.current?.contentWindow === child)
-                  emit({ ...ack, type: 'save_failed', reason: e.message, conflict: true })
-              }
+            if (m.type === 'flush_completed') {
+              if (m.error) fail(m.error)
+              pending.get(m.requestId)?.(m.error)
+              return
             }
-            if (
-              (m.type === 'close_requested' && !data.dirty) ||
-              m.type === 'discard_close_requested'
-            )
-              send({ op: 'close', id })
-            if (m.cursorLine)
-              Object.assign(data, {
-                cursorLine: m.cursorLine,
-                cursorColumn: m.cursorColumn,
-                scrollTop: m.scrollTop,
-              })
+            request('message', raw)
           },
         },
       },
     }
-    const doc = {
-      id,
-      name: data.name,
-      relativePath: data.name,
-      uri: 'file:///' + tab.kind.workspace_root.replaceAll('\\', '/').replace(/^\/+/, ''),
-      content: data.content,
-      version: 1,
-      encoding: data.bom ? 'UTF-8 BOM' : 'UTF-8',
-      eol: data.content.includes('\r\n') ? 'CRLF' : 'LF',
-      dirty: !!data.dirty,
-      readOnly: false,
-      externalChange: false,
-      cursorLine: data.cursorLine || 1,
-      cursorColumn: data.cursorColumn || 1,
-      scrollTop: data.scrollTop || 0,
+    view.deliver = (event) => {
+      if (event.warning) fail(event.warning)
+      if (event.snippet) current.current.addSnippet(id, event.snippet)
+      for (const m of event.messages || []) {
+        if (m.type === 'initialize_editor') {
+          view.initialized = true
+          files.clear()
+          m.documents.forEach(remember)
+          select(m.activeDocumentId)
+        }
+        if (m.document) {
+          remember(m.document)
+          select(m.document.id)
+        }
+        if (m.type === 'set_active_document') select(m.documentId)
+        if (m.type === 'close_document') files.delete(m.documentId)
+        emit(m)
+      }
     }
-    emit({
-      type: 'initialize_editor',
-      documents: [doc],
-      activeDocumentId: id,
-      zoomPercent: 100,
-      maxDocumentBytes: 4194304,
-    })
+    view.flush = () =>
+      new Promise((resolve, reject) => {
+        const requestId = ++flushId
+        const done = (error) => {
+          clearTimeout(timeout)
+          pending.delete(requestId)
+          if (error) reject(Error(error))
+          else resolve()
+        }
+        const timeout = setTimeout(() => done('Editor did not acknowledge all changes.'), 10000)
+        pending.set(requestId, done)
+        emit({ type: 'flush_changes', requestId })
+      })
+    const timer = setInterval(() => {
+      if (view.initialized && !current.current.suspended) request('poll')
+    }, 1600)
+    mount.current = {
+      preview() {
+        emit({ type: 'flush_changes', requestId: 1 })
+        return files.get(active)?.content
+      },
+      dispose() {
+        clearInterval(timer)
+        if (child.flowmuxEditorHost) emit({ type: 'flush_changes', requestId: 2 })
+        for (const done of pending.values()) done('Editor closed during synchronization.')
+        delete view.flush
+        delete view.deliver
+      },
+    }
+    request('mount')
+    appearance(child, current.current.options, id)
   }
   useEffect(() => {
     const child = frame.current?.contentWindow
     if (child?.flowmuxEditorHost) appearance(child, ui.options, id)
   }, [ui.options])
-  if (error) return <p className="warning">{error}</p>
-  if (!data) return <p>Loading…</p>
-  if (data.image)
-    return (
-      <div className="image-view">
-        <img src={data.image} alt={tab.title} />
-      </div>
-    )
-  const markdown = /\.(md|markdown|mdown)$/i.test(data.name)
+  const markdown = /\.(md|markdown|mdown)$/i.test(name)
   return (
     <>
-      {markdown && (
-        <div className="row md-actions">
-          <button
-            type="button"
-            className={preview ? 'highlight' : ''}
-            onClick={() => {
-              data.flush?.()
-              showPreview(!preview)
-            }}
-          >
-            {preview ? 'Edit' : 'Markdown Preview'}
-          </button>
-        </div>
+      {error && (
+        <button className="warning" onClick={() => fail('')}>
+          {error}
+        </button>
       )}
-      {preview && (
-        <iframe
-          className="editor markdown"
-          sandbox="allow-scripts"
-          title="Markdown Preview"
-          src="flowmux-doc://preview/markdown.html"
-          onLoad={(e) => e.currentTarget.contentWindow.postMessage(data.content, '*')}
-        />
+      {picture ? (
+        <div className="image-view">{image && <img src={image} alt={tab.title} />}</div>
+      ) : (
+        <>
+          {markdown && (
+            <div className="row md-actions">
+              <button
+                type="button"
+                className={preview !== false ? 'highlight' : ''}
+                onClick={() =>
+                  showPreview(preview === false ? (mount.current.preview() ?? '') : false)
+                }
+              >
+                {preview !== false ? 'Edit' : 'Markdown Preview'}
+              </button>
+            </div>
+          )}
+          {markdown && preview !== false && (
+            <iframe
+              className="editor markdown"
+              sandbox="allow-scripts"
+              title="Markdown Preview"
+              src="flowmux-doc://preview/markdown.html"
+              onLoad={(e) => e.currentTarget.contentWindow.postMessage(preview, '*')}
+            />
+          )}
+          <iframe
+            style={{ display: markdown && preview !== false ? 'none' : undefined }}
+            ref={frame}
+            className="editor"
+            src={editorURL.href + '?surface=' + id}
+            title={tab.title}
+            onLoad={attach}
+          />
+        </>
       )}
-      <iframe
-        style={{ display: preview ? 'none' : undefined }}
-        ref={frame}
-        className="editor"
-        src={editorURL.href + '?surface=' + id}
-        title={tab.title}
-        onLoad={() => {
-          attach()
-          appearance(frame.current.contentWindow, ui.options, id)
-        }}
-      />
     </>
   )
 }

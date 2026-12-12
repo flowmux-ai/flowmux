@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 flowmux-core.workspace = true
+flowmux-editor.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
