@@ -1,32 +1,50 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Isolated UI tests never invoke a real provider. Exercise stdin and JSONL over a child process.
 if (require.main === module) {
-  if (process.argv.includes('app-server')) {
-    const send = (e) => console.log(JSON.stringify(e))
-    require('node:readline')
-      .createInterface({ input: process.stdin })
-      .on('line', (line) => {
-        const { method, params, id } = JSON.parse(line)
-        if (method === 'initialize') send({ id, result: {} })
-        else if (method === 'thread/fork' && params.threadId === 'test-session')
-          send({ id, result: { thread: { id: 'bbbbbbbb-aaaa-4444-8888-dddddddddddd' } } })
-        else if (method !== 'initialized') process.exit(3)
-      })
-    return
-  }
-  const text = require('node:fs').readFileSync(0, 'utf8')
-  const emit = (event) => console.log(JSON.stringify(event))
-  if (text !== '한글 입력' || !process.argv.includes('--json')) process.exit(2)
-  emit({ type: 'thread.started', thread_id: 'test-session' })
-  emit({ type: 'item.started', item: { type: 'command_execution', command: 'Get-Location' } })
-  emit({
-    type: 'item.completed',
-    item: {
-      type: 'agent_message',
-      text: '## Flowmux desktop integration test\n\n**Ready** · 한글 입력\n\n```powershell\nGet-Location\n```',
-    },
-  })
-  emit({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 12 } })
+  if (!process.argv.includes('app-server')) process.exit(2)
+  const send = (e) => console.log(JSON.stringify(e))
+  const threadId = 'test-session',
+    turnId = 'test-turn'
+  const event = (method, params, id) =>
+    send({ method, params: { threadId, turnId, ...params }, id })
+  require('node:readline')
+    .createInterface({ input: process.stdin })
+    .on('line', (line) => {
+      const { method, params, id, result } = JSON.parse(line)
+      if (method === 'initialize') send({ id, result: {} })
+      else if (method === 'thread/fork' && params.threadId === threadId)
+        send({ id, result: { thread: { id: 'bbbbbbbb-aaaa-4444-8888-dddddddddddd' } } })
+      else if (method === 'thread/start') send({ id, result: { thread: { id: threadId } } })
+      else if (method === 'turn/start' && params.input[0].text === '한글 입력') {
+        send({ id, result: { turn: { id: turnId } } })
+        event('item/started', {
+          item: { id: 'a', type: 'commandExecution', command: 'Get-Location' },
+        })
+        event(
+          'item/commandExecution/requestApproval',
+          { itemId: 'a', command: 'Get-Location', availableDecisions: ['accept', 'decline'] },
+          100,
+        )
+        event('item/started', {
+          item: { id: 'b', type: 'fileChange', changes: [{ path: 'hello.md', diff: '+ example' }] },
+        })
+        event('item/fileChange/requestApproval', { itemId: 'b' }, 101)
+      } else if (id === 100 && result?.decision === 'accept') {
+        event('serverRequest/resolved', { requestId: 100 })
+      } else if (id === 101 && result?.decision === 'decline') {
+        event('item/agentMessage/delta', { delta: '## Flowmux desktop' })
+        event('item/completed', {
+          item: {
+            type: 'agentMessage',
+            text: '## Flowmux desktop integration test\n\n**Ready** · 한글 입력\n\n```powershell\nGet-Location\n```',
+          },
+        })
+        event('thread/tokenUsage/updated', {
+          tokenUsage: { last: { inputTokens: 100, outputTokens: 12 } },
+        })
+        event('turn/completed', { turn: { id: turnId, status: 'completed' } })
+      } else if (method !== 'initialized') process.exit(3)
+    })
 } else
   module.exports = (_provider, args) =>
     require('node:child_process').spawn(process.execPath, [__filename, ...args], {

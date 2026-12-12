@@ -109,6 +109,16 @@ function Desktop() {
       if (event.notice) return notice(event.notice, event.message)
       if (event.chat || event.browser) {
         viewEvent(event)
+        if (event.approval !== undefined) {
+          setSignals((old) =>
+            presence(old, {
+              presence: event.chat,
+              name: event.name,
+              status: event.approval ? 'blocked' : 'working',
+            }),
+          )
+          if (event.approval) notice(event.chat, event.approval.title)
+        }
         if (event.chat && event.status) {
           setSignals((old) => presence(old, { ...event, presence: event.chat }))
           if (event.status !== 'working' && event.status !== 'idle')

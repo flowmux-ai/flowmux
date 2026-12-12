@@ -487,6 +487,7 @@ app.whenReady().then(async () => {
     if (q.op === 'browser' && tab.kind.type === 'browser')
       return pages.call(q.window ? children.get(q.window) : win, q)
     if (tab.kind.type === 'chat') {
+      if (q.op === 'answerChat') return chat.answer(q.id, q.key, q.label)
       if (q.op === 'attach') {
         const result = await require('electron').dialog.showOpenDialog(
           BrowserWindow.getFocusedWindow() || win,

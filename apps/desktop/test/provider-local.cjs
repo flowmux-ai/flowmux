@@ -107,6 +107,10 @@ requires_openai_auth=false
       if (event.status === 'done') done.resolve()
     }, launch).start('tab', 'codex', cwd, prompt, resume, { plan: true })
     await done.promise
+    assert.ok(
+      events.some((e) => e.delta),
+      'Expected streaming output',
+    )
     assert.equal(events.find((e) => e.turn)?.turn.answer, '로컬 응답 ' + requests.length)
     return events.find((e) => e.turn).sessionId
   }
