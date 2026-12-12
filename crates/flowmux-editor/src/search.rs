@@ -309,6 +309,8 @@ fn collect_matches(
     let Some(path) = path.to_str() else {
         return;
     };
+    #[cfg(windows)]
+    let path = path.replace(std::path::MAIN_SEPARATOR, "/");
     for (line_index, raw_line) in content.split('\n').enumerate() {
         if cancellation.is_cancelled() {
             result.cancelled = true;

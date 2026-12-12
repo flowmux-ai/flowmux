@@ -4,7 +4,9 @@
 use crate::{LineEnding, TextEncoding, DEFAULT_MAX_DOCUMENT_BYTES};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, Permissions};
+use std::fs;
+#[cfg(unix)]
+use std::fs::Permissions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
@@ -138,6 +140,11 @@ impl RecoveryStore {
         let recovery_root = state_root.join("editor-recovery");
         let directory = recovery_root.join(&workspace_id);
         create_private_directory(&directory)?;
+        // tempfile persists with MoveFileExW. Keep the extended path prefix
+        // when the profile and two scoped hashes exceed MAX_PATH.
+        #[cfg(windows)]
+        let directory = fs::canonicalize(&directory)
+            .map_err(|source| recovery_io("resolve recovery folder", &directory, source))?;
         prune_stale_snapshots(&recovery_root);
         Ok(Self {
             workspace_id,
@@ -172,12 +179,14 @@ impl RecoveryStore {
             });
         }
 
-        let permissions = private_file_permissions();
         let mut temporary = NamedTempFile::new_in(&self.directory)
             .map_err(|source| recovery_io("create temporary file", &path, source))?;
+        // On Windows use the profile directory's inherited ACL. Copying
+        // directory attributes onto a file fails with ERROR_INVALID_PARAMETER.
+        #[cfg(unix)]
         temporary
             .as_file_mut()
-            .set_permissions(permissions)
+            .set_permissions(private_file_permissions())
             .map_err(|source| recovery_io("set file permissions", &path, source))?;
         temporary
             .write_all(&bytes)
@@ -336,8 +345,10 @@ fn content_hash(bytes: &[u8]) -> String {
 
 fn create_private_directory(path: &Path) -> Result<(), RecoveryError> {
     fs::create_dir_all(path).map_err(|source| recovery_io("create directory", path, source))?;
+    #[cfg(unix)]
     fs::set_permissions(path, private_directory_permissions())
-        .map_err(|source| recovery_io("set directory permissions", path, source))
+        .map_err(|source| recovery_io("set directory permissions", path, source))?;
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -346,26 +357,10 @@ fn private_directory_permissions() -> Permissions {
     Permissions::from_mode(0o700)
 }
 
-#[cfg(not(unix))]
-fn private_directory_permissions() -> Permissions {
-    fs::metadata(std::env::temp_dir())
-        .expect("the temporary directory has permissions")
-        .permissions()
-}
-
 #[cfg(unix)]
 pub(super) fn private_file_permissions() -> Permissions {
     use std::os::unix::fs::PermissionsExt;
     Permissions::from_mode(0o600)
-}
-
-#[cfg(not(unix))]
-pub(super) fn private_file_permissions() -> Permissions {
-    let mut permissions = fs::metadata(std::env::temp_dir())
-        .expect("the temporary directory has permissions")
-        .permissions();
-    permissions.set_readonly(false);
-    permissions
 }
 
 fn recovery_io(
@@ -395,6 +390,23 @@ mod tests {
             TextEncoding::Utf8,
             LineEnding::Lf,
         )
+    }
+
+    #[test]
+    fn scoped_recovery_supports_long_profile_paths_and_replacement() {
+        let workspace = tempdir().unwrap();
+        let state = tempdir().unwrap();
+        let profile = state.path().join("desktop-profile-".repeat(7));
+        let file = workspace.path().join("draft.md");
+        fs::write(&file, b"original").unwrap();
+        let store = RecoveryStore::new_scoped(&profile, workspace.path(), "surface").unwrap();
+        let mut draft = snapshot(&store, &file, b"original");
+        store.write(&draft).unwrap();
+        draft.content = "new draft".into();
+        store.write(&draft).unwrap();
+        assert_eq!(store.read(&file).unwrap().unwrap().0.content, draft.content);
+        store.remove(&file).unwrap();
+        assert!(store.read(&file).unwrap().is_none());
     }
 
     #[test]
