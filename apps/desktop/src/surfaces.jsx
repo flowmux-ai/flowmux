@@ -131,11 +131,24 @@ const Message = React.memo(function Message({ message: m }) {
 function Approval({ id, request }) {
   const [pending, setPending] = useState(false)
   const [error, fail] = useState('')
+  const questions = request.questions || []
+  const [answers, setAnswers] = useState(() => questions.map(() => ''))
+  const change = (i, value) => setAnswers((old) => old.map((v, n) => (n === i ? value : v)))
   async function answer(label) {
     if (pending) return
+    if (label === 'Answer' && answers.some((value) => !value.trim())) {
+      fail('Answer every question before sending.')
+      return
+    }
     setPending(true)
     try {
-      await service({ op: 'answerChat', id, key: request.key, label })
+      await service({
+        op: 'answerChat',
+        id,
+        key: request.key,
+        label,
+        answers: label === 'Answer' ? answers : undefined,
+      })
     } catch (e) {
       fail(e.message)
       setPending(false)
@@ -144,9 +157,54 @@ function Approval({ id, request }) {
   return (
     <section className="chat-approval" aria-label={request.title}>
       <strong role="status">{request.title}</strong>
-      <pre dir="ltr" tabIndex={0}>
-        {request.detail}
-      </pre>
+      {request.markdown ? (
+        <div
+          className="approval-plan"
+          dangerouslySetInnerHTML={{ __html: renderAnswer(request.detail) }}
+        />
+      ) : (
+        request.detail && (
+          <pre dir="ltr" tabIndex={0}>
+            {request.detail}
+          </pre>
+        )
+      )}
+      {questions.map((question, i) => (
+        <fieldset key={i} disabled={pending}>
+          <legend>{question.title}</legend>
+          {question.options.map(({ label, description }, j) => (
+            <label key={j}>
+              <input
+                type={question.multiple ? 'checkbox' : 'radio'}
+                name={request.key + '-' + i}
+                onChange={(e) => {
+                  const boxes = e.currentTarget.closest('fieldset').querySelectorAll('label input')
+                  change(
+                    i,
+                    question.options
+                      .filter((_, idx) => boxes[idx].checked)
+                      .map((o) => o.label)
+                      .join(', '),
+                  )
+                }}
+              />
+              <span>
+                {label}
+                {description && <small>{description}</small>}
+              </span>
+            </label>
+          ))}
+          <input
+            aria-label={question.title}
+            type={question.secret ? 'password' : 'text'}
+            placeholder="Your answer"
+            value={answers[i]}
+            autoComplete="off"
+            maxLength={16384}
+            onChange={(e) => change(i, e.target.value)}
+          />
+        </fieldset>
+      ))}
       {error && <div className="warning">{error}</div>}
       <div className="row">
         {request.labels.map((label) => (
@@ -402,7 +460,9 @@ export function Chat({ tab, ui }) {
               ? 'Loading history…'
               : busy
                 ? c.approval
-                  ? 'Waiting for approval'
+                  ? c.approval.questions
+                    ? 'Waiting for answer'
+                    : 'Waiting for approval'
                   : 'Working…'
                 : c.status === 'blocked'
                   ? 'Error'

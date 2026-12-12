@@ -71,6 +71,14 @@ test(
       events.push(e)
       if (e.approval) {
         assert.throws(() => worker.answer('wrong', e.approval.key, 'Deny'))
+        if (e.approval.questions) {
+          assert.ok(e.approval.questions[1].secret)
+          assert.throws(
+            () => worker.answer('tab', e.approval.key, 'Answer', ['PowerShell', '  ']),
+            /every question/,
+          )
+          return worker.answer('tab', e.approval.key, 'Answer', ['PowerShell', 'local-only-test'])
+        }
         const label = e.approval.title === 'Allow command' ? 'Allow once' : 'Deny'
         worker.answer('tab', e.approval.key, label)
         assert.throws(() => worker.answer('tab', e.approval.key, label))
@@ -79,7 +87,7 @@ test(
     }, require('./chat-fixture.cjs'))
     worker.start('tab', 'codex', process.cwd(), '한글 입력')
     assert.equal((await done.promise).status, 'done')
-    assert.equal(events.filter((e) => e.approval).length, 2)
+    assert.equal(events.filter((e) => e.approval).length, 3)
     assert.equal(events.filter((e) => e.text).length, 1)
     assert.ok(events.some((e) => e.delta))
     assert.ok(events.some((e) => e.usage?.output_tokens === 12))

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // One app-server per submitted turn. Keep RPC ids and the exact replies in
 // the main process. Renderers can answer only the current prompt for their tab.
-const { randomUUID } = require('node:crypto')
+const { promptQueue, questions } = require('./prompts.cjs')
 const maxDetail = 32768
 function approval(method, params, item, plan) {
+  if (method === 'item/tool/requestUserInput') return questions('codex', params.questions)
   const choices = []
   let title,
     detail,
@@ -65,39 +66,26 @@ function codex(child, { cwd, resume, settings, input }, emit, finish) {
     turn,
     done = false,
     next = 1
-  const queue = [],
-    items = new Map()
+  const items = new Map()
   const send = (packet) => {
     if (!done && child.stdin.writable) child.stdin.write(JSON.stringify(packet) + '\n')
   }
   const call = (method, params) => send({ method, params, id: next++ })
-  const show = () => emit({ approval: queue[0]?.view || null, name: 'codex' })
+  const queue = promptQueue('codex', emit, (id, result) => send({ id, result }))
   const timer = setTimeout(() => end('Codex did not start a turn'), 30000)
   function end(error) {
     if (done) return
     done = true
+    queue.clear()
     clearTimeout(timer)
     finish(error)
   }
   function request({ id, method, params }) {
-    if (
-      !thread ||
-      !turn ||
-      params.threadId !== thread ||
-      params.turnId !== turn ||
-      queue.some((q) => q.id === id)
-    )
+    if (!thread || !turn || params.threadId !== thread || params.turnId !== turn || queue.has(id))
       return send({ id, error: { code: -32602, message: 'Unknown turn' } })
     const prompt = approval(method, params, items.get(params.itemId), settings.plan)
     if (!prompt) return send({ id, error: { code: -32601, message: 'Unsupported request' } })
-    if (queue.length >= 16) return end('Too many simultaneous approval requests')
-    const { title, detail, choices } = prompt
-    queue.push({
-      id,
-      choices,
-      view: { key: randomUUID(), title, detail, labels: choices.map((c) => c[0]) },
-    })
-    if (queue.length === 1) show()
+    queue.add(id, prompt)
   }
   function response({ id, result, error }) {
     if (id !== next - 1) return
@@ -169,11 +157,7 @@ function codex(child, { cwd, resume, settings, input }, emit, finish) {
         break
       }
       case 'serverRequest/resolved': {
-        const i = queue.findIndex((q) => q.id === p.requestId)
-        if (i !== -1) {
-          queue.splice(i, 1)
-          if (!i) show()
-        }
+        queue.remove(p.requestId)
         break
       }
       case 'turn/completed':
@@ -191,18 +175,10 @@ function codex(child, { cwd, resume, settings, input }, emit, finish) {
     dispose() {
       done = true
       clearTimeout(timer)
-      queue.length = 0
+      queue.clear()
       items.clear()
     },
-    answer(key, label) {
-      const head = queue[0]
-      const choice = head?.choices.find(([name]) => name === label)
-      if (done || !choice || head.view.key !== key)
-        throw Error('This approval is no longer available')
-      queue.shift()
-      send({ id: head.id, result: choice[1] })
-      show()
-    },
+    answer: queue.answer,
   }
 }
 module.exports = { codex, approval }
