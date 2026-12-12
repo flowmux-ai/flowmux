@@ -7,7 +7,7 @@ use serde::Serialize;
 pub(super) struct Receipt {
     /// Include observed events and the result of a page condition.
     #[arg(long = "receipt", global = true)]
-    enabled: bool,
+    pub(super) enabled: bool,
     #[arg(
         long,
         global = true,
@@ -81,6 +81,11 @@ pub(super) struct Load {
 #[derive(Subcommand, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub(super) enum Op {
+    /// Run 1 to 20 browser steps as JSON argument arrays, or "-" for stdin.
+    Run {
+        pane: String,
+        steps: String,
+    },
     /// Reserve, hand off or end a browser task. Only the user can resume it.
     Control {
         pane: String,
@@ -406,6 +411,10 @@ impl Op {
         task: Option<uuid::Uuid>,
         receipt: Receipt,
     ) -> Result<Value> {
+        ensure!(
+            !matches!(self, Self::Run { .. }),
+            "Run is a local CLI operation"
+        );
         let mut q = serde_json::to_value(self)?;
         let op = q.as_object_mut().unwrap().remove("op").unwrap();
         let name = op.as_str().unwrap();
