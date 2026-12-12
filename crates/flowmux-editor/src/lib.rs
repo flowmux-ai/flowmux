@@ -351,7 +351,14 @@ impl DocumentService {
                 snapshot: snapshot.clone(),
                 base_bytes: Vec::new(),
                 base_missing: false,
+                #[cfg(unix)]
                 permissions: recovery::private_file_permissions(),
+                #[cfg(not(unix))]
+                permissions: fs::metadata(store.snapshot_path(&identity_path))
+                    .map_err(|source| {
+                        io_error("inspect recovery file for", &identity_path, source)
+                    })?
+                    .permissions(),
                 base_disk: std::cell::Cell::new(None),
             },
         );
