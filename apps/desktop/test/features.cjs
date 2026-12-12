@@ -457,18 +457,50 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
       'undefinedundefined',
     )
     await wait("!document.querySelector('.blank-page')")
+    // This integration window is never shown. Enable painting so that its
+    // native child produces real pixels for the two popup checks.
+    page().webContents.setBackgroundThrottling(false)
+    page().webContents.invalidate()
+    await delay(300)
     assert.ok(page().getVisible())
     await click('Bookmarks')
     await wait("!!document.querySelector('dialog.bookmarks button:enabled')")
     await button('Bookmark this page')
     await count('.bookmark-entry', 1)
     await wait("document.querySelector('.bookmark-entry span').innerText==='Local Flowmux fixture'")
+    const still = async () => {
+      await count('.page-still', 1)
+      assert.equal(page().getVisible(), false)
+      assert.ok(
+        await js(`(()=>{
+        const canvas=document.querySelector('.page-still')
+        const pixels=canvas.getContext('2d').getImageData(0,0,Math.min(canvas.width,360),Math.min(canvas.height,130)).data
+        return canvas.width*canvas.height <= 1510000 && pixels.some((p,i)=>i%4===0&&p>240)&&pixels.some((p,i)=>i%4===0&&p<35)
+      })()`),
+      )
+    }
+    await still()
     await capture('bookmarks')
     await button('Bookmark this page')
     await wait("!!document.querySelector('.bookmark-entry:enabled')")
     await count('.bookmark-entry', 1)
     await js("document.querySelector('.bookmark-entry').click()")
     await count('dialog', 0)
+    await count('.page-still', 0)
+    assert.ok(page().getVisible())
+    await delay(300)
+    page().webContents.focus()
+    await page().webContents.executeJavaScript(
+      "const input=document.createElement('input');document.body.appendChild(input);input.focus()",
+    )
+    await page().webContents.insertText('Flowmux')
+    assert.equal(
+      await page().webContents.executeJavaScript('document.activeElement.value'),
+      'Flowmux',
+    )
+    await page().webContents.executeJavaScript('document.activeElement.remove()')
+    page().webContents.invalidate()
+    await delay(120)
     // Keep the native Save As dialog out of this hidden test window. Only
     // this temporary profile's two fixed loopback responses have a test path.
     const wc = page().webContents
@@ -481,8 +513,11 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     }
     await click('Downloads')
     await wait("document.querySelector('.download-list')?.innerText.includes('No downloads yet')")
+    await still()
     await cancel()
     await count('dialog', 0)
+    page().webContents.invalidate()
+    await delay(120)
     save('sample.txt')
     await click('Downloads')
     await wait("document.querySelector('.download-file small')?.innerText==='Complete'")
@@ -495,6 +530,8 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
       await js(`Array.from(document.querySelectorAll('.download-file')).every(b =>
       b.lastElementChild.getBoundingClientRect().top >= b.firstElementChild.getBoundingClientRect().bottom)`),
     )
+    await still()
+    page().webContents.setBackgroundThrottling(true)
     await capture('downloads')
     await button('Clear all')
     await count('.download-row', 1)
