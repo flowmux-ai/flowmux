@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useRef, useLayoutEffect } from 'react'
 import { acceptDrop } from './windows'
-import { Agents, AgentLabel } from './agents'
+import { Agents, AgentLabel, statusText } from './agents'
 import { Icon, Tool } from './icons'
-import { leaves, activeTab, move } from './panes'
+import { leaves, move } from './panes'
 const { send } = window.flowmux
 export default function Sidebar({ ui }) {
   const document = ui.document
@@ -53,6 +53,7 @@ export default function Sidebar({ ui }) {
           return (
             <div
               key={w.id}
+              data-workspace={w.id}
               className={'workspace' + (focused ? ' active' : '')}
               style={{ '--stripe': w.color }}
               ref={focused ? current : null}
@@ -113,18 +114,24 @@ export default function Sidebar({ ui }) {
                 {ui.notices.some((x) => x.workspace === w.id) && (
                   <i className="notice-dot" aria-label="Unread" />
                 )}
-                {paths.map((p) => (
-                  <span key={p} title={p} className="path">
-                    {p}
-                  </span>
-                ))}
               </button>
               {entries.map(({ t, agent }) => (
-                <button key={t.id} className="ws-agent" onClick={() => ui.jump(t.id)}>
+                <button
+                  key={t.id}
+                  className="ws-agent"
+                  aria-current={focused && ui.p?.content.active === t.id}
+                  onClick={() => ui.jump(t.id)}
+                >
                   <AgentLabel agent={agent} />
+                  <span className="path">{statusText[agent.status]}</span>
                   <span className="path" title={t.kind.cwd}>
                     {t.kind.cwd}
                   </span>
+                </button>
+              ))}
+              {paths.map((path) => (
+                <button key={path} className="ws-path" title={path} onClick={() => ui.select(w)}>
+                  {path}
                 </button>
               ))}
               <Tool name="x" label={'Close workspace ' + w.name} run={() => ui.closeWorkspace(w)} />

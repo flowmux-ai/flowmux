@@ -155,7 +155,7 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
     if (request && (key ? request.closeWindow === key : request.confirmQuit)) confirmWindow()
   }, [request])
   useLayoutEffect(() => {
-    document.title = w ? 'Flowmux - ' + w.name : 'Flowmux'
+    document.title = w ? 'flowmux - ' + w.name : 'Flowmux'
     setZoom((old) => (old === p?.id ? old : null))
     setFind((old) => (old === tab?.id ? old : null))
     setReview((old) => (layout.pids[old] ? old : null))
@@ -460,7 +460,7 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
       />
       <Sidebar ui={ui} />
       <main>
-        <header>{w ? 'Flowmux - ' + w.name : 'Flowmux'}</header>
+        <header>{w ? 'flowmux - ' + w.name : 'Flowmux'}</header>
         <div className="stage">
           {w ? (
             <Tree node={panes.find((node) => node.id === zoom) ?? w.root} ui={ui} />

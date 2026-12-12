@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Reference scene: real terminal tabs and workspaces, simulated agent events.
+// Keep the user's default shell and its output unchanged.
+const assert = require('node:assert/strict')
+const { setTimeout: delay } = require('node:timers/promises')
+module.exports = async ({ js, post, click, count, capture, wait }) => {
+  const send = (message) => js('window.flowmux.send(' + JSON.stringify(message) + ')')
+  const active = () => js("document.querySelector('.tab.is-active').dataset.surface")
+  const initial = await active()
+  await send({ op: 'rename', id: initial, title: 'flowmux' })
+  const signals = []
+  const created = []
+  const tabs = []
+  const names = ['flowmux', 'flowmux-ui', 'tooling', 'docs']
+  const colors = ['#79cc91', '#f38cbc', '#e9a073', '#79aff2']
+  for (let i = 0; i < names.length; i++) {
+    if (i) {
+      await click('New workspace')
+      await count('.workspace', i + 1)
+    }
+    const workspace = await js("document.querySelector('.workspace.active').dataset.workspace")
+    if (i) created.push(workspace)
+    await send({ op: 'name', workspace, name: names[i] })
+    await send({ op: 'color', workspace, color: colors[i] })
+    if (i === 0) {
+      for (const title of ['Codex', '탭 포커스 복원']) {
+        await click('Add tab')
+        await count('.tab', tabs.length + 2)
+        const id = await active()
+        tabs.push(id)
+        await send({ op: 'rename', id, title })
+        signals.push(id)
+      }
+    } else signals.push(await active())
+  }
+  await send({ op: 'activate', id: initial })
+  await count('.tab', 3)
+  await delay(800)
+  const statuses = ['done', 'blocked', 'working', 'idle', 'done']
+  signals.forEach((presence, i) =>
+    post({ presence, name: i === 1 || i === 4 ? 'claude' : 'codex', status: statuses[i] }),
+  )
+  await count('.agent-entry', 5)
+  await count('.workspace.active .ws-agent', 2)
+  await count('.workspace.active .ws-agent .path', 4)
+  await count('.agent-entry .emblem', 5)
+  await wait("document.querySelector('.ws-agent .path').textContent==='응답 완료'")
+  // Rounded CSS pixels measured in the 1280 x 820 desktop design.
+  const expected = [
+    ['.workspace.active', 0, 43, 259, 142],
+    ['.workspace:nth-child(2)', 0, 185, 259, 78],
+    ['.workspace:nth-child(3)', 0, 263, 259, 78],
+    ['.workspace:nth-child(4)', 0, 341, 259, 78],
+    ['.ws-target', 38, 48, 211, 20],
+    ['.ws-agent', 45, 68, 204, 48],
+    ['.ws-agent .path', 63, 84, 186, 16],
+    ['.agents', 0, 531, 259, 252],
+    ['.agents>.row', 0, 531, 259, 33],
+    ['.agent-entry', 6, 564, 247, 40],
+    ['aside nav', 0, 783, 259, 37],
+    ['.tabbar', 260, 40, 1020, 35],
+    ['.controls', 1101, 44, 175, 26],
+    ['.tab.is-active', 264, 42, 109, 32],
+    ['.screen', 260, 75, 1020, 745],
+  ]
+  const actual = await js(`${JSON.stringify(expected.map((row) => row[0]))}.map(selector=>{
+    const rect=document.querySelector(selector).getBoundingClientRect()
+    return [selector,...[rect.x,rect.y,rect.width,rect.height].map(Math.round)]
+  })`)
+  assert.deepEqual(actual, expected)
+  await wait("getComputedStyle(document.querySelector('.blossom')).maskImage !== 'none'")
+  await capture('reference')
+  await send({ op: 'rename', id: initial, title: '' })
+  for (const workspace of created) await send({ op: 'closeWorkspace', workspace })
+  for (const id of tabs) await send({ op: 'close', id })
+  await count('.workspace', 1)
+  await count('.tab', 1)
+  await count('.agents', 0)
+}

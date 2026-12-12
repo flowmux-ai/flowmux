@@ -9,12 +9,12 @@ const sorts = [
   'Sort: longest finished first',
 ]
 const priority = { blocked: 0, done: 1, working: 2, idle: 3, unknown: 4 }
-const statusText = {
-  blocked: 'Needs input',
-  done: 'Done',
-  working: 'Working',
-  idle: 'Idle',
-  unknown: 'Unknown',
+export const statusText = {
+  blocked: '응답 대기',
+  done: '응답 완료',
+  working: '작업 중',
+  idle: '유휴',
+  unknown: '상태 미확인',
 }
 export function presence(old, event) {
   const { presence: id, name, status } = event
@@ -34,22 +34,32 @@ function compare(a, b, order) {
   if (finished(left) && finished(right)) return (order === 2 ? -1 : 1) * (left.since - right.since)
   return Number(finished(right)) - Number(finished(left))
 }
+function State({ agent }) {
+  return (
+    <span className="agent-state" data-state={agent.status}>
+      <Icon name={agent.status === 'working' ? 'play' : 'pause'} />
+    </span>
+  )
+}
+function Emblem({ name }) {
+  if (name === 'codex') return <span className="emblem blossom" aria-hidden="true" />
+  if (name === 'claude')
+    return (
+      <svg className="emblem crab" aria-hidden="true" viewBox="0 0 18 15">
+        <path
+          fillRule="evenodd"
+          d="M2 2H16V6H18V10H16V13H14V10H12V13H10V10H8V13H6V10H4V13H2V10H0V6H2ZM5 4V7H6V4ZM12 4V7H13V4Z"
+        />
+      </svg>
+    )
+  return <Icon name="term" />
+}
 export function AgentLabel({ agent }) {
   return (
-    <span className="agent-label" data-state={agent.status}>
-      <Icon
-        name={
-          agent.status === 'blocked'
-            ? 'alert'
-            : agent.status === 'working'
-              ? 'play'
-              : agent.status === 'done'
-                ? 'check'
-                : 'term'
-        }
-      />
-      <strong>{agent.name}</strong>
-      <small>{statusText[agent.status]}</small>
+    <span className="agent-label">
+      <State agent={agent} />
+      <Emblem name={agent.name} />
+      {agent.name}
     </span>
   )
 }
@@ -120,7 +130,7 @@ export function Agents({ ui, bar = false }) {
             <Tool label="AgentOffice" name="home" />
             <Tool
               label={sorts[order]}
-              name={['sort', 'list', 'down', 'up'][order]}
+              name={['alert', 'list', 'down', 'up'][order]}
               run={() => {
                 const next = (order + 1) % 4
                 localStorage.setItem('agentSort', String(next))
@@ -153,11 +163,17 @@ export function Agents({ ui, bar = false }) {
               style={{ '--stripe': w.color }}
               onClick={() => ui.jump(t.id)}
             >
-              <AgentLabel agent={agent} />
-              <time>{elapsed(agent.since, now)}</time>
-              <small>
-                {w.name} · {t.title}
-              </small>
+              <State agent={agent} />
+              <span className="grow">
+                <span className="agent-label">
+                  <Emblem name={agent.name} />
+                  <strong>{agent.name}</strong>
+                  <time>{elapsed(agent.since, now)}</time>
+                </span>
+                <span className="agent-desc">
+                  {statusText[agent.status]} · {w.name}
+                </span>
+              </span>
             </button>
           ))}
       </div>
