@@ -3,8 +3,10 @@ import React, { useState } from 'react'
 import { autoFocusColor, focusColor, palette, themes, zoomSteps } from './themes'
 const mac = window.flowmux.platform === 'darwin'
 export const shortcuts = FLOWMUX_SHORTCUTS
+export const KeyHints = React.createContext({})
+const editable = (id) => id !== 'copy' && id !== 'paste'
 function binding([id, , other, apple], options) {
-  const custom = options.keybindings?.[id]
+  const custom = editable(id) && options.keybindings?.[id]
   return Array.isArray(custom) ? custom : [mac ? apple : other]
 }
 function normalize(value) {
@@ -17,6 +19,32 @@ function normalize(value) {
     ':' +
     text.replace(/<[^>]+>|_|arrow/g, '')
   )
+}
+const keyNames = {
+  ctrl: 'Ctrl',
+  alt: 'Alt',
+  shift: 'Shift',
+  meta: mac ? 'Cmd' : 'Meta',
+  pageup: 'Page Up',
+  pagedown: 'Page Down',
+}
+const pretty = (key) => keyNames[key] || key[0].toUpperCase() + key.slice(1)
+export function hints(opt) {
+  const result = {}
+  for (const row of shortcuts) {
+    const [id] = row
+    const keys = binding(row, opt).map(normalize)
+    result[id] = keys
+      .map((chord) => {
+        const split = chord.indexOf(':')
+        const key = chord.slice(split + 1)
+        if (!key) return ''
+        return [...chord.slice(0, split).split('+'), key].filter(Boolean).map(pretty).join('+')
+      })
+      .filter(Boolean)
+      .join(', ')
+  }
+  return result
 }
 let previous, accelerators
 export function shortcut(e, opt) {
@@ -386,9 +414,11 @@ export function Options({ options, close }) {
         )}
         {section === 'Keybindings' && (
           <>
-            {shortcuts.map((row) => (
-              <Keybinding key={row[0]} row={row} draft={draft} field={field} />
-            ))}
+            {shortcuts
+              .filter(([id]) => editable(id))
+              .map((row) => (
+                <Keybinding key={row[0]} row={row} draft={draft} field={field} />
+              ))}
             <button type="button" onClick={() => field('keybindings', {})}>
               Reset to defaults
             </button>

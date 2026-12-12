@@ -39,6 +39,9 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     assert.equal(paths.size, 5)
     await js("document.querySelectorAll('.ws-target')[1].click()")
     await count('.tab', 4)
+    await wait(
+      `document.querySelector('[aria-label="Add chat"]')?.title==='Add chat (Ctrl+Shift+J)'`,
+    )
     await js("document.querySelectorAll('[role=tab]')[1].click()")
     await wait(
       "document.querySelector('iframe')?.contentDocument?.querySelector('.view-lines')?.textContent.includes('Saved')",
@@ -110,6 +113,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     "const nextTheme=document.querySelector('dialog select');nextTheme.value='dark';nextTheme.dispatchEvent(new Event('change',{bubbles:true}))",
   )
   await button('Keybindings')
+  await count('[data-action=copy],[data-action=paste]', 0)
   await capture('keys')
   const captureButton = "document.querySelector('[data-action=new-chat-surface] button')"
   await js(captureButton + '.click()')
@@ -124,6 +128,16 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await button('Apply')
   await wait("!document.documentElement.classList.contains('light')")
   assert.equal(win.webContents.getZoomFactor(), 1)
+  await wait(`document.querySelector('[aria-label="Add chat"]')?.title==='Add chat (Ctrl+Shift+J)'`)
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
+  )
+  await wait(
+    `Array.from(document.querySelectorAll('dialog.palette button')).some(btn=>btn.innerText.includes('Add Chat')&&btn.querySelector('small')?.innerText==='Ctrl+Shift+J')`,
+  )
+  await capture('custom-keys')
+  await cancel()
+  await count('dialog', 0)
   await click('Toggle Code Review')
   await wait("document.querySelectorAll('select[aria-label=History] option').length>1")
   await js(
