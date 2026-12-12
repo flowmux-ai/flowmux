@@ -101,6 +101,14 @@ Set FLOWMUX_TEST_BACKGROUND=1 for an isolated two-process launch test. It sends 
 
 Set FLOWMUX_TEST_FEATURES=1 for a second run of `npm run test:ui`. It exercises the new panels, local HTTP, Monaco, Markdown diagrams, chat fixtures, settings and reopening the same profile. The Windows-only PowerShell color scene is extra. Compare the common entries in features.json with the same layout checker. Set FLOWMUX_TEST_CLI to a native flowmuxctl executable on Unix to exercise the real protocol. Run `.\test\memory.ps1 -Mixed` for the editor, simulated chat and local page scenario.
 
+The Windows CLI and flowmuxctl share the `browser run` loop. Pass 1–20 JSON arrays of arguments without a pane in each step. Use `-` for standard input. For example, in PowerShell with a browser pane selected by its ID in `$pane`:
+
+```powershell
+'[["title"],["wait","--selector","#field","--timeout-ms","500"],["url"]]' | flowmux browser run $pane -
+```
+
+The CLI parses all steps before dispatch. Pass `--surface` and `--task` once at the batch level. Input steps request receipts automatically. After an unmet wait, an error, a lost response or a navigation without `--wait`, inspect `stopped` and the per-step statuses. Earlier actions remain in effect. An unknown result is never retried. The shared loop also checks document changes and reported dialogs. The desktop browser does not yet report native dialogs. Only commands supported by the platform's CLI are available.
+
 Set FLOWMUX_TEST_BROWSER=1 and run `npm run test:ui` with the native host and CLI staged. On Linux set FLOWMUX_TEST_CLI to the absolute flowmuxctl path. The test uses a loopback page, a fresh profile and the private CLI endpoint. Set FLOWMUX_CAPTURE=1 to keep the browser and terminal captures. The desktop host, CLI and frontend must come from the same build.
 
 To test terminal hooks, build `cargo build -p flowmux-desktop-host --example hook_fixture` and the host and CLI. From this folder run `node test/run-native.cjs <fixture-path> <cli-path>` after the UI build. The test uses local stand-ins for Codex and Claude under the actual shell. Use the desktop CLI on Windows or flowmuxctl on Linux. Run `node test/reconnect.cjs` to verify shell state and a tree query during frontend loss. Set FLOWMUX_TEST_CLI to the path to flowmuxctl on Linux.
@@ -113,5 +121,5 @@ For an opt-in local Codex smoke test, run `node test/provider-local.cjs`. This r
 
 - Migration from existing GTK daemon sessions, full CLI support and SSH integration, project indexing and native input validation.
 - AgentOffice reuses the 48 native designs and four-frame poses. It groups teammates into four-seat rooms, with no free walking, day/night cycle or shared events yet. Regenerate the checked-in art on Linux after a native debug build with `bash tools/office.sh`. Only the rooms on the map need decoded artwork. Offline terminal history, hook installation, team orchestration, full hook trust checks, native usage accounting and external agent testing still need work.
-- Browser command batches on Windows, dialog and file chooser automation, download CLI, recording, advanced wait types, browser profiles, advanced editor and review actions, live remote PR status, additional options, automatic updates and migration of existing sessions remain.
+- Dialog and file chooser automation, download CLI, recording, advanced wait types, browser profiles, advanced editor and review actions, live remote PR status, additional options, automatic updates and migration of existing sessions remain.
 - Validate visible windows, IME, accessibility, performance, native clipboard, notification delivery and GTK visual parity on all platforms before switching defaults. macOS requires a separate native run.
