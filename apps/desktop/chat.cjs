@@ -40,6 +40,10 @@ function argumentsFor(provider, resume, { model, effort, plan, forkFrom } = {}) 
   if (provider === 'claude')
     return [
       '-p',
+      '--input-format',
+      'stream-json',
+      '--permission-prompt-tool',
+      'stdio',
       '--output-format',
       'stream-json',
       '--verbose',
@@ -69,9 +73,9 @@ function chat(post, spawnChild = spawn) {
       completed = false
     running.set(id, {
       child,
-      answer(key, label) {
+      answer(key, label, answers) {
         if (stopped || !rpc) throw Error('No pending request')
-        rpc.answer(key, label)
+        rpc.answer(key, label, answers)
       },
       cancel() {
         rpc?.dispose()
@@ -124,13 +128,18 @@ function chat(post, spawnChild = spawn) {
       } catch {
         return
       }
-      if (rpc) rpc.receive(event)
-      else receive(parse(provider, event))
+      try {
+        rpc.receive(event)
+      } catch (e) {
+        error = e.message
+        rpc.dispose()
+        child.kill()
+      }
     })
     child.on('close', (code) => {
       rpc?.dispose()
       if (running.get(id)?.child !== child) return
-      if (rpc) code = completed ? 0 : 1
+      code = completed ? 0 : 1
       running.delete(id)
       if (stopped) {
         update({ name: provider, status: 'idle', activity: 'Stopped' })
@@ -160,29 +169,27 @@ function chat(post, spawnChild = spawn) {
     const body = refs.length
       ? input + '\n\nAttached local files:\n' + refs.map((f) => JSON.stringify(f)).join('\n')
       : input
-    if (provider === 'codex') {
-      rpc = require('./codex.cjs').codex(
-        child,
-        { cwd, resume, settings, input: body },
-        receive,
-        (reason) => {
-          if (reason) error = reason
-          else completed = true
-          child.stdin.end()
-          const kill = setTimeout(() => child.kill(), 2000)
-          kill.unref()
-          child.once('close', () => clearTimeout(kill))
-        },
-      )
-    } else child.stdin.end(body)
+    function finish(reason) {
+      if (reason) error = reason
+      else completed = true
+      child.stdin.end()
+      const kill = setTimeout(() => child.kill(), 2000)
+      kill.unref()
+      child.once('close', () => clearTimeout(kill))
+    }
+    const context = { cwd, resume, settings, input: body }
+    rpc =
+      provider === 'codex'
+        ? require('./codex.cjs').codex(child, context, receive, finish)
+        : require('./claude.cjs').claude(child, context, receive, finish, parse)
   }
   return {
     start,
     busy: (id) => running.has(id),
-    answer(id, key, label) {
+    answer(id, key, label, answers) {
       const turn = running.get(id)
       if (!turn) throw Error('No pending request')
-      turn.answer(key, label)
+      turn.answer(key, label, answers)
     },
     stop(id) {
       running.get(id)?.cancel()

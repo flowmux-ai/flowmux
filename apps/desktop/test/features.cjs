@@ -266,6 +266,17 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await button('Allow once')
   await wait("document.querySelector('.chat-approval strong')?.innerText==='Allow file changes'")
   await button('Deny')
+  await count('.chat-approval fieldset', 2)
+  await button('Answer')
+  await count('.chat-approval .warning', 1)
+  await js(`{
+    document.querySelector('.chat-approval input[type=radio]').click()
+    const field=document.querySelector('.chat-approval input[type=password]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'local-only-test')
+    field.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await wait("document.querySelector('.chat-approval input[type=text]').value==='PowerShell'")
+  await button('Answer')
   await count('.chat-approval', 0)
   await count('.reply', 1)
   await wait("document.querySelector('.chat-controls').innerText.includes('112')")
@@ -315,6 +326,33 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await count('.tab', 4)
   await wait(
     "document.querySelector('.compose textarea')?.value.includes('Continue this conversation')",
+  )
+  await button('Send')
+  await count('.chat-approval input[type=checkbox]', 3)
+  await js(
+    "Array.from(document.querySelectorAll('.chat-approval input[type=checkbox]')).slice(0,2).forEach(c=>c.click())",
+  )
+  await wait("document.querySelector('.chat-approval input[type=text]').value==='Windows, Linux'")
+  assert.ok(
+    await js(`Array.from(document.querySelectorAll('.chat-approval fieldset label')).every(label=>{
+    const check=label.querySelector('input').getBoundingClientRect()
+    const text=label.querySelector('span').getBoundingClientRect()
+    return check.width<=18 && text.left-check.right<16 && text.height<30
+  })`),
+  )
+  await capture('claude-question')
+  await button('Answer')
+  await count('.approval-plan h2', 1)
+  await capture('claude-plan')
+  await button('Keep planning')
+  await wait("document.querySelector('.chat-approval strong')?.innerText==='Allow Bash'")
+  await button('Allow once')
+  await wait("document.querySelector('.reply')?.innerText.includes('한글 응답')")
+  await wait("!Array.from(document.querySelectorAll('button')).some(b=>b.innerText==='Stop')")
+  assert.ok(
+    !fs
+      .readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'), 'utf8')
+      .includes('local-only-test'),
   )
   await command({ op: 'close', id: await id() })
   await command({ op: 'activate', id: chat })
