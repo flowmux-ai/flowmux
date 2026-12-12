@@ -77,6 +77,7 @@ function make(id) {
   el.className = 'terminal'
   term.onResize(({ cols, rows }) => send({ op: 'resize', id, cols, rows }))
   // A slow shell must not lose chunks of a paste, or block other terminals.
+  let replaying = false
   let pending = '',
     inflight = 0
   const flush = () => {
@@ -95,12 +96,14 @@ function make(id) {
     window.dispatchEvent(new CustomEvent('shell-state', { detail: { id, running } }))
   }
   term.onData((data) => {
+    if (replaying) return
     if (data.endsWith('\r')) command(true)
     pending += data
     flush()
   })
   let pendingTitle, latestTitle
   term.onTitleChange((title) => {
+    if (replaying) return
     latestTitle = title.slice(0, 512)
     if (pendingTitle) return
     pendingTitle = setTimeout(() => {
@@ -108,8 +111,9 @@ function make(id) {
       if (sessions.has(id)) send({ op: 'titleSignal', id, title: latestTitle })
     }, 150)
   })
-  term.onBell(() => notify(id, 'Bell'))
+  term.onBell(() => !replaying && notify(id, 'Bell'))
   const directory = (cwd) => {
+    if (replaying) return
     command(false)
     if (cwd && cwd.length < 4096) send({ op: 'directory', id, cwd })
   }
@@ -121,7 +125,7 @@ function make(id) {
     return true
   })
   term.parser.registerOscHandler(133, (message) => {
-    if ('ACD'.includes(message[0])) command(message[0] === 'C')
+    if (!replaying && 'ACD'.includes(message[0])) command(message[0] === 'C')
     return true
   })
   term.parser.registerOscHandler(9, (message) => {
@@ -129,11 +133,12 @@ function make(id) {
       directory(message.slice(2).replace(/^"|"$/g, ''))
       return true
     }
-    notify(id, message.slice(0, 300))
+    if (!replaying) notify(id, message.slice(0, 300))
     return true
   })
   term.parser.registerOscHandler(777, (message) => {
-    if (message.startsWith('notify;')) notify(id, message.slice(7, 307).replace(';', ' · '))
+    if (!replaying && message.startsWith('notify;'))
+      notify(id, message.slice(7, 307).replace(';', ' · '))
     return true
   })
   term.attachCustomKeyEventHandler((e) => {
@@ -158,6 +163,14 @@ function make(id) {
     fit,
     el,
     opened: false,
+    replay(bytes) {
+      // xterm may respond to terminal queries while parsing. Historical
+      // output must never write back to a shell or trigger notifications.
+      replaying = true
+      term.write(bytes, () => {
+        replaying = false
+      })
+    },
     written() {
       inflight--
       flush()
@@ -180,7 +193,8 @@ export function syncSessions(pids, history = {}) {
         s.term.write(restore(history[id]) + '\r\n')
     }
 }
-export function receive({ id, bytes, written, fixture }) {
+export function receive({ id, bytes, written, fixture, replay }) {
+  if (replay) return sessions.get(id)?.replay(bytes)
   if (written) return sessions.get(written)?.written()
   const term = sessions.get(id)?.term
   term?.write(bytes, () => {

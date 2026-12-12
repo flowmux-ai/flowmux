@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const fs = require('node:fs')
+const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
+const assert = require('node:assert/strict')
+module.exports = async (win, paths, post, state) => {
+  const profile = process.env.FLOWMUX_DESKTOP_PROFILE
+  const proof = path.join(profile, 'armed')
+  const js = (code) => win.webContents.executeJavaScript(code)
+  const windows = process.platform === 'win32'
+  async function wait(fn) {
+    for (let i = 0; i < 240; i++) {
+      if (await fn()) return
+      await delay(60)
+    }
+    throw Error('Timed out: ' + fn + ' ' + (await js('document.body.innerText.slice(0,500)')))
+  }
+  await wait(() => js('!!document.querySelector(".xterm")'))
+  const id = state().spaces[0].root.content.active
+  const pid = state().pids[id]
+  const send = (data) =>
+    js('window.flowmux.send(' + JSON.stringify({ op: 'input', data: data + '\r', id }) + ')')
+  await delay(600)
+  if (process.env.FLOWMUX_TEST_RECONNECT === 'start') {
+    await send(
+      windows
+        ? "$global:proof='Flow'+'Continued';New-Item ready -ItemType File | Out-Null;while(!(Test-Path go)){Start-Sleep -Milliseconds 50};Write-Host ($proof+'After') -ForegroundColor Green;New-Item done -ItemType File | Out-Null"
+        : "proof=Flow'Continued';touch ready;while [ ! -f go ];do sleep .05;done;printf '\\033[32m%sAfter\\033[0m\\n' \"$proof\";touch done",
+    )
+    await wait(() => fs.existsSync(path.join(profile, 'ready')))
+    fs.writeFileSync(proof, JSON.stringify({ id, pid }))
+    return new Promise(() => {})
+  }
+  assert.deepEqual({ id, pid }, JSON.parse(fs.readFileSync(proof)))
+  await send(
+    windows
+      ? "Write-Host ($proof+'Live') -ForegroundColor Cyan"
+      : 'printf \'\\033[36m%sLive\\033[0m\\n\' "$proof"',
+  )
+  await delay(800)
+  if (process.env.FLOWMUX_CAPTURE) {
+    await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    win.webContents.invalidate()
+    await delay(500)
+    const page = await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    fs.writeFileSync(path.join(profile, 'recovered.png'), page.toPNG())
+  }
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,altKey:true,shiftKey:true,bubbles:true}))",
+  )
+  await wait(() => js("!!document.querySelector('dialog.output input')"))
+  await js(`{
+    const field=document.querySelector('dialog.output input')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'FlowContinued')
+    field.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await wait(() =>
+    js(
+      "['After','Live'].every(t=>document.querySelector('dialog.output').innerText.includes('FlowContinued'+t))",
+    ),
+  )
+  assert.equal(paths.size, 1)
+  console.log('Recovered shell', pid, 'with offline output and live variable')
+}

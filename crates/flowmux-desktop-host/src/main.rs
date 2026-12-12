@@ -25,6 +25,7 @@ mod windows;
 use windows as platform;
 
 mod activity;
+mod daemon;
 mod desktop;
 struct Launch {
     shell: Option<PathBuf>,
@@ -59,27 +60,31 @@ struct Spawned {
     wait: Box<dyn FnOnce() + Send>,
 }
 #[derive(Clone)]
-struct Output(Arc<Mutex<Box<dyn Write + Send>>>);
+struct Output(Arc<Mutex<daemon::Sink>>);
 impl Output {
-    fn frame(&self, tag: &[u8], data: &[u8]) -> io::Result<()> {
-        let mut out = self.0.lock().unwrap();
-        out.write_all(&((tag.len() + data.len()) as u32).to_le_bytes())?;
-        out.write_all(tag)?;
-        out.write_all(data)?;
-        out.flush()
-    }
     fn json(&self, value: &impl Serialize) -> Result<()> {
-        self.frame(b"J", &serde_json::to_vec(value)?)?;
+        self.0
+            .lock()
+            .unwrap()
+            .frame(b"J", &serde_json::to_vec(value)?)?;
+        Ok(())
+    }
+    fn layout(&self, state: &Layout) -> Result<()> {
+        let mut sink = self.0.lock().unwrap();
+        sink.layout(&state.pids);
+        sink.frame(b"J", &serde_json::to_vec(state)?)?;
         Ok(())
     }
 }
 struct Session {
     // Release blocked workers before closing the pseudoconsole.
-    credit: mpsc::SyncSender<()>,
+    credit: Arc<mpsc::SyncSender<()>>,
     input: mpsc::SyncSender<Vec<u8>>,
     process: platform::Process,
 }
 enum Event {
+    Attach(daemon::Client),
+    Detach,
     Scan,
     Command(String),
     Exited(SurfaceId),
@@ -101,6 +106,8 @@ impl Spawned {
         for _ in 0..32 {
             credit.send(()).unwrap()
         }
+        let credit = Arc::new(credit);
+        let detached = Arc::downgrade(&credit);
         let written = out.clone();
         thread::spawn(move || {
             let tag = format!("D{id}");
@@ -109,8 +116,16 @@ impl Spawned {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if out.frame(tag.as_bytes(), &buf[..n]).is_err() {
-                            break;
+                        let sent = out.0.lock().unwrap().data(id, tag.as_bytes(), &buf[..n]);
+                        match sent {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                let Some(credit) = detached.upgrade() else {
+                                    break;
+                                };
+                                let _ = credit.try_send(());
+                            }
+                            Err(_) => break,
                         }
                     }
                 }
@@ -534,7 +549,7 @@ impl Host {
         self.state
             .pids
             .retain(|id, _| self.sessions.contains_key(id));
-        self.out.json(&self.state)
+        self.out.layout(&self.state)
     }
     fn open(
         &mut self,
@@ -623,7 +638,7 @@ impl Host {
         let child = platform::spawn(&ctx)?;
         next.pids.insert(ctx.id, child.pid);
         self.state = next;
-        self.out.json(&self.state)?;
+        self.out.layout(&self.state)?;
         self.sessions.insert(
             ctx.id,
             child.attach(ctx.id, self.out.clone(), self.events.clone()),
@@ -868,25 +883,38 @@ impl Host {
 mod tests;
 
 fn main() -> Result<()> {
-    let (input, output) = platform::transport()?;
     let (tx, rx) = mpsc::sync_channel(128);
+    let mut sink = daemon::Sink::default();
+    if let Ok(endpoint) = std::env::var("FLOWMUX_DESKTOP_ENDPOINT") {
+        #[cfg(windows)]
+        windows::clear_handles()?;
+        daemon::start(endpoint, tx.clone())?;
+        let Event::Attach(client) = rx.recv_timeout(std::time::Duration::from_secs(20))? else {
+            anyhow::bail!("Desktop client unavailable")
+        };
+        sink.client = Some(client);
+    } else {
+        let (input, output) = platform::transport()?;
+        sink.stdio = Some(Box::new(output));
+        let stdio_tx = tx.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(input).lines() {
+                let Ok(line) = line else { break };
+                if stdio_tx.send(Event::Command(line)).is_err() {
+                    return;
+                }
+            }
+            let _ = stdio_tx.send(Event::Stop);
+        });
+    }
     let mut host = Host {
         shell: None,
         state: Layout::default(),
         sessions: HashMap::new(),
-        out: Output(Arc::new(Mutex::new(Box::new(output)))),
+        out: Output(Arc::new(Mutex::new(sink))),
         events: tx.clone(),
         detected: HashMap::new(),
     };
-    thread::spawn(move || {
-        for line in BufReader::new(input).lines() {
-            let Ok(line) = line else { break };
-            if tx.send(Event::Command(line)).is_err() {
-                return;
-            }
-        }
-        let _ = tx.send(Event::Stop);
-    });
     if let Err(error) = host.restore() {
         eprintln!("Cannot restore the desktop layout: {error}");
     }
@@ -906,6 +934,23 @@ fn main() -> Result<()> {
     for event in rx {
         match event {
             Event::Stop => break,
+            Event::Attach(client) => {
+                host.out.0.lock().unwrap().reconnect(client, &host.state)?;
+                for (id, name) in &host.detected {
+                    host.out
+                        .json(&serde_json::json!({"presence":id,"name":name,"process":true}))?;
+                }
+            }
+            Event::Detach => {
+                host.out.0.lock().unwrap().client = None;
+                for s in host.sessions.values() {
+                    for _ in 0..32 {
+                        if s.credit.try_send(()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
             Event::Scan => {
                 if host.state.pids.is_empty() {
                     continue;
@@ -962,6 +1007,13 @@ fn main() -> Result<()> {
         }
         if host.state.spaces.is_empty() {
             break;
+        }
+        // Tool surfaces have no live process to retain when the GUI exits.
+        if host.sessions.is_empty() {
+            let sink = host.out.0.lock().unwrap();
+            if sink.stdio.is_none() && sink.client.is_none() {
+                break;
+            }
         }
     }
     Ok(())

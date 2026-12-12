@@ -8,6 +8,7 @@
     "build": "node build.cjs",
     "start": "npm run build && electron .",
     "test": "npm run build && node --test test/*.test.cjs",
+    "test:reconnect": "npm run build && node test/reconnect.cjs",
     "test:ui": "npm run build && node test/run-ui.cjs"
   },
   "dependencies": {

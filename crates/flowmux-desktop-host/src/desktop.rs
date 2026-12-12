@@ -128,7 +128,7 @@ impl Host {
             children.push((launch.id, child));
         }
         self.state = layout;
-        self.out.json(&self.state)?;
+        self.out.layout(&self.state)?;
         for (id, child) in children {
             self.sessions
                 .insert(id, child.attach(id, self.out.clone(), self.events.clone()));
