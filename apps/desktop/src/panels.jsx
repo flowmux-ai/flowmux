@@ -20,7 +20,7 @@ function Directory({ path, ui, request, depth = 0 }) {
     return () => {
       alive = false
     }
-  }, [path])
+  }, [path, ui.revision])
   return (
     <>
       {error && <p className="warning">{error}</p>}
@@ -32,7 +32,29 @@ function Directory({ path, ui, request, depth = 0 }) {
             style={{ paddingLeft: 8 + depth * 15 }}
             onContextMenu={(e) =>
               ui.menu(e, [
+                ...(file.folder
+                  ? [
+                      [
+                        'New file',
+                        () =>
+                          ui.ask('New file', '', (name) =>
+                            ui.change('create', { name, path: file.path }),
+                          ),
+                      ],
+                      [
+                        'New folder',
+                        () =>
+                          ui.ask('New folder', '', (name) =>
+                            ui.change('create', { name, path: file.path, folder: true }),
+                          ),
+                      ],
+                    ]
+                  : []),
                 ['Copy path', () => copy(file.path)],
+                [
+                  'Show in folder',
+                  () => request('reveal', { path: file.path }).catch((e) => fail(e.message)),
+                ],
                 [
                   'Rename',
                   () =>
@@ -175,9 +197,9 @@ export function Panel({ name, ui, tab }) {
           <>
             <small>{tab.kind.cwd}</small>
             <Directory
-              key={revision + tab.kind.cwd}
+              key={tab.kind.cwd}
               path={tab.kind.cwd}
-              ui={{ ...ui, change }}
+              ui={{ ...ui, change, revision }}
               request={request}
             />
           </>

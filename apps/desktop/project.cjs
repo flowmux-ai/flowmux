@@ -70,6 +70,64 @@ async function git(cwd, ...args) {
   )
   return stdout
 }
+// Read untracked paths without staging them, running Git filters, or following
+// symlinks. Keep large repositories from producing unbounded renderer messages.
+async function workingDiff(cwd, opts) {
+  const base = (await git(cwd, 'rev-parse', '--show-toplevel')).trimEnd()
+  const head = await git(base, 'rev-parse', '--verify', '--quiet', 'HEAD').catch((e) => {
+    if (e.code === 1) return ''
+    throw e
+  })
+  const tracked = await git(base, 'diff', ...opts, ...(head ? ['HEAD'] : []), '--')
+  const staged = head ? '' : await git(base, 'diff', '--cached', ...opts, '--')
+  const parts = [tracked, staged]
+  let bytes = Buffer.byteLength(tracked) + Buffer.byteLength(staged)
+  if (bytes > limit) throw Error('Diff exceeds 4 MiB')
+  const files = (await git(base, 'ls-files', '-z', '--others', '--exclude-standard'))
+    .split('\0')
+    .filter(Boolean)
+  if (files.length > 500)
+    throw Error('More than 500 untracked files. Narrow the review or update .gitignore.')
+  for (const name of files) {
+    const file = path.join(base, name)
+    const safe = name.replace(/[\r\n\t]/g, (c) => JSON.stringify(c).slice(1, -1))
+    const header = 'diff --git a/' + safe + ' b/' + safe + '\n'
+    let body
+    try {
+      const stat = await fs.lstat(file)
+      if (!stat.isFile()) body = 'Untracked link or directory\n'
+      else if (stat.size > Math.min(512 * 1024, limit - bytes))
+        body = 'Untracked file too large for inline preview\n'
+      else {
+        const data = await fs.readFile(file)
+        if (data.includes(0)) body = 'Binary file\n'
+        else {
+          const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
+          const lines = text.split('\n')
+          if (!lines.at(-1)) lines.pop()
+          body = 'new file mode ' + (stat.mode & 0o111 ? '100755' : '100644') + '\n'
+          if (lines.length)
+            body +=
+              '--- /dev/null\n+++ b/' +
+              safe +
+              '\n@@ -0,0 +1,' +
+              lines.length +
+              ' @@\n+' +
+              lines.join('\n+') +
+              '\n' +
+              (text.endsWith('\n') ? '' : '\\\\ No newline at end of file\n')
+        }
+      }
+    } catch (e) {
+      if (e.code === 'ENOENT') continue
+      body = 'Cannot preview this file\n'
+    }
+    bytes += Buffer.byteLength(header + body)
+    if (bytes > limit) throw Error('Diff exceeds 4 MiB')
+    parts.push(header + body)
+  }
+  return parts.join('')
+}
 async function worktrees(cwd) {
   const text = await git(cwd, 'worktree', 'list', '--porcelain', '-z')
   return text
@@ -129,6 +187,8 @@ async function project(cwd, q) {
       }
       return matches
     }
+    case 'reveal':
+      return require('electron').shell.showItemInFolder(await checked(q.path))
     case 'files': {
       const folder = await checked(q.path)
       return (await fs.readdir(folder, { withFileTypes: true }))
@@ -202,7 +262,7 @@ async function project(cwd, q) {
       const opts = ['--no-ext-diff', '--no-textconv', '--no-color']
       if (q.commit && /^[0-9a-f]{40,64}$/.test(q.commit))
         return git(root, 'show', '--format=', ...opts, q.commit, '--')
-      return git(root, 'diff', ...opts, 'HEAD', '--')
+      return workingDiff(root, opts)
     }
     default:
       throw Error('Unsupported project operation')
