@@ -34,6 +34,7 @@ const generalFields = [
   'focus_border_color',
   'focus_border_opacity',
   'persist_browser_session',
+  'auto_resume_agent_sessions',
   'restore_terminal_scrollback',
   'scrollback_lines',
   'terminal_wheel_scroll_multiplier',

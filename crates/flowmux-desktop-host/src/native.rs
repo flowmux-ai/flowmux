@@ -214,6 +214,7 @@ impl Turn {
 
 pub struct Binding {
     provider: Provider,
+    store: Option<String>,
     session: String,
     parent: Option<String>,
     epoch: u64,
@@ -250,14 +251,25 @@ impl Binding {
 }
 
 fn fork_args(name: &str, key: &str) -> Result<Vec<String>> {
+    let mut args = resume_args(name, key)?;
+    match name {
+        "codex" => args[0] = "fork".into(),
+        "claude" => args.push("--fork-session".into()),
+        "opencode" => args.push("--fork".into()),
+        _ => unreachable!(),
+    }
+    Ok(args)
+}
+
+fn resume_args(name: &str, key: &str) -> Result<Vec<String>> {
     let args = match name {
         "codex" | "claude" => {
             let id = uuid::Uuid::parse_str(key)?;
             ensure!(!id.is_nil() && id.to_string() == key, "Invalid session ID");
             if name == "codex" {
-                vec!["fork".into(), key.into()]
+                vec!["resume".into(), key.into()]
             } else {
-                vec!["--resume".into(), key.into(), "--fork-session".into()]
+                vec!["--resume".into(), key.into()]
             }
         }
         "opencode"
@@ -265,12 +277,15 @@ fn fork_args(name: &str, key: &str) -> Result<Vec<String>> {
                 && (5..=128).contains(&key.len())
                 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
         {
-            vec!["--session".into(), key.into(), "--fork".into()]
+            vec!["--session".into(), key.into()]
         }
         _ => return Err(anyhow!("Unsupported provider or invalid session ID")),
     };
     Ok(args)
 }
+
+#[path = "restore_agents.rs"]
+pub(super) mod restore_agents;
 
 impl Host {
     pub fn native_packet(&mut self, peer: u32, q: &Value) -> Result<Value> {
@@ -407,6 +422,7 @@ impl Host {
                 id,
                 Binding {
                     provider: proc.clone(),
+                    store: h.store.clone(),
                     session: h.session.clone(),
                     parent,
                     epoch: seq,

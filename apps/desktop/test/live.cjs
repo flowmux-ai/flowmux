@@ -50,7 +50,7 @@ module.exports = async (win, paths, post, state, connection) => {
   if (process.env.FLOWMUX_TEST_BROWSER)
     return require('./browser-ui.cjs')({ win, state, connection, js, count, capture, context })
   if (process.env.FLOWMUX_TEST_NATIVE)
-    return require('./native-ui.cjs')({ js, wait, count, context, capture, click })
+    return require('./native-ui.cjs')({ js, wait, count, context, capture, click, connection })
   if (process.env.FLOWMUX_TEST_FEATURES) {
     const renderFailures = []
     wc.on('console-message', ({ level, message }) => {
