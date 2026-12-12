@@ -66,7 +66,8 @@ function inputItems(text, files = []) {
   const images = files
     .filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f))
     .map((path) => ({ type: 'localImage', path }))
-  return [{ type: 'text', text, text_elements: [] }, ...images]
+  if (text.trim() || !images.length) images.unshift({ type: 'text', text, text_elements: [] })
+  return images
 }
 const { skills, command: slashCommand, goalLine } = require('./codex-commands.cjs')
 function codex(child, automatic) {

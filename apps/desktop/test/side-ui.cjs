@@ -33,22 +33,8 @@ module.exports = async ({ js, wait, count, capture, click }) => {
     JSON.parse(
       fs.readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, name + '.json'), 'utf8'),
     )
-  const { dialog, nativeImage } = require('electron')
-  const file = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'sample.png')
-  fs.writeFileSync(
-    file,
-    nativeImage.createFromBitmap(Buffer.from([12, 35, 63, 255]), { width: 1, height: 1 }).toPNG(),
-  )
-  async function attach() {
-    const choose = dialog.showOpenDialog
-    dialog.showOpenDialog = async () => ({ filePaths: [file] })
-    try {
-      await click('Attach files')
-      await count('.compose .files button', 1)
-    } finally {
-      dialog.showOpenDialog = choose
-    }
-  }
+  const attach = (mode, count, expected) =>
+    require('./chat-image.cjs')(js, wait, mode, count, expected)
   const parent = await open('codex')
   await draft('/')
   await count('.mention-menu button', 6)
@@ -72,7 +58,7 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   await count('.mention-menu button', 1)
   await select('Tab')
   await wait(field + ".value==='/btw '")
-  await attach()
+  await attach('choose')
   await draft('/btw 별도 질문')
   await click('Send')
   await count('.queued', 1)
@@ -86,11 +72,11 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   await wait("document.querySelector('.transcript')?.innerText.includes('Independent reply')")
   await count('.reply', 2)
   await count('.question', 2)
-  await count('.question small', 1)
+  await count('.question img.chat-thumbnail', 1)
   await capture('chat-side')
   await select('ArrowUp')
   await wait(field + ".value==='별도 질문'")
-  await count('.compose .files button', 1)
+  await wait("document.querySelector('.compose .files img')?.naturalWidth===72")
   await capture('chat-recall-image')
   await select('ArrowDown')
   await wait(field + ".value===''")
@@ -149,6 +135,24 @@ module.exports = async ({ js, wait, count, capture, click }) => {
     'All tests passed.',
   ])
   console.log('Codex skills, compact, review, goal and follow-up persisted in the parent')
+  await draft('')
+  await attach('drop', 4)
+  await attach('paste', 1, 0)
+  await wait(
+    "document.querySelector('.conversation [role=alert]')?.innerText.includes('at most four')",
+  )
+  await click('Remove pasted image')
+  await select('Backspace')
+  await count('.compose .files img', 2)
+  await click('Send')
+  await wait("document.querySelector('.transcript')?.innerText.includes('Received images only')")
+  await count('.question img', 2)
+  const question = stored('chat-history')['test-session'].at(-2)
+  assert.equal(question.body, '')
+  assert.equal(question.files.length, 2)
+  assert.ok(question.files.every((id) => /^[a-f0-9]{32}$/.test(id)))
+  await capture('chat-image-only')
+  console.log('Image-only turns, four-image cap, drag, remove and compact history passed')
   const claude = await open('claude')
   await draft('/side missing')
   await click('Send')

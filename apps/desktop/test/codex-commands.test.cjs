@@ -117,27 +117,7 @@ test('An early review request binds to the review thread for approval and interr
   notify('turn/completed', { threadId: 'review', turn: { id: 'r', status: 'interrupted' } })
   assert.ok(!events.some((e) => e.checkpoint))
 })
-test('Image recall is scoped to one live tab, cannot follow changes, and ends with clear', async (t) => {
-  const fs = require('node:fs'),
-    path = require('node:path')
-  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-files-'))
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
-  const a = require('../attachments.cjs').attachments(),
-    file = path.join(tmp, 'sample.png'),
-    other = path.join(tmp, 'plain.txt')
-  fs.writeFileSync(file, 'initial')
-  await a.select(1, [file, other])
-  await a.check(1, [file, other])
-  a.use(1, [file, other])
-  await a.check(1, [file])
-  await assert.rejects(a.check(1, [other]))
-  await assert.rejects(a.check(2, [file]))
-  a.use(1, [file], 2)
-  await assert.rejects(a.check(1, [file]))
-  await a.check(2, [file])
-  fs.writeFileSync(file, 'different data')
-  await assert.rejects(a.check(2, [file]))
-  await a.select(2, [file])
-  a.clear(2)
-  await assert.rejects(a.check(2, [file]))
+test('Image-only Codex turns omit the empty text item', (t) => {
+  const { calls } = fixture(t, '', { files: ['a.png'] })
+  assert.deepEqual(calls.at(-1).params.input, [{ type: 'localImage', path: 'a.png' }])
 })

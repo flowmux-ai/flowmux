@@ -71,12 +71,6 @@ function argumentsFor(provider, resume, { model, effort, plan, forkFrom, forkAt 
     ]
   return ['app-server']
 }
-function withFiles(provider, prompt, files = []) {
-  const refs = files.filter((f) => provider !== 'codex' || !/\.(png|jpe?g|webp|gif)$/i.test(f))
-  return refs.length
-    ? prompt + '\n\nAttached local files:\n' + refs.map((f) => JSON.stringify(f)).join('\n')
-    : prompt
-}
 function chat(post, spawnChild = spawn) {
   const sessions = new Map()
   function close(id, force = false) {
@@ -125,6 +119,8 @@ function chat(post, spawnChild = spawn) {
         },
         turn: {
           prompt: turn.prompt,
+          ...(turn.settings.imageIds?.length ? { imageIds: turn.settings.imageIds } : {}),
+          ...(turn.automatic ? { automatic: true } : {}),
           answer: turn.transcript.join('\n\n'),
           ...(turn.steers.length ? { steers: turn.steers, parts: turn.transcript } : {}),
           ...(turn.checkpoint ? { checkpoint: turn.checkpoint } : {}),
@@ -188,7 +184,8 @@ function chat(post, spawnChild = spawn) {
     if (
       !['codex', 'claude'].includes(provider) ||
       session?.turn ||
-      !prompt?.trim() ||
+      typeof prompt !== 'string' ||
+      (!prompt.trim() && !settings.files?.length) ||
       prompt.length > 100000
     )
       throw Error('Invalid chat turn')
@@ -226,6 +223,7 @@ function chat(post, spawnChild = spawn) {
     session.total = 0
     const turn = {
       prompt,
+      automatic,
       settings,
       steers: [],
       steerBytes: 0,
@@ -260,7 +258,7 @@ function chat(post, spawnChild = spawn) {
       }
       post({ chat: id, ...msg })
     }
-    const context = { cwd, resume, settings, input: withFiles(provider, prompt, settings.files) }
+    const context = { cwd, resume, settings, input: prompt }
     const finish = (reason) => {
       if (session.turn !== turn) return
       if (provider === 'claude' && !reason) {
@@ -300,15 +298,19 @@ function chat(post, spawnChild = spawn) {
           turn.pending = null
           if (status === 'accepted') {
             turn.steerBytes += bytes
-            turn.steers.push({ after, prompt: message.prompt })
+            turn.steers.push({
+              after,
+              prompt: message.prompt,
+              ...(message.imageIds?.length ? { imageIds: message.imageIds } : {}),
+            })
           }
           resolve({ status, error })
         }
         turn.pending = settle
         try {
           session.rpc.steer(
-            withFiles(session.provider, message.prompt, message.files),
-            message.files,
+            message.prompt,
+            session.provider === 'claude' ? message.images : message.files,
             settle,
           )
         } catch (e) {

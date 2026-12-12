@@ -44,8 +44,10 @@ require('node:readline')
       const text = event.message.content[0].text
       if (
         isFork &&
-        text.startsWith('클로드 질문\n\nAttached local files:') &&
-        text.includes('sample.png') &&
+        text === '클로드 질문' &&
+        event.message.content[1]?.type === 'image' &&
+        event.message.content[1].source.media_type === 'image/png' &&
+        event.message.content[1].source.data.startsWith('iVBOR') &&
         process.argv[process.argv.indexOf('--resume') + 1] === original &&
         session_id !== original
       ) {

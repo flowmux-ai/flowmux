@@ -237,6 +237,14 @@ requires_openai_auth=false
       await command('/goal', /no goal/)
       await command('/review check tests', /로컬 응답|findings|issues/i)
       await command('/compact', /Conversation compacted/)
+      const image = await require('./local-image.cjs').imageInput(cwd, 'codex')
+      events = []
+      done = Promise.withResolvers()
+      worker.start('tab', 'codex', cwd, '', sessionId, { plan: true, ...image })
+      assert.equal(await done.promise, 'done')
+      assert.ok(JSON.stringify(requests.at(-1).input).includes('data:image/png;base64,'))
+      assert.deepEqual(events.find((e) => e.turn).turn.imageIds, image.imageIds)
+      console.log('Installed Codex supplied PNG input to the local model')
     }
     if (measuring) console.log(JSON.stringify(samples))
     console.log(

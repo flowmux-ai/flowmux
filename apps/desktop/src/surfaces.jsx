@@ -2,6 +2,7 @@
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
+import { Thumbnail, isImage, encode } from './chat-images'
 import { compatible } from '../steer.cjs'
 import MarkdownIt from 'markdown-it'
 import { Icon, Tool } from './icons'
@@ -299,7 +300,7 @@ function renderAnswer(text) {
   }
   return markdown.render(text)
 }
-const Message = React.memo(function Message({ message: m, fork }) {
+const Message = React.memo(function Message({ message: m, fork, tab }) {
   const ref = useRef()
   const html = React.useMemo(
     () => (m.own || m.error || m.body.length > 200000 ? null : renderAnswer(m.body)),
@@ -324,11 +325,13 @@ const Message = React.memo(function Message({ message: m, fork }) {
       ) : (
         m.body
       )}
-      {m.files?.map((path) => (
-        <small key={path} title={path}>
-          {path.split(/[\\/]/).pop()}
-        </small>
-      ))}
+      {!!m.files?.length && (
+        <div className="attached-images">
+          {m.files.map((image, i) => (
+            <Thumbnail key={image + i} tab={tab} image={image} />
+          ))}
+        </div>
+      )}
     </div>
   )
 })
@@ -569,7 +572,7 @@ export function Chat({ tab, ui }) {
     return () => ui.document.removeEventListener('keydown', key, true)
   })
   const fresh = async () => {
-    if (busy || c.loading || c.queue.length) return
+    if (busy || c.loading || c.queue.length || c.pasting) return
     try {
       await service({ op: 'newConversation', id })
       const previous = preferences()
@@ -586,6 +589,7 @@ export function Chat({ tab, ui }) {
     }
   }
   function beginEdit(entry) {
+    if (c.pasting) return
     if (c.nextSteer === entry) c.nextSteer = null
     c.editing = { entry, draft: c.draft, files: c.files, recall: c.recall }
     c.files = entry.files.slice()
@@ -595,6 +599,7 @@ export function Chat({ tab, ui }) {
     focus()
   }
   function finishEdit(save) {
+    if (c.pasting) return
     const edit = c.editing
     if (save) {
       if (!edit.entry.uncertain) edit.entry.warning = ''
@@ -624,10 +629,12 @@ export function Chat({ tab, ui }) {
     c.queue.splice(c.queue.indexOf(entry), 1)
     sendTurn(id, c, entry)
   }
+  const empty = !c.draft.trim() && !c.files.length
   function submit() {
-    if (!c.draft.trim() || c.loading || (!busy && c.steering)) return
+    if (c.pasting || empty || c.loading || (!busy && c.steering)) return
     if (forking) return
     c.branchError = ''
+    fail('')
     const question = sideQuestion(c.draft)
     if (question === '')
       return fail('Add a question after the command to open a side conversation.')
@@ -722,14 +729,62 @@ export function Chat({ tab, ui }) {
       ['Copy session ID', c.sessionId && (() => window.flowmux.copy(c.sessionId))],
       ['End session', busy ? () => service({ op: 'stopChat', id }) : () => ui.closeTab(ui.p, tab)],
     ])
-  const attach = async () => {
+  const picker = useRef()
+  async function attach(files, clipboard = false) {
+    if (c.pasting || !files.length) return
+    const images = files.filter(isImage)
+    if (!clipboard || !images.length) {
+      const paths = files
+        .filter((f) => !isImage(f))
+        .map((f) => window.flowmux.pathForFile(f))
+        .filter(Boolean)
+      if (paths.length) {
+        const text = input.current,
+          offset = text.selectionStart
+        const root =
+          kind.cwd?.replace(/[\\/]+$/, '') + (window.flowmux.platform === 'win32' ? '\\' : '/')
+        const mentions = paths
+          .map((p) => '@' + (p.startsWith(root) ? p.slice(root.length) : p) + ' ')
+          .join('')
+        const prefix = c.draft.slice(0, offset)
+        const result = prefix + (prefix && !/\s$/.test(prefix) ? ' ' : '') + mentions
+        c.recall = null
+        replaceDraft(result + c.draft.slice(text.selectionEnd), result.length, false)
+        focus()
+      } else if (!images.length) return fail('Only local files can be attached.')
+    }
+    if (!images.length) return
+    if (c.files.length + images.length > 4) return fail('Attach at most four images.')
+    const list = c.files
+    c.pasting = true
+    c.recall = null
+    setOpen(false)
+    fail('')
+    redraw()
+    const errors = new Set()
+    const active = () => chats.get(id) === c && list === c.files
     try {
-      const names = await service({ op: 'attach', id })
-      c.files = [...new Set([...c.files, ...names])].slice(0, 12)
-      redraw()
-      focus()
+      const budget = await service({ op: 'imageBudget', id, files: list, count: images.length })
+      for (const file of images) {
+        try {
+          const data = await encode(file, budget)
+          if (!active()) return
+          const image = await service({ op: 'pasteImage', id, files: list, ...data })
+          if (!active()) return
+          list.push(image)
+        } catch (e) {
+          errors.add(e.message)
+        }
+      }
     } catch (e) {
-      fail(e.message)
+      errors.add(e.message)
+    } finally {
+      c.pasting = false
+      if (chats.get(id) === c) {
+        if (errors.size) fail([...errors].join(' '))
+        redraw()
+        focus()
+      }
     }
   }
   const background = ui.options.theme_overrides?.chat_background
@@ -818,6 +873,7 @@ export function Chat({ tab, ui }) {
           <div key={i} className={find && matches[position] === i ? 'match' : ''}>
             <Message
               message={m}
+              tab={id}
               fork={m.own && m.checkpoint && canFork ? forkConversation : null}
             />
           </div>
@@ -850,7 +906,7 @@ export function Chat({ tab, ui }) {
             return (
               <div className={'row queued' + (editing ? ' editing' : '')} key={i}>
                 <span className="grow" title={t.prompt}>
-                  {t.prompt}
+                  {t.prompt || 'Pasted image · ' + t.files.length}
                 </span>
                 <Tool
                   name={pending ? 'pending' : ready || !busy ? 'send' : 'next'}
@@ -905,7 +961,33 @@ export function Chat({ tab, ui }) {
           })}
         </div>
       )}
-      <div className="compose">
+      <div
+        className="compose"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) {
+            e.preventDefault()
+            e.stopPropagation()
+          }
+        }}
+        onDrop={(e) => {
+          if (e.dataTransfer.files.length) {
+            e.preventDefault()
+            e.stopPropagation()
+            attach([...e.dataTransfer.files])
+          }
+        }}
+      >
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            const files = [...e.target.files]
+            e.target.value = ''
+            attach(files)
+          }}
+        />
         {(command || paths.length > 0) && (
           <div className="mention-menu">
             <div className="suggest-header">
@@ -960,17 +1042,25 @@ export function Chat({ tab, ui }) {
         )}
         {c.files.length > 0 && (
           <div className="row files">
-            {c.files.map((f) => (
-              <button
-                key={f}
-                title={f}
-                onClick={() => {
-                  c.files = c.files.filter((x) => x !== f)
-                  redraw()
-                }}
-              >
-                {f.split(/[\\/]/).pop()} ×
-              </button>
+            {c.files.map((image, index) => (
+              <div className="chip" key={image + index}>
+                <Thumbnail tab={id} image={image} />
+                Pasted image
+                <button
+                  title="Remove pasted image"
+                  aria-label="Remove pasted image"
+                  disabled={c.pasting}
+                  onClick={() => {
+                    fail('')
+                    c.files = c.files.filter((_, i) => i !== index)
+                    c.recall = null
+                    redraw()
+                    focus()
+                  }}
+                >
+                  <Icon name="x" />
+                </button>
+              </div>
             ))}
           </div>
         )}
@@ -978,6 +1068,11 @@ export function Chat({ tab, ui }) {
           ref={input}
           placeholder="Message…   / for commands"
           aria-label="Message"
+          onPaste={(e) => {
+            if (!e.clipboardData.files.length) return
+            e.preventDefault()
+            attach([...e.clipboardData.files], true)
+          }}
           value={c.draft}
           onSelect={(e) => {
             // A keydown can dispatch select before React commits the new text.
@@ -1032,7 +1127,14 @@ export function Chat({ tab, ui }) {
               e.preventDefault()
               submit()
             }
-            if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || c.editing) return
+            if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || c.editing || c.pasting) return
+            if (e.key === 'Backspace' && !c.draft && c.files.length) {
+              e.preventDefault()
+              c.files = c.files.slice(0, -1)
+              c.recall = null
+              redraw()
+              return
+            }
             const older = e.key === 'ArrowUp'
             if (!older && !(e.key === 'ArrowDown' && c.recall)) return
             const { selectionStart: start, selectionEnd: end } = e.target
@@ -1055,8 +1157,7 @@ export function Chat({ tab, ui }) {
             } else {
               c.recall ??= { draft: c.draft, files: c.files, caret: start, open }
               c.recall.index = index
-              c.files =
-                prompts[index].files?.filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f)) || []
+              c.files = prompts[index].files?.slice() || []
               const body = prompts[index].body
               replaceDraft(body, older ? 0 : body.length, false)
             }
@@ -1077,9 +1178,15 @@ export function Chat({ tab, ui }) {
           </button>
           {c.context && <ContextGauge chat={c} />}
           <div className="grow" />
-          <Tool name="paperclip" label="Attach files" run={attach} />
+          <Tool
+            name="paperclip"
+            label="Attach files"
+            run={() => {
+              if (!c.pasting) picker.current?.click()
+            }}
+          />
           <TurnTime started={c.started} elapsed={c.elapsed} status={c.status} />
-          {busy && !c.editing && !c.draft.trim() ? (
+          {busy && !c.editing && empty ? (
             <button
               aria-label="Stop"
               title="Stop this turn · Type to queue another message"
@@ -1101,7 +1208,7 @@ export function Chat({ tab, ui }) {
               aria-label={c.editing ? 'Save queued message' : 'Send'}
               onMouseDown={(e) => e.preventDefault()}
               onClick={submit}
-              disabled={forking || c.loading || !c.draft.trim()}
+              disabled={forking || c.loading || c.pasting || empty}
             >
               {c.editing ? <Icon name="check" /> : 'Send'}
             </button>

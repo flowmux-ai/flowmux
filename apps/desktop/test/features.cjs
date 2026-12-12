@@ -64,6 +64,8 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
       "document.querySelector('.reply')?.innerText.includes('Flowmux desktop integration test')",
     )
     await wait("!!document.querySelector('.tree-path[title=test-session]')")
+    await wait("document.querySelector('.question img.chat-thumbnail')?.naturalWidth===72")
+    console.log('Restored a saved image thumbnail after a full restart')
     assert.equal(
       await js(
         "document.querySelector('.transcript').innerText.split('경로도 함께 표시해 주세요').length",
@@ -538,6 +540,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
       field.dispatchEvent(new Event('input',{bubbles:true}))
     }`)
   }
+  await require('./chat-image.cjs')(js, wait)
   await button('Send')
   await count('.question', 1)
   await count('.chat-approval', 1)

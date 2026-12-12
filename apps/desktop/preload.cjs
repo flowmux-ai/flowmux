@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 contextBridge.exposeInMainWorld('flowmux', {
   platform: process.platform,
+  pathForFile(file) {
+    return webUtils.getPathForFile(file)
+  },
   service(request) {
     return ipcRenderer.invoke('desktop:service', request)
   },

@@ -66,6 +66,19 @@ function applyChanges(options, changes, resetGeneral) {
   }
   return next
 }
+function question(turn) {
+  const row = { body: turn.prompt, own: true }
+  const ids = turn.imageIds
+  if (
+    Array.isArray(ids) &&
+    ids.length &&
+    ids.length <= 4 &&
+    ids.every(require('./attachments.cjs').valid)
+  )
+    row.files = ids
+  if (turn.automatic) row.automatic = true
+  return row
+}
 function profile(dir, test, screen) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = (name) => path.join(dir, name + '.json')
@@ -157,18 +170,18 @@ function profile(dir, test, screen) {
       const previous = this.sessions[session.sessionId]
       session = { ...previous, ...session }
       if (turn || (session.parentId && !previous)) {
-        // Keep just the visible exchange, never CLI diagnostics, files or tool calls.
+        // Keep just the visible exchange, only image IDs, never file paths or tool calls.
         const history = read(file('chat-history'))
         const exchange = []
         if (turn) {
-          exchange.push({ body: turn.prompt, own: true, checkpoint: turn.checkpoint })
+          exchange.push({ ...question(turn), checkpoint: turn.checkpoint })
           // Steers belong to the initial checkpoint, even when the provider
           // accepted one after a partial response.
           const parts = turn.parts || [turn.answer]
           let next = 0
           for (let i = 0; i <= parts.length; i++) {
             while (turn.steers?.[next]?.after === i)
-              exchange.push({ body: turn.steers[next++].prompt, own: true, steered: true })
+              exchange.push({ ...question(turn.steers[next++]), steered: true })
             if (i < parts.length)
               exchange.push({
                 body: parts[i],

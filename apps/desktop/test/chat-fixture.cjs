@@ -119,7 +119,7 @@ if (require.main === module) {
             }),
           250,
         )
-      } else if (method === 'turn/start' && params.input[0].text.endsWith('Wait for Stop')) {
+      } else if (method === 'turn/start' && params.input[0].text?.endsWith('Wait for Stop')) {
         send({ id, result: { turn: { id: 'pending' } } })
         event(
           'item/commandExecution/requestApproval',
@@ -139,7 +139,7 @@ if (require.main === module) {
         })
       } else if (method === 'turn/start' && params.input[0].text === 'Exit during request') {
         process.exit(6)
-      } else if (method === 'turn/start' && params.input[0].text.endsWith('Later message')) {
+      } else if (method === 'turn/start' && params.input[0].text?.endsWith('Later message')) {
         const turnId = 'later'
         event('turn/completed', { turn: { id: 'test-turn', status: 'completed' } })
         event('item/completed', {
@@ -175,12 +175,24 @@ if (require.main === module) {
         method === 'turn/start' &&
         params.input[0].text === '별도 질문' &&
         params.input[1]?.type === 'localImage' &&
-        params.input[1].path.endsWith('sample.png') &&
+        /[a-f0-9]{32}\.png$/.test(params.input[1].path) &&
+        require('node:fs').existsSync(params.input[1].path) &&
         threadId === branchId
       ) {
         send({ id, result: { turn: { id: turnId } } })
         event('item/completed', { item: { type: 'agentMessage', text: 'Independent reply' } })
         event('turn/completed', { turn: { id: turnId, status: 'completed' } })
+      } else if (
+        method === 'turn/start' &&
+        params.input.length === 2 &&
+        params.input.every((i) => i.type === 'localImage' && require('node:fs').existsSync(i.path))
+      ) {
+        send({ id, result: { turn: { id: 'images' } } })
+        event('item/completed', {
+          turnId: 'images',
+          item: { type: 'agentMessage', text: 'Received images only' },
+        })
+        event('turn/completed', { turnId: 'images', turn: { id: 'images', status: 'completed' } })
       } else if (method === 'turn/start' && params.input[0].text === '한글 입력') {
         send({ id, result: { turn: { id: turnId } } })
         event('item/started', {

@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs'),
+  path = require('node:path')
+const { attachments } = require('../attachments.cjs')
+const { profile } = require('../profile.cjs')
+const { png } = require('./local-image.cjs')
+function folder(t) {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-files-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  return root
+}
+test('Image recall is scoped to the live tab or its restored transcript, never an external path', async (t) => {
+  const dir = folder(t)
+  const a = attachments(dir)
+  const id = await a.save(1, [], png, png)
+  assert.match(id, /^[a-f0-9]{32}$/)
+  assert.equal(await a.save(1, [], png, png), id)
+  assert.equal(fs.readdirSync(path.join(dir, 'chat-images')).length, 2)
+  const { files } = await a.resolve(1, [id], 'codex')
+  assert.equal(files[0], path.join(dir, 'chat-images', id + '.png'))
+  assert.equal((await a.resolve(1, [id], 'claude')).images[0], png.toString('base64'))
+  await assert.rejects(a.resolve(2, [id]))
+  await assert.rejects(a.thumbnail(2, id))
+  a.restore(2, [{ own: true, files: [files[0], '../outside'] }])
+  await assert.rejects(a.resolve(2, [files[0]]))
+  a.clear(1)
+  await assert.rejects(a.resolve(1, [id]))
+  const p = profile(dir, true, {})
+  p.remember(
+    { surface: 'tab', sessionId: 'parent', provider: 'codex' },
+    {
+      prompt: '',
+      files,
+      imageIds: [id],
+      answer: 'OK',
+      checkpoint: 'turn',
+      steers: [{ prompt: 'next', after: 0, imageIds: [id] }],
+    },
+  )
+  const read = profile(dir, true, {}).transcript('parent', 'turn')
+  assert.deepEqual(
+    read.map((r) => r.files),
+    [[id], [id], undefined],
+  )
+  assert.ok(!JSON.stringify(read).includes('png'))
+  const b = attachments(dir)
+  b.restore(3, read)
+  assert.equal((await b.resolve(3, [id])).files[0], files[0])
+  fs.writeFileSync(files[0], Buffer.concat([png, Buffer.from('modified')]))
+  await assert.rejects(b.resolve(3, [id]), /unavailable/)
+})
+test('Image store checks type, dimensions, batch and byte limits, and refuses symlinks', async (t) => {
+  const dir = folder(t),
+    a = attachments(dir)
+  await assert.rejects(a.save(1, [], Buffer.alloc(110), png))
+  const huge = Buffer.from(png)
+  huge.writeUInt32BE(20000000, 16)
+  await assert.rejects(a.save(1, [], huge, png))
+  await assert.rejects(a.budget(1, [], 5), /four/)
+  assert.equal(await a.budget(1, [], 4), (5 * 1024 * 1024) / 4)
+  const data = Buffer.alloc(3 * 1024 * 1024)
+  png.copy(data)
+  const id = await a.save(1, [], data, png)
+  await assert.rejects(a.save(1, [id], data, png), /5 MiB/)
+  await assert.rejects(a.resolve(1, [id, id]), /5 MiB/)
+  await assert.rejects(a.resolve(1, Array(5).fill(id)), /four/)
+  if (process.platform !== 'win32') {
+    const file = path.join(dir, 'chat-images', id + '.png')
+    fs.renameSync(file, file + '.old')
+    fs.symlinkSync(file + '.old', file)
+    await assert.rejects(a.resolve(1, [id]), /unavailable/)
+  }
+  a.prune(new Map())
+  await assert.rejects(a.resolve(1, [id]))
+})

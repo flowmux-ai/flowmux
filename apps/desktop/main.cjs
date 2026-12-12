@@ -221,7 +221,7 @@ app.whenReady().then(async () => {
     post,
     test ? require('./test/chat-fixture.cjs') : undefined,
   )
-  const attachments = require('./attachments.cjs').attachments()
+  const attachments = require('./attachments.cjs').attachments(app.getPath('userData'))
   const branching = new Set()
   const skills = require('./skills.cjs').manager(
     app.getPath(test ? 'userData' : 'home'),
@@ -514,14 +514,9 @@ app.whenReady().then(async () => {
       )
         throw Error('Wait for this conversation to finish forking.')
       if (q.op === 'answerChat') return chat.answer(q.id, q.key, q.label, q.answers)
-      if (q.op === 'attach') {
-        const result = await require('electron').dialog.showOpenDialog(
-          BrowserWindow.getFocusedWindow() || win,
-          { properties: ['openFile', 'multiSelections'], defaultPath: tab.kind.cwd },
-        )
-        if (!tabs.has(q.id)) return []
-        return attachments.select(q.id, result.filePaths)
-      }
+      if (q.op === 'imageBudget') return attachments.budget(q.id, q.files, q.count)
+      if (q.op === 'pasteImage') return attachments.save(q.id, q.files, q.bytes, q.preview)
+      if (q.op === 'imageThumbnail') return attachments.thumbnail(q.id, q.image)
       if (q.op === 'newConversation') {
         chat.detach(q.id)
         settings.detachChat(q.id)
@@ -533,7 +528,7 @@ app.whenReady().then(async () => {
         const { cwd, agent } = tab.kind
         const question = q.question
         const files = question?.files ?? []
-        await attachments.check(q.id, files)
+        await attachments.resolve(q.id, files)
         if (!tabs.has(q.id)) throw Error('Chat closed')
         if (question && (!question.prompt?.trim() || question.prompt.length > 100000))
           throw Error('Invalid side question')
@@ -572,7 +567,7 @@ app.whenReady().then(async () => {
           if (!valid() || target?.type !== 'chat' || target.agent !== agent || target.cwd !== cwd)
             throw Error('Could not open a copy of the conversation.')
           if (next) settings.remember({ ...next, surface: child }, undefined, rows)
-          attachments.use(q.id, files, child)
+          attachments.restore(child, rows, files)
           // Publish only after the host has identified this exact child.
           // Neither side questions nor permissions enter the parent's history.
           const { model, effort, plan } = q.preferences || {}
@@ -600,22 +595,20 @@ app.whenReady().then(async () => {
           attachments.clear(q.id)
           settings.remember({ ...s, surface: q.id })
         }
-        return settings.transcript(s.sessionId)
+        return attachments.restore(q.id, settings.transcript(s.sessionId))
       }
     }
     if ((q.op === 'chat' || q.op === 'steerChat') && tab.kind.type === 'chat') {
-      const files = q.files || []
-      await attachments.check(q.id, files)
+      const input = await attachments.resolve(q.id, q.files ?? [], tab.kind.agent)
       if (!tabs.has(q.id)) throw Error('Chat closed')
       if (q.op === 'steerChat') {
         const result = await chat.steer(q.id, q.key, {
           prompt: q.prompt,
-          files,
+          ...input,
           model: q.model,
           effort: q.effort,
           plan: q.plan === true,
         })
-        if (result.status === 'accepted') attachments.use(q.id, files)
         return result
       }
       const session = q.resume ? settings.sessions[q.resume] : null
@@ -633,9 +626,8 @@ app.whenReady().then(async () => {
         plan: q.plan === true,
         forkFrom: session?.pendingFork ? session.parentId : undefined,
         forkAt: session?.pendingFork ? session.forkAt : undefined,
-        files,
+        ...input,
       })
-      attachments.use(q.id, files)
       return
     }
     if (q.op === 'stopChat') return chat.stop(q.id)
