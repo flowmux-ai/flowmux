@@ -146,3 +146,36 @@ test('Relaunch restores layout, paths, tools and titles with fresh shells', asyn
   assert.equal(first.title, '새 작업')
   assert.equal(first.kind.cwd, sub)
 })
+test('A fork includes every steer in its own exchange and excludes later prompts', async (t) => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-steer-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const p = profile(folder, true, {})
+  const root = { sessionId: 'parent', provider: 'codex', surface: 'source' }
+  p.remember(root, {
+    prompt: 'Q',
+    answer: 'first\n\nsecond',
+    parts: ['first', 'second'],
+    steers: [
+      { after: 0, prompt: 'early' },
+      { after: 1, prompt: 'mid' },
+    ],
+    checkpoint: 'cp',
+  })
+  p.remember(root, { prompt: 'next', answer: 'last', checkpoint: 'later' })
+  const rows = p.transcript('parent', 'cp')
+  p.remember(
+    { sessionId: 'branch', parentId: 'parent', provider: 'codex', forkAt: 'cp' },
+    undefined,
+    rows,
+  )
+  const reopened = profile(folder, true, {}).transcript('branch')
+  assert.deepEqual(
+    reopened.map((m) => m.body),
+    ['Q', 'early', 'first', 'mid', 'second'],
+  )
+  assert.deepEqual(
+    reopened.filter((m) => m.steered).map((m) => m.body),
+    ['early', 'mid'],
+  )
+  assert.equal(reopened.filter((m) => m.checkpoint).length, 1)
+})
