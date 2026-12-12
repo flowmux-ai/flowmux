@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const send = (e) => console.log(JSON.stringify(e))
-const session_id = 'aaaa0000-aaaa-4444-8888-dddddddddddd'
+const original = 'aaaa0000-aaaa-4444-8888-dddddddddddd'
+const isFork = process.argv.includes('--fork-session')
+const session_id = isFork ? process.argv[process.argv.indexOf('--session-id') + 1] : original
 const request = (request_id, tool_name, input) =>
   send({
     type: 'control_request',
@@ -23,14 +25,31 @@ require('node:readline')
     if (event.request?.subtype === 'initialize') {
       send({
         type: 'control_response',
-        response: { request_id: event.request_id, subtype: 'success', response: {} },
+        response: {
+          request_id: event.request_id,
+          subtype: 'success',
+          response: {
+            commands: [
+              { name: 'help', description: 'Show available commands', builtin: true },
+              { name: 'team:notes', description: 'Summarize project notes', argumentHint: 'topic' },
+              { name: 'side', description: 'Shadowed command' },
+            ],
+          },
+        },
       })
     } else if (event.type === 'user' && event.message.content[0].text === 'Linux도 확인해 주세요') {
       if (event.session_id !== session_id) process.exit(4)
     } else if (event.type === 'user') {
       send({ type: 'system', subtype: 'init', session_id })
       const text = event.message.content[0].text
-      if (text === '한글 테스트') {
+      if (
+        isFork &&
+        text === '클로드 질문' &&
+        process.argv[process.argv.indexOf('--resume') + 1] === original &&
+        session_id !== original
+      ) {
+        result()
+      } else if (text === '한글 테스트') {
         send({ type: 'stream_event', event: { delta: { type: 'text_delta', text: '한글' } } })
         result()
       } else if (text.startsWith('Continue this conversation')) {

@@ -256,6 +256,10 @@ enum Command {
         surface: Option<SurfaceId>,
         expected: Vec<SurfaceId>,
     },
+    ChatBranch {
+        request: String,
+        source: SurfaceId,
+    },
     BrowserPopup {
         source: SurfaceId,
         id: SurfaceId,
@@ -757,6 +761,13 @@ impl Host {
                     .and_then(|()| self.publish())
                     .map(|()| serde_json::Value::Null);
                 return self.cli_reply(request, result);
+            }
+            ChatBranch { request, source } => {
+                let result = s.chat_branch(source);
+                if result.is_ok() {
+                    self.out.layout(s)?;
+                }
+                return self.cli_reply(request, result.map(|id| serde_json::json!(id)));
             }
             BrowserPopup { source, id } => browser::popup(s, source, id)?,
             BrowserOpen { request, query } => {

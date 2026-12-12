@@ -222,6 +222,15 @@ app.whenReady().then(async () => {
     test ? require('./test/chat-fixture.cjs') : undefined,
   )
   const attachments = new Map()
+  const branching = new Set()
+  function checkAttachments(id, files) {
+    if (
+      !Array.isArray(files) ||
+      files.length > 12 ||
+      !files.every((f) => attachments.get(id)?.has(f))
+    )
+      throw Error('Select files again')
+  }
   const skills = require('./skills.cjs').manager(
     app.getPath(test ? 'userData' : 'home'),
     test ? {} : process.env,
@@ -507,6 +516,11 @@ app.whenReady().then(async () => {
     if (q.op === 'browser' && tab.kind.type === 'browser')
       return pages.call(q.window ? children.get(q.window) : win, q)
     if (tab.kind.type === 'chat') {
+      if (
+        branching.has(q.id) &&
+        ['chat', 'forkChat', 'newConversation', 'transcript'].includes(q.op)
+      )
+        throw Error('Wait for this conversation to finish forking.')
       if (q.op === 'answerChat') return chat.answer(q.id, q.key, q.label, q.answers)
       if (q.op === 'attach') {
         const result = await require('electron').dialog.showOpenDialog(
@@ -524,24 +538,68 @@ app.whenReady().then(async () => {
         return
       }
       if (q.op === 'forkChat') {
-        const parent = settings.sessions[q.sessionId]
-        if (
-          !parent ||
-          parent.surface !== q.id ||
-          parent.cwd !== tab.kind.cwd ||
-          parent.provider !== tab.kind.agent ||
-          chat.busy(q.id)
-        )
-          throw Error('Select an idle conversation to fork')
-        const rows = settings.transcript(q.sessionId, q.checkpoint)
-        const next = await require('./fork.cjs').fork(
-          parent,
-          test ? require('./test/chat-fixture.cjs') : undefined,
-          q.checkpoint,
-        )
-        if (settings.sessions[next.sessionId]) throw Error('Session already exists')
-        settings.remember(next, undefined, rows)
-        return next
+        const parent = q.sessionId && settings.sessions[q.sessionId]
+        const { cwd, agent } = tab.kind
+        const question = q.question
+        const files = question?.files ?? []
+        checkAttachments(q.id, files)
+        if (question && (!question.prompt?.trim() || question.prompt.length > 100000))
+          throw Error('Invalid side question')
+        if (!q.sessionId && question && agent === 'claude')
+          throw Error('Send a message in this Claude chat before asking a side question.')
+        const empty =
+          !q.sessionId &&
+          question &&
+          agent === 'codex' &&
+          !Object.values(settings.sessions).some((s) => s.surface === q.id)
+        const valid = () =>
+          tabs.get(q.id)?.kind.agent === agent &&
+          paths.get(q.id) === cwd &&
+          !chat.busy(q.id) &&
+          (empty ||
+            (parent &&
+              settings.sessions[q.sessionId]?.surface === q.id &&
+              parent.cwd === cwd &&
+              parent.provider === agent))
+        if (!valid()) throw Error('Select an idle conversation to fork')
+        branching.add(q.id)
+        try {
+          const rows = empty ? [] : settings.transcript(q.sessionId, q.checkpoint)
+          const next = empty
+            ? null
+            : await require('./fork.cjs').fork(
+                parent,
+                test ? require('./test/chat-fixture.cjs') : undefined,
+                q.checkpoint,
+              )
+          if (!valid()) throw Error('The original conversation changed.')
+          if (next && settings.sessions[next.sessionId]) throw Error('Session already exists')
+          const child = await ctl.branchChat(q.id)
+          if (child?.error) throw Error(child.error.message)
+          const target = tabs.get(child)?.kind
+          if (!valid() || target?.type !== 'chat' || target.agent !== agent || target.cwd !== cwd)
+            throw Error('Could not open a copy of the conversation.')
+          if (next) settings.remember({ ...next, surface: child }, undefined, rows)
+          if (files.length) {
+            attachments.set(child, new Set(files))
+            for (const file of files) attachments.get(q.id)?.delete(file)
+          }
+          // Publish only after the host has identified this exact child.
+          // Neither side questions nor permissions enter the parent's history.
+          const { model, effort, plan } = q.preferences || {}
+          post({
+            chat: child,
+            branch: {
+              rows,
+              sessionId: next?.sessionId,
+              question: question && { prompt: question.prompt, files },
+            },
+            preferences: { model, effort, plan },
+          })
+          return child
+        } finally {
+          branching.delete(q.id)
+        }
       }
       if (q.op === 'transcript') {
         const s = settings.sessions[q.sessionId]
@@ -556,12 +614,7 @@ app.whenReady().then(async () => {
     }
     if ((q.op === 'chat' || q.op === 'steerChat') && tab.kind.type === 'chat') {
       const files = q.files || []
-      if (
-        !Array.isArray(files) ||
-        files.length > 12 ||
-        !files.every((f) => attachments.get(q.id)?.has(f))
-      )
-        throw Error('Select files again')
+      checkAttachments(q.id, files)
       if (q.op === 'steerChat') {
         const result = await chat.steer(q.id, q.key, {
           prompt: q.prompt,

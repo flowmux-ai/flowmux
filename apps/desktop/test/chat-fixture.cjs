@@ -7,7 +7,8 @@ if (require.main === module) {
     interrupted = false,
     initialized = false,
     attached = false
-  const threadId = 'test-session',
+  let threadId = 'test-session'
+  const branchId = 'bbbbbbbb-aaaa-4444-8888-dddddddddddd',
     turnId = 'test-turn'
   const event = (method, params, id) =>
     send({ method, params: { threadId, turnId, ...params }, id })
@@ -31,7 +32,8 @@ if (require.main === module) {
             },
           },
         })
-      else if (method === 'thread/resume' && params.threadId === threadId) {
+      else if (method === 'thread/resume' && [threadId, branchId].includes(params.threadId)) {
+        threadId = params.threadId
         if (attached) process.exit(5)
         attached = true
         send({ id, result: { thread: { id: threadId } } })
@@ -110,6 +112,20 @@ if (require.main === module) {
         if (attached) process.exit(5)
         attached = true
         send({ id, result: { thread: { id: threadId } } })
+      } else if (method === 'turn/start' && params.input[0].text === 'Parent prompt') {
+        send({ id, result: { turn: { id: turnId } } })
+        event('item/commandExecution/requestApproval', { command: 'Get-Date' }, 88)
+      } else if (id === 88 && result?.decision === 'decline') {
+        event('item/completed', { item: { type: 'agentMessage', text: 'Parent response' } })
+        event('turn/completed', { turn: { id: turnId, status: 'completed' } })
+      } else if (
+        method === 'turn/start' &&
+        params.input[0].text === '별도 질문' &&
+        threadId === branchId
+      ) {
+        send({ id, result: { turn: { id: turnId } } })
+        event('item/completed', { item: { type: 'agentMessage', text: 'Independent reply' } })
+        event('turn/completed', { turn: { id: turnId, status: 'completed' } })
       } else if (method === 'turn/start' && params.input[0].text === '한글 입력') {
         send({ id, result: { turn: { id: turnId } } })
         event('item/started', {

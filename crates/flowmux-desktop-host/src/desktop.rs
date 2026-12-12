@@ -75,6 +75,32 @@ impl Layout {
         let (i, p) = self.locate(id)?;
         Ok(self.spaces[i].root.set_surface_cwd(p, id, cwd))
     }
+    // A fork can finish after a tab switch or move. Resolve the source
+    // again and never bind the branch to an unrelated active chat.
+    pub fn chat_branch(&mut self, source: SurfaceId) -> Result<SurfaceId> {
+        let (index, pane) = self.locate(source)?;
+        let space = &mut self.spaces[index];
+        ensure!(space.background.is_none(), "Reopen the conversation first");
+        let root = &mut space.root;
+        let Some(PaneContent::Tabs { active, surfaces }) = root.find_leaf_content(pane) else {
+            anyhow::bail!("No chat tabs");
+        };
+        let at = surfaces
+            .iter()
+            .position(|t| t.id == source)
+            .ok_or_else(|| anyhow!("Chat closed"))?;
+        let SurfaceKind::Chat { agent, cwd, .. } = &surfaces[at].kind else {
+            anyhow::bail!("Select a chat to fork");
+        };
+        let tab = PaneSurface::chat(agent.clone(), cwd.clone());
+        let child = root
+            .insert_surface_into_leaf(pane, tab, at + 1)
+            .ok_or_else(|| anyhow!("Missing chat pane"))?;
+        if active != source {
+            root.set_active_surface(pane, active);
+        }
+        Ok(child)
+    }
     pub fn surface(&mut self, pane: PaneId, kind: &str, value: String) -> Result<()> {
         let i = self.pane(pane)?;
         let root = &mut self.spaces[i].root;
@@ -237,6 +263,36 @@ fn restoring_old_editor_converts_file_root_once_and_keeps_tab_identity() {
         assert_eq!(workspace_root, path.parent().unwrap());
         assert_eq!(session, &single_file(path.clone()));
     }
+}
+
+#[test]
+fn branch_keeps_source_agent_and_path_even_after_a_tab_switch() {
+    let mut layout = Layout::default();
+    let first = layout.add(None, None).unwrap();
+    assert!(layout.chat_branch(first.id).is_err());
+    let cwd = std::env::current_dir().unwrap().join("project");
+    let parent = PaneSurface::chat("claude".into(), cwd.clone());
+    let id = parent.id;
+    layout.spaces[0]
+        .root
+        .add_surface_to_leaf(first.pane, parent)
+        .unwrap();
+    let child = layout.chat_branch(id).unwrap();
+    assert_eq!(
+        layout.spaces[0].root.active_surface_id(first.pane),
+        Some(child)
+    );
+    let second = layout.chat_branch(id).unwrap();
+    let Some(PaneContent::Tabs { active, surfaces }) =
+        layout.spaces[0].root.find_leaf_content(first.pane)
+    else {
+        panic!()
+    };
+    assert_eq!(active, child);
+    assert_eq!(surfaces[2].id, second);
+    assert!(
+        matches!(&surfaces[2].kind, SurfaceKind::Chat { agent, cwd: path, .. } if agent=="claude" && path==&cwd)
+    );
 }
 
 #[test]
