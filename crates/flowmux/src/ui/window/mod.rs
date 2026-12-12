@@ -560,14 +560,20 @@ async fn confirm_dirty_editor_close(
     parent: &adw::ApplicationWindow,
     editors: Vec<EditorPane>,
 ) -> bool {
+    // A signal closes without asking: recovery keeps the unsaved changes for the next start.
+    let unattended = crate::ui::is_unattended_close();
     for editor in &editors {
         if let Err(error) = editor.flush_pending_changes().await {
+            if unattended {
+                tracing::warn!(%error, "closing on a signal with unsynchronized editor changes");
+                continue;
+            }
             show_error_dialog(parent, "Could not synchronize changes", &error).await;
             return false;
         }
     }
     let labels = dirty_editor_labels(&editors);
-    if labels.is_empty() {
+    if labels.is_empty() || unattended {
         return true;
     }
 
