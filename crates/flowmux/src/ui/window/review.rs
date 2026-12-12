@@ -53,6 +53,7 @@ impl WindowController {
                 return;
             }
         }
+        let surface = self.pane_registry.borrow().active_surface(pane);
         let repository = match self.review_repository_for_pane(pane).await {
             Ok(repository) => repository,
             Err(error) => {
@@ -72,6 +73,15 @@ impl WindowController {
                 return;
             }
         };
+        // The tab may have moved to another window while Git was running.
+        {
+            let registry = self.pane_registry.borrow();
+            if registry.active_surface(pane) != surface
+                || registry.stack_for_pane(pane).as_ref() != Some(&host)
+            {
+                return;
+            }
+        }
         if let Some(previous) = &previous {
             if previous.repository.borrow().storage_key() != repository.storage_key() {
                 if previous.has_unsaved_review() {
@@ -1250,6 +1260,54 @@ pub(super) async fn pane_scope_smoke(controller: &WindowController) {
     assert_eq!(left_stack.visible_child(), left_terminal);
     controller.focus_pane(left);
     println!("DIFF_REVIEW_PANE_ROOT_ISOLATION_OK");
+
+    let (_, tab) = controller
+        .store
+        .add_terminal_surface_to_pane(left, Some(right_dir.path().into()))
+        .await
+        .unwrap();
+    controller
+        .attach_or_rerender_surface(workspace, left, tab, None)
+        .await
+        .unwrap();
+    let terminal = controller.pane_registry.borrow().terminals[&tab].clone();
+    change_directory(&terminal, right_dir.path()).await;
+    controller.tear_off_surface(left, tab).await;
+    let detached = controller
+        .pane_registry
+        .borrow()
+        .pane_for_surface(tab)
+        .unwrap();
+    let window = terminal
+        .widget
+        .root()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    assert_ne!(window, controller.window);
+    controller.open_diff_review(Some(detached)).await;
+    let review = controller.reviews.borrow()[&detached].clone();
+    review.smoke_wait_for_files(&["right-only.txt"]).await;
+    assert_eq!(
+        review.owner(),
+        window,
+        "Code Review must present the detached window"
+    );
+    assert!(gtk::prelude::GtkWindowExt::focus(&window)
+        .is_some_and(|focus| focus.is_ancestor(&review.root_widget)));
+    assert_eq!(left_stack.visible_child(), left_terminal);
+    review.hide();
+    controller
+        .return_surface_to_main_window(detached, tab)
+        .await
+        .unwrap();
+    assert_eq!(
+        terminal
+            .widget
+            .root()
+            .and_downcast::<adw::ApplicationWindow>(),
+        Some(controller.window.clone())
+    );
+    println!("DIFF_REVIEW_DETACHED_WINDOW_OK");
 }
 
 #[cfg(all(test, not(target_os = "macos")))]

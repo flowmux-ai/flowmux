@@ -153,6 +153,15 @@ async fn javascript(browser: &BrowserPane, source: &str) -> String {
         .expect("WKWebView JavaScript failed")
 }
 
+fn activate_native_app() {
+    let native_app =
+        objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
+    native_app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
+    native_app.finishLaunching();
+    #[allow(deprecated)]
+    native_app.activateIgnoringOtherApps(true);
+}
+
 async fn check(app: &adw::Application, root: &std::path::Path) {
     if std::env::var_os("FLOWMUX_SIDEBAR_SWITCH_SMOKE_ONLY").is_some() {
         sidebar_switch::check(app).await;
@@ -428,6 +437,7 @@ async fn check(app: &adw::Application, root: &std::path::Path) {
     }
 
     if std::env::var_os("FLOWMUX_TERMINAL_TEAROFF_SMOKE_ONLY").is_some() {
+        activate_native_app();
         controller.check_terminal_tearoff(root).await;
         controller.window.destroy();
         return;
@@ -475,13 +485,7 @@ async fn check(app: &adw::Application, root: &std::path::Path) {
         crate::ui::sidebar::check_workspace_row_status_ticks();
         println!("MACOS_WORKSPACE_ROW_STATUS_TICKS_OK");
         // Workspace selection cannot suppress completions in an inactive app.
-        let native_app = objc2_app_kit::NSApplication::sharedApplication(
-            objc2::MainThreadMarker::new().unwrap(),
-        );
-        native_app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
-        native_app.finishLaunching();
-        #[allow(deprecated)]
-        native_app.activateIgnoringOtherApps(true);
+        activate_native_app();
         controller.window.present();
         wait_until("agent hook window active", || controller.window.is_active()).await;
         controller.options.borrow_mut().system_notifications_enabled = false;

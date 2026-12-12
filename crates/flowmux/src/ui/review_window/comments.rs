@@ -906,7 +906,7 @@ impl ReviewWindow {
                                 );
                             }
                         } else {
-                            this.parent.clipboard().set_text(prompt);
+                            this.root_widget.clipboard().set_text(prompt);
                             this.status.set_text("Feedback copied");
                         }
                     } else if let Err(error) = prompt {

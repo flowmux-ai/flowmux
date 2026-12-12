@@ -603,8 +603,15 @@ impl ReviewWindow {
         }
     }
 
+    pub(crate) fn owner(&self) -> adw::ApplicationWindow {
+        self.root_widget
+            .root()
+            .and_downcast::<adw::ApplicationWindow>()
+            .unwrap_or_else(|| self.parent.clone())
+    }
+
     pub fn focus(&self) {
-        if gtk::prelude::GtkWindowExt::focus(&self.parent)
+        if gtk::prelude::GtkWindowExt::focus(&self.owner())
             .is_some_and(|focus| focus.is_ancestor(&self.root_widget))
         {
             return;
@@ -649,7 +656,7 @@ impl ReviewWindow {
             }
         }
         host.set_visible_child(&self.root_widget);
-        self.parent.present();
+        self.owner().present();
         self.focus();
     }
 
@@ -804,7 +811,7 @@ impl ReviewWindow {
     fn show_page(self: &Rc<Self>) {
         self.scroll_generation
             .set(self.scroll_generation.get().wrapping_add(1));
-        let restore_focus = gtk::prelude::GtkWindowExt::focus(&self.parent)
+        let restore_focus = gtk::prelude::GtkWindowExt::focus(&self.owner())
             .filter(|focus| focus.is_ancestor(&self.comments.composer));
         let cursor = self
             .diff

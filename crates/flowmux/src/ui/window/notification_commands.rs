@@ -162,7 +162,7 @@ impl WindowController {
                 // their eyes off the screen entirely. Silencing the
                 // bell for the only event class that exists to say
                 // "stop typing and look here" defeats its purpose.
-                let window_active = self.window.is_active();
+                let window_active = pane.is_some_and(|pane| self.pane_window_active(pane));
                 let focused = self.focused_pane.get();
                 let pierces_focus = matches!(
                     level,

@@ -413,6 +413,9 @@ impl WindowController {
                     let registry = self.pane_registry.clone();
                     glib::idle_add_local_once(move || {
                         let r = registry.borrow();
+                        if r.visible_surface(pane) != Some(surface_id) {
+                            return;
+                        }
                         if let Some(term) = r.terminals.get(&surface_id) {
                             term.grab_focus();
                         } else if let Some(browser) = r.browsers.get(&surface_id) {
@@ -617,6 +620,20 @@ impl WindowController {
                 .expect("tear-off must present a new window");
             wait_for("torn terminal mapped", || widget.is_mapped()).await;
             assert!(self.pane_registry.borrow().terminals.contains_key(&surface));
+            let detached = self
+                .pane_registry
+                .borrow()
+                .pane_for_surface(surface)
+                .unwrap();
+            wait_for("active detached window", || window.is_active()).await;
+            assert!(self.is_source_focused(Some(detached), Some(surface)));
+            assert!(self.is_agent_surface_visible(surface));
+            assert!(!self.is_source_focused(Some(detached), Some(SurfaceId::new())));
+            self.window.present();
+            wait_for("main window active", || self.window.is_active()).await;
+            assert!(!self.is_source_focused(Some(detached), Some(surface)));
+            assert!(!self.is_agent_surface_visible(surface));
+            window.present();
             // Exceed the PTY reaper grace period; stale screen text is not liveness.
             glib::timeout_future(Duration::from_secs(6)).await;
             assert_eq!(pid_cell.get(), Some(pid), "tear-off killed the terminal");

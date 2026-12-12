@@ -767,6 +767,10 @@ fn grab_registered_pane_focus(
             return;
         }
         let registry = registry.borrow();
+        // An idle focus request can outlive a tab move or the opening of Code Review.
+        if registry.visible_surface(pane).is_none() {
+            return;
+        }
         if let Some(term) = registry.active_terminal(pane) {
             term.grab_focus();
         } else if let Some(browser) = registry.active_browser(pane) {
@@ -3162,6 +3166,17 @@ impl WindowController {
         Ok(())
     }
 
+    fn pane_window_active(&self, pane: PaneId) -> bool {
+        // A detached tab belongs to this controller but has its own active window.
+        self.pane_registry
+            .borrow()
+            .stack_for_pane(pane)
+            .filter(|stack| stack.is_mapped() && stack.visible_child_name().is_some())
+            .and_then(|stack| stack.root())
+            .and_downcast::<gtk::Window>()
+            .is_some_and(|window| window.is_active())
+    }
+
     /// True when the GUI is the foreground window AND the user is
     /// currently looking at exactly the pane+surface that the
     /// notification came from. Used to suppress redundant toasts /
@@ -3178,7 +3193,7 @@ impl WindowController {
         let Some(pane) = source_pane else {
             return false;
         };
-        if !self.window.is_active() {
+        if !self.pane_window_active(pane) {
             return false;
         }
         if self.focused_pane.get() != Some(pane) {
@@ -3202,7 +3217,7 @@ impl WindowController {
             focused_pane.and_then(|pane| self.pane_registry.borrow().active_surface(pane));
         let source_pane = self.pane_registry.borrow().pane_for_surface(surface);
         agent_surface_is_visible(
-            self.window.is_active(),
+            source_pane.is_some_and(|pane| self.pane_window_active(pane)),
             focused_pane,
             source_pane,
             active_surface,

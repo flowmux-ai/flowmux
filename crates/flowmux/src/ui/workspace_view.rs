@@ -568,6 +568,16 @@ impl PaneRegistry {
             .collect()
     }
 
+    /// During stack transitions the outgoing tab is still mapped. Only the selected
+    /// child can take input. An embedded Code Review has no surface name.
+    pub fn visible_surface(&self, pane: PaneId) -> Option<SurfaceId> {
+        self.surface_stacks
+            .get(&pane)?
+            .visible_child_name()?
+            .parse()
+            .ok()
+    }
+
     pub fn active_surface(&self, pane: PaneId) -> Option<SurfaceId> {
         self.active_terminal_by_pane
             .get(&pane)
@@ -575,13 +585,7 @@ impl PaneRegistry {
             .or_else(|| self.active_editor_by_pane.get(&pane))
             .copied()
             .or_else(|| {
-                let id = SurfaceId(
-                    self.surface_stacks
-                        .get(&pane)?
-                        .visible_child_name()?
-                        .parse()
-                        .ok()?,
-                );
+                let id = self.visible_surface(pane)?;
                 self.chats.contains_key(&id).then_some(id)
             })
     }
