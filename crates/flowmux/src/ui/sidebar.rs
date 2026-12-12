@@ -4319,7 +4319,11 @@ mod tests {
         assert!(!visible(), "the test needs the last row out of view");
 
         sidebar.select_workspace(*ids.last().unwrap());
-        settle();
+        // The scrolled window animates the scroll.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !visible() && std::time::Instant::now() < deadline {
+            context.iteration(false);
+        }
         assert!(visible(), "the selected row stayed out of view");
         window.destroy();
     }
