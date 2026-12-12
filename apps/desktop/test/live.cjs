@@ -10,7 +10,7 @@ module.exports = async (win, paths, post) => {
     await wc.executeJavaScript('document.fonts.ready.then(()=>true)')
     await delay(580)
     dimensions[label] =
-      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces'].map(selector=>{
+      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen'].map(selector=>{
       const r=document.querySelector(selector)?.getBoundingClientRect()
       return r?[selector,...[r.x,r.y,r.width,r.height].map(Math.round)]:null
     }).filter(Boolean)`)
@@ -46,7 +46,9 @@ module.exports = async (win, paths, post) => {
   }`)
   await count('.xterm', 1)
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  await capture('startup')
   await require('./windows.cjs')(win, paths, post, capture, true)
+  await require('./design.cjs')({ js, post, click, count, capture, wait })
   await click('Add tab')
   await count('.tab', 2)
   await js(

@@ -6,9 +6,11 @@
   --ink: #f2f2f4;
   --dim: #b8bac1;
   --bg: #282c34;
-  --line: #48484b;
+  --line: #41444b;
+  --tree: #656772;
+  --railtext: #bcbac0;
   --focus: #f3e9bb;
-  --popup: #383738;
+  --popup: #363536;
   --radius: 6px;
   --selected: #393e47;
   --hover: #ffffff13;
@@ -70,7 +72,7 @@ button:hover:not(:disabled),
   background: var(--hover);
 }
 button:disabled {
-  opacity: 0.48;
+  opacity: 0.7;
 }
 button:focus-visible,
 input:focus-visible {
@@ -157,13 +159,13 @@ aside {
   width: clamp(160px, var(--side), 100vw - 285px);
   position: relative;
   background: var(--side-bg);
-  border-right: 1px solid #0003;
+  border-right: 1px solid #4b494b;
 }
 aside header {
   background: transparent;
   justify-content: flex-start;
   padding-inline: 6px;
-  border-bottom: none;
+  border-bottom: 1px solid #39383a;
 }
 aside header strong {
   position: absolute;
@@ -198,12 +200,12 @@ aside header .bell {
   top: 3px;
 }
 .workspaces {
-  padding: 5px 0;
+  padding: 4px 0;
   overflow: auto;
 }
 .workspace {
   position: relative;
-  padding: 9px 23px 10px 30px;
+  padding: 9px 10px 10px 30px;
 }
 .workspace.active,
 .workspace:hover {
@@ -250,6 +252,7 @@ aside header .bell {
   background: none;
 }
 .ws-target strong,
+.ws-path,
 .path,
 .tab span,
 .file-list button {
@@ -261,22 +264,53 @@ aside header .bell {
 .ws-target strong {
   font-weight: 600;
   font-size: 14px;
+  line-height: 20px;
+  padding-right: 19px;
 }
+.ws-agent,
+.ws-path,
 .path {
   position: relative;
+  display: block;
+  margin-left: 7px;
+  width: calc(100% - 7px);
+  padding: 0 0 0 13px;
   font-size: 12px;
-  color: var(--dim);
-  padding-left: 19px;
+  line-height: 16px;
+  color: var(--railtext);
+  border-radius: 4px;
 }
+.path {
+  margin-left: 5px;
+  width: calc(100% - 5px);
+}
+.ws-agent:before,
+.ws-path:before,
 .path:before {
-  position: absolute;
   content: '';
-  left: 6px;
-  top: 0;
-  height: 8px;
+  position: absolute;
+  top: -1px;
+  left: 0;
   width: 9px;
-  border-left: 1px solid #79787b;
-  border-bottom: 1px solid #79787b;
+  height: 9px;
+  border: solid var(--tree);
+  border-width: 0 0 1px 1px;
+  border-bottom-left-radius: 2px;
+}
+.ws-agent:has(+ :is(.ws-agent, .ws-path)):after,
+.ws-path:has(+ .ws-path):after,
+.path:not(:last-child):after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 0;
+  border-left: 1px solid var(--tree);
+}
+.ws-agent[aria-current='true'] .agent-label,
+.ws-agent:hover,
+.ws-path:hover {
+  color: var(--ink);
 }
 .workspace .tool {
   position: absolute;
@@ -289,7 +323,8 @@ aside header .bell {
   opacity: 1;
 }
 nav {
-  border-top: 1px solid var(--line);
+  gap: 2px;
+  border-top: 1px solid #4b494b;
   padding: 4px;
 }
 .nav-items {
@@ -350,17 +385,17 @@ nav svg {
   container-type: inline-size;
 }
 .tabbar {
-  height: 32px;
+  height: 35px;
   align-items: center;
   background: #2f333b;
   border-bottom: 1px solid var(--line);
-  color: var(--dim);
-  gap: 4px;
+  color: #c5c7ce;
+  gap: 3px;
   padding: 0 4px;
   flex: none;
 }
 .focused .tabbar {
-  box-shadow: inset 0 1px #f3e9bb66;
+  box-shadow: inset 0 1px #dad3a945;
 }
 .strip {
   scrollbar-width: none;
@@ -370,7 +405,7 @@ nav svg {
 }
 .tab {
   align-items: center;
-  max-width: min(22ch, 100%);
+  max-width: min(220px, 100%);
   margin-top: 2px;
   flex: none;
   border-radius: 6px 6px 0 0;
@@ -381,12 +416,14 @@ nav svg {
   color: var(--ink);
 }
 .strip:has(.tab:nth-child(2)) .is-active {
-  border-top-color: #e3dbac99;
+  border-top-color: #e3dbac88;
 }
 .tab button[role='tab'] {
-  font-weight: 500;
+  letter-spacing: -0.032em;
+  font-weight: 600;
+  gap: 4px;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 7px;
   min-width: 0;
 }
 .tab .tool {
@@ -398,13 +435,8 @@ nav svg {
   stroke-width: 2.5;
 }
 .controls .tool {
-  width: 24px;
-  height: 24px;
-  color: var(--ink);
-  opacity: 0.72;
-}
-.controls .tool:disabled {
-  opacity: 0.38;
+  width: 25px;
+  height: 26px;
 }
 .controls .tool:hover:enabled,
 .tab .tool:hover {
@@ -424,7 +456,7 @@ nav svg {
 }
 .terminal {
   position: absolute;
-  inset: 4px 40px 1px 5px;
+  inset: 4px 40px 1px 6px;
 }
 .xterm {
   height: 100%;
@@ -458,15 +490,15 @@ dialog {
   max-width: 95vw;
   max-height: 95vh;
   width: 355px;
-  border-radius: 13px;
-  border: 1px solid #ffffff18;
+  border-radius: 12px;
+  border: 1px solid #535253;
   background: var(--popup);
   color: var(--ink);
-  box-shadow: 0 14px 44px #0007;
+  box-shadow: 0 12px 42px #0005;
   overflow: auto;
 }
 dialog::backdrop {
-  background: #0005;
+  background: #13131660;
 }
 dialog.menu::backdrop {
   background: none;
@@ -474,11 +506,11 @@ dialog.menu::backdrop {
 dialog.menu {
   position: fixed;
   margin: 0;
-  padding: 5px;
-  min-width: 172px;
+  padding: 4px;
+  min-width: 164px;
   width: max-content;
   max-width: min(430px, 94vw);
-  border-radius: 9px;
+  border-radius: 8px;
 }
 h2 {
   font-size: 19px;
@@ -685,14 +717,12 @@ pre div {
   height: 1px;
   background: #ffffff25;
 }
-dialog.menu {
-  min-width: 194px;
-}
 dialog.menu button:focus-visible {
   background: var(--hover);
   outline: 0;
 }
 dialog.menu button {
+  padding: 7px 10px;
   line-height: 1.55;
 }
 .menu [aria-haspopup] small {
@@ -846,76 +876,88 @@ dialog.notifications::backdrop {
   display: flex;
   flex-direction: column;
   background: var(--side-bg);
-  border-top: 1px solid var(--line);
-  padding: 7px 8px;
+  border-top: 1px solid #4b494b;
+  padding: 3px 6px 0;
   flex: none;
 }
 .agents {
   position: relative;
-  max-height: calc(100vh - 180px);
-}
-.agents:not([style*='height']) {
-  max-height: 33vh;
+  height: min(calc((100vh - 40px) * 0.37), var(--agent-height, 265px));
+  margin-top: 7px;
+  padding: 0;
+  border-top: 0;
+  min-height: 90px;
+  max-height: min(65%, calc(100vh - 180px));
 }
 .agents > .row {
-  gap: 3px;
-  margin-bottom: 4px;
+  flex: none;
+  height: 35px;
+  padding: 0 6px 3px 10px;
+  gap: 2px;
+  align-items: center;
+  font-size: 14px;
 }
 .agent-divider {
   height: 7px;
   position: absolute;
-  top: -4px;
+  background: linear-gradient(transparent 3px, #4b494b 3px 4px, transparent 4px);
+  top: -7px;
   left: 0;
   right: 0;
   cursor: row-resize;
 }
-
+.agents .agent-list {
+  padding: 0 6px;
+}
 .agent-list {
   overflow: auto;
   min-height: 0;
 }
 .agents-bar .agent-list {
   display: flex;
-  gap: 5px;
+  gap: 4px;
 }
 .agents-bar .agent-entry {
-  width: 195px;
+  width: 210px;
   flex: none;
 }
 .agent-entry {
   position: relative;
-  display: block;
   width: 100%;
-  padding: 6px 32px 6px 14px;
+  padding: 4px 6px 4px 15px;
+  gap: 6px;
+  border: 1px solid transparent;
+  margin-bottom: 3px;
+  border-radius: 5px;
+  line-height: 16px;
+  font-size: 12px;
 }
 .agent-entry:before {
   content: '';
   position: absolute;
-  top: 7px;
-  bottom: 7px;
-  left: 4px;
+  top: 5px;
+  bottom: 5px;
+  left: 5px;
   width: 3px;
-  border-radius: 2px;
+  border-radius: 4px;
   background: var(--stripe);
 }
 .agent-entry[aria-current='true'] {
-  background: #ffffff0d;
+  border-color: #fcf5d74d;
+  background: #ffffff08;
 }
 .agent-entry time {
-  position: absolute;
-  top: 8px;
-  right: 6px;
-  color: var(--dim);
+  margin-left: auto;
+  color: #abaeb7;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
-.agent-entry > small {
+.agent-desc {
   display: block;
-  margin-left: 20px;
-  color: var(--dim);
+  color: var(--railtext);
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
-  font-size: 12px;
 }
 .agent-label {
   display: flex;
@@ -923,43 +965,44 @@ dialog.notifications::backdrop {
   gap: 5px;
   overflow: hidden;
   white-space: nowrap;
+  height: 16px;
 }
-.agent-label svg {
-  width: 15px;
-  height: 15px;
+.ws-agent .agent-label {
+  gap: 4px;
 }
-.agent-label small {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--dim);
+.agent-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 10px;
+  flex: none;
+  color: var(--railtext);
 }
-.agent-label[data-state='blocked'] :is(small, svg) {
-  color: #f6bd68;
-}
-.agent-label[data-state='working'] :is(small, svg) {
-  color: #89bdf8;
-}
-.agent-label[data-state='done'] :is(small, svg) {
-  color: #98c379;
-}
-.ws-agent {
-  position: relative;
-  width: 100%;
-  display: block;
-  padding: 3px 0 1px 18px;
-}
-.ws-agent:before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 6px;
+.agent-state svg {
+  width: 10px;
   height: 12px;
-  width: 9px;
-  border-left: 1px solid #79787b;
-  border-bottom: 1px solid #79787b;
+  stroke-width: 4;
 }
-.ws-agent .path {
-  padding-left: 19px;
+.agent-state[data-state='blocked'] {
+  color: #e8bd79;
+}
+.agent-state[data-state='working'] {
+  color: #9ad5a5;
+}
+.emblem {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  mask-size: contain;
+  background: currentColor;
+}
+.emblem.blossom {
+  mask: url('../../../resources/icons/openai-blossom.svg') center / contain no-repeat;
+}
+.emblem.crab {
+  stroke: none;
+  fill: #df8863;
+  background: transparent;
 }
 aside header strong {
   max-width: calc(100% - 108px);
@@ -1049,6 +1092,55 @@ dialog.output[open] {
     13px 'JetBrains Mono Variable',
     'Noto Sans KR Variable',
     monospace;
+}
+@media (max-height: 829px) {
+  .workspaces {
+    padding: 3px 0;
+  }
+  .workspace {
+    padding-block: 5px;
+  }
+  .workspace:after {
+    top: 7px;
+    bottom: 7px;
+  }
+  .agent-entry {
+    margin-bottom: 2px;
+    padding-block: 3px;
+  }
+  .agents {
+    --agent-height: 252px;
+  }
+  .agents > .row {
+    height: 33px;
+  }
+}
+@media (max-width: 660px) {
+  :root {
+    --side: 180px;
+  }
+  .tab button[role='tab'] {
+    padding-inline: 4px;
+  }
+  .workspace.active {
+    padding-left: 28px;
+  }
+  .workspace.active:after {
+    left: 18px;
+  }
+  .workspace {
+    padding-left: 22px;
+  }
+  .workspace:after {
+    left: 12px;
+  }
+  aside header strong {
+    font-size: 12px;
+    max-width: calc(100% - 92px);
+  }
+  main header {
+    padding-inline: 8px 142px;
+  }
 }
 .empty-workspaces {
   flex: 1;
