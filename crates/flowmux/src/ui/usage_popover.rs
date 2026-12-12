@@ -12,12 +12,11 @@ use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 #[cfg(all(test, feature = "native-smoke", target_os = "macos"))]
 pub(crate) mod native_tests;
 
-#[derive(Clone)]
 pub(crate) struct UsagePopover {
     button: gtk::MenuButton,
     show_bar: gtk::ToggleButton,
@@ -26,7 +25,8 @@ pub(crate) struct UsagePopover {
     cards: gtk::Box,
     refresh_button: gtk::Button,
     spinner: gtk::Spinner,
-    team_workspaces: Rc<RefCell<HashSet<WorkspaceId>>>,
+    feed: Rc<UsageFeed>,
+    manual_refresh: Cell<bool>,
 }
 
 type PinsChanged = Box<dyn Fn(UsageBarPins)>;
@@ -89,8 +89,149 @@ impl PinControls {
     }
 }
 
+/// A controller and its detached windows share one collection cycle. Only the
+/// sidebars own this feed; neither a waiting receiver nor a timer keeps it alive.
+struct UsageFeed {
+    state: Rc<RefCell<UsagePanelState>>,
+    handle: Option<tokio::runtime::Handle>,
+    tx: async_channel::Sender<RefreshEvent>,
+    views: RefCell<Vec<Weak<UsagePopover>>>,
+    team_workspaces: RefCell<HashSet<WorkspaceId>>,
+}
+
+impl UsageFeed {
+    fn new(handle: Option<tokio::runtime::Handle>) -> Rc<Self> {
+        let (tx, rx) = async_channel::bounded(4);
+        let feed = Rc::new(Self {
+            state: Rc::new(RefCell::new(UsagePanelState::default())),
+            handle,
+            tx,
+            views: RefCell::default(),
+            team_workspaces: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&feed);
+        gtk::glib::MainContext::default().spawn_local(async move {
+            let mut attempt = 0;
+            while let Ok(event) = rx.recv().await {
+                let Some(feed) = weak.upgrade() else { break };
+                let finished = matches!(event, RefreshEvent::Finished);
+                {
+                    let mut state = feed.state.borrow_mut();
+                    match event {
+                        RefreshEvent::Core(refreshes) => {
+                            for refresh in refreshes {
+                                state.apply(refresh);
+                            }
+                        }
+                        RefreshEvent::Provider(refresh) => state.apply(refresh),
+                        RefreshEvent::Finished => state.finish_refresh(Utc::now()),
+                    }
+                }
+                if finished {
+                    let state = feed.state.borrow();
+                    let failed =
+                        state.claude.limits_error.is_some() || state.codex.limits_error.is_some();
+                    let (delay, next_attempt) = next_retry(failed, attempt);
+                    attempt = next_attempt;
+                    if let Some(delay) = delay {
+                        let weak = weak.clone();
+                        gtk::glib::timeout_add_seconds_local_once(delay, move || {
+                            if let Some(feed) = weak.upgrade() {
+                                feed.refresh(RefreshMode::CoreRetry);
+                            }
+                        });
+                    }
+                }
+                for view in feed.views() {
+                    view.render_bar();
+                    if finished {
+                        set_refresh_controls(&view.refresh_button, &view.spinner, false);
+                    }
+                    let animate = finished && !view.manual_refresh.replace(false);
+                    view.render_if_visible(animate);
+                }
+            }
+        });
+
+        let weak = Rc::downgrade(&feed);
+        gtk::glib::timeout_add_seconds_local(15, move || {
+            let Some(feed) = weak.upgrade() else {
+                return gtk::glib::ControlFlow::Break;
+            };
+            for view in feed.views() {
+                if view.bar.root.is_mapped() && view.show_bar.is_active() {
+                    view.render_bar();
+                }
+            }
+            gtk::glib::ControlFlow::Continue
+        });
+        let weak = Rc::downgrade(&feed);
+        gtk::glib::timeout_add_seconds_local(BAR_REFRESH_SECONDS, move || {
+            let Some(feed) = weak.upgrade() else {
+                return gtk::glib::ControlFlow::Break;
+            };
+            // Team routing needs core usage even when the bar is hidden.
+            if feed.views().iter().any(|view| view.show_bar.is_active()) {
+                feed.refresh(RefreshMode::Periodic);
+            } else if !feed.team_workspaces.borrow().is_empty() {
+                feed.refresh(RefreshMode::CoreRetry);
+            }
+            gtk::glib::ControlFlow::Continue
+        });
+        feed.refresh(RefreshMode::Cached);
+        feed
+    }
+
+    fn views(&self) -> Vec<Rc<UsagePopover>> {
+        self.views
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
+    fn refresh(&self, mode: RefreshMode) {
+        let started = if mode == RefreshMode::Cached {
+            self.state.borrow_mut().begin_refresh(Utc::now())
+        } else {
+            self.state.borrow_mut().begin_forced_refresh()
+        };
+        if started {
+            request_refresh(&self.state, mode, &self.handle, &self.tx);
+            for view in self.views() {
+                set_refresh_controls(
+                    &view.refresh_button,
+                    &view.spinner,
+                    self.state.borrow().refreshing,
+                );
+            }
+        }
+    }
+}
+
+impl Drop for UsagePopover {
+    fn drop(&mut self) {
+        self.feed
+            .views
+            .borrow_mut()
+            .retain(|view| view.strong_count() != 0);
+    }
+}
+
 impl UsagePopover {
-    pub(crate) fn new(tokio_handle: Option<tokio::runtime::Handle>) -> Self {
+    pub(crate) fn new(tokio_handle: Option<tokio::runtime::Handle>) -> Rc<Self> {
+        Self::with_feed(UsageFeed::new(tokio_handle), false, UsageBarPins::default())
+    }
+
+    pub(crate) fn sibling(&self) -> Rc<Self> {
+        Self::with_feed(
+            self.feed.clone(),
+            self.show_bar.is_active(),
+            self.bar.pins(),
+        )
+    }
+
+    fn with_feed(feed: Rc<UsageFeed>, enabled: bool, bar_pins: UsageBarPins) -> Rc<Self> {
         let button = gtk::MenuButton::new();
         button.set_icon_name("utilities-system-monitor-symbolic");
         button.add_css_class("flat");
@@ -105,11 +246,8 @@ impl UsagePopover {
         popover.set_position(gtk::PositionType::Top);
         popover.set_halign(gtk::Align::Start);
 
-        let state = Rc::new(RefCell::new(UsagePanelState::default()));
         let bar = Rc::new(super::usage_bar::UsageBar::new());
-        // Set while a manual (refresh-button) refresh is in flight so its
-        // result render does not replay the bar animation.
-        let manual_refresh = Rc::new(Cell::new(false));
+        bar.set_pins(bar_pins);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
         root.set_margin_top(12);
@@ -126,6 +264,7 @@ impl UsagePopover {
         header.append(&title);
 
         let show_bar = gtk::ToggleButton::new();
+        show_bar.set_active(enabled);
         show_bar.set_icon_name("view-bottom-pane-symbolic");
         show_bar.add_css_class("flat");
         show_bar.set_focus_on_click(false);
@@ -135,7 +274,7 @@ impl UsagePopover {
         header.append(&show_bar);
         let cards = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let pins = Rc::new(PinControls {
-            state: state.clone(),
+            state: feed.state.clone(),
             bar: bar.clone(),
             show_bar: show_bar.downgrade(),
             changed: RefCell::new(None),
@@ -163,196 +302,7 @@ impl UsagePopover {
         scroll.set_child(Some(&cards));
         root.append(&scroll);
         popover.set_child(Some(&root));
-        render_usage(
-            &cards,
-            &refresh_button,
-            &spinner,
-            &state.borrow(),
-            false,
-            &pins,
-        );
-
-        let (result_tx, result_rx) = async_channel::bounded(4);
-        let bar_weak = Rc::downgrade(&bar);
-        let show_bar_weak = show_bar.downgrade();
-        let state_for_results = state.clone();
-        let manual_for_results = manual_refresh.clone();
-        let popover_weak = popover.downgrade();
-        let cards_weak = cards.downgrade();
-        let refresh_weak = refresh_button.downgrade();
-        let spinner_weak = spinner.downgrade();
-        let handle_for_retry = tokio_handle.clone();
-        let tx_for_retry = result_tx.clone();
-        let pins_for_results = Rc::downgrade(&pins);
-        gtk::glib::MainContext::default().spawn_local(async move {
-            let mut attempt = 0;
-            while let Ok(event) = result_rx.recv().await {
-                let finished = matches!(&event, RefreshEvent::Finished);
-                {
-                    let mut state = state_for_results.borrow_mut();
-                    match event {
-                        RefreshEvent::Core(refreshes) => {
-                            for refresh in refreshes {
-                                state.apply(refresh);
-                            }
-                        }
-                        RefreshEvent::Provider(refresh) => state.apply(refresh),
-                        RefreshEvent::Finished => state.finish_refresh(Utc::now()),
-                    }
-                }
-                if let (Some(bar), Some(toggle)) = (bar_weak.upgrade(), show_bar_weak.upgrade()) {
-                    bar.render(&state_for_results.borrow(), toggle.is_active());
-                }
-                // A failed fetch leaves the last known values on screen, so
-                // retry it without waiting out the periodic refresh.
-                if finished {
-                    let failed = {
-                        let state = state_for_results.borrow();
-                        state.claude.limits_error.is_some() || state.codex.limits_error.is_some()
-                    };
-                    let (delay, next_attempt) = next_retry(failed, attempt);
-                    attempt = next_attempt;
-                    if let Some(delay) = delay {
-                        let state = state_for_results.clone();
-                        let handle = handle_for_retry.clone();
-                        let result_tx = tx_for_retry.clone();
-                        gtk::glib::timeout_add_seconds_local_once(delay, move || {
-                            request_refresh(&state, RefreshMode::CoreRetry, &handle, &result_tx);
-                        });
-                    }
-                }
-                let animate = finished && !manual_for_results.replace(false);
-                let Some(popover) = popover_weak.upgrade() else {
-                    break;
-                };
-                if popover.is_visible() {
-                    let (Some(cards), Some(refresh), Some(spinner), Some(pins)) = (
-                        cards_weak.upgrade(),
-                        refresh_weak.upgrade(),
-                        spinner_weak.upgrade(),
-                        pins_for_results.upgrade(),
-                    ) else {
-                        break;
-                    };
-                    render_usage(
-                        &cards,
-                        &refresh,
-                        &spinner,
-                        &state_for_results.borrow(),
-                        animate,
-                        &pins,
-                    );
-                }
-            }
-        });
-
-        let state_for_show = state.clone();
-        let result_tx_for_show = result_tx.clone();
-        let handle_for_show = tokio_handle.clone();
-        let cards_for_show = cards.clone();
-        let refresh_for_show = refresh_button.clone();
-        let spinner_for_show = spinner.clone();
-        let pins_for_show = pins.clone();
-        popover.connect_show(move |_| {
-            request_refresh(
-                &state_for_show,
-                RefreshMode::Cached,
-                &handle_for_show,
-                &result_tx_for_show,
-            );
-            render_usage(
-                &cards_for_show,
-                &refresh_for_show,
-                &spinner_for_show,
-                &state_for_show.borrow(),
-                true,
-                &pins_for_show,
-            );
-        });
-
-        let state_for_refresh = state.clone();
-        let manual_for_refresh = manual_refresh.clone();
-        let result_tx_for_refresh = result_tx.clone();
-        let handle_for_refresh = tokio_handle.clone();
-        let cards_for_refresh = cards.clone();
-        let spinner_for_refresh = spinner.clone();
-        let pins_for_refresh = pins.clone();
-        refresh_button.connect_clicked(move |button| {
-            manual_for_refresh.set(true);
-            request_refresh(
-                &state_for_refresh,
-                RefreshMode::Manual,
-                &handle_for_refresh,
-                &result_tx_for_refresh,
-            );
-            render_usage(
-                &cards_for_refresh,
-                button,
-                &spinner_for_refresh,
-                &state_for_refresh.borrow(),
-                false,
-                &pins_for_refresh,
-            );
-        });
-
-        // Warm the cache before the first open; the on-show throttle prevents a duplicate fetch.
-        request_refresh(&state, RefreshMode::Cached, &tokio_handle, &result_tx);
-
-        let state_for_toggle = state.clone();
-        let bar_for_toggle = bar.clone();
-        let handle_for_toggle = tokio_handle.clone();
-        let tx_for_toggle = result_tx.clone();
-        show_bar.connect_toggled(move |toggle| {
-            if toggle.is_active() {
-                request_refresh(
-                    &state_for_toggle,
-                    RefreshMode::Cached,
-                    &handle_for_toggle,
-                    &tx_for_toggle,
-                );
-            }
-            bar_for_toggle.render(&state_for_toggle.borrow(), toggle.is_active());
-        });
-
-        let countdown_toggle = show_bar.downgrade();
-        let countdown_bar = Rc::downgrade(&bar);
-        let countdown_state = state.clone();
-        gtk::glib::timeout_add_seconds_local(15, move || {
-            let (Some(toggle), Some(bar)) = (countdown_toggle.upgrade(), countdown_bar.upgrade())
-            else {
-                return gtk::glib::ControlFlow::Break;
-            };
-            if bar.root.is_mapped() && toggle.is_active() {
-                bar.render(&countdown_state.borrow(), true);
-            }
-            gtk::glib::ControlFlow::Continue
-        });
-
-        let toggle_weak = show_bar.downgrade();
-        let bar_weak = Rc::downgrade(&bar);
-        let team_workspaces = Rc::new(RefCell::new(HashSet::new()));
-        let teams_for_refresh = team_workspaces.clone();
-        gtk::glib::timeout_add_seconds_local(BAR_REFRESH_SECONDS, move || {
-            let (Some(toggle), Some(bar)) = (toggle_weak.upgrade(), bar_weak.upgrade()) else {
-                return gtk::glib::ControlFlow::Break;
-            };
-            // Team routing consumes usage observations even when the bar is hidden.
-            if toggle.is_active() || !teams_for_refresh.borrow().is_empty() {
-                // The periodic refresh must not be postponed by the popover
-                // cache throttle; the in-flight guard still prevents overlap.
-                let mode = if toggle.is_active() {
-                    RefreshMode::Periodic
-                } else {
-                    RefreshMode::CoreRetry
-                };
-                request_refresh(&state, mode, &tokio_handle, &result_tx);
-                // Render retained values while the refresh is in flight.
-                bar.render(&state.borrow(), toggle.is_active());
-            }
-            gtk::glib::ControlFlow::Continue
-        });
-
-        Self {
+        let view = Rc::new(Self {
             button,
             show_bar,
             bar,
@@ -360,12 +310,67 @@ impl UsagePopover {
             cards,
             refresh_button,
             spinner,
-            team_workspaces,
+            feed,
+            manual_refresh: Cell::new(false),
+        });
+        view.render(false);
+        view.render_bar();
+        view.feed.views.borrow_mut().push(Rc::downgrade(&view));
+        let weak = Rc::downgrade(&view);
+        popover.connect_show(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.feed.refresh(RefreshMode::Cached);
+                view.render(true);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.refresh_button.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.manual_refresh.set(true);
+                view.feed.refresh(RefreshMode::Manual);
+                view.render(false);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.show_bar.connect_toggled(move |toggle| {
+            if let Some(view) = weak.upgrade() {
+                if toggle.is_active() {
+                    view.feed.refresh(RefreshMode::Cached);
+                }
+                view.render_bar();
+            }
+        });
+        view
+    }
+
+    fn render_bar(&self) {
+        self.bar
+            .render(&self.feed.state.borrow(), self.show_bar.is_active());
+    }
+
+    fn render(&self, animate: bool) {
+        render_usage(
+            &self.cards,
+            &self.refresh_button,
+            &self.spinner,
+            &self.feed.state.borrow(),
+            animate,
+            &self.pins,
+        );
+    }
+
+    fn render_if_visible(&self, animate: bool) {
+        if self
+            .button
+            .popover()
+            .is_some_and(|popover| popover.is_visible())
+        {
+            self.render(animate);
         }
     }
 
     pub(crate) fn set_team_workspace(&self, id: WorkspaceId, team: bool) {
-        let mut workspaces = self.team_workspaces.borrow_mut();
+        let mut workspaces = self.feed.team_workspaces.borrow_mut();
         if team {
             workspaces.insert(id);
         } else {
@@ -374,7 +379,9 @@ impl UsagePopover {
     }
 
     pub(crate) fn set_bar_enabled(&self, enabled: bool) {
-        self.show_bar.set_active(enabled);
+        for view in self.feed.views() {
+            view.show_bar.set_active(enabled);
+        }
     }
 
     pub(crate) fn connect_bar_clicked(&self, callback: impl Fn(bool) + 'static) {
@@ -383,25 +390,12 @@ impl UsagePopover {
     }
 
     pub(crate) fn set_pins(&self, pins: UsageBarPins) {
-        if self.bar.pins() == pins {
-            return;
-        }
-        self.bar.set_pins(pins);
-        let state = self.pins.state.borrow();
-        self.bar.render(&state, self.show_bar.is_active());
-        if self
-            .button
-            .popover()
-            .is_some_and(|popover| popover.is_visible())
-        {
-            render_usage(
-                &self.cards,
-                &self.refresh_button,
-                &self.spinner,
-                &state,
-                false,
-                &self.pins,
-            );
+        for view in self.feed.views() {
+            if view.bar.pins() != pins {
+                view.bar.set_pins(pins.clone());
+                view.render_bar();
+                view.render_if_visible(false);
+            }
         }
     }
 
@@ -434,15 +428,6 @@ fn request_refresh(
     tokio_handle: &Option<tokio::runtime::Handle>,
     result_tx: &async_channel::Sender<RefreshEvent>,
 ) {
-    let started = if mode == RefreshMode::Cached {
-        state.borrow_mut().begin_refresh(Utc::now())
-    } else {
-        state.borrow_mut().begin_forced_refresh()
-    };
-    if !started {
-        return;
-    }
-
     let Some(handle) = tokio_handle.clone() else {
         apply_local_failure(
             state,
@@ -930,11 +915,11 @@ pub(crate) mod tests {
         usage.set_team_workspace(first, true);
         usage.set_team_workspace(first, true);
         usage.set_team_workspace(second, true);
-        assert_eq!(usage.team_workspaces.borrow().len(), 2);
+        assert_eq!(usage.feed.team_workspaces.borrow().len(), 2);
         usage.set_team_workspace(first, false);
-        assert!(!usage.team_workspaces.borrow().is_empty());
+        assert!(!usage.feed.team_workspaces.borrow().is_empty());
         usage.set_team_workspace(second, false);
-        assert!(usage.team_workspaces.borrow().is_empty());
+        assert!(usage.feed.team_workspaces.borrow().is_empty());
         assert!(!usage.show_bar.is_active());
         assert!(!usage.bar.root.is_visible());
     }
@@ -1119,6 +1104,8 @@ pub(crate) mod tests {
     #[cfg_attr(not(target_os = "macos"), gtk::test)]
     pub(crate) fn dropping_usage_popover_releases_refresh_widgets() {
         let usage = UsagePopover::new(None);
+        let state = Rc::downgrade(&usage.feed.state);
+        let feed = Rc::downgrade(&usage.feed);
         let bar_weak = usage.bar.root.downgrade();
         let refresh_weak = {
             let popover = usage.button().popover().unwrap();
@@ -1137,6 +1124,8 @@ pub(crate) mod tests {
             }
         }
 
+        assert!(feed.upgrade().is_none());
+        assert!(state.upgrade().is_none());
         assert!(
             refresh_weak.upgrade().is_none(),
             "the refresh receiver must not retain the widget graph"
@@ -1144,6 +1133,39 @@ pub(crate) mod tests {
         assert!(
             bar_weak.upgrade().is_none(),
             "pin callbacks must not retain the usage bar"
+        );
+    }
+
+    #[cfg_attr(not(target_os = "macos"), gtk::test)]
+    pub(crate) async fn detached_usage_shares_refresh_until_the_last_view_closes() {
+        let main = UsagePopover::new(None);
+        let state = Rc::downgrade(&main.feed.state);
+        *main.feed.state.borrow_mut() = UsagePanelState::default();
+        assert!(main.feed.state.borrow_mut().begin_forced_refresh());
+        let detached = main.sibling();
+        assert_ne!(main.button, detached.button);
+        assert!(Rc::ptr_eq(&main.feed, &detached.feed));
+        assert!(detached.spinner.is_spinning());
+        detached.feed.refresh(RefreshMode::Manual);
+        assert!(main.feed.state.borrow().refreshing);
+        drop(detached);
+        assert_eq!(main.feed.views.borrow().len(), 1);
+
+        main.feed.tx.try_send(RefreshEvent::Finished).unwrap();
+        gtk::glib::future_with_timeout(std::time::Duration::from_secs(3), async {
+            while main.feed.state.borrow().refreshing {
+                gtk::glib::timeout_future(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!main.spinner.is_spinning());
+        let tx = main.feed.tx.downgrade();
+        drop(main);
+        assert!(state.upgrade().is_none());
+        assert!(
+            tx.upgrade().is_none(),
+            "the waiting receiver must not own a sender"
         );
     }
 

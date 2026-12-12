@@ -205,7 +205,7 @@ pub(crate) fn install_actions_for_window(
     let focused = controller.focused_pane.clone();
     let registry = controller.pane_registry();
     let clipboard_toast = controller.clipboard_toast();
-    let usage_button = controller.usage_button();
+    let usage_button = controller.usage_button(window);
     #[cfg(target_os = "linux")]
     install_linux_editor_key_capture(window, focused.clone(), registry.clone());
     #[cfg(target_os = "macos")]

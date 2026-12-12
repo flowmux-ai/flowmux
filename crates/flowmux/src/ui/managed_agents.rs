@@ -505,6 +505,7 @@ mod tests {
             crate::notifications::NotificationStore::new(),
             crate::activity::ActivityStore::new(),
             None,
+            crate::ui::usage_popover::UsagePopover::new(None),
             false,
         );
         sidebar.refresh_activity_panel(&[], None, |_| None);

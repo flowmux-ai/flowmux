@@ -816,6 +816,7 @@ impl WindowController {
             std::ops::Deref::deref(&self.notifications).clone(),
             self.activities.clone(),
             self.notifications.tokio_handle(),
+            self.sidebar.usage.sibling(),
             self.options.borrow().agent_bar_mode,
         );
         sidebar.share_tab_drag_drop_state(&self.sidebar);
@@ -1466,6 +1467,15 @@ pub(super) mod tests {
         );
         assert_eq!(c.pane_registry.borrow().terminals.len(), 2);
         wait_for("detached terminal mapped", || terminal.widget.is_mapped()).await;
+        {
+            let usage = c.workspace_sidebar(detached_ws).usage_button();
+            let action = window.lookup_action("toggle-usage-popover").unwrap();
+            action.activate(None);
+            wait_for("detached usage popover", || usage.is_active()).await;
+            assert!(!c.sidebar.usage_button().is_active());
+            action.activate(None);
+            assert!(!usage.is_active());
+        }
         assert_eq!(terminal.pid.get(), Some(pid));
         assert_eq!(
             terminal

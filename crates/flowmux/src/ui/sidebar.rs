@@ -170,7 +170,7 @@ pub struct Sidebar {
     agent_sort_mode: Rc<Cell<AgentSortMode>>,
     agent_sort_button: gtk::Button,
     usage_button: gtk::MenuButton,
-    pub(crate) usage: UsagePopover,
+    pub(crate) usage: Rc<UsagePopover>,
     notifications: NotificationStore,
     activities: ActivityStore,
     attentions: Rc<RefCell<HashSet<WorkspaceId>>>,
@@ -205,6 +205,7 @@ impl Sidebar {
         notifications: NotificationStore,
         activities: ActivityStore,
         tokio_handle: Option<tokio::runtime::Handle>,
+        usage: Rc<UsagePopover>,
         agent_bar_mode: bool,
     ) -> Self
     where
@@ -400,7 +401,6 @@ impl Sidebar {
         });
         footer_actions.append(&flow_button);
 
-        let usage = UsagePopover::new(tokio_handle.clone());
         let usage_bridge = bridge.clone();
         usage.connect_bar_clicked(move |enabled| {
             usage_bridge.send_from_ui(GtkCommand::SetUsageBarEnabled { enabled });
@@ -1489,6 +1489,7 @@ pub(crate) fn check_workspace_row_status_ticks() {
         NotificationStore::new(),
         ActivityStore::new(),
         None,
+        UsagePopover::new(None),
         false,
     );
     let ws = Workspace {
@@ -2978,6 +2979,7 @@ mod tests {
             NotificationStore::new(),
             ActivityStore::new(),
             None,
+            UsagePopover::new(None),
             false,
         );
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -3145,6 +3147,7 @@ mod tests {
             NotificationStore::new(),
             ActivityStore::new(),
             None,
+            UsagePopover::new(None),
             false,
         );
         let mut queued = 0;
@@ -3187,6 +3190,7 @@ mod tests {
             NotificationStore::new(),
             ActivityStore::new(),
             None,
+            UsagePopover::new(None),
             false,
         );
         let mut refresh_count = 0;
@@ -3420,6 +3424,7 @@ mod tests {
             NotificationStore::new(),
             store.clone(),
             None,
+            UsagePopover::new(None),
             false,
         );
         let window = gtk::Window::new();
@@ -3993,6 +3998,7 @@ mod tests {
             NotificationStore::new(),
             ActivityStore::new(),
             None,
+            UsagePopover::new(None),
             false,
         );
         let mut ws = ws_with_active_terminal_cwd(Some(PathBuf::from("/tmp/worktree")));
@@ -4084,6 +4090,7 @@ mod tests {
             NotificationStore::new(),
             ActivityStore::new(),
             None,
+            UsagePopover::new(None),
             false,
         );
         let footer = descendant_widgets(&sidebar.root)
@@ -4234,6 +4241,7 @@ mod tests {
             NotificationStore::new(),
             ActivityStore::new(),
             None,
+            UsagePopover::new(None),
             false,
         );
         let titles = sidebar.workspace_titles();
@@ -4302,6 +4310,7 @@ mod tests {
             NotificationStore::new(),
             ActivityStore::new(),
             None,
+            UsagePopover::new(None),
             false,
         );
         let ids: Vec<WorkspaceId> = (0..24)
@@ -4383,6 +4392,7 @@ mod tests {
             NotificationStore::new(),
             ActivityStore::new(),
             None,
+            UsagePopover::new(None),
             false,
         );
 

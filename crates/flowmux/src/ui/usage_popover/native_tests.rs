@@ -64,6 +64,8 @@ pub(crate) async fn check(usage: &UsagePopover) {
     bar_tests::colliding_pins_select_one_source_and_survive_refresh();
     tests::menu_button_owns_a_wide_upward_popover();
     tests::dropping_usage_popover_releases_refresh_widgets();
+    tests::team_refresh_tracks_all_workspaces_without_enabling_the_bar();
+    tests::detached_usage_shares_refresh_until_the_last_view_closes().await;
 
     {
         let mut state = usage.pins.state.borrow_mut();
@@ -109,6 +111,7 @@ pub(crate) async fn check(usage: &UsagePopover) {
             .collect::<Vec<_>>(),
         ["22%(5h)", "35%(All 1W)", "22%(5h)", "35%(1W)"]
     );
+    let detached = usage.sibling();
     let pins = buttons(usage);
     assert_eq!(pins.len(), 4);
     assert!(pins.iter().all(|pin| pin.is_active() && pin.is_mapped()));
@@ -138,6 +141,7 @@ pub(crate) async fn check(usage: &UsagePopover) {
         "pinning must not change card text"
     );
     let saved = options::load().usage_bar_pins;
+    assert_eq!(detached.bar.pins(), saved);
     assert!(saved.codex.is_none());
     usage.button.popdown();
     wait(|| !usage.button.popover().unwrap().is_mapped()).await;
@@ -177,9 +181,11 @@ pub(crate) async fn check(usage: &UsagePopover) {
     );
     assert_eq!(labels(usage.bar.root.upcast_ref()), original_footer);
     assert_eq!(labels(usage.cards.upcast_ref()), original_text);
-    usage.set_bar_enabled(false);
+    detached.set_bar_enabled(false);
+    assert!(!detached.show_bar.is_active());
     assert!(!usage.bar.root.is_visible());
     usage.set_bar_enabled(true);
+    assert!(detached.show_bar.is_active());
     assert!(usage.bar.root.is_visible());
     usage.button.popdown();
     wait(|| !usage.button.popover().unwrap().is_mapped()).await;

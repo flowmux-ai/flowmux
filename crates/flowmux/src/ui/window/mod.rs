@@ -1826,6 +1826,7 @@ impl WindowController {
             notifications.clone(),
             activities.clone(),
             tokio_handle.clone(),
+            crate::ui::usage_popover::UsagePopover::new(tokio_handle.clone()),
             initial_options.agent_bar_mode,
         );
         sidebar
@@ -2376,8 +2377,13 @@ impl WindowController {
 
     /// AI usage menu button used by the keyboard action so the shortcut and
     /// side-panel footer button always toggle the same popover instance.
-    pub fn usage_button(&self) -> gtk::MenuButton {
-        self.sidebar.usage_button()
+    pub fn usage_button(&self, window: &adw::ApplicationWindow) -> gtk::MenuButton {
+        self.detached_workspaces
+            .borrow()
+            .values()
+            .find(|host| host.window == *window)
+            .map(|host| host.sidebar.usage_button())
+            .unwrap_or_else(|| self.sidebar.usage_button())
     }
 
     fn editors_for_surfaces(&self, surfaces: &[SurfaceId]) -> Vec<EditorPane> {
