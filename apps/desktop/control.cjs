@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Local Flowmux envelope subset. No evaluation, arbitrary input or program launch.
+// Local Flowmux protocol. Only a live terminal in the target pane can
+// service keyboard and buffer requests. Never fall back to another pane.
 const net = require('node:net'),
   fs = require('node:fs'),
   os = require('node:os'),
@@ -8,7 +9,12 @@ const { randomUUID } = require('node:crypto')
 function leaves(n) {
   return n.kind === 'leaf' ? [n] : leaves(n.first).concat(leaves(n.second))
 }
-function answer(q, layout, send, post, pages, create) {
+function parentOf(node, id) {
+  if (node.kind === 'leaf') return
+  if (node.first.id === id || node.second.id === id) return node
+  return parentOf(node.first, id) || parentOf(node.second, id)
+}
+function answer(q, layout, send, post, pages, create, terminal) {
   const spaces = layout?.spaces || [],
     panes = spaces.flatMap((w) => leaves(w.root))
   const pane = panes.find((p) => p.id === q.pane)
@@ -78,6 +84,31 @@ function answer(q, layout, send, post, pages, create) {
         pane_split_done: { new_pane: r.pane },
       }))
     }
+    case 'pane_resize': {
+      if (!pane) return fail()
+      const parent = spaces.map((w) => parentOf(w.root, pane.id)).find(Boolean)
+      if (!parent) return fail()
+      if (!Number.isFinite(q.ratio) || q.ratio <= 0 || q.ratio >= 1)
+        return { error: { code: 'invalid_argument', message: 'Invalid split ratio' } }
+      send({ op: 'ratio', pane: parent.id, ratio: q.ratio })
+      return 'ok'
+    }
+    case 'pane_read_screen':
+    case 'pane_send_keys': {
+      const id = pane?.content.active
+      if (
+        !id ||
+        !layout.pids?.[id] ||
+        !pane.content.surfaces.some((t) => t.id === id && t.kind.type === 'terminal')
+      )
+        return fail()
+      const input = q.verb === 'pane_send_keys'
+      if (input && typeof q.keys !== 'string')
+        return { error: { code: 'invalid_argument', message: 'Expected keys' } }
+      return terminal({ id, keys: input ? q.keys : undefined }, (e) =>
+        input ? 'ok' : { screen_contents: { text: e.text } },
+      )
+    }
     case 'workspace_focus':
       if (!spaces.some((w) => w.id === q.workspace)) return fail()
       send({ op: 'select', workspace: q.workspace })
@@ -109,14 +140,17 @@ function answer(q, layout, send, post, pages, create) {
       return { error: { code: 'unimplemented', message: 'Unsupported desktop request' } }
   }
 }
-function control(layout, send, post, pages, stableEndpoint) {
+function control(layout, send, post, pages, stableEndpoint, cliToken) {
   const win = process.platform === 'win32'
   const dir = win || stableEndpoint ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-'))
   const endpoint =
     stableEndpoint ||
     (win ? '\\\\.\\pipe\\flowmux-' + randomUUID() : path.join(dir, 'desktop.sock'))
   const pending = new Map()
-  function create(spec, encode) {
+  const create = (spec, encode) => wait(encode, (request) => send({ op: 'create', request, spec }))
+  const terminal = (spec, encode) =>
+    wait(encode, (request) => post({ terminal: { ...spec, request } }))
+  function wait(encode, dispatch) {
     if (pending.size >= 32) return { error: { code: 'busy', message: 'Too many pending requests' } }
     return new Promise((resolve) => {
       const request = randomUUID()
@@ -125,7 +159,7 @@ function control(layout, send, post, pages, stableEndpoint) {
         10000,
       )
       pending.set(request, { resolve, encode, timer })
-      send({ op: 'create', request, spec })
+      dispatch(request)
     })
   }
   function complete(event) {
@@ -152,7 +186,21 @@ function control(layout, send, post, pages, stableEndpoint) {
         try {
           const { id, kind, ...q } = JSON.parse(buffer.slice(0, end))
           if (kind !== 'request' || !Number.isSafeInteger(id)) return socket.destroy()
-          const result = await answer(q, layout(), send, post, pages, create)
+          if (
+            win &&
+            ['pane_read_screen', 'pane_send_keys'].includes(q.verb) &&
+            (!cliToken || q.token !== cliToken)
+          ) {
+            socket.end(
+              JSON.stringify({
+                id,
+                kind: 'response',
+                error: { code: 'invalid_argument', message: 'Run inside a Flowmux terminal' },
+              }) + '\n',
+            )
+            return
+          }
+          const result = await answer(q, layout(), send, post, pages, create, terminal)
           const payload = typeof result === 'string' ? { [result]: null } : result
           socket.end(JSON.stringify({ id, kind: 'response', ...payload }) + '\n')
         } catch {

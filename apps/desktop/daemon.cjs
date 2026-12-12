@@ -65,6 +65,11 @@ function profileHost(profile) {
     privateDirectory(dir)
     clearSocket(control)
   }
+  // Never give a shell the profile key used to authenticate the PTY host.
+  // Windows named pipes need a separate capability for terminal interaction.
+  const cliToken = windows
+    ? createHmac('sha256', record.key).update('terminal-cli').digest('hex')
+    : undefined
   function connect(cwd, onMessage, onExit, env) {
     let finished = false,
       ready = false,
@@ -103,6 +108,7 @@ function profileHost(profile) {
           FLOWMUX_DESKTOP_SOCKET: control,
           FLOWMUX_DESKTOP_ENDPOINT: endpoint,
           FLOWMUX_DESKTOP_SECRET: record.key,
+          FLOWMUX_DESKTOP_CLI_TOKEN: cliToken,
         },
         true,
       )
@@ -197,6 +203,6 @@ function profileHost(profile) {
       },
     }
   }
-  return { control, connect, resume }
+  return { control, connect, resume, cliToken }
 }
 module.exports = { profileHost }
