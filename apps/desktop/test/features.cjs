@@ -422,7 +422,17 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   assert.ok(await js("document.querySelector('dialog.bookmarks button').disabled"))
   await cancel()
   await count('dialog', 0)
-  const server = require('node:http').createServer((_, res) => {
+  const server = require('node:http').createServer((req, res) => {
+    if (['/sample.txt', '/partial.txt'].includes(req.url)) {
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="' + req.url.slice(1) + '"',
+        'content-length': req.url === '/sample.txt' ? 7 : 65536,
+      })
+      if (req.url === '/sample.txt') res.end('Flowmux')
+      else res.write(Buffer.alloc(24576))
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/html' })
     res.end('<title>Local Flowmux fixture</title><h1>Local page</h1><p>Local section</p>')
   })
@@ -455,9 +465,52 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     await count('.bookmark-entry', 1)
     await js("document.querySelector('.bookmark-entry').click()")
     await count('dialog', 0)
+    // Keep the native Save As dialog out of this hidden test window. Only
+    // this temporary profile's two fixed loopback responses have a test path.
+    const wc = page().webContents
+    const save = (file) => {
+      wc.session.once('will-download', (event, item, source) => {
+        if (source !== wc || item.getURL() !== url + file) return event.preventDefault()
+        item.setSavePath(path.join(root, file))
+      })
+      wc.downloadURL(url + file)
+    }
+    await click('Downloads')
+    await wait("document.querySelector('.download-list')?.innerText.includes('No downloads yet')")
+    await cancel()
+    await count('dialog', 0)
+    save('sample.txt')
+    await click('Downloads')
+    await wait("document.querySelector('.download-file small')?.innerText==='Complete'")
+    assert.equal(fs.readFileSync(path.join(root, 'sample.txt'), 'utf8'), 'Flowmux')
+    assert.ok(await js("!document.querySelector('.download-file').disabled"))
+    save('partial.txt')
+    await count('.download-row', 2)
+    await wait("document.querySelector('.download-file progress')?.value===0.375")
+    assert.ok(
+      await js(`Array.from(document.querySelectorAll('.download-file')).every(b =>
+      b.lastElementChild.getBoundingClientRect().top >= b.firstElementChild.getBoundingClientRect().bottom)`),
+    )
+    await capture('downloads')
+    await button('Clear all')
+    await count('.download-row', 1)
+    assert.ok(fs.existsSync(path.join(root, 'sample.txt')))
+    await click('Cancel download')
+    await wait("document.querySelector('.download-file small')?.innerText==='Cancelled'")
+    await click('Remove from list')
+    await count('.download-row', 0)
+    await cancel()
+    await count('dialog', 0)
     const size = win.getSize()
     win.setSize(660, 610)
     await count('.web-pane [aria-label=Bookmarks]', 0)
+    await count('.web-pane [aria-label=Downloads]', 0)
+    await click('Browser tools')
+    await count('dialog.menu', 1)
+    await button('Downloads')
+    await count('dialog.downloads', 1)
+    await cancel()
+    await count('dialog', 0)
     await click('Browser tools')
     await count('dialog.menu', 1)
     await button('Bookmarks')

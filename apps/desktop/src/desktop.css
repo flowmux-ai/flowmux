@@ -98,15 +98,64 @@ dialog.alert .keep {
 .blank-page img {
   width: min(96px, 50vw, 50vh);
 }
+dialog.downloads::backdrop,
 dialog.bookmarks::backdrop {
   background: none;
 }
+dialog.downloads,
 dialog.bookmarks {
   position: fixed;
   margin: 0;
   padding: 8px;
   border-radius: 9px;
   width: min(350px, 94vw);
+}
+.downloads .download-list {
+  max-height: min(420px, 55vh);
+}
+dialog.downloads > .row button,
+.downloads button.download-file {
+  text-align: left;
+  padding: 7px 8px;
+  border-radius: 6px;
+}
+.downloads .download-row {
+  gap: 6px;
+  margin-top: 6px;
+}
+.downloads button.download-file {
+  display: block;
+  min-width: 0;
+  opacity: 1;
+}
+.download-file bdi,
+.download-file small,
+.download-file progress {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.download-file progress,
+.download-file small {
+  margin-top: 4px;
+  color: var(--dim);
+  height: 16px;
+}
+.download-file progress:not(:indeterminate) {
+  appearance: none;
+  background: none;
+}
+.download-file progress:not(:indeterminate)::-webkit-progress-bar {
+  margin: 5px 0;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+}
+.download-file progress:not(:indeterminate)::-webkit-progress-value {
+  background: var(--accent, #ec8657);
+  border-radius: 3px;
 }
 dialog.bookmarks > button {
   width: 100%;

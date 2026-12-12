@@ -28,7 +28,7 @@ import { SessionFlow } from './flow'
 import { Office } from './office'
 import { Agents, presence } from './agents'
 import Sidebar from './sidebar'
-import { Bookmarks } from './surfaces'
+import { Bookmarks, Downloads } from './surfaces'
 import { Popup } from './popups'
 import { Tool, Icon } from './icons'
 import '@fontsource-variable/inter'
@@ -828,6 +828,8 @@ function App({
             )
           ) : popup.kind === 'output' ? (
             <OutputSearch sources={popup.sources} jump={jump} close={() => setPopup(null)} />
+          ) : popup.kind === 'downloads' ? (
+            <Downloads {...popup.browser} />
           ) : popup.kind === 'bookmarks' ? (
             <Bookmarks {...popup.browser} close={() => setPopup(null)} />
           ) : popup.kind === 'notifications' ? (

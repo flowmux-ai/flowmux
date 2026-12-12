@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-const { WebContentsView, session } = require('electron')
+const downloads = require('./downloads.cjs')
+const { WebContentsView, session, shell } = require('electron')
 function http(input) {
   const url = new URL(input)
   if (!['http:', 'https:'].includes(url.protocol)) throw Error('Use an HTTP or HTTPS URL')
@@ -12,6 +13,7 @@ module.exports = function browsers(post, settings) {
     const tab = tabs.get(id)
     if (!tab) return
     tabs.delete(id)
+    tab.downloads.close()
     if (tab.parent && !tab.parent.isDestroyed()) tab.parent.contentView.removeChildView(tab.view)
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close()
   }
@@ -30,6 +32,14 @@ module.exports = function browsers(post, settings) {
         partitions.add(partition)
         ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false))
         ses.setPermissionCheckHandler(() => false)
+        ses.on('will-download', (event, item, source) => {
+          // Preserve Chromium's Save As prompt. Only the initiating tab owns
+          // the item, even if other browser views share this session.
+          for (const t of tabs.values()) {
+            if (t.view.webContents === source) return t.downloads.add(item)
+          }
+          event.preventDefault()
+        })
       }
       const view = new WebContentsView({
         webPreferences: {
@@ -49,7 +59,12 @@ module.exports = function browsers(post, settings) {
             ev.preventDefault()
           }
         })
-      tab = { view, parent: null, zoom: 100 }
+      tab = {
+        view,
+        parent: null,
+        zoom: 100,
+        downloads: downloads((items) => post({ browser: id, downloads: items }), shell),
+      }
       wc.on('before-input-event', (event, input) => {
         if (
           input.type !== 'keyDown' ||
@@ -107,6 +122,7 @@ module.exports = function browsers(post, settings) {
     }
     const { view } = tab,
       wc = view.webContents
+    if (q.action === 'download') return tab.downloads.act(q.command, q.download)
     if (q.action === 'bookmarks') return settings.bookmarks()
     if (q.action === 'removeBookmark') return settings.bookmarks({ url: http(q.url), remove: true })
     if (q.action === 'bookmark') {
