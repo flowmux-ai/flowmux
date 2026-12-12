@@ -359,6 +359,16 @@ fn block<'a>(
                 }
                 _ => text.set_markup(&markup),
             }
+            // At zero minimum width Pango lays out a long paragraph one glyph per
+            // line on every append. Give top-level answers a small measuring width
+            // within the chat controls' footprint. Keep a single selectable label.
+            if depth == 0
+                && !keep_line_breaks
+                && matches!(node.data().value, NodeValue::Paragraph)
+                && text.text().len() >= 4096
+            {
+                text.set_width_chars(10);
+            }
             // Images and videos follow the text they appear in.
             let media: Vec<_> = node
                 .descendants()
@@ -766,6 +776,27 @@ mod tests {
         let message = message("**First line**\nSecond line", Path::new("/"));
         let text = message.first_child().and_downcast::<gtk::Label>().unwrap();
         assert_eq!(text.label(), "<b>First line</b>\nSecond line");
+    }
+
+    #[gtk::test]
+    fn long_streamed_paragraph_wraps_and_keeps_one_selectable_linked_label() {
+        let parent = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let mut blocks = Blocks::default();
+        let prefix = "한글 and English ".repeat(350);
+        for live in [true, false] {
+            let end = if live { "partial" } else { "complete" };
+            let source = format!("{prefix}[{end}](src/lib.rs)");
+            blocks.render(&parent, &source, live, Path::new("/"));
+            let row = parent.first_child().unwrap();
+            assert!(row.next_sibling().is_none());
+            let label = row.first_child().and_downcast::<gtk::Label>().unwrap();
+            assert!(label.next_sibling().is_none());
+            assert!(label.is_selectable() && label.wraps());
+            assert_eq!(label.text().as_str(), format!("{prefix}{end}"));
+            assert!(label.label().contains("flowmux-file:src/lib.rs"));
+            assert!(label.width_chars() > 0);
+            assert!(label.measure(gtk::Orientation::Horizontal, -1).0 < 180);
+        }
     }
 
     #[gtk::test]
