@@ -413,11 +413,11 @@ async fn run(
             // A finished turn's streamed pieces join into one record per message.
             if ends {
                 let (from, began) = match state.turn_from.take() {
-                    Some(from) => (from, state.turn_sequence),
-                    None => (0, 0),
+                    Some(from) => (from, Some(state.turn_sequence)),
+                    None => (0, None),
                 };
                 match store.compact_texts(id, from) {
-                    Ok(()) => state.rewritten = began..state.sequence + 1,
+                    Ok(()) => state.rewrote_turn(began),
                     Err(error) => tracing::warn!(%error, "unable to compact the chat history"),
                 }
             }
@@ -613,6 +613,14 @@ impl Snapshot {
         }
     }
 
+    /// Marks the attachments whose loaded records joining a turn's streamed text, before its
+    /// end is pushed, may have rewritten. An attachment at the turn's first sequence loaded
+    /// none of its pieces; one made while idle lands there and reads on. Without a known
+    /// start, every attachment so far attaches again.
+    fn rewrote_turn(&mut self, began: Option<u64>) {
+        self.rewritten = began.map_or(0, |began| began + 1)..self.sequence + 1;
+    }
+
     fn push(&mut self, event: Event) {
         if self.events.len() == 256 {
             self.events.pop_front();
@@ -740,6 +748,66 @@ mod tests {
                 .await
                 .unwrap(),
             Response::Events { .. }
+        ));
+    }
+
+    /// A window that attached while the chat was idle read the whole next turn as events, so
+    /// joining that turn's text does not send it to attach again; one that attached during
+    /// the turn does.
+    #[tokio::test]
+    async fn an_attachment_made_while_idle_reads_on_after_the_turn() {
+        let chats = Chats::default();
+        let id = SurfaceId::new();
+        let (input, _receiver) = async_channel::bounded(1);
+        let snapshot = Arc::new(Mutex::new(Snapshot::default()));
+        chats.0.lock().unwrap().insert(
+            id,
+            Chat {
+                agent: "Claude".into(),
+                cwd: "/tmp".into(),
+                owner: None,
+                input,
+                snapshot: snapshot.clone(),
+            },
+        );
+        let attach = || async {
+            let Response::Attached { sequence, .. } = chats
+                .request(1, Request::Attach { id, launch: None })
+                .await
+                .unwrap()
+            else {
+                panic!("expected an attachment");
+            };
+            sequence
+        };
+        let turn = |snapshot: &Mutex<Snapshot>| {
+            let mut snapshot = snapshot.lock().unwrap();
+            let began = snapshot.sequence;
+            for _ in 0..3 {
+                snapshot.push(Event::Notice(String::new()));
+            }
+            snapshot.rewrote_turn(Some(began));
+            snapshot.push(Event::Notice(String::new()));
+        };
+        let read = |after| Request::Read { id, after };
+
+        let idle = attach().await;
+        turn(&snapshot);
+        assert!(matches!(
+            chats.request(1, read(idle)).await.unwrap(),
+            Response::Events { .. }
+        ));
+
+        snapshot.lock().unwrap().push(Event::Notice(String::new()));
+        let during = attach().await;
+        {
+            let mut snapshot = snapshot.lock().unwrap();
+            snapshot.rewrote_turn(Some(during - 1));
+            snapshot.push(Event::Notice(String::new()));
+        }
+        assert!(matches!(
+            chats.request(1, read(during)).await.unwrap(),
+            Response::Behind
         ));
     }
 
