@@ -69,6 +69,13 @@ esbuild.buildSync({
   outfile: 'dist/markdown-view.js',
 })
 const { copyFileSync, cpSync } = require('node:fs')
+for (const [name, manifest] of require('./skills.cjs').files) {
+  for (const relative of manifest) {
+    const file = name + '/' + relative
+    fs.mkdirSync(require('node:path').dirname('dist/skills/' + file), { recursive: true })
+    copyFileSync('../../.agents/skills/' + file, 'dist/skills/' + file)
+  }
+}
 copyFileSync('../../resources/icons/flowmux.svg', 'dist/flowmux.svg')
 cpSync('office', 'dist/office', { recursive: true })
 // Keep the existing Monaco and Markdown bundle off the startup path.

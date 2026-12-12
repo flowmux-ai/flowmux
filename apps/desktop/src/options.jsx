@@ -150,6 +150,7 @@ function SystemSettings({ section }) {
   const [version, setVersion] = useState(''),
     [latest, setLatest] = useState(''),
     [skills, setSkills] = useState([]),
+    [notice, setNotice] = useState(''),
     [error, fail] = useState(''),
     [busy, check] = useState(false)
   async function query(op, update) {
@@ -165,6 +166,21 @@ function SystemSettings({ section }) {
     }
   }
   const scan = () => query('skills', setSkills)
+  async function manage(name, agent, action) {
+    check(true)
+    fail('')
+    setNotice('')
+    try {
+      const paths = await window.flowmux.service({ op: 'manageSkill', name, agent, action })
+      const message = action === 'remove' ? 'Removed' : 'Installed'
+      setNotice(message + ' · ' + agent + (paths.length ? ' · Backup: ' + paths.join(', ') : ''))
+      setSkills(await window.flowmux.service({ op: 'skills' }))
+    } catch (e) {
+      fail(e.message)
+    } finally {
+      check(false)
+    }
+  }
   React.useEffect(() => {
     if (section === 'Skills') scan()
     else query('version', setVersion)
@@ -187,20 +203,60 @@ function SystemSettings({ section }) {
         </>
       ) : (
         <>
-          {skills.map(({ name, targets }) => (
-            <div className="skill" key={name}>
+          <p>
+            Choose a skill, then install it for the agents you use. Updates and removal preserve
+            modified files in backups.
+          </p>
+          {skills.map(({ name, rows, preview }) => (
+            <div className="skill" key={name} data-skill={name}>
               <strong>{name === 'flowmux-browser' ? 'Flowmux CLI' : 'Flowmux Team'}</strong>
-              <p>
-                {name} · {targets.join(', ') || 'Not found in default skill folders'}
-              </p>
+              <details>
+                <summary>View skill instructions</summary>
+                <pre>{preview}</pre>
+              </details>
+              {rows.map(({ agent, status, dir, installed, error }) => (
+                <div className="row skill-agent" key={agent} data-agent={agent}>
+                  <div className="grow" title={dir}>
+                    {agent}
+                    <small>
+                      {error ||
+                        (status === 'Install'
+                          ? 'Not installed'
+                          : status === 'Update'
+                            ? 'Different or older version · Update keeps a backup'
+                            : 'Up to date')}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy || !!error}
+                    onClick={() =>
+                      status === 'Up to date' ? scan() : manage(name, agent, 'install')
+                    }
+                  >
+                    {status}
+                  </button>
+                  {installed && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => manage(name, agent, 'remove')}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              ))}
             </div>
           ))}
-          <p>
-            Checks default user folders only. Manage installations and hooks with the native CLI.
-          </p>
           <button type="button" disabled={busy} onClick={scan}>
-            Refresh
+            Refresh status
           </button>
+          {notice && (
+            <p role="status" style={{ overflowWrap: 'anywhere' }}>
+              {notice}
+            </p>
+          )}
         </>
       )}
       {error && <p className="warning">{error}</p>}
