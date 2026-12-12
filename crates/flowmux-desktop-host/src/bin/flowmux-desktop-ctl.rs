@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CLI for the desktop named pipe. Unix builds continue using flowmuxctl.
+// Use the original CLI's key names and escape sequences.
+#[path = "../../../flowmux-cli/src/keys.rs"]
+mod keys;
 use anyhow::{ensure, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -20,7 +23,28 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     Ping,
+    #[command(alias = "list-panes")]
     Tree,
+    #[command(alias = "capture-pane")]
+    ReadScreen {
+        #[arg(env = "FLOWMUX_PANE_ID")]
+        pane: String,
+    },
+    SendKeys {
+        pane: String,
+        #[arg(allow_hyphen_values = true)]
+        keys: String,
+    },
+    SendKey {
+        key: String,
+        #[arg(long, env = "FLOWMUX_PANE_ID")]
+        pane: String,
+    },
+    ResizePane {
+        pane: String,
+        #[arg(long)]
+        ratio: f32,
+    },
     #[command(subcommand)]
     Workspace(Workspace),
     NewTab {
@@ -36,7 +60,9 @@ enum Action {
         #[arg(long)]
         down: bool,
     },
+    #[command(alias = "select-pane")]
     FocusPane {
+        #[arg(env = "FLOWMUX_PANE_ID")]
         pane: String,
     },
     FocusTab {
@@ -93,6 +119,18 @@ fn request(action: Action) -> Result<Value> {
     let mut q = match action {
         Ping => json!({"verb":"ping"}),
         Tree => json!({"verb":"workspace_tree"}),
+        ReadScreen { pane } => json!({"verb":"pane_read_screen","pane":key(&pane)}),
+        SendKeys { pane, keys } => json!({"verb":"pane_send_keys","pane":key(&pane),"keys":keys}),
+        SendKey { pane, key: button } => {
+            json!({"verb":"pane_send_keys","pane":key(&pane),"keys":keys::named_key_to_bytes(&button)?})
+        }
+        ResizePane { pane, ratio } => {
+            ensure!(
+                ratio.is_finite() && ratio > 0.0 && ratio < 1.0,
+                "Expected a ratio between zero and one"
+            );
+            json!({"verb":"pane_resize","pane":key(&pane),"ratio":ratio})
+        }
         Workspace(w) => match w {
             self::Workspace::Ls => json!({"verb":"workspace_list"}),
             self::Workspace::Current => json!({"verb":"workspace_current"}),
@@ -135,6 +173,14 @@ fn request(action: Action) -> Result<Value> {
             json!({"verb":format!("browser_{}",name.get_name()),"pane":key(&pane),"url":url})
         }
     };
+    #[cfg(windows)]
+    if matches!(
+        q["verb"].as_str(),
+        Some("pane_read_screen" | "pane_send_keys")
+    ) {
+        q["token"] =
+            json!(std::env::var("FLOWMUX_CLI_TOKEN").context("Run inside a Flowmux terminal")?);
+    }
     q["kind"] = json!("request");
     q["id"] = json!(1);
     Ok(q)
@@ -177,6 +223,10 @@ fn main() -> Result<()> {
     obj.remove("id");
     obj.remove("kind");
     if !args.json {
+        if let Some(text) = result["screen_contents"]["text"].as_str() {
+            print!("{text}");
+            return Ok(());
+        }
         if let Some(value) = result["workspace_current"]["id"]
             .as_str()
             .or_else(|| result["browser_result"]["value"].as_str())

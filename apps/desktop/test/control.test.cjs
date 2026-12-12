@@ -37,6 +37,28 @@ test('IPC resolves only live targets', () => {
   assert.equal(answer({ verb: 'surface_focus', surface: tab, pane }, layout, send), 'ok')
   assert.deepEqual(sent, [{ op: 'selectTab', pane, id: tab }])
 })
+test('Screen reads and input resolve only the active live terminal, never a sibling', () => {
+  const state = structuredClone(layout)
+  state.pids = { [tab]: 42 }
+  const q = { verb: 'pane_read_screen', pane }
+  const invoke = (req) =>
+    answer(req, state, null, null, null, null, (spec, encode) => {
+      assert.equal(spec.id, tab)
+      if (req.verb === 'pane_send_keys') assert.equal(spec.keys, 'test')
+      return encode({ text: '한글\n' })
+    })
+  assert.deepEqual(invoke(q), { screen_contents: { text: '한글\n' } })
+  assert.equal(invoke({ ...q, verb: 'pane_send_keys', keys: 'test' }), 'ok')
+  assert.ok(invoke({ ...q, pane: randomUUID() }).error)
+  assert.ok(invoke({ ...q, verb: 'pane_send_keys', keys: {} }).error)
+  const content = state.spaces[0].root.content
+  content.active = randomUUID()
+  content.surfaces.push({ id: content.active, kind: { type: 'browser' } })
+  assert.ok(invoke(q).error)
+  content.active = tab
+  delete state.pids[tab]
+  assert.ok(invoke(q).error)
+})
 test('Existing Flowmux CLI reads preview IPC', { skip: !cli }, async (t) => {
   const ctl = control(
     () => layout,
@@ -127,7 +149,10 @@ test(
     const split = (await call(['split', 'pane:' + created.pane, '--right'])).pane_split_done
     assert.equal(state.spaces.find((s) => s.id === ws).focus, split.new_pane)
     assert.equal(state.current, current)
-    await call(['focus-pane', 'pane:' + created.pane])
+    await call(['resize-pane', 'pane:' + created.pane, '--ratio', '0.61'])
+    await until(() => Math.abs(state.spaces.find((s) => s.id === ws).root.ratio - 0.61) < 0.001)
+    await assert.rejects(call(['resize-pane', 'pane:' + created.pane, '--ratio', '1.5']))
+    await call(['select-pane', 'pane:' + created.pane])
     await until(() => state.spaces.find((s) => s.id === ws).focus === created.pane)
     assert.equal(state.current, current)
     await assert.rejects(

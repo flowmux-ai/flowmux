@@ -121,8 +121,11 @@ module.exports = async (win, paths, post, state) => {
   await capture('background-resume')
   await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
   await count('dialog', 0)
-  if (process.platform === 'win32') {
-    const cli = require('node:path').resolve(__dirname, '../bin/cli/flowmux.exe')
+  const windows = process.platform === 'win32'
+  if (windows || process.env.FLOWMUX_TEST_CLI) {
+    const cli =
+      process.env.FLOWMUX_TEST_CLI ||
+      require('node:path').resolve(__dirname, '../bin/cli/flowmux.exe')
     const cmd = async (...args) =>
       JSON.parse(
         (
@@ -147,7 +150,42 @@ module.exports = async (win, paths, post, state) => {
     await count('.xterm', 2)
     assert.equal(state().spaces[0].focus, split.new_pane)
     assert.equal(state().pids[first], pid)
-    console.log('PowerShell CLI reconnected, added a tab and split the active pane')
+    await cmd('resize-pane', 'pane:' + split.new_pane, '--ratio', '0.62')
+    await wait("document.querySelector('.split-first').style.flexBasis.startsWith('62')")
+    if (windows)
+      await assert.rejects(cmd('read-screen', split.new_pane), /Run inside a Flowmux terminal/)
+    const target = 'pane:' + split.new_pane
+    const run = windows ? '& ' + quote(cli) : quote(cli)
+    const result = require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'screen-text.txt')
+    function quote(text) {
+      return "'" + (windows ? text.replaceAll("'", "''") : text.replaceAll("'", "'\\''")) + "'"
+    }
+    const text = windows ? "Write-Output ('CliScreen'+'Verified')" : "echo CliScreen'Verified'"
+    const output = windows ? ' | Out-File -Encoding utf8 ' + quote(result) : ' > ' + quote(result)
+    const data =
+      [
+        run + ' send-keys ' + target + ' ' + quote(text),
+        run + ' send-key Enter --pane ' + target,
+        windows ? 'Start-Sleep -Milliseconds 800' : 'sleep .8',
+        run + ' read-screen ' + target + output,
+      ].join('; ') + '\r'
+    await delay(700)
+    await command({ op: 'input', id: created.id, data })
+    const fs = require('node:fs')
+    for (let i = 0; i < 200; i++) {
+      if (fs.existsSync(result) && fs.statSync(result).size) break
+      await delay(60)
+    }
+    const plain = fs.readFileSync(result, 'utf8')
+    assert.match(plain, /CliScreenVerified/)
+    assert.ok(!plain.includes('\x1b'))
+    if (!windows)
+      assert.match((await cmd('capture-pane', target)).screen_contents.text, /CliScreenVerified/)
+    assert.equal(state().pids[first], pid)
+    await capture('cli-screen')
+    console.log(
+      'CLI refocused the existing session, split and resized a pane, sent Enter and read the live screen',
+    )
   }
   await js(
     "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
