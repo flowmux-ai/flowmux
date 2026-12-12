@@ -940,7 +940,7 @@ impl ChatPane {
         let weak = Rc::downgrade(&ui);
         ui.send.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
-                if ui.stop_mode() {
+                if ui.stop_mode(ui.has_draft()) {
                     if !ui.stopping.get() {
                         ui.stop();
                     }
@@ -1492,7 +1492,8 @@ impl ChatPane {
             decorate::apply(buffer);
             if let Some(ui) = weak.upgrade() {
                 ui.recall.borrow_mut().take();
-                ui.refresh_controls();
+                // Typing changes the send action, not agent progress or settings.
+                ui.refresh_send_button();
                 ui.update_menu();
                 let weak = Rc::downgrade(&ui);
                 let save = glib::timeout_add_local_once(
@@ -2267,6 +2268,12 @@ impl ChatUi {
             self.menu.hide();
             return;
         }
+        let buffer = self.composer.buffer();
+        let command = buffer.start_iter().char() == '/';
+        if !command && self.menu_dismissed.borrow().is_none() {
+            self.update_mention_menu();
+            return;
+        }
         let draft = self.draft();
         if self
             .menu_dismissed
@@ -2313,6 +2320,10 @@ impl ChatUi {
             }
             return;
         }
+        self.update_mention_menu();
+    }
+
+    fn update_mention_menu(&self) {
         let Some(before) = self.mention_before_caret() else {
             self.menu.hide();
             return;
@@ -3183,7 +3194,14 @@ impl ChatUi {
         self.fork
             .set_sensitive(copyable || (started && self.provider == Some(Provider::Claude)));
         self.transcript.set_rewindable(copyable && !editing);
-        let stop = self.stop_mode();
+        self.refresh_send_button();
+    }
+
+    fn refresh_send_button(&self) {
+        let ready = self.ready.get();
+        let editing = self.queue_edit.borrow().is_some();
+        let has_draft = self.has_draft();
+        let stop = self.stop_mode(has_draft);
         if stop {
             self.send.remove_css_class("suggested-action");
         } else {
@@ -3201,7 +3219,7 @@ impl ChatUi {
                 "Save queued message",
                 Some("object-select-symbolic"),
                 "Enter to save changes · Esc to cancel · Shift+Enter for a new line",
-                self.has_draft(),
+                has_draft,
             )
         } else if ready {
             // A running turn queues the message; the button still reads Send.
@@ -3210,7 +3228,7 @@ impl ChatUi {
             } else {
                 "Enter to send · Shift+Enter for a new line"
             };
-            ("Send", None, tooltip, self.has_draft())
+            ("Send", None, tooltip, has_draft)
         } else {
             (
                 "Connect",
@@ -3238,8 +3256,8 @@ impl ChatUi {
     }
 
     /// A running turn with an empty composer turns the send button into Stop.
-    fn stop_mode(&self) -> bool {
-        self.busy.get() && self.queue_edit.borrow().is_none() && !self.has_draft()
+    fn stop_mode(&self, has_draft: bool) -> bool {
+        self.busy.get() && self.queue_edit.borrow().is_none() && !has_draft
     }
 
     fn show_notice(&self, message: &str) {
@@ -4580,6 +4598,23 @@ mod tests {
             AgentActivity::Running
         );
         assert!(chat.ui.working.is_visible() && chat.ui.working.is_spinning());
+
+        let buffer = chat.ui.composer.buffer();
+        buffer.set_text("  ");
+        assert_eq!(
+            chat.ui.send.icon_name().as_deref(),
+            Some("media-playback-stop-symbolic")
+        );
+        buffer.insert_at_cursor("한글");
+        assert_eq!(chat.ui.send.label().as_deref(), Some("Send"));
+        assert!(chat.ui.send.is_sensitive());
+        buffer.set_text("");
+        assert_eq!(
+            chat.ui.send.icon_name().as_deref(),
+            Some("media-playback-stop-symbolic")
+        );
+        assert!(chat.ui.working.is_spinning());
+        assert_eq!(changed.get(), 1);
 
         chat.ui.handle(Event::Prompt(runtime::Prompt {
             id: "prompt".into(),

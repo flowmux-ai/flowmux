@@ -16,6 +16,9 @@ const LONGEST: i32 = 20_000;
 
 /// The character ranges of `draft` to mark, each with whether it is code.
 fn ranges(draft: &str) -> Vec<(usize, usize, bool)> {
+    if !draft.starts_with('/') && !draft.contains(['@', '`']) {
+        return Vec::new();
+    }
     let chars: Vec<char> = draft.chars().collect();
     let mut found = Vec::new();
     // Code first: a mention or command inside it is only text.
