@@ -39,3 +39,30 @@ fn stale_drop_keeps_the_original_and_cross_workspace_move_updates_focus() {
     assert!(layout.current.is_none());
     assert!(layout.spaces.is_empty());
 }
+
+#[test]
+fn split_drop_keeps_the_surface_and_refuses_a_stale_or_empty_target() {
+    let mut layout = Layout::default();
+    let a = layout.add(None, None).unwrap();
+    layout
+        .split_tab(a.id, a.pane, SplitDirection::Vertical)
+        .unwrap();
+    assert_eq!(layout.locate(a.id).unwrap(), (0, a.pane));
+    let b = layout.add(Some(a.pane), None).unwrap();
+    assert!(layout
+        .split_tab(b.id, PaneId::new(), SplitDirection::Vertical)
+        .is_err());
+    assert_eq!(layout.locate(b.id).unwrap(), (0, a.pane));
+    layout
+        .split_tab(b.id, a.pane, SplitDirection::Horizontal)
+        .unwrap();
+    assert_ne!(layout.locate(b.id).unwrap().1, a.pane);
+    assert_eq!(layout.spaces[0].root.active_surface_id(a.pane), Some(a.id));
+    let c = layout.add(None, None).unwrap();
+    layout
+        .split_tab(c.id, a.pane, SplitDirection::Vertical)
+        .unwrap();
+    assert_eq!(layout.spaces.len(), 1);
+    assert_eq!(layout.current, Some(a.workspace));
+    assert_eq!(layout.spaces[0].focus, layout.locate(c.id).unwrap().1);
+}

@@ -3,9 +3,15 @@ import React, { useState, useEffect, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Tree, leaves, activeTab, activate } from './panes'
 import { syncSessions, receive, focusTerminal, getSession, onNotice } from './terminal'
+import { OutputSearch } from './search'
+import { Inbox } from './notifications'
+import { Agents, presence } from './agents'
 import Sidebar from './sidebar'
 import { Popup } from './popups'
 import { Tool } from './icons'
+import '@fontsource-variable/inter'
+import '@fontsource-variable/jetbrains-mono'
+import '@fontsource-variable/noto-sans-kr'
 import './style.css'
 
 const { send, copy, platform } = window.flowmux
@@ -14,6 +20,12 @@ if (mac) document.body.className = 'mac'
 const sidebar = localStorage.getItem('sidebar')
 if (sidebar) document.documentElement.style.setProperty('--side', sidebar)
 const newWorkspace = () => send({ op: 'workspace' })
+const creationItems = [
+  ['New workspace', newWorkspace],
+  ['New SSH Workspace'],
+  ['New Agent…'],
+  ['New Team Workspace'],
+]
 const closeAll = (count) => ({
   kind: 'alert',
   title: 'Close all tabs?',
@@ -30,23 +42,55 @@ function App() {
   const [layout, setLayout] = useState(null)
   const [popup, setPopup] = useState(null)
   const [zoom, setZoom] = useState(null)
+  const [find, setFind] = useState(null)
   const [review, setReview] = useState(null)
   const [overview, setOverview] = useState(false)
+  const [signals, setSignals] = useState({})
+  const [bar, setBar] = useState(() => localStorage.getItem('agentBar') === 'true')
   const [notices, setNotices] = useState([])
   const [error, setError] = useState('')
   useEffect(() => {
-    let count = 0
-    onNotice((id, message) => setNotices((old) => [{ id, message }, ...old].slice(0, 50)))
+    let count = 0,
+      sequence = 0
+    const sources = new Map()
+    onNotice((id, message) => {
+      const source = sources.get(id)
+      if (!source) return
+      const notice = {
+        ...source,
+        id,
+        message,
+        kind: 'Information',
+        time: Date.now(),
+        uid: ++sequence,
+        read: false,
+      }
+      setNotices((old) => [notice, ...old].slice(0, 50))
+    })
     window.flowmux.start((event) => {
       if (event.bytes || event.written) return receive(event)
+      if (event.presence) return setSignals((old) => presence(old, event))
       if (event.error) return setError(event.error)
       if (event.confirmQuit) return setPopup(closeAll(count))
       count = event.spaces.length
+      sources.clear()
+      for (const w of event.spaces)
+        for (const pane of leaves(w.root))
+          for (const t of pane.content.surfaces)
+            sources.set(t.id, { workspace: w.id, source: w.name + ' / ' + t.title, title: t.title })
+      setSignals((old) =>
+        Object.keys(old).some((id) => !event.pids[id])
+          ? Object.fromEntries(Object.entries(old).filter(([id]) => event.pids[id]))
+          : old,
+      )
       syncSessions(event.pids)
       setLayout(event)
       setZoom((old) =>
         event.spaces.find((x) => x.id === event.current)?.focus === old ? old : null,
       )
+      const active = event.spaces.find((space) => space.id === event.current)
+      const focused = active && leaves(active.root).find((n) => n.id === active.focus)
+      setFind((old) => (focused?.content.active === old ? old : null))
       setReview((old) => (event.pids[old] ? old : null))
     })
   }, [])
@@ -54,7 +98,7 @@ function App() {
     if (!error || !layout) return
     const timeout = setTimeout(() => setError(''), 4500)
     return () => clearTimeout(timeout)
-  }, [error, layout])
+  }, [error, Boolean(layout)])
   useLayoutEffect(() => {
     if (!layout?.current) return
     const w = layout.spaces.find((w) => w.id === layout.current)
@@ -75,12 +119,13 @@ function App() {
     setZoom(null)
     send({ op: 'select', workspace: space.id })
   }
-  const menu = (e, items) => {
+  const menu = (e, items, kind = 'menu') => {
     e.preventDefault()
     const r = e.currentTarget.getBoundingClientRect(),
       atPointer = e.type === 'contextmenu'
     setPopup({
-      kind: 'menu',
+      kind,
+      above: atPointer ? 0 : r.top - 3,
       x: atPointer ? e.clientX : r.left,
       y: atPointer ? e.clientY : r.bottom + 3,
       items,
@@ -142,24 +187,69 @@ function App() {
   const workspaceMenu = (e, x) => {
     const first = activeTab(leaves(x.root).find((p) => p.id === x.focus))
     menu(e, [
-      ['Change tab name', () => renameWorkspace(x)],
+      ...creationItems,
+      ['Change tab name', () => renameWorkspace(x), 'separator'],
       [
         'Change color…',
         () =>
           setPopup({
             kind: 'color',
-            title: 'Change color',
+            title: 'Tab Color',
+            action: 'Select',
             value: x.color,
             accept: (color) => send({ op: 'color', workspace: x.id, color }),
           }),
       ],
-      ['Close tab', () => closeWorkspace(x)],
+      ['Close tab', () => closeWorkspace(x), 'separator'],
       ['Close all tabs', () => setPopup(closeAll(spaces.length))],
-      ...fileItems(first),
+      [...fileItems(first)[0], 'separator'],
+      fileItems(first)[1],
+    ])
+  }
+  const copySession = (t) => {
+    // A tab's layout UUID is never the native agent session ID.
+    const agent = signals[t.id]
+    if (agent?.sessionId) copy(agent.sessionId)
+    else setError(agent ? 'Session ID unavailable' : 'No agent')
+  }
+  const terminalMenu = (e, pane) => {
+    const t = activeTab(pane)
+    const term = getSession(t.id)?.term
+    if (!term) return
+    if (term.modes.mouseTrackingMode !== 'none' && !e.shiftKey) return
+    const selection = term.getSelection()
+    const actions = tools(pane)
+    menu(e, [
+      [
+        'Copy',
+        () => {
+          if (selection) copy(selection)
+        },
+      ],
+      [
+        'Paste',
+        () =>
+          requestAnimationFrame(() => {
+            if (
+              getSession(t.id)?.term === term &&
+              term.element?.isConnected &&
+              !document.querySelector('dialog[open]')
+            ) {
+              term.focus()
+              window.flowmux.paste()
+            }
+          }),
+      ],
+      ['Fork session', null, 'separator'],
+      ['View session flow'],
+      ['Split Right', actions[1][2]],
+      ['Split Down', actions[2][2]],
+      ['Copy path', () => copy(t.kind.cwd), 'separator'],
+      ['Copy session ID', () => copySession(t)],
+      ['Close Pane', () => closePane(pane), 'separator'],
     ])
   }
   const tabMenu = (e, t) => {
-    const r = e.currentTarget.getBoundingClientRect()
     const targets = spaces.flatMap((x, i) =>
       x.id === current
         ? []
@@ -178,14 +268,8 @@ function App() {
     )
     menu(e, [
       ...fileItems(t),
-      ['Copy session ID', () => copy(t.id)],
-      [
-        'Move',
-        targets.length
-          ? () => setPopup({ kind: 'menu', x: r.left, y: r.bottom, items: targets })
-          : null,
-        '›',
-      ],
+      ['Copy session ID', () => copySession(t)],
+      ['Move', targets.length ? targets : null, targets.length ? '›' : ''],
     ])
   }
   const toggleReview = (node) =>
@@ -210,46 +294,19 @@ function App() {
     setReview(null)
     activate(id)
   }
-  const notifications = (e) =>
-    menu(
-      e,
-      notices.length
-        ? notices.map((n, i) => [
-            n.message,
-            () => {
-              if (layout.pids[n.id]) jump(n.id)
-              setNotices((old) => old.filter((x) => x !== n))
-            },
-          ])
-        : [['No notifications']],
-    )
-  const search = () =>
-    setPopup({
-      kind: 'palette',
-      title: 'Search all terminals',
-      placeholder: 'Search all terminals',
-      search: (q) => {
-        const result = []
-        if (!q) return result
-        const needle = q.toLowerCase()
-        for (const { w, t } of all) {
-          const b = getSession(t.id)?.term.buffer.active
-          if (!b) continue
-          for (let i = b.length - 1; i >= 0 && result.length < 100; i--) {
-            const line = b.getLine(i)?.translateToString(true)
-            if (line?.toLowerCase().includes(needle))
-              result.push([
-                w.name + ' · ' + line,
-                () => {
-                  jump(t.id)
-                  getSession(t.id)?.term.scrollToLine(i)
-                },
-              ])
-          }
-        }
-        return result
-      },
-    })
+  const unread = notices.filter((n) => !n.read)
+  const openNotice = (n) => {
+    setNotices((old) => old.map((x) => (x.uid === n.uid ? { ...x, read: true } : x)))
+    setPopup(null)
+    if (layout.pids[n.id]) jump(n.id)
+  }
+  const notifications = (e) => menu(e, null, 'notifications')
+  const search = () => setPopup({ kind: 'output', title: 'Search all terminals', sources: all })
+  const findHere = () => {
+    if (review === tab.id) return
+    setFind(tab.id)
+    requestAnimationFrame(() => document.querySelector('.focused .find-bar input')?.select())
+  }
   const palette = () =>
     setPopup({
       kind: 'palette',
@@ -257,15 +314,44 @@ function App() {
       items: [
         ['New Team Workspace'],
         ['New SSH Workspace'],
-        ['Open browser'],
+        ['Open browser', null, 'Ctrl+Shift+B'],
         ['Rename tab', () => renameWorkspace(w)],
         ['Reload config'],
-        ['Open unread notification', notices.length ? () => jump(notices[0].id) : null],
-        ...spaces.map((x, i) => [i + 1 + '. ' + x.name, () => select(x)]),
-        ...all.map(({ t, w }) => [t.title + ' · ' + w.name, () => jump(t.id)]),
+        ['Open unread notification', unread.length ? () => openNotice(unread[0]) : null],
+        ['Workspace template: Agent + tests + browser'],
+        ...spaces.flatMap((x) => [
+          ['Workspace: ' + x.name, () => select(x)],
+          ...leaves(x.root).flatMap((n) => {
+            const name = x.name + ' / ' + activeTab(n).title
+            return [
+              ['Pane: ' + name, () => jump(n.content.active)],
+              ...n.content.surfaces.map((t) => [
+                'Tab: ' + name + ' / ' + t.title,
+                () => jump(t.id),
+              ]),
+            ]
+          }),
+        ]),
+        ['New workspace', newWorkspace, 'Ctrl+N'],
+        ['New terminal tab', tools(p)[3][2], 'Ctrl+Shift+T'],
+        ['Close tab', () => closeTab(p, tab), 'Alt+W'],
+        ['Split pane right', tools(p)[1][2], 'Ctrl+Shift+Page Up'],
+        ['Split pane down', tools(p)[2][2], 'Ctrl+Shift+Page Down'],
+        ['Toggle pane zoom', tools(p)[0][2], 'Ctrl+Alt+M'],
+        ['Copy pane path', () => copy(tab.kind.cwd), 'Ctrl+Shift+K'],
+        ['Find in terminal', findHere, 'Ctrl+Shift+F'],
+        ['Search all terminals', search, 'Ctrl+Alt+Shift+F'],
+        ['Toggle workspace overview', () => setOverview(true), 'Ctrl+Alt+K'],
+        ['Open diff review', () => toggleReview(p), 'Ctrl+Alt+E'],
       ],
     })
   const ui = {
+    agents: all.filter(({ t }) => signals[t.id]).map((x) => ({ ...x, agent: signals[x.t.id] })),
+    bar,
+    toggleBar: () => {
+      localStorage.setItem('agentBar', String(!bar))
+      setBar(!bar)
+    },
     w,
     p,
     spaces,
@@ -279,13 +365,20 @@ function App() {
     closeTab,
     select,
     renameTab,
+    terminalMenu,
     tabMenu,
     workspaceMenu,
     toggleReview,
     newWorkspace,
     search,
+    find,
+    findHere,
+    closeFind: () => setFind(null),
     notifications,
-    notices,
+    notices: unread,
+    creationItems,
+    jump,
+    quit: () => setPopup(closeAll(spaces.length)),
     leaveReview: () => setReview(null),
     overview: () => setOverview(true),
   }
@@ -305,6 +398,7 @@ function App() {
         <div className="stage">
           <Tree node={panes.find((node) => node.id === zoom) ?? w.root} ui={ui} />
         </div>
+        {bar && ui.agents.length > 0 && <Agents ui={ui} bar />}
       </main>
       {overview && (
         <div className="overview">
@@ -324,7 +418,15 @@ function App() {
           </div>
         </div>
       )}
-      {popup && <Popup key={popup.kind} model={popup} close={() => setPopup(null)} />}
+      {popup && (
+        <Popup key={popup.kind} model={popup} close={() => setPopup(null)}>
+          {popup.kind === 'output' ? (
+            <OutputSearch sources={popup.sources} jump={jump} close={() => setPopup(null)} />
+          ) : popup.kind === 'notifications' ? (
+            <Inbox items={notices} spaces={spaces} update={setNotices} open={openNotice} />
+          ) : null}
+        </Popup>
+      )}
       {error && <div role="alert">{error}</div>}
     </>
   )
@@ -350,13 +452,21 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
           r: rename,
           f: e.shiftKey ? ui.search : null,
         }[k]
+      else if (e.ctrlKey && e.shiftKey && k === 'f') run = ui.findHere
       else if (e.ctrlKey && k === 'tab')
         run = () =>
           ui.select(
             spaces[(spaces.indexOf(w) + (e.shiftKey ? -1 : 1) + spaces.length) % spaces.length],
           )
       else if (cmd && e.shiftKey) {
-        run = { p: palette, t: tools[3][2], pageup: tools[1][2], pagedown: tools[2][2] }[k]
+        run = {
+          p: palette,
+          w: ui.quit,
+          k: () => copy(tab.kind.cwd),
+          t: tools[3][2],
+          pageup: tools[1][2],
+          pagedown: tools[2][2],
+        }[k]
         if (k === 'arrowleft' || k === 'arrowright')
           run = () =>
             activate(
@@ -400,4 +510,8 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
   })
   return null
 }
-createRoot(document.getElementById('root')).render(<App />)
+// xterm measures a cell once at open. Make sure this uses the bundled font.
+Promise.allSettled([
+  document.fonts.load('14px "JetBrains Mono Variable"', 'W'),
+  document.fonts.load('13px "Inter Variable"', 'Flowmux'),
+]).then(() => createRoot(document.getElementById('root')).render(<App />))

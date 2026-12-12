@@ -7,6 +7,7 @@ import '@xterm/xterm/css/xterm.css'
 const { send } = window.flowmux
 const sessions = new Map()
 let accelerated = 0
+let webglAvailable = true
 let notify = () => {}
 export const onNotice = (fn) => {
   notify = fn
@@ -20,7 +21,7 @@ function make(id) {
     rows: 30,
     scrollback: 5000,
     fontSize: 14,
-    fontFamily: 'Consolas, Menlo, "DejaVu Sans Mono", monospace',
+    fontFamily: '"JetBrains Mono Variable","Noto Sans KR Variable",monospace',
     cursorBlink: true,
     theme: {
       background: '#282c34',
@@ -53,6 +54,15 @@ function make(id) {
   term.onData((data) => {
     pending += data
     flush()
+  })
+  let pendingTitle, latestTitle
+  term.onTitleChange((title) => {
+    latestTitle = title.slice(0, 512)
+    if (pendingTitle) return
+    pendingTitle = setTimeout(() => {
+      pendingTitle = null
+      if (sessions.has(id)) send({ op: 'titleSignal', id, title: latestTitle })
+    }, 150)
   })
   term.onBell(() => notify(id, 'Bell'))
   term.parser.registerOscHandler(9, (message) => {
@@ -131,7 +141,7 @@ export function mount(id, host, canvas) {
     accelerated--
     addon.dispose()
   }
-  if (accelerated < 4) {
+  if (webglAvailable && accelerated < 4) {
     try {
       const addon = new WebglAddon()
       term.loadAddon(addon)
@@ -139,6 +149,8 @@ export function mount(id, host, canvas) {
       accelerated++
       addon.onContextLoss(release)
     } catch {
+      // On a blocklisted GPU, keep the DOM renderer for this window.
+      webglAvailable = false
       release()
     }
   }

@@ -23,6 +23,8 @@ const actions = new Set([
   'name',
   'color',
   'move',
+  'splitTab',
+  'titleSignal',
   'reorder',
   'ratio',
   'split',

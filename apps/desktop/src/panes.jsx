@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
+import { FindBar } from './search'
 import { Icon, Tool } from './icons'
 import { mount, focusTerminal } from './terminal'
 const { send } = window.flowmux
@@ -7,12 +8,12 @@ export const leaves = (n) => (n.kind === 'leaf' ? [n] : [...leaves(n.first), ...
 export const activeTab = (p) => p.content.surfaces.find((t) => t.id === p.content.active)
 export const activate = (id) => send({ op: 'activate', id })
 export const move = (id, pane, index) => send({ op: 'move', id, pane, index })
-function Terminal({ id }) {
+function Terminal({ id, menu }) {
   const ref = useRef(null),
     map = useRef(null)
   useLayoutEffect(() => mount(id, ref.current, map.current), [id])
   return (
-    <div className="screen" ref={ref}>
+    <div className="screen" onContextMenu={menu} ref={ref}>
       <canvas width="40" ref={map} className="minimap" aria-hidden="true" />
     </div>
   )
@@ -134,16 +135,34 @@ function Split({ node, ui }) {
 export function Tree({ node, ui }) {
   return node.kind === 'leaf' ? <Pane pane={node} ui={ui} /> : <Split node={node} ui={ui} />
 }
+const compactTools = [
+  'Toggle Pane Zoom',
+  'Split Right',
+  'Split Down',
+  'Add Tab',
+  'Add Chat',
+  'Add Browser Tab',
+]
+const tabType = 'application/x-flowmux-tab'
+
+// Match GTK's three drop regions. The tab strip always reorders, even
+// when its pointer is over the right half of the pane.
+function zone(e) {
+  const r = e.currentTarget.getBoundingClientRect()
+  if (e.clientY - r.top >= r.height / 2) return 'horizontal'
+  return e.clientX - r.left >= r.width / 2 ? 'vertical' : 'tab'
+}
 function Pane({ pane: p, ui }) {
   const root = useRef(null)
   const tab = activeTab(p)
+  const focusTab = useRef(null)
   const selected = ui.w.focus === p.id
   const tools = ui.tools(p)
   const review = ui.review === tab.id
   function more(e) {
     const compact = root.current.clientWidth <= 245
     ui.menu(e, [
-      ...(compact ? tools.map(([name, icon, run]) => [name, run]) : []),
+      ...(compact ? tools.map(([, , run], i) => [compactTools[i], run]) : []),
       ['Code Review', () => ui.toggleReview(p)],
       ['Close Pane', () => ui.closePane(p)],
     ])
@@ -152,19 +171,59 @@ function Pane({ pane: p, ui }) {
     root.current
       .querySelector('.tab.is-active')
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    if (selected && !review && !ui.popup) focusTerminal(tab.id)
+    if (focusTab.current === tab.id) {
+      focusTab.current = null
+      root.current.querySelector('.tab.is-active [role=tab]')?.focus()
+      return
+    }
+    if (selected && !review && !ui.popup && ui.find !== tab.id) focusTerminal(tab.id)
   }, [selected, tab.id, review, ui.popup])
-  function drop(e, index) {
+  const [preview, setPreview] = useState(null)
+  function drag(e, at) {
+    if (!e.dataTransfer.types.includes(tabType)) return
     e.preventDefault()
     e.stopPropagation()
-    const id = e.dataTransfer.getData('application/x-flowmux-tab')
-    if (id) move(id, p.id, index)
+    e.dataTransfer.dropEffect = 'move'
+    setPreview(at)
   }
+  function insertion(e, i) {
+    const r = e.currentTarget.getBoundingClientRect()
+    return i + Number(e.clientX >= r.x + r.width / 2)
+  }
+  function drop(e, at) {
+    e.preventDefault()
+    e.stopPropagation()
+    setPreview(null)
+    const id = e.dataTransfer.getData(tabType)
+    if (!id) return
+    if (at === 'vertical' || at === 'horizontal')
+      return send({ op: 'splitTab', id, pane: p.id, direction: at })
+    const from = p.content.surfaces.findIndex((t) => t.id === id)
+    const index = typeof at === 'number' ? at : p.content.surfaces.length
+    if (from !== -1 && at === 'tab') return
+    move(id, p.id, index - Number(from >= 0 && from < index))
+  }
+  useLayoutEffect(() => {
+    if (preview === null) return
+    const reset = () => setPreview(null)
+    document.addEventListener('dragend', reset)
+    document.addEventListener('drop', reset, true)
+    return () => {
+      document.removeEventListener('dragend', reset)
+      document.removeEventListener('drop', reset, true)
+    }
+  }, [preview !== null])
   return (
     <div
       className={'pane' + (selected ? ' focused' : '')}
       ref={root}
       data-pane={p.id}
+      data-drop={typeof preview === 'string' ? preview : undefined}
+      onDragOver={(e) => drag(e, zone(e))}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setPreview(null)
+      }}
+      onDrop={(e) => drop(e, zone(e))}
       onPointerDown={(e) => {
         if (!selected && !e.target.closest('.tab')) activate(tab.id)
       }}
@@ -173,19 +232,35 @@ function Pane({ pane: p, ui }) {
         <div
           role="tablist"
           className="strip"
-          onDragOver={(e) => e.preventDefault()}
+          aria-label="Pane tabs"
+          onWheel={(e) => {
+            if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY
+          }}
+          onDragOver={(e) => drag(e, p.content.surfaces.length)}
           onDrop={(e) => drop(e, p.content.surfaces.length)}
         >
           {p.content.surfaces.map((t, i) => (
             <div
               key={t.id}
+              data-surface={t.id}
+              data-marker={
+                preview === i
+                  ? 'before'
+                  : preview === i + 1 && preview === p.content.surfaces.length
+                    ? 'after'
+                    : undefined
+              }
               className={'tab' + (t.id === tab.id ? ' is-active' : '')}
               draggable
               onDragStart={(e) => {
-                e.dataTransfer.setData('application/x-flowmux-tab', t.id)
+                e.dataTransfer.setData(tabType, t.id)
+                e.dataTransfer.setDragImage(e.currentTarget, 12, 12)
+                e.currentTarget.classList.add('dragging')
                 e.dataTransfer.effectAllowed = 'move'
               }}
-              onDrop={(e) => drop(e, i)}
+              onDragEnd={(e) => e.currentTarget.classList.remove('dragging')}
+              onDragOver={(e) => drag(e, insertion(e, i))}
+              onDrop={(e) => drop(e, insertion(e, i))}
               onContextMenu={(e) => ui.tabMenu(e, t)}
               onAuxClick={(e) => {
                 if (e.button === 1) ui.closeTab(p, t)
@@ -195,6 +270,23 @@ function Pane({ pane: p, ui }) {
                 role="tab"
                 title={t.title}
                 aria-selected={t.id === tab.id}
+                tabIndex={t.id === tab.id ? 0 : -1}
+                onKeyDown={(e) => {
+                  if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return
+                  const n = p.content.surfaces.length
+                  const dest = {
+                    ArrowLeft: (i + n - 1) % n,
+                    ArrowRight: (i + 1) % n,
+                    Home: 0,
+                    End: n - 1,
+                  }[e.key]
+                  if (dest === undefined) return
+                  e.preventDefault()
+                  if (dest !== i) {
+                    focusTab.current = p.content.surfaces[dest].id
+                    activate(focusTab.current)
+                  }
+                }}
                 onClick={() => {
                   ui.leaveReview()
                   activate(t.id)
@@ -209,6 +301,7 @@ function Pane({ pane: p, ui }) {
             </div>
           ))}
         </div>
+        {ui.zoom === p.id && <span className="zoom-badge">Zoomed</span>}
         <div className="controls">
           {tools.map(([label, icon, run]) => (
             <Tool key={label} label={label} name={icon} run={run} />
@@ -216,10 +309,12 @@ function Pane({ pane: p, ui }) {
           <Tool label="Pane actions" name="more" run={more} />
         </div>
       </div>
+      {typeof preview === 'string' && <div className="drop-zone" aria-hidden="true" />}
+      {ui.find === tab.id && !review && <FindBar key={tab.id} id={tab.id} close={ui.closeFind} />}
       {review ? (
         <Review key={tab.id} id={tab.id} back={ui.leaveReview} />
       ) : (
-        <Terminal id={tab.id} />
+        <Terminal id={tab.id} menu={(e) => ui.terminalMenu(e, p)} />
       )}
     </div>
   )

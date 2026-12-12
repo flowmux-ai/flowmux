@@ -25,7 +25,8 @@ module.exports = async (win, paths, post) => {
     const previous = new Set(paths.keys())
     const action = split && n <= 4 ? (n === 2 ? 'Split right' : 'Split down') : 'Add tab'
     const pane = split && n >= 4 ? (n === 4 ? 2 : 3) : 0
-    if (n !== 1) await js(`document.querySelectorAll('button[title="${action}"]')[${pane}].click()`)
+    if (n !== 1)
+      await js(`document.querySelectorAll('button[aria-label="${action}"]')[${pane}].click()`)
     await wait(
       async () =>
         paths.size === n &&

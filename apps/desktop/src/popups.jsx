@@ -1,16 +1,78 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-export function Popup({ model, close }) {
+import { shortcutForPlatform } from './icons'
+// Window-local palette history follows the GTK 20-entry policy.
+let recent = []
+function rank(row) {
+  const index = recent.indexOf(row[0])
+  return index === -1 ? 20 : index
+}
+// flowmux_core::WORKSPACE_PALETTE, plus the current custom colour.
+const colors = [
+  '#dc7b74',
+  '#dc9a74',
+  '#a5dc74',
+  '#82dc74',
+  '#74dc8e',
+  '#74dcba',
+  '#74d5dc',
+  '#74b1dc',
+  '#7489dc',
+  '#8e74dc',
+  '#c274dc',
+  '#dc74c8',
+  '#dc749a',
+]
+function TabColor({ value }) {
+  const [hex, setHex] = useState(value)
+  const options = [...new Set([value, ...colors])]
+  return (
+    <div className="tab-color">
+      <div className="swatches">
+        {options.map((c) => (
+          <button
+            type="button"
+            key={c}
+            aria-pressed={hex.toLowerCase() === c}
+            aria-label={c}
+            style={{ backgroundColor: c }}
+            onClick={() => setHex(c)}
+          >
+            {hex.toLowerCase() === c ? '✓' : ''}
+          </button>
+        ))}
+      </div>
+      <div className="row">
+        <span style={{ backgroundColor: /^#[0-9a-f]{6}$/i.test(hex) ? hex : value }} />
+        <input
+          name="field"
+          type="text"
+          value={hex}
+          aria-label="Tab Color"
+          onChange={(e) => setHex(e.target.value)}
+          pattern="#[a-fA-F0-9]{6}"
+          maxLength={7}
+          required
+        />
+      </div>
+    </div>
+  )
+}
+export function Popup({ model, close, children }) {
   const ref = useRef(null),
     list = useRef(null)
+  const [sub, setSub] = useState(null)
   const [query, setQuery] = useState(''),
     [index, setIndex] = useState(0)
   const rows = React.useMemo(
     () =>
-      model.search
-        ? model.search(query)
-        : (model.items || []).filter(([name]) => {
+      sub
+        ? [['Back', () => {}], ...sub.items]
+        : (model.kind === 'palette'
+            ? [...model.items].sort((a, b) => rank(a) - rank(b))
+            : model.items || []
+          ).filter(([name]) => {
             let rest = name.toLowerCase()
             for (const ch of query.toLowerCase().replaceAll(' ', '')) {
               const i = rest.indexOf(ch)
@@ -19,11 +81,30 @@ export function Popup({ model, close }) {
             }
             return true
           }),
-    [model, query],
+    [model, query, sub],
   )
   const selected = rows[index]?.[1] ? index : rows.findIndex((row) => row[1])
   const menu = model.kind === 'menu'
+  const anchored = menu || model.kind === 'notifications'
   const palette = model.kind === 'palette'
+  const back = () => {
+    setIndex(sub.index)
+    setSub(null)
+  }
+  const choose = (i) => {
+    if (sub && i === 0) return back()
+    const fn = rows[i]?.[1]
+    if (Array.isArray(fn)) {
+      setSub({ items: fn, index: i })
+      setIndex(0)
+    } else {
+      if (fn && palette) {
+        const label = rows[i][0]
+        recent = [label, ...recent.filter((x) => x !== label)].slice(0, 20)
+      }
+      run(fn)
+    }
+  }
   const run = (fn) => {
     if (fn) {
       close()
@@ -33,23 +114,52 @@ export function Popup({ model, close }) {
   useLayoutEffect(() => {
     const d = ref.current
     d.showModal()
-    if (menu) {
-      d.style.left = Math.max(5, Math.min(model.x, innerWidth - d.offsetWidth - 6)) + 'px'
-      d.style.top = Math.max(5, Math.min(model.y, innerHeight - d.offsetHeight - 6)) + 'px'
-    }
     const first = d.querySelector('input') || d.querySelector('button:not(:disabled)')
     first?.focus()
     if (first?.type === 'text') first.select()
     return () => d.close()
   }, [model])
+  useLayoutEffect(() => {
+    if (!anchored) return
+    const d = ref.current
+    const position = () => {
+      const x = Math.min(model.x, innerWidth - d.offsetWidth - 6)
+      let y = model.y
+      if (y + d.offsetHeight > innerHeight && model.above >= d.offsetHeight)
+        y = model.above - d.offsetHeight
+      d.style.left = Math.max(5, x) + 'px'
+      d.style.top = Math.max(5, Math.min(y, innerHeight - d.offsetHeight - 6)) + 'px'
+    }
+    position()
+    const observer = new ResizeObserver(position)
+    observer.observe(d)
+    window.addEventListener('resize', position)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', position)
+    }
+  }, [model])
+  useLayoutEffect(() => {
+    if (menu) list.current?.children[selected]?.focus()
+  }, [sub])
   useEffect(() => {
-    list.current?.children[index]?.scrollIntoView({ block: 'nearest' })
-  }, [index])
+    list.current?.children[selected]?.scrollIntoView({ block: 'nearest' })
+  }, [selected])
   function keys(e) {
     if (e.isComposing || !rows.length || !(palette || menu)) return
+    if (menu && e.key === 'ArrowRight' && Array.isArray(rows[selected]?.[1])) {
+      e.preventDefault()
+      choose(selected)
+      return
+    }
+    if (sub && ['Escape', 'ArrowLeft'].includes(e.key)) {
+      e.preventDefault()
+      back()
+      return
+    }
     if (e.key === 'Enter' && palette) {
       e.preventDefault()
-      run(rows[selected]?.[1])
+      choose(selected)
       return
     }
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return
@@ -67,11 +177,12 @@ export function Popup({ model, close }) {
   return (
     <dialog
       ref={ref}
-      aria-label={model.title || 'Menu'}
+      aria-label={model.title || (model.kind === 'notifications' ? 'Notifications' : 'Menu')}
       className={model.kind}
       onCancel={(e) => {
         e.preventDefault()
-        close()
+        if (sub) back()
+        else close()
       }}
       onKeyDown={keys}
       onPointerDown={(e) => {
@@ -101,51 +212,62 @@ export function Popup({ model, close }) {
           }}
         />
       )}
-      {model.items || model.search ? (
-        <div className="choices" ref={list} role={menu ? 'menu' : undefined}>
-          {rows.map(([name, fn, key], i) => (
-            <button
-              key={i}
-              role={menu ? 'menuitem' : undefined}
-              disabled={!fn}
-              onFocus={() => setIndex(i)}
-              className={selected === i && palette ? 'highlight' : ''}
-              onClick={() => run(fn)}
-            >
-              {name}
-              <small>{key}</small>
-            </button>
-          ))}
-          {!rows.length && <p>No matching commands</p>}
-        </div>
-      ) : (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (model.destructive && e.nativeEvent.submitter?.value !== 'commit') return close()
-            const value = e.currentTarget.elements.field?.value
-            run(() => model.accept(value))
-          }}
-        >
-          {model.value !== undefined && (
-            <input
-              aria-label={model.title}
-              type={model.kind === 'color' ? 'color' : 'text'}
-              name="field"
-              maxLength={160}
-              defaultValue={model.value}
-            />
-          )}
-          <div className="actions">
-            <button type="button" onClick={close}>
-              Cancel
-            </button>
-            <button type="submit" value="commit" className={model.destructive ? 'danger' : 'ok'}>
-              {model.action || 'OK'}
-            </button>
+      {children ??
+        (model.items ? (
+          <div className="choices" ref={list} role={menu ? 'menu' : undefined}>
+            {rows.map(([name, fn, key], i) => (
+              <button
+                key={i}
+                role={menu ? 'menuitem' : undefined}
+                aria-haspopup={Array.isArray(fn) ? 'menu' : undefined}
+                data-separator={key === 'separator' || undefined}
+                onPointerMove={(e) => {
+                  if (menu && document.activeElement !== e.currentTarget)
+                    e.currentTarget.focus({ preventScroll: true })
+                }}
+                disabled={!fn}
+                onFocus={() => setIndex(i)}
+                className={selected === i && palette ? 'highlight' : ''}
+                onClick={() => choose(i)}
+              >
+                {name}
+                {key && key !== 'separator' && <small>{shortcutForPlatform(key)}</small>}
+              </button>
+            ))}
+            {!rows.length && <p>No matching commands</p>}
           </div>
-        </form>
-      )}
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (model.destructive && e.nativeEvent.submitter?.value !== 'commit') return close()
+              const value = e.currentTarget.elements.field?.value
+              run(() => model.accept(value))
+            }}
+          >
+            {model.kind === 'color' ? (
+              <TabColor value={model.value} />
+            ) : (
+              model.value !== undefined && (
+                <input
+                  aria-label={model.title}
+                  type="text"
+                  name="field"
+                  maxLength={160}
+                  defaultValue={model.value}
+                />
+              )
+            )}
+            <div className="actions">
+              <button type="button" onClick={close}>
+                Cancel
+              </button>
+              <button type="submit" value="commit" className={model.destructive ? 'danger' : 'ok'}>
+                {model.action || 'OK'}
+              </button>
+            </div>
+          </form>
+        ))}
     </dialog>
   )
 }
