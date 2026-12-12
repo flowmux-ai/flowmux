@@ -137,6 +137,26 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await wait('!' + resume + '.checked')
   assert.equal(preferences().auto_resume_agent_sessions, false)
   await capture('session-restoration')
+  const cycle = "document.querySelector('.terminal').style.getPropertyValue('--cursor-cycle')"
+  const interval = "document.querySelector('input[name=cursor_blink_interval_ms]')"
+  assert.equal(await js(cycle), '1060ms')
+  assert.equal(await js(interval + '.value'), '530')
+  for (const invalid of [90, 2010]) {
+    await option('cursor_blink_interval_ms', invalid)
+    assert.equal(await js(interval + '.value'), '530')
+    assert.equal(preferences().cursor_blink_interval_ms, undefined)
+  }
+  await option('cursor_blink_interval_ms', 370)
+  await wait(cycle + "==='740ms'")
+  assert.equal(preferences().cursor_blink_interval_ms, 370)
+  const blink = "document.querySelector('input[name=cursor_blink]')"
+  await js(blink + '.click()')
+  await wait('!' + blink + '.checked')
+  assert.equal(preferences().cursor_blink, false)
+  await js(blink + '.click()')
+  await wait(blink + '.checked')
+  await js(interval + ".scrollIntoView({block:'end'})")
+  await capture('cursor-interval')
   await count('select[name=font_family]', 1)
   await option('font_size', 97)
   assert.equal(await js("document.querySelector('input[name=font_size]').value"), '14')
@@ -193,6 +213,37 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   )
   await count('dialog', 1)
   await button('Close')
+  // Trigger the real renderer's focus handler even in a hidden test window.
+  const renderer = await js(`(async()=>{
+    const el=document.querySelector('.xterm-helper-textarea')
+    // xterm's DOM renderer checks document.hasFocus() in addition to
+    // textarea focus. The integration window stays hidden throughout.
+    document.hasFocus=()=>true
+    const original=window.setInterval
+    const delays=[]
+    window.setInterval=(fn,ms,...args)=>{
+      delays.push(ms)
+      return original(fn,ms,...args)
+    }
+    try {
+      el.focus()
+      el.dispatchEvent(new FocusEvent('blur'))
+      await Promise.resolve()
+      el.dispatchEvent(new FocusEvent('focus'))
+      for(let n=0;n<60;n++){
+        const cursor=document.querySelector('.xterm-cursor-blink')
+        if(cursor&&getComputedStyle(cursor).animationDuration==='0.74s')return 'DOM'
+        if(delays.includes(370))return 'WebGL'
+        await new Promise(done=>setTimeout(done,40))
+      }
+      return 'Unexpected cursor timing '+JSON.stringify([delays,document.querySelector('.xterm-cursor')?.className])
+    } finally {
+      delete document.hasFocus
+      window.setInterval=original
+    }
+  })()`)
+  assert.match(renderer, /^(WebGL|DOM)$/)
+  console.log(renderer + ' cursor timer verified at 370 ms')
   assert(Math.abs(win.webContents.getZoomFactor() - 1.08) < 0.001)
   await wait("document.documentElement.style.getPropertyValue('--pane-focus')==='#175cd3ff'")
   await wait("document.documentElement.style.getPropertyValue('--term-bg')==='#fbfbfa'")
@@ -313,6 +364,8 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await button('General')
   await button('Reset to defaults')
   await count('dialog', 0)
+  await wait(cycle + "==='1060ms'")
+  assert.equal(preferences().cursor_blink_interval_ms, undefined)
   assert.equal(preferences().auto_resume_agent_sessions, undefined)
   assert.equal(preferences().terminal_wheel_scroll_multiplier, undefined)
   assert.equal(preferences().theme, 'dark')

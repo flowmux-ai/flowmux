@@ -10,7 +10,7 @@ module.exports = async (win, paths, post, state, connection) => {
     await wc.executeJavaScript('document.fonts.ready.then(()=>true)')
     await delay(580)
     dimensions[label] =
-      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen','.project-panel','.editor:not([style*="none"])','.review-notes','.opt-fields','.opt-header','.key-list','.option-modal','.option-modal .option-modal','.compose','.flow-strip','.md-actions','.web-pane form','.blank-page img','.page-still','.bookmark-entry','.download-row','.download-file','.download-list','.chat-approval','.page-dialog h2','.page-dialog p','.page-dialog input','.page-dialog .actions','.page-dialog button','.page-dialog button[type=submit]','.browser-task-bar','.browser-detail','.browser-result','.pane:has(.web-pane) .tab.is-active'].map(selector=>{
+      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen','.project-panel','.editor:not([style*="none"])','.review-notes','.opt-fields','.opt-header','input[name=cursor_blink_interval_ms]','.key-list','.option-modal','.option-modal .option-modal','.compose','.flow-strip','.md-actions','.web-pane form','.blank-page img','.page-still','.bookmark-entry','.download-row','.download-file','.download-list','.chat-approval','.page-dialog h2','.page-dialog p','.page-dialog input','.page-dialog .actions','.page-dialog button','.page-dialog button[type=submit]','.browser-task-bar','.browser-detail','.browser-result','.pane:has(.web-pane) .tab.is-active'].map(selector=>{
       const r=document.querySelector(selector)?.getBoundingClientRect()
       return r?[selector,...[r.x,r.y,r.width,r.height].map(Math.round)]:null
     }).filter(Boolean)`)
@@ -433,7 +433,9 @@ module.exports = async (win, paths, post, state, connection) => {
   await count('dialog', 0)
   await click('Options')
   await count('.opt-fields', 1)
-  await js("document.querySelector('input[name=cursor_blink]').scrollIntoView({block:'end'})")
+  await js(
+    "document.querySelector('input[name=cursor_blink_interval_ms]').scrollIntoView({block:'end'})",
+  )
   assert(
     await js(`['.opt-header','.opt-fields','.options>.option-buttons'].every(selector=>{
     const element=document.querySelector(selector)

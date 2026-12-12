@@ -472,6 +472,10 @@ nav svg {
 .xterm {
   height: 100%;
 }
+.terminal .xterm-cursor-blink {
+  /* xterm injects the animation shorthand on a more specific selector. */
+  animation-duration: var(--cursor-cycle) !important;
+}
 .screen,
 .terminal .xterm-viewport {
   background-color: var(--term-bg, var(--bg));
