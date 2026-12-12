@@ -22,6 +22,7 @@ const primary = app.requestSingleInstanceLock()
 if (!primary) app.quit()
 const actions = new Set([
   'background',
+  'backgroundWorkspace',
   'surface',
   'directory',
   'launch',
