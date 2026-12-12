@@ -4,25 +4,20 @@ const assert = require('node:assert/strict')
 const path = require('node:path'),
   fs = require('node:fs/promises'),
   os = require('node:os')
-const { project, fileData, writeFile, git } = require('../project.cjs')
+const { project, imageData, git } = require('../project.cjs')
 const { parse } = require('../chat.cjs')
 async function folder(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-project-'))
   t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 4 }))
   return root
 }
-test('Editor preserves BOM and rejects conflicting saves, file browser confines paths', async (t) => {
+test('File browser confines paths and only loads supported image extensions', async (t) => {
   const cwd = await folder(t),
     name = '테스트.md',
     file = path.join(cwd, name)
   await project(cwd, { op: 'create', name })
   await fs.writeFile(file, '\ufeff# Hello\r\n')
-  const data = await fileData(file)
-  assert.equal(data.content, '# Hello\r\n')
-  const version = await writeFile(file, '# Saved\r\n', data.version)
-  assert.equal(await fs.readFile(file, 'utf8'), '\ufeff# Saved\r\n')
-  await assert.rejects(writeFile(file, 'wrong', data.version), /changed/)
-  assert.equal((await fileData(file)).version, version)
+  await assert.rejects(imageData(file), /Not an image/)
   await assert.rejects(project(cwd, { op: 'files', path: path.dirname(cwd) }))
   await assert.rejects(project(cwd, { op: 'create', name: '../escape' }))
   await project(cwd, { op: 'rename', path: file, name: 'renamed.md' })

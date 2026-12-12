@@ -1151,6 +1151,7 @@ dependencies = [
  "anyhow",
  "clap",
  "flowmux-core",
+ "flowmux-editor",
  "hmac",
  "libc",
  "nix 0.29.0",

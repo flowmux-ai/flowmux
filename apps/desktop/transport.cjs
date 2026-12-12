@@ -89,4 +89,4 @@ function connect(cwd, onMessage, onExit, env = process.env) {
     },
   }
 }
-module.exports = { connect, decode, launch }
+module.exports = { connect, decode, launch, binary }

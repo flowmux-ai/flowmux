@@ -217,6 +217,10 @@ enum Command {
         pane: PaneId,
         id: SurfaceId,
     },
+    EditorSession {
+        id: SurfaceId,
+        session: flowmux_core::EditorSessionState,
+    },
     Directory {
         id: SurfaceId,
         cwd: PathBuf,
@@ -702,6 +706,17 @@ impl Host {
                     )
                     .map(drop)
             }
+            EditorSession { id, session } => {
+                let Ok((index, pane)) = s.locate(id) else {
+                    return Ok(());
+                };
+                if !s.spaces[index]
+                    .root
+                    .set_surface_editor_session(pane, id, session)
+                {
+                    return Ok(());
+                }
+            }
             Directory { id, cwd } => {
                 if !self.sessions.contains_key(&id)
                     || desktop::check_dir(&cwd).is_err()
@@ -883,10 +898,14 @@ impl Host {
         self.publish()
     }
 }
+mod editor;
 #[cfg(test)]
 mod tests;
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--editor")) {
+        return editor::run();
+    }
     let (tx, rx) = mpsc::sync_channel(128);
     let mut sink = daemon::Sink::default();
     if let Ok(endpoint) = std::env::var("FLOWMUX_DESKTOP_ENDPOINT") {

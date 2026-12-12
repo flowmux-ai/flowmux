@@ -3,8 +3,6 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { execFile } = require('node:child_process')
 const { promisify } = require('node:util')
-const { createHash, randomUUID } = require('node:crypto')
-const hash = (data) => createHash('sha256').update(data).digest('hex')
 const limit = 4 * 1024 * 1024
 const imageTypes = {
   '.png': 'png',
@@ -14,52 +12,17 @@ const imageTypes = {
   '.webp': 'webp',
   '.bmp': 'bmp',
 }
-async function fileData(name) {
+async function imageData(name) {
+  const type = imageTypes[path.extname(name).toLowerCase()]
+  if (!type) throw Error('Not an image')
   const f = await fs.open(name, 'r')
   try {
     const s = await f.stat()
-    if (!s.isFile() || s.size > limit) throw Error('Open a regular file up to 4 MiB.')
+    if (!s.isFile() || s.size > limit) throw Error('Open a regular image up to 4 MiB.')
     const bytes = await f.readFile()
-    const version = hash(bytes)
-    const type = imageTypes[path.extname(name).toLowerCase()]
-    if (type) return { image: 'data:image/' + type + ';base64,' + bytes.toString('base64') }
-    if (bytes.includes(0)) throw Error('Binary file')
-    const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    return {
-      version,
-      content,
-      bom: bytes.subarray(0, 3).toString('hex') === 'efbbbf',
-      name: path.basename(name),
-    }
+    return 'data:image/' + type + ';base64,' + bytes.toString('base64')
   } finally {
     await f.close()
-  }
-}
-const saving = new Set()
-async function writeFile(name, content, version) {
-  if (typeof content !== 'string' || Buffer.byteLength(content) > limit)
-    throw Error('Invalid file size')
-  if (saving.has(name)) throw Error('Save already in progress')
-  saving.add(name)
-  try {
-    const file = await fs.realpath(name)
-    const stat = await fs.stat(file)
-    if (stat.nlink > 1) throw Error('Cannot replace a hard-linked file')
-    const tmp = file + '.' + randomUUID()
-    const original = await fileData(file)
-    if (!version || version !== original.version)
-      throw Error('File changed on disk. Reload before saving.')
-    const data = (original.bom ? '\ufeff' : '') + content
-    await fs.writeFile(tmp, data, { flag: 'wx', mode: stat.mode })
-    try {
-      if ((await fileData(file)).version !== version) throw Error('File changed during save')
-      await fs.rename(tmp, file)
-    } finally {
-      await fs.rm(tmp, { force: true })
-    }
-    return hash(data)
-  } finally {
-    saving.delete(name)
   }
 }
 async function git(cwd, ...args) {
@@ -268,4 +231,4 @@ async function project(cwd, q) {
       throw Error('Unsupported project operation')
   }
 }
-module.exports = { project, fileData, writeFile, git }
+module.exports = { project, imageData, git }

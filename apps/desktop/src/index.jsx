@@ -37,7 +37,14 @@ import '@fontsource-variable/noto-sans-kr'
 import { focusColor, lightTheme, palette as terminalPalette } from './themes'
 import { Options, shortcut, hints, KeyHints } from './options'
 import { AgentPicker, Panel, People } from './panels'
-import { viewEvent, thread, pruneViews, dirty } from './surfaces'
+import {
+  viewEvent,
+  thread,
+  pruneViews,
+  finishEditors,
+  editorEvent,
+  insertSnippet,
+} from './surfaces'
 import { configure, snapshot, notice } from './terminal'
 import './style.css'
 import './desktop.css'
@@ -64,6 +71,29 @@ const fileItems = (t) => [
   ['Show in folder', () => send({ op: 'reveal', id: t.id })],
   ['Copy path', () => copy(t.kind.cwd)],
 ]
+function focusDirection(document, w, p, direction) {
+  const rect = (id) => document.querySelector('[data-pane="' + id + '"]')?.getBoundingClientRect()
+  const here = rect(p.id)
+  if (!here) return
+  const target = leaves(w.root)
+    .filter((x) => x !== p && rect(x.id))
+    .map((x) => {
+      const r = rect(x.id)
+      const dx = r.x + r.width / 2 - here.x - here.width / 2,
+        dy = r.y + r.height / 2 - here.y - here.height / 2
+      const dist = { left: -dx, right: dx, up: -dy, down: dy }[direction]
+      return {
+        x,
+        dist,
+        score:
+          Math.hypot(dx, dy) +
+          (['left', 'right'].includes(direction) ? Math.abs(dy) : Math.abs(dx)),
+      }
+    })
+    .filter((y) => y.dist > 1)
+    .sort((a, b) => a.score - b.score)[0]
+  if (target) activate(target.x.content.active)
+}
 function Desktop() {
   const [options, setOptions] = useState({})
   const [layout, setLayout] = useState(null)
@@ -134,6 +164,7 @@ function Desktop() {
         }
         return
       }
+      if (event.editor) return editorEvent(event)
       if (event.terminal) return terminalRequest(event.terminal)
       if (event.bytes || event.written) return receive(event)
       if (event.presence)
@@ -277,24 +308,56 @@ function App({
   const panes = w ? leaves(w.root) : [],
     p = panes.find((x) => x.id === w?.focus),
     tab = p && activeTab(p)
+  const recentPanes = React.useRef([])
+  useLayoutEffect(() => {
+    if (!p) return
+    recentPanes.current = [p.id, ...recentPanes.current.filter((id) => id !== p.id)].slice(0, 128)
+  }, [p?.id])
+  const workspaceTabs = (spaces) =>
+    spaces.flatMap((x) => leaves(x.root).flatMap((p) => p.content.surfaces))
+  const protectEditors =
+    (tabs, close) =>
+    async (choice = 'check') => {
+      try {
+        const files = await finishEditors(tabs, choice)
+        if (!files.length) return close()
+        const body =
+          files.length === 1
+            ? '“' + files[0] + '” has unsaved changes.'
+            : files.length +
+              ' files have unsaved changes.\n\n' +
+              files
+                .slice(0, 8)
+                .map((path) => '• ' + path)
+                .join('\n') +
+              (files.length > 8 ? '\n• … and ' + (files.length - 8) + ' more' : '')
+        setPopup({
+          kind: 'alert',
+          title: 'Save changes before closing?',
+          body,
+          primary: true,
+          action: 'Save',
+          accept: () => protectEditors(tabs, close)('save'),
+          discard: () => protectEditors(tabs, close)('discard'),
+        })
+      } catch (e) {
+        setToast(e.message)
+      }
+    }
   const confirmWindow = () => {
     if (!key) {
       const model = closeAll(total)
-      if (
-        views.some((v) =>
-          [...v.spaces, ...v.background].some((x) =>
-            leaves(x.root).some((p) => p.content.surfaces.some((t) => dirty(t.id))),
-          ),
-        )
-      )
-        model.body += ' Unsaved editor changes will be lost.'
+      const tabs = workspaceTabs([...new Set(views.flatMap((v) => [...v.spaces, ...v.background]))])
+      model.accept = protectEditors(tabs, model.accept)
       return setPopup(model)
     }
     if (spaces.length === 1) return closeWorkspace(w)
     setPopup({
       ...closeAll(spaces.length),
       keep: () => spaces.forEach((x) => send({ op: 'backgroundWorkspace', workspace: x.id })),
-      accept: () => spaces.forEach((x) => send({ op: 'closeWorkspace', workspace: x.id })),
+      accept: protectEditors(workspaceTabs(spaces), () =>
+        spaces.forEach((x) => send({ op: 'closeWorkspace', workspace: x.id })),
+      ),
     })
   }
   useEffect(() => {
@@ -344,11 +407,7 @@ function App({
     return () => window.removeEventListener('shell-state', update)
   }, [])
   const warning = (t) =>
-    dirty(t.id)
-      ? ' Unsaved changes will be lost.'
-      : running.has(t.id) || signals[t.id]?.status === 'working'
-        ? ' A command is running.'
-        : ''
+    running.has(t.id) || signals[t.id]?.status === 'working' ? ' A command is running.' : ''
   const select = (space) => {
     setOverview(false)
     setZoom(null)
@@ -385,7 +444,7 @@ function App({
           .find(Boolean) || ''),
       action: 'Close',
       destructive: true,
-      accept: () => send({ op: 'closeWorkspace', workspace: x.id }),
+      accept: protectEditors(sessions, () => send({ op: 'closeWorkspace', workspace: x.id })),
     })
   }
   const closePane = (node) => {
@@ -403,7 +462,7 @@ function App({
         (parkable ? ' Choose Keep running to reopen tabs from Agents.' : ''),
       destructive: true,
       action: 'Close',
-      accept: () => send({ op: 'closePane', pane: node.id }),
+      accept: protectEditors(node.content.surfaces, () => send({ op: 'closePane', pane: node.id })),
     })
   }
   const closeTab = (node, t) => {
@@ -411,6 +470,8 @@ function App({
     const chat = t.kind.type === 'chat'
     const canKeep = chat || t.kind.type === 'terminal'
     if (last && panes.length === 1) return closeWorkspace(w)
+    if (t.kind.type === 'editor')
+      return protectEditors([t], () => send({ op: 'close', id: t.id }))()
     setPopup({
       kind: 'alert',
       title: chat ? 'Close chat tab?' : 'Close tab?',
@@ -667,6 +728,28 @@ function App({
   const ui = {
     document,
     windowKey: key,
+    addSnippet(id, text) {
+      const source = all.find((x) => x.t.id === id)
+      if (!source || source.w !== w) return
+      const rank = (x) => {
+        const index = recentPanes.current.indexOf(x.p.id)
+        return (x.p.content.active === x.t.id ? 0 : 1000) + (index < 0 ? 999 : index)
+      }
+      const target = all
+        .filter((x) => x.w === w && x.t.kind.type === 'chat')
+        .sort((a, b) => rank(a) - rank(b))[0]
+      if (!target) return setToast('Open a chat in this workspace to add text to it.')
+      jump(target.t.id)
+      insertSnippet(target.t.id, text)
+    },
+    closeEditor(id) {
+      const x = all.find((x) => x.t.id === id && x.w === w)
+      if (x) closeTab(x.p, x.t)
+    },
+    focusDirection(direction, id) {
+      const source = panes.find((x) => x.content.active === id)
+      if (source && !zoom) focusDirection(document, w, source, direction)
+    },
     resume: (s) => {
       const existing = s.sessionId && all.find((x) => thread(x.t.id)?.sessionId === s.sessionId)
       if (existing) return jump(existing.t.id)
@@ -909,30 +992,8 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
         const target = spaces[Number(id.slice(10)) - 1]
         if (target) run = () => ui.select(target)
       }
-      if (id.startsWith('focus-')) {
-        const k = 'arrow' + id.slice(6)
-        const rect = (id) =>
-          document.querySelector('[data-pane="' + id + '"]').getBoundingClientRect()
-        const here = rect(p.id)
-        const target = leaves(w.root)
-          .filter((x) => x !== p && !ui.zoom)
-          .map((x) => {
-            const r = rect(x.id)
-            const dx = r.x + r.width / 2 - here.x - here.width / 2,
-              dy = r.y + r.height / 2 - here.y - here.height / 2
-            const dist = { arrowleft: -dx, arrowright: dx, arrowup: -dy, arrowdown: dy }[k]
-            return {
-              x,
-              dist,
-              score:
-                Math.hypot(dx, dy) +
-                (k === 'arrowleft' || k === 'arrowright' ? Math.abs(dy) : Math.abs(dx)),
-            }
-          })
-          .filter((y) => y.dist > 1)
-          .sort((a, b) => a.score - b.score)[0]
-        if (target) run = () => activate(target.x.content.active)
-      }
+      if (id.startsWith('focus-') && !ui.zoom)
+        run = () => focusDirection(document, w, p, id.slice(6))
       if (run) {
         e.preventDefault()
         e.stopImmediatePropagation()

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use flowmux_core::SurfaceKind;
+use flowmux_core::{EditorFileState, EditorSessionState, SurfaceKind};
 use std::{collections::HashSet, path::Path};
 
 pub fn check_dir(path: &Path) -> Result<()> {
@@ -29,6 +29,47 @@ pub fn check_program(program: &str) -> Result<()> {
     }
     Ok(())
 }
+fn single_file(path: PathBuf) -> EditorSessionState {
+    EditorSessionState {
+        active_file: Some(path.clone()),
+        open_files: vec![EditorFileState {
+            path,
+            cursor_line: 1,
+            cursor_column: 1,
+            scroll_top: 0.0,
+        }],
+        ..Default::default()
+    }
+}
+
+// Early desktop profiles used the file itself as the workspace root.
+fn migrate_editors(pane: &mut Pane) {
+    match pane {
+        Pane::Split { first, second, .. } => {
+            migrate_editors(first);
+            migrate_editors(second);
+        }
+        Pane::Leaf {
+            content: PaneContent::Tabs { surfaces, .. },
+            ..
+        } => {
+            for t in surfaces {
+                if let SurfaceKind::Editor {
+                    workspace_root,
+                    session,
+                } = &mut t.kind
+                {
+                    if session.open_files.is_empty() && workspace_root.is_file() {
+                        *session = single_file(workspace_root.clone());
+                        workspace_root.pop();
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Layout {
     pub fn directory(&mut self, id: SurfaceId, cwd: PathBuf) -> Result<bool> {
         let (i, p) = self.locate(id)?;
@@ -49,10 +90,21 @@ impl Layout {
                     path.is_absolute() && path.is_file(),
                     "Choose an existing file"
                 );
-                PaneSurface::editor(
+                let base = if path.starts_with(&cwd) {
+                    cwd
+                } else {
+                    path.parent()
+                        .ok_or_else(|| anyhow!("Missing editor folder"))?
+                        .to_owned()
+                };
+                let mut tab = PaneSurface::editor(
                     path.file_name().unwrap().to_string_lossy().into_owned(),
-                    path,
-                )
+                    base,
+                );
+                if let SurfaceKind::Editor { session, .. } = &mut tab.kind {
+                    *session = single_file(path);
+                }
+                tab
             }
             _ => return Err(anyhow!("Unknown tab kind")),
         };
@@ -68,6 +120,7 @@ impl Layout {
         let mut launches = vec![];
         for w in &mut self.spaces {
             ensure!(workspaces.insert(w.id), "Duplicate workspace");
+            migrate_editors(&mut w.root);
             let mut panes = vec![];
             w.root.for_each_leaf(|p| panes.push(p));
             ensure!(panes.contains(&w.focus), "Invalid focus");
@@ -136,6 +189,37 @@ impl Host {
         Ok(())
     }
 }
+#[test]
+fn restoring_old_editor_converts_file_root_once_and_keeps_tab_identity() {
+    let mut layout = Layout::default();
+    let first = layout.add(None, None).unwrap();
+    let path = std::env::current_exe().unwrap();
+    let old = PaneSurface::editor("legacy", path.clone());
+    let id = old.id;
+    layout.spaces[0]
+        .root
+        .add_surface_to_leaf(first.pane, old)
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(layout.launches().unwrap().len(), 1);
+        let Some(PaneContent::Tabs { surfaces, .. }) =
+            layout.spaces[0].root.find_leaf_content(first.pane)
+        else {
+            panic!("missing pane")
+        };
+        let tab = surfaces.iter().find(|t| t.id == id).unwrap();
+        let SurfaceKind::Editor {
+            workspace_root,
+            session,
+        } = &tab.kind
+        else {
+            panic!("missing editor")
+        };
+        assert_eq!(workspace_root, path.parent().unwrap());
+        assert_eq!(session, &single_file(path.clone()));
+    }
+}
+
 #[test]
 fn restore_skips_tools_and_ignores_stale_pids() {
     let mut l = Layout::default();

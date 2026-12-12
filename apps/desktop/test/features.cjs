@@ -46,7 +46,8 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     await wait(
       "document.querySelector('iframe')?.contentDocument?.querySelector('.view-lines')?.textContent.includes('Saved')",
     )
-    await js("document.querySelectorAll('[role=tab]')[2].click()")
+    await require('./editor-ui.cjs')({ win, root, js, wait, capture, reopen: true })
+    await js("document.querySelectorAll('[role=tab]')[1].click()")
     await click('Agent sessions')
     await wait(
       "document.querySelector('.reply')?.innerText.includes('Flowmux desktop integration test')",
@@ -218,18 +219,8 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     await button('Edit')
     await count('iframe.markdown', 0)
   }
-  await js(
-    "document.querySelector('iframe').contentWindow.flowmuxEditorHost.receive({protocolVersion:1,type:'flush_changes',surfaceId:document.querySelector('.tab.is-active').dataset.surface,requestId:1})",
-  )
   const editorId = await id()
-  await js(
-    "document.querySelector('iframe').contentWindow.webkit.messageHandlers.flowmuxEditor.postMessage(JSON.stringify({surfaceId:" +
-      JSON.stringify(editorId) +
-      ',documentId:' +
-      JSON.stringify(editorId) +
-      ",type:'save_requested',content:'# Saved',documentVersion:2,changeSequence:1}))",
-  )
-  assert.equal(fs.readFileSync(path.join(root, 'hello.md'), 'utf8'), '# Saved')
+  await require('./editor-ui.cjs')({ win, root, js, wait, capture })
   await click('Close File browser')
   await command({ op: 'activate', id: terminal })
   await count('.xterm', 1)
@@ -239,6 +230,19 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await count('dialog.agent', 1)
   await button('Open')
   await count('.compose', 1)
+  if (!process.env.FLOWMUX_MIXED_BENCH) {
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      field.focus()
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'BeforeAfter')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+      field.setSelectionRange(6,6)
+      field.dispatchEvent(new Event('select',{bubbles:true}))
+      field.blur()
+    }`)
+    await command({ op: 'activate', id: editorId })
+    await require('./editor-ui.cjs')({ win, root, js, wait, capture, snippet: true })
+  }
   await js(`{
     const field=document.querySelector('.compose textarea')
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'@hell')
@@ -566,6 +570,10 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     await count('.tab', 4)
     await delay(500)
     assert.equal(paths.get(terminal), root)
+    if (!process.env.FLOWMUX_MIXED_BENCH) {
+      await command({ op: 'activate', id: editorId })
+      await require('./editor-ui.cjs')({ win, root, js, wait, capture, unsaved: true })
+    }
     await command({ op: 'activate', id: initial })
     await count('.tab', 1)
   } finally {
