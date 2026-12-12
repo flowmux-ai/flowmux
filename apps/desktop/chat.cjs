@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Prompts use stdin. Only an explicit submission starts a provider.
 const { spawn } = require('node:child_process')
+const { randomUUID } = require('node:crypto')
+const { compatible } = require('./steer.cjs')
 const { createInterface } = require('node:readline')
 function claudeUsage(data, cost) {
   const count = (k) => (Number.isSafeInteger(data?.[k]) && data[k] >= 0 ? data[k] : 0)
@@ -69,6 +71,12 @@ function argumentsFor(provider, resume, { model, effort, plan, forkFrom, forkAt 
     ]
   return ['app-server']
 }
+function withFiles(provider, prompt, files = []) {
+  const refs = files.filter((f) => provider !== 'codex' || !/\.(png|jpe?g|webp|gif)$/i.test(f))
+  return refs.length
+    ? prompt + '\n\nAttached local files:\n' + refs.map((f) => JSON.stringify(f)).join('\n')
+    : prompt
+}
 function chat(post, spawnChild = spawn) {
   const sessions = new Map()
   function close(id, force = false) {
@@ -77,6 +85,7 @@ function chat(post, spawnChild = spawn) {
     sessions.delete(id)
     const { child, rpc } = session
     rpc?.dispose()
+    session.turn?.pending?.('unknown')
     session.turn = null
     shutdown(child, force)
   }
@@ -93,6 +102,7 @@ function chat(post, spawnChild = spawn) {
   function complete(session, reason) {
     const { id, provider, turn, child } = session
     if (!turn || sessions.get(id) !== session) return
+    turn.pending?.('unknown')
     session.turn = null
     const update = (data) => post({ chat: id, ...data })
     if (reason || provider !== 'codex' || !child.stdin.writable || child.exitCode != null)
@@ -116,6 +126,7 @@ function chat(post, spawnChild = spawn) {
         turn: {
           prompt: turn.prompt,
           answer: turn.transcript.join('\n\n'),
+          ...(turn.steers.length ? { steers: turn.steers, parts: turn.transcript } : {}),
           ...(turn.checkpoint ? { checkpoint: turn.checkpoint } : {}),
         },
       })
@@ -196,24 +207,33 @@ function chat(post, spawnChild = spawn) {
       close(id)
       session = null
     }
-    const refs =
-      settings.files?.filter((f) => provider !== 'codex' || !/\.(png|jpe?g|webp|gif)$/i.test(f)) ||
-      []
     const input =
       settings.plan && provider === 'codex'
         ? 'Plan only. Investigate the request and present a concrete plan. Do not change files.\n\n' +
           prompt
         : prompt
-    const body = refs.length
-      ? input + '\n\nAttached local files:\n' + refs.map((f) => JSON.stringify(f)).join('\n')
-      : input
+    const body = withFiles(provider, input, settings.files)
     session ??= connect(id, provider, cwd, args, plan)
     session.thread = resume
     session.total = 0
-    const turn = { prompt, transcript: [], error: '', partial: '', start: performance.now() }
+    const turn = {
+      prompt,
+      settings,
+      steers: [],
+      steerBytes: 0,
+      transcript: [],
+      error: '',
+      partial: '',
+      start: performance.now(),
+    }
     session.turn = turn
     function emit(msg) {
       if (!msg || session.turn !== turn) return
+      if (msg.steerReady !== undefined) {
+        turn.key = msg.steerReady && !turn.stopped ? randomUUID() : null
+        msg.steerKey = turn.key
+        delete msg.steerReady
+      }
       if (msg.checkpoint) {
         if (/^[\w-]{1,128}$/.test(msg.checkpoint)) turn.checkpoint = msg.checkpoint
         return
@@ -253,6 +273,47 @@ function chat(post, spawnChild = spawn) {
   return {
     start,
     busy: (id) => !!sessions.get(id)?.turn,
+    steer(id, key, message) {
+      const session = sessions.get(id),
+        turn = session?.turn
+      if (
+        !turn?.key ||
+        turn.key !== key ||
+        turn.stopped ||
+        turn.finished ||
+        turn.pending ||
+        typeof message?.prompt !== 'string' ||
+        message.prompt.length > 100000 ||
+        !compatible(turn.settings, message)
+      )
+        throw Error('The running turn cannot take this message.')
+      const bytes = Buffer.byteLength(message.prompt)
+      if (turn.steers.length >= 200 || turn.steerBytes + bytes > 8 * 1024 * 1024)
+        throw Error('This turn has reached the additional input limit. Send as a new turn.')
+      const after = turn.transcript.length
+      return new Promise((resolve, reject) => {
+        function settle(status, error) {
+          if (turn.pending !== settle) return
+          turn.pending = null
+          if (status === 'accepted') {
+            turn.steerBytes += bytes
+            turn.steers.push({ after, prompt: message.prompt })
+          }
+          resolve({ status, error })
+        }
+        turn.pending = settle
+        try {
+          session.rpc.steer(
+            withFiles(session.provider, message.prompt, message.files),
+            message.files,
+            settle,
+          )
+        } catch (e) {
+          turn.pending = null
+          reject(e)
+        }
+      })
+    },
     answer(id, key, label, answers) {
       const session = sessions.get(id)
       if (!session?.turn || session.turn.stopped) throw Error('No pending request')
@@ -262,6 +323,8 @@ function chat(post, spawnChild = spawn) {
       const session = sessions.get(id)
       if (!session?.turn || session.turn.stopped || session.turn.finished) return
       session.turn.stopped = true
+      session.turn.key = null
+      post({ chat: id, steerKey: null })
       if (session.rpc.interrupt) {
         try {
           session.rpc.interrupt()

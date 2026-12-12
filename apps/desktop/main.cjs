@@ -529,7 +529,7 @@ app.whenReady().then(async () => {
         return settings.transcript(s.sessionId)
       }
     }
-    if (q.op === 'chat' && tab.kind.type === 'chat') {
+    if ((q.op === 'chat' || q.op === 'steerChat') && tab.kind.type === 'chat') {
       const files = q.files || []
       if (
         !Array.isArray(files) ||
@@ -537,6 +537,18 @@ app.whenReady().then(async () => {
         !files.every((f) => attachments.get(q.id)?.has(f))
       )
         throw Error('Select files again')
+      if (q.op === 'steerChat') {
+        const result = await chat.steer(q.id, q.key, {
+          prompt: q.prompt,
+          files,
+          model: q.model,
+          effort: q.effort,
+          plan: q.plan === true,
+        })
+        if (result.status === 'accepted')
+          for (const file of files) attachments.get(q.id)?.delete(file)
+        return result
+      }
       const session = q.resume ? settings.sessions[q.resume] : null
       if (
         q.resume &&

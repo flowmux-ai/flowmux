@@ -16,11 +16,13 @@ async function run() {
   execFileSync('git', ['init', '-q'], { cwd, windowsHide: true })
   const requests = []
   const suspended = Promise.withResolvers()
+  const waiting = Promise.withResolvers(),
+    release = Promise.withResolvers()
   const server = require('node:http').createServer((req, res) => {
     if (!req.url.endsWith('/responses') || req.method !== 'POST') return res.writeHead(404).end()
     let data = ''
     req.on('data', (chunk) => (data += chunk))
-    req.on('end', () => {
+    req.on('end', async () => {
       requests.push(JSON.parse(data))
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
       const send = (type, obj) =>
@@ -30,6 +32,10 @@ async function run() {
       if (requests.length === 5) {
         suspended.resolve()
         return
+      }
+      if (requests.length === 8) {
+        waiting.resolve()
+        await release.promise
       }
       const item = {
         type: 'message',
@@ -189,11 +195,31 @@ requires_openai_auth=false
     assert.equal(await turn('재연결', sessionId), sessionId)
     assert.equal(closed.length, beforeStop + 1)
     measure('cold_resume', children.at(-1))
+    events = []
+    done = Promise.withResolvers()
+    const before = closed.length
+    worker.start('tab', 'codex', cwd, '진행 중 지시 시험', sessionId, { plan: true })
+    await Promise.race([done.promise, waiting.promise])
+    const added = '진행 중 지시를 반영해 주세요'
+    const reply = await worker.steer('tab', events.find((e) => e.steerKey)?.steerKey, {
+      prompt: added,
+      plan: true,
+    })
+    assert.equal(reply.status, 'accepted', reply.error)
+    release.resolve()
+    assert.equal(await done.promise, 'done')
+    assert.equal(closed.length, before)
+    assert.equal(events.filter((e) => e.turn).length, 1)
+    assert.equal(events.find((e) => e.turn).turn.steers[0].prompt, added)
+    assert.equal(requests.length, 9)
+    assert.equal(JSON.stringify(requests[8].input).split(added).length, 2)
+    console.log('Codex received the extra message once during the active turn')
     if (measuring) console.log(JSON.stringify(samples))
     console.log(
       'Local Codex CLI passed streaming, fork isolation, checkpoint, interrupt, same process follow-up and cold resume',
     )
   } finally {
+    release.resolve()
     worker.prune(new Set())
     server.closeAllConnections()
     server.close()

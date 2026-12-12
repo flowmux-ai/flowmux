@@ -112,14 +112,22 @@ async function run() {
       ['--setting-sources', '', '--strict-mcp-config', '--tools', 'AskUserQuestion,Write', ...args],
       { ...opts, env, timeout: 35000 },
     )
+  const added = '이 작업에 한국어 예시도 포함해 주세요'
   async function submit(prompt, resume, settings) {
     const events = [],
       done = Promise.withResolvers()
     const worker = chat((event) => {
       events.push(event)
-      if (event.approval && event.approval.questions)
-        worker.answer('test', event.approval.key, 'Answer', ['한국어 문서'])
-      else if (event.approval) worker.answer('test', event.approval.key, 'Deny')
+      if (event.approval && event.approval.questions) {
+        const key = events.find((e) => e.steerKey)?.steerKey
+        worker
+          .steer('test', key, { prompt: added })
+          .then((result) => {
+            assert.equal(result.status, 'accepted')
+            worker.answer('test', event.approval.key, 'Answer', ['한국어 문서'])
+          })
+          .catch(done.reject)
+      } else if (event.approval) worker.answer('test', event.approval.key, 'Deny')
       if (event.status === 'blocked') done.reject(Error(event.error))
       if (event.status === 'done') done.resolve()
     }, launch)
@@ -133,6 +141,10 @@ async function run() {
     assert.ok(events.some((e) => e.approval?.questions?.[0]?.title === 'Which language?'))
     assert.ok(requests.some((body) => JSON.stringify(body.messages).includes('한국어 문서')))
     assert.ok(events.some((e) => e.approval?.title === 'Allow Write'))
+    assert.equal(events.find((e) => e.turn).turn.steers[0].prompt, added)
+    assert.ok(requests.some((body) => JSON.stringify(body.messages).includes(added)))
+    assert.equal(JSON.stringify(requests.at(-1).messages).split(added).length, 2)
+    console.log('Claude received the extra message once before finishing its original turn')
     assert.ok(!fs.existsSync(path.join(dir, 'declined.md')))
     assert.ok(events.some((e) => e.delta))
     assert.equal(events.find((e) => e.turn)?.turn.answer, 'Claude 로컬 응답')

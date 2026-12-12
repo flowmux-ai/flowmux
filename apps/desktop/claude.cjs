@@ -42,7 +42,8 @@ function permission(request) {
   return { title: 'Allow ' + name, detail: text, choices }
 }
 function claude(child, { resume, input }, emit, finish, parse) {
-  let used
+  let used,
+    thread = resume
   const start = randomUUID()
   let ready = false,
     done = false
@@ -64,6 +65,19 @@ function claude(child, { resume, input }, emit, finish, parse) {
     if (done) return
     dispose()
     finish(reason)
+  }
+  function steer(text, _files, reply) {
+    if (!ready || !thread || done || !child.stdin.writable)
+      throw Error('Claude is not ready for more input.')
+    const packet = {
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'text', text }] },
+      parent_tool_use_id: null,
+      session_id: thread,
+    }
+    // Claude stream-json has no turn/steer acknowledgement. As in the GTK
+    // runtime, a successful stdin write means dispatched, not completed.
+    child.stdin.write(JSON.stringify(packet) + '\n', (err) => reply(err ? 'unknown' : 'accepted'))
   }
   function receive(event) {
     if (done || !event) return
@@ -104,7 +118,10 @@ function claude(child, { resume, input }, emit, finish, parse) {
       )
       if (window) emit({ context: { used, window } })
     }
-    if (msg) emit(msg)
+    if (msg?.sessionId && type === 'system') {
+      thread = msg.sessionId
+      emit({ ...msg, steerReady: true })
+    } else if (msg) emit(msg)
     if (type === 'result')
       end(event.is_error ? event.result || event.errors?.join('\n') || 'Claude turn failed' : null)
   }
@@ -113,6 +130,6 @@ function claude(child, { resume, input }, emit, finish, parse) {
     request_id: start,
     request: { subtype: 'initialize', hooks: {} },
   })
-  return { receive, answer: queue.answer, dispose }
+  return { receive, steer, answer: queue.answer, dispose }
 }
 module.exports = { claude, permission }

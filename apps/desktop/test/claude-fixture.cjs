@@ -25,6 +25,8 @@ require('node:readline')
         type: 'control_response',
         response: { request_id: event.request_id, subtype: 'success', response: {} },
       })
+    } else if (event.type === 'user' && event.message.content[0].text === 'Linux도 확인해 주세요') {
+      if (event.session_id !== session_id) process.exit(4)
     } else if (event.type === 'user') {
       send({ type: 'system', subtype: 'init', session_id })
       const text = event.message.content[0].text
