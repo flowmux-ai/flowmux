@@ -688,13 +688,41 @@ dialog.bookmarks > button {
 }
 .compose .files {
   flex-wrap: wrap;
-  max-height: 72px;
   overflow: auto;
 }
-.compose .files button {
-  font-size: 0.85em;
+.chat-thumbnail {
+  display: inline-block;
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  vertical-align: middle;
+  border-radius: 4px;
+}
+.chat-message .attached-images {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.compose .files {
+  max-height: 102px;
+  gap: 4px;
+  padding: 3px 0;
+}
+.compose .files .chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
   background: var(--hover);
-  margin: 2px;
+  border-radius: 7px;
+  font-size: 0.9em;
+}
+.compose .files button {
+  padding: 4px;
+}
+.compose .files button svg {
+  width: 14px;
+  height: 14px;
 }
 .chat-queue {
   max-height: 120px;

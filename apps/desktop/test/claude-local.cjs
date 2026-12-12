@@ -180,6 +180,19 @@ async function run() {
     assert.ok(branch.includes('로컬 호출 테스트'))
     assert.ok(!branch.includes('나중 질문'))
     console.log('Claude CLI question, write denial, stream, resume and checkpoint fork passed')
+    const image = await require('./local-image.cjs').imageInput(dir, 'claude')
+    const imageOnly = await submit('', sessionId, { ...image })
+    const content = requests.at(-1).messages.flatMap((m) => m.content)
+    assert.ok(
+      content.some(
+        (m) =>
+          m.type === 'image' &&
+          m.source?.media_type === 'image/png' &&
+          m.source.data === image.images[0],
+      ),
+    )
+    assert.deepEqual(imageOnly.find((e) => e.turn).turn.imageIds, image.imageIds)
+    console.log('Installed Claude supplied an image-only turn to the local model')
     if (process.env.FLOWMUX_TEST_TERMINAL_CLAUDE) await require('./terminal-claude.cjs')(dir, env)
   } finally {
     server.close()

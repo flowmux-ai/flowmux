@@ -41,7 +41,15 @@ function permission(request) {
   choices.push(['Deny', deny])
   return { title: 'Allow ' + name, detail: text, choices }
 }
-function claude(child, { resume, input }, emit, finish, parse) {
+function content(text, images = []) {
+  const items = images.map((data) => ({
+    type: 'image',
+    source: { type: 'base64', media_type: 'image/png', data },
+  }))
+  if (text.trim() || !items.length) items.unshift({ type: 'text', text })
+  return items
+}
+function claude(child, { resume, input, settings = {} }, emit, finish, parse) {
   let used,
     thread = resume
   const start = randomUUID()
@@ -66,12 +74,12 @@ function claude(child, { resume, input }, emit, finish, parse) {
     dispose()
     finish(reason)
   }
-  function steer(text, _files, reply) {
+  function steer(text, images, reply) {
     if (!ready || !thread || done || !child.stdin.writable)
       throw Error('Claude is not ready for more input.')
     const packet = {
       type: 'user',
-      message: { role: 'user', content: [{ type: 'text', text }] },
+      message: { role: 'user', content: content(text, images) },
       parent_tool_use_id: null,
       session_id: thread,
     }
@@ -91,10 +99,12 @@ function claude(child, { resume, input }, emit, finish, parse) {
         emit({ commands: require('./chat-commands.cjs').catalog(response.response.commands) })
       send({
         type: 'user',
-        message: { role: 'user', content: [{ type: 'text', text: input }] },
+        message: { role: 'user', content: content(input, settings.images) },
         parent_tool_use_id: null,
         session_id: resume || '',
       })
+      // Release base64 data while the answer streams.
+      delete settings.images
       return
     }
     if (type === 'control_cancel_request') return queue.remove(id)
