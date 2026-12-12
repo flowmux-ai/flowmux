@@ -1514,6 +1514,7 @@ impl Transcript {
             _ => {}
         }
         self.view.update_turn_time(self.view.turns.borrow().last());
+        self.view.refresh_agents();
         self.view.build_rail();
         self.view.schedule_adjustment();
     }
@@ -3061,8 +3062,12 @@ impl View {
         self.turn_time.set_visible(turn.is_some());
     }
 
-    /// Shows how many subagents run, and lists them to open or stop.
+    /// Shows how many subagents run, and lists them to open or stop. A replay shows them once
+    /// it ends, rather than walking every row again for each saved step.
     fn refresh_agents(self: &Rc<Self>) {
+        if self.replaying.get() {
+            return;
+        }
         if self.agents_click.is_pressed() {
             let weak = Rc::downgrade(self);
             self.agents_click.replace_pending(move || {
