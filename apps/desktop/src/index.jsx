@@ -169,7 +169,12 @@ function Desktop() {
       if (event.bytes || event.written) return receive(event)
       if (event.presence)
         return setSignals((old) =>
-          event.process && old[event.presence]?.name === event.name ? old : presence(old, event),
+          event.process &&
+          !old[event.presence]?.sessionId &&
+          event.sessionId === undefined &&
+          old[event.presence]?.name === event.name
+            ? old
+            : presence(old, event),
         )
       if (event.error) {
         failedWindowRequest(event.failedWorkspace)
@@ -562,7 +567,19 @@ function App({
             }
           }),
       ],
-      ['Fork session', null, 'separator'],
+      [
+        'Fork session',
+        signals[t.id]?.forkable
+          ? () =>
+              send({
+                op: 'forkTerminal',
+                id: t.id,
+                pane: pane.id,
+                session: signals[t.id].sessionId,
+              })
+          : null,
+        'separator',
+      ],
       [
         'View session flow',
         () => setPanels((old) => (old.includes('Session Flow') ? old : [...old, 'Session Flow'])),
@@ -750,8 +767,23 @@ function App({
       const source = panes.find((x) => x.content.active === id)
       if (source && !zoom) focusDirection(document, w, source, direction)
     },
+    terminals: all
+      .filter((x) => x.t.kind.type === 'terminal' && signals[x.t.id]?.sessionId && x.w === w)
+      .map(({ t }) => ({
+        terminalSurface: t.id,
+        sessionId: signals[t.id].sessionId,
+        parentId: signals[t.id].parentId,
+        provider: signals[t.id].name,
+      })),
     resume: (s) => {
-      const existing = s.sessionId && all.find((x) => thread(x.t.id)?.sessionId === s.sessionId)
+      if (s.terminalSurface) {
+        const live = ui.terminals.find((t) => t.terminalSurface === s.terminalSurface)
+        if (live?.provider === s.provider && live.sessionId === s.sessionId) jump(s.terminalSurface)
+        return
+      }
+      const existing =
+        s.sessionId &&
+        all.find((x) => x.t.kind.agent === s.provider && thread(x.t.id)?.sessionId === s.sessionId)
       if (existing) return jump(existing.t.id)
       pendingChat.current = { ...s, known: new Set(all.map((x) => x.t.id)) }
       send({ op: 'surface', kind: 'chat', pane: p.id, value: s.provider })

@@ -56,6 +56,16 @@ async function main() {
     assert.ok(!dead(host) && !dead(shell))
     fs.writeFileSync(file('go'), '')
     await wait(() => fs.existsSync(file('done')))
+    if (process.platform === 'win32' || process.env.FLOWMUX_TEST_CLI) {
+      const tree = JSON.parse(
+        fs.readFileSync(file('offline.json'), 'utf8').replace(/^\uFEFF/, ''),
+      ).tree
+      assert.equal(
+        tree.workspaces[0].panes[0].tabs[0].id,
+        JSON.parse(fs.readFileSync(file('armed'))).id,
+      )
+      console.log('CLI returned the original terminal ID while Electron was absent')
+    }
     app = run('recover')
     await wait(() => app.child.exitCode !== null || app.child.signalCode !== null)
     assert.equal(await app.exited, 0)
