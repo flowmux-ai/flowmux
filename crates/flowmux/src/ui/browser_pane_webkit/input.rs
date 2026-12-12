@@ -44,6 +44,7 @@ type FakeKey = unsafe extern "C" fn(*mut c_void, c_uint, c_int, c_ulong) -> c_in
 type Ungrab = unsafe extern "C" fn(*mut c_void, c_int, c_ulong) -> c_int;
 type DisplayCall = unsafe extern "C" fn(*mut c_void) -> c_int;
 type LockModifiers = unsafe extern "C" fn(*mut c_void, c_uint, c_uint, c_uint) -> c_int;
+type Motion = unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_ulong) -> c_int;
 
 struct Grab {
     display: *mut c_void,
@@ -57,6 +58,9 @@ struct Grab {
     flush: DisplayCall,
     lock_modifiers: LockModifiers,
     saved_caps_lock: Option<u8>,
+    motion: Motion,
+    /// Where the user's pointer was before a click or drag moved it.
+    saved_pointer: Option<(c_int, c_int)>,
 }
 impl Drop for Grab {
     fn drop(&mut self) {
@@ -66,6 +70,9 @@ impl Drop for Grab {
             }
             if self.button_down {
                 (self.fake_button)(self.display, 1, 0, 0);
+            }
+            if let Some((x, y)) = self.saved_pointer {
+                (self.motion)(self.display, -1, x, y, 0);
             }
             if let Some(locked) = self.saved_caps_lock {
                 (self.lock_modifiers)(self.display, 0x100, 2, u32::from(locked & 2));
@@ -102,7 +109,58 @@ pub(super) fn pointer(
     action: PointerAction,
     target: &PointerTarget,
 ) -> Result<(), String> {
-    send(view, Input::Pointer(action, target))
+    let releases = match action {
+        PointerAction::Hover => 0,
+        PointerAction::Click | PointerAction::Drag { .. } => 1,
+        PointerAction::DoubleClick => 2,
+    };
+    // A click would move keyboard focus from the user's pane into the page.
+    let keep_focus = releases > 0 && view.is_focusable() && !view.has_focus();
+    if keep_focus {
+        view.set_focusable(false);
+    }
+    let result = send(view, Input::Pointer(action, target));
+    if keep_focus {
+        if result.is_ok() {
+            focusable_after_releases(view, releases);
+        } else {
+            view.set_focusable(true);
+        }
+    }
+    result
+}
+
+/// Lets the page take keyboard focus again once WebKit has handled the clicks' releases.
+fn focusable_after_releases(view: &webkit6::WebView, releases: u32) {
+    let controller = gtk::EventControllerLegacy::new();
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let restore = std::rc::Rc::new({
+        let view = view.downgrade();
+        let controller = controller.downgrade();
+        move || {
+            if let (Some(view), Some(controller)) = (view.upgrade(), controller.upgrade()) {
+                view.remove_controller(&controller);
+                view.set_focusable(true);
+            }
+        }
+    });
+    let left = std::cell::Cell::new(releases);
+    controller.connect_event({
+        let restore = restore.clone();
+        move |_, event| {
+            if event.event_type() == gtk::gdk::EventType::ButtonRelease {
+                left.set(left.get().saturating_sub(1));
+                if left.get() == 0 {
+                    let restore = restore.clone();
+                    gtk::glib::idle_add_local_once(move || restore());
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        }
+    });
+    view.add_controller(controller);
+    // In case a release never reaches the page.
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || restore());
 }
 
 fn send(view: &webkit6::WebView, input: Input<'_>) -> Result<(), String> {
@@ -157,8 +215,18 @@ fn send(view: &webkit6::WebView, input: Input<'_>) -> Result<(), String> {
             symbol(&xlib, b"XRaiseWindow\0")?;
         let fake: FakeKey = symbol(&xtest, b"XTestFakeKeyEvent\0")?;
         let fake_button: FakeKey = symbol(&xtest, b"XTestFakeButtonEvent\0")?;
-        let motion: unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_ulong) -> c_int =
-            symbol(&xtest, b"XTestFakeMotionEvent\0")?;
+        let motion: Motion = symbol(&xtest, b"XTestFakeMotionEvent\0")?;
+        let query_pointer: unsafe extern "C" fn(
+            *mut c_void,
+            c_ulong,
+            *mut c_ulong,
+            *mut c_ulong,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+            *mut c_uint,
+        ) -> c_int = symbol(&xlib, b"XQueryPointer\0")?;
         let root_window: unsafe extern "C" fn(*mut c_void) -> c_ulong =
             symbol(&xlib, b"XDefaultRootWindow\0")?;
         let translate: unsafe extern "C" fn(
@@ -280,6 +348,8 @@ fn send(view: &webkit6::WebView, input: Input<'_>) -> Result<(), String> {
             flush,
             lock_modifiers,
             saved_caps_lock: None,
+            motion,
+            saved_pointer: None,
         };
         let mut bits = [
             if matches!(input, Input::Key(_)) {
@@ -372,6 +442,25 @@ fn send(view: &webkit6::WebView, input: Input<'_>) -> Result<(), String> {
             } else {
                 Vec::new()
             };
+            if !matches!(action, PointerAction::Hover) {
+                // Put the user's pointer back after the click; a hover has to stay.
+                let (mut root, mut child, mut x, mut y, mut wx, mut wy, mut buttons) =
+                    (0, 0, 0, 0, 0, 0, 0);
+                if query_pointer(
+                    dpy,
+                    root_window(dpy),
+                    &mut root,
+                    &mut child,
+                    &mut x,
+                    &mut y,
+                    &mut wx,
+                    &mut wy,
+                    &mut buttons,
+                ) != 0
+                {
+                    guard.saved_pointer = Some((x, y));
+                }
+            }
             if motion(dpy, -1, root_x, root_y, 0) == 0 {
                 return Err("native pointer motion failed".into());
             }
