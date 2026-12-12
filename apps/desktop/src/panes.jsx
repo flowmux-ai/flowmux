@@ -389,7 +389,7 @@ function Pane({ pane: p, ui }) {
       ) : tab.kind.type === 'editor' ? (
         <Editor key={tab.id} tab={tab} ui={ui} />
       ) : tab.kind.type === 'chat' ? (
-        <Chat key={tab.id} tab={tab} />
+        <Chat key={tab.id} tab={tab} ui={ui} />
       ) : (
         <Terminal id={tab.id} menu={(e) => ui.terminalMenu(e, p)} />
       )}

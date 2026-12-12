@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
+import { lightTheme, zoomSteps, validColor } from './themes'
+import MarkdownIt from 'markdown-it'
 import { Tool } from './icons'
 const { service, send } = window.flowmux
 const docs = new Map(),
@@ -17,18 +19,35 @@ export function reviewNotes(id) {
 }
 export function prepareReview(id, body) {
   const c = conversation(id)
-  c.draft = [c.draft, body].filter(Boolean).join('\n\n')
+  viewEvent({ chat: id, draft: [c.draft, body].filter(Boolean).join('\n\n') })
 }
 export const thread = (id) => chats.get(id)
 function conversation(id) {
-  if (!chats.has(id)) chats.set(id, { messages: [], draft: '', tokens: 0 })
+  if (!chats.has(id)) chats.set(id, { messages: [], draft: '', tokens: 0, files: [], queue: [] })
   return chats.get(id)
 }
 export function viewEvent(event) {
   if (event.chat) {
     const c = conversation(event.chat)
-    if (event.status) c.status = event.status
-    if (event.sessionId) c.sessionId = event.sessionId
+    if (event.draft !== undefined) c.draft = event.draft
+    if (event.model) c.currentModel = event.model
+    if (event.delta) c.partial = (c.partial || '') + event.delta
+    if (event.activity) c.activity = event.activity
+    if (event.text || event.error) c.partial = ''
+    if (event.status) {
+      c.status = event.status
+      c.activity = event.activity || ''
+      if (c.status === 'idle') c.partial = ''
+      if (c.status === 'done' && c.queue.length)
+        queueMicrotask(() => {
+          if (chats.get(event.chat) === c && c.status === 'done' && c.queue.length)
+            sendTurn(event.chat, c, c.queue.shift())
+        })
+    }
+    if (event.sessionId) {
+      if (!c.sessionId && !c.messages.length && !event.text) c.loading = true
+      c.sessionId = event.sessionId
+    }
     if (event.usage) c.tokens += (event.usage.input_tokens || 0) + (event.usage.output_tokens || 0)
     if (event.text || event.error)
       c.messages.push({ body: event.text || event.error, error: !!event.error })
@@ -45,7 +64,7 @@ export function viewEvent(event) {
 }
 function useView(id) {
   const [, update] = useState(0)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const fn = (e) => {
       if (e.detail === id) update((n) => n + 1)
     }
@@ -53,62 +72,490 @@ function useView(id) {
     return () => window.removeEventListener('view-update', fn)
   }, [id])
 }
-export function Chat({ tab }) {
+function sendTurn(id, c, turn) {
+  c.messages.push({ body: turn.prompt, own: true, files: turn.files })
+  viewEvent({ chat: id, status: 'working' })
+  service({ op: 'chat', id, ...turn, resume: c.sessionId }).catch((e) => {
+    viewEvent({ chat: id, status: 'blocked', error: e.message })
+    if (!c.draft) {
+      c.files = turn.files
+      viewEvent({ chat: id, draft: turn.prompt })
+    }
+  })
+}
+let markdown
+function renderAnswer(text) {
+  if (!markdown) {
+    markdown = new MarkdownIt({ html: false, breaks: true }).disable('image')
+    markdown.renderer.rules.link_open = () => '<span class="chat-link">'
+    markdown.renderer.rules.link_close = () => '</span>'
+  }
+  return markdown.render(text)
+}
+const Message = React.memo(function Message({ message: m }) {
+  const ref = useRef()
+  const html = React.useMemo(
+    () => (m.own || m.error || m.body.length > 200000 ? null : renderAnswer(m.body)),
+    [m.body, m.own, m.error],
+  )
+  useLayoutEffect(() => {
+    if (!html) return
+    for (const block of ref.current.querySelectorAll('pre > code')) {
+      const button = block.ownerDocument.createElement('button')
+      button.className = 'code-copy'
+      button.textContent = 'Copy code'
+      button.onclick = () => window.flowmux.copy(block.textContent)
+      block.before(button)
+    }
+  }, [html])
+  return (
+    <div className={'chat-message ' + (m.own ? 'question' : m.error ? 'reply warning' : 'reply')}>
+      <Tool name="copy" label="Copy message" run={() => window.flowmux.copy(m.body)} />
+      {html ? (
+        <div ref={ref} className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />
+      ) : (
+        m.body
+      )}
+      {m.files?.map((path) => (
+        <small key={path}>{path}</small>
+      ))}
+    </div>
+  )
+})
+export function Chat({ tab, ui }) {
   const { id, kind } = tab
   useView(id)
-  const c = conversation(id),
-    busy = c.status === 'working'
-  const [draft, setDraft] = useState(c.draft)
-  const end = useRef()
+  const c = conversation(id)
+  const busy = c.status === 'working'
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'nearest' })
-  }, [c.messages.length, busy])
-  const submit = () => {
-    if (!draft.trim() || busy) return
-    c.messages.push({ body: draft, own: true })
-    c.draft = ''
-    setDraft('')
-    viewEvent({ chat: id, status: 'working' })
-    service({ op: 'chat', id, prompt: draft, resume: c.sessionId }).catch((e) =>
-      viewEvent({ chat: id, status: 'blocked', error: e.message }),
+    if (!c.loading || !c.sessionId || c.loadingStarted) return
+    c.loadingStarted = true
+    service({ op: 'transcript', id, sessionId: c.sessionId })
+      .then((rows) => {
+        if (!c.messages.length && Array.isArray(rows)) c.messages = rows
+      })
+      .catch((e) => {
+        c.activity = e.message
+      })
+      .finally(() => {
+        if (chats.get(id) === c) {
+          c.loading = false
+          viewEvent({ chat: id })
+        }
+      })
+  }, [id, c, c.sessionId, c.loading])
+  const input = useRef(),
+    scroll = useRef(),
+    follow = useRef(true)
+  const [find, setFind] = useState(null),
+    [match, selectMatch] = useState(0)
+  const [open, setOpen] = useState(false),
+    [error, fail] = useState('')
+  const matches = []
+  if (find)
+    c.messages.forEach((m, i) => {
+      if (m.body.toLowerCase().includes(find.toLowerCase())) matches.push(i)
+    })
+  const position = matches.length ? ((match % matches.length) + matches.length) % matches.length : 0
+  const redraw = () => viewEvent({ chat: id })
+  const draft = (value) => viewEvent({ chat: id, draft: value })
+  const size = c.zoom || ui.options.chat_text_percent || 100
+  const provider = kind.agent === 'claude' ? 'Claude Code' : 'Codex'
+  const command =
+    c.draft.startsWith('/') && !c.draft.includes(' ') && '/clear'.startsWith(c.draft) && open
+  const mention = open && c.draft.match(/(?:^|\s)@([^\s@]*)$/)?.[1]
+  const [choices, setChoices] = useState([]),
+    [selected, choose] = useState(0)
+  useEffect(() => {
+    setChoices([])
+    choose(0)
+    if (typeof mention !== 'string') return
+    let active = true
+    const timer = setTimeout(
+      () =>
+        service({ op: 'mentions', id, query: mention })
+          .then((list) => {
+            if (active) setChoices(list)
+          })
+          .catch((e) => {
+            if (active) fail(e.message)
+          }),
+      130,
     )
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [mention, id])
+  const insertMention = (name) => {
+    draft(
+      c.draft.slice(0, -mention.length - 1) +
+        '@' +
+        (/\s/.test(name) ? JSON.stringify(name) : name) +
+        ' ',
+    )
+    setOpen(false)
+    focus()
   }
+  const focus = () => input.current?.focus()
+  useLayoutEffect(() => {
+    if (find && matches.length)
+      scroll.current.children[matches[position]]?.scrollIntoView({ block: 'center' })
+    else if (follow.current) scroll.current.scrollTop = scroll.current.scrollHeight
+  }, [c.messages.length, c.partial, busy, find, position])
+  useLayoutEffect(() => {
+    if (!ui.covered && ui.p?.content.active === id) focus()
+  }, [ui.covered, ui.p?.content.active, id])
+  useEffect(() => {
+    const key = (e) => {
+      if (
+        ui.covered ||
+        ui.p?.content.active !== id ||
+        e.isComposing ||
+        !(e.metaKey || e.ctrlKey) ||
+        e.shiftKey
+      )
+        return
+      if (e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        setFind('')
+        return
+      }
+      if (!['+', '=', '-', '0'].includes(e.key)) return
+      e.preventDefault()
+      c.zoom =
+        e.key === '0'
+          ? undefined
+          : e.key === '-'
+            ? zoomSteps.filter((s) => s < size).pop() || 80
+            : zoomSteps.find((s) => s > size) || 200
+      redraw()
+    }
+    ui.document.addEventListener('keydown', key, true)
+    return () => ui.document.removeEventListener('keydown', key, true)
+  })
+  const fresh = async () => {
+    if (busy || c.loading || c.queue.length) return
+    try {
+      await service({ op: 'newConversation', id })
+      chats.delete(id)
+      ui.freshChat(id)
+      setOpen(false)
+      fail('')
+      setFind(null)
+      redraw()
+      focus()
+    } catch (e) {
+      fail(e.message)
+    }
+  }
+  function submit() {
+    if (!c.draft.trim() || c.loading) return
+    if (c.draft.trim() === '/clear') return fresh()
+    const turn = { prompt: c.draft, files: c.files, model: c.model, effort: c.effort }
+    c.files = []
+    draft('')
+    setOpen(false)
+    fail('')
+    follow.current = true
+    if (busy) {
+      c.queue.push(turn)
+      redraw()
+    } else sendTurn(id, c, turn)
+    focus()
+  }
+  const handoff = () => {
+    const history = c.messages
+      .filter((m) => !m.error)
+      .map((m) => (m.own ? '**You:** ' : '**' + provider + ':** ') + m.body)
+      .join('\n\n')
+      .slice(-49152)
+    ui.resume({
+      provider: kind.agent === 'codex' ? 'claude' : 'codex',
+      draft:
+        'Continue this conversation, which I had with ' +
+        provider +
+        '. Here is what was said:\n\n' +
+        history +
+        '\n\nContinue from where it stopped.',
+    })
+  }
+  const chooseModel = () =>
+    ui.ask('Model', c.model || '', (value) => {
+      if (value && !/^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,99}$/.test(value))
+        return fail('Invalid model name')
+      c.model = value
+      redraw()
+    })
+  const settings = (e) =>
+    ui.menu(e, [
+      ['Model…', chooseModel],
+      [
+        'Effort',
+        ['Default', 'Low', 'Medium', 'High', ...(kind.agent === 'codex' ? ['Xhigh'] : [])].map(
+          (name) => [
+            name,
+            () => {
+              c.effort = name === 'Default' ? '' : name.toLowerCase()
+              redraw()
+            },
+          ],
+        ),
+      ],
+      ['New conversation', !busy && !c.loading && !c.queue.length && fresh],
+      ['Hand off to another agent', !!c.messages.length && !busy && handoff],
+      ['Copy session ID', c.sessionId && (() => window.flowmux.copy(c.sessionId))],
+      ['End session', busy ? () => service({ op: 'stopChat', id }) : () => ui.closeTab(ui.p, tab)],
+    ])
+  const attach = async () => {
+    try {
+      const names = await service({ op: 'attach', id })
+      c.files = [...new Set([...c.files, ...names])].slice(0, 12)
+      redraw()
+      focus()
+    } catch (e) {
+      fail(e.message)
+    }
+  }
+  const background = ui.options.theme_overrides?.chat_background
   return (
-    <div className="conversation">
-      <div className="location">{kind.cwd}</div>
-      <div className="transcript">
+    <div
+      className="conversation"
+      style={{
+        fontSize: size + '%',
+        lineHeight: (ui.options.chat_line_height_percent || 150) / 100,
+        background: validColor(background) ? background : undefined,
+      }}
+    >
+      <div className="location row">
+        <span title={kind.cwd} className="grow">
+          {kind.cwd}
+        </span>
+        <small>
+          {c.loading
+            ? 'Loading history…'
+            : busy
+              ? 'Working…'
+              : c.status === 'blocked'
+                ? 'Error'
+                : c.sessionId
+                  ? 'Ready'
+                  : 'Ready to connect'}
+        </small>
+        <Tool
+          name="search"
+          label="Find in chat"
+          run={() => {
+            setFind(find === null ? '' : null)
+            selectMatch(0)
+          }}
+        />
+      </div>
+      {find !== null && (
+        <div className="row chat-find">
+          <input
+            autoFocus
+            placeholder="Find"
+            aria-label="Find"
+            value={find}
+            onChange={(e) => {
+              setFind(e.target.value)
+              selectMatch(0)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setFind(null)
+                focus()
+              }
+              if (e.key === 'Enter') selectMatch(match + (e.shiftKey ? -1 : 1))
+            }}
+          />
+          <small>
+            {matches.length ? position + 1 : 0} / {matches.length}
+          </small>
+          <Tool name="up" label="Previous match" run={() => selectMatch(match - 1)} />
+          <Tool name="down" label="Next match" run={() => selectMatch(match + 1)} />
+          <Tool
+            name="x"
+            label="Close search"
+            run={() => {
+              setFind(null)
+              focus()
+            }}
+          />
+        </div>
+      )}
+      <div
+        className="transcript"
+        ref={scroll}
+        onScroll={(e) => {
+          const s = e.currentTarget
+          follow.current = s.scrollHeight - s.scrollTop - s.clientHeight < 48
+        }}
+      >
         {c.messages.map((m, i) => (
-          <div className={m.own ? 'question' : m.error ? 'reply warning' : 'reply'} key={i}>
-            {m.body}
+          <div key={i} className={find && matches[position] === i ? 'match' : ''}>
+            <Message message={m} />
           </div>
         ))}
-        <div ref={end}>{busy ? 'Working…' : ''}</div>
+        {c.partial && <div className="reply">{c.partial}</div>}
       </div>
+      {c.activity && (
+        <div className="chat-activity" title={c.activity}>
+          {c.activity}
+        </div>
+      )}
+      {error && <div className="warning">{error}</div>}
+      {c.queue.map((t, i) => (
+        <div className="row queued" key={i}>
+          <span className="grow">{t.prompt}</span>
+          <Tool
+            name="up"
+            label="Edit queued message"
+            run={() => {
+              c.queue.splice(i, 1)
+              c.files = [...t.files, ...c.files]
+              draft([t.prompt, c.draft].filter(Boolean).join('\n'))
+              focus()
+            }}
+          />
+          <Tool
+            name="x"
+            label="Remove queued message"
+            run={() => {
+              c.queue.splice(i, 1)
+              redraw()
+            }}
+          />
+        </div>
+      ))}
       <div className="compose">
+        {!!choices.length && typeof mention === 'string' && (
+          <div className="mention-menu" role="listbox" aria-label="Files">
+            {choices.map((name, index) => (
+              <button
+                key={name}
+                role="option"
+                aria-selected={index === selected}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => insertMention(name)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+        )}
+        {command && (
+          <button
+            className="slash"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              draft('/clear')
+              setOpen(false)
+              focus()
+            }}
+          >
+            /clear　Start a new conversation in this tab
+          </button>
+        )}
+        {c.files.length > 0 && (
+          <div className="row files">
+            {c.files.map((f) => (
+              <button
+                key={f}
+                title={f}
+                onClick={() => {
+                  c.files = c.files.filter((x) => x !== f)
+                  redraw()
+                }}
+              >
+                {f.split(/[\\/]/).pop()} ×
+              </button>
+            ))}
+          </div>
+        )}
         <textarea
-          placeholder="Message… "
+          ref={input}
+          placeholder="Message…   / for commands"
           aria-label="Message"
-          value={draft}
+          value={c.draft}
           onChange={(e) => {
-            c.draft = e.target.value
-            setDraft(c.draft)
+            draft(e.target.value)
+            setOpen(true)
+            c.recall = null
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
+            if (
+              choices.length &&
+              typeof mention === 'string' &&
+              ['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key)
+            ) {
+              e.preventDefault()
+              if (e.key === 'Escape') setOpen(false)
+              else if (e.key === 'Enter' || e.key === 'Tab') insertMention(choices[selected])
+              else {
+                const i =
+                  (selected + (e.key === 'ArrowUp' ? -1 : 1) + choices.length) % choices.length
+                choose(i)
+                input.current
+                  .closest('.compose')
+                  .querySelectorAll('[role=option]')
+                  [i]?.scrollIntoView({ block: 'nearest' })
+              }
+              return
+            }
+            if (command && e.key === 'Escape') {
+              e.preventDefault()
+              setOpen(false)
+              return
+            }
+            if (command && ['Tab', 'Enter'].includes(e.key) && c.draft !== '/clear') {
+              e.preventDefault()
+              draft('/clear')
+              setOpen(false)
+              return
+            }
+            if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               submit()
             }
+            if (
+              (e.key === 'ArrowUp' && (!c.draft || c.recall != null)) ||
+              (e.key === 'ArrowDown' && c.recall != null)
+            ) {
+              const prompts = c.messages.filter((m) => m.own).reverse()
+              if (!prompts.length) return
+              e.preventDefault()
+              c.recall = Math.min(
+                prompts.length - 1,
+                (c.recall ?? -1) + (e.key === 'ArrowUp' ? 1 : -1),
+              )
+              draft(prompts[c.recall]?.body || '')
+              if (c.recall < 0) c.recall = null
+            }
           }}
         />
-        <div className="row">
-          <span className="grow">{kind.agent} · Default</span>
+        <div className="row chat-controls">
           <button
-            className="ok"
-            onClick={busy ? () => service({ op: 'stopChat', id }) : submit}
-            disabled={!busy && !draft.trim()}
+            className="chat-settings"
+            title="Chat settings"
+            aria-label="Chat settings"
+            onClick={settings}
           >
-            {busy ? 'Stop' : 'Send'}
+            {[provider, c.model || c.currentModel || 'Default', c.effort]
+              .filter(Boolean)
+              .join(' · ')}{' '}
+            ▾
           </button>
+          <small className="grow">{c.tokens ? c.tokens.toLocaleString() + ' tokens' : ''}</small>
+          <Tool name="paperclip" label="Attach files" run={attach} />
+          {busy && <button onClick={() => service({ op: 'stopChat', id })}>Stop</button>}
+          {(!busy || c.draft.trim()) && (
+            <button className="ok" onClick={submit} disabled={c.loading || !c.draft.trim()}>
+              {busy ? 'Queue' : 'Send'}
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -345,7 +792,7 @@ export function Editor({ tab, ui }) {
   )
 }
 function appearance(child, opt, id) {
-  const dark = opt.theme !== 'light'
+  const dark = !lightTheme(opt)
   child.flowmuxEditorHost.receive({
     surfaceId: id,
     protocolVersion: 1,

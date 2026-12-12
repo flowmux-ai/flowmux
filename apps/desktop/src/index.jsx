@@ -24,6 +24,7 @@ import { Tool, Icon } from './icons'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
+import { lightTheme, palette as terminalPalette } from './themes'
 import { Options, shortcut } from './options'
 import { AgentPicker, Panel, People } from './panels'
 import { viewEvent, thread, pruneViews, dirty } from './surfaces'
@@ -79,7 +80,8 @@ function Desktop() {
     window.flowmux.start((event) => {
       if (event.history) {
         history = event.history
-        for (const s of event.sessions || []) viewEvent({ chat: s.surface, sessionId: s.sessionId })
+        for (const s of event.sessions || [])
+          if (s.surface) viewEvent({ chat: s.surface, sessionId: s.sessionId })
         return
       }
       if (event.settings) {
@@ -98,7 +100,7 @@ function Desktop() {
         viewEvent(event)
         if (event.chat && event.status) {
           setSignals((old) => presence(old, { ...event, presence: event.chat }))
-          if (event.status !== 'working')
+          if (event.status !== 'working' && event.status !== 'idle')
             notice(event.chat, event.error || event.name + ' · 응답 완료')
         }
         return
@@ -205,7 +207,8 @@ function App({
   ]
   useLayoutEffect(() => {
     const root = document.documentElement
-    root.classList.toggle('light', options.theme === 'light')
+    root.classList.toggle('light', lightTheme(options))
+    root.style.setProperty('--term-bg', terminalPalette(options).background)
     root.style.setProperty(
       '--map-width',
       (options.terminal_minimap_enabled === false ? 0 : (options.terminal_minimap_width ?? 40)) +
@@ -277,7 +280,7 @@ function App({
       tab.kind.agent === pending.provider &&
       !pending.known.has(tab.id)
     ) {
-      viewEvent({ chat: tab.id, sessionId: pending.sessionId })
+      viewEvent({ chat: tab.id, sessionId: pending.sessionId, draft: pending.draft })
       pendingChat.current = null
     }
   }, [tab])
@@ -433,7 +436,10 @@ function App({
           }),
       ],
       ['Fork session', null, 'separator'],
-      ['View session flow'],
+      [
+        'View session flow',
+        () => setPanels((old) => (old.includes('Session Flow') ? old : [...old, 'Session Flow'])),
+      ],
       ['Split Right', actions[1][2]],
       ['Split Down', actions[2][2]],
       ['Copy path', () => copy(t.kind.cwd), 'separator'],
@@ -576,11 +582,12 @@ function App({
     document,
     windowKey: key,
     resume: (s) => {
-      const existing = all.find((x) => thread(x.t.id)?.sessionId === s.sessionId)
+      const existing = s.sessionId && all.find((x) => thread(x.t.id)?.sessionId === s.sessionId)
       if (existing) return jump(existing.t.id)
       pendingChat.current = { ...s, known: new Set(all.map((x) => x.t.id)) }
       send({ op: 'surface', kind: 'chat', pane: p.id, value: s.provider })
     },
+    freshChat: (id) => setSignals((old) => presence(old, { presence: id })),
     panels,
     toggle,
     show,

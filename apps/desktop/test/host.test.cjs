@@ -37,6 +37,7 @@ test(
         closed = true
         if (code) fail = 'exit ' + code
       },
+      { ...process.env, TERM: 'dumb', NO_COLOR: '1', COLORTERM: '' },
     )
     t.after(() => host.close())
     async function until(check) {
@@ -53,6 +54,16 @@ test(
       id = first.root.content.active
     pids.push(state.pids[id])
     if (process.platform === 'win32') await until(() => log.get(id)?.includes('PowerShell'))
+    if (process.platform === 'win32') {
+      host.send({
+        op: 'input',
+        id,
+        data: "Write-Output ('TERM-'+$env:TERM+'|'+$env:COLORTERM+'|'+$env:NO_COLOR+'!'); Write-Host -ForegroundColor Green ('Flow'+'Green')\r",
+      })
+      await until(() => log.get(id)?.includes('FlowGreen'))
+      assert.match(log.get(id), /TERM-xterm-256color\|truecolor\|!/)
+      assert.match(log.get(id), /\x1b\[(?:38;5;10|92)mFlowGreen/)
+    }
     host.send({ op: 'resize', id, cols: 97, rows: 25 })
     const echo =
       process.platform === 'win32'

@@ -93,7 +93,14 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         .is_some_and(|s| s.eq_ignore_ascii_case("powershell") || s.eq_ignore_ascii_case("pwsh"));
     if powershell {
         // Keep the user's profile and prompt. The console forwards OSC 9;9 to the renderer.
-        command.push_str(r#" -NoExit -Command "$global:FlowmuxSavedPrompt=$function:prompt;function global:prompt { $e=[char]27;[Console]::Write((''+$e+']9;9;'+$PWD.ProviderPath+[char]7)); & $global:FlowmuxSavedPrompt };"#);
+        command.push_str(concat!(
+            r#" -NoExit -Command "$global:FlowmuxSavedPrompt=$function:prompt;"#,
+            "function global:prompt { $e=[char]27;",
+            "[Console]::Write((''+$e+']9;9;'+$PWD.ProviderPath+[char]7));",
+            "$p=& $global:FlowmuxSavedPrompt;",
+            "if (!$env:NO_COLOR -and $p -is [string] -and $p -ceq ('PS '+$PWD+'> ')) {",
+            "return (''+$e+'[92mPS '+$e+'[96m'+$PWD+$e+'[93m>'+$e+'[0m ') }; $p };"
+        ));
         if let Some(program) = &ctx.program {
             if let Some(host) = program.strip_prefix("ssh:") {
                 command.push_str(&format!(
@@ -109,14 +116,19 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     }
     let mut cmd = wide(command);
     let cwd = wide(&ctx.cwd);
+    // Windows reads the first value of duplicate environment entries. Never let
+    // a noninteractive launcher override the capabilities of the new ConPTY.
+    let overrides = ctx.vars();
+    let dumb = std::env::var("TERM").is_ok_and(|v| v == "dumb");
     let mut env: Vec<_> = std::env::vars_os()
         .filter(|(k, _)| {
-            !k.to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with("FLOWMUX_")
+            let name = k.to_string_lossy().to_ascii_uppercase();
+            !(name.starts_with("FLOWMUX_")
+                || (dumb && name == "NO_COLOR")
+                || overrides.iter().any(|(key, _)| *key == name))
         })
         .collect();
-    env.extend(ctx.vars().into_iter().map(|(k, v)| (k.into(), v.into())));
+    env.extend(overrides.into_iter().map(|(k, v)| (k.into(), v.into())));
     env.sort_by_cached_key(|(k, _)| k.to_string_lossy().to_uppercase());
     let mut block = Vec::new();
     for (mut k, v) in env {

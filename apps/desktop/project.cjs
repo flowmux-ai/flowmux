@@ -96,6 +96,39 @@ async function project(cwd, q) {
     return target
   }
   switch (q.op) {
+    case 'mentions': {
+      // Git respects ignore rules. Fall back to direct children outside a repository.
+      const query = String(q.query || '').toLowerCase()
+      const paths = await git(
+        root,
+        'ls-files',
+        '-z',
+        '--cached',
+        '--others',
+        '--exclude-standard',
+        '--',
+        '.',
+      ).then(
+        (value) => value.split('\0'),
+        async () =>
+          (await fs.readdir(root, { withFileTypes: true }))
+            .filter((e) => e.isFile() || e.isDirectory())
+            .map((e) => e.name + (e.isDirectory() ? '/' : '')),
+      )
+      const matches = []
+      for (const entry of paths) {
+        if (
+          !entry ||
+          entry.startsWith('../') ||
+          /[\r\n]/.test(entry) ||
+          !entry.toLowerCase().includes(query)
+        )
+          continue
+        matches.push(entry)
+        if (matches.length === 10) break
+      }
+      return matches
+    }
     case 'files': {
       const folder = await checked(q.path)
       return (await fs.readdir(folder, { withFileTypes: true }))

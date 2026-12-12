@@ -45,11 +45,27 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     )
     await js("document.querySelectorAll('[role=tab]')[2].click()")
     await click('Agent sessions')
+    await wait(
+      "document.querySelector('.reply')?.innerText.includes('Flowmux desktop integration test')",
+    )
     await wait("!!document.querySelector('.tree-path[title=test-session]')")
     console.log(
       'Restored both workspaces, Monaco document, chat session ID and browser tab without reissuing commands',
     )
     return
+  }
+  if (process.platform === 'win32' && !process.env.FLOWMUX_MIXED_BENCH) {
+    await delay(700)
+    await command({ op: 'input', id: initial, data: 'git --no-pager branch --list\r' })
+    await delay(550)
+    await command({
+      op: 'input',
+      id: initial,
+      data: "Write-Host 'Flowmux' -ForegroundColor Cyan; Write-Host 'PowerShell' -ForegroundColor Green\r",
+    })
+    await delay(350)
+    await delay(350)
+    await capture('colors')
   }
   await click('Options')
   await count('.opt-fields', 1)
@@ -166,6 +182,16 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await count('.compose', 1)
   await js(`{
     const field=document.querySelector('.compose textarea')
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'@hell')
+    field.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await count('.mention-menu button', 1)
+  await js(
+    "document.querySelector('.compose textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}))",
+  )
+  await wait("document.querySelector('.compose textarea').value==='@hello.md '")
+  await js(`{
+    const field=document.querySelector('.compose textarea')
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'한글 입력')
     field.dispatchEvent(new Event('input',{bubbles:true}))
     field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,isComposing:true}))
@@ -173,15 +199,30 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await count('.question', 0)
   assert.equal(await js("document.querySelector('.compose textarea').value"), '한글 입력')
   const chat = await id()
-  post({ chat, name: 'codex', status: 'working' })
-  post({
-    chat,
-    text: 'Flowmux desktop integration test',
-    sessionId: 'test-session',
-    usage: { input_tokens: 100, output_tokens: 12 },
-  })
-  post({ chat, name: 'codex', status: 'done' })
+  await button('Send')
+  await count('.question', 1)
   await count('.reply', 1)
+  await wait("document.querySelector('.chat-controls').innerText.includes('112')")
+  await count('.reply h2', 1)
+  await count('.reply .code-copy', 1)
+  await click('Find in chat')
+  await count('.chat-find', 1)
+  await click('Close search')
+  await click('Chat settings')
+  await wait("document.querySelector('dialog')?.innerText.includes('Copy session ID')")
+  await capture('chat-settings')
+  await button('Effort')
+  await button('High')
+  await wait("document.querySelector('.chat-settings').innerText.includes('high')")
+  await click('Chat settings')
+  await button('Hand off to another agent')
+  await count('.tab', 4)
+  await wait(
+    "document.querySelector('.compose textarea')?.value.includes('Continue this conversation')",
+  )
+  await command({ op: 'close', id: await id() })
+  await command({ op: 'activate', id: chat })
+  await count('.tab', 3)
   await count('.agent-entry', 1)
   await click('Agent sessions')
   await click('Session Flow')

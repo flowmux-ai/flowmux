@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState } from 'react'
+import { themes, zoomSteps } from './themes'
 const mac = window.flowmux.platform === 'darwin'
 export const shortcuts = FLOWMUX_SHORTCUTS
 function binding([id, , other, apple], options) {
@@ -218,7 +219,7 @@ export function Options({ options, close }) {
       }}
     >
       <div className="row opt-nav">
-        {['General', 'Theme', 'Keybindings', 'Update', 'Skills'].map((name) => (
+        {['General', 'Theme', 'Chat', 'Keybindings', 'Update', 'Skills'].map((name) => (
           <button
             type="button"
             key={name}
@@ -255,6 +256,12 @@ export function Options({ options, close }) {
               >
                 <option value="dark">Dark</option>
                 <option value="light">Light</option>
+                <option value="default">Default</option>
+                {Object.entries(themes).map(([key, t]) => (
+                  <option key={key} value={key}>
+                    {t.name}
+                  </option>
+                ))}
               </select>
             </label>
             <label>
@@ -266,6 +273,24 @@ export function Options({ options, close }) {
               />
             </label>
             {number('Font size', 'font_size', 14, 8, 48)}
+          </>
+        )}
+        {section === 'Chat' && (
+          <>
+            <label>
+              Text size
+              <select
+                value={draft.chat_text_percent || 100}
+                onChange={(e) => field('chat_text_percent', Number(e.target.value))}
+              >
+                {zoomSteps.map((n) => (
+                  <option key={n} value={n}>
+                    {n}%
+                  </option>
+                ))}
+              </select>
+            </label>
+            {number('Line height (%)', 'chat_line_height_percent', 150, 100, 200)}
           </>
         )}
         {section === 'Keybindings' && (

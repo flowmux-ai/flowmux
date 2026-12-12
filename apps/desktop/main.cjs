@@ -152,7 +152,11 @@ app.whenReady().then(async () => {
     firstLayout = true
   const urls = new Map()
   const pages = require('./browser.cjs')(post, settings)
-  const chat = require('./chat.cjs').chat(post)
+  const chat = require('./chat.cjs').chat(
+    post,
+    test ? require('./test/chat-fixture.cjs') : undefined,
+  )
+  const attachments = new Map()
   const ctl = require('./control.cjs').control(
     () => latest,
     (m) => host?.send(m),
@@ -193,13 +197,21 @@ app.whenReady().then(async () => {
     ) {
       const t = tabs.get(event.chat)
       if (t.kind.type === 'chat') {
-        settings.remember({
-          surface: t.id,
-          provider: t.kind.agent,
-          cwd: t.kind.cwd,
-          sessionId: event.sessionId,
-          updated: Date.now(),
-        })
+        try {
+          settings.remember(
+            {
+              surface: t.id,
+              provider: t.kind.agent,
+              cwd: t.kind.cwd,
+              sessionId: event.sessionId,
+              updated: Date.now(),
+            },
+            event.turn,
+          )
+        } catch (err) {
+          wc.send('desktop:event', { error: 'Cannot save conversation: ' + err.message })
+        }
+        if (event.turn) return
       }
     }
     if (
@@ -235,6 +247,7 @@ app.whenReady().then(async () => {
       for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
       pages.prune(tabs)
       chat.prune(tabs)
+      for (const id of attachments.keys()) if (!tabs.has(id)) attachments.delete(id)
       for (const id of urls.keys()) if (!tabs.has(id)) urls.delete(id)
       for (const t of tabs.values()) {
         t.kind.cwd = paths.get(t.id)
@@ -380,9 +393,44 @@ app.whenReady().then(async () => {
       return Object.values(settings.sessions).filter((s) => s.cwd === paths.get(q.id))
     if (q.op === 'browser' && tab.kind.type === 'browser')
       return pages.call(q.window ? children.get(q.window) : win, q)
-    if (test && q.op === 'chat') throw Error('Agent requests are disabled in tests')
-    if (q.op === 'chat' && tab.kind.type === 'chat')
-      return chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume)
+    if (tab.kind.type === 'chat') {
+      if (q.op === 'attach') {
+        const result = await require('electron').dialog.showOpenDialog(
+          BrowserWindow.getFocusedWindow() || win,
+          { properties: ['openFile', 'multiSelections'], defaultPath: tab.kind.cwd },
+        )
+        const selected = result.filePaths.slice(0, 12)
+        attachments.set(q.id, new Set([...(attachments.get(q.id) || []), ...selected]))
+        return selected
+      }
+      if (q.op === 'newConversation') {
+        settings.detachChat(q.id)
+        attachments.delete(q.id)
+        return
+      }
+      if (q.op === 'transcript') {
+        const s = settings.sessions[q.sessionId]
+        if (!s || s.cwd !== tab.kind.cwd || s.provider !== tab.kind.agent) return []
+        if (s.surface !== q.id) settings.remember({ ...s, surface: q.id })
+        return settings.transcript(s.sessionId)
+      }
+    }
+    if (q.op === 'chat' && tab.kind.type === 'chat') {
+      const files = q.files || []
+      if (
+        !Array.isArray(files) ||
+        files.length > 12 ||
+        !files.every((f) => attachments.get(q.id)?.has(f))
+      )
+        throw Error('Select files again')
+      chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
+        model: q.model,
+        effort: q.effort,
+        files,
+      })
+      for (const file of files) attachments.get(q.id)?.delete(file)
+      return
+    }
     if (q.op === 'stopChat') return chat.stop(q.id)
     if (q.op === 'read' && tab.kind.type === 'editor') return fileData(tab.kind.workspace_root)
     if (q.op === 'save' && tab.kind.type === 'editor')
