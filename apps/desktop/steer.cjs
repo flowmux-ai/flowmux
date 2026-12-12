@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Used both to label queued messages and at the trusted IPC boundary.
+function compatible(active, message) {
+  if (!active || !message?.prompt?.trim()) return false
+  // An absolute path with a slash after its first component is not a command.
+  if (!message.files?.length && /^\/[\p{L}\p{N}_.:-]+(?:\s|$)/u.test(message.prompt)) return false
+  return (
+    (active.model || '') === (message.model || '') &&
+    (active.effort || '') === (message.effort || '') &&
+    !!active.plan === !!message.plan
+  )
+}
+module.exports = { compatible }

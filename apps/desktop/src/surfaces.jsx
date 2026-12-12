@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, zoomSteps, validColor } from './themes'
+import { compatible } from '../steer.cjs'
 import MarkdownIt from 'markdown-it'
 import { Icon, Tool } from './icons'
 const { service, send } = window.flowmux
@@ -118,8 +119,8 @@ export function viewEvent(event) {
   if (event.chat) {
     const c = conversation(event.chat)
     if (event.checkpoint) {
-      const own = c.messages.findLastIndex((m) => m.own)
-      if (own !== -1) c.messages[own] = { ...c.messages[own], checkpoint: event.checkpoint }
+      const own = c.messages.findLastIndex((m) => m.own && !m.steered)
+      if (own !== -1) c.messages[own].checkpoint = event.checkpoint
     }
     if (event.preferences) Object.assign(c, event.preferences)
     if (event.draft !== undefined) c.draft = event.draft
@@ -128,6 +129,7 @@ export function viewEvent(event) {
     if (event.delta) c.partial = (c.partial || '') + event.delta
     if (event.activity) c.activity = event.activity
     if (event.text || event.error) c.partial = ''
+    if (event.steerKey !== undefined) c.steerKey = event.steerKey
     if (event.status) {
       if (event.status === 'working') c.started ??= performance.now()
       else if (c.started != null) {
@@ -135,14 +137,14 @@ export function viewEvent(event) {
         c.started = null
       }
       c.status = event.status
-      if (c.status !== 'working') c.approval = null
+      if (c.status !== 'working') {
+        c.approval = null
+        c.steerKey = null
+        c.activeSettings = null
+      }
       c.activity = event.activity || ''
       if (c.status === 'idle') c.partial = ''
-      if (c.status === 'done' && c.queue.length)
-        queueMicrotask(() => {
-          if (chats.get(event.chat) === c && c.status === 'done' && !c.editing && c.queue.length)
-            sendTurn(event.chat, c, c.queue.shift())
-        })
+      if (c.status === 'done' && c.queue.length) queueMicrotask(() => sendNext(event.chat, c))
     }
     if (event.sessionId) {
       if (!c.sessionId && !c.messages.length && !event.text) c.loading = true
@@ -175,7 +177,62 @@ function useView(id) {
     return () => window.removeEventListener('view-update', fn)
   }, [id])
 }
+function sendNext(id, c) {
+  if (
+    chats.get(id) !== c ||
+    c.status !== 'done' ||
+    c.editing ||
+    c.steering ||
+    !c.queue.length ||
+    c.queue[0].uncertain
+  )
+    return
+  sendTurn(id, c, c.queue.shift())
+}
+function canSteer(c, entry) {
+  return (
+    c.status === 'working' && !!c.steerKey && !c.steering && compatible(c.activeSettings, entry)
+  )
+}
+async function steer(id, c, entry) {
+  // A result may arrive after the status event or a tab switch. Keep the
+  // entry in the queue and block automatic dispatch until it is settled.
+  const prior = c.messages.at(-1)
+  c.steering = entry
+  entry.warning = ''
+  viewEvent({ chat: id })
+  let result
+  try {
+    result = await service({ op: 'steerChat', id, key: c.steerKey, ...entry })
+  } catch (e) {
+    result = { status: 'unknown', error: e.message }
+  }
+  if (chats.get(id) !== c || c.steering !== entry) return
+  c.steering = null
+  if (result?.status === 'accepted') {
+    c.queue = c.queue.filter((item) => item !== entry)
+    const at = c.messages.indexOf(prior)
+    c.messages.splice(at < 0 ? c.messages.length : at + 1, 0, {
+      own: true,
+      steered: true,
+      body: entry.prompt,
+      files: entry.files,
+    })
+  } else {
+    entry.uncertain = result?.status !== 'rejected'
+    entry.warning = entry.uncertain
+      ? 'Delivery is unconfirmed. Check the conversation before sending this message again.'
+      : result.error
+  }
+  const next = c.nextSteer
+  c.nextSteer = null
+  viewEvent({ chat: id })
+  if (next && c.queue.includes(next) && !c.editing && canSteer(c, next)) steer(id, c, next)
+  else sendNext(id, c)
+}
 function sendTurn(id, c, turn) {
+  c.activeSettings = { model: turn.model, effort: turn.effort, plan: turn.plan }
+  c.steerKey = null
   c.messages.push({ body: turn.prompt, own: true, files: turn.files })
   viewEvent({ chat: id, status: 'working' })
   service({ op: 'chat', id, ...turn, resume: c.sessionId }).catch((e) => {
@@ -319,6 +376,7 @@ export function Chat({ tab, ui }) {
   useView(id)
   const c = conversation(id)
   const busy = c.status === 'working'
+  const warning = c.queue.find((entry) => entry.warning)?.warning
   useEffect(() => {
     if (!c.loading || !c.sessionId || c.loadingStarted) return
     c.loadingStarted = true
@@ -456,6 +514,7 @@ export function Chat({ tab, ui }) {
     }
   }
   function beginEdit(entry) {
+    if (c.nextSteer === entry) c.nextSteer = null
     c.editing = { entry, draft: c.draft, files: c.files, recall: c.recall }
     c.files = entry.files.slice()
     c.recall = null
@@ -465,14 +524,17 @@ export function Chat({ tab, ui }) {
   }
   function finishEdit(save) {
     const edit = c.editing
-    if (save) Object.assign(edit.entry, { prompt: c.draft, files: c.files })
+    if (save) {
+      if (!edit.entry.uncertain) edit.entry.warning = ''
+      Object.assign(edit.entry, { prompt: c.draft, files: c.files })
+    }
     c.files = edit.files
     c.recall = edit.recall
     c.editing = null
     draft(edit.draft)
     setOpen(false)
     focus()
-    if (c.status === 'done' && c.queue.length) sendTurn(id, c, c.queue.shift())
+    sendNext(id, c)
   }
   function move(entry, index) {
     c.queue.splice(c.queue.indexOf(entry), 1)
@@ -480,12 +542,18 @@ export function Chat({ tab, ui }) {
     redraw()
   }
   function sendNow(entry) {
-    if (c.status === 'working') return move(entry, 0)
+    if (!c.queue.includes(entry) || c.steering === entry) return
+    if (canSteer(c, entry)) return steer(id, c, entry)
+    if (c.status === 'working') {
+      if (c.steering && compatible(c.activeSettings, entry)) c.nextSteer = entry
+      return move(entry, 0)
+    }
+    if (c.steering) return
     c.queue.splice(c.queue.indexOf(entry), 1)
     sendTurn(id, c, entry)
   }
   function submit() {
-    if (!c.draft.trim() || c.loading) return
+    if (!c.draft.trim() || c.loading || (!busy && c.steering)) return
     if (c.editing) return finishEdit(true)
     if (c.draft.trim() === '/clear') return fresh()
     if (forking) return
@@ -674,42 +742,66 @@ export function Chat({ tab, ui }) {
         </div>
       )}
       {error && <div className="warning">{error}</div>}
+      {warning && (
+        <div className="warning" role="alert">
+          {warning}
+        </div>
+      )}
       {c.queue.length > 0 && (
         <div className="chat-queue">
           {c.queue.map((t, i) => {
             const editing = c.editing?.entry === t
+            const pending = c.steering === t,
+              ready = canSteer(c, t)
+            const action = pending ? 'Steering' : ready ? 'Steer' : busy ? 'Send next' : 'Send now'
             return (
               <div className={'row queued' + (editing ? ' editing' : '')} key={i}>
                 <span className="grow" title={t.prompt}>
                   {t.prompt}
                 </span>
                 <Tool
-                  name={busy ? 'next' : 'send'}
-                  label={busy ? 'Send next' : 'Send now'}
-                  run={c.editing ? null : () => sendNow(t)}
+                  name={pending ? 'pending' : ready || !busy ? 'send' : 'next'}
+                  label={action}
+                  title={
+                    ready
+                      ? 'Steer · Add this message to the running turn'
+                      : busy && !pending
+                        ? 'Send next · Goes first when the running turn ends'
+                        : action
+                  }
+                  run={c.editing || pending || (!busy && c.steering) ? null : () => sendNow(t)}
                 />
                 <Tool
                   name={editing ? 'x' : 'edit'}
                   label={editing ? 'Cancel queued edit' : 'Edit queued message'}
-                  run={editing ? () => finishEdit(false) : c.editing ? null : () => beginEdit(t)}
+                  run={
+                    editing
+                      ? () => finishEdit(false)
+                      : c.editing || pending
+                        ? null
+                        : () => beginEdit(t)
+                  }
                 />
                 <Tool
                   name="up"
                   label="Move queued message up"
-                  run={!c.editing && i > 0 ? () => move(t, i - 1) : null}
+                  run={!c.editing && !pending && i > 0 ? () => move(t, i - 1) : null}
                 />
                 <Tool
                   name="lower"
                   label="Move queued message down"
-                  run={!c.editing && i + 1 < c.queue.length ? () => move(t, i + 1) : null}
+                  run={
+                    !c.editing && !pending && i + 1 < c.queue.length ? () => move(t, i + 1) : null
+                  }
                 />
                 <Tool
                   name="trash"
                   label="Remove queued message"
                   run={
-                    editing
+                    editing || pending
                       ? null
                       : () => {
+                          if (c.nextSteer === t) c.nextSteer = null
                           c.queue.splice(i, 1)
                           redraw()
                         }

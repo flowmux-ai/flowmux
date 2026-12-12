@@ -2,6 +2,7 @@
 import React from 'react'
 import { KeyHints } from './options'
 const icons = {
+  pending: 'M5 12H6M11 12H12M17 12H18',
   stop: 'M6 6H18V18H6Z',
   edit: 'M4 16L16 4L20 8L8 20H4ZM13 7L17 11',
   send: 'M3 4L21 12L3 20L6 12ZM6 12H21',
@@ -91,7 +92,7 @@ const actions = {
   'Agent sessions': 'toggle-session-panel',
   AgentOffice: 'toggle-agent-office',
 }
-export function Tool({ label, name, run, pressed }) {
+export function Tool({ label, name, run, pressed, title }) {
   const hint = React.useContext(KeyHints)[actions[label]]
   return (
     <button
@@ -99,7 +100,7 @@ export function Tool({ label, name, run, pressed }) {
       type="button"
       aria-label={label}
       aria-pressed={pressed}
-      title={hint ? label + ' (' + hint + ')' : label}
+      title={title || (hint ? label + ' (' + hint + ')' : label)}
       onClick={run}
       disabled={!run}
     >

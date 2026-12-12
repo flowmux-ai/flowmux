@@ -232,3 +232,60 @@ test(
     assert.equal(cli.busy('tab'), false)
   },
 )
+test(
+  'Steer binds to the live turn, waits for a late reply and records only confirmed input',
+  { timeout: 10000 },
+  async (t) => {
+    const { cli, children, messages, approval, finished, start } = conversation(t)
+    await approval(() => start('Wait for Stop'))
+    const key = messages.find((e) => e.steerKey).steerKey
+    const send = (prompt, options) => cli.steer('tab', key, { prompt, ...options })
+    assert.throws(() => cli.steer('tab', 'stale', { prompt: 'hello' }))
+    for (const options of [{ model: 'another' }, { effort: 'high' }, { plan: true }])
+      assert.throws(() => send('hello', options))
+    assert.throws(() => send('/compact'))
+    assert.throws(() => send('x'.repeat(100001)))
+    assert.equal((await send('reject steer')).status, 'rejected')
+    assert.equal((await send('/tmp/app.log')).status, 'accepted')
+    let ticket
+    const end = finished(() => {
+      ticket = send('late acknowledgement')
+    })
+    assert.throws(() => send('second request'))
+    assert.equal((await ticket).status, 'accepted')
+    assert.equal((await end).status, 'done')
+    const { turn } = messages.find((e) => e.turn)
+    assert.deepEqual(turn.steers, [
+      { after: 0, prompt: '/tmp/app.log' },
+      { after: 0, prompt: 'late acknowledgement' },
+    ])
+    assert.deepEqual(turn.parts, ['Final response'])
+    await approval(() => start('Wait for Stop', 'test-session'))
+    assert.throws(() => send('old turn key'))
+    const current = messages.findLast((e) => e.steerKey).steerKey
+    const extra = cli.steer('tab', current, { prompt: 'before interruption' })
+    const stopped = finished(() => cli.stop('tab'))
+    assert.equal((await extra).status, 'accepted')
+    assert.equal((await stopped).status, 'idle')
+    assert.equal(children.length, 1)
+    assert.equal(messages.filter((e) => e.turn).length, 1)
+  },
+)
+test(
+  'Disconnect during Steer returns an unknown outcome with no retry',
+  { timeout: 10000 },
+  async (t) => {
+    const { cli, children, messages, approval, finished, start } = conversation(t)
+    await approval(() => start('Wait for Stop'))
+    const key = messages.find((e) => e.steerKey).steerKey
+    let ticket
+    const end = finished(() => {
+      ticket = cli.steer('tab', key, { prompt: 'drop connection' })
+    })
+    assert.equal((await ticket).status, 'unknown')
+    assert.equal((await end).status, 'blocked')
+    assert.equal(children.length, 1)
+    assert.ok(!messages.some((e) => e.turn))
+    assert.equal(cli.busy('tab'), false)
+  },
+)

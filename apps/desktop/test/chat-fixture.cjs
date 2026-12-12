@@ -35,7 +35,36 @@ if (require.main === module) {
         if (attached) process.exit(5)
         attached = true
         send({ id, result: { thread: { id: threadId } } })
-      } else if (method === 'turn/start' && params.input[0].text === 'Wait for Stop') {
+      } else if (method === 'turn/steer') {
+        const extra = params.input[0].text
+        if (
+          !params.clientUserMessageId ||
+          params.threadId !== threadId ||
+          !['test-turn', 'pending'].includes(params.expectedTurnId)
+        )
+          process.exit(7)
+        if (extra === 'drop connection') process.exit(8)
+        if (extra === 'reject steer')
+          return send({ id, error: { code: -32000, message: 'Turn refused this message' } })
+        if (extra === 'late acknowledgement' || extra === 'wrong turn') {
+          event('item/completed', {
+            turnId: 'pending',
+            item: { type: 'agentMessage', text: 'Final response' },
+          })
+          event('turn/completed', {
+            turnId: 'pending',
+            turn: { id: 'pending', status: 'completed' },
+          })
+        }
+        setTimeout(
+          () =>
+            send({
+              id,
+              result: { turnId: extra === 'wrong turn' ? 'other' : params.expectedTurnId },
+            }),
+          250,
+        )
+      } else if (method === 'turn/start' && params.input[0].text.endsWith('Wait for Stop')) {
         send({ id, result: { turn: { id: 'pending' } } })
         event(
           'item/commandExecution/requestApproval',

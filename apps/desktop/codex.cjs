@@ -2,6 +2,7 @@
 // One app-server per live Codex conversation. Keep RPC IDs and the exact replies in
 // the main process. Renderers can answer only the current prompt for their tab.
 const { promptQueue, questions } = require('./prompts.cjs')
+const { randomUUID } = require('node:crypto')
 const maxDetail = 32768
 function approval(method, params, item, plan) {
   if (method === 'item/tool/requestUserInput') return questions('codex', params.questions)
@@ -61,6 +62,12 @@ function approval(method, params, item, plan) {
   choices.push(['Deny', deny])
   return { title, detail, choices }
 }
+function inputItems(text, files = []) {
+  const images = files
+    .filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f))
+    .map((path) => ({ type: 'localImage', path }))
+  return [{ type: 'text', text, text_elements: [] }, ...images]
+}
 function codex(child) {
   let thread,
     total,
@@ -111,20 +118,33 @@ function codex(child) {
   }
   function submit() {
     const { settings, input } = current.context
-    const images = (settings.files || [])
-      .filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f))
-      .map((path) => ({ type: 'localImage', path }))
     call('turn/start', {
       threadId: thread,
-      input: [{ type: 'text', text: input, text_elements: [] }, ...images],
+      input: inputItems(input, settings.files),
       effort: settings.effort || undefined,
       model: settings.model || undefined,
       approvalPolicy: 'on-request',
       approvalsReviewer: 'user',
     })
   }
+  function steer(text, files, reply) {
+    if (!current?.turn || current.stopping || current.steer || current.completed)
+      throw Error('The running turn cannot take another message now.')
+    const id = ++serial
+    send({
+      id,
+      method: 'turn/steer',
+      params: {
+        threadId: thread,
+        expectedTurnId: current.turn,
+        clientUserMessageId: randomUUID(),
+        input: inputItems(text, files),
+      },
+    })
+    current.steer = { id, reply }
+  }
   function interrupt() {
-    if (!current || current.stopping) return
+    if (!current || current.stopping || current.completed) return
     current.stopping = true
     current.queue.clear()
     current.emit({ approval: null, activity: 'Stopping…' })
@@ -155,6 +175,15 @@ function codex(child) {
     queue.add(id, prompt)
   }
   function response({ id, result, error }) {
+    if (current.steer && id === current.steer.id) {
+      const { reply } = current.steer
+      current.steer = null
+      if (error) reply('rejected', error.message || 'Codex rejected this message.')
+      else if (!result || (result.turnId && result.turnId !== current.turn)) reply('unknown')
+      else reply('accepted')
+      if (current?.completed) finishTurn(current.completed)
+      return
+    }
     if (interruptId && id === interruptId) {
       if (error) end(error.message || 'Codex interrupt failed')
       return
@@ -191,7 +220,10 @@ function codex(child) {
       if (typeof turn !== 'string' || !turn) return end('Missing Codex turn ID')
       current.turn = turn
       if (current.stopping) sendInterrupt()
-      else clearTimeout(current.timer)
+      else {
+        clearTimeout(current.timer)
+        current.emit({ steerReady: true })
+      }
       // The result identifies the authoritative turn. A late turn/started
       // from the previous submission must never take over the new prompt.
       const active = current
@@ -210,6 +242,7 @@ function codex(child) {
       return
     }
     if (!method) return response(event)
+    if (current.completed) return
     if (!current.turn && pending?.method === 'turn/start' && p.threadId === thread) {
       if (current.early.length >= 256) return end('Too many events before Codex turn ID')
       current.early.push(event)
@@ -271,17 +304,33 @@ function codex(child) {
         break
       case 'turn/completed':
         if (p.turn?.id !== turn) break
-        if (current.stopping && ['interrupted', 'completed'].includes(p.turn.status)) return end()
-        if (p.turn.status === 'completed') {
-          if (current.usage) emit({ usage: current.usage })
-          emit({ checkpoint: turn })
+        // The RPC result can arrive after completion. Keep ownership of the
+        // turn until we know whether Codex accepted the extra input.
+        if (current.steer) {
+          current.completed = p.turn
+          clearTimeout(current.timer)
+          current.timer = setTimeout(
+            () => end('Codex did not confirm the additional message'),
+            12000,
+          )
+          current.emit({ steerReady: false, approval: null })
+          return
         }
-        end(p.turn.status === 'completed' ? null : p.turn.error?.message || 'Turn failed')
+        finishTurn(p.turn)
         break
     }
   }
+  function finishTurn(turn) {
+    if (current.stopping && ['interrupted', 'completed'].includes(turn.status)) return end()
+    if (turn.status === 'completed') {
+      if (current.usage) current.emit({ usage: current.usage })
+      current.emit({ checkpoint: turn.id })
+    }
+    end(turn.status === 'completed' ? null : turn.error?.message || 'Turn failed')
+  }
   return {
     start,
+    steer,
     receive,
     dispose,
     interrupt,

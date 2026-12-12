@@ -53,6 +53,12 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
       "document.querySelector('.reply')?.innerText.includes('Flowmux desktop integration test')",
     )
     await wait("!!document.querySelector('.tree-path[title=test-session]')")
+    assert.equal(
+      await js(
+        "document.querySelector('.transcript').innerText.split('경로도 함께 표시해 주세요').length",
+      ),
+      2,
+    )
     await wait("document.querySelector('.chat-context')?.innerText==='20%'")
     assert.match(await js("document.querySelector('.chat-context').title"), /41k in · 43 out/)
     console.log(
@@ -272,11 +278,41 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await count('.question', 0)
   assert.equal(await js("document.querySelector('.compose textarea').value"), '한글 입력')
   const chat = await id()
+  const compose = async (text) => {
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(text)})
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+  }
   await button('Send')
   await count('.question', 1)
   await count('.chat-approval', 1)
   await wait("document.querySelector('.chat-approval pre').innerText.includes('Get-Location')")
   await capture('chat-approval')
+  await compose('reject steer')
+  await click('Send')
+  await click('Steer')
+  await wait(
+    "document.querySelector('.conversation .warning')?.innerText.includes('Turn refused this message')",
+  )
+  await count('.queued', 1)
+  await click('Edit queued message')
+  await compose('경로도 함께 표시해 주세요')
+  await click('Save queued message')
+  await click('Steer')
+  await count('[aria-label="Steering"]', 1)
+  assert.equal(
+    await js('document.querySelector(\'.queued [aria-label="Remove queued message"]\').disabled'),
+    true,
+  )
+  await count('.queued', 0)
+  await count('.question', 2)
+  await wait(
+    "document.querySelector('.transcript').innerText.includes('경로도 함께 표시해 주세요')",
+  )
+  await count('.chat-approval', 1)
+  await capture('chat-steer')
   await button('Allow for this session')
   await wait("document.querySelector('.chat-approval strong')?.innerText==='Allow file changes'")
   await button('Deny')
@@ -302,13 +338,6 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await count('.chat-find', 1)
   await click('Close search')
   await count('[aria-label="Fork from here"]', 1)
-  const compose = async (text) => {
-    await js(`{
-      const field=document.querySelector('.compose textarea')
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(text)})
-      field.dispatchEvent(new Event('input',{bubbles:true}))
-    }`)
-  }
   await compose('Wait for Stop')
   await button('Send')
   await wait("document.querySelector('.chat-approval pre')?.innerText.includes('Get-Date')")
@@ -316,15 +345,17 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await compose('Later draft')
   await click('Send')
   await count('.queued', 1)
-  await compose('Another message')
+  await compose('/compact')
   await click('Send')
   await count('.queued', 2)
   await click('Move queued message down')
-  await wait("document.querySelector('.queued span').innerText==='Another message'")
+  await wait("document.querySelector('.queued span').innerText==='/compact'")
   await js('document.querySelectorAll(\'[aria-label="Move queued message up"]\')[1].click()')
   await wait("document.querySelector('.queued span').innerText==='Later draft'")
-  await js('document.querySelectorAll(\'[aria-label="Send next"]\')[1].click()')
-  await wait("document.querySelector('.queued span').innerText==='Another message'")
+  await count('[aria-label="Send next"]', 1)
+  await count('[aria-label="Steer"]', 1)
+  await click('Send next')
+  await wait("document.querySelector('.queued span').innerText==='/compact'")
   await click('Remove queued message')
   await count('.queued', 1)
   await compose('Unsent draft')
@@ -364,7 +395,12 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     'utf8',
   )
   assert.ok(!persisted.includes('Wait for Stop'))
-  assert.equal(JSON.parse(persisted)['test-session'].length, 4)
+  const history = JSON.parse(persisted)['test-session']
+  assert.equal(history.length, 5)
+  assert.equal(history[0].checkpoint, 'test-turn')
+  assert.equal(history[1].steered, true)
+  assert.equal(history[1].body, '경로도 함께 표시해 주세요')
+  assert.ok(!persisted.includes('reject steer'))
   console.log(
     'Same Codex process retained session approval, interrupted one turn and kept its queue',
   )
@@ -429,6 +465,11 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     return check.width<=18 && text.left-check.right<16 && text.height<30
   })`),
   )
+  await compose('Linux도 확인해 주세요')
+  await click('Send')
+  await click('Steer')
+  await count('.queued', 0)
+  await wait("document.querySelector('.transcript').innerText.includes('Linux도 확인해 주세요')")
   await capture('claude-question')
   await button('Answer')
   await count('.approval-plan h2', 1)
@@ -468,7 +509,12 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await wait(
     '!!document.querySelector(\'.flow-canvas button[data-id="cccccccc-aaaa-4444-8888-dddddddddddd"]\')',
   )
+  await wait(
+    "document.querySelector('.transcript').innerText.includes('경로도 함께 표시해 주세요')",
+  )
+  await count('.question', 2)
   await capture('fork-earlier')
+  console.log('Codex and Claude steer, rejection, command fallback and checkpoint history passed')
   await command({ op: 'close', id: await id() })
   await command({ op: 'activate', id: chat })
   await count('.tab', 3)
@@ -494,6 +540,20 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await click('AgentOffice')
   await count('.office-room', 1)
   await cancel()
+  await compose('Wait for Stop')
+  await click('Send')
+  await count('.chat-approval', 1)
+  await compose('wrong turn')
+  await click('Send')
+  await click('Steer')
+  await wait(
+    "document.querySelector('.conversation [role=alert]')?.innerText.includes('Delivery is unconfirmed')",
+  )
+  await count('[aria-label="Send now"]', 1)
+  await count('.chat-spinner', 0)
+  assert.equal(await firstQueued(), 'wrong turn')
+  await click('Remove queued message')
+  await count('.conversation [role=alert]', 0)
   await count('.office-room', 0)
   await click('Close Agent sessions')
   await click('Session Flow')

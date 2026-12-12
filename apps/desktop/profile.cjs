@@ -92,9 +92,11 @@ function profile(dir, test, screen) {
       const rows = read(file('chat-history'))[sessionId] || []
       if (through === undefined) return rows
       const i = rows.findIndex((row) => row.own && row.checkpoint === through)
-      if (!through || i < 0 || !rows[i + 1] || rows[i + 1].own)
+      let end = i + 1
+      while (end < rows.length && (!rows[end].own || rows[end].steered)) end++
+      if (!through || i < 0 || !rows.slice(i + 1, end).some((row) => !row.own))
         throw Error('This turn is no longer available.')
-      return rows.slice(0, i + 2)
+      return rows.slice(0, end)
     },
     remember(session, turn, forkRows) {
       const previous = this.sessions[session.sessionId]
@@ -102,17 +104,29 @@ function profile(dir, test, screen) {
       if (turn || (session.parentId && !previous)) {
         // Keep just the visible exchange, never CLI diagnostics, files or tool calls.
         const history = read(file('chat-history'))
+        const exchange = []
+        if (turn) {
+          exchange.push({ body: turn.prompt, own: true, checkpoint: turn.checkpoint })
+          // Steers belong to the initial checkpoint, even when the provider
+          // accepted one after a partial response.
+          const parts = turn.parts || [turn.answer]
+          let next = 0
+          for (let i = 0; i <= parts.length; i++) {
+            while (turn.steers?.[next]?.after === i)
+              exchange.push({ body: turn.steers[next++].prompt, own: true, steered: true })
+            if (i < parts.length)
+              exchange.push({
+                body: parts[i],
+                stats: i === parts.length - 1 ? turn.stats : undefined,
+              })
+          }
+        }
         const rows = [
           ...(history[session.sessionId] ||
             forkRows ||
             (!previous && history[session.parentId]) ||
             []),
-          ...(turn
-            ? [
-                { body: turn.prompt, own: true, checkpoint: turn.checkpoint },
-                { body: turn.answer, stats: turn.stats },
-              ]
-            : []),
+          ...exchange,
         ]
         const recent = []
         let size = 0
