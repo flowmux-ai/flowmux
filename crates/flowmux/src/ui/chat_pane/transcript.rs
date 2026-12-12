@@ -74,6 +74,9 @@ pub(super) struct Transcript {
     find: Rc<find::Find>,
 }
 
+#[derive(Default)]
+pub(super) struct Prepared(std::collections::VecDeque<Turn>);
+
 struct View {
     root: gtk::Box,
     /// Relative media paths in answers resolve against the chat's working directory.
@@ -1213,6 +1216,7 @@ impl Transcript {
     pub fn replay_tail(
         &self,
         records: Vec<Record>,
+        prepared: Prepared,
         running: Option<u64>,
         skipped: usize,
         skipped_completed: usize,
@@ -1221,7 +1225,7 @@ impl Transcript {
         self.view.skipped.set(skipped);
         self.view.completed.set(skipped_completed);
         self.view.skipped_spent.set(skipped_spent);
-        self.rebuild(records, running);
+        self.rebuild(records, prepared, running);
         let loaded = skipped_completed..self.view.completed.get();
         self.view
             .checks
@@ -1289,11 +1293,71 @@ impl Transcript {
 
     /// Starts a turn for `prompt`, sent at `at` when that is known.
     fn begin_at(&self, prompt: Message, at: Option<chrono::DateTime<chrono::Local>>, own: bool) {
-        // A usage limit reached before belongs to the turns before; this one fails on its own.
-        self.view.limit_reset.set(None);
-        let mut turns = self.view.turns.borrow_mut();
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 7);
+        let index = self.view.turns.borrow().len();
+        let turn = Self::make_turn(&self.view, index, self.view.skipped.get(), prompt, at, own);
+        self.append_turn(turn);
+    }
+
+    // Build the prompt widgets off the visible tree in short slices. The caller
+    // rechecks its loading state before committing the entire replay in order.
+    pub(super) fn prepare<'a>(
+        &self,
+        records: &'a [Record],
+        skipped: usize,
+    ) -> impl std::future::Future<Output = Prepared> + 'a {
         let weak = Rc::downgrade(&self.view);
+        async move {
+            let mut prepared = Prepared::default();
+            let mut start = Instant::now();
+            for record in records {
+                let Record::Begin {
+                    prompt,
+                    images,
+                    at,
+                    own,
+                    steer: false,
+                } = record
+                else {
+                    continue;
+                };
+                if start.elapsed() >= Duration::from_millis(4) {
+                    glib::timeout_future_with_priority(
+                        glib::Priority::DEFAULT_IDLE,
+                        Duration::ZERO,
+                    )
+                    .await;
+                    start = Instant::now();
+                }
+                let Some(view) = weak.upgrade() else { break };
+                let at = at
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .map(|at| at.with_timezone(&chrono::Local));
+                prepared.0.push_back(Self::make_turn(
+                    &view,
+                    prepared.0.len(),
+                    skipped,
+                    Message {
+                        text: prompt.clone(),
+                        images: images.clone(),
+                    },
+                    at,
+                    *own,
+                ));
+            }
+            prepared
+        }
+    }
+
+    fn make_turn(
+        view: &Rc<View>,
+        index: usize,
+        skipped: usize,
+        prompt: Message,
+        at: Option<chrono::DateTime<chrono::Local>>,
+        own: bool,
+    ) -> Turn {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 7);
+        let weak = Rc::downgrade(view);
         root.connect_state_flags_changed(move |root, previous| {
             let flag = gtk::StateFlags::FOCUS_WITHIN;
             if previous.contains(flag) != root.state_flags().contains(flag) {
@@ -1302,24 +1366,20 @@ impl Transcript {
                 }
             }
         });
-        let index = turns.len();
         let rewind = gtk::Button::from_icon_name("edit-undo-symbolic");
         rewind.set_tooltip_text(Some("Rewind to here"));
         rewind.update_property(&[gtk::accessible::Property::Label("Rewind to here")]);
         rewind.add_css_class("flat");
         rewind.set_valign(gtk::Align::Start);
-        rewind.set_visible(self.view.rewindable.get() && OFFER_REWIND);
-        let callback = self.view.rewind.clone();
+        let callback = view.rewind.clone();
         // The callbacks count every turn of the conversation, the ones not loaded too.
-        let skipped = self.view.skipped.get();
         rewind.connect_clicked(move |_| (callback.borrow())(skipped + index));
         let fork = gtk::Button::from_icon_name("vcs-branch-symbolic");
         fork.set_tooltip_text(Some("Fork from here"));
         fork.update_property(&[gtk::accessible::Property::Label("Fork from here")]);
         fork.add_css_class("flat");
         fork.set_valign(gtk::Align::Start);
-        fork.set_visible(self.view.rewindable.get());
-        let callback = self.view.fork.clone();
+        let callback = view.fork.clone();
         fork.connect_clicked(move |_| (callback.borrow())(skipped + index));
         let line = gtk::Grid::new();
         line.set_halign(gtk::Align::End);
@@ -1349,7 +1409,7 @@ impl Transcript {
         } else {
             append(fork.upcast_ref());
             append(rewind.upcast_ref());
-            append(&prompt_widget(&prompt, &self.view.base));
+            append(&prompt_widget(&prompt, &view.base));
         }
         root.append(&line);
         let activity = gtk::ToggleButton::with_label("Working…");
@@ -1367,7 +1427,7 @@ impl Transcript {
         root.append(&result);
         // Below the response, so a long answer does not scroll the turn's time out of view.
         root.append(&activity);
-        let weak = Rc::downgrade(&self.view);
+        let weak = Rc::downgrade(view);
         activity.connect_toggled(move |button| {
             if let Some(view) = weak.upgrade() {
                 if let Ok(turns) = view.turns.try_borrow() {
@@ -1379,8 +1439,8 @@ impl Transcript {
                 }
             }
         });
-        turns.push(Turn {
-            root: root.clone(),
+        Turn {
+            root,
             prompts: vec![prompt],
             own,
             activity,
@@ -1399,8 +1459,21 @@ impl Transcript {
             runs: Vec::new(),
             open_run: None,
             explicit_open: Cell::new(None),
-            deferred: index < self.view.defer_below.get(),
-        });
+            deferred: false,
+        }
+    }
+
+    fn append_turn(&self, mut turn: Turn) {
+        // A usage limit reached before belongs to the turns before; this one fails on its own.
+        self.view.limit_reset.set(None);
+        let mut turns = self.view.turns.borrow_mut();
+        let index = turns.len();
+        turn.deferred = index < self.view.defer_below.get();
+        turn.rewind
+            .set_visible(self.view.rewindable.get() && OFFER_REWIND);
+        turn.fork.set_visible(self.view.rewindable.get());
+        let root = turn.root.clone();
+        turns.push(turn);
         self.view.history.append(&root);
         if self.view.follow.get() {
             let first = turns.len().saturating_sub(PAGE);
@@ -1451,10 +1524,10 @@ impl Transcript {
     /// has run, when it is still running.
     #[cfg(test)]
     pub fn replay(&self, records: Vec<Record>, running: Option<u64>) {
-        self.replay_tail(records, running, 0, 0, None);
+        self.replay_tail(records, Prepared::default(), running, 0, 0, None);
     }
 
-    fn rebuild(&self, records: Vec<Record>, running: Option<u64>) {
+    fn rebuild(&self, records: Vec<Record>, mut prepared: Prepared, running: Option<u64>) {
         self.view.limit_reset.set(None);
         for turn in self.view.turns.borrow_mut().drain(..) {
             self.view.history.remove(&turn.root);
@@ -1492,17 +1565,21 @@ impl Transcript {
                     if active {
                         self.finish("Interrupted", None, 0);
                     }
-                    let at = at
-                        .and_then(chrono::DateTime::from_timestamp_millis)
-                        .map(|at| at.with_timezone(&chrono::Local));
-                    self.begin_at(
-                        Message {
-                            text: prompt,
-                            images,
-                        },
-                        at,
-                        own,
-                    );
+                    if let Some(turn) = prepared.0.pop_front() {
+                        self.append_turn(turn);
+                    } else {
+                        let at = at
+                            .and_then(chrono::DateTime::from_timestamp_millis)
+                            .map(|at| at.with_timezone(&chrono::Local));
+                        self.begin_at(
+                            Message {
+                                text: prompt,
+                                images,
+                            },
+                            at,
+                            own,
+                        );
+                    }
                     active = true;
                 }
                 // Like a background agent's rows, its words can follow the end of its turn.
@@ -3965,16 +4042,28 @@ mod tests {
                 cost: None,
             }),
         };
-        transcript.replay_tail(
-            vec![begin("third"), finished(), begin("fourth"), finished()],
-            None,
-            2,
-            2,
-            Some((100, 10, None)),
-        );
+        let records = vec![
+            begin("third"),
+            Record::Begin {
+                prompt: "steer".into(),
+                images: Vec::new(),
+                steer: true,
+                at: None,
+                own: false,
+            },
+            finished(),
+            begin("fourth"),
+            finished(),
+        ];
+        let prepared = glib::MainContext::default().block_on(transcript.prepare(&records, 2));
+        assert_eq!(transcript.turn_count(), 0);
+        assert_eq!(prepared.0.len(), 2);
+        transcript.replay_tail(records, prepared, None, 2, 2, Some((100, 10, None)));
         // The conversation counts its earlier turns, and its turns are counted from its start.
         assert_eq!(transcript.turn_count(), 4);
         assert_eq!(transcript.prompt_of(2).unwrap().text, "third");
+        assert_eq!(transcript.prompt_of(3).unwrap().text, "fourth");
+        assert_eq!(transcript.view.turns.borrow()[0].prompts[1].text, "steer");
         assert!(transcript.prompt_of(1).is_none());
         assert_eq!(transcript.session_spent(), Some((110, 12, None)));
         let asked = Rc::new(Cell::new(None));

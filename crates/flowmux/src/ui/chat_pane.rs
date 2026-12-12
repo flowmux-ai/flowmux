@@ -1927,6 +1927,24 @@ impl Choices {
 }
 
 impl ChatUi {
+    async fn prepare_tail(
+        weak: &std::rc::Weak<Self>,
+        tail: Option<&chat_history::Tail>,
+    ) -> transcript::Prepared {
+        let Some(ui) = weak.upgrade().filter(|ui| {
+            ui.loading_history.get()
+                || (ui.loading_earlier.get() && !ui.earlier_changed.get() && !ui.busy.get())
+        }) else {
+            return transcript::Prepared::default();
+        };
+        let Some(tail) = tail else {
+            return transcript::Prepared::default();
+        };
+        let prepare = ui.transcript.prepare(&tail.history.records, tail.skipped);
+        drop(ui);
+        prepare.await
+    }
+
     fn load_history(self: &Rc<Self>) {
         self.status.set_label("Loading history…");
         let id = self.history_id;
@@ -1942,6 +1960,7 @@ impl ChatUi {
             })
             .await
             .unwrap_or_default();
+            let prepared = Self::prepare_tail(&weak, history.as_ref()).await;
             let Some(ui) = weak
                 .upgrade()
                 .filter(|ui| ui.loading_history.replace(false))
@@ -1990,6 +2009,7 @@ impl ChatUi {
             if let Some(tail) = history {
                 ui.transcript.replay_tail(
                     tail.history.records,
+                    prepared,
                     None,
                     tail.skipped,
                     tail.skipped_completed,
@@ -2035,6 +2055,11 @@ impl ChatUi {
                     })
             })
             .await;
+            let prepared = Self::prepare_tail(
+                &weak,
+                tail.as_ref().ok().and_then(|result| result.as_ref().ok()),
+            )
+            .await;
             let Some(ui) = weak.upgrade() else {
                 return;
             };
@@ -2050,6 +2075,7 @@ impl ChatUi {
                     let running = ui.transcript.running_agents();
                     ui.transcript.replay_tail(
                         tail.history.records,
+                        prepared,
                         None,
                         tail.skipped,
                         tail.skipped_completed,
@@ -2109,14 +2135,26 @@ impl ChatUi {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             while let Ok(first) = events.recv().await {
-                let Some(ui) = weak.upgrade() else {
-                    return;
-                };
-                ui.handle(first);
-                for _ in 0..127 {
-                    let Ok(event) = events.try_recv() else { break };
-                    ui.handle(event);
+                let mut next = Some(first);
+                for _ in 0..128 {
+                    let Some(event) = next.take().or_else(|| events.try_recv().ok()) else {
+                        break;
+                    };
+                    let Some(ui) = weak.upgrade() else { return };
+                    if let Event::Attached {
+                        records, skipped, ..
+                    } = &event
+                    {
+                        let prepare = ui.transcript.prepare(records, *skipped);
+                        drop(ui);
+                        let prepared = prepare.await;
+                        let Some(ui) = weak.upgrade() else { return };
+                        ui.handle_prepared(event, prepared);
+                    } else {
+                        ui.handle(event);
+                    }
                 }
+                let Some(ui) = weak.upgrade() else { return };
                 ui.transcript.flush_text();
                 drop(ui);
                 if !events.is_empty() {
@@ -4073,8 +4111,12 @@ impl ChatUi {
     }
 
     fn handle(self: &Rc<Self>, event: Event) {
+        self.handle_prepared(event, transcript::Prepared::default());
+    }
+
+    fn handle_prepared(self: &Rc<Self>, event: Event, prepared: transcript::Prepared) {
         let text_only = matches!(event, Event::Text { .. });
-        self.handle_event(event);
+        self.handle_event(event, prepared);
         if !text_only {
             self.refresh_dock();
             self.context
@@ -4082,7 +4124,7 @@ impl ChatUi {
         }
     }
 
-    fn handle_event(self: &Rc<Self>, event: Event) {
+    fn handle_event(self: &Rc<Self>, event: Event, prepared: transcript::Prepared) {
         if self.loading_earlier.get()
             && matches!(
                 event,
@@ -4167,6 +4209,7 @@ impl ChatUi {
                 }
                 self.transcript.replay_tail(
                     records,
+                    prepared,
                     busy.then(|| elapsed.unwrap_or(0)),
                     skipped,
                     skipped_completed,
