@@ -28,6 +28,16 @@ document.querySelector('button').onclick=e=>{
 </script></body></html>`
 module.exports = async ({ win, state, connection, js, count, capture, context }) => {
   const server = http.createServer((req, res) => {
+    if (req.url === '/report' || req.url === '/partial') {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': 'attachment; filename="report.txt"',
+        'Content-Length': 65536,
+      })
+      res.write(Buffer.alloc(24576, 'a'))
+      if (req.url === '/report') setTimeout(() => res.end(Buffer.alloc(40960, 'b')), 900)
+      return
+    }
     res.writeHead(200, { 'Content-Type': 'text/html;charset=utf-8' })
     res.end(html(req.url === '/a' ? 'A' : 'B'))
   })
@@ -370,6 +380,71 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     assert.equal(failure.steps[0].status, 'failed')
     assert.equal(failure.stopped.reason, 'error')
     assert.equal(failure.steps[1].status, 'not_run')
+    const destination = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'downloads')
+    fs.mkdirSync(destination)
+    const existing = path.join(destination, 'report.txt')
+    fs.writeFileSync(existing, 'existing')
+    const download = async (...args) => JSON.parse(await cmd(...pin, 'download', p, ...args))
+    const list = async () => JSON.parse(await cmd('download', p, 'list'))
+    const complete = (id) => ({ DownloadComplete: { id } })
+    await assert.rejects(cmd('download', p, 'directory', destination), /control/i)
+    await assert.rejects(download('directory', existing), /existing directory/i)
+    assert.equal((await download('directory', destination)).directory, fs.realpathSync(destination))
+    assert.deepEqual((await list()).downloads, [])
+    await assert.rejects(condition(complete(99)), /not found/i)
+    view.webContents.downloadURL(base + '/report')
+    const awaitDownload = async (id, match) => {
+      for (let n = 0; n < 50; n++) {
+        const row = (await list()).downloads.find((row) => row.id === id)
+        if (row && match(row)) return row
+        await new Promise((resolve) => setTimeout(resolve, 60))
+      }
+      throw Error('Unexpected download status: ' + JSON.stringify(await list()))
+    }
+    await awaitDownload(1, () => true)
+    const completed = JSON.parse(
+      await cmd('download', p, 'list', '--receipt', '--expect', JSON.stringify(complete(1))),
+    )
+    assert.equal(completed.status, 'outcome_confirmed')
+    assert.equal(completed.side_effects_possible, false)
+    assert.equal(await condition(complete(1)), 'true')
+    const saved = (await list()).downloads[0]
+    assert.equal(saved.path, path.join(destination, 'report (1).txt'))
+    assert.equal(saved.state, 'complete')
+    assert.equal(fs.readFileSync(saved.path, 'utf8'), 'a'.repeat(24576) + 'b'.repeat(40960))
+    assert.equal(fs.readFileSync(existing, 'utf8'), 'existing')
+    await assert.rejects(download('cancel', '1'), /no longer/i)
+    view.webContents.downloadURL(base + '/partial')
+    await awaitDownload(2, (row) => row.state === 'in_progress' && row.progress === 0.375)
+    assert.equal(await condition(complete(2)), 'false')
+    assert.equal((await list()).downloads[1].path, path.join(destination, 'report (2).txt'))
+    await assert.rejects(cmd('download', p, 'cancel', '2'), /control/i)
+    await clickTask('.pane:has(.web-pane) [aria-label="Maximize pane"]')
+    await count('.zoom-badge', 1)
+    await showDetails()
+    await count('.browser-result .row button', 2)
+    await clickTask('.web-pane [aria-label^="Downloads"]')
+    await count('.download-row', 2)
+    await count('.download-file[title="report (2).txt"]:disabled', 1)
+    await count('.download-file[title="report (1).txt"]:not(:disabled)', 1)
+    await count('.page-still', 1)
+    await capture('browser-download')
+    await download('cancel', '2')
+    await awaitDownload(2, (row) => row.state === 'cancelled')
+    await assert.rejects(condition(complete(2)), /cancelled/i)
+    await count('.download-file small', 2)
+    assert.match(await js("document.querySelector('.download-list').innerText"), /Cancelled/)
+    await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
+    await count('dialog', 0)
+    await count('.page-still', 0)
+    await clickTask('.pane:has(.web-pane) [aria-label="Restore pane"]')
+    await count('.zoom-badge', 0)
+    if (await js("!!document.querySelector('.browser-detail')"))
+      await clickTask('.browser-task-bar [aria-expanded]')
+    assert.deepEqual(fs.readdirSync(destination).sort(), ['report (1).txt', 'report.txt'])
+    console.log(
+      'Per-tab download folder, no overwrite, list, UI, task ownership, wait, receipt and cancellation passed',
+    )
     await cmd('--task', other.task_id, 'control', p, 'finish')
     await count('.browser-task-bar.completed', 1)
     await clickTask('.browser-task-bar [aria-expanded]')
@@ -392,6 +467,9 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     await count('.tab', 3)
     assert.equal(await cmd('wait', p, '--url', '/b'), 'true')
     assert.equal(await cmd('title', p), 'Project B')
+    assert.deepEqual((await list()).downloads, [])
+    assert.notEqual((await list()).directory, destination)
+    assert.equal((await download('list')).downloads.length, 2)
     assert.equal(await cmd('--surface', surface, 'title', p), 'Edited')
     await assert.rejects(cmd('--surface', surface, 'title', initial.id))
     await assert.rejects(cmd('--surface', terminal, 'title', p))

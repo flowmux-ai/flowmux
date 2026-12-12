@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const BrowserTask = require('./browser-task.cjs')
 const downloads = require('./downloads.cjs')
-const { WebContentsView, session, shell, screen } = require('electron')
+const { app, WebContentsView, session, shell, screen } = require('electron')
 function http(input) {
   const url = new URL(input)
   if (!['http:', 'https:'].includes(url.protocol)) throw Error('Use an HTTP or HTTPS URL')
@@ -97,12 +97,16 @@ module.exports = function browsers(post, settings) {
         ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false))
         ses.setPermissionCheckHandler(() => false)
         ses.on('will-download', (event, item, source) => {
-          // Preserve Chromium's Save As prompt. Only the initiating tab owns
+          // Keep Save As unless a directory was set on this tab. Only the initiating tab owns
           // the item, even if other browser views share this session.
           for (const t of tabs.values()) {
             if (t.view.webContents === source) {
-              const key = t.downloads.add(item)
-              t.control.record('download', t.generation, key)
+              try {
+                const key = t.downloads.add(item)
+                t.control.record('download', t.generation, key)
+              } catch {
+                event.preventDefault()
+              }
               return
             }
           }
@@ -150,6 +154,7 @@ module.exports = function browsers(post, settings) {
               complete: !!row.file,
             })
           },
+          app.getPath('downloads'),
         ),
       }
       wc.on('before-input-event', (event, input) => {
