@@ -700,6 +700,71 @@ export function Chat({ tab, ui }) {
     </div>
   )
 }
+export function Downloads({ id }) {
+  useView(id)
+  const [error, fail] = useState('')
+  const rows = browserState.get(id)?.downloads || []
+  function action(command, download) {
+    fail('')
+    service({ op: 'browser', id, action: 'download', command, download }).catch((e) =>
+      fail(e.message),
+    )
+  }
+  return (
+    <>
+      <div className="row">
+        <div className="grow" />
+        <button
+          type="button"
+          title="Clear completed, cancelled, and failed downloads"
+          disabled={!rows.some((r) => !r.active)}
+          onClick={() => action('clear')}
+        >
+          Clear all
+        </button>
+      </div>
+      {error && <div className="warning">{error}</div>}
+      <div className="bookmark-list download-list">
+        {!rows.length && <p>No downloads yet</p>}
+        {rows.map((row) => {
+          const complete = row.status === 'Complete'
+          return (
+            <div className="row download-row" key={row.id}>
+              <button
+                type="button"
+                className="grow download-file"
+                title={row.name}
+                disabled={!complete}
+                onClick={() => action('open', row.id)}
+              >
+                <bdi>{row.name}</bdi>
+                {row.status ? (
+                  <small role="status">{row.status}</small>
+                ) : (
+                  <progress max="1" value={row.progress ?? undefined} aria-label={row.name} />
+                )}
+              </button>
+              <Tool
+                name="folder"
+                label="Show in folder"
+                run={complete ? () => action('reveal', row.id) : null}
+              />
+              {row.active ? (
+                <Tool
+                  name="x"
+                  label="Cancel download"
+                  run={row.status ? null : () => action('cancel', row.id)}
+                />
+              ) : (
+                <Tool name="trash" label="Remove from list" run={() => action('remove', row.id)} />
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </>
+  )
+}
 export function Bookmarks({ id, blank, open, close }) {
   const [items, setItems] = useState([])
   const [busy, setBusy] = useState(true)
@@ -764,6 +829,9 @@ export function Browser({ tab, ui, covered }) {
   const current = browserState.get(id) || {}
   const blank = !current.url || current.url === 'about:blank'
   const [compact, setCompact] = useState(false)
+  const active = current.downloads?.filter((r) => r.active).length
+  const downloadLabel = active ? 'Downloads — ' + active + ' in progress' : 'Downloads'
+  const downloads = (e) => ui.menu(e, null, 'downloads', { id })
   const bookmarks = (e) =>
     ui.menu(e, null, 'bookmarks', {
       id,
@@ -881,6 +949,7 @@ export function Browser({ tab, ui, covered }) {
           </button>
         )}
         {!compact && <Tool name="bookmark" label="Bookmarks" run={bookmarks} />}
+        {!compact && <Tool name="download" label={downloadLabel} run={downloads} />}
         <Tool
           name="more"
           label="Browser tools"
@@ -888,7 +957,13 @@ export function Browser({ tab, ui, covered }) {
             const anchor = e.currentTarget
             ui.menu(e, [
               ...(compact
-                ? [['Bookmarks', () => bookmarks({ preventDefault() {}, currentTarget: anchor })]]
+                ? [
+                    ['Bookmarks', () => bookmarks({ preventDefault() {}, currentTarget: anchor })],
+                    [
+                      downloadLabel,
+                      () => downloads({ preventDefault() {}, currentTarget: anchor }),
+                    ],
+                  ]
                 : []),
               [
                 'Page zoom · ' + zoom + '%',
