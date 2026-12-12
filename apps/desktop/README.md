@@ -33,7 +33,7 @@ Copy-Item target/release/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmuxctl
 
 ## Shared UI
 
-- Use the top-left workspace menu or the workspace context menu. Double-click a pane tab to edit its name. The Move picker uses the sidebar numbering and supports Back, Left and Escape.
+- Use the top-left workspace menu or the workspace context menu. Double-click a pane tab to edit its name. The Move picker uses the sidebar numbering and supports Back, Left and Escape. Escape from a top-level context menu restores the previous keyboard focus if the control is still available. Changing windows dismisses the menu. Confirmation dialogs stay open.
 - Drag a tab into the upper-left, upper-right or lower half of a pane to append it, split right or split below. The host moves the existing terminal and keeps its PID. Dropping onto the strip uses an insertion marker.
 - Ctrl+Shift+N opens a new window. Ctrl+N adds a workspace to the focused window. Drag a terminal tab outside the window to detach it. Drop it back on a main pane or the empty main window, or choose **Move to main window** on the detached tab. Moving a tab preserves the running shell and its scrollback.
 - Ctrl+Shift+F searches the active terminal. Ctrl+Alt+Shift+F searches retained lines in this window in small batches. Changing output invalidates stale results. The notification bell shows messages from BEL and OSC 9/777. Notifications are shared and can activate a terminal in another window.
