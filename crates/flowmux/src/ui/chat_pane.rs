@@ -2135,13 +2135,24 @@ impl ChatUi {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             while let Ok(first) = events.recv().await {
+                let start = std::time::Instant::now();
+                let mut work_pending = false;
                 let mut next = Some(first);
                 for _ in 0..128 {
                     let Some(event) = next.take().or_else(|| events.try_recv().ok()) else {
                         break;
                     };
                     let Some(ui) = weak.upgrade() else { return };
-                    if let Event::Attached {
+                    // Keep every row and notification in order. Aggregate only the
+                    // derived status widgets between consecutive work events.
+                    let work = matches!(event, Event::Work(_) | Event::Output(_));
+                    if work_pending && !work {
+                        ui.refresh_work();
+                    }
+                    work_pending = work;
+                    if work {
+                        ui.handle_event(event, transcript::Prepared::default());
+                    } else if let Event::Attached {
                         records, skipped, ..
                     } = &event
                     {
@@ -2153,12 +2164,23 @@ impl ChatUi {
                     } else {
                         ui.handle(event);
                     }
+                    if start.elapsed() >= std::time::Duration::from_millis(5) {
+                        break;
+                    }
                 }
                 let Some(ui) = weak.upgrade() else { return };
+                if work_pending {
+                    ui.refresh_work();
+                }
                 ui.transcript.flush_text();
                 drop(ui);
                 if !events.is_empty() {
-                    glib::timeout_future(std::time::Duration::from_millis(16)).await;
+                    let delay = if start.elapsed() >= std::time::Duration::from_millis(5) {
+                        1
+                    } else {
+                        16
+                    };
+                    glib::timeout_future(std::time::Duration::from_millis(delay)).await;
                 }
             }
         });
@@ -4116,12 +4138,27 @@ impl ChatUi {
 
     fn handle_prepared(self: &Rc<Self>, event: Event, prepared: transcript::Prepared) {
         let text_only = matches!(event, Event::Text { .. });
+        let work = matches!(event, Event::Work(_) | Event::Output(_));
         self.handle_event(event, prepared);
-        if !text_only {
-            self.refresh_dock();
-            self.context
-                .set_session(self.transcript.session_spent_text());
+        if work {
+            self.refresh_work();
+        } else if !text_only {
+            self.refresh_event_status();
         }
+    }
+
+    fn refresh_work(&self) {
+        self.transcript.refresh_agents();
+        if !self.busy.get() {
+            self.update_progress();
+        }
+        self.refresh_event_status();
+    }
+
+    fn refresh_event_status(&self) {
+        self.refresh_dock();
+        self.context
+            .set_session(self.transcript.session_spent_text());
     }
 
     fn handle_event(self: &Rc<Self>, event: Event, prepared: transcript::Prepared) {
@@ -4315,13 +4352,7 @@ impl ChatUi {
                 self.transcript.text(id, kind, text, append);
                 return;
             }
-            Event::Work(work) => {
-                self.transcript.work(work);
-                if !self.busy.get() {
-                    self.update_progress();
-                }
-            }
-            Event::Output(work) => self.transcript.work(work),
+            Event::Work(work) | Event::Output(work) => self.transcript.apply_work(work),
             Event::Began { message } if !self.busy.get() => {
                 self.busy.set(true);
                 self.transcript.begin_own(message);

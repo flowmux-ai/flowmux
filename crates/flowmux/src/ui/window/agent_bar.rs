@@ -214,9 +214,29 @@ impl WindowController {
     }
 
     pub(super) async fn refresh_agent_displays(&self) {
+        self.refresh_agent_displays_for(HashSet::new()).await;
+    }
+
+    async fn refresh_agent_displays_for(&self, mut workspaces: HashSet<WorkspaceId>) {
         self.refresh_agent_connections().await;
         self.publish_agent_views().await;
-        self.refresh_managed_workspace_rows();
+        // A Host status change only needs the affected sidebar rows. Scheduling
+        // another full refresh here would rebuild every agent display twice.
+        self.collect_managed_workspace_changes(&mut workspaces);
+        if !workspaces.is_empty() {
+            for (index, workspace) in workspaces.into_iter().enumerate() {
+                if index > 0 {
+                    // A ready store lock does not yield between workspace rows.
+                    glib::timeout_future_with_priority(
+                        glib::Priority::DEFAULT_IDLE,
+                        Duration::ZERO,
+                    )
+                    .await;
+                }
+                self.update_workspace_agent_status(workspace).await;
+            }
+            self.refresh_window_title().await;
+        }
         if self
             .reviews
             .borrow()
@@ -478,16 +498,7 @@ impl WindowController {
                     .await;
                     let workspaces =
                         std::mem::take(&mut *controller.agent_bar.pending_workspaces.borrow_mut());
-                    for workspace in workspaces {
-                        controller.update_workspace_agent_status(workspace).await;
-                        // A ready store lock does not yield between workspace rows.
-                        glib::timeout_future_with_priority(
-                            glib::Priority::DEFAULT_IDLE,
-                            Duration::ZERO,
-                        )
-                        .await;
-                    }
-                    controller.refresh_agent_displays().await;
+                    controller.refresh_agent_displays_for(workspaces).await;
                     if controller.agent_bar.pending_workspaces.borrow().is_empty() {
                         break;
                     }
@@ -527,8 +538,8 @@ impl WindowController {
     }
 
     pub(super) async fn sync_workspace_agent_status(&self, workspace: WorkspaceId) {
-        self.update_workspace_agent_status(workspace).await;
-        self.refresh_agent_displays().await;
+        self.refresh_agent_displays_for(HashSet::from([workspace]))
+            .await;
     }
 
     /// Add live Host and chat activity to the copy used for sidebar rendering.
@@ -583,7 +594,7 @@ impl WindowController {
     }
 
     /// Refresh the workspace rows whose Host agents changed status.
-    fn refresh_managed_workspace_rows(&self) {
+    fn collect_managed_workspace_changes(&self, workspaces: &mut HashSet<WorkspaceId>) {
         let mut current: HashMap<WorkspaceId, String> = HashMap::new();
         for (view, presence) in self.managed_presences() {
             use std::fmt::Write;
@@ -593,10 +604,11 @@ impl WindowController {
                 view.surface
             );
         }
-        let previous = self.agent_bar.managed_status.replace(current.clone());
+        let previous = self.agent_bar.managed_status.replace(current);
+        let current = self.agent_bar.managed_status.borrow();
         for workspace in previous.keys().chain(current.keys()) {
             if previous.get(workspace) != current.get(workspace) {
-                self.schedule_agent_display_refresh(*workspace);
+                workspaces.insert(*workspace);
             }
         }
     }
@@ -653,7 +665,6 @@ impl WindowController {
                 });
             }
         }
-        self.refresh_window_title().await;
         self.update_workspace_label(workspace).await;
     }
     pub(super) async fn sync_workspace_agent_status_from_store(&self, workspace: WorkspaceId) {

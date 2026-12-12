@@ -1846,6 +1846,15 @@ impl Transcript {
     }
 
     pub fn work(&self, work: Work) {
+        self.apply_work(work);
+        self.refresh_agents();
+    }
+
+    pub(super) fn refresh_agents(&self) {
+        self.view.refresh_agents();
+    }
+
+    pub(super) fn apply_work(&self, work: Work) {
         let summarized = !work.changes.is_empty() || work.check.is_some();
         let mut turns = self.view.turns.borrow_mut();
         let key = format!("work:{}", work.id);
@@ -2021,7 +2030,6 @@ impl Transcript {
         drop(turns);
         let touched: Vec<_> = touched_keys.iter().flatten().map(String::as_str).collect();
         agent_view::changed(&self.view, &touched);
-        self.view.refresh_agents();
         if clock {
             self.view.start_agent_clock();
         }
@@ -4591,8 +4599,14 @@ mod tests {
             work
         };
         let mut first = agent("a", "Agent · Read a.txt");
-        transcript.work(first.clone());
-        transcript.work(agent("b", "Agent · List files"));
+        transcript.apply_work(first.clone());
+        transcript.apply_work(agent("b", "Agent · List files"));
+        assert!(!transcript.view.agents.is_visible());
+        transcript.refresh_agents();
+        assert_eq!(
+            transcript.view.agents.label().as_deref(),
+            Some("2 subagents working")
+        );
         first.agent.as_mut().unwrap().activity = "Reading a.txt".into();
         first.agent.as_mut().unwrap().tokens = 24_447;
         transcript.work(first.clone());
