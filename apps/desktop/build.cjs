@@ -54,8 +54,26 @@ if (!curated.length) throw Error('Check the native terminal font list')
 const { parse } = require('./accelerators.cjs')
 for (const [id, , other, apple] of shortcuts)
   if (!parse(other) || !parse(apple)) throw Error('Unsupported default accelerator for ' + id)
-esbuild.buildSync({
+// xterm 6 exposes cursorBlink but not its half-period. Keep the addon's
+// focus, cursor movement and disposal logic, changing only the timer value
+// in this bundle. Require explicit review if the pinned addon changes.
+const desktop = esbuild.build({
   entryPoints: ['src/index.jsx'],
+  plugins: [
+    {
+      name: 'terminal-cursor-interval',
+      setup(build) {
+        build.onLoad({ filter: /[/\\]addon-webgl\.mjs$/ }, ({ path }) => {
+          const source = fs.readFileSync(path, 'utf8')
+          const marker =
+            'var Ut=600,Ht=class{constructor(e,t){this._renderCallback=e;this._coreBrowserService=t;this.isCursorVisible='
+          if (source.split(marker).length !== 2 || source.match(/\bUt\b/g)?.length !== 5)
+            throw Error('Review xterm WebGL cursor blink timers before updating')
+          return { contents: source + '\nexport function setBlinkInterval(ms) { Ut = ms }\n' }
+        })
+      },
+    },
+  ],
   bundle: true,
   loader: { '.woff2': 'file', '.svg': 'dataurl' },
   assetNames: 'fonts/[name]-[hash]',
@@ -108,13 +126,14 @@ copyFileSync('../../resources/icons/flowmux.svg', 'dist/flowmux.svg')
 cpSync('office', 'dist/office', { recursive: true })
 // Keep the existing Monaco and Markdown bundle off the startup path.
 cpSync('../../editor/flowmux-editor-web/dist', 'dist/editor', { recursive: true })
+fs.mkdirSync('dist/fonts', { recursive: true })
 for (const family of ['inter', 'jetbrains-mono', 'noto-sans-kr']) {
   copyFileSync(
     'node_modules/@fontsource-variable/' + family + '/LICENSE',
     'dist/fonts/' + family + '-LICENSE.txt',
   )
 }
-require('./build-editor.cjs')().catch((e) => {
+Promise.all([desktop, require('./build-editor.cjs')()]).catch((e) => {
   console.error(e)
   process.exitCode = 1
 })

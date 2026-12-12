@@ -640,6 +640,7 @@ export function Options({ options: draft, close }) {
             <h4>Editor and cursor</h4>
             {flag('Editor minimap', 'editor_minimap_enabled')}
             {flag('Cursor blink', 'cursor_blink')}
+            {number('Cursor blink interval (ms)', 'cursor_blink_interval_ms', 530, 100, 2000, 10)}
           </>
         )}
         {section === 'Theme' && (

@@ -3,6 +3,8 @@
 
 Opt-in shared UI based on main at `1e72e42d`. The GTK application remains the reference and continues to use its existing entry points. This is a development build. **Close all** stops all PTYs, including those in detached windows. **Keep running** leaves the desktop process and Rust host running, hides the windows and unmounts terminal views while parsers continue. Launching again with the same profile reopens the windows. If the frontend crashes, open the same profile to reattach to surviving terminals. Unsaved editor buffers, in-flight chats and browser processes have no such guarantee. A terminal or chat can also be kept in Background from its close dialog and reopened from Agents. Closing a detached window asks about its own workspaces. The preview remembers the sidebar width, agent panel height, sort mode and bar placement.
 
+**Options → General → Editor and cursor** uses the GTK cursor blink half-period (530 ms by default, 100–2000 ms). A full DOM animation takes twice this value. WebGL uses its own focus-aware timer. The build adds a setter to the pinned WebGL module in memory and fails if the timer declaration has changed. Verify both renderers when upgrading xterm. No installed dependency files are edited.
+
 ## Run locally
 
 Use the repository Rust toolchain and Node.js 22.12 or newer. A Windows build needs the MSVC toolchain and a Windows SDK with ConPTY support. Run these commands from the repository root.

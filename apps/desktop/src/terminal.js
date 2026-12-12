@@ -4,7 +4,7 @@ import { lineText, restore } from '../scrollback.cjs'
 import { shortcut } from './options'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { WebglAddon } from '@xterm/addon-webgl'
+import { WebglAddon, setBlinkInterval } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 
 const { send } = window.flowmux
@@ -12,6 +12,11 @@ const sessions = new Map()
 let accelerated = 0
 let webglAvailable = true
 let options = {}
+let blinkMs = 530
+setBlinkInterval(blinkMs)
+function setBlinkCycle(el) {
+  el.style.setProperty('--cursor-cycle', 2 * blinkMs + 'ms')
+}
 let notify = () => {}
 export const notice = (id, message) => notify(id, message)
 const style = () => {
@@ -32,8 +37,24 @@ const style = () => {
 export function configure(value) {
   const before = JSON.stringify(style())
   options = value
-  if (JSON.stringify(style()) === before) return
+  const ms = Number.isInteger(value.cursor_blink_interval_ms)
+    ? Math.max(100, Math.min(2000, value.cursor_blink_interval_ms))
+    : 530
+  const changed = blinkMs !== ms
+  const restyle = JSON.stringify(style()) !== before
+  if (!changed && !restyle) return
+  blinkMs = ms
+  setBlinkInterval(ms)
   for (const s of sessions.values()) {
+    if (changed) {
+      setBlinkCycle(s.el)
+      // Restart an already running interval through the public xterm option.
+      if (s.term.options.cursorBlink && value.cursor_blink !== false) {
+        s.term.options.cursorBlink = false
+        s.term.options.cursorBlink = true
+      }
+    }
+    if (!restyle) continue
     Object.assign(s.term.options, style())
     if (s.el.isConnected) s.fit.fit()
   }
@@ -75,6 +96,7 @@ function make(id) {
   term.loadAddon(fit)
   const el = document.createElement('div')
   el.className = 'terminal'
+  setBlinkCycle(el)
   term.onResize(({ cols, rows }) => send({ op: 'resize', id, cols, rows }))
   // A slow shell must not lose chunks of a paste, or block other terminals.
   let replaying = false
