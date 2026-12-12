@@ -3,6 +3,7 @@
 // caller supplies executable code. The private DOM registry lives in this
 // Chromium world and is replaced on each snapshot.
 const { setTimeout: delay } = require('node:timers/promises')
+const { randomUUID } = require('node:crypto')
 const world = 1101
 let serial = 0
 const value = (text) => ({ browser_result: { value: String(text) } })
@@ -518,7 +519,7 @@ async function screenshot(ctx, tab, guard) {
   await fs.writeFile(file, png, { flag: 'wx', mode: 0o600 })
   return value(file)
 }
-async function remote(ctx) {
+async function dispatch(ctx) {
   const { tabs, id, query: q, valid, compile, call } = ctx
   if (q.verb === 'browser_wait') return waitFor(ctx)
   const tab = tabs.get(id)
@@ -527,14 +528,22 @@ async function remote(ctx) {
   const action = q.verb.slice(8)
   if (action === 'title') return value(wc.getTitle())
   if (action === 'url') return value(wc.getURL() || 'about:blank')
-  if (tab.busy) throw Error('Browser command already pending for this tab')
   if (['navigate', 'back', 'forward', 'reload'].includes(action)) {
     const loading = call(tab.parent, { id, action, url: q.url })
     if (loading) loading.catch(() => {})
     return 'browser_ok'
   }
-  tab.busy = true
-  let restoreThrottle = false
+  // A read-only capture can overlap native input. Restore the original
+  // throttling only after both have released their use of the compositor.
+  let awake = false
+  function hold() {
+    if (!tab.holds) {
+      tab.restoreThrottle = wc.getBackgroundThrottling()
+      if (tab.restoreThrottle) wc.setBackgroundThrottling(false)
+    }
+    tab.holds = (tab.holds || 0) + 1
+    awake = true
+  }
   try {
     const generation = tab.generation
     function guard() {
@@ -542,11 +551,8 @@ async function remote(ctx) {
         throw Error('Browser target changed')
     }
     if (action === 'screenshot') {
-      if (wc.getBackgroundThrottling()) {
-        wc.setBackgroundThrottling(false)
-        restoreThrottle = true
-      }
       if (capturing) throw Error('Another screenshot is in progress')
+      hold()
       capturing = true
       try {
         return await screenshot(ctx, tab, guard)
@@ -565,12 +571,9 @@ async function remote(ctx) {
     const plan = await compile(selector)
     if (plan.error) throw Error(plan.error.message)
     guard()
-    const visible = () => tab.view.getVisible() && !tab.covered
+    const visible = () => ctx.active && tab.view.getVisible() && !tab.covered
     if (plan.finish && !visible()) throw Error('Show the browser tab before native input')
-    if (plan.finish && wc.getBackgroundThrottling()) {
-      wc.setBackgroundThrottling(false)
-      restoreThrottle = true
-    }
+    if (plan.finish) hold()
     const result = await run(wc, plan.code)
     if (snapshot) {
       guard()
@@ -607,8 +610,199 @@ async function remote(ctx) {
     }
     return 'browser_ok'
   } finally {
-    if (restoreThrottle && !wc.isDestroyed()) wc.setBackgroundThrottling(true)
-    tab.busy = false
+    if (awake && --tab.holds === 0 && tab.restoreThrottle && !wc.isDestroyed())
+      wc.setBackgroundThrottling(true)
   }
+}
+function diagnose(tab, active) {
+  const visible = tab.view.getVisible() && !tab.covered
+  const ready = active && visible
+  const input = {
+    supported: true,
+    environment_ready: ready,
+    requires_visible_active_tab: true,
+    reason: ready ? null : active ? 'tab_not_visible' : 'inactive_tab',
+    next_action: ready ? null : 'Show the target workspace and browser tab before native input',
+  }
+  const c = tab.control
+  return {
+    engine: 'chromium',
+    backend: 'electron',
+    surface_id: c.surface,
+    active,
+    visible,
+    navigation_enabled: true,
+    pending_dialog: null,
+    native_input_supported: true,
+    native_input: {
+      ...input,
+      commands: ['press', 'click', 'dblclick', 'hover', 'pointer', 'drag'],
+    },
+    native_text: { ...input, requires_focused_editable_element: true },
+    document_capture_supported: true,
+    document_capture: {
+      supported: true,
+      max_bitmap_bytes: 64 * 1024 * 1024,
+      may_omit_accelerated_layers: true,
+    },
+    cookie_import: { supported: false, interactive_supported: false },
+    cross_origin_frames: false,
+    control: c.status(),
+    observation: {
+      document_generation: tab.generation,
+      event_sequence: c.sequence,
+      events: c.events,
+    },
+  }
+}
+
+async function prepareOutcome(tab, receipt) {
+  if (
+    !Number.isSafeInteger(receipt.timeout_ms) ||
+    receipt.timeout_ms < 1 ||
+    receipt.timeout_ms > 60000
+  )
+    throw Error('Invalid outcome timeout')
+  const condition = receipt.condition
+  if (condition == null) return
+  // Validate before dispatch. A change expectation needs its original value
+  // here, before the page can react synchronously to an action.
+  const script = probe(tab, condition)
+  const pair = condition.Element?.expect || condition
+  if (['ValueChanged', 'TextChanged'].some((k) => pair[k] && pair[k].before == null)) {
+    const result = await run(tab.view.webContents, script)
+    if (typeof result?.baseline !== 'string') throw Error('Change baseline unavailable')
+    Object.values(pair)[0].before = result.baseline
+  }
+}
+function card(action, status, result) {
+  const titles = {
+    control_changed: ['Control changed', 'No further input will be sent by this action.'],
+    outcome_confirmed: [
+      'Result confirmed',
+      'The requested page condition was observed. Server persistence is not independently verified.',
+    ],
+    outcome_unknown: [
+      'Result unconfirmed',
+      'Input may have completed. Inspect the page before retrying.',
+    ],
+    input_delivered: ['Input delivered', 'No business outcome was verified.'],
+    download_started: ['Download started', 'Waiting for the file to finish.'],
+    action_returned: ['Action returned', 'No business outcome was verified.'],
+  }
+  let [title, detail] = titles[status]
+  if (action === 'form' && result && status === 'input_delivered') {
+    const { fields } = JSON.parse(result)
+    title = 'Form checked'
+    detail =
+      fields.filter((f) => f.status === 'verified').length +
+      '/' +
+      fields.length +
+      ' fields verified. No submit command was sent.'
+  }
+  return { key: 'action:' + randomUUID(), title: action + ': ' + title, detail }
+}
+
+async function remote(ctx) {
+  const { tabs, id, query: q, task, receipt } = ctx
+  const tab = tabs.get(id)
+  if (!tab || !ctx.valid()) throw Error('No such live browser tab')
+  const c = tab.control,
+    action = q.verb.slice(8)
+  const json = (data) => value(JSON.stringify(data))
+  if (action === 'control') return json(c.control(task, q.action))
+  if (action === 'task') return json(c.update(task, q.details))
+  if (action === 'diagnose') return json(diagnose(tab, ctx.active))
+  const snapshot = ['snapshot', 'inspect'].includes(action)
+  const readOnly =
+    [
+      'wait',
+      'title',
+      'url',
+      'read',
+      'count',
+      'text',
+      'attr',
+      'value',
+      'is_visible',
+      'is_enabled',
+      'is_checked',
+      'screenshot',
+    ].includes(action) ||
+    (action === 'media' && q.action?.op === 'status')
+  const revision = c.revision,
+    owner = c.id
+  const valid = () => ctx.valid() && tabs.get(id) === tab && c.revision === revision
+  const release = readOnly ? null : c.admit(task, !snapshot && action !== 'load')
+  const before = tab.generation,
+    sequence = c.sequence,
+    start = performance.now()
+  let result,
+    error = null,
+    outcome_error = null,
+    outcome_met = null
+  try {
+    if (receipt) {
+      await prepareOutcome(tab, receipt)
+      if (!valid() || before !== tab.generation)
+        throw Error('Browser target changed before dispatch')
+    }
+    try {
+      result = await dispatch({ ...ctx, valid })
+    } catch (e) {
+      error = e.message
+      if (!receipt) {
+        if (owner && owner === c.id && !readOnly && !snapshot)
+          c.result(card(action, 'outcome_unknown'))
+        throw e
+      }
+    }
+    if (receipt?.condition && !error) {
+      try {
+        const waited = await waitFor({ ...ctx, valid, query: { ...receipt, poll_ms: 50 } })
+        outcome_met = waited.browser_bool_result.value
+      } catch (e) {
+        outcome_error = e.message
+      }
+    }
+  } finally {
+    release?.()
+  }
+  const events = c.events.filter((e) => e.sequence > sequence)
+  const status = !valid()
+    ? 'control_changed'
+    : error || outcome_error || outcome_met === false
+      ? 'outcome_unknown'
+      : outcome_met
+        ? 'outcome_confirmed'
+        : events.some((e) => e.kind === 'download')
+          ? 'download_started'
+          : readOnly
+            ? 'action_returned'
+            : 'input_delivered'
+  const original = result?.browser_result?.value ?? result?.browser_bool_result?.value ?? null
+  if (owner && owner === c.id) {
+    if (receipt || (!readOnly && !snapshot)) c.result(card(action, status, original))
+    if (action === 'screenshot' && !error)
+      c.result({ key: 'capture:' + q.path, title: 'Screenshot saved', detail: q.path })
+  }
+  if (!receipt) return result
+  return json({
+    action_id: randomUUID(),
+    surface_id: id,
+    status,
+    document_before: before,
+    document_after: tab.generation,
+    events,
+    events_truncated: c.sequence - sequence > 64,
+    elapsed_ms: Math.round(performance.now() - start),
+    outcome_met,
+    value: original,
+    error,
+    outcome_error,
+    side_effects_possible: !readOnly,
+    automatic_retry: false,
+    control: c.summary(),
+  })
 }
 module.exports = { remote }

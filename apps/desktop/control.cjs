@@ -21,21 +21,34 @@ function answer(q, layout, send, post, pages, create, terminal, web) {
   const fail = () => ({ error: { code: 'not_found', message: 'No such target' } })
   if (typeof q.verb === 'string' && q.verb.startsWith('browser_')) {
     const pinned = q.verb === 'browser_on_surface'
-    const inner = pinned ? q.request : q
+    let inner = pinned ? q.request : q
+    let task = null,
+      receipt = null
+    if (inner?.verb === 'browser_with_task') {
+      task = inner.task
+      if (typeof task !== 'string' || !task) return fail()
+      inner = inner.request
+    }
+    if (inner?.verb === 'browser_receipt') {
+      receipt = { condition: inner.condition, timeout_ms: inner.timeout_ms }
+      inner = inner.request
+      if (['browser_task', 'browser_control', 'browser_diagnose'].includes(inner?.verb))
+        return fail()
+    }
     if (
       !inner ||
       typeof inner.verb !== 'string' ||
       !inner.verb.startsWith('browser_') ||
-      inner.verb === 'browser_on_surface' ||
+      ['browser_on_surface', 'browser_receipt', 'browser_with_task'].includes(inner.verb) ||
       !web
     )
       return fail()
-    if (inner.verb === 'browser_open') return pinned ? fail() : web(inner)
+    if (inner.verb === 'browser_open') return pinned || task || receipt ? fail() : web(inner)
     const owner = panes.find((p) => p.id === inner.pane)
     const id = pinned ? q.surface : owner?.content.active
     if (!id || !owner?.content.surfaces.some((t) => t.id === id && t.kind.type === 'browser'))
       return fail()
-    return web(inner, id, pinned)
+    return web(inner, id, pinned, { task, receipt, active: owner.content.active === id })
   }
   switch (q.verb) {
     case 'ping':
@@ -158,7 +171,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
   const create = (spec, encode) => wait(encode, (request) => send({ op: 'create', request, spec }))
   const terminal = (spec, encode) =>
     wait(encode, (request) => post({ terminal: { ...spec, request } }))
-  async function web(query, id, pinned) {
+  async function web(query, id, pinned, options) {
     const invoke = (op, q, selector) =>
       wait(
         (e) => e.value,
@@ -184,7 +197,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
         if (opened.error) return opened
         return { browser_pane_opened: opened }
       }
-      return await pages.remote(id, q, valid, (selector, packet = q) =>
+      return await pages.remote(id, q, valid, options, (selector, packet = q) =>
         invoke('browserScript', packet, selector),
       )
     } catch (e) {

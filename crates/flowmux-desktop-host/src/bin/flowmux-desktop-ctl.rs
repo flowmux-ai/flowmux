@@ -96,6 +96,10 @@ enum Action {
     Browser {
         #[arg(long, global = true)]
         surface: Option<String>,
+        #[arg(long, global = true)]
+        task: Option<uuid::Uuid>,
+        #[command(flatten)]
+        receipt: cli_browser::Receipt,
         #[command(subcommand)]
         action: Box<cli_browser::Op>,
     },
@@ -177,7 +181,12 @@ fn request(action: Action) -> Result<Value> {
             };
             json!({"verb":"notify","pane":pane.as_deref().map(key),"surface":surface,"title":title,"body":body,"level":"info"})
         }
-        Browser { action, surface } => action.packet(surface.as_deref())?,
+        Browser {
+            action,
+            surface,
+            task,
+            receipt,
+        } => action.packet(surface.as_deref(), task, receipt)?,
     };
     #[cfg(windows)]
     if std::env::var_os("FLOWMUX_CLI_TOKEN").is_some()
