@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { connect, decode } = require('../transport.cjs')
+const { setTimeout: delay } = require('node:timers/promises')
+test('frame decoder reassembles split and combined binary frames', () => {
+  const events = [],
+    read = decode((e) => events.push(e))
+  const bytes = Buffer.from([0, 10, 27, 0xf0, 0x80])
+  const data = Buffer.concat([Buffer.from('D' + '1'.repeat(36)), bytes])
+  const frame = Buffer.alloc(4)
+  frame.writeUInt32LE(data.length)
+  const stream = Buffer.concat([frame, data, frame, data])
+  for (let i = 0; i < stream.length; i += 3) read(stream.subarray(i, i + 3))
+  assert.equal(events.length, 2)
+  assert.deepEqual(Buffer.from(events[1].bytes), bytes)
+})
+test(
+  'PTY identity, real echo, resizing, workspace moves, exit and teardown',
+  { timeout: 45000 },
+  async (t) => {
+    let state,
+      fail,
+      closed = false
+    const log = new Map(),
+      pids = []
+    const host = connect(
+      process.cwd(),
+      (event) => {
+        if (event.bytes) {
+          log.set(event.id, (log.get(event.id) || '') + Buffer.from(event.bytes).toString())
+          host.send({ op: 'ack', id: event.id })
+        } else if (event.error) fail = event.error
+        else if (event.spaces) state = event
+      },
+      (code) => {
+        closed = true
+        if (code) fail = 'exit ' + code
+      },
+    )
+    t.after(() => host.close())
+    async function until(check) {
+      for (let i = 0; i < 500; i++) {
+        if (fail) throw Error(fail)
+        if (check()) return
+        await delay(20)
+      }
+      throw Error('Timeout waiting for ' + check)
+    }
+    await until(() => state)
+    const first = state.spaces[0],
+      pane = first.focus,
+      id = first.root.content.active
+    pids.push(state.pids[id])
+    if (process.platform === 'win32') await until(() => log.get(id)?.includes('PowerShell'))
+    host.send({ op: 'resize', id, cols: 97, rows: 25 })
+    const echo =
+      process.platform === 'win32'
+        ? "Write-Output ('flow'+'muxOK')\r"
+        : "printf 'flow%s\\n' muxOK\r"
+    host.send({ op: 'input', id, data: echo })
+    await until(() => log.get(id)?.includes('flowmuxOK'))
+    host.send({ op: 'new', pane })
+    await until(() => state.spaces[0].root.content.surfaces.length === 2)
+    const second = state.spaces[0].root.content.active
+    pids.push(state.pids[second])
+    host.send({ op: 'rename', id: second, title: '한글 이름' })
+    host.send({ op: 'split', pane, direction: 'vertical' })
+    await until(() => state.spaces[0].root.kind === 'split')
+    const root = state.spaces[0].root
+    assert.equal(root.first.content.surfaces[1].title, '한글 이름')
+    const sibling = root.second.content.active
+    pids.push(state.pids[sibling])
+    host.send({ op: 'move', id: sibling, pane, index: 0 })
+    await until(() => state.spaces[0].root.kind === 'leaf')
+    assert.equal(state.spaces[0].root.content.surfaces[0].id, sibling)
+    host.send({ op: 'workspace' })
+    await until(() => state.spaces.length === 2)
+    const target = state.spaces[1]
+    pids.push(state.pids[target.root.content.active])
+    host.send({ op: 'move', id, pane: target.focus, index: 1 })
+    await until(() => state.spaces[1].root.content.active === id)
+    assert.equal(state.pids[id], pids[0])
+    host.send({ op: 'input', id, data: 'exit\r' })
+    await until(() => !state.pids[id])
+    host.send({ op: 'closeWorkspace', workspace: target.id })
+    await until(() => state.spaces.length === 1)
+    assert.equal(state.current, first.id)
+    host.close()
+    await until(() => closed)
+    await until(() =>
+      pids.every((pid) => {
+        try {
+          process.kill(pid, 0)
+          return false
+        } catch {
+          return true
+        }
+      }),
+    )
+  },
+)

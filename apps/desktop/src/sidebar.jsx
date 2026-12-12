@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import React, { useRef, useLayoutEffect } from 'react'
+import { Icon, Tool } from './icons'
+import { leaves, activeTab, move } from './panes'
+const { send } = window.flowmux
+export default function Sidebar({ ui }) {
+  const current = useRef(null)
+  useLayoutEffect(() => {
+    current.current?.scrollIntoView({ block: 'nearest' })
+  }, [ui.w.id])
+  function resize(e) {
+    const target = e.currentTarget
+    target.setPointerCapture(e.pointerId)
+    target.onpointermove = (event) => {
+      const width = Math.max(160, Math.min(innerWidth - 285, event.clientX))
+      document.documentElement.style.setProperty('--side', width + 'px')
+    }
+    target.onlostpointercapture = () => {
+      target.onpointermove = null
+      localStorage.setItem('sidebar', document.documentElement.style.getPropertyValue('--side'))
+    }
+  }
+  return (
+    <aside>
+      <header>
+        <Tool name="plus" label="New workspace" run={ui.newWorkspace} />
+        <Tool
+          name="down"
+          label="Workspace creation options"
+          run={(e) =>
+            ui.menu(e, [
+              ['New workspace', ui.newWorkspace],
+              ['New SSH Workspace'],
+              ['New Agent…'],
+              ['New Team Workspace'],
+            ])
+          }
+        />
+        <strong>Workspaces</strong>
+        <button
+          className={'tool bell' + (ui.notices.length ? ' unread' : '')}
+          title="Notifications"
+          aria-label="Notifications"
+          onClick={(e) => ui.notifications(e)}
+        >
+          <Icon name="bell" />
+        </button>
+      </header>
+      <div className="workspaces">
+        {ui.spaces.map((w, index) => {
+          const tabs = leaves(w.root).flatMap((p) => p.content.surfaces)
+          const paths = [...new Set(tabs.map((t) => t.kind.cwd))]
+          const focused = ui.w.id === w.id
+          return (
+            <div
+              key={w.id}
+              className={'workspace' + (focused ? ' active' : '')}
+              style={{ '--stripe': w.color }}
+              ref={focused ? current : null}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData('application/x-flowmux-workspace', w.id)
+                e.dataTransfer.effectAllowed = 'move'
+              }}
+              onContextMenu={(e) => ui.workspaceMenu(e, w)}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault()
+                const workspace = e.dataTransfer.getData('application/x-flowmux-workspace')
+                const from = ui.spaces.findIndex((item) => item.id === workspace)
+                if (from !== -1 && from !== index) {
+                  const rect = e.currentTarget.getBoundingClientRect()
+                  const after = e.clientY >= rect.top + rect.height / 2
+                  send({
+                    op: 'reorder',
+                    workspace,
+                    index: index + Number(after) - Number(from < index),
+                  })
+                }
+                const id = e.dataTransfer.getData('application/x-flowmux-tab')
+                if (id)
+                  move(
+                    id,
+                    w.focus,
+                    leaves(w.root).find((p) => p.id === w.focus).content.surfaces.length,
+                  )
+              }}
+            >
+              <button className="ws-target" aria-current={focused} onClick={() => ui.select(w)}>
+                <strong>{w.name}</strong>
+                {paths.map((p) => (
+                  <span key={p} title={p} className="path">
+                    {p}
+                  </span>
+                ))}
+              </button>
+              <Tool name="x" label={'Close workspace ' + w.name} run={() => ui.closeWorkspace(w)} />
+            </div>
+          )
+        })}
+      </div>
+      <nav aria-label="Workspace actions">
+        <Tool label="Options" name="gear" />
+        <div className="nav-items" onWheel={(e) => (e.currentTarget.scrollLeft += e.deltaY)}>
+          <Tool label="Agents bar" name="list" />
+          <Tool label="Session Flow" name="flow" />
+          <Tool label="AI usage" name="usage" />
+          <Tool label="Toggle Code Review" name="diff" run={() => ui.toggleReview(ui.p)} />
+          <Tool label="Workspace overview" name="grid" run={ui.overview} />
+          <Tool label="Worktrees" name="branch" />
+          <Tool label="File browser" name="folder" />
+          <Tool label="Search all terminals" name="search" run={ui.search} />
+          <Tool label="Agent sessions" name="reset" />
+        </div>
+      </nav>
+      <div className="sidebar-grip" role="separator" onPointerDown={resize} />
+    </aside>
+  )
+}
