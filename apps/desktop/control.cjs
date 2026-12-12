@@ -196,13 +196,13 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
         (e) => e.value,
         (request) => send({ op, request, query: q, selector }),
       )
-    const valid = () => {
+    const valid = (popup) => {
       const owner = layout()
         ?.spaces.flatMap((w) => leaves(w.root))
         .find((p) => p.id === query.pane)
       return (
         owner &&
-        (pinned || owner.content.active === id) &&
+        (pinned || owner.content.active === id || (popup && owner.content.active === popup)) &&
         owner.content.surfaces.some((t) => t.id === id && t.kind.type === 'browser')
       )
     }

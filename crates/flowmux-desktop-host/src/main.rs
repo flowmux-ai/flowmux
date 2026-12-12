@@ -256,6 +256,10 @@ enum Command {
         surface: Option<SurfaceId>,
         expected: Vec<SurfaceId>,
     },
+    BrowserPopup {
+        source: SurfaceId,
+        id: SurfaceId,
+    },
     BrowserOpen {
         request: String,
         query: serde_json::Value,
@@ -754,6 +758,7 @@ impl Host {
                     .map(|()| serde_json::Value::Null);
                 return self.cli_reply(request, result);
             }
+            BrowserPopup { source, id } => browser::popup(s, source, id)?,
             BrowserOpen { request, query } => {
                 let result = browser::open(s, &query);
                 if result.is_ok() {
@@ -958,11 +963,15 @@ impl Host {
                 }
             }
             TitleSignal { id, title } => {
+                if !self.sessions.contains_key(&id) {
+                    if browser::title(s, id, title) {
+                        self.out.layout(s)?;
+                    }
+                    return Ok(());
+                }
                 // OSC titles are hints for display only. They never authorize
                 // a command, replace a user title or identify a process.
-                if self.sessions.contains_key(&id)
-                    && !self.bindings.get(&id).is_some_and(native::Binding::live)
-                {
+                if !self.bindings.get(&id).is_some_and(native::Binding::live) {
                     let name = self.detected.get(&id).map(|p| p.name.as_str()).or_else(|| {
                         flowmux_core::detect_agent_name_from_signals(None, Some(&title))
                     });

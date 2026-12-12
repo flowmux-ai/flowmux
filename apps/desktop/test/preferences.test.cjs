@@ -95,3 +95,23 @@ test('Field edits merge with live preferences and reset only their own controls 
   assert.deepEqual(reopened.options.keybindings, {})
   assert.deepEqual(reopened.options.theme_overrides, { background: '#fffaaa' })
 })
+
+test('Disabling browser persistence drops page titles while keeping user tab names', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-private-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const instance = profile(root, true, {})
+  instance.configure({ persist_browser_session: false })
+  const kind = { type: 'browser', initial_url: 'about:blank' }
+  const tabs = [
+    { kind, title: 'Private page' },
+    { kind, title: 'My tab', title_locked: true },
+  ]
+  instance.update({ spaces: [{ tabs }] })
+  instance.finish({ isDestroyed: () => true })
+  const saved = JSON.parse(await fs.readFile(path.join(root, 'layout.json'), 'utf8'))
+  assert.deepEqual(
+    saved.spaces[0].tabs.map((t) => t.title),
+    ['Browser', 'My tab'],
+  )
+  assert.equal(tabs[0].title, 'Private page')
+})
