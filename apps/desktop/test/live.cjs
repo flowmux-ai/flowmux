@@ -10,7 +10,7 @@ module.exports = async (win, paths, post) => {
     await wc.executeJavaScript('document.fonts.ready.then(()=>true)')
     await delay(580)
     dimensions[label] =
-      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen'].map(selector=>{
+      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen','.project-panel','.editor:not([style*="none"])','.review-notes','.opt-fields','.compose','.flow-strip','.md-actions'].map(selector=>{
       const r=document.querySelector(selector)?.getBoundingClientRect()
       return r?[selector,...[r.x,r.y,r.width,r.height].map(Math.round)]:null
     }).filter(Boolean)`)
@@ -44,8 +44,18 @@ module.exports = async (win, paths, post) => {
     const r=el.getBoundingClientRect()
     el.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:r.x+r.width*.65,clientY:r.y+r.height*.55}))
   }`)
+  await js("window.addEventListener('error',e=>console.error(e.error?.stack||e.message))")
   await count('.xterm', 1)
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  if (process.env.FLOWMUX_TEST_FEATURES) {
+    await require('./features.cjs')({ win, js, post, click, count, capture, wait, paths })
+    if (process.env.FLOWMUX_CAPTURE && !process.env.FLOWMUX_TEST_REOPEN)
+      require('node:fs').writeFileSync(
+        require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'features.json'),
+        JSON.stringify(dimensions, null, 2),
+      )
+    return
+  }
   await capture('startup')
   await require('./windows.cjs')(win, paths, post, capture, true)
   await require('./design.cjs')({ js, post, click, count, capture, wait })
@@ -101,7 +111,11 @@ module.exports = async (win, paths, post) => {
     ],
   )
   await capture('workspace-menu')
-  for (let i = 0; i < 2; i++)
+  const enabledBeforeColor = await js(
+    "Array.from(document.querySelectorAll('[role=menuitem]:enabled')).findIndex(x=>x.innerText.includes('Change color'))",
+  )
+  assert.ok(enabledBeforeColor >= 4)
+  for (let i = 0; i < enabledBeforeColor; i++)
     await js(
       'document.querySelector("dialog").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}))',
     )
@@ -138,7 +152,7 @@ module.exports = async (win, paths, post) => {
   await js("document.querySelectorAll('.ws-target')[1].click()")
   await count('.pane', 3)
   await js(
-    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:true,metaKey:true,shiftKey:true,bubbles:true}))",
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
   )
   await count('dialog.palette', 1)
   await wait("document.activeElement.nodeName==='INPUT'")
@@ -271,7 +285,7 @@ module.exports = async (win, paths, post) => {
   await count('.notice-list button', 0)
   await cancel()
   await js(
-    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:true,metaKey:true,shiftKey:true,bubbles:true}))",
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
   )
   await count('dialog.palette', 1)
   await wait("document.querySelector('dialog.palette').innerText.includes('Tab: ')")
@@ -281,7 +295,7 @@ module.exports = async (win, paths, post) => {
   await count('dialog.edit', 1)
   await cancel()
   await js(
-    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:true,metaKey:true,shiftKey:true,bubbles:true}))",
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
   )
   await wait("document.querySelector('dialog.palette .choices button')?.innerText==='Rename tab'")
   await cancel()

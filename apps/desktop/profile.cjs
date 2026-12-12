@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const crypto = require('node:crypto')
+function read(file, fallback = {}) {
+  try {
+    if (fs.statSync(file).size > 8 * 1024 * 1024) return fallback
+    const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn('Invalid desktop state', error.message)
+  }
+  return fallback
+}
+function save(file, data) {
+  const tmp = file + '.' + crypto.randomUUID()
+  fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 })
+  try {
+    fs.renameSync(tmp, file)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
+}
+function profile(dir, test, screen) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = (name) => path.join(dir, name + '.json')
+  const optionsFile = file('options'),
+    layoutFile = file('layout')
+  const original = path.join(
+    process.env.XDG_CONFIG_HOME ||
+      (process.platform === 'win32'
+        ? process.env.APPDATA
+        : process.platform === 'darwin'
+          ? path.join(os.homedir(), 'Library/Application Support')
+          : path.join(os.homedir(), '.config')),
+    'flowmux',
+    'options.json',
+  )
+  if (!test && !fs.existsSync(optionsFile) && fs.existsSync(original))
+    save(optionsFile, read(original))
+  let options = read(optionsFile)
+  const bounds = read(file('window'))
+  const visible =
+    ['x', 'y', 'width', 'height'].every((k) => Number.isSafeInteger(bounds[k])) &&
+    screen
+      .getAllDisplays()
+      .some(
+        ({ workArea: a }) =>
+          bounds.x + 100 < a.x + a.width &&
+          bounds.x + bounds.width > a.x + 100 &&
+          bounds.y >= a.y &&
+          bounds.y < a.y + a.height - 40,
+      )
+  let timer, layout
+  function flush() {
+    clearTimeout(timer)
+    if (!layout) return
+    if (layout.spaces.length) save(layoutFile, { spaces: layout.spaces, current: layout.current })
+    else fs.rmSync(layoutFile, { force: true })
+  }
+  return {
+    history: options.restore_terminal_scrollback === false ? {} : read(file('history')),
+    sessions: read(file('sessions')),
+    remember(session) {
+      const next = { ...this.sessions, [session.sessionId]: session }
+      this.sessions = Object.fromEntries(
+        Object.entries(next)
+          .sort((a, b) => b[1].updated - a[1].updated)
+          .slice(0, 100),
+      )
+      save(file('sessions'), this.sessions)
+    },
+    snapshot(value) {
+      if (options.restore_terminal_scrollback !== false) save(file('history'), value)
+    },
+    bounds:
+      visible && !test
+        ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }
+        : {},
+    get options() {
+      return options
+    },
+    configure(value) {
+      if (value) {
+        if (value.restore_terminal_scrollback === false) fs.rmSync(file('history'), { force: true })
+        save(optionsFile, value)
+        options = value
+      } else options = read(optionsFile)
+      return options
+    },
+    update(event) {
+      layout = event
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        try {
+          flush()
+        } catch (e) {
+          console.error('Could not save layout', e.message)
+        }
+      }, 500)
+    },
+    finish(win) {
+      flush()
+      if (!win.isDestroyed()) save(file('window'), win.getNormalBounds())
+    },
+    layoutFile: fs.existsSync(layoutFile) ? layoutFile : undefined,
+  }
+}
+module.exports = { profile, read, save }

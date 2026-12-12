@@ -21,6 +21,15 @@ export function windowLost(key) {
     }
 }
 
+export function launchWorkspace(key, params) {
+  const workspace = crypto.randomUUID()
+  if (key) {
+    owners.set(workspace, key)
+    pending.add(workspace)
+  }
+  send({ op: 'launch', workspace, ...params })
+  return workspace
+}
 export function createWorkspace(key) {
   if (!key) return send({ op: 'workspace' })
   const workspace = crypto.randomUUID()
