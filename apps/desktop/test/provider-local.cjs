@@ -12,7 +12,12 @@ async function run() {
     path.join(process.env.FLOWMUX_TEST_TMP || require('node:os').tmpdir(), 'flowmux-provider-'),
   )
   const home = path.join(cwd, 'codex')
-  fs.mkdirSync(home)
+  const skill = path.join(home, 'skills', 'local-notes')
+  fs.mkdirSync(skill, { recursive: true })
+  fs.writeFileSync(
+    path.join(skill, 'SKILL.md'),
+    '---\nname: local-notes\ndescription: Check the local test notes.\n---\nOffline verification marker FM-5182',
+  )
   execFileSync('git', ['init', '-q'], { cwd, windowsHide: true })
   const requests = []
   const suspended = Promise.withResolvers()
@@ -157,6 +162,7 @@ requires_openai_auth=false
   }
   try {
     const sessionId = await turn('원래 대화')
+    assert.ok(events.find((e) => e.commands)?.commands.some((c) => c.name === 'local-notes'))
     measure('first')
     assert.equal(requests.length, 1)
     assert.ok(JSON.stringify(requests[0].input).includes('Plan only.'))
@@ -214,6 +220,24 @@ requires_openai_auth=false
     assert.equal(requests.length, 9)
     assert.equal(JSON.stringify(requests[8].input).split(added).length, 2)
     console.log('Codex received the extra message once during the active turn')
+    if (!measuring) {
+      assert.equal(await turn('/local-notes test', sessionId), sessionId)
+      assert.ok(JSON.stringify(requests.at(-1).input).includes('FM-5182'))
+      console.log('Installed Codex resolved a temporary skill in Plan mode')
+      async function command(prompt, expected) {
+        events = []
+        done = Promise.withResolvers()
+        worker.start('tab', 'codex', cwd, prompt, sessionId, { plan: true })
+        assert.equal(await done.promise, 'done')
+        const saved = events.find((e) => e.turn)
+        assert.equal(saved.sessionId, sessionId)
+        assert.match(saved.turn.answer, expected)
+        console.log('CLI command passed', prompt)
+      }
+      await command('/goal', /no goal/)
+      await command('/review check tests', /로컬 응답|findings|issues/i)
+      await command('/compact', /Conversation compacted/)
+    }
     if (measuring) console.log(JSON.stringify(samples))
     console.log(
       'Local Codex CLI passed streaming, fork isolation, checkpoint, interrupt, same process follow-up and cold resume',
