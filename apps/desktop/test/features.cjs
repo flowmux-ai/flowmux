@@ -3,7 +3,26 @@ const fs = require('node:fs'),
   path = require('node:path'),
   assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async ({ win, js, post, click, count, capture, wait, paths }) => {
+module.exports = async ({ win, js, post, click, count, capture, wait, paths, connection }) => {
+  const windows = process.platform === 'win32'
+  const cli = process.env.FLOWMUX_TEST_CLI || (windows && path.resolve('bin/cli/flowmux.exe'))
+  const cliClose =
+    cli &&
+    (async () => {
+      const { surface, pane } = await js(
+        "({surface:document.querySelector('.tab.is-active').dataset.surface,pane:document.querySelector('.tab.is-active').closest('[data-pane]').dataset.pane})",
+      )
+      const endpoint = windows
+        ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
+        : path.join(path.dirname(connection.control), 'origin')
+      const env = { ...process.env, FLOWMUX_SOCKET_PATH: endpoint }
+      if (windows) env.FLOWMUX_CLI_TOKEN = connection.token
+      return require('node:util').promisify(require('node:child_process').execFile)(
+        cli,
+        ['close-tab', surface, '--pane', pane],
+        { env, windowsHide: true, timeout: 18000 },
+      )
+    })
   const root = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'sample')
   fs.mkdirSync(root, { recursive: true })
   if (!process.env.FLOWMUX_TEST_REOPEN)
@@ -46,7 +65,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     await wait(
       "document.querySelector('iframe')?.contentDocument?.querySelector('.view-lines')?.textContent.includes('Saved')",
     )
-    await require('./editor-ui.cjs')({ win, root, js, wait, capture, reopen: true })
+    await require('./editor-ui.cjs')({ win, root, js, wait, capture, cliClose, reopen: true })
     await js("document.querySelectorAll('[role=tab]')[1].click()")
     await click('Agent sessions')
     await wait(
@@ -289,6 +308,17 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await count('.question', 1)
   await count('.chat-approval', 1)
   await wait("document.querySelector('.chat-approval pre').innerText.includes('Get-Location')")
+  if (cliClose && !process.env.FLOWMUX_MIXED_BENCH) {
+    const rejected = assert.rejects(cliClose(), /cancel/i)
+    await wait("document.querySelector('dialog.alert')?.innerText.includes('Close chat tab?')")
+    assert.equal(await js('document.activeElement.innerText'), 'Cancel')
+    await capture('chat-close')
+    await cancel()
+    await rejected
+    await count('.chat-approval', 1)
+    assert.equal(await id(), chat)
+    console.log('Cancelling a CLI close kept the active conversation and pending approval')
+  }
   await capture('chat-approval')
   await compose('reject steer')
   await click('Send')
@@ -749,7 +779,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     assert.equal(paths.get(terminal), root)
     if (!process.env.FLOWMUX_MIXED_BENCH) {
       await command({ op: 'activate', id: editorId })
-      await require('./editor-ui.cjs')({ win, root, js, wait, capture, unsaved: true })
+      await require('./editor-ui.cjs')({ win, root, js, wait, capture, cliClose, unsaved: true })
     }
     await command({ op: 'activate', id: initial })
     await count('.tab', 1)

@@ -14,7 +14,7 @@ function parentOf(node, id) {
   if (node.first.id === id || node.second.id === id) return node
   return parentOf(node.first, id) || parentOf(node.second, id)
 }
-function answer(q, layout, send, post, pages, create, terminal, web) {
+function answer(q, layout, send, post, pages, create, terminal, web, closeTarget) {
   const spaces = layout?.spaces || [],
     panes = spaces.flatMap((w) => leaves(w.root))
   const pane = panes.find((p) => p.id === q.pane)
@@ -124,6 +124,25 @@ function answer(q, layout, send, post, pages, create, terminal, web) {
       send({ op: 'ratio', pane: parent.id, ratio: q.ratio })
       return 'ok'
     }
+    case 'surface_close':
+    case 'pane_close': {
+      if (!pane) return fail()
+      const surface = q.verb === 'surface_close' ? q.surface : null
+      if (q.verb === 'surface_close' && typeof surface !== 'string') return fail()
+      const tabs = pane.content.surfaces.filter((t) => surface === null || t.id === surface)
+      if (!tabs.length) return fail()
+      if (spaces.some((w) => w.root === pane) && tabs.length === pane.content.surfaces.length)
+        return {
+          error: {
+            code: 'invalid_argument',
+            message: "Refusing to close the workspace's last pane",
+          },
+        }
+      return closeTarget(
+        { pane: pane.id, surface, expected: tabs.map((t) => t.id) },
+        tabs.some((t) => ['chat', 'editor'].includes(t.kind.type)),
+      )
+    }
     case 'pane_read_screen':
     case 'pane_send_keys': {
       const id = pane?.content.active
@@ -204,13 +223,34 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
       return { error: { code: 'invalid_argument', message: e.message } }
     }
   }
-  function wait(encode, dispatch) {
+  function closeTarget(spec, check) {
+    if (check && Array.from(pending.values()).some((item) => item.closing))
+      return { error: { code: 'busy', message: 'Another close request is under review' } }
+    return wait(
+      () => 'ok',
+      (request) => {
+        if (!check) return send({ op: 'checkedClose', request, ...spec })
+        pending.get(request).closing = spec
+        post({ checkClose: { request, ...spec } })
+      },
+      check ? 120000 : 10000,
+    )
+  }
+  function confirmClose({ request, failure }) {
+    const item = pending.get(request)
+    if (!item?.closing) return
+    const spec = item.closing
+    delete item.closing
+    if (failure) return complete({ created: request, failure })
+    send({ op: 'checkedClose', request, ...spec })
+  }
+  function wait(encode, dispatch, duration = 10000) {
     if (pending.size >= 32) return { error: { code: 'busy', message: 'Too many pending requests' } }
     return new Promise((resolve) => {
       const request = randomUUID()
       const timer = setTimeout(
         () => complete({ created: request, failure: 'No response from terminal host' }),
-        10000,
+        duration,
       )
       pending.set(request, { resolve, encode, timer })
       dispatch(request)
@@ -221,6 +261,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
     if (!item) return
     pending.delete(event.created)
     clearTimeout(item.timer)
+    if (item.closing) post({ expireClose: event.created })
     item.resolve(
       event.failure ? { error: { code: 'internal', message: event.failure } } : item.encode(event),
     )
@@ -242,7 +283,9 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
           if (kind !== 'request' || !Number.isSafeInteger(id)) return socket.destroy()
           if (
             win &&
-            (['pane_read_screen', 'pane_send_keys'].includes(q.verb) ||
+            (['pane_read_screen', 'pane_send_keys', 'pane_close', 'surface_close'].includes(
+              q.verb,
+            ) ||
               String(q.verb).startsWith('browser_')) &&
             (!cliToken || q.token !== cliToken)
           ) {
@@ -255,8 +298,22 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
             )
             return
           }
-          if (String(q.verb).startsWith('browser_')) socket.setTimeout(125000)
-          const result = await answer(q, layout(), send, post, pages, create, terminal, web)
+          if (
+            String(q.verb).startsWith('browser_') ||
+            ['pane_close', 'surface_close'].includes(q.verb)
+          )
+            socket.setTimeout(125000)
+          const result = await answer(
+            q,
+            layout(),
+            send,
+            post,
+            pages,
+            create,
+            terminal,
+            web,
+            closeTarget,
+          )
           const payload = typeof result === 'string' ? { [result]: null } : result
           socket.end(JSON.stringify({ id, kind: 'response', ...payload }) + '\n')
         } catch {
@@ -269,6 +326,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
   return {
     endpoint,
     complete,
+    confirmClose,
     close() {
       for (const created of pending.keys()) complete({ created, failure: 'Application closed' })
       server.close(() => {

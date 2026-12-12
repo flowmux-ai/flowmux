@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen }) => {
+module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen, cliClose }) => {
   const frame = "document.querySelector('iframe.editor')?.contentDocument"
   const inside = (s) => js('((d)=>{' + s + '})(' + frame + ')')
   const until = (s) => wait('((d)=>!!d&&(' + s + '))(' + frame + ')')
@@ -104,7 +104,28 @@ module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen
     } else await replace('# Restored')
     const close = () =>
       js('document.querySelector(\'.tab.is-active [aria-label="Close tab"]\').click()')
-    await close()
+    if (cliClose && !reopen) {
+      const rejected = assert.rejects(cliClose(), /cancel/i)
+      await wait(
+        "document.querySelector('dialog.alert')?.innerText.includes('Save changes before closing?')",
+      )
+      await js(
+        "document.querySelector('dialog.alert').dispatchEvent(new Event('cancel',{cancelable:true}))",
+      )
+      await rejected
+      await wait("!document.querySelector('dialog.alert')")
+      await until("d.querySelector('.view-lines')?.textContent.includes('Restored')")
+      assert.ok(!fs.readFileSync(path.join(root, 'hello.md'), 'utf8').includes('# Restored'))
+      console.log('CLI close cancellation kept the dirty editor and the original file')
+    }
+    const closing =
+      cliClose && reopen
+        ? cliClose().then(
+            () => null,
+            (e) => e,
+          )
+        : null
+    if (!closing) await close()
     await wait(
       "document.querySelector('dialog.alert')?.innerText.includes('Save changes before closing?')",
     )
@@ -112,6 +133,7 @@ module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen
     assert.equal(await js('document.activeElement.innerText'), 'Save')
     if (reopen) {
       await js("document.querySelector('dialog.alert button[type=submit]').click()")
+      if (closing) assert.ifError(await closing)
       await disk('hello.md', '# Restored')
       await wait("document.querySelectorAll('.tab').length===3")
       console.log('Recovered without overwriting the original file and saved on close')

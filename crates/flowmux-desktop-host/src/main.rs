@@ -246,6 +246,12 @@ struct OpenSpec {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
+    CheckedClose {
+        request: String,
+        pane: PaneId,
+        surface: Option<SurfaceId>,
+        expected: Vec<SurfaceId>,
+    },
     BrowserOpen {
         request: String,
         query: serde_json::Value,
@@ -718,7 +724,7 @@ impl Host {
         }
         Ok(ctx)
     }
-    fn browser_reply(&self, request: String, result: Result<serde_json::Value>) -> Result<()> {
+    fn cli_reply(&self, request: String, result: Result<serde_json::Value>) -> Result<()> {
         self.out.json(&match result {
             Ok(value) => serde_json::json!({"created":request,"value":value}),
             Err(e) => serde_json::json!({"created":request,"failure":e.to_string()}),
@@ -729,18 +735,30 @@ impl Host {
         let s = &mut self.state;
         match cmd {
             ForkTerminal { id, pane, session } => return self.branch(id, pane, session),
+            CheckedClose {
+                request,
+                pane,
+                surface,
+                expected,
+            } => {
+                let result = s
+                    .cli_close(pane, surface, Some(&expected))
+                    .and_then(|()| self.publish())
+                    .map(|()| serde_json::Value::Null);
+                return self.cli_reply(request, result);
+            }
             BrowserOpen { request, query } => {
                 let result = browser::open(s, &query);
                 if result.is_ok() {
                     self.out.layout(s)?;
                 }
-                return self.browser_reply(request, result);
+                return self.cli_reply(request, result);
             }
             BrowserScript {
                 request,
                 query,
                 selector,
-            } => return self.browser_reply(request, browser::script(&query, selector.as_deref())),
+            } => return self.cli_reply(request, browser::script(&query, selector.as_deref())),
             Create { request, spec } => {
                 let result = match self.open(spec, None, None) {
                     Ok(tab) => {
