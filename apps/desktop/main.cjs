@@ -40,6 +40,7 @@ const actions = new Set([
   'move',
   'splitTab',
   'titleSignal',
+  'forkTerminal',
   'reorder',
   'ratio',
   'split',

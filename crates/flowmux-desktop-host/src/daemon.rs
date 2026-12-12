@@ -120,7 +120,7 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, key: &[
     Ok(())
 }
 
-async fn send(events: &Events, mut event: Event) -> Result<()> {
+pub(super) async fn send(events: &Events, mut event: Event) -> Result<()> {
     loop {
         match events.try_send(event) {
             Ok(()) => return Ok(()),
@@ -180,6 +180,14 @@ async fn listen(endpoint: String, events: Events, key: String) -> Result<()> {
         .first_pipe_instance(true)
         .reject_remote_clients(true)
         .create(&endpoint)?;
+    if let Ok(control) = std::env::var("FLOWMUX_DESKTOP_SOCKET") {
+        let tx = events.clone();
+        tokio::spawn(async move {
+            if let Err(error) = gateway::listen(control, tx).await {
+                eprintln!("CLI endpoint unavailable: {error}");
+            }
+        });
+    }
     loop {
         #[cfg(unix)]
         let stream = listener.accept().await?.0;

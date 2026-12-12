@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CLI for the desktop named pipe. Unix builds continue using flowmuxctl.
 // Use the original CLI's key names and escape sequences.
+#[path = "../cli_hooks.rs"]
+mod cli_hooks;
 #[path = "../../../flowmux-cli/src/keys.rs"]
 mod keys;
+#[path = "../store_key.rs"]
+mod store_key;
 use anyhow::{ensure, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -22,6 +26,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    Hooks {
+        #[arg(value_parser=["claude","codex","opencode"])]
+        agent: String,
+        event: String,
+        #[arg(long, env = "FLOWMUX_SURFACE_ID")]
+        surface: String,
+        #[arg(long, env = "FLOWMUX_PANE_ID")]
+        pane: Option<String>,
+    },
     Ping,
     #[command(alias = "list-panes")]
     Tree,
@@ -117,6 +130,12 @@ fn key(input: &str) -> &str {
 fn request(action: Action) -> Result<Value> {
     use Action::*;
     let mut q = match action {
+        Hooks {
+            agent,
+            event,
+            surface,
+            pane,
+        } => cli_hooks::request(&agent, &event, surface, pane)?,
         Ping => json!({"verb":"ping"}),
         Tree => json!({"verb":"workspace_tree"}),
         ReadScreen { pane } => json!({"verb":"pane_read_screen","pane":key(&pane)}),
@@ -174,10 +193,12 @@ fn request(action: Action) -> Result<Value> {
         }
     };
     #[cfg(windows)]
-    if matches!(
-        q["verb"].as_str(),
-        Some("pane_read_screen" | "pane_send_keys")
-    ) {
+    if std::env::var_os("FLOWMUX_CLI_TOKEN").is_some()
+        || matches!(
+            q["verb"].as_str(),
+            Some("pane_read_screen" | "pane_send_keys" | "agent_lifecycle_update")
+        )
+    {
         q["token"] =
             json!(std::env::var("FLOWMUX_CLI_TOKEN").context("Run inside a Flowmux terminal")?);
     }
@@ -190,6 +211,7 @@ fn connect(endpoint: &str) -> Result<std::fs::File> {
     let suffix = endpoint
         .strip_prefix(r"\\.\pipe\flowmux-")
         .context("Not a desktop pipe")?;
+    let suffix = suffix.strip_prefix("origin-").unwrap_or(suffix);
     ensure!(
         suffix.len() == 36 && suffix.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'),
         "Invalid pipe name"
@@ -205,6 +227,10 @@ fn connect(endpoint: &str) -> Result<std::os::unix::net::UnixStream> {
 }
 fn main() -> Result<()> {
     let args = Cli::parse();
+    let hook = matches!(&args.command, Action::Hooks { .. });
+    if hook && std::env::var_os("FLOWMUX_SOCKET_PATH").is_none() {
+        return Ok(());
+    }
     let msg = request(args.command)?;
     let endpoint = std::env::var("FLOWMUX_SOCKET_PATH").context("Run inside a Flowmux terminal")?;
     let mut io = connect(&endpoint)?;
@@ -218,6 +244,9 @@ fn main() -> Result<()> {
     );
     if let Some(error) = result["error"]["message"].as_str() {
         anyhow::bail!("{error}")
+    }
+    if hook && !args.json {
+        return Ok(());
     }
     let obj = result.as_object_mut().unwrap();
     obj.remove("id");

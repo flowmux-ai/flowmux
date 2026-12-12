@@ -42,6 +42,7 @@ function cleanup(record) {
   privateDirectory(dir)
   clearSocket(endpoint)
   clearSocket(control)
+  clearSocket(path.join(dir,'origin'))
   try {
     fs.rmdirSync(dir)
   } catch {}
