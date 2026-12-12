@@ -76,17 +76,19 @@ def exercise(h):
     assert composer.get_editable_text_iface().set_text_contents("Draft ")
     press("Attach files")
     press("Cancel")
+    fixture.wait_for(lambda: not visible(lambda node: node.get_name() == "Attach Files"
+                                       and node.get_role() == Atspi.Role.DIALOG), "chooser dismissed")
     assert Atspi.Text.get_text(composer, 0, -1) == "Draft "
 
     document = project / "attachment.txt"
     document.write_text("Attachment fixture")
     press("Attach files")
-    named("Cancel")
+    chooser = named("Attach Files")
     with closing(display.Display(h.env["DISPLAY"])) as connection:
         def chooser_window():
             return next((window for window in connection.screen().root.query_tree().children
                          if window.get_attributes().map_state == X.IsViewable
-                         and "Attach" in (window.get_wm_name() or "")), None)
+                         and window.get_wm_name() == "Attach Files"), None)
 
         window = fixture.wait_for(chooser_window, "attachment chooser window")
         window.set_input_focus(X.RevertToParent, X.CurrentTime)
@@ -100,9 +102,14 @@ def exercise(h):
                 xtest.fake_input(connection, X.KeyRelease, code)
             connection.sync()
 
+        # X focus can arrive before GTK has focused the chooser's file list.
+        def focused(role):
+            return next((node for node in walk(chooser) if node.get_role() == role
+                         and node.get_state_set().contains(Atspi.StateType.FOCUSED)), None)
+
+        fixture.wait_for(lambda: focused(Atspi.Role.LIST), "attachment file list focus")
         keys("Control_L", "l")
-        entry = fixture.wait_for(lambda: visible(lambda node: node.get_role() == Atspi.Role.TEXT
-                                 and node.get_state_set().contains(Atspi.StateType.FOCUSED)), "file name entry")
+        entry = fixture.wait_for(lambda: focused(Atspi.Role.TEXT), "file name entry")
         assert entry.get_editable_text_iface().set_text_contents(str(document))
         keys("Return")
 
