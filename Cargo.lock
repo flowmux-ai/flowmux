@@ -1149,6 +1149,7 @@ name = "flowmux-desktop-host"
 version = "0.16.2"
 dependencies = [
  "anyhow",
+ "clap",
  "flowmux-core",
  "libc",
  "nix 0.29.0",

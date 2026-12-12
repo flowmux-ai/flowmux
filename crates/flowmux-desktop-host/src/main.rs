@@ -175,9 +175,28 @@ impl Space {
         found
     }
 }
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OpenSpec {
+    pane: Option<PaneId>,
+    direction: Option<SplitDirection>,
+    cwd: Option<PathBuf>,
+    team: bool,
+    background: bool,
+    name: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
+    Create {
+        request: String,
+        spec: OpenSpec,
+    },
+    SelectTab {
+        pane: PaneId,
+        id: SurfaceId,
+    },
     Directory {
         id: SurfaceId,
         cwd: PathBuf,
@@ -513,13 +532,18 @@ impl Host {
     }
     fn open(
         &mut self,
-        p: Option<PaneId>,
-        d: Option<SplitDirection>,
+        spec: OpenSpec,
         requested: Option<WorkspaceId>,
-        cwd: Option<PathBuf>,
         program: Option<String>,
-        team: bool,
-    ) -> Result<()> {
+    ) -> Result<Launch> {
+        let OpenSpec {
+            pane: p,
+            direction: d,
+            cwd,
+            team,
+            background,
+            name,
+        } = spec;
         // Commit only once the shell has started, so a failed split leaves no ghost tab.
         let mut next = Layout {
             spaces: self.state.spaces.clone(),
@@ -551,6 +575,14 @@ impl Host {
             desktop::check_program(&name)?;
             ctx.program = Some(name);
         }
+        if p.is_none() {
+            if let Some(label) = name.filter(|s| !s.trim().is_empty()) {
+                next.spaces.last_mut().unwrap().name = label.trim().to_owned();
+            }
+        }
+        if background && self.state.current.is_some() {
+            next.current = self.state.current;
+        }
         ctx.shell = self.shell.clone();
         let child = platform::spawn(&ctx)?;
         next.pids.insert(ctx.id, child.pid);
@@ -560,20 +592,53 @@ impl Host {
             ctx.id,
             child.attach(ctx.id, self.out.clone(), self.events.clone()),
         );
-        Ok(())
+        Ok(ctx)
     }
     fn command(&mut self, cmd: Command) -> Result<()> {
         use Command::*;
         let s = &mut self.state;
         match cmd {
-            Workspace { workspace } => return self.open(None, None, workspace, None, None, false),
+            Create { request, spec } => {
+                let result = match self.open(spec, None, None) {
+                    Ok(tab) => {
+                        serde_json::json!({"created":request,"workspace":tab.workspace,"pane":tab.pane,"surface":tab.id})
+                    }
+                    Err(error) => {
+                        serde_json::json!({"created":request,"failure":error.to_string()})
+                    }
+                };
+                self.out.json(&result)?;
+                return Ok(());
+            }
+            SelectTab { pane, id } => {
+                let (i, p) = s.locate(id)?;
+                ensure!(p == pane, "No such target");
+                s.spaces[i].focus = p;
+                s.spaces[i].root.set_active_surface(p, id);
+            }
+            Workspace { workspace } => {
+                return self.open(OpenSpec::default(), workspace, None).map(drop)
+            }
             Launch {
                 pane,
                 workspace,
                 cwd,
                 program,
                 team,
-            } => return self.open(pane, None, workspace, cwd, program, team),
+            } => {
+                return self
+                    .open(
+                        OpenSpec {
+                            pane,
+                            cwd,
+                            team,
+                            ..Default::default()
+                        },
+                        workspace,
+                        program,
+                    )
+                    .map(drop)
+            }
             Directory { id, cwd } => {
                 if !self.sessions.contains_key(&id)
                     || desktop::check_dir(&cwd).is_err()
@@ -601,9 +666,30 @@ impl Host {
                     s.spaces.insert(index.min(s.spaces.len()), item);
                 }
             }
-            New { pane } => return self.open(Some(pane), None, None, None, None, false),
+            New { pane } => {
+                return self
+                    .open(
+                        OpenSpec {
+                            pane: Some(pane),
+                            ..Default::default()
+                        },
+                        None,
+                        None,
+                    )
+                    .map(drop)
+            }
             Split { pane, direction } => {
-                return self.open(Some(pane), Some(direction), None, None, None, false)
+                return self
+                    .open(
+                        OpenSpec {
+                            pane: Some(pane),
+                            direction: Some(direction),
+                            ..Default::default()
+                        },
+                        None,
+                        None,
+                    )
+                    .map(drop)
             }
             Select { workspace } => {
                 ensure!(
@@ -742,7 +828,7 @@ fn main() -> Result<()> {
         eprintln!("Cannot restore the desktop layout: {error}");
     }
     if host.state.spaces.is_empty() {
-        if let Err(e) = host.open(None, None, None, None, None, false) {
+        if let Err(e) = host.open(OpenSpec::default(), None, None) {
             host.out.json(&serde_json::json!({"error":e.to_string()}))?;
             return Err(e);
         }

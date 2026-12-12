@@ -93,6 +93,35 @@ module.exports = async (win, paths, post, state) => {
   }`)
   await wait("document.querySelector('dialog.output').innerText.includes('FlowBackgroundResumed')")
   await capture('background-resume')
+  if (process.platform === 'win32') {
+    const cli = require('node:path').resolve(__dirname, '../bin/cli/flowmux.exe')
+    const cmd = async (...args) =>
+      JSON.parse(
+        (
+          await require('node:util').promisify(require('node:child_process').execFile)(
+            cli,
+            ['--json', ...args],
+            {
+              windowsHide: true,
+              timeout: 12000,
+              env: { ...process.env, FLOWMUX_SOCKET_PATH: process.env.FLOWMUX_DESKTOP_SOCKET },
+            },
+          )
+        ).stdout,
+      )
+    const before = await cmd('tree')
+    const workspace = before.tree.workspaces[0].id
+    await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
+    const { surface_created: created } = await cmd('new-tab', '--workspace', workspace)
+    await count('.tab', 2)
+    assert.equal(state().pids[first], pid)
+    assert.equal(state().spaces[0].root.content.active, created.id)
+    const { pane_split_done: split } = await cmd('split', 'pane:' + created.pane, '--right')
+    await count('.xterm', 2)
+    assert.equal(state().spaces[0].focus, split.new_pane)
+    assert.equal(state().pids[first], pid)
+    console.log('PowerShell CLI reconnected, added a tab and split the active pane')
+  }
   console.log(
     'Kept PID ' + pid + ' across tab detachment, background output and a separate app launch',
   )
