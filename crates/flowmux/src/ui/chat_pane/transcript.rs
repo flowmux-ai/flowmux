@@ -842,6 +842,16 @@ impl Transcript {
                 view.schedule_adjustment();
             }
         });
+        // Text streamed while the tab was hidden draws once it shows.
+        let weak = Rc::downgrade(&view);
+        view.history.connect_map(move |_| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(view) = weak.upgrade() {
+                    view.flush_live();
+                }
+            });
+        });
         // The running agents' list is drawn fresh each time it opens.
         if let Some(popover) = view.agents.popover() {
             let weak = Rc::downgrade(&view);
@@ -1660,10 +1670,11 @@ impl Transcript {
         glib::timeout_add_local_once(Duration::from_millis(32), move || {
             if let Some(view) = weak.upgrade() {
                 view.text_flush_scheduled.set(false);
-                if let Some(turn) = view.turns.borrow_mut().last_mut() {
-                    turn.flush(false, &view.base);
+                // A chat in a hidden tab keeps its text for when the tab shows again.
+                if view.history.root().is_some() && !view.history.is_mapped() {
+                    return;
                 }
-                view.schedule_adjustment();
+                view.flush_live();
             }
             if let Some(find) = find.upgrade() {
                 find.refresh_later();
@@ -3049,6 +3060,14 @@ fn run_title(works: &[&Work]) -> String {
 }
 
 impl View {
+    /// Draws the running turn's streamed text that changed since it was last drawn.
+    fn flush_live(self: &Rc<Self>) {
+        if let Some(turn) = self.turns.borrow_mut().last_mut() {
+            turn.flush(false, &self.base);
+        }
+        self.schedule_adjustment();
+    }
+
     fn update_turn_time(&self, turn: Option<&Turn>) {
         if let Some(turn) = turn {
             let time = duration_label(Duration::from_secs(turn.elapsed()));
@@ -4066,6 +4085,55 @@ mod tests {
             assert!(natural > 100, "ten lines measured {natural}px");
             assert_eq!(block.height(), natural);
         }
+    }
+
+    /// A chat in a hidden tab draws streamed text only once the tab shows again.
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn a_hidden_chat_draws_streamed_text_when_shown() {
+        fn shows(widget: &gtk::Widget, text: &str) -> bool {
+            if widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.label().contains(text))
+            {
+                return true;
+            }
+            let mut child = widget.first_child();
+            while let Some(widget) = child {
+                if shows(&widget, text) {
+                    return true;
+                }
+                child = widget.next_sibling();
+            }
+            false
+        }
+        adw::init().unwrap();
+        let transcript = Transcript::new(std::env::temp_dir());
+        let stack = gtk::Stack::new();
+        stack.add_named(&transcript.root, Some("chat"));
+        stack.add_named(&gtk::Label::new(Some("other tab")), Some("other"));
+        let window = gtk::Window::builder().child(&stack).build();
+        window.present();
+        stack.set_visible_child_name("other");
+        let context = glib::MainContext::default();
+        let settle = |millis| {
+            let deadline = Instant::now() + Duration::from_millis(millis);
+            while Instant::now() < deadline {
+                context.iteration(false);
+            }
+        };
+        settle(50);
+        assert!(!transcript.view.history.is_mapped());
+        transcript.begin(Message::default());
+        transcript.text("a".into(), TextKind::Answer, "Hidden words".into(), true);
+        transcript.flush_text();
+        settle(200);
+        let history = transcript.view.history.upcast_ref();
+        assert!(!shows(history, "Hidden words"));
+        stack.set_visible_child_name("chat");
+        settle(200);
+        assert!(shows(history, "Hidden words"));
+        window.destroy();
     }
 
     #[cfg(not(target_os = "macos"))]
