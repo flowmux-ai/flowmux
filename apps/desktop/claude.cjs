@@ -87,6 +87,8 @@ function claude(child, { resume, input }, emit, finish, parse) {
         return end(response.error || 'Claude initialization failed')
       ready = true
       clearTimeout(timer)
+      if (Array.isArray(response.response?.commands))
+        emit({ commands: require('./chat-commands.cjs').catalog(response.response.commands) })
       send({
         type: 'user',
         message: { role: 'user', content: [{ type: 'text', text: input }] },

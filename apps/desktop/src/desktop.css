@@ -664,14 +664,27 @@ dialog.bookmarks > button {
 .mention-menu [aria-selected='true'] {
   background: color-mix(in srgb, var(--accent, #ec8657) 16%, transparent);
 }
-.compose .slash {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  background: var(--popup);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 10px;
-  box-shadow: 0 4px 24px #0003;
+.suggest-name,
+.suggest-hint,
+.suggest-description,
+.suggest-header strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.suggest-name,
+.suggest-hint {
+  font-family: 'JetBrains Mono Variable', monospace;
+  max-width: 28ch;
+}
+.suggest-hint,
+.suggest-description {
+  color: var(--dim);
+}
+.suggest-hint {
+  max-width: 18ch;
+}
+.suggest-description {
+  flex: 1;
 }
 .compose .files {
   flex-wrap: wrap;

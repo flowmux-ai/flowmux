@@ -153,7 +153,18 @@ async function run() {
       turn: { checkpoint },
     } = events.find((e) => e.turn)
     assert.ok(checkpoint)
+    const commands = events.find((e) => e.commands)?.commands
+    assert.ok(commands?.length, 'Expected a Claude command catalog')
+    assert.ok(!commands.some((c) => ['side', 'btw', 'clear'].includes(c.name)))
+    console.log('Claude supplied ' + commands.length + ' distinct provider commands and skills')
     await submit('나중 질문', sessionId)
+    const side = require('../fork.cjs').fork({ provider: 'claude', sessionId, cwd: dir }, launch)
+    const reply = await submit('독립 질문', side.sessionId, { forkFrom: sessionId })
+    assert.equal(reply.find((e) => e.turn)?.sessionId, side.sessionId)
+    const sideHistory = JSON.stringify(requests.at(-1).messages)
+    assert.ok(sideHistory.includes('나중 질문'))
+    assert.equal(sideHistory.split('독립 질문').length, 2)
+    console.log('Claude side question inherited the latest message on an independent session')
     const next = require('../fork.cjs').fork(
       { provider: 'claude', sessionId, cwd: dir },
       launch,

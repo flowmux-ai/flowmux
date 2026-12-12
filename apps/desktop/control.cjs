@@ -325,6 +325,11 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
   server.listen(endpoint)
   return {
     endpoint,
+    branchChat: (source) =>
+      wait(
+        (e) => e.value,
+        (request) => send({ op: 'chatBranch', request, source }),
+      ),
     complete,
     confirmClose,
     close() {
