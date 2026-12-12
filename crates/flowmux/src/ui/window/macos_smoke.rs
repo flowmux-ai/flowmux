@@ -67,6 +67,7 @@ pub(crate) fn run() {
     std::env::set_var("FLOWMUX_CLOSE_AGENTS", "keep");
     if std::env::var_os("FLOWMUX_AGENT_SMOKE_ONLY").is_some()
         || std::env::var_os("FLOWMUX_CHAT_SMOKE_ONLY").is_some()
+        || std::env::var_os("FLOWMUX_CHAT_INPUT_SMOKE_ONLY").is_some()
         || std::env::var_os("FLOWMUX_SESSION_FLOW_REAL_HOME").is_some()
         || std::env::var_os("FLOWMUX_SESSION_FLOW_REAL_CLAUDE_ID").is_some()
         || std::env::var_os("FLOWMUX_SESSION_FLOW_REAL_OPENCODE_ID").is_some()
@@ -408,7 +409,9 @@ async fn check(app: &adw::Application, root: &std::path::Path) {
         controller.window.destroy();
         return;
     }
-    if std::env::var_os("FLOWMUX_CHAT_SMOKE_ONLY").is_some() {
+    if std::env::var_os("FLOWMUX_CHAT_SMOKE_ONLY").is_some()
+        || std::env::var_os("FLOWMUX_CHAT_INPUT_SMOKE_ONLY").is_some()
+    {
         crate::keybindings::install_actions(&controller, bridge.clone());
         chat::check(&controller, terminal_pane, root).await;
         controller.window.destroy();

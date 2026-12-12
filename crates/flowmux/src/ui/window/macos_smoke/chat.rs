@@ -2,6 +2,7 @@
 //! Native checks of a chat tab, using a fake ACP agent.
 mod controls;
 mod setup;
+mod typing;
 use super::*;
 use crate::ui::chat_runtime::{Catalog, Provider, Settings};
 
@@ -39,6 +40,10 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
     ));
     std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
 
+    if std::env::var_os("FLOWMUX_CHAT_INPUT_SMOKE_ONLY").is_some() {
+        typing::check(controller, pane, root).await;
+        return;
+    }
     controls::check(controller, pane, root).await;
     setup::check(controller, pane, &bin).await;
 
