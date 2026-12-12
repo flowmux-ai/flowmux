@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, zoomSteps, validColor } from './themes'
+import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
 import { compatible } from '../steer.cjs'
 import MarkdownIt from 'markdown-it'
 import { Icon, Tool } from './icons'
@@ -124,6 +125,15 @@ export function viewEvent(event) {
       if (own !== -1) c.messages[own].checkpoint = event.checkpoint
     }
     if (event.preferences) Object.assign(c, event.preferences)
+    if (event.commands) c.commands = event.commands
+    if (event.branch) {
+      const { sessionId, rows, question } = event.branch
+      c.sessionId = sessionId
+      c.messages = rows
+      for (const row of rows) if (row.stats) account(c, row.stats)
+      if (c.elapsed != null) c.status = 'done'
+      if (question) startTurn(event.chat, c, { ...question, ...event.preferences })
+    }
     if (event.draft !== undefined) c.draft = event.draft
     if (event.model) c.currentModel = event.model
     if (event.approval !== undefined) c.approval = event.approval
@@ -183,6 +193,7 @@ function sendNext(id, c) {
     chats.get(id) !== c ||
     c.status !== 'done' ||
     c.editing ||
+    c.branching ||
     c.steering ||
     !c.queue.length ||
     c.queue[0].uncertain
@@ -192,7 +203,11 @@ function sendNext(id, c) {
 }
 function canSteer(c, entry) {
   return (
-    c.status === 'working' && !!c.steerKey && !c.steering && compatible(c.activeSettings, entry)
+    sideQuestion(entry.prompt) === null &&
+    c.status === 'working' &&
+    !!c.steerKey &&
+    !c.steering &&
+    compatible(c.activeSettings, entry)
   )
 }
 async function steer(id, c, entry) {
@@ -231,7 +246,37 @@ async function steer(id, c, entry) {
   if (next && c.queue.includes(next) && !c.editing && canSteer(c, next)) steer(id, c, next)
   else sendNext(id, c)
 }
-function sendTurn(id, c, turn) {
+async function sendTurn(id, c, turn) {
+  const question = sideQuestion(turn.prompt)
+  if (question === null) return startTurn(id, c, turn)
+  c.branching = true
+  c.branchError = ''
+  viewEvent({ chat: id })
+  try {
+    if (!question) throw Error('Add a question after the command to open a side conversation.')
+    const { model, effort, plan } = turn
+    await service({
+      op: 'forkChat',
+      id,
+      sessionId: c.sessionId,
+      question: { prompt: question, files: turn.files },
+      preferences: { model, effort, plan },
+    })
+  } catch (e) {
+    c.branchError = e.message
+    if (!c.draft && !c.files.length && !c.editing) {
+      c.draft = turn.prompt
+      c.files = turn.files
+    } else c.queue.unshift({ ...turn, uncertain: true })
+  } finally {
+    c.branching = false
+    if (chats.get(id) === c) {
+      viewEvent({ chat: id })
+      if (!c.branchError) sendNext(id, c)
+    }
+  }
+}
+function startTurn(id, c, turn) {
   c.activeSettings = { model: turn.model, effort: turn.effort, plan: turn.plan }
   c.steerKey = null
   c.messages.push({ body: turn.prompt, own: true, files: turn.files })
@@ -412,7 +457,7 @@ export function Chat({ tab, ui }) {
     [match, selectMatch] = useState(0)
   const [open, setOpen] = useState(false),
     [error, fail] = useState('')
-  const [forking, setForking] = useState(false)
+  const forking = c.branching
   const preferences = () => ({ model: c.model, effort: c.effort, plan: c.plan })
   const matches = []
   if (find)
@@ -424,8 +469,7 @@ export function Chat({ tab, ui }) {
   const draft = (value) => viewEvent({ chat: id, draft: value })
   const size = c.zoom || ui.options.chat_text_percent || 100
   const provider = kind.agent === 'claude' ? 'Claude Code' : 'Codex'
-  const command =
-    c.draft.startsWith('/') && !c.draft.includes(' ') && '/clear'.startsWith(c.draft) && open
+  const command = open && commandMenu(c.draft, c.commands, provider)
   const [caret, setCaret] = useState(null)
   const at = caret ?? c.draft.length
   const mention =
@@ -436,7 +480,6 @@ export function Chat({ tab, ui }) {
     [selected, choose] = useState(0)
   useEffect(() => {
     setResult(null)
-    choose(0)
     if (typeof mention !== 'string') return
     let active = true
     const timer = setTimeout(
@@ -455,7 +498,22 @@ export function Chat({ tab, ui }) {
       clearTimeout(timer)
     }
   }, [mention, id])
-  const choices = result?.id === id && result.mention === mention ? result.list : []
+  useLayoutEffect(() => choose(0), [mention, id, command?.needle])
+  const paths = result?.id === id && result.mention === mention ? result.list : []
+  const choices = command ? command.entries : paths
+  function chooseEntry(entry, complete) {
+    if (!entry) return
+    if (!command) return insertMention(entry)
+    const prompt = '/' + entry.name
+    if (complete || entry.hint) {
+      replaceDraft(prompt + ' ', prompt.length + 1, !!entry.hint)
+    } else {
+      draft(prompt)
+      setOpen(false)
+      submit()
+      focus()
+    }
+  }
   function replaceDraft(value, offset, showMenu) {
     c.caret = offset
     c.restoreCaret = true
@@ -553,7 +611,7 @@ export function Chat({ tab, ui }) {
     redraw()
   }
   function sendNow(entry) {
-    if (!c.queue.includes(entry) || c.steering === entry) return
+    if (forking || !c.queue.includes(entry) || c.steering === entry) return
     if (canSteer(c, entry)) return steer(id, c, entry)
     if (c.status === 'working') {
       if (c.steering && compatible(c.activeSettings, entry)) c.nextSteer = entry
@@ -565,9 +623,16 @@ export function Chat({ tab, ui }) {
   }
   function submit() {
     if (!c.draft.trim() || c.loading || (!busy && c.steering)) return
-    if (c.editing) return finishEdit(true)
-    if (c.draft.trim() === '/clear') return fresh()
     if (forking) return
+    c.branchError = ''
+    const question = sideQuestion(c.draft)
+    if (question === '')
+      return fail('Add a question after the command to open a side conversation.')
+    if (question && !busy && !c.sessionId && kind.agent === 'claude')
+      return fail('Send a message in this Claude chat before asking a side question.')
+    if (c.editing) return finishEdit(true)
+    if (!c.files.length && c.draft.trimEnd() === '/clear') return fresh()
+    if (busy && c.queue.length >= 32) return fail('The message queue is full.')
     const turn = { prompt: c.draft, files: c.files, ...preferences() }
     c.files = []
     c.recall = null
@@ -583,15 +648,24 @@ export function Chat({ tab, ui }) {
   }
   const canFork = c.sessionId && !busy && !forking && !c.loading && !c.queue.length
   async function forkConversation(checkpoint) {
-    setForking(true)
+    if (!canFork || c.branching) return
+    c.branching = true
+    c.branchError = ''
     fail('')
+    redraw()
     try {
-      const child = await service({ op: 'forkChat', id, sessionId: c.sessionId, checkpoint })
-      if (chats.get(id) === c) ui.resume({ ...child, preferences: preferences() })
+      await service({
+        op: 'forkChat',
+        id,
+        sessionId: c.sessionId,
+        checkpoint,
+        preferences: preferences(),
+      })
     } catch (e) {
-      fail(e.message)
+      c.branchError = e.message
     } finally {
-      setForking(false)
+      c.branching = false
+      if (chats.get(id) === c) redraw()
     }
   }
   const handoff = () => {
@@ -753,7 +827,11 @@ export function Chat({ tab, ui }) {
           {c.activity}
         </div>
       )}
-      {error && <div className="warning">{error}</div>}
+      {(error || c.branchError) && (
+        <div className="warning" role="alert">
+          {error || c.branchError}
+        </div>
+      )}
       {warning && (
         <div className="warning" role="alert">
           {warning}
@@ -825,46 +903,57 @@ export function Chat({ tab, ui }) {
         </div>
       )}
       <div className="compose">
-        {!!choices.length && typeof mention === 'string' && (
+        {(command || paths.length > 0) && (
           <div className="mention-menu">
             <div className="suggest-header">
-              <strong>Files</strong>
+              <strong>{command?.title || 'Files'}</strong>
               <span title="↑↓ select · Tab complete · Enter send or complete · Esc close">
-                ↑↓　Tab　Enter　Esc
+                {choices.length ? '↑↓　Tab　Enter　Esc' : command?.keys}
               </span>
             </div>
-            <div role="listbox" aria-label="Files">
-              {choices.map((name, index) => (
-                <button
-                  key={name}
-                  title={'@' + name}
-                  tabIndex={-1}
-                  role="option"
-                  aria-selected={index === selected}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => insertMention(name)}
-                >
-                  <span className="suggest-path">
-                    <bdi>@{name}</bdi>
-                  </span>
-                  <small>{name.endsWith('/') ? 'Folder' : 'File'}</small>
-                </button>
-              ))}
-            </div>
+            {!!choices.length && (
+              <div role="listbox" aria-label={command?.title || 'Files'}>
+                {choices.map((item, index) => {
+                  const name = command ? item.name : item
+                  const n =
+                    command && name.toLowerCase().startsWith(command.needle)
+                      ? command.needle.length
+                      : 0
+                  return (
+                    <button
+                      key={name}
+                      title={
+                        command
+                          ? ['/' + name, item.hint, item.description].filter(Boolean).join(' ')
+                          : '@' + name
+                      }
+                      tabIndex={-1}
+                      role="option"
+                      aria-selected={index === selected}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => chooseEntry(item, false)}
+                    >
+                      {command ? (
+                        <>
+                          <span className="suggest-name">
+                            /<b>{name.slice(0, n)}</b>
+                            {name.slice(n)}
+                          </span>
+                          {item.hint && <span className="suggest-hint">{item.hint}</span>}
+                          <span className="suggest-description">{item.description}</span>
+                        </>
+                      ) : (
+                        <span className="suggest-path">
+                          <bdi>@{name}</bdi>
+                        </span>
+                      )}
+                      <small>{command ? item.owner : name.endsWith('/') ? 'Folder' : 'File'}</small>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
-        )}
-        {command && (
-          <button
-            className="slash"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              draft('/clear')
-              setOpen(false)
-              focus()
-            }}
-          >
-            /clear　Start a new conversation in this tab
-          </button>
         )}
         {c.files.length > 0 && (
           <div className="row files">
@@ -897,6 +986,8 @@ export function Chat({ tab, ui }) {
             c.caret = e.target.selectionStart
           }}
           onChange={(e) => {
+            if (error) fail('')
+            c.branchError = ''
             c.caret = e.target.selectionStart
             setCaret(c.caret)
             draft(e.target.value)
@@ -912,12 +1003,12 @@ export function Chat({ tab, ui }) {
             if (
               !e.shiftKey &&
               choices.length &&
-              typeof mention === 'string' &&
               ['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key)
             ) {
               e.preventDefault()
               if (e.key === 'Escape') setOpen(false)
-              else if (e.key === 'Enter' || e.key === 'Tab') insertMention(choices[selected])
+              else if (e.key === 'Enter' || e.key === 'Tab')
+                chooseEntry(choices[selected], e.key === 'Tab')
               else {
                 const i =
                   (selected + (e.key === 'ArrowUp' ? -1 : 1) + choices.length) % choices.length
@@ -931,12 +1022,6 @@ export function Chat({ tab, ui }) {
             }
             if ((command || typeof mention === 'string') && e.key === 'Escape') {
               e.preventDefault()
-              setOpen(false)
-              return
-            }
-            if (command && ['Tab', 'Enter'].includes(e.key) && c.draft !== '/clear') {
-              e.preventDefault()
-              draft('/clear')
               setOpen(false)
               return
             }
