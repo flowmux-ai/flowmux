@@ -9,6 +9,7 @@ const local = [
     hint: 'question',
   })),
 ]
+const builtins = require('./dist/codex-commands.json')
 const valid = /^[\p{L}\p{N}_.:-]+$/u
 function catalog(commands) {
   if (!Array.isArray(commands)) return []
@@ -33,6 +34,7 @@ function menu(draft, commands = [], provider) {
   const name = draft.slice(1).trimEnd()
   if (name && !valid.test(name)) return
   const all = [
+    ...(provider === 'Codex' ? builtins.map((c) => ({ ...c, owner: provider })) : []),
     ...commands.map((c) => ({ ...c, owner: c.skill ? 'Skill' : provider })),
     ...local.map((c) => ({ ...c, owner: 'Flowmux' })),
   ]
@@ -58,4 +60,4 @@ function sideQuestion(text) {
   const match = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/u.exec(text)
   return match ? (match[1] || '').trim() : null
 }
-module.exports = { catalog, menu, sideQuestion }
+module.exports = { catalog, menu, sideQuestion, builtins }

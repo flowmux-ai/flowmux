@@ -42,14 +42,16 @@ test('Codex resume binds model, effort, image, thread, turn and one-shot respons
   )
   t.after(() => rpc.dispose())
   rpc.receive({ id: 1, result: {} })
+  assert.equal(calls.at(-1).method, 'skills/list')
+  rpc.receive({ id: 2, error: { message: 'unsupported' } })
   assert.equal(calls.at(-1).method, 'thread/resume')
   assert.equal(calls.at(-1).params.threadId, 'test')
-  rpc.receive({ id: 2, result: { thread: { id: 'test' } } })
+  rpc.receive({ id: 3, result: { thread: { id: 'test' } } })
   const opts = calls.at(-1).params
   assert.equal(opts.effort, 'high')
   assert.equal(opts.model, 'gpt-5')
   assert.deepEqual(opts.input[1], { type: 'localImage', path: 'a b.png' })
-  rpc.receive({ id: 3, result: { turn: { id: 'turn' } } })
+  rpc.receive({ id: 4, result: { turn: { id: 'turn' } } })
   const params = { threadId: 'test', turnId: 'turn', command: 'git status' }
   rpc.receive({ id: 4, method, params: { ...params, turnId: 'old' } })
   assert.ok(calls.at(-1).error)
