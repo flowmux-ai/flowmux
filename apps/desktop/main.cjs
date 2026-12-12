@@ -220,6 +220,10 @@ app.whenReady().then(async () => {
     test ? require('./test/chat-fixture.cjs') : undefined,
   )
   const attachments = new Map()
+  const skills = require('./skills.cjs').manager(
+    app.getPath(test ? 'userData' : 'home'),
+    test ? {} : process.env,
+  )
   const daemon = profileHost(app.getPath('userData'))
   const ctl = require('./control.cjs').control(
     () => latest,
@@ -444,24 +448,8 @@ app.whenReady().then(async () => {
       if (!res.ok) throw Error('GitHub release check failed (' + res.status + ')')
       return String((await res.json()).tag_name).slice(0, 80)
     }
-    if (q.op === 'skills') {
-      const home = test ? app.getPath('userData') : app.getPath('home')
-      const folders = {
-        Codex: '.agents',
-        'Claude Code': '.claude',
-        'Gemini CLI': '.gemini',
-        OpenCode: '.config/opencode',
-        Cline: '.cline',
-      }
-      return ['flowmux-browser', 'flowmux-team'].map((name) => ({
-        name,
-        targets: Object.entries(folders)
-          .filter(([, dir]) =>
-            require('node:fs').existsSync(path.join(home, dir, 'skills', name, 'SKILL.md')),
-          )
-          .map(([target]) => target),
-      }))
-    }
+    if (q.op === 'skills') return skills.scan()
+    if (q.op === 'manageSkill') return skills.change(q)
     if (q.op === 'options') {
       if (q.options && q.options.default_shell !== settings.options.default_shell)
         shellPath(q.options, true)

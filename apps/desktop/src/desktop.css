@@ -494,6 +494,37 @@ dialog.bookmarks > button {
   overflow: auto;
   padding-inline: 6px;
 }
+.skill {
+  margin: 14px 0;
+}
+.skill details {
+  margin: 7px 0;
+  color: var(--dim);
+}
+.skill summary {
+  cursor: pointer;
+}
+.skill pre {
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.skill-agent {
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  gap: 6px;
+}
+.skill-agent small {
+  display: block;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.skill-agent button {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 9px;
+}
 .key-row {
   display: flex;
   gap: 5px;

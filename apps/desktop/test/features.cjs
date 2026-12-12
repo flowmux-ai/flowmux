@@ -105,6 +105,26 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await option('zoom_percent', 100)
   await button('Skills')
   await count('.skill', 2)
+  await count('.skill-agent', 10)
+  const target = '.skill[data-skill=flowmux-browser] [data-agent=Codex]'
+  const skillPath = path.join(
+    process.env.FLOWMUX_DESKTOP_PROFILE,
+    '.agents',
+    'skills',
+    'flowmux-browser',
+    'SKILL.md',
+  )
+  const skillButton = (label) =>
+    js(
+      `Array.from(document.querySelectorAll('${target} button')).find(b=>b.innerText==='${label}').click()`,
+    )
+  await skillButton('Install')
+  await wait(`document.querySelector('${target} button')?.innerText==='Up to date'`)
+  assert.ok(fs.existsSync(skillPath))
+  await capture('skills')
+  await skillButton('Remove')
+  await wait(`document.querySelector('${target} button')?.innerText==='Install'`)
+  assert.ok(!fs.existsSync(skillPath))
   await button('Update')
   await wait("document.querySelector('.opt-fields').innerText.includes('Desktop preview ')")
   await button('Theme')
