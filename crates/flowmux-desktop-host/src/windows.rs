@@ -114,7 +114,7 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
                 ));
             } else {
                 command.push_str(&format!(" & '{program}'"));
-                // Only native::fork_args can populate these arguments.
+                // Fork and resume use only validated provider arguments.
                 for arg in &ctx.args {
                     ensure!(
                         arg.bytes()

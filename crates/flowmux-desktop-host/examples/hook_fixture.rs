@@ -33,17 +33,22 @@ fn main() -> Result<()> {
     let agent = bin.file_stem().unwrap().to_str().unwrap();
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let parent = args == ["--fixture"];
-    if !parent {
-        if agent == "codex" {
-            ensure!(args == ["fork", PARENT], "Invalid Codex arguments")
-        } else {
-            ensure!(
-                args == ["--resume", PARENT, "--fork-session"],
-                "Invalid Claude arguments"
-            )
-        }
+    let (parent_id, child_id, flag) = match agent {
+        "codex" => (PARENT, CHILD, "resume"),
+        "claude" => (PARENT, CHILD, "--resume"),
+        "opencode" => ("ses_parent", "ses_child", "--session"),
+        _ => anyhow::bail!("Unexpected fixture"),
+    };
+    let resumed = args == [flag, child_id];
+    if !parent && !resumed {
+        let expected = match agent {
+            "codex" => vec!["fork", parent_id],
+            "claude" => vec!["--resume", parent_id, "--fork-session"],
+            _ => vec!["--session", parent_id, "--fork"],
+        };
+        ensure!(args == expected, "Invalid fork arguments");
     }
-    let session = if parent { PARENT } else { CHILD };
+    let session = if parent { parent_id } else { child_id };
     println!("\x1b[36m{agent} hook fixture\x1b[0m  {session}");
     if !parent {
         println!("\x1b[32m{agent} {}\x1b[0m", args.join(" "));
@@ -62,8 +67,20 @@ fn main() -> Result<()> {
     };
     emit(
         "session-start",
-        json!({"source":if parent{"startup"}else{"fork"}}),
+        json!({"source":if parent{"startup"}else if resumed{"resume"}else{"fork"}}),
     )?;
+    if resumed {
+        let surface = std::env::var("FLOWMUX_SURFACE_ID")?;
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open("resumed")?
+            .write_all(format!("{surface} {}", args.join(" ")).as_bytes())?;
+        wait("finish-resume")?;
+        emit("session-end", json!({}))?;
+        fs::write("resume-finished", "")?;
+        return Ok(());
+    }
     if parent {
         if agent == "codex" {
             emit("turn-start", json!({"turn_id":"root"}))?;
@@ -78,6 +95,14 @@ fn main() -> Result<()> {
                 "subagent-stop",
                 json!({"agent_id":"worker","turn_id":"child"}),
             )?;
+        } else if agent == "opencode" {
+            emit("prompt-submit", json!({}))?;
+            let question = json!({"tool_name":"AskUserQuestion","tool_use_id":"question"});
+            emit("pre-tool-use", question.clone())?;
+            fs::write("waiting", "")?;
+            wait("settle")?;
+            emit("post-tool-use", question)?;
+            emit("stop", json!({}))?;
         } else {
             emit("prompt-submit", json!({}))?;
             emit("permission-request", json!({"tool_name":"Write"}))?;

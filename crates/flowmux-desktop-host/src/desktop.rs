@@ -145,6 +145,8 @@ impl Layout {
                             .unwrap_or(std::env::current_dir()?);
                         w.root.set_surface_cwd(pane, tab.id, cwd.clone());
                         launches.push(Launch {
+                            #[cfg(unix)]
+                            resume: false,
                             args: vec![],
                             shell: None,
                             workspace: w.id,
@@ -166,6 +168,7 @@ impl Layout {
 }
 impl Host {
     pub fn restore(&mut self) -> Result<()> {
+        let mut saved = native::restore_agents::take();
         let Some(file) = std::env::var_os("FLOWMUX_DESKTOP_LAYOUT") else {
             return Ok(());
         };
@@ -176,12 +179,27 @@ impl Host {
         );
         let mut layout: Layout = serde_json::from_reader(file)?;
         let mut children = vec![];
+        let mut resumed = vec![];
         for launch in layout.launches()? {
-            let child = platform::spawn(&launch)?;
+            let child = match saved.remove(&launch.id).map(|s| s.spawn(&launch)) {
+                Some(Ok(child)) => {
+                    resumed.push(launch.id);
+                    child
+                }
+                Some(Err(error)) => {
+                    eprintln!("Cannot resume terminal agent: {error}");
+                    platform::spawn(&launch)?
+                }
+                None => platform::spawn(&launch)?,
+            };
             layout.pids.insert(launch.id, child.pid);
             children.push((launch.id, child));
         }
         self.state = layout;
+        if !resumed.is_empty() {
+            self.out
+                .json(&serde_json::json!({"resumedAgents":resumed}))?;
+        }
         self.out.layout(&self.state)?;
         for (id, child) in children {
             self.sessions

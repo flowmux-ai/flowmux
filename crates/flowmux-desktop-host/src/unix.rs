@@ -59,7 +59,29 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         .or_else(|| std::env::var_os("SHELL"))
         .unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = if let Some(program) = &ctx.program {
-        if let Some(dest) = program.strip_prefix("ssh:") {
+        if ctx.resume {
+            // Keep a usable terminal after the agent exits or is unavailable.
+            // Only a fixed script goes to -c, all arguments stay separate.
+            let mut c = Command::new(&shell);
+            let name = std::path::Path::new(&shell)
+                .file_name()
+                .and_then(|s| s.to_str());
+            ensure!(
+                matches!(name, Some("sh" | "bash" | "dash" | "zsh" | "ksh" | "fish")),
+                "Shell does not support agent restore"
+            );
+            let script = if name == Some("fish") {
+                r#""$argv[2]" "$argv[3]" "$argv[4]"; exec "$argv[1]" -l"#
+            } else {
+                r#""$1" "$2" "$3"; exec "$0" -l"#
+            };
+            c.arg("-ic")
+                .arg(script)
+                .arg(&shell)
+                .arg(program)
+                .args(&ctx.args);
+            c
+        } else if let Some(dest) = program.strip_prefix("ssh:") {
             let mut c = Command::new("ssh");
             c.arg("--").arg(dest);
             c

@@ -192,8 +192,18 @@ export function syncSessions(pids, history = {}) {
   for (const id of Object.keys(pids))
     if (!sessions.has(id)) {
       const s = make(id)
-      if (history[id] && options.restore_terminal_scrollback !== false)
-        s.term.write(restore(history[id]) + '\r\n')
+      if (history[id] && options.restore_terminal_scrollback !== false) {
+        // ConPTY opens with ED 2 and cursor home. Move the restored lines
+        // into scrollback before it redraws the entire visible console.
+        const text = restore(history[id])
+        if (text)
+          s.term.write(
+            text +
+              (window.flowmux.platform === 'win32'
+                ? '\r\n'.repeat(s.term.rows) + '\x1b[H'
+                : '\r\n'),
+          )
+      }
     }
 }
 export function terminalRequest({ id, keys, request }) {

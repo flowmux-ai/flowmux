@@ -489,7 +489,11 @@ export function Options({ options: draft, close }) {
         name={k}
         type="checkbox"
         role={
-          ['persist_browser_session', 'restore_terminal_scrollback'].includes(k)
+          [
+            'persist_browser_session',
+            'auto_resume_agent_sessions',
+            'restore_terminal_scrollback',
+          ].includes(k)
             ? undefined
             : 'switch'
         }
@@ -586,6 +590,26 @@ export function Options({ options: draft, close }) {
             <Opacity options={draft} field={field} />
             <h4>Session restoration</h4>
             {flag('Keep browser session data', 'persist_browser_session')}
+            {flag('Resume agent sessions on reopen', 'auto_resume_agent_sessions')}
+            <label title="Automatic cleanup is not available for current agents. Background agents keep running until you end them from Agents.">
+              Background agent idle timeout (not active)
+              <input
+                disabled
+                type="number"
+                name="agent_idle_timeout_minutes"
+                min={1}
+                max={10080}
+                value={Math.max(
+                  1,
+                  Math.min(
+                    10080,
+                    Number.isFinite(draft.agent_idle_timeout_minutes)
+                      ? draft.agent_idle_timeout_minutes
+                      : 30,
+                  ),
+                )}
+              />
+            </label>
             {flag('Restore terminal scrollback', 'restore_terminal_scrollback')}
             <h4>Terminal</h4>
             {number('Terminal scrollback lines', 'scrollback_lines', 5000, 1000, 1000000)}
