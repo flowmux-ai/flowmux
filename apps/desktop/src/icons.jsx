@@ -60,13 +60,39 @@ export function Icon({ name }) {
     </svg>
   )
 }
-export function Tool({ label, name, run }) {
+const shortcuts = {
+  'New workspace': 'Ctrl+N',
+  'Maximize pane': 'Ctrl+Alt+M',
+  'Restore pane': 'Ctrl+Alt+M',
+  'Split right': 'Ctrl+Shift+Page Up',
+  'Split down': 'Ctrl+Shift+Page Down',
+  'Add tab': 'Ctrl+Shift+T',
+  'Add browser tab': 'Ctrl+Shift+B',
+  'Close tab': 'Alt+W',
+  'Session Flow': 'Ctrl+Alt+B',
+  'AI usage': 'Ctrl+Alt+U',
+  'Toggle Code Review': 'Ctrl+Alt+E',
+  'Workspace overview': 'Ctrl+Alt+K',
+  Worktrees: 'Ctrl+Alt+W',
+  'File browser': 'Ctrl+Alt+F',
+  'Search all terminals': 'Ctrl+Alt+Shift+F',
+  'Agent sessions': 'Ctrl+Alt+J',
+  AgentOffice: 'Ctrl+Alt+O',
+}
+export function shortcutForPlatform(shortcut) {
+  if (!shortcut || window.flowmux.platform !== 'darwin') return shortcut
+  if (/^Ctrl\+(N|Shift\+(T|Page Up|Page Down|P|K|B|W)|Alt\+(W|F|U))$/.test(shortcut))
+    return shortcut.replace('Ctrl', 'Cmd')
+  return shortcut
+}
+export function Tool({ label, name, run, pressed }) {
   return (
     <button
       className="tool"
       type="button"
       aria-label={label}
-      title={label}
+      aria-pressed={pressed}
+      title={shortcuts[label] ? label + ' (' + shortcutForPlatform(shortcuts[label]) + ')' : label}
       onClick={run}
       disabled={!run}
     >

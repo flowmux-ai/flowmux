@@ -211,12 +211,21 @@ enum Command {
         pane: PaneId,
         index: usize,
     },
+    SplitTab {
+        id: SurfaceId,
+        pane: PaneId,
+        direction: SplitDirection,
+    },
     Input {
         id: SurfaceId,
         data: String,
     },
     Ack {
         id: SurfaceId,
+    },
+    TitleSignal {
+        id: SurfaceId,
+        title: String,
     },
     Resize {
         id: SurfaceId,
@@ -280,6 +289,31 @@ impl Layout {
             if empty {
                 self.remove_pane(src, from)
             }
+        }
+        self.activate(id)
+    }
+    fn split_tab(&mut self, id: SurfaceId, pane: PaneId, direction: SplitDirection) -> Result<()> {
+        let (src, from) = self.locate(id)?;
+        let dst = self.pane(pane)?;
+        // A split moves the existing surface. Validate both endpoints before
+        // removing anything and never spawn a temporary shell.
+        if from == pane && self.spaces[src].root.surface_count(from) == Some(1) {
+            return Ok(());
+        }
+        let (tab, empty) = self.spaces[src]
+            .root
+            .take_surface_from_leaf(from, id)
+            .unwrap();
+        let content = PaneContent::Tabs {
+            active: id,
+            surfaces: vec![tab],
+        };
+        self.spaces[dst]
+            .root
+            .split_leaf(pane, direction, 0.5, content)
+            .expect("validated split target");
+        if empty {
+            self.remove_pane(src, from);
         }
         self.activate(id)
     }
@@ -435,12 +469,30 @@ impl Host {
                 root.rename_surface(p, id, name);
             }
             Move { id, pane, index } => s.move_tab(id, pane, index)?,
+            SplitTab {
+                id,
+                pane,
+                direction,
+            } => s.split_tab(id, pane, direction)?,
             Ratio { pane, ratio } => {
                 for w in &mut s.spaces {
                     if w.root.set_split_ratio(pane, ratio) {
                         break;
                     }
                 }
+            }
+            TitleSignal { id, title } => {
+                // OSC titles are hints for display only. They never authorize
+                // a command, replace a user title or identify a process.
+                if self.sessions.contains_key(&id) {
+                    let name = flowmux_core::detect_agent_name_from_signals(None, Some(&title));
+                    let status = name.and_then(|_| {
+                        flowmux_core::detect_agent_status_from_signals(None, Some(&title))
+                    });
+                    self.out
+                        .json(&serde_json::json!({"presence":id,"name":name,"status":status}))?;
+                }
+                return Ok(());
             }
             Ack { id } => {
                 if let Some(term) = self.sessions.get(&id) {

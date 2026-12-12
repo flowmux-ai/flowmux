@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useRef, useLayoutEffect } from 'react'
+import { Agents, AgentLabel } from './agents'
 import { Icon, Tool } from './icons'
 import { leaves, activeTab, move } from './panes'
 const { send } = window.flowmux
@@ -27,14 +28,7 @@ export default function Sidebar({ ui }) {
         <Tool
           name="down"
           label="Workspace creation options"
-          run={(e) =>
-            ui.menu(e, [
-              ['New workspace', ui.newWorkspace],
-              ['New SSH Workspace'],
-              ['New Agent…'],
-              ['New Team Workspace'],
-            ])
-          }
+          run={(e) => ui.menu(e, ui.creationItems)}
         />
         <strong>Workspaces</strong>
         <button
@@ -49,7 +43,10 @@ export default function Sidebar({ ui }) {
       <div className="workspaces">
         {ui.spaces.map((w, index) => {
           const tabs = leaves(w.root).flatMap((p) => p.content.surfaces)
-          const paths = [...new Set(tabs.map((t) => t.kind.cwd))]
+          const entries = ui.agents.filter((x) => x.w === w)
+          const paths = [
+            ...new Set(tabs.filter((t) => !entries.some((x) => x.t === t)).map((t) => t.kind.cwd)),
+          ]
           const focused = ui.w.id === w.id
           return (
             <div
@@ -63,9 +60,28 @@ export default function Sidebar({ ui }) {
                 e.dataTransfer.effectAllowed = 'move'
               }}
               onContextMenu={(e) => ui.workspaceMenu(e, w)}
-              onDragOver={(e) => e.preventDefault()}
+              onDragOver={(e) => {
+                e.preventDefault()
+                const rect = e.currentTarget.getBoundingClientRect()
+                e.currentTarget.dataset.position = e.dataTransfer.types.includes(
+                  'application/x-flowmux-workspace',
+                )
+                  ? e.clientY < rect.y + rect.height / 2
+                    ? 'before'
+                    : 'after'
+                  : 'over'
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget))
+                  delete e.currentTarget.dataset.position
+              }}
+              onDragEnd={() => {
+                for (const el of document.querySelectorAll('.workspace[data-position]'))
+                  delete el.dataset.position
+              }}
               onDrop={(e) => {
                 e.preventDefault()
+                delete e.currentTarget.dataset.position
                 const workspace = e.dataTransfer.getData('application/x-flowmux-workspace')
                 const from = ui.spaces.findIndex((item) => item.id === workspace)
                 if (from !== -1 && from !== index) {
@@ -88,21 +104,33 @@ export default function Sidebar({ ui }) {
             >
               <button className="ws-target" aria-current={focused} onClick={() => ui.select(w)}>
                 <strong>{w.name}</strong>
+                {ui.notices.some((x) => x.workspace === w.id) && (
+                  <i className="notice-dot" aria-label="Unread" />
+                )}
                 {paths.map((p) => (
                   <span key={p} title={p} className="path">
                     {p}
                   </span>
                 ))}
               </button>
+              {entries.map(({ t, agent }) => (
+                <button key={t.id} className="ws-agent" onClick={() => ui.jump(t.id)}>
+                  <AgentLabel agent={agent} />
+                  <span className="path" title={t.kind.cwd}>
+                    {t.kind.cwd}
+                  </span>
+                </button>
+              ))}
               <Tool name="x" label={'Close workspace ' + w.name} run={() => ui.closeWorkspace(w)} />
             </div>
           )
         })}
       </div>
+      {!ui.bar && ui.agents.length > 0 && <Agents ui={ui} />}
       <nav aria-label="Workspace actions">
         <Tool label="Options" name="gear" />
         <div className="nav-items" onWheel={(e) => (e.currentTarget.scrollLeft += e.deltaY)}>
-          <Tool label="Agents bar" name="list" />
+          <Tool label="Agents bar" name="list" run={ui.toggleBar} pressed={ui.bar} />
           <Tool label="Session Flow" name="flow" />
           <Tool label="AI usage" name="usage" />
           <Tool label="Toggle Code Review" name="diff" run={() => ui.toggleReview(ui.p)} />

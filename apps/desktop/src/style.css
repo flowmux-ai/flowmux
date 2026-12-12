@@ -7,11 +7,14 @@
   --dim: #b8bac1;
   --bg: #282c34;
   --line: #48484b;
+  --focus: #f3e9bb;
+  --popup: #383738;
+  --radius: 6px;
   --selected: #393e47;
   --hover: #ffffff13;
   font:
-    13px/1.45 'Segoe UI',
-    Ubuntu,
+    13px/1.45 'Inter Variable',
+    'Noto Sans KR Variable',
     sans-serif;
   background: var(--bg);
   color: var(--ink);
@@ -59,7 +62,7 @@ button {
   align-items: center;
   padding: 6px 10px;
   text-align: left;
-  border-radius: 6px;
+  border-radius: var(--radius);
   gap: 6px;
 }
 button:hover:not(:disabled),
@@ -256,6 +259,7 @@ aside header .bell {
   text-overflow: ellipsis;
 }
 .ws-target strong {
+  font-weight: 600;
   font-size: 14px;
 }
 .path {
@@ -342,10 +346,11 @@ nav svg {
   background: #eee6af99;
 }
 .pane {
+  position: relative;
   container-type: inline-size;
 }
 .tabbar {
-  height: 35px;
+  height: 32px;
   align-items: center;
   background: #2f333b;
   border-bottom: 1px solid var(--line);
@@ -365,7 +370,7 @@ nav svg {
 }
 .tab {
   align-items: center;
-  max-width: 212px;
+  max-width: min(22ch, 100%);
   margin-top: 2px;
   flex: none;
   border-radius: 6px 6px 0 0;
@@ -379,7 +384,7 @@ nav svg {
   border-top-color: #e3dbac99;
 }
 .tab button[role='tab'] {
-  font-weight: 600;
+  font-weight: 500;
   height: 26px;
   padding: 0 8px;
   min-width: 0;
@@ -393,8 +398,17 @@ nav svg {
   stroke-width: 2.5;
 }
 .controls .tool {
-  width: 25px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
+  color: var(--ink);
+  opacity: 0.72;
+}
+.controls .tool:disabled {
+  opacity: 0.38;
+}
+.controls .tool:hover:enabled,
+.tab .tool:hover {
+  opacity: 1;
 }
 .controls svg {
   width: 15px;
@@ -446,7 +460,7 @@ dialog {
   width: 355px;
   border-radius: 13px;
   border: 1px solid #ffffff18;
-  background: #383738;
+  background: var(--popup);
   color: var(--ink);
   box-shadow: 0 14px 44px #0007;
   overflow: auto;
@@ -609,4 +623,430 @@ pre div {
   border-radius: 9px;
   padding: 12px;
   z-index: 10;
+}
+
+/* The drop feedback is local to each pane and never changes its layout. */
+.drop-zone {
+  position: absolute;
+  inset: 33px 1px 1px;
+  pointer-events: none;
+  z-index: 4;
+  background: #79baf529;
+  border: 2px solid #82bcf5aa;
+  border-radius: 5px;
+}
+[data-drop='vertical'] > .drop-zone {
+  left: 50%;
+}
+[data-drop='horizontal'] > .drop-zone {
+  top: 50%;
+}
+.tab.dragging {
+  opacity: 0.55;
+}
+.tab[data-marker='before'] {
+  box-shadow: inset 2px 0 #94bff7;
+}
+.tab[data-marker='after'] {
+  box-shadow: inset -2px 0 #94bff7;
+}
+.workspace[data-position='before'] {
+  box-shadow: inset 0 2px #94bff7;
+}
+.workspace[data-position='after'] {
+  box-shadow: inset 0 -2px #94bff7;
+}
+.workspace[data-position='over'] {
+  background: #79baf527;
+}
+.zoom-badge {
+  color: #f3e9bb;
+  border: 1px solid #f3e9bb70;
+  border-radius: 4px;
+  padding: 0 4px;
+  font-size: 12px;
+  margin: 4px;
+}
+@container (max-width:245px) {
+  .zoom-badge {
+    display: none;
+  }
+}
+.menu button[data-separator] {
+  margin-top: 9px;
+  position: relative;
+}
+.menu button[data-separator]:before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  top: -5px;
+  height: 1px;
+  background: #ffffff25;
+}
+dialog.menu {
+  min-width: 194px;
+}
+dialog.menu button:focus-visible {
+  background: var(--hover);
+  outline: 0;
+}
+dialog.menu button {
+  line-height: 1.55;
+}
+.menu [aria-haspopup] small {
+  font-size: 18px;
+  line-height: 14px;
+}
+.palette button small {
+  white-space: nowrap;
+}
+.palette .highlight {
+  background: #ffffff18;
+}
+.palette .choices button:disabled {
+  opacity: 0.56;
+}
+.tab-color {
+  padding: 12px 20px 0;
+}
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+.swatches button {
+  justify-content: center;
+  height: 36px;
+  color: #101010;
+  font-size: 20px;
+}
+.swatches button:focus-visible {
+  outline-color: white;
+}
+.tab-color .row > span {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+}
+.tab-color .row input {
+  flex: 1;
+  margin: 12px 0 0;
+}
+.tab-color .row > span {
+  margin-top: 12px;
+}
+button[aria-pressed='true'] {
+  background: #ffffff1a;
+}
+.notice-dot {
+  position: absolute;
+  top: 13px;
+  right: 26px;
+  background: #fbad62;
+  height: 6px;
+  width: 6px;
+  border-radius: 100%;
+}
+dialog.notifications {
+  position: fixed;
+  margin: 0;
+  width: min(580px, 95vw);
+}
+dialog.notifications::backdrop {
+  background: none;
+}
+.inbox {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  font-size: 12px;
+}
+.inbox strong {
+  font-size: 13px;
+}
+.inbox select {
+  flex: 1;
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid #ffffff14;
+  border-radius: 7px;
+  background: #484748;
+  color: var(--ink);
+  font: inherit;
+}
+.filters {
+  display: flex;
+  border: 1px solid #ffffff1a;
+  border-radius: 7px;
+  overflow: hidden;
+}
+.filters button {
+  flex: 1;
+  border-radius: 0;
+  justify-content: center;
+  font-weight: 600;
+}
+.notice-actions {
+  position: relative;
+}
+.notice-more {
+  position: absolute;
+  right: 0;
+  top: 30px;
+  z-index: 2;
+  background: #413f42;
+  box-shadow: 0 4px 20px #0006;
+  padding: 5px;
+  min-width: 190px;
+  border-radius: 8px;
+}
+.notice-list {
+  overflow: auto;
+  max-height: min(380px, 50vh);
+  min-height: 65px;
+}
+.notice-list button {
+  width: 100%;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 10px 8px;
+  border-bottom: 1px solid #ffffff10;
+}
+.notice-list svg {
+  margin-top: 4px;
+  width: 24px;
+  height: 24px;
+}
+.notice-list small,
+.notice-list time {
+  display: block;
+  font-size: 12px;
+  color: var(--dim);
+}
+.notice-list span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.notice-list i {
+  color: #eb985f;
+  font-size: 9px;
+}
+.notice-list time {
+  margin-left: auto;
+}
+.inbox p {
+  margin: 22px;
+  color: var(--dim);
+}
+/* Agent view and bottom bar share the same session identities. */
+.agents,
+.agents-bar {
+  display: flex;
+  flex-direction: column;
+  background: var(--side-bg);
+  border-top: 1px solid var(--line);
+  padding: 7px 8px;
+  flex: none;
+}
+.agents {
+  position: relative;
+  max-height: calc(100vh - 180px);
+}
+.agents:not([style*='height']) {
+  max-height: 33vh;
+}
+.agents > .row {
+  gap: 3px;
+  margin-bottom: 4px;
+}
+.agent-divider {
+  height: 7px;
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  cursor: row-resize;
+}
+
+.agent-list {
+  overflow: auto;
+  min-height: 0;
+}
+.agents-bar .agent-list {
+  display: flex;
+  gap: 5px;
+}
+.agents-bar .agent-entry {
+  width: 195px;
+  flex: none;
+}
+.agent-entry {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 6px 32px 6px 14px;
+}
+.agent-entry:before {
+  content: '';
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 4px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--stripe);
+}
+.agent-entry[aria-current='true'] {
+  background: #ffffff0d;
+}
+.agent-entry time {
+  position: absolute;
+  top: 8px;
+  right: 6px;
+  color: var(--dim);
+  font-size: 11px;
+}
+.agent-entry > small {
+  display: block;
+  margin-left: 20px;
+  color: var(--dim);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.agent-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.agent-label svg {
+  width: 15px;
+  height: 15px;
+}
+.agent-label small {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--dim);
+}
+.agent-label[data-state='blocked'] :is(small, svg) {
+  color: #f6bd68;
+}
+.agent-label[data-state='working'] :is(small, svg) {
+  color: #89bdf8;
+}
+.agent-label[data-state='done'] :is(small, svg) {
+  color: #98c379;
+}
+.ws-agent {
+  position: relative;
+  width: 100%;
+  display: block;
+  padding: 3px 0 1px 18px;
+}
+.ws-agent:before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 6px;
+  height: 12px;
+  width: 9px;
+  border-left: 1px solid #79787b;
+  border-bottom: 1px solid #79787b;
+}
+.ws-agent .path {
+  padding-left: 19px;
+}
+aside header strong {
+  max-width: calc(100% - 108px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mac aside header strong {
+  max-width: calc(100% - 78px);
+}
+strong,
+b {
+  font-weight: 600;
+}
+
+.tool[aria-pressed='true'] {
+  box-shadow: inset 0 -2px var(--focus);
+}
+.palette button {
+  min-height: 31px;
+}
+.palette input::placeholder {
+  color: var(--dim);
+}
+.palette input:focus {
+  outline-color: var(--focus);
+}
+.find-bar {
+  flex: none;
+  background: var(--side-bg);
+  padding: 5px;
+  gap: 3px;
+  flex-wrap: wrap;
+  max-height: 40%;
+  overflow: auto;
+}
+.find-bar input {
+  flex: 1;
+  min-width: min(100%, 80px);
+  padding: 5px 7px;
+}
+.find-bar input[aria-invalid='true'] {
+  outline: 1px solid #ff827d;
+}
+.find-bar button {
+  height: 26px;
+  padding: 4px 6px;
+  justify-content: center;
+}
+dialog.output[open] {
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  width: 760px;
+  height: 520px;
+  gap: 10px;
+}
+.output h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.output label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.output label input {
+  width: auto;
+}
+.output small {
+  color: var(--dim);
+}
+.output-list {
+  flex: 1;
+  overflow: auto;
+}
+.output-list button {
+  width: 100%;
+  display: block;
+  word-break: break-word;
+}
+.output-list span {
+  display: block;
+  white-space: pre-wrap;
+  font:
+    13px 'JetBrains Mono Variable',
+    'Noto Sans KR Variable',
+    monospace;
 }
