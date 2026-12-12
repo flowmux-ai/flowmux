@@ -209,6 +209,9 @@ export function Popup({ model, close, onCancel, children }) {
               ? 'Notifications'
               : 'Menu')
       }
+      aria-describedby={
+        model.kind === 'page-dialog' && model.body ? 'page-dialog-message' : undefined
+      }
       className={model.kind}
       onCancel={(e) => {
         e.preventDefault()
@@ -231,7 +234,14 @@ export function Popup({ model, close, onCancel, children }) {
     >
       {model.title && model.kind !== 'office' && <h2>{model.title}</h2>}
       {model.body && (
-        <p style={model.primary ? { whiteSpace: 'pre-line', textAlign: 'left' } : undefined}>
+        <p
+          id={model.kind === 'page-dialog' ? 'page-dialog-message' : undefined}
+          style={
+            model.primary && model.kind !== 'page-dialog'
+              ? { whiteSpace: 'pre-line', textAlign: 'left' }
+              : undefined
+          }
+        >
           {model.body}
         </p>
       )}
@@ -285,18 +295,22 @@ export function Popup({ model, close, onCancel, children }) {
             ) : (
               model.value !== undefined && (
                 <input
-                  aria-label={model.title}
+                  aria-label={
+                    model.kind === 'page-dialog' ? model.body || model.title : model.title
+                  }
                   type="text"
                   name="field"
-                  maxLength={160}
+                  maxLength={model.kind === 'page-dialog' ? 65536 : 160}
                   defaultValue={model.value}
                 />
               )
             )}
             <div className="actions">
-              <button type="button" onClick={dismiss}>
-                Cancel
-              </button>
+              {!model.alert && (
+                <button type="button" onClick={dismiss}>
+                  Cancel
+                </button>
+              )}
               {model.discard && (
                 <button type="button" className="danger" onClick={() => run(model.discard)}>
                   Discard
