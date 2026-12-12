@@ -361,6 +361,22 @@ fn build_terminal_search_overlay(term: &vte::Terminal) -> (gtk::Revealer, gtk::S
         .reveal_child(false)
         .child(&row)
         .build();
+    // Push the rows below the bar instead of covering the first ones.
+    revealer.connect_reveal_child_notify({
+        let term = term.downgrade();
+        move |revealer| {
+            let Some(term) = term.upgrade() else {
+                return;
+            };
+            let height = match revealer.child() {
+                Some(row) if revealer.reveals_child() => {
+                    row.measure(gtk::Orientation::Vertical, -1).1
+                }
+                _ => 0,
+            };
+            term.set_margin_top(height);
+        }
+    });
 
     let ui = TerminalSearchUi {
         term: term.downgrade(),
@@ -410,6 +426,7 @@ fn build_terminal_search_overlay(term: &vte::Terminal) -> (gtk::Revealer, gtk::S
         move |_| ui.close()
     });
 
+    let close_ui = ui.clone();
     let key = gtk::EventControllerKey::new();
     key.connect_key_pressed(move |_, keyval, _keycode, state| {
         let is_enter = matches!(
@@ -423,6 +440,17 @@ fn build_terminal_search_overlay(term: &vte::Terminal) -> (gtk::Revealer, gtk::S
         glib::Propagation::Proceed
     });
     entry.add_controller(key);
+
+    // The entry handles its own Escape; this covers focus on the bar's buttons.
+    let escape = gtk::EventControllerKey::new();
+    escape.connect_key_pressed(move |_, keyval, _keycode, _state| {
+        if keyval == gtk::gdk::Key::Escape {
+            close_ui.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    row.add_controller(escape);
 
     (revealer, entry)
 }
@@ -3885,6 +3913,38 @@ mod tests {
     #[gtk::test]
     async fn normal_agent_status_includes_footer_below_cursor_after_history_clear() {
         check_normal_agent_status_below_cursor().await;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    async fn search_bar_pushes_terminal_rows_below_it() {
+        let pane = GhosttyPane::spawn(
+            PaneId::new(),
+            SurfaceId::new(),
+            vec!["/bin/sleep".into(), "30".into()],
+            None,
+            Vec::new(),
+            5_000,
+            PaneCallbacks::noop_for_test(),
+        )
+        .unwrap();
+        let window = gtk::Window::new();
+        window.set_default_size(800, 400);
+        window.set_child(Some(&pane.container));
+        window.present();
+        glib::timeout_future(Duration::from_millis(100)).await;
+
+        pane.show_search();
+        let bar = pane.search_revealer.child().unwrap();
+        assert!(pane.widget.margin_top() > 0);
+        assert_eq!(
+            pane.widget.margin_top(),
+            bar.measure(gtk::Orientation::Vertical, -1).1
+        );
+
+        pane.search_revealer.set_reveal_child(false);
+        assert_eq!(pane.widget.margin_top(), 0);
+        window.destroy();
     }
 
     #[cfg(not(target_os = "macos"))]
