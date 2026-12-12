@@ -49,7 +49,42 @@ module.exports = function browsers(post, settings) {
             ev.preventDefault()
           }
         })
-      tab = { view, parent: null }
+      tab = { view, parent: null, zoom: 100 }
+      wc.on('before-input-event', (event, input) => {
+        if (
+          input.type !== 'keyDown' ||
+          input.isComposing ||
+          input.alt ||
+          !(process.platform === 'darwin' ? input.meta : input.control)
+        )
+          return
+        const key = input.key.toLowerCase()
+        if (input.shift && key !== '+') return
+        const action = {
+          l: 'address',
+          f: 'search',
+          r: 'reload',
+          '+': 'in',
+          '=': 'in',
+          '-': 'out',
+          0: 'reset',
+        }[key]
+        if (!action || !tab.parent || !view.getVisible()) return
+        event.preventDefault()
+        if (action === 'address' || action === 'search') {
+          tab.parent.webContents.focus()
+          post({ browser: id, command: action })
+        } else call(tab.parent, { id, action })
+      })
+      wc.on('found-in-page', (_, result) => {
+        if (tabs.get(id) === tab && result.requestId === tab.request && result.finalUpdate)
+          post({ browser: id, matches: result.matches, ordinal: result.activeMatchOrdinal })
+      })
+      wc.on('did-navigate', () => {
+        tab.request = null
+        tab.zoom = Math.round(wc.getZoomFactor() * 100)
+        post({ browser: id, matches: 0, ordinal: 0, zoom: tab.zoom })
+      })
       tabs.set(id, tab)
       const changed = () => {
         if (tabs.has(id))
@@ -101,6 +136,31 @@ module.exports = function browsers(post, settings) {
       if (!tab.started) {
         tab.started = true
         if (q.url && q.url !== 'about:blank') return wc.loadURL(http(q.url))
+      }
+      return
+    }
+    if (q.action === 'search') {
+      if (!q.text) {
+        tab.request = null
+        wc.stopFindInPage('clearSelection')
+        post({ browser: id, matches: 0, ordinal: 0 })
+      } else tab.request = wc.findInPage(q.text, { forward: !q.previous, findNext: !q.next })
+      return
+    }
+    if (q.action === 'focus') return wc.focus()
+    if (q.action === 'inspect') return wc.openDevTools({ mode: 'detach' })
+    if (['in', 'out', 'reset'].includes(q.action)) {
+      const prev = Math.round(wc.getZoomFactor() * 100)
+      tab.zoom =
+        q.action === 'reset'
+          ? 100
+          : Math.max(50, Math.min(300, prev + (q.action === 'in' ? 10 : -10)))
+      wc.setZoomFactor(tab.zoom / 100)
+      for (const [other, t] of tabs) {
+        if (t.view.webContents.getURL().split('/')[2] === wc.getURL().split('/')[2]) {
+          t.zoom = tab.zoom
+          post({ browser: other, zoom: t.zoom })
+        }
       }
       return
     }
