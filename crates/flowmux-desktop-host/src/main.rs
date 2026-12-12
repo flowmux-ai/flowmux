@@ -46,6 +46,10 @@ impl Launch {
             ("COLORTERM", "truecolor".into()),
             ("TERM_PROGRAM", "flowmux".into()),
         ];
+        #[cfg(windows)]
+        if let Ok(token) = std::env::var("FLOWMUX_DESKTOP_CLI_TOKEN") {
+            vars.push(("FLOWMUX_CLI_TOKEN", token));
+        }
         if let Ok(endpoint) = std::env::var("FLOWMUX_DESKTOP_SOCKET") {
             vars.push(("FLOWMUX_SOCKET_PATH", endpoint))
         }

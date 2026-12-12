@@ -95,11 +95,13 @@ function make(id) {
     running = active
     window.dispatchEvent(new CustomEvent('shell-state', { detail: { id, running } }))
   }
-  term.onData((data) => {
-    if (replaying) return
+  function input(data) {
     if (data.endsWith('\r')) command(true)
     pending += data
     flush()
+  }
+  term.onData((data) => {
+    if (!replaying) input(data)
   })
   let pendingTitle, latestTitle
   term.onTitleChange((title) => {
@@ -163,6 +165,7 @@ function make(id) {
     fit,
     el,
     opened: false,
+    input,
     replay(bytes) {
       // xterm may respond to terminal queries while parsing. Historical
       // output must never write back to a shell or trigger notifications.
@@ -192,6 +195,30 @@ export function syncSessions(pids, history = {}) {
       if (history[id] && options.restore_terminal_scrollback !== false)
         s.term.write(restore(history[id]) + '\r\n')
     }
+}
+export function terminalRequest({ id, keys, request }) {
+  const s = sessions.get(id)
+  const reply = (text, failure) => send({ op: 'terminalResult', request, text, failure })
+  if (!s) return reply(null, 'Terminal closed')
+  if (keys !== undefined) {
+    s.input(keys)
+    return reply()
+  }
+  // Serialize behind xterm's pending writes. A hidden terminal exposes the
+  // live grid even if the user previously scrolled up in that tab.
+  s.term.write('', () => {
+    if (sessions.get(id) !== s) return reply(null, 'Terminal closed')
+    const buffer = s.term.buffer.active
+    const first = s.el.isConnected ? buffer.viewportY : buffer.baseY
+    let text = ''
+    for (let row = first; row < first + s.term.rows; row++) {
+      const line = buffer.getLine(row)
+      if (!line) break
+      text += line.translateToString(true) + '\n'
+      if (text.length > 512 * 1024) return reply(null, 'Terminal screen too large')
+    }
+    reply(text)
+  })
 }
 export function receive({ id, bytes, written, fixture, replay }) {
   if (replay) return sessions.get(id)?.replay(bytes)

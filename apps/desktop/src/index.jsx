@@ -14,7 +14,14 @@ import {
 } from './windows'
 import { createRoot } from 'react-dom/client'
 import { Tree, leaves, activeTab, activate } from './panes'
-import { syncSessions, receive, focusTerminal, getSession, onNotice } from './terminal'
+import {
+  syncSessions,
+  terminalRequest,
+  receive,
+  focusTerminal,
+  getSession,
+  onNotice,
+} from './terminal'
 import { OutputSearch } from './search'
 import { Inbox } from './notifications'
 import { SessionFlow } from './flow'
@@ -127,6 +134,7 @@ function Desktop() {
         }
         return
       }
+      if (event.terminal) return terminalRequest(event.terminal)
       if (event.bytes || event.written) return receive(event)
       if (event.presence)
         return setSignals((old) =>

@@ -231,6 +231,7 @@ app.whenReady().then(async () => {
     post,
     pages,
     daemon.control,
+    daemon.cliToken,
   )
   process.env.FLOWMUX_DESKTOP_SOCKET = ctl.endpoint
   if (settings.layoutFile) process.env.FLOWMUX_DESKTOP_LAYOUT = settings.layoutFile
@@ -360,6 +361,8 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('desktop:command', (e, m) => {
     if (!trusted(e) || !m) return
+    if (m.op === 'terminalResult')
+      return ctl.complete({ created: m.request, text: m.text, failure: m.failure })
     if (m.op === 'notify') {
       if (
         !test &&
