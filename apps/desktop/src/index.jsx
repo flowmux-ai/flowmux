@@ -767,6 +767,7 @@ function App({
     newAgent,
     suspended,
     covered: suspended || !!popup || overview,
+    dialogOpen: !!popup && !suspended && !overview,
     focusAgent: (id) => {
       setPopup(null)
       jump(id)
