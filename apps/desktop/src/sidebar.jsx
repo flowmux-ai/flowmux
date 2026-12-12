@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useRef, useLayoutEffect } from 'react'
+import { acceptDrop } from './windows'
 import { Agents, AgentLabel } from './agents'
 import { Icon, Tool } from './icons'
 import { leaves, activeTab, move } from './panes'
 const { send } = window.flowmux
 export default function Sidebar({ ui }) {
+  const document = ui.document
   const current = useRef(null)
   useLayoutEffect(() => {
     current.current?.scrollIntoView({ block: 'nearest' })
-  }, [ui.w.id])
+  }, [ui.w?.id])
   function resize(e) {
     const target = e.currentTarget
     target.setPointerCapture(e.pointerId)
     target.onpointermove = (event) => {
-      const width = Math.max(160, Math.min(innerWidth - 285, event.clientX))
+      const width = Math.max(160, Math.min(document.defaultView.innerWidth - 285, event.clientX))
       document.documentElement.style.setProperty('--side', width + 'px')
     }
     target.onlostpointercapture = () => {
@@ -47,7 +49,7 @@ export default function Sidebar({ ui }) {
           const paths = [
             ...new Set(tabs.filter((t) => !entries.some((x) => x.t === t)).map((t) => t.kind.cwd)),
           ]
-          const focused = ui.w.id === w.id
+          const focused = ui.w?.id === w.id
           return (
             <div
               key={w.id}
@@ -90,10 +92,14 @@ export default function Sidebar({ ui }) {
                   send({
                     op: 'reorder',
                     workspace,
-                    index: index + Number(after) - Number(from < index),
+                    // Local rows can be interleaved with detached workspaces in the host.
+                    index: ui.positions.get(
+                      ui.spaces[index + Number(after) - Number(from < index)].id,
+                    ),
                   })
                 }
                 const id = e.dataTransfer.getData('application/x-flowmux-tab')
+                if (id) acceptDrop(id)
                 if (id)
                   move(
                     id,
@@ -133,7 +139,11 @@ export default function Sidebar({ ui }) {
           <Tool label="Agents bar" name="list" run={ui.toggleBar} pressed={ui.bar} />
           <Tool label="Session Flow" name="flow" />
           <Tool label="AI usage" name="usage" />
-          <Tool label="Toggle Code Review" name="diff" run={() => ui.toggleReview(ui.p)} />
+          <Tool
+            label="Toggle Code Review"
+            name="diff"
+            run={ui.p ? () => ui.toggleReview(ui.p) : null}
+          />
           <Tool label="Workspace overview" name="grid" run={ui.overview} />
           <Tool label="Worktrees" name="branch" />
           <Tool label="File browser" name="folder" />

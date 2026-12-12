@@ -90,7 +90,10 @@ export function Agents({ ui, bar = false }) {
       box.style.height =
         Math.max(
           80,
-          Math.min(innerHeight - 180, box.getBoundingClientRect().bottom - event.clientY),
+          Math.min(
+            box.ownerDocument.defaultView.innerHeight - 180,
+            box.getBoundingClientRect().bottom - event.clientY,
+          ),
         ) + 'px'
     }
     handle.onlostpointercapture = () => {

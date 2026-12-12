@@ -128,8 +128,10 @@ export function mount(id, host, canvas) {
   const s = sessions.get(id)
   if (!s) return
   const { term, el, fit } = s
+  s.detach?.()
+  const changingWindows = el.ownerDocument !== host.ownerDocument
   host.prepend(el)
-  if (!s.opened) {
+  if (!s.opened || changingWindows) {
     term.open(el)
     s.opened = true
   }
@@ -141,7 +143,9 @@ export function mount(id, host, canvas) {
     accelerated--
     addon.dispose()
   }
-  if (webglAvailable && accelerated < 4) {
+  // WebGL canvases created in the opener do not reliably composite in
+  // another native window. Keep the transferable DOM renderer there.
+  if (host.ownerDocument === document && webglAvailable && accelerated < 4) {
     try {
       const addon = new WebglAddon()
       term.loadAddon(addon)
@@ -154,6 +158,7 @@ export function mount(id, host, canvas) {
       release()
     }
   }
+  const view = host.ownerDocument.defaultView
   let frame, timer
   const paint = () => {
     timer = 0
@@ -176,14 +181,15 @@ export function mount(id, host, canvas) {
     if (!timer) timer = setTimeout(paint, 200)
   }
   const resize = () => {
-    cancelAnimationFrame(frame)
-    frame = requestAnimationFrame(() => {
+    view.cancelAnimationFrame(frame)
+    frame = view.requestAnimationFrame(() => {
       if (!host.clientWidth || !host.clientHeight) return
       fit.fit()
+      if (changingWindows) term.refresh(0, term.rows - 1)
       dirty()
     })
   }
-  const observer = new ResizeObserver(resize)
+  const observer = new view.ResizeObserver(resize)
   observer.observe(host)
   const events = [term.onWriteParsed(dirty), term.onScroll(dirty)]
   canvas.onpointerdown = (e) => {
@@ -204,7 +210,7 @@ export function mount(id, host, canvas) {
     if (s.detach !== detach) return
     s.detach = null
     observer.disconnect()
-    cancelAnimationFrame(frame)
+    view.cancelAnimationFrame(frame)
     clearTimeout(timer)
     for (const e of events) e.dispose()
     release()

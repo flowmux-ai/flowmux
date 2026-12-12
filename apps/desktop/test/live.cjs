@@ -5,12 +5,12 @@ const { setTimeout: delay } = require('node:timers/promises')
 module.exports = async (win, paths, post) => {
   const wc = win.webContents
   const dimensions = {}
-  const capture = async (label) => {
+  const capture = async (label, wc = win.webContents) => {
     if (!process.env.FLOWMUX_CAPTURE) return
     await wc.executeJavaScript('document.fonts.ready.then(()=>true)')
     await delay(580)
     dimensions[label] =
-      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active'].map(selector=>{
+      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces'].map(selector=>{
       const r=document.querySelector(selector)?.getBoundingClientRect()
       return r?[selector,...[r.x,r.y,r.width,r.height].map(Math.round)]:null
     }).filter(Boolean)`)
@@ -46,6 +46,7 @@ module.exports = async (win, paths, post) => {
   }`)
   await count('.xterm', 1)
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  await require('./windows.cjs')(win, paths, post, capture, true)
   await click('Add tab')
   await count('.tab', 2)
   await js(
@@ -364,6 +365,7 @@ module.exports = async (win, paths, post) => {
   await pick('Copy session ID')
   await wait('document.querySelector("[role=alert]")?.innerText==="No agent"')
   await count('dialog', 0)
+  await require('./windows.cjs')(win, paths, post, capture)
   if (process.env.FLOWMUX_CAPTURE)
     require('node:fs').writeFileSync(
       require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'bounds.json'),

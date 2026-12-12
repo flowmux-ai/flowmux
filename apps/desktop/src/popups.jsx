@@ -122,7 +122,9 @@ export function Popup({ model, close, children }) {
   useLayoutEffect(() => {
     if (!anchored) return
     const d = ref.current
+    const window = d.ownerDocument.defaultView
     const position = () => {
+      const { innerWidth, innerHeight } = window
       const x = Math.min(model.x, innerWidth - d.offsetWidth - 6)
       let y = model.y
       if (y + d.offsetHeight > innerHeight && model.above >= d.offsetHeight)
@@ -222,7 +224,7 @@ export function Popup({ model, close, children }) {
                 aria-haspopup={Array.isArray(fn) ? 'menu' : undefined}
                 data-separator={key === 'separator' || undefined}
                 onPointerMove={(e) => {
-                  if (menu && document.activeElement !== e.currentTarget)
+                  if (menu && e.currentTarget.ownerDocument.activeElement !== e.currentTarget)
                     e.currentTarget.focus({ preventScroll: true })
                 }}
                 disabled={!fn}

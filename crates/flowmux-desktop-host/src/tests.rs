@@ -66,3 +66,28 @@ fn split_drop_keeps_the_surface_and_refuses_a_stale_or_empty_target() {
     assert_eq!(layout.current, Some(a.workspace));
     assert_eq!(layout.spaces[0].focus, layout.locate(c.id).unwrap().1);
 }
+
+#[test]
+fn extracting_a_tab_keeps_identity_and_collapses_only_the_empty_source() {
+    let mut layout = Layout::default();
+    let a = layout.add(None, None).unwrap();
+    let b = layout.add(Some(a.pane), None).unwrap();
+    assert!(layout.extract(b.id, a.workspace).is_err());
+    let detached = WorkspaceId::new();
+    layout.extract(b.id, detached).unwrap();
+    assert_eq!(layout.current, Some(detached));
+    assert_eq!(layout.spaces.len(), 2);
+    assert_eq!(layout.locate(a.id).unwrap().1, a.pane);
+    layout.move_tab(b.id, a.pane, 1).unwrap();
+    assert_eq!(layout.spaces.len(), 1);
+    assert_eq!(layout.current, Some(a.workspace));
+    layout.close(b.id);
+    layout.extract(a.id, detached).unwrap();
+    assert_eq!(layout.spaces.len(), 1);
+    assert_eq!(
+        layout.spaces[0]
+            .root
+            .active_surface_id(layout.spaces[0].focus),
+        Some(a.id)
+    );
+}
