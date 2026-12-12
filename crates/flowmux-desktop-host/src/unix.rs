@@ -38,7 +38,13 @@ impl Process {
     }
 }
 pub fn spawn(ctx: &Launch) -> Result<Spawned> {
-    let pair = openpty(Some(&size(100, 30)), None)?;
+    let pair = openpty(
+        Some(&size(
+            offline::Size::INITIAL.cols,
+            offline::Size::INITIAL.rows,
+        )),
+        None,
+    )?;
     let master = File::from(pair.master);
     let slave = File::from(pair.slave);
     for f in [&master, &slave] {

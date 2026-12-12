@@ -76,6 +76,17 @@ impl Sink {
         }
         self.frame(tag, bytes)
     }
+    pub fn snapshot(&self, id: SurfaceId) -> Result<Vec<u8>> {
+        let tail = self
+            .tails
+            .get(&id)
+            .ok_or_else(|| anyhow!("Terminal closed"))?;
+        let (a, b) = tail.as_slices();
+        let mut bytes = Vec::with_capacity(tail.len());
+        bytes.extend_from_slice(a);
+        bytes.extend_from_slice(b);
+        Ok(bytes)
+    }
     pub fn reconnect(&mut self, client: Client, layout: &Layout) -> Result<()> {
         self.client = Some(client);
         self.frame(b"J", &serde_json::to_vec(layout)?)?;

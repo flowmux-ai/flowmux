@@ -67,9 +67,12 @@ module.exports = async (win, paths, post, state) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'FlowContinued')
     field.dispatchEvent(new Event('input',{bubbles:true}))
   }`)
+  const markers =
+    windows || process.env.FLOWMUX_TEST_CLI ? ['After', 'FromCLI', 'Live'] : ['After', 'Live']
   await wait(() =>
     js(
-      "['After','Live'].every(t=>document.querySelector('dialog.output').innerText.includes('FlowContinued'+t))",
+      JSON.stringify(markers) +
+        " .every(t=>document.querySelector('dialog.output').innerText.includes('FlowContinued'+t))",
     ),
   )
   assert.equal(paths.size, 1)

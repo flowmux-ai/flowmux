@@ -158,7 +158,7 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     unsafe {
         let mut handle = 0;
         hr(CreatePseudoConsole(
-            coord(100, 30),
+            coord(offline::Size::INITIAL.cols, offline::Size::INITIAL.rows),
             to_console.as_raw_handle(),
             from_console.as_raw_handle(),
             0,
