@@ -637,9 +637,47 @@ impl ThorvgEngine {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if *count == 0 {
             check(unsafe { tvg::tvg_engine_init(0) }, "initialize ThorVG")?;
+            load_fallback_font();
         }
         *count += 1;
         Ok(Self)
+    }
+}
+
+#[cfg(target_os = "macos")]
+const FALLBACK_FONTS: &[&str] = &["/System/Library/Fonts/Supplemental/Arial.ttf"];
+
+#[cfg(not(target_os = "macos"))]
+const FALLBACK_FONTS: &[&str] = &[
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+];
+
+/// ThorVG draws SVG text only with a loaded font, and uses it for any family it
+/// has not loaded. Terminating the engine unloads its fonts.
+fn load_fallback_font() {
+    static PATHS: std::sync::OnceLock<Vec<CString>> = std::sync::OnceLock::new();
+    let paths = PATHS.get_or_init(|| {
+        let matched = std::process::Command::new("fc-match")
+            .args(["--format=%{file}", "sans-serif:fontformat=TrueType"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok());
+        matched
+            .into_iter()
+            .chain(FALLBACK_FONTS.iter().map(|path| path.to_string()))
+            .filter(|path| Path::new(path).is_file())
+            .filter_map(|path| CString::new(path).ok())
+            .collect()
+    });
+    let loaded = paths
+        .iter()
+        .any(|path| check(unsafe { tvg::tvg_font_load(path.as_ptr()) }, "load font").is_ok());
+    if !loaded {
+        tracing::debug!("no font loaded for SVG text");
     }
 }
 
@@ -943,6 +981,21 @@ mod tests {
         assert_eq!((frame.width, frame.height), (4, 2));
         assert_eq!(frame.buffer.len(), 8);
         assert!(frame.buffer.iter().any(|pixel| (pixel >> 24) == 0xff));
+    }
+
+    #[test]
+    fn render_native_draws_svg_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("text.svg");
+        std::fs::write(
+            &path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="120"><text x="20" y="70" font-size="40" font-family="sans-serif">Hello SVG</text></svg>"##,
+        )
+        .expect("write svg");
+
+        let frame = render_native(&path).expect("render svg");
+
+        assert!(frame.buffer.iter().any(|pixel| (pixel >> 24) != 0));
     }
 
     #[test]

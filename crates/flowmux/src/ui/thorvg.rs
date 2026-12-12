@@ -93,6 +93,7 @@ struct Api {
     tvg_animation_get_picture: unsafe extern "C" fn(Tvg_Animation) -> Tvg_Paint,
     tvg_animation_get_total_frame: unsafe extern "C" fn(Tvg_Animation, *mut f32) -> Tvg_Result,
     tvg_animation_get_duration: unsafe extern "C" fn(Tvg_Animation, *mut f32) -> Tvg_Result,
+    tvg_font_load: unsafe extern "C" fn(*const c_char) -> Tvg_Result,
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
@@ -162,6 +163,7 @@ fn load_api(lib: Library) -> Option<Api> {
         tvg_animation_get_picture: sym!(b"tvg_animation_get_picture\0"),
         tvg_animation_get_total_frame: sym!(b"tvg_animation_get_total_frame\0"),
         tvg_animation_get_duration: sym!(b"tvg_animation_get_duration\0"),
+        tvg_font_load: sym!(b"tvg_font_load\0"),
         _lib: lib,
     };
     Some(api)
@@ -218,4 +220,5 @@ forward! {
     fn tvg_animation_get_picture(animation: Tvg_Animation) -> Tvg_Paint;
     fn tvg_animation_get_total_frame(animation: Tvg_Animation, cnt: *mut f32) -> Tvg_Result;
     fn tvg_animation_get_duration(animation: Tvg_Animation, duration: *mut f32) -> Tvg_Result;
+    fn tvg_font_load(path: *const c_char) -> Tvg_Result;
 }
