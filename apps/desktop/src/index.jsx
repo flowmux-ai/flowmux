@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useLayoutEffect } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  acceptDrop,
+  openWindow,
+  createWorkspace,
+  project,
+  commitWindows,
+  returnToMain,
+  windowLost,
+  failedWindowRequest,
+} from './windows'
 import { createRoot } from 'react-dom/client'
 import { Tree, leaves, activeTab, activate } from './panes'
 import { syncSessions, receive, focusTerminal, getSession, onNotice } from './terminal'
@@ -8,7 +19,7 @@ import { Inbox } from './notifications'
 import { Agents, presence } from './agents'
 import Sidebar from './sidebar'
 import { Popup } from './popups'
-import { Tool } from './icons'
+import { Tool, Icon } from './icons'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
@@ -19,13 +30,7 @@ const mac = platform === 'darwin'
 if (mac) document.body.className = 'mac'
 const sidebar = localStorage.getItem('sidebar')
 if (sidebar) document.documentElement.style.setProperty('--side', sidebar)
-const newWorkspace = () => send({ op: 'workspace' })
-const creationItems = [
-  ['New workspace', newWorkspace],
-  ['New SSH Workspace'],
-  ['New Agent…'],
-  ['New Team Workspace'],
-]
+const extraCreationItems = [['New SSH Workspace'], ['New Agent…'], ['New Team Workspace']]
 const closeAll = (count) => ({
   kind: 'alert',
   title: 'Close all tabs?',
@@ -38,20 +43,15 @@ const fileItems = (t) => [
   ['Show in folder', () => send({ op: 'reveal', id: t.id })],
   ['Copy path', () => copy(t.kind.cwd)],
 ]
-function App() {
+function Desktop() {
   const [layout, setLayout] = useState(null)
-  const [popup, setPopup] = useState(null)
-  const [zoom, setZoom] = useState(null)
-  const [find, setFind] = useState(null)
-  const [review, setReview] = useState(null)
-  const [overview, setOverview] = useState(false)
+  const [request, setRequest] = useState(null)
   const [signals, setSignals] = useState({})
   const [bar, setBar] = useState(() => localStorage.getItem('agentBar') === 'true')
   const [notices, setNotices] = useState([])
   const [error, setError] = useState('')
   useEffect(() => {
-    let count = 0,
-      sequence = 0
+    let sequence = 0
     const sources = new Map()
     onNotice((id, message) => {
       const source = sources.get(id)
@@ -70,9 +70,16 @@ function App() {
     window.flowmux.start((event) => {
       if (event.bytes || event.written) return receive(event)
       if (event.presence) return setSignals((old) => presence(old, event))
-      if (event.error) return setError(event.error)
-      if (event.confirmQuit) return setPopup(closeAll(count))
-      count = event.spaces.length
+      if (event.error) {
+        failedWindowRequest(event.failedWorkspace)
+        return setError(event.error)
+      }
+      if (event.confirmQuit || event.closeWindow) return setRequest(event)
+      if (event.lostWindow) {
+        windowLost(event.lostWindow)
+        setLayout((old) => (old ? { ...old } : old))
+        return
+      }
       sources.clear()
       for (const w of event.spaces)
         for (const pane of leaves(w.root))
@@ -85,13 +92,6 @@ function App() {
       )
       syncSessions(event.pids)
       setLayout(event)
-      setZoom((old) =>
-        event.spaces.find((x) => x.id === event.current)?.focus === old ? old : null,
-      )
-      const active = event.spaces.find((space) => space.id === event.current)
-      const focused = active && leaves(active.root).find((n) => n.id === active.focus)
-      setFind((old) => (focused?.content.active === old ? old : null))
-      setReview((old) => (event.pids[old] ? old : null))
     })
   }, [])
   useEffect(() => {
@@ -99,18 +99,73 @@ function App() {
     const timeout = setTimeout(() => setError(''), 4500)
     return () => clearTimeout(timeout)
   }, [error, Boolean(layout)])
+  const views = React.useMemo(() => (layout ? project(layout) : []), [layout])
+  useLayoutEffect(() => {
+    if (layout) commitWindows(views)
+  }, [views])
+  if (!layout) return <p>{error}</p>
+  return views.map((view) => {
+    const { key, root } = view.target
+    const app = (
+      <App
+        layout={view}
+        views={views}
+        total={layout.spaces.length}
+        signals={signals}
+        bar={bar}
+        setBar={setBar}
+        notices={notices}
+        setNotices={setNotices}
+        error={error}
+        request={request}
+      />
+    )
+    return key ? createPortal(app, root, key) : <React.Fragment key="main">{app}</React.Fragment>
+  })
+}
+function App({ layout, views, total, signals, bar, setBar, notices, setNotices, error, request }) {
+  const { key, doc: document } = layout.target
+  const newWorkspace = () => createWorkspace(key)
+  const creationItems = [['New workspace', newWorkspace], ...extraCreationItems]
+  const [popup, setPopup] = useState(null)
+  const [toast, setToast] = useState('')
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(''), 2400)
+    return () => clearTimeout(timer)
+  }, [toast])
+  const [zoom, setZoom] = useState(null)
+  const [find, setFind] = useState(null)
+  const [review, setReview] = useState(null)
+  const [overview, setOverview] = useState(false)
+  const { spaces, current } = layout
+  const w = spaces.find((x) => x.id === current)
+  const panes = w ? leaves(w.root) : [],
+    p = panes.find((x) => x.id === w?.focus),
+    tab = p && activeTab(p)
+  const confirmWindow = () => {
+    if (!key) return setPopup(closeAll(total))
+    if (spaces.length === 1) return closeWorkspace(w)
+    setPopup({
+      ...closeAll(spaces.length),
+      accept: () => spaces.forEach((x) => send({ op: 'closeWorkspace', workspace: x.id })),
+    })
+  }
+  useEffect(() => {
+    if (request && (key ? request.closeWindow === key : request.confirmQuit)) confirmWindow()
+  }, [request])
+  useLayoutEffect(() => {
+    document.title = w ? 'Flowmux - ' + w.name : 'Flowmux'
+    setZoom((old) => (old === p?.id ? old : null))
+    setFind((old) => (old === tab?.id ? old : null))
+    setReview((old) => (layout.pids[old] ? old : null))
+  }, [layout])
   useLayoutEffect(() => {
     if (!layout?.current) return
     const w = layout.spaces.find((w) => w.id === layout.current)
     if (overview || popup) return
     focusTerminal(leaves(w.root).find((p) => p.id === w.focus).content.active)
   }, [popup, overview, layout?.current, zoom])
-  if (!layout?.current) return <p>{error}</p>
-  const { spaces, current } = layout
-  const w = spaces.find((x) => x.id === current)
-  const panes = leaves(w.root),
-    p = panes.find((x) => x.id === w.focus),
-    tab = activeTab(p)
   const all = spaces.flatMap((x) =>
     leaves(x.root).flatMap((n) => n.content.surfaces.map((t) => ({ w: x, p: n, t }))),
   )
@@ -201,7 +256,7 @@ function App() {
           }),
       ],
       ['Close tab', () => closeWorkspace(x), 'separator'],
-      ['Close all tabs', () => setPopup(closeAll(spaces.length))],
+      ['Close all tabs', confirmWindow],
       [...fileItems(first)[0], 'separator'],
       fileItems(first)[1],
     ])
@@ -210,7 +265,7 @@ function App() {
     // A tab's layout UUID is never the native agent session ID.
     const agent = signals[t.id]
     if (agent?.sessionId) copy(agent.sessionId)
-    else setError(agent ? 'Session ID unavailable' : 'No agent')
+    else setToast(agent ? 'Session ID unavailable' : 'No agent')
   }
   const terminalMenu = (e, pane) => {
     const t = activeTab(pane)
@@ -269,6 +324,7 @@ function App() {
     menu(e, [
       ...fileItems(t),
       ['Copy session ID', () => copySession(t)],
+      ...(key ? [['Move to main window', () => returnToMain(t.id, views)]] : []),
       ['Move', targets.length ? targets : null, targets.length ? '›' : ''],
     ])
   }
@@ -292,7 +348,13 @@ function App() {
   const jump = (id) => {
     setZoom(null)
     setReview(null)
+    const dest = views.find((view) =>
+      view.spaces.some((w) =>
+        leaves(w.root).some((p) => p.content.surfaces.some((t) => t.id === id)),
+      ),
+    )
     activate(id)
+    if (dest && dest.target.key !== key) send({ op: 'showWindow', workspace: dest.target.key })
   }
   const unread = notices.filter((n) => !n.read)
   const openNotice = (n) => {
@@ -333,6 +395,7 @@ function App() {
           }),
         ]),
         ['New workspace', newWorkspace, 'Ctrl+N'],
+        ['New window', () => openWindow(), 'Ctrl+Shift+N'],
         ['New terminal tab', tools(p)[3][2], 'Ctrl+Shift+T'],
         ['Close tab', () => closeTab(p, tab), 'Alt+W'],
         ['Split pane right', tools(p)[1][2], 'Ctrl+Shift+Page Up'],
@@ -346,6 +409,9 @@ function App() {
       ],
     })
   const ui = {
+    document,
+    positions: layout.positions,
+    newWindow: () => openWindow(),
     agents: all.filter(({ t }) => signals[t.id]).map((x) => ({ ...x, agent: signals[x.t.id] })),
     bar,
     toggleBar: () => {
@@ -378,7 +444,7 @@ function App() {
     notices: unread,
     creationItems,
     jump,
-    quit: () => setPopup(closeAll(spaces.length)),
+    quit: confirmWindow,
     leaveReview: () => setReview(null),
     overview: () => setOverview(true),
   }
@@ -394,9 +460,32 @@ function App() {
       />
       <Sidebar ui={ui} />
       <main>
-        <header>Flowmux - {w.name}</header>
+        <header>{w ? 'Flowmux - ' + w.name : 'Flowmux'}</header>
         <div className="stage">
-          <Tree node={panes.find((node) => node.id === zoom) ?? w.root} ui={ui} />
+          {w ? (
+            <Tree node={panes.find((node) => node.id === zoom) ?? w.root} ui={ui} />
+          ) : (
+            <div
+              className="empty-workspaces"
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('application/x-flowmux-tab')) {
+                  e.preventDefault()
+                  e.dataTransfer.dropEffect = 'move'
+                }
+              }}
+              onDrop={(e) => {
+                const id = e.dataTransfer.getData('application/x-flowmux-tab')
+                if (!id) return
+                e.preventDefault()
+                acceptDrop(id)
+                returnToMain(id, views)
+              }}
+            >
+              <Icon name="term" />
+              <h2>Flowmux</h2>
+              <span>No workspaces yet</span>
+            </div>
+          )}
         </div>
         {bar && ui.agents.length > 0 && <Agents ui={ui} bar />}
       </main>
@@ -427,17 +516,25 @@ function App() {
           ) : null}
         </Popup>
       )}
-      {error && <div role="alert">{error}</div>}
+      {(error || toast) && <div role="alert">{error || toast}</div>}
     </>
   )
 }
 function Keyboard({ ui, tab, palette, overview, reset, rename }) {
   useLayoutEffect(() => {
-    const { p, w, spaces } = ui
+    const { p, w, spaces, document } = ui
     function key(e) {
       if (ui.popup || e.isComposing) return
       const k = e.key.toLowerCase(),
         cmd = mac ? e.metaKey : e.ctrlKey
+      if (!p) {
+        if (cmd && k === 'n') {
+          e.preventDefault()
+          if (e.shiftKey) ui.newWindow()
+          else ui.newWorkspace()
+        }
+        return
+      }
       const tabs = p.content.surfaces
       const tools = ui.tools(p)
       let run
@@ -460,6 +557,7 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
           )
       else if (cmd && e.shiftKey) {
         run = {
+          n: ui.newWindow,
           p: palette,
           w: ui.quit,
           k: () => copy(tab.kind.cwd),
@@ -514,4 +612,4 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
 Promise.allSettled([
   document.fonts.load('14px "JetBrains Mono Variable"', 'W'),
   document.fonts.load('13px "Inter Variable"', 'Flowmux'),
-]).then(() => createRoot(document.getElementById('root')).render(<App />))
+]).then(() => createRoot(document.getElementById('root')).render(<Desktop />))

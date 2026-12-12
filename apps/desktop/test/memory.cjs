@@ -57,4 +57,24 @@ module.exports = async (win, paths, post) => {
     await wait(() => js('document.documentElement.dataset.rows==="5000"'))
     if ([1, 4, 12].includes(n)) await sample('full' + n)
   }
+  if (process.env.FLOWMUX_BENCH_LAYOUT === 'windows') {
+    const { detach } = require('./windows.cjs')
+    for (let i = 1; i <= 10; i++) {
+      const { id, other, restore } = await detach(win, paths)
+      // ConPTY can repaint the viewport on resize. Verify fresh output on each move.
+      const marker = 'WindowCycle-' + i
+      await delay(300)
+      post({ id, bytes: Buffer.from('\r\n' + marker + '\r\n'), fixture: 'rows' })
+      await wait(() =>
+        other(
+          "document.querySelector('.xterm-rows')?.textContent.includes(" +
+            JSON.stringify(marker) +
+            ')',
+        ),
+      )
+      if (i === 1 || i === 10) await sample('detached' + i)
+      await restore()
+      if (i === 1 || i === 10) await sample('restored' + i)
+    }
+  }
 }
