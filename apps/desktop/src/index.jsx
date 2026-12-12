@@ -27,7 +27,7 @@ import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
 import { focusColor, lightTheme, palette as terminalPalette } from './themes'
-import { Options, shortcut } from './options'
+import { Options, shortcut, hints, KeyHints } from './options'
 import { AgentPicker, Panel, People } from './panels'
 import { viewEvent, thread, pruneViews, dirty } from './surfaces'
 import { configure, snapshot, notice } from './terminal'
@@ -167,24 +167,27 @@ function Desktop() {
   useLayoutEffect(() => {
     if (layout) commitWindows(views)
   }, [views])
+  const labels = React.useMemo(() => hints(options), [options])
   if (!layout) return <p>{error}</p>
   return views.map((view) => {
     const { key, root } = view.target
     const app = (
-      <App
-        options={options}
-        layout={view}
-        suspended={suspended}
-        views={views}
-        total={layout.spaces.length}
-        signals={signals}
-        bar={bar}
-        setBar={setBar}
-        notices={notices}
-        setNotices={setNotices}
-        error={error}
-        request={request}
-      />
+      <KeyHints.Provider value={labels}>
+        <App
+          options={options}
+          layout={view}
+          suspended={suspended}
+          views={views}
+          total={layout.spaces.length}
+          signals={signals}
+          bar={bar}
+          setBar={setBar}
+          notices={notices}
+          setNotices={setNotices}
+          error={error}
+          request={request}
+        />
+      </KeyHints.Provider>
     )
     return key ? createPortal(app, root, key) : <React.Fragment key="main">{app}</React.Fragment>
   })
@@ -203,6 +206,7 @@ function App({
   error,
   request,
 }) {
+  const labels = React.useContext(KeyHints)
   const { key, doc: document } = layout.target
   const newWorkspace = () => createWorkspace(key)
   const launch = (params) => launchWorkspace(key, params)
@@ -601,13 +605,13 @@ function App({
       items: [
         ['New Team Workspace', newTeam],
         ['New SSH Workspace', ssh],
-        ['Open browser', tools(p)[5][2], 'Ctrl+Shift+B'],
-        ['Add Chat', tools(p)[4][2], 'Ctrl+Shift+H'],
+        ['Open browser', tools(p)[5][2], labels['new-browser-surface']],
+        ['Add Chat', tools(p)[4][2], labels['new-chat-surface']],
         ['New Agent…', newAgent],
         ['Options', () => show('Options')],
-        ['File browser', () => toggle('File browser'), 'Ctrl+Alt+F'],
-        ['Worktrees', () => toggle('Worktrees'), 'Ctrl+Alt+W'],
-        ['Agent sessions', () => toggle('Agent sessions'), 'Ctrl+Alt+J'],
+        ['File browser', () => toggle('File browser'), labels['toggle-file-browser']],
+        ['Worktrees', () => toggle('Worktrees'), labels['toggle-worktree-panel']],
+        ['Agent sessions', () => toggle('Agent sessions'), labels['toggle-session-panel']],
         ['Rename tab', () => renameWorkspace(w)],
         ['Reload config', () => window.flowmux.service({ op: 'options' })],
         ['Open unread notification', unread.length ? () => openNotice(unread[0]) : null],
@@ -636,18 +640,18 @@ function App({
             ]
           }),
         ]),
-        ['New workspace', newWorkspace, 'Ctrl+N'],
-        ['New window', () => openWindow(), 'Ctrl+Shift+N'],
-        ['New terminal tab', tools(p)[3][2], 'Ctrl+Shift+T'],
-        ['Close tab', () => closeTab(p, tab), 'Alt+W'],
-        ['Split pane right', tools(p)[1][2], 'Ctrl+Shift+Page Up'],
-        ['Split pane down', tools(p)[2][2], 'Ctrl+Shift+Page Down'],
-        ['Toggle pane zoom', tools(p)[0][2], 'Ctrl+Alt+M'],
-        ['Copy pane path', () => copy(tab.kind.cwd), 'Ctrl+Shift+K'],
-        ['Find in terminal', findHere, 'Ctrl+Shift+F'],
-        ['Search all terminals', search, 'Ctrl+Alt+Shift+F'],
-        ['Toggle workspace overview', () => setOverview(true), 'Ctrl+Alt+K'],
-        ['Open diff review', () => toggleReview(p), 'Ctrl+Alt+E'],
+        ['New workspace', newWorkspace, labels['new-workspace']],
+        ['New window', () => openWindow(), labels['new-window']],
+        ['New terminal tab', tools(p)[3][2], labels['new-surface']],
+        ['Close tab', () => closeTab(p, tab), labels['close-surface']],
+        ['Split pane right', tools(p)[1][2], labels['split-right']],
+        ['Split pane down', tools(p)[2][2], labels['split-down']],
+        ['Toggle pane zoom', tools(p)[0][2], labels['toggle-pane-zoom']],
+        ['Copy pane path', () => copy(tab.kind.cwd), labels['copy-pane-path']],
+        ['Find in terminal', findHere, labels['terminal-search']],
+        ['Search all terminals', search, labels['search-all-terminals']],
+        ['Toggle workspace overview', () => setOverview(true), labels['toggle-workspace-overview']],
+        ['Open diff review', () => toggleReview(p), labels['open-diff-review']],
       ],
     })
   const ui = {
