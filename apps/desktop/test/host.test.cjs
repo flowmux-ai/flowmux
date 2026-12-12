@@ -14,6 +14,14 @@ test('frame decoder reassembles split and combined binary frames', () => {
   for (let i = 0; i < stream.length; i += 3) read(stream.subarray(i, i + 3))
   assert.equal(events.length, 2)
   assert.deepEqual(Buffer.from(events[1].bytes), bytes)
+  assert.equal(events[1].replay, false)
+  data[0] = 'R'.charCodeAt(0)
+  read(Buffer.concat([frame, data, stream]))
+  assert.deepEqual(
+    events.slice(2).map((e) => e.replay),
+    [true, false, false],
+  )
+  assert.throws(() => read(Buffer.alloc(4)), /Invalid host frame/)
 })
 test(
   'PTY identity, real echo, resizing, workspace moves, exit and teardown',

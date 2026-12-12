@@ -30,14 +30,18 @@ fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
 pub fn transport() -> Result<(File, File)> {
     let read = io::stdin().as_handle().try_clone_to_owned()?;
     let write = io::stdout().as_handle().try_clone_to_owned()?;
-    // SAFETY: called once, before threads or child processes exist. Only the
-    // private duplicates above are used for transport afterwards.
+    clear_handles()?;
+    Ok((read.into(), write.into()))
+}
+pub fn clear_handles() -> io::Result<()> {
+    // SAFETY: called once, before threads or child processes exist. The
+    // stdio transport duplicates its own handles before this step.
     unsafe {
         for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             check(SetStdHandle(id, null_mut()))?;
         }
     }
-    Ok((read.into(), write.into()))
+    Ok(())
 }
 
 struct Console(HPCON);

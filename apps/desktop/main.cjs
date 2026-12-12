@@ -7,7 +7,7 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'flowmux-doc', privileges: { standard: true, secure: true } },
 ])
 const { project, fileData, writeFile } = require('./project.cjs')
-const { connect } = require('./transport.cjs')
+const { profileHost } = require('./daemon.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
 const bench = process.argv.includes('--memory-test')
 const test = process.argv.includes('--integration-test') || bench
@@ -18,6 +18,7 @@ if (process.env.FLOWMUX_DESKTOP_PROFILE)
 else app.setPath('userData', path.join(app.getPath('appData'), 'flowmux-desktop-preview'))
 // One writer per profile. Launching the preview again resumes the original
 // host instead of reading the same saved layout into a second set of shells.
+let stopping
 const primary = app.requestSingleInstanceLock()
 if (!primary) app.quit()
 const actions = new Set([
@@ -219,11 +220,13 @@ app.whenReady().then(async () => {
     test ? require('./test/chat-fixture.cjs') : undefined,
   )
   const attachments = new Map()
+  const daemon = profileHost(app.getPath('userData'))
   const ctl = require('./control.cjs').control(
     () => latest,
     (m) => host?.send(m),
     post,
     pages,
+    daemon.control,
   )
   process.env.FLOWMUX_DESKTOP_SOCKET = ctl.endpoint
   if (settings.layoutFile) process.env.FLOWMUX_DESKTOP_LAYOUT = settings.layoutFile
@@ -299,7 +302,7 @@ app.whenReady().then(async () => {
       if (firstLayout) {
         firstLayout = false
         wc.send('desktop:event', {
-          history: settings.history,
+          history: daemon.resume ? {} : settings.history,
           sessions: Object.values(settings.sessions),
         })
         settings.history = {}
@@ -330,10 +333,11 @@ app.whenReady().then(async () => {
     try {
       applyZoom(win)
       post({ settings: settings.options })
-      host = connect(
+      host = daemon.connect(
         root,
         post,
         (code) => {
+          stopping = host?.close()
           host = null
           if (code !== 0 && !quitting)
             post({ error: 'Terminal host stopped. Check the shell and working directory.' })
@@ -566,12 +570,12 @@ app.whenReady().then(async () => {
     } catch (e) {
       console.error('Could not save profile', e.message)
     }
-    host?.close()
+    if (host) stopping = host.close()
   })
   wc.on('render-process-gone', () => {
     quitting = true
+    host?.detach()
     win.destroy()
-    host?.close()
   })
   win.once('ready-to-show', () => {
     if (!test) win.show()
@@ -583,7 +587,9 @@ app.whenReady().then(async () => {
         ? './test/memory.cjs'
         : process.env.FLOWMUX_TEST_BACKGROUND
           ? './test/background.cjs'
-          : './test/live.cjs',
+          : process.env.FLOWMUX_TEST_RECONNECT
+            ? './test/reconnect-ui.cjs'
+            : './test/live.cjs',
     )(win, paths, post, () => latest)
       .then(() => {
         quitting = true
@@ -595,4 +601,7 @@ app.whenReady().then(async () => {
         app.exit(1)
       })
 })
-app.on('window-all-closed', () => app.quit())
+app.on('window-all-closed', async () => {
+  await stopping
+  app.quit()
+})

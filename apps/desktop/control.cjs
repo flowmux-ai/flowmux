@@ -109,10 +109,12 @@ function answer(q, layout, send, post, pages, create) {
       return { error: { code: 'unimplemented', message: 'Unsupported desktop request' } }
   }
 }
-function control(layout, send, post, pages) {
+function control(layout, send, post, pages, stableEndpoint) {
   const win = process.platform === 'win32'
-  const dir = win ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-'))
-  const endpoint = win ? '\\\\.\\pipe\\flowmux-' + randomUUID() : path.join(dir, 'desktop.sock')
+  const dir = win || stableEndpoint ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-'))
+  const endpoint =
+    stableEndpoint ||
+    (win ? '\\\\.\\pipe\\flowmux-' + randomUUID() : path.join(dir, 'desktop.sock'))
   const pending = new Map()
   function create(spec, encode) {
     if (pending.size >= 32) return { error: { code: 'busy', message: 'Too many pending requests' } }

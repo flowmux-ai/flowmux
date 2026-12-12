@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux desktop preview
 
-Opt-in shared UI based on main at `1e72e42d`. The GTK application remains the reference and continues to use its existing entry points. This is a development build. **Close all** stops all PTYs, including those in detached windows. **Keep running** leaves the desktop process and Rust host running, hides the windows and unmounts terminal views while parsers continue. Launching again with the same profile reopens the windows. Force-quitting the desktop ends the PTYs. A terminal or chat can also be kept in Background from its close dialog and reopened from Agents. Closing a detached window asks about its own workspaces. The preview remembers the sidebar width, agent panel height, sort mode and bar placement.
+Opt-in shared UI based on main at `1e72e42d`. The GTK application remains the reference and continues to use its existing entry points. This is a development build. **Close all** stops all PTYs, including those in detached windows. **Keep running** leaves the desktop process and Rust host running, hides the windows and unmounts terminal views while parsers continue. Launching again with the same profile reopens the windows. If the frontend crashes, open the same profile to reattach to surviving terminals. Unsaved editor buffers, in-flight chats and browser processes have no such guarantee. A terminal or chat can also be kept in Background from its close dialog and reopened from Agents. Closing a detached window asks about its own workspaces. The preview remembers the sidebar width, agent panel height, sort mode and bar placement.
 
 ## Run locally
 
@@ -27,7 +27,7 @@ Copy-Item target/release/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmuxctl
 ## Ownership
 
 - The primary Electron window owns the sandboxed React application. Portals render the shared UI into same-origin native windows. The preload exposes a narrow interface to local content. The main process runs a single Rust host and owns clipboard, folder reveal, Git operations, profile writes, chat subprocesses and sandboxed browser views.
-- The host reuses the core pane tree, surface identifiers, terminal titles and workspace colors. It owns shell processes, keeps their identities across layout changes and emits a new layout only for structural or metadata actions. A closed transport ends the host.
+- The host reuses the core pane tree, surface identifiers, terminal titles and workspace colors. It owns shell processes, keeps their identities across layout changes and emits a new layout only for structural or metadata actions. The desktop and detached host authenticate each other over a private Unix socket or local Windows named pipe. Keep desktop-host.json private while the host is running. Losing the frontend leaves live PTYs running until explicit shutdown or shell exit. The in-memory replay window holds up to 1 MiB of raw output per terminal, 8 MiB across the profile. It can contain sensitive text and starts mid-stream after truncation. It is independent of the saved scrollback preference. The CLI requires the Electron process. The separate stdio test mode still exits on EOF.
 - Stdin carries newline-delimited commands. Stdout carries little-endian length-prefixed frames. `J` holds JSON and `D` holds a 36-byte surface ID followed by raw PTY data. Each surface allows 32 unacknowledged chunks of up to 16 KiB. Input permits are returned after the PTY write.
 - One xterm parser and a default of 5,000 lines of history per terminal survive UI moves. Only mounted views use a renderer add-on. Up to four may use WebGL in the main window. Other views use the DOM renderer, including detached windows where transferred WebGL canvases can appear blank.
 
@@ -53,7 +53,7 @@ Confirmed quit can store terminal text and restricted SGR color and style inform
 
 ## Checks
 
-Run `cargo test --locked -p flowmux-desktop-host` from the root, then `npm test` and `npm run test:ui` in this directory. The latter requires a display and launches a hidden window with an isolated profile. Set `FLOWMUX_CAPTURE=1` to save snapshots there. Tests start real local shells. Use the default PowerShell on Windows or a POSIX shell on Linux.
+Run `cargo test --locked -p flowmux-desktop-host` from the root, then `npm test` and `npm run test:ui` in this directory. The latter requires a display and launches a hidden window with an isolated profile. Set `FLOWMUX_CAPTURE=1` to save snapshots there. Run `npm run test:reconnect` to terminate an isolated test frontend, continue a command offline, reopen the same terminal, then check explicit shutdown. Tests start real local shells. Use the default PowerShell on Windows or a POSIX shell on Linux.
 
 The design test opens four workspaces and three tabs in the first workspace. It supplies five simulated agent states and compares 15 component rectangles with the 1280 × 820 design. The initial shell, this scene and the split-pane test are separate captures. The agent status labels follow the Korean design. The third tab is a Claude chat with no submitted prompt.
 
@@ -69,7 +69,7 @@ For an opt-in local Codex smoke test, run `node test/provider-local.cjs`. This r
 
 ## Parity still required
 
-- Persistent daemon sessions, full CLI transport and SSH integration, project indexing, background close choices and native input validation.
+- Migration from existing GTK daemon sessions, full CLI support and SSH integration, project indexing and native input validation.
 - AgentOffice reuses the 48 native designs and four-frame poses. It groups teammates into four-seat rooms, with no free walking, day/night cycle or shared events yet. Regenerate the checked-in art on Linux after a native debug build with `bash tools/office.sh`. Only the rooms on the map need decoded artwork. Session Flow, agent lifecycle hooks, team orchestration, native usage accounting and external agent testing still need work.
 - Full browser automation, advanced editor and review actions, live remote PR status, additional options, skill management, automatic updates and migration of existing sessions remain.
 - Validate visible windows, IME, accessibility, performance, native clipboard, notification delivery and GTK visual parity on all platforms before switching defaults. macOS requires a separate native run.
