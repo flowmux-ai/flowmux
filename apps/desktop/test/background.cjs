@@ -23,7 +23,9 @@ module.exports = async (win, paths, post, state) => {
     wait('document.querySelectorAll(' + JSON.stringify(selector) + ').length===' + n)
   const capture = async (name) => {
     if (!process.env.FLOWMUX_CAPTURE) return
-    await delay(450)
+    await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    win.webContents.invalidate()
+    await delay(500)
     const png = await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })
     require('node:fs').writeFileSync(
       require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, name + '.png'),
@@ -117,6 +119,8 @@ module.exports = async (win, paths, post, state) => {
   }`)
   await wait("document.querySelector('dialog.output').innerText.includes('FlowBackgroundResumed')")
   await capture('background-resume')
+  await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
+  await count('dialog', 0)
   if (process.platform === 'win32') {
     const cli = require('node:path').resolve(__dirname, '../bin/cli/flowmux.exe')
     const cmd = async (...args) =>
@@ -135,7 +139,6 @@ module.exports = async (win, paths, post, state) => {
       )
     const before = await cmd('tree')
     const workspace = before.tree.workspaces[0].id
-    await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
     const { surface_created: created } = await cmd('new-tab', '--workspace', workspace)
     await count('.tab', 2)
     assert.equal(state().pids[first], pid)
@@ -146,6 +149,25 @@ module.exports = async (win, paths, post, state) => {
     assert.equal(state().pids[first], pid)
     console.log('PowerShell CLI reconnected, added a tab and split the active pane')
   }
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
+  )
+  await count('dialog.palette', 1)
+  await click('Workspace template: Agent + tests + browser')
+  await count('dialog.alert', 1)
+  await wait("document.activeElement.innerText==='Create'")
+  await capture('template-confirm')
+  await click('Create')
+  await count('.workspace', 2)
+  await count('.xterm', 2)
+  await count('.web-pane', 1)
+  await count('.pane', 3)
+  await wait(
+    "document.querySelector('.workspace.active').innerText.includes('Agent + tests + browser')",
+  )
+  assert.equal(state().pids[first], pid)
+  await delay(800)
+  await capture('template')
   console.log(
     'Kept PID ' + pid + ' across tab detachment, background output and a separate app launch',
   )

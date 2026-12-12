@@ -601,7 +601,18 @@ function App({
         ['Rename tab', () => renameWorkspace(w)],
         ['Reload config', () => window.flowmux.service({ op: 'options' })],
         ['Open unread notification', unread.length ? () => openNotice(unread[0]) : null],
-        ['Workspace template: Agent + tests + browser'],
+        [
+          'Workspace template: Agent + tests + browser',
+          () =>
+            setPopup({
+              kind: 'alert',
+              title: 'Create workspace from template?',
+              body: '• agent: terminal\n• browser: browser — about:blank\n• tests: terminal',
+              action: 'Create',
+              primary: true,
+              accept: () => launch({ template: true, cwd: tab?.kind.cwd }),
+            }),
+        ],
         ...spaces.flatMap((x) => [
           ['Workspace: ' + x.name, () => select(x)],
           ...leaves(x.root).flatMap((n) => {

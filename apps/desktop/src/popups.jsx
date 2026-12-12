@@ -114,7 +114,9 @@ export function Popup({ model, close, children }) {
   useLayoutEffect(() => {
     const d = ref.current
     d.showModal()
-    const first = d.querySelector('input') || d.querySelector('button:not(:disabled)')
+    const first = model.primary
+      ? d.querySelector('button[type=submit]')
+      : d.querySelector('input') || d.querySelector('button:not(:disabled)')
     first?.focus()
     if (first?.type === 'text') first.select()
     return () => d.close()
@@ -201,7 +203,11 @@ export function Popup({ model, close, children }) {
       }}
     >
       {model.title && model.kind !== 'office' && <h2>{model.title}</h2>}
-      {model.body && <p>{model.body}</p>}
+      {model.body && (
+        <p style={model.primary ? { whiteSpace: 'pre-line', textAlign: 'left' } : undefined}>
+          {model.body}
+        </p>
+      )}
       {palette && (
         <input
           type="text"
