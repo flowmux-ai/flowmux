@@ -156,7 +156,7 @@ export function Agents({ ui, bar = false }) {
                 localStorage.setItem('agentSort', String(next))
                 window.flowmux.service({
                   op: 'options',
-                  options: { ...ui.options, agent_sort_mode: modes[next] },
+                  options: { agent_sort_mode: modes[next] },
                 })
               }}
             />

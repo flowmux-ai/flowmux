@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const os = require('node:os')
+const { profile } = require('../profile.cjs')
+const { parse, parseList, fromEvent, format, label } = require('../accelerators.cjs')
+const { zoomChoices } = require('../display.cjs')
+test('Zoom matches the GTK reference at 12 pt and keeps a saved zoom after a font change', () => {
+  assert.deepEqual(
+    zoomChoices(12),
+    [50, 58, 67, 75, 83, 92, 100, 108, 117, 125, 133, 142, 150, 158, 167, 175, 183, 192, 200],
+  )
+  assert(zoomChoices(14, 108).includes(108))
+  for (let points = 4; points <= 96; points++) {
+    const sizes = zoomChoices(points).map((x) => Math.round((points * x) / 100))
+    const all = Array.from({ length: 151 }, (_, i) => Math.round((points * (i + 50)) / 100))
+    assert.deepEqual(sizes, [...new Set(all)])
+  }
+})
+test('GTK names and captured DOM keys dispatch the same accelerator', () => {
+  for (const [key, name, hint] of [
+    ['ArrowLeft', 'Left', 'Left'],
+    ['PageDown', 'Page_Down', 'Page Down'],
+    ['Enter', 'Return', 'Enter'],
+    [' ', 'space', 'Space'],
+    [',', 'comma', ','],
+    [';', 'semicolon', ';'],
+    ['\\', 'backslash', '\\'],
+    ['F12', 'F12', 'F12'],
+    ['J', 'j', 'J'],
+  ]) {
+    const pressed = fromEvent({ key, ctrlKey: true, shiftKey: true })
+    assert.deepEqual(pressed, parse('<Shift><Control>' + name))
+    assert.equal(format(pressed), '<Ctrl><Shift>' + name)
+    assert.equal(label(pressed, false), 'Ctrl+Shift+' + hint)
+  }
+  assert.equal(label(parse('<Meta>Page_Up'), true), 'Cmd+Page Up')
+  assert.equal(format(parse('<Primary>a')), '<Ctrl>a')
+})
+test('Shortcut lists validate every binding and leave typing, composition and AltGr alone', () => {
+  assert.deepEqual(parseList(' ,  , '), [])
+  assert.deepEqual(parseList(' <Alt>w, F6, '), ['<Alt>w', 'F6'])
+  for (const invalid of [
+    '<Ctrl>',
+    '<Ctrl>j, <Foo>p',
+    'Shift+F3',
+    '<Ctrl>Unknown',
+    'a',
+    '<Shift>Z',
+    '<Alt>F25',
+  ]) {
+    assert.throws(() => parseList(invalid), /Invalid accelerator/)
+  }
+  assert.equal(fromEvent({ key: 'a', shiftKey: true }), undefined)
+  assert.equal(fromEvent({ key: 'j', ctrlKey: true, isComposing: true }), undefined)
+  assert.equal(
+    fromEvent({
+      key: '@',
+      ctrlKey: true,
+      altKey: true,
+      getModifierState: (name) => name === 'AltGraph',
+    }),
+    undefined,
+  )
+  assert.equal(fromEvent({ key: 'Control', ctrlKey: true }), undefined)
+})
+test('Field edits merge with live preferences and reset only their own controls across reopen', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-options-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const instance = profile(root, true, {})
+  const keep = { native_setting: { preserved: true }, agent_sort_mode: 'activity', theme: 'light' }
+  instance.configure({
+    ...keep,
+    zoom_percent: 110,
+    keybindings: { old: ['F2'] },
+    theme_overrides: { cursor: '#112233' },
+  })
+  instance.configure({
+    keybindings: { another: ['F4'] },
+    theme_overrides: { background: '#fffaaa' },
+  })
+  instance.configure({ keybindings: { old: null }, theme_overrides: { cursor: null } })
+  instance.configure({ default_shell: '/bin/sh', agent_bar_mode: true })
+  instance.configure(undefined, true)
+  const reopened = profile(root, true, {})
+  assert.deepEqual(reopened.options, {
+    ...keep,
+    agent_bar_mode: false,
+    keybindings: { another: ['F4'] },
+    theme_overrides: { background: '#fffaaa' },
+  })
+  reopened.configure({ keybindings: {} })
+  assert.deepEqual(reopened.options.keybindings, {})
+  assert.deepEqual(reopened.options.theme_overrides, { background: '#fffaaa' })
+})
