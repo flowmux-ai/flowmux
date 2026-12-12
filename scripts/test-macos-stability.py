@@ -173,7 +173,91 @@ def scenario_agents(ws, cycles):
     rpc("agent_activity_update", pane=pane, surface=surface, agent="claude", status=None, source="flowmux:hook", seq=seq + 1)
 
 
-def scenario_chat(pane, other, cycles, providers):
+def scenario_journey(chat, wait_for, chats, terminal, original, project):
+    (_, _, queued), (right, _, stopped) = chats
+    assert chat("send", queued, text="first")["result"] == "sent"
+    assert chat("send", queued, text="second")["result"] == "queued"
+    assert chat("send", stopped, text="cancel")["result"] == "sent"
+    wait_for("working", lambda: chat("status", stopped)["state"] == "working")
+    assert chat("stop", stopped)["result"] == "stopping"
+    rpc("workspace_focus", workspace=project)
+
+    def write_page(n):
+        rpc("pane_send_keys", pane=terminal, keys=(
+            f"printf '<title>v{n}</title><h1>revision {n}</h1>' > preview.html; printf 'written-%s-ok\\n' {n}\n"))
+        assert wait_screen(terminal, f"written-{n}-ok")
+
+    class Preview(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write((ROOT / "preview.html").read_bytes())
+
+    def serve(port):
+        server = ThreadingHTTPServer(("127.0.0.1", port), Preview)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def shows(n, timeout=10000):
+        return rpc("browser_wait", pane=browser, condition={"Text": f"revision {n}"},
+                   timeout_ms=timeout, poll_ms=100)["browser_bool_result"]["value"]
+
+    write_page(1)
+    server = serve(0)
+    port = server.server_port
+    url = f"http://127.0.0.1:{port}/"
+    try:
+        browser = rpc("browser_open", url=url, target_pane=terminal, direction="vertical")["browser_pane_opened"]["pane"]
+        assert shows(1)
+        wait_for("queue drained", lambda: chat("status", queued)["state"] == "ready"
+                 and len(chat("read", queued, turns=3)["turns"]) == 2)
+        turns = chat("read", queued, turns=3)["turns"]
+        assert [(t["answer"], t["status"]) for t in turns] == [("reply-first", "Completed"), ("reply-second", "Completed")]
+        wait_for("stop", lambda: chat("status", stopped)["state"] == "ready")
+        assert chat("read", stopped, turns=1)["turns"][-1]["status"] == "Stopped"
+        assert chat("send", stopped, text="resume 한글")["result"] == "sent"
+        # Only suspend this harness's GUI. Its Agent Host continues to run.
+        PROC.send_signal(signal.SIGSTOP)
+        try:
+            time.sleep(2)
+        finally:
+            PROC.send_signal(signal.SIGCONT)
+        wait_for("GUI resumed", lambda: chat("status", stopped)["state"] == "ready")
+        turn = chat("read", stopped, turns=1)["turns"][-1]
+        assert (turn["answer"], turn["status"]) == ("reply-resume 한글", "Completed"), turn
+        print("CHAT_BACKGROUND_STOP_RESUME_OK")
+
+        server.shutdown()
+        server.server_close()
+        write_page(2)
+        rpc("browser_navigate", pane=browser, url=url + "?offline")
+        assert not shows(2, 1500)
+        assert "pong" in rpc("ping")
+        server = serve(port)
+        rpc("browser_navigate", pane=browser, url=url + "?retry")
+        assert shows(2) and rpc("browser_title", pane=browser)["browser_result"]["value"] == "v2"
+        try:
+            chat("send", target={"surface": queued, "pane": right}, text="wrong-target")
+        except RuntimeError as error:
+            assert "not in pane" in str(error), error
+        else:
+            raise AssertionError("cross-pane send accepted")
+        assert chat("read", queued, turns=3)["turns"] == turns
+        rpc("workspace_focus", workspace=original)
+        assert shows(2)
+        rpc("pane_close", pane=browser)
+        print("LOCAL_PREVIEW_RECOVERY_AND_CROSS_PANE_REJECTION_OK")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def scenario_chat(pane, other, providers, args, port, original, project):
+    journey = args.only == "journey"
+    cycles = 1 if journey else args.cycles
+    mixed_minutes = args.mixed_minutes
+
     def chat(op, surface=None, **fields):
         if surface:
             fields["target"] = {"surface": surface}
@@ -186,17 +270,46 @@ def scenario_chat(pane, other, cycles, providers):
             assert time.monotonic() < deadline, (label, chat("list"))
             time.sleep(.08)
 
+    if project:
+        terminal = ws_pane(project)[0]["id"]
+        started = time.monotonic()
     for cycle in range(cycles):
         chats = [(p, agent, chat("new", pane=p, agent=agent, cwd=str(ROOT))["surface"])
                  for p, agent in [(pane, "Gemini"), (other, "OpenCode")]]
         for _, agent, surface in chats:
             wait_for(f"{agent} ready", lambda: chat("status", surface)["state"] == "ready")
-            assert chat("send", surface, text=f"{agent}-{cycle}")["result"] == "sent"
+        if journey:
+            scenario_journey(chat, wait_for, chats, terminal, original, project)
+        if mixed_minutes:
+            rpc("workspace_focus", workspace=project)
+            rpc("pane_send_keys", pane=terminal, keys=(
+                f"yes output | head -n 100000; echo {cycle} > preview.txt; printf 'DONE-%s-END\\n' {cycle}\n"))
+        if not journey:
+            for _, agent, surface in chats:
+                assert chat("send", surface, text=f"{agent}-{cycle}")["result"] == "sent"
+        if mixed_minutes:
+            browser = rpc("browser_open", url=f"http://127.0.0.1:{port}/{cycle}", target_pane=terminal,
+                          direction="horizontal")["browser_pane_opened"]["pane"]
+            ready = rpc("browser_wait", pane=browser, condition={"Text": f"page {cycle}"},
+                        timeout_ms=15000, poll_ms=100)
+            assert ready["browser_bool_result"]["value"], ready
+            assert rpc("browser_title", pane=browser)["browser_result"]["value"] == f"page {cycle}"
+            assert wait_screen(terminal, f"DONE-{cycle}-END")
+            assert (ROOT / "preview.txt").read_text().strip() == str(cycle)
+            rpc("pane_close", pane=browser)
+            rpc("workspace_focus", workspace=original)
+            deadline = started + mixed_minutes * 60 * (cycle + 1) / cycles
+            while time.monotonic() < deadline:
+                time.sleep(min(30, max(0, deadline - time.monotonic())))
+                alive()
+                assert "pong" in rpc("ping")
+                assert len(chat("list")) == 2
         for p, agent, surface in chats:
             def answered():
                 last = chat("status", surface).get("last_turn") or {}
                 return last.get("answer") == f"reply-{agent}-{cycle}" and last.get("status") == "Completed"
-            wait_for(f"{agent} answer in its tab", answered)
+            if not journey:
+                wait_for(f"{agent} answer in its tab", answered)
             assert chat("end", surface)["result"] == "ending"
             wait_for(f"{agent} offline", lambda: chat("status", surface)["state"] == "offline")
             rpc("surface_close", pane=p, surface=surface)
@@ -206,7 +319,7 @@ def scenario_chat(pane, other, cycles, providers):
         live = subprocess.check_output(["ps", "-axo", "pid=,command="], text=True).splitlines()
         assert not any(line.strip().split(None, 1)[0] in responders and str(providers) in line
                        for line in live), "a closed chat's provider is still running"
-        sample(f"chat{cycle}")
+        sample("journey" if journey else f"chat{cycle}")
 
 
 def scenario_notify(ws, cycles):
@@ -270,15 +383,20 @@ def main():
     ap.add_argument("--gui", default="target/debug/flowmux")
     ap.add_argument("--cairo", action="store_true")
     ap.add_argument("--cycles", type=int, default=12)
+    ap.add_argument("--mixed-minutes", type=int, default=0,
+                    help="spread chat cycles across this many minutes with concurrent terminal and browser activity")
     ap.add_argument("--self-check", action="store_true")
-    ap.add_argument("--only", default="")
+    ap.add_argument("--only", default="", help="chat, journey or a comma-separated stress scenario list")
     ap.add_argument("--leaks", action="store_true")
     ap.add_argument("--hosted-terminals", action="store_true",
-                    help="exercise chat alongside Agent Host terminals (with --only chat)")
+                    help="exercise chat alongside Agent Host terminals (with --only chat or journey)")
     a = ap.parse_args()
-    if a.hosted_terminals and a.only != "chat":
-        ap.error("--hosted-terminals requires --only chat")
-    if a.only != "chat" and a.only and not set(a.only.split(",")).issubset({"terminal", "split", "browser", "agents", "notify", "ipc"}):
+    if a.mixed_minutes < 0 or (a.mixed_minutes and a.only != "chat"):
+        ap.error("--mixed-minutes requires --only chat and a positive duration")
+    has_chat = a.only in ("chat", "journey")
+    if a.hosted_terminals and not has_chat:
+        ap.error("--hosted-terminals requires --only chat or --only journey")
+    if not has_chat and a.only and not set(a.only.split(",")).issubset({"terminal", "split", "browser", "agents", "notify", "ipc"}):
         ap.error("unknown scenario")
     if a.self_check:
         self_check()
@@ -296,11 +414,13 @@ def main():
     env["SHELL"] = "/bin/sh"
     # Not about the Agent Host: a Host kept for this window's terminals outlives it by seconds.
     env["FLOWMUX_LOCAL_TERMINALS"] = "1"
-    if a.only == "chat":
+    if has_chat:
         if a.hosted_terminals:
             env.pop("FLOWMUX_LOCAL_TERMINALS")
         providers = ROOT / "providers"
         providers.mkdir()
+        if a.mixed_minutes or a.only == "journey":
+            (providers / "stream").touch()
         fixture = Path(__file__).parent / "fixtures/chat-echo-agent.py"
         for name in ("gemini", "opencode", "codex", "claude", "agy", "cline"):
             path = providers / name
@@ -314,7 +434,7 @@ def main():
         env["SHELL"] = "/usr/bin/false"
         config = ROOT / "config/flowmux"
         config.mkdir()
-        (config / "options.json").write_text(json.dumps({"default_shell": "/bin/sh"}))
+        (config / "options.json").write_text(json.dumps({"default_shell": "/bin/sh", "system_notifications_enabled": False}))
     env["HOME"] = str(ROOT / "home"); (ROOT / "home").mkdir(exist_ok=True)
     (ROOT / "state/flowmux").mkdir(parents=True, exist_ok=True)
     (ROOT / "state/flowmux/welcome-seen").touch()
@@ -335,7 +455,12 @@ def main():
         assert "pong" in rpc("ping")
         ws = rpc("workspace_create", name="stress", root=str(ROOT))["workspace_created"]["id"]
         rpc("workspace_focus", workspace=ws)
-        if a.only == "chat":
+        project = None
+        if a.mixed_minutes or a.only == "journey":
+            project = rpc("workspace_create", name="preview", root=str(ROOT))["workspace_created"]["id"]
+            rpc("workspace_focus", workspace=project)
+            rpc("workspace_focus", workspace=ws)
+        if has_chat:
             pane = ws_pane(ws)[0]["id"]
             other = rpc("pane_split", pane=pane, direction="vertical")["pane_split_done"]["new_pane"]
         time.sleep(1)
@@ -343,7 +468,8 @@ def main():
         only = set(a.only.split(",")) if a.only else None
         def on(name):
             return only is None or name in only
-        if a.only == "chat": scenario_chat(pane, other, a.cycles, providers)
+        if has_chat:
+            scenario_chat(pane, other, providers, a, server.server_port, ws, project)
         if on("terminal"): scenario_terminal(ws, a.cycles, 200000)
         if on("split"): scenario_split(ws, a.cycles, 6)
         if on("browser"): scenario_browser(ws, a.cycles, server.server_port, 6)
@@ -378,7 +504,7 @@ def main():
             PROC.kill()
             PROC.wait()
             raise AssertionError("isolated GUI failed to stop")
-        if a.only == "chat":
+        if has_chat:
             # launchd keeps jobs beyond the process lifetime. Only unload this test's job.
             for host_socket in (ROOT / "run").glob("flowmux-agent-host.*.sock.lock"):
                 path = str(host_socket).removesuffix(".lock")

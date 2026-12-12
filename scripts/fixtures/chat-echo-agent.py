@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import uuid
 
 
@@ -33,9 +34,13 @@ def main():
             with (Path(__file__).parent / "responders").open("a") as stream:
                 print(os.getpid(), file=stream)
             text = "".join(item.get("text", "") for item in frame["params"]["prompt"])
-            reply(method="session/update", params={
-                "sessionId": session, "update": {"sessionUpdate": "agent_message_chunk",
-                                                "content": {"type": "text", "text": "reply-" + text}}})
+            chunks = ["reply-", text] if (Path(__file__).parent / "stream").exists() else ["reply-" + text]
+            for chunk in chunks:
+                reply(method="session/update", params={
+                    "sessionId": session, "update": {"sessionUpdate": "agent_message_chunk",
+                                                    "content": {"type": "text", "text": chunk}}})
+                if chunk == "reply-":
+                    time.sleep(.3)
             result = {"stopReason": "end_turn"}
         reply(id=frame["id"], result=result)
 
