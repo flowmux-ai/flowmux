@@ -59,7 +59,8 @@ module.exports = async (win, paths, post) => {
   }
   if (process.env.FLOWMUX_BENCH_LAYOUT === 'windows') {
     const { detach } = require('./windows.cjs')
-    for (let i = 1; i <= 10; i++) {
+    const rounds = process.env.FLOWMUX_BENCH_SOAK === '1' ? 30 : 10
+    for (let i = 1; i <= rounds; i++) {
       const { id, other, restore } = await detach(win, paths)
       // ConPTY can repaint the viewport on resize. Verify fresh output on each move.
       const marker = 'WindowCycle-' + i
@@ -74,7 +75,13 @@ module.exports = async (win, paths, post) => {
       )
       if (i === 1 || i === 10) await sample('detached' + i)
       await restore()
-      if (i === 1 || i === 10) await sample('restored' + i)
+      if (i === 1 || i % 10 === 0) await sample('restored' + i)
+    }
+    if (rounds > 10) {
+      // Leave V8 and Chromium idle without forcing a collection. Measure
+      // separately from the transients just after the last window closes.
+      await delay(15000)
+      await sample('settled')
     }
   }
 }
