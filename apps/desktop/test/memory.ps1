@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot\..").Path
+$folder = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "flowmux-$(New-Guid)")).FullName
+Write-Output "Measurement folder $folder"
+$previous = $env:FLOWMUX_DESKTOP_PROFILE
+try {
+    $env:FLOWMUX_DESKTOP_PROFILE = $folder
+    $p = Start-Process -WindowStyle Hidden -FilePath "$root\node_modules\electron\dist\electron.exe" -ArgumentList '.', '--memory-test' -PassThru -WorkingDirectory $root -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
+} finally {
+    $env:FLOWMUX_DESKTOP_PROFILE = $previous
+}
+$watch = [Diagnostics.Stopwatch]::StartNew()
+while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt 180) {
+    foreach ($f in (Get-ChildItem $folder -File -Filter '*.stage')) {
+        $tag = $f.BaseName
+        if (Test-Path "$folder\$tag.ok") { continue }
+        $meta = Get-Content -Raw $f.FullName | ConvertFrom-Json
+        if ($meta.pid -ne $p.Id) { throw 'Unexpected root process' }
+        $samples = foreach ($sample in 1..3) {
+            $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process | Select-Object IDProcess,CreatingProcessID,Name,WorkingSetPrivate,PrivateBytes
+            $ids = @([int]$p.Id)
+            do {
+                $more = @($all | Where-Object {($_.CreatingProcessID -in $ids) -and ($_.IDProcess -notin $ids)} | ForEach-Object {[int]$_.IDProcess})
+                $ids += $more
+            } while ($more.Count)
+            $rows = @($all | Where-Object {$_.IDProcess -in $ids})
+            if (@($rows | Where-Object Name -Like 'powershell*').Count -ne $meta.tabs) { throw 'Unexpected PowerShell count' }
+            $rows | Select-Object @{n='stage';e={$tag}},@{n='sample';e={$sample}},* | Export-Csv "$folder\raw.csv" -Append
+            [math]::Round(($rows | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB, 1)
+            Start-Sleep -Milliseconds 300
+        }
+        Write-Output "$tag $(@($samples | Sort-Object)[1]) MiB private working set"
+        New-Item -ItemType File "$folder\$tag.ok" | Out-Null
+    }
+    Start-Sleep -Milliseconds 120
+}
+Get-Content "$folder\err.txt" -Tail 5
+if (!$p.HasExited -or $p.ExitCode -ne 0 -or !(Test-Path "$folder\full12.ok")) { throw 'Benchmark incomplete' }

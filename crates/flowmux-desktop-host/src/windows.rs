@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Single-owner handles. The console is closed while its independent reader
+//! is still draining output (important on Windows versions before 24H2).
+use super::*;
+use std::mem::{size_of, size_of_val};
+use std::os::windows::{
+    ffi::OsStrExt,
+    io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
+};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::System::{Console::*, JobObjects::*, Threading::*};
+
+fn check(ok: i32) -> io::Result<()> {
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+fn hr(code: i32) -> Result<()> {
+    anyhow::ensure!(code >= 0, "ConPTY HRESULT {code:#x}");
+    Ok(())
+}
+fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain([0]).collect()
+}
+
+// The desktop process uses redirected standard handles. Some Windows console
+// children would otherwise inherit these instead of using their pseudoconsole.
+pub fn transport() -> Result<(File, File)> {
+    let read = io::stdin().as_handle().try_clone_to_owned()?;
+    let write = io::stdout().as_handle().try_clone_to_owned()?;
+    // SAFETY: called once, before threads or child processes exist. Only the
+    // private duplicates above are used for transport afterwards.
+    unsafe {
+        for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            check(SetStdHandle(id, null_mut()))?;
+        }
+    }
+    Ok((read.into(), write.into()))
+}
+
+struct Console(HPCON);
+impl Drop for Console {
+    fn drop(&mut self) {
+        // SAFETY: acquired exclusively by CreatePseudoConsole.
+        unsafe { ClosePseudoConsole(self.0) }
+    }
+}
+struct Attr(Vec<usize>);
+impl Drop for Attr {
+    fn drop(&mut self) {
+        // SAFETY: constructed only after successful initialization.
+        unsafe { DeleteProcThreadAttributeList(self.0.as_mut_ptr().cast()) }
+    }
+}
+pub struct Process {
+    // Field order matters: stop all members before releasing the console.
+    _job: OwnedHandle,
+    console: Console,
+}
+fn coord(cols: u16, rows: u16) -> COORD {
+    COORD {
+        X: cols as i16,
+        Y: rows as i16,
+    }
+}
+impl Process {
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        // SAFETY: self owns this live handle, dimensions are checked in the host.
+        hr(unsafe { ResizePseudoConsole(self.console.0, coord(cols, rows)) })
+    }
+}
+
+pub fn spawn(ctx: &Launch) -> Result<Spawned> {
+    let (to_console, writer) = io::pipe()?;
+    let (reader, from_console) = io::pipe()?;
+    let shell = std::env::var_os("FLOWMUX_DESKTOP_SHELL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+                .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+        });
+    anyhow::ensure!(
+        shell.is_absolute() && shell.is_file(),
+        "Shell executable not found: {}",
+        shell.display()
+    );
+    let exe = wide(&shell);
+    let mut cmd = wide(format!("\"{}\"", shell.display()));
+    let cwd = wide(&ctx.cwd);
+    let mut env: Vec<_> = std::env::vars_os()
+        .filter(|(k, _)| {
+            !k.to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("FLOWMUX_")
+        })
+        .collect();
+    env.extend(ctx.vars().into_iter().map(|(k, v)| (k.into(), v.into())));
+    env.sort_by_cached_key(|(k, _)| k.to_string_lossy().to_uppercase());
+    let mut block = Vec::new();
+    for (mut k, v) in env {
+        k.push("=");
+        k.push(v);
+        block.extend(wide(k))
+    }
+    block.push(0);
+    // SAFETY: pipe handles remain live through console creation. Attribute
+    // storage is pointer-aligned and outlives CreateProcessW. All strings and
+    // the environment are terminated and owned until the API returns.
+    unsafe {
+        let mut handle = 0;
+        hr(CreatePseudoConsole(
+            coord(100, 30),
+            to_console.as_raw_handle(),
+            from_console.as_raw_handle(),
+            0,
+            &mut handle,
+        ))?;
+        let console = Console(handle);
+        drop((to_console, from_console));
+        let mut bytes = 0;
+        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
+        anyhow::ensure!(bytes > 0, "Cannot size startup attribute list");
+        let mut buf = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+        let attr = buf.as_mut_ptr().cast();
+        check(InitializeProcThreadAttributeList(attr, 1, 0, &mut bytes))?;
+        let _guard = Attr(buf);
+        check(UpdateProcThreadAttribute(
+            attr,
+            0,
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+            handle as *const _,
+            size_of::<HPCON>(),
+            null_mut(),
+            null(),
+        ))?;
+        let mut si = STARTUPINFOEXW::default();
+        si.StartupInfo.cb = size_of_val(&si) as u32;
+        si.lpAttributeList = attr;
+        let raw = CreateJobObjectW(null(), null());
+        if raw.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        check(SetInformationJobObject(
+            raw,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of_val(&limits) as u32,
+        ))?;
+        let mut pi = PROCESS_INFORMATION::default();
+        check(CreateProcessW(
+            exe.as_ptr(),
+            cmd.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+            block.as_ptr().cast(),
+            cwd.as_ptr(),
+            &si.StartupInfo,
+            &mut pi,
+        ))?;
+        let child = OwnedHandle::from_raw_handle(pi.hProcess);
+        let main_thread = OwnedHandle::from_raw_handle(pi.hThread);
+        if let Err(e) = check(AssignProcessToJobObject(raw, child.as_raw_handle())) {
+            TerminateProcess(child.as_raw_handle(), 1);
+            return Err(e.into());
+        }
+        if ResumeThread(main_thread.as_raw_handle()) == u32::MAX {
+            return Err(io::Error::last_os_error().into());
+        }
+        let pid = pi.dwProcessId;
+        Ok(Spawned {
+            process: Process { _job: job, console },
+            pid,
+            reader: Box::new(reader),
+            writer: Box::new(writer),
+            wait: Box::new(move || {
+                WaitForSingleObject(child.as_raw_handle(), INFINITE);
+            }),
+        })
+    }
+}
