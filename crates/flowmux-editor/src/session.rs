@@ -846,6 +846,8 @@ impl EditorSession {
             .unwrap_or(&snapshot.display_path)
             .to_string_lossy()
             .into_owned();
+        #[cfg(windows)]
+        let relative_path = relative_path.replace(std::path::MAIN_SEPARATOR, "/");
         let name = snapshot
             .display_path
             .file_name()
