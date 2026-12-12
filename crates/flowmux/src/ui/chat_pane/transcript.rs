@@ -881,7 +881,8 @@ impl Transcript {
         view.history.connect_map(move |_| {
             let weak = weak.clone();
             glib::idle_add_local_once(move || {
-                if let Some(view) = weak.upgrade() {
+                // The tab may have been hidden again before the idle callback.
+                if let Some(view) = weak.upgrade().filter(|view| view.history.is_mapped()) {
                     view.flush_live();
                 }
             });
@@ -4327,23 +4328,23 @@ mod tests {
         window.present();
         stack.set_visible_child_name("other");
         let context = glib::MainContext::default();
-        let settle = |millis| {
-            let deadline = Instant::now() + Duration::from_millis(millis);
-            while Instant::now() < deadline {
+        let wait_for = |ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !ready() && Instant::now() < deadline {
                 context.iteration(false);
             }
+            assert!(ready());
         };
-        settle(50);
+        // Leave the previous map's idle callback pending across this tab switch.
         assert!(!transcript.view.history.is_mapped());
         transcript.begin(Message::default());
         transcript.text("a".into(), TextKind::Answer, "Hidden words".into(), true);
         transcript.flush_text();
-        settle(200);
+        wait_for(&|| !transcript.view.text_flush_scheduled.get());
         let history = transcript.view.history.upcast_ref();
         assert!(!shows(history, "Hidden words"));
         stack.set_visible_child_name("chat");
-        settle(200);
-        assert!(shows(history, "Hidden words"));
+        wait_for(&|| shows(history, "Hidden words"));
         // A pending render during typing must not hold back the completed answer.
         note_input();
         transcript.text("a".into(), TextKind::Answer, " long".repeat(900), true);
