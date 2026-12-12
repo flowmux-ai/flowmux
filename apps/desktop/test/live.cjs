@@ -220,7 +220,7 @@ module.exports = async (win, paths, post) => {
   await wait('document.activeElement.innerText.includes("Move")')
   await cancel()
   // Exercise real xterm OSC parsing, the original Rust title detector and
-  // the in-window UI without starting external agents or sending commands.
+  // the in-window UI without starting external agents.
   const ids = await js("Array.from(document.querySelectorAll('.tab'),t=>t.dataset.surface)")
   assert.equal(new Set(ids).size, 4)
   const vt = (id, text) => post({ id, bytes: Buffer.from(text), fixture: 'rows' })
@@ -244,16 +244,26 @@ module.exports = async (win, paths, post) => {
     "document.querySelector('.focused .tab.is-active').dataset.surface===" + JSON.stringify(ids[0]),
   )
   await count('dialog', 0)
-  // Interactive shells may publish their prompt title on SIGWINCH. Restore
-  // the same inputs after resizes so both captures contain the same rows.
-  const signalAgents = async () => {
-    await delay(230)
-    vt(ids[0], '\x1b]2;codex working\x07')
-    vt(ids[1], '\x1b]2;claude needs input\x07')
-    await delay(175)
-    await count('.agent-entry', 2)
+  // Keep the Unix shells in a foreground read while the fixture is active.
+  // Otherwise readline can redraw PS1 (including an OSC title) on each
+  // SIGWINCH and remove an agent halfway through a layout capture.
+  const shellLine = (id, line) =>
+    js('window.flowmux.send(' + JSON.stringify({ op: 'input', id, data: line + '\r' }) + ')')
+  const titles = ['codex working', 'claude needs input']
+  for (const [i, title] of titles.entries()) {
+    if (process.platform === 'win32') vt(ids[i], '\x1b]2;' + title + '\x07')
+    else await shellLine(ids[i], "printf '\\033]2;" + title + "\\007'; read -r flowmux_fixture")
   }
-  await signalAgents()
+  const checkAgents = async () => {
+    await count('.agent-entry', 2)
+    assert.deepEqual(
+      await js(
+        "Array.from(document.querySelectorAll('.agent-entry strong'),e=>e.innerText).sort()",
+      ),
+      ['claude', 'codex'],
+    )
+  }
+  await checkAgents()
   await wait("document.querySelector('.agent-entry strong').innerText==='claude'")
   await click('Sort: input, failures, results, then activity')
   await wait("document.querySelector('.agent-entry strong').innerText==='codex'")
@@ -265,7 +275,7 @@ module.exports = async (win, paths, post) => {
   await count('.agents-bar .agent-entry', 2)
   await count('.agents', 0)
   await click('Agents bar')
-  await signalAgents()
+  await checkAgents()
   await count('.agents .agent-entry', 2)
   vt(ids[1], '\x1b]9;테스트 알림\x07')
   await count('.notice-dot', 1)
@@ -346,7 +356,7 @@ module.exports = async (win, paths, post) => {
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
   await context('.focused .tab')
   await count('[role=menuitem]', 4)
-  await signalAgents()
+  await checkAgents()
   await capture('agents')
   await pick('Move')
   await count('[role=menuitem]', 2)
@@ -371,10 +381,13 @@ module.exports = async (win, paths, post) => {
     'Close Pane',
   ])
   await wait('document.querySelector("dialog").getBoundingClientRect().right<=innerWidth')
-  await signalAgents()
+  await checkAgents()
   await capture('compact')
   await cancel()
-  for (const id of ids) vt(id, '\x1b]2;Windows PowerShell\x07')
+  for (const id of ids.slice(0, 2)) {
+    if (process.platform !== 'win32') await shellLine(id, '')
+    vt(id, '\x1b]2;Shell\x07')
+  }
   await count('.agents', 0)
   await context('.focused .screen')
   await count('[role=menuitem]', 9)
