@@ -17,6 +17,7 @@ import { Tree, leaves, activeTab, activate } from './panes'
 import { syncSessions, receive, focusTerminal, getSession, onNotice } from './terminal'
 import { OutputSearch } from './search'
 import { Inbox } from './notifications'
+import { Office } from './office'
 import { Agents, presence } from './agents'
 import Sidebar from './sidebar'
 import { Popup } from './popups'
@@ -200,7 +201,8 @@ function App({
   const ask = (title, value, accept) => setPopup({ kind: 'edit', title, value, accept })
   const confirm = (title, body, accept) =>
     setPopup({ kind: 'alert', title, body, accept, action: 'Remove', destructive: true })
-  const show = (name) => setPopup({ kind: 'feature', title: name })
+  const show = (name) =>
+    setPopup({ kind: name === 'AgentOffice' ? 'office' : 'feature', title: name })
   const newAgent = () =>
     setPopup({
       kind: 'agent',
@@ -770,7 +772,9 @@ function App({
       )}
       {popup && (
         <Popup key={popup.kind} model={popup} close={() => setPopup(null)}>
-          {popup.kind === 'agent' ? (
+          {popup.kind === 'office' ? (
+            <Office ui={ui} close={() => setPopup(null)} />
+          ) : popup.kind === 'agent' ? (
             <AgentPicker mode={popup.mode} open={popup.open} close={() => setPopup(null)} />
           ) : popup.kind === 'feature' ? (
             popup.title === 'Options' ? (
