@@ -79,9 +79,22 @@ module.exports = function browsers(post, settings) {
         win.contentView.addChildView(view)
         tab.parent = win
       }
-      const { x, y, width, height } = q.bounds
+      const scale = win.webContents.getZoomFactor()
+      const rect = q.bounds
+      const x = Math.round(rect.x * scale),
+        y = Math.round(rect.y * scale)
+      const width = Math.round((rect.x + rect.width) * scale) - x,
+        height = Math.round((rect.y + rect.height) * scale) - y
+      if (![x, y, width, height].every(Number.isFinite)) return view.setVisible(false)
       const [w, h] = win.getContentSize()
-      if (x < 0 || y < 40 || x + width > w + 1 || y + height > h + 1 || width < 1 || height < 1)
+      if (
+        x < 0 ||
+        y < Math.round(40 * scale) ||
+        x + width > w + 2 ||
+        y + height > h + 2 ||
+        width < 1 ||
+        height < 1
+      )
         return view.setVisible(false)
       view.setBounds({ x, y, width, height })
       view.setVisible(true)

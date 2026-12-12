@@ -113,10 +113,32 @@ test(
     host.send({ op: 'move', id, pane, index: 0 })
     await until(() => state.spaces.length === 1)
     assert.deepEqual(state.pids, pidsBeforeSplit)
+    const windows = process.platform === 'win32'
+    host.send({
+      op: 'shell',
+      path: windows
+        ? require('node:path').join(process.env.SystemRoot, 'System32', 'cmd.exe')
+        : '/bin/sh',
+    })
     host.send({ op: 'workspace' })
     await until(() => state.spaces.length === 2)
     const target = state.spaces[1]
-    pids.push(state.pids[target.root.content.active])
+    const custom = target.root.content.active
+    pids.push(state.pids[custom])
+    host.send({
+      op: 'input',
+      id: custom,
+      data: windows ? 'echo Shell-%ComSpec%\r' : 'echo Shell-$0\r',
+    })
+    await until(() =>
+      windows
+        ? /Shell-.*cmd\.exe/i.test(log.get(custom))
+        : log.get(custom)?.includes('Shell-/bin/sh'),
+    )
+    host.send({ op: 'shell', path: null })
+    log.set(id, '')
+    host.send({ op: 'input', id, data: echo })
+    await until(() => log.get(id)?.includes('flowmuxOK'))
     host.send({ op: 'move', id, pane: target.focus, index: 1 })
     await until(() => state.spaces[1].root.content.active === id)
     assert.equal(state.pids[id], pids[0])

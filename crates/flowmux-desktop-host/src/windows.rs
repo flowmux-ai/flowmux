@@ -75,8 +75,10 @@ impl Process {
 pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     let (to_console, writer) = io::pipe()?;
     let (reader, from_console) = io::pipe()?;
-    let shell = std::env::var_os("FLOWMUX_DESKTOP_SHELL")
-        .map(PathBuf::from)
+    let shell = ctx
+        .shell
+        .clone()
+        .or_else(|| std::env::var_os("FLOWMUX_DESKTOP_SHELL").map(PathBuf::from))
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
                 .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe")

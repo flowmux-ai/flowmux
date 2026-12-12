@@ -61,6 +61,41 @@ app.whenReady().then(async () => {
   })
   if (process.platform === 'win32') app.setAppUserModelId('org.flowmux.desktop.preview')
   const settings = require('./profile.cjs').profile(app.getPath('userData'), test, screen)
+  const fallbackShell =
+    process.env.FLOWMUX_DESKTOP_SHELL ||
+    (process.platform === 'win32'
+      ? path.join(
+          process.env.SystemRoot || 'C:\\Windows',
+          'System32',
+          'WindowsPowerShell',
+          'v1.0',
+          'powershell.exe',
+        )
+      : process.env.SHELL || '/bin/sh')
+  function shellPath(value, strict = false) {
+    const chosen = value?.default_shell?.trim?.()
+    if (!chosen) return fallbackShell
+    try {
+      const fs = require('node:fs')
+      if (
+        !path.isAbsolute(chosen) ||
+        (process.platform === 'win32' && !/^[a-z]:[\\/].+\.exe$/i.test(chosen)) ||
+        !fs.statSync(chosen).isFile()
+      )
+        throw Error()
+      fs.accessSync(chosen, fs.constants.X_OK)
+      return chosen
+    } catch {
+      if (strict) throw Error('Default shell must be an absolute path to an executable file.')
+      return fallbackShell
+    }
+  }
+  function applyZoom(target) {
+    const factor = Math.max(50, Math.min(200, Number(settings.options.zoom_percent) || 100)) / 100
+    if (target.webContents.getZoomFactor() !== factor) target.webContents.setZoomFactor(factor)
+    if (process.platform !== 'darwin')
+      target.setTitleBarOverlay({ height: Math.round(38 * factor) })
+  }
   const options = {
     width: 1280,
     height: 820,
@@ -141,6 +176,7 @@ app.whenReady().then(async () => {
   wc.on('did-create-window', (child, { frameName }) => {
     const key = frameName.slice(prefix.length)
     children.set(key, child)
+    applyZoom(child)
     // The primary JS context owns the PTY parsers even while minimized.
     if (!test) wc.setBackgroundThrottling(false)
     if (test)
@@ -289,16 +325,22 @@ app.whenReady().then(async () => {
   ipcMain.on('desktop:start', (e) => {
     if (!trusted(e) || host) return
     try {
+      applyZoom(win)
       post({ settings: settings.options })
-      host = connect(root, post, (code) => {
-        host = null
-        if (code !== 0 && !quitting)
-          post({ error: 'Terminal host stopped. Check the shell and working directory.' })
-        else if (!win.isDestroyed()) {
-          quitting = true
-          win.close()
-        }
-      })
+      host = connect(
+        root,
+        post,
+        (code) => {
+          host = null
+          if (code !== 0 && !quitting)
+            post({ error: 'Terminal host stopped. Check the shell and working directory.' })
+          else if (!win.isDestroyed()) {
+            quitting = true
+            win.close()
+          }
+        },
+        { ...process.env, FLOWMUX_DESKTOP_SHELL: shellPath(settings.options) },
+      )
     } catch (err) {
       post({ error: err.message })
     }
@@ -414,7 +456,14 @@ app.whenReady().then(async () => {
       }))
     }
     if (q.op === 'options') {
+      if (q.options && q.options.default_shell !== settings.options.default_shell)
+        shellPath(q.options, true)
+      const previous = shellPath(settings.options)
       const next = settings.configure(q.options)
+      const chosen = shellPath(next)
+      if (!q.options || chosen !== previous) host?.send({ op: 'shell', path: chosen })
+      applyZoom(win)
+      for (const child of children.values()) if (!child.isDestroyed()) applyZoom(child)
       if (next.persist_browser_session === false) {
         urls.clear()
         for (const tab of tabs.values())

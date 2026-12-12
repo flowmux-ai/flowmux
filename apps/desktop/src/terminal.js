@@ -20,6 +20,10 @@ const style = () => {
     fontFamily:
       options.font_family || '"JetBrains Mono Variable","Noto Sans KR Variable",monospace',
     cursorBlink: options.cursor_blink !== false,
+    scrollSensitivity: Math.max(
+      0.5,
+      Math.min(5, Number(options.terminal_wheel_scroll_multiplier) || 1),
+    ),
     scrollback: Math.max(1000, Math.min(1000000, Number(options.scrollback_lines) || 5000)),
     minimumContrastRatio: 4.5,
     theme: palette(options),
