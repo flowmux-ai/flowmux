@@ -16,7 +16,12 @@ if (test && !process.env.FLOWMUX_DESKTOP_PROFILE)
 if (process.env.FLOWMUX_DESKTOP_PROFILE)
   app.setPath('userData', path.resolve(process.env.FLOWMUX_DESKTOP_PROFILE))
 else app.setPath('userData', path.join(app.getPath('appData'), 'flowmux-desktop-preview'))
+// One writer per profile. Launching the preview again resumes the original
+// host instead of reading the same saved layout into a second set of shells.
+const primary = app.requestSingleInstanceLock()
+if (!primary) app.quit()
 const actions = new Set([
+  'background',
   'surface',
   'directory',
   'launch',
@@ -42,6 +47,7 @@ const actions = new Set([
   'rename',
 ])
 app.whenReady().then(async () => {
+  if (!primary) return
   // Keep untrusted Markdown in an opaque frame with access to three static assets only.
   const documents = new Map(
     ['markdown.html', 'dist/markdown-view.js', 'dist/editor/markdown.js'].map((file) => [
@@ -86,6 +92,25 @@ app.whenReady().then(async () => {
   // Same-origin blank children share the renderer's live terminal objects.
   // Do not permit URLs, arbitrary frame names, preloads or nested popups.
   const children = new Map()
+  let sleeping = false
+  function resume() {
+    if (win.isDestroyed()) return
+    if (sleeping) {
+      sleeping = false
+      post({ suspended: false })
+      for (const child of children.values()) if (!child.isDestroyed() && !test) child.showInactive()
+    }
+    if (!test) {
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+    }
+  }
+  app.on('second-instance', resume)
+  app.on('activate', resume)
+  app.on('before-quit', () => {
+    if (sleeping) resume()
+  })
   const prefix = 'flowmux-workspace-'
   wc.setWindowOpenHandler(({ url, frameName }) => {
     const key = frameName.slice(prefix.length)
@@ -293,18 +318,30 @@ app.whenReady().then(async () => {
         })
         notification.on('click', () => {
           if (!win.isDestroyed()) {
-            win.show()
+            resume()
             post({ focusSurface: m.id })
           }
         })
         notification.show()
       }
+    } else if (m.op === 'keepRunning') {
+      if (!host || sleeping || quitting) return
+      try {
+        settings.finish(win)
+      } catch (err) {
+        post({ error: err.message })
+        return
+      }
+      sleeping = true
+      post({ suspended: true })
+      for (const child of children.values()) if (!child.isDestroyed()) child.hide()
+      win.hide()
     } else if (m.op === 'releaseWindow') {
       const child = children.get(m.workspace)
       children.delete(m.workspace)
       child?.destroy()
     } else if (m.op === 'showWindow') {
-      if (!test) {
+      if (!test && !sleeping) {
         const target = m.workspace ? children.get(m.workspace) : win
         target?.show()
         target?.focus()
@@ -438,7 +475,7 @@ app.whenReady().then(async () => {
     return project(paths.get(q.id), q)
   })
   win.on('close', (e) => {
-    if (!quitting && host && paths.size && !test) {
+    if (!quitting && host && paths.size && (!test || process.env.FLOWMUX_TEST_BACKGROUND)) {
       e.preventDefault()
       post({ confirmQuit: true })
       return
@@ -460,7 +497,13 @@ app.whenReady().then(async () => {
   })
   await win.loadFile(path.join(__dirname, 'index.html'))
   if (test)
-    require(bench ? './test/memory.cjs' : './test/live.cjs')(win, paths, post)
+    require(
+      bench
+        ? './test/memory.cjs'
+        : process.env.FLOWMUX_TEST_BACKGROUND
+          ? './test/background.cjs'
+          : './test/live.cjs',
+    )(win, paths, post, () => latest)
       .then(() => {
         quitting = true
         win.close()

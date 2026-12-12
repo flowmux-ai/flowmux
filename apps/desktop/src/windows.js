@@ -87,8 +87,10 @@ export function failedWindowRequest(id) {
 
 export function project(layout) {
   const groups = new Map([[null, []]])
-  const positions = new Map(layout.spaces.map((space, i) => [space.id, i]))
-  for (const space of layout.spaces) {
+  const visible = layout.spaces.filter((w) => !w.background)
+  const background = layout.spaces.filter((w) => w.background)
+  const positions = new Map(visible.map((space, i) => [space.id, i]))
+  for (const space of visible) {
     pending.delete(space.id)
     const key = owners.get(space.id) ?? null
     if (!groups.has(key)) groups.set(key, [])
@@ -104,7 +106,14 @@ export function project(layout) {
       spaces.find((w) => w.id === target.selected) ||
       spaces[0]
     target.selected = current?.id
-    result.push({ target, spaces, current: current?.id, pids: layout.pids, positions })
+    result.push({
+      target,
+      spaces,
+      background: key ? [] : background,
+      current: current?.id,
+      pids: layout.pids,
+      positions,
+    })
   }
   return result
 }
