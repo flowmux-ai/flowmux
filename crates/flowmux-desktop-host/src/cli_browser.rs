@@ -80,6 +80,19 @@ pub(super) struct Load {
 
 #[derive(Subcommand, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+pub(super) enum DownloadAction {
+    List,
+    Cancel {
+        id: u64,
+    },
+    /// Set an existing directory for subsequent downloads in this tab.
+    Directory {
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
 pub(super) enum Op {
     /// Run 1 to 20 browser steps as JSON argument arrays, or "-" for stdin.
     Run {
@@ -107,6 +120,12 @@ pub(super) enum Op {
     /// Inspect the active browser backend, task, recent events and input readiness.
     Diagnose {
         pane: String,
+    },
+    /// Inspect downloads, cancel one, or choose this tab's download directory.
+    Download {
+        pane: String,
+        #[command(subcommand)]
+        action: DownloadAction,
     },
     Screenshot {
         pane: String,
@@ -460,6 +479,14 @@ impl Op {
                 }
                 q["verb"] = json!("browser_media");
             }
+            "download" if q["action"]["op"] == "directory" => {
+                q["verb"] = json!("browser_download");
+                q["action"]["path"] = json!(std::path::absolute(
+                    q["action"]["path"]
+                        .as_str()
+                        .context("Expected a local path")?
+                )?);
+            }
             "screenshot" => {
                 q["verb"] = json!("browser_screenshot");
                 q["path"] = json!(std::path::absolute(
@@ -612,6 +639,23 @@ mod tests {
         assert_eq!(p["request"]["options"]["dense"], true);
         assert_eq!(p["request"]["pane"], "B");
         assert!(packet(&["--surface", "A", "open", "https://test.local"]).is_err());
+    }
+    #[test]
+    fn download_commands_match_flowmuxctl() {
+        let request = packet(&["download", "pane:B", "directory", "."]).unwrap();
+        assert_eq!(request["verb"], "browser_download");
+        assert_eq!(request["pane"], "B");
+        assert_eq!(
+            request["action"]["path"],
+            json!(std::path::absolute(".").unwrap())
+        );
+        let request = packet(&["download", "B", "cancel", "12"]).unwrap();
+        assert_eq!(request["action"], json!({"op":"cancel","id":12}));
+        assert!(packet(&["download", "B", "cancel", "-1"]).is_err());
+        assert_eq!(
+            packet(&["download", "B", "list"]).unwrap()["action"],
+            json!({"op":"list"})
+        );
     }
     #[test]
     fn typed_browser_operations_match_native_packets() {

@@ -2,6 +2,8 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
+const fs = require('node:fs/promises')
+const os = require('node:os')
 const path = require('node:path')
 const downloads = require('../downloads.cjs')
 
@@ -22,6 +24,9 @@ function fixture() {
       getTotalBytes: () => 0,
       getReceivedBytes: () => 0,
       getSavePath: () => file,
+      setSavePath: (newFile) => {
+        file = newFile
+      },
       cancelled: 0,
       cancel() {
         this.cancelled++
@@ -94,4 +99,61 @@ test('Trimming completed downloads to 50 rows never discards a pending item', ()
   add().done()
   assert.equal(latest.rows.length, 50)
   assert.equal(latest.rows[0].id, 23)
+})
+
+test('Two tabs can finish the same name concurrently without replacing a new file', async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-download-')))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const a = fixture(),
+    b = fixture()
+  const choose = { op: 'directory', path: dir }
+  await assert.rejects(
+    a.control({ op: 'directory', path: '.' }, () => true),
+    /absolute/,
+  )
+  await assert.rejects(
+    a.control(choose, () => false),
+    /changed/,
+  )
+  assert.equal((await a.control({ op: 'list' })).directory, null)
+  for (const tab of [a, b]) await tab.control(choose, () => true)
+  const first = a.add('report.txt'),
+    second = b.add('report.txt')
+  for (const item of [first, second]) assert.equal(path.dirname(item.getSavePath()), dir)
+  await fs.writeFile(first.getSavePath(), 'one')
+  await fs.writeFile(second.getSavePath(), 'two')
+  await fs.writeFile(path.join(dir, 'report.txt'), 'original')
+  first.done()
+  second.done()
+  for (let n = 0; n < 100 && (!a.complete(1) || !b.complete(1)); n++)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  for (const [tab, body] of [
+    [a, 'one'],
+    [b, 'two'],
+  ]) {
+    assert.equal(tab.complete(1), true)
+    const row = (await tab.control({ op: 'list' })).downloads[0]
+    assert.equal(await fs.readFile(row.path, 'utf8'), body)
+    assert.ok(!('path' in tab.latest.rows[0]))
+  }
+  assert.equal(await fs.readFile(path.join(dir, 'report.txt'), 'utf8'), 'original')
+  assert.deepEqual((await fs.readdir(dir)).sort(), [
+    'report (1).txt',
+    'report (2).txt',
+    'report.txt',
+  ])
+})
+test('The suggested name cannot escape the selected directory or use Windows devices or streams', async () => {
+  const tab = fixture()
+  await tab.control({ op: 'directory', path: os.tmpdir() }, () => true)
+  for (const [input, expected] of [
+    ['..\\..\\report.txt', 'report.txt'],
+    ['COM1.txt', 'download'],
+    ['name:stream', 'name_stream'],
+    ['..', 'download'],
+  ]) {
+    tab.add(input)
+    assert.equal(tab.latest.rows.at(-1).name, expected)
+  }
+  tab.close()
 })
