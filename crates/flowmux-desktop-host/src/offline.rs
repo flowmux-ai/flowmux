@@ -43,18 +43,30 @@ impl Dimensions for Size {
 static REPLAY: Semaphore = Semaphore::const_new(1);
 pub enum Route {
     Renderer,
+    Closed,
     Write(oneshot::Receiver<io::Result<()>>),
     Screen(Size, Vec<u8>),
 }
 
 impl Host {
-    pub fn terminal_route(&self, q: &Value) -> Result<Route> {
+    pub fn terminal_route(&mut self, q: &Value) -> Result<Route> {
         let sink = self.out.0.lock().unwrap();
         if sink.client.is_some() || sink.stdio.is_some() {
             // The live view also knows the user's current scroll position.
             return Ok(Route::Renderer);
         }
         let pane: PaneId = serde_json::from_value(q["pane"].clone())?;
+        if matches!(q["verb"].as_str(), Some("pane_close" | "surface_close")) {
+            drop(sink);
+            let surface = if q["verb"] == "surface_close" {
+                Some(serde_json::from_value(q["surface"].clone())?)
+            } else {
+                None
+            };
+            self.state.cli_close(pane, surface, None)?;
+            self.publish()?;
+            return Ok(Route::Closed);
+        }
         let space = &self.state.spaces[self.state.pane(pane)?];
         let (&id, session) = space
             .root
@@ -94,6 +106,7 @@ pub async fn dispatch(events: &Events, packet: Value, idle: Duration) -> Option<
         daemon::send(events, Event::Terminal { packet, reply }).await?;
         match rx.await?? {
             Route::Renderer => Ok::<_, anyhow::Error>(None),
+            Route::Closed => Ok(Some(json!({"ok":null}))),
             Route::Write(done) => {
                 done.await??;
                 Ok(Some(json!({"ok":null})))
