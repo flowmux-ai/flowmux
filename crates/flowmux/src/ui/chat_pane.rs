@@ -4558,6 +4558,82 @@ mod tests {
     use super::*;
 
     #[gtk::test]
+    async fn reattachment_preserves_the_draft_and_orders_work_before_a_permission_request() {
+        use std::time::Duration;
+        adw::init().unwrap();
+        let chat = ChatPane::new(
+            PaneId::new(),
+            SurfaceId::new(),
+            "Codex",
+            std::env::temp_dir(),
+            &PaneCallbacks::noop_for_test(),
+        );
+        chat.ui.loading_history.set(false);
+        chat.ui.ready.set(true);
+        let (input, _requests) = async_channel::unbounded();
+        let (send, events) = async_channel::unbounded();
+        chat.ui.listen(input, events);
+        chat.ui.set_draft("아직 보내지 않은 초안");
+        let records = (0..40)
+            .map(|i| chat_history::Record::Begin {
+                prompt: format!("request {i}"),
+                images: Vec::new(),
+                steer: false,
+                at: None,
+                own: false,
+            })
+            .collect();
+        send.try_send(Event::Attached {
+            records,
+            skipped: 5,
+            skipped_completed: 5,
+            skipped_spent: Default::default(),
+            busy: true,
+            elapsed: Some(2),
+            native_id: None,
+            settings: Settings::default(),
+        })
+        .unwrap();
+        // Cross the event batch limit. The permission must refer to the restored turn.
+        for i in 0..130 {
+            let work = runtime::Work {
+                id: "run".into(),
+                title: format!("Command {i}"),
+                running: true,
+                ..Default::default()
+            };
+            send.try_send(if i == 0 {
+                Event::Work(work)
+            } else {
+                Event::Output(work)
+            })
+            .unwrap();
+        }
+        send.try_send(Event::Prompt(runtime::Prompt {
+            id: "wait".into(),
+            title: "Allow?".into(),
+            choices: vec!["Allow".into(), "Deny".into()],
+            ..Default::default()
+        }))
+        .unwrap();
+        glib::future_with_timeout(Duration::from_secs(5), async {
+            while chat.control_state() != "waiting_input" {
+                glib::timeout_future(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let transcript = &chat.ui.transcript;
+        assert_eq!(transcript.turn_count(), 45);
+        assert_eq!(transcript.prompt_of(44).unwrap().text, "request 39");
+        assert_eq!(transcript.running_agents()[0].title, "Command 129");
+        assert_eq!(transcript.waiting()[0].0, "wait");
+        assert!(chat.ui.dock.waiting.is_visible());
+        assert_eq!(chat.ui.draft(), "아직 보내지 않은 초안");
+        assert_eq!(chat.queued(), 0);
+    }
+
+    #[gtk::test]
     fn chat_reports_working_input_and_finished_activity() {
         adw::init().unwrap();
         let pane = PaneId::new();
