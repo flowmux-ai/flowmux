@@ -97,6 +97,7 @@ function focusDirection(document, w, p, direction) {
 function Desktop() {
   const [options, setOptions] = useState({})
   const [layout, setLayout] = useState(null)
+  const [pageDialogs, setPageDialogs] = useState({})
   const [suspended, suspend] = useState(false)
   const [request, setRequest] = useState(null)
   const [signals, setSignals] = useState({})
@@ -145,6 +146,15 @@ function Desktop() {
         return
       }
       if (event.notice) return notice(event.notice, event.message)
+      if (event.browser && event.pageDialog !== undefined) {
+        setPageDialogs((old) => {
+          const next = { ...old }
+          if (event.pageDialog) next[event.browser] = event.pageDialog
+          else delete next[event.browser]
+          return next
+        })
+        return
+      }
       if (event.chat || event.browser) {
         viewEvent(event)
         if (event.approval !== undefined) {
@@ -205,6 +215,11 @@ function Desktop() {
             sources.set(t.id, { workspace: w.id, source: w.name + ' / ' + t.title, title: t.title })
       const ids = new Set(sources.keys())
       pruneViews(ids)
+      setPageDialogs((old) =>
+        Object.keys(old).some((id) => !ids.has(id))
+          ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
+          : old,
+      )
       setSignals((old) =>
         Object.keys(old).some((id) => !ids.has(id))
           ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
@@ -233,6 +248,7 @@ function Desktop() {
         <App
           options={options}
           layout={view}
+          pageDialogs={pageDialogs}
           suspended={suspended}
           views={views}
           total={layout.spaces.length}
@@ -250,6 +266,7 @@ function Desktop() {
   })
 }
 function App({
+  pageDialogs,
   options,
   layout,
   views,
@@ -309,7 +326,7 @@ function App({
     )
     root.style.setProperty('--map-alpha', (options.terminal_minimap_opacity ?? 50) / 100)
   }, [options, document])
-  const [popup, setPopup] = useState(null)
+  const [overlay, setPopup] = useState(null)
   const menuFocus = React.useRef(null)
   const [toast, setToast] = useState('')
   useEffect(() => {
@@ -327,6 +344,41 @@ function App({
     p = panes.find((x) => x.id === w?.focus),
     tab = p && activeTab(p)
   const windowTitle = tab?.title?.trim() ? 'flowmux - ' + tab.title.trim() : 'Flowmux'
+  // A hidden tab must never cover another workspace. Keep this dialog
+  // queued while another popup, review, or application close sheet is open.
+  const dialogTab =
+    !overlay &&
+    !suspended &&
+    !overview &&
+    panes.find(
+      (n) =>
+        (!zoom || n.id === zoom) && review !== n.content.active && pageDialogs[n.content.active],
+    )?.content.active
+  const page = pageDialogs[dialogTab]
+  const pagePopup = React.useMemo(() => {
+    if (!page) return null
+    const respond = (op, text) =>
+      window.flowmux
+        .service({
+          op: 'browser',
+          window: key,
+          id: dialogTab,
+          action: 'answerDialog',
+          answer: { op, id: page.id, text },
+        })
+        .catch((e) => setToast(e.message))
+    return {
+      kind: 'page-dialog',
+      title: page.heading,
+      body: page.message,
+      value: page.kind === 'prompt' ? page.default_text : undefined,
+      primary: page.kind !== 'prompt',
+      alert: page.kind === 'alert',
+      accept: (text) => respond('accept', text),
+      cancel: () => respond('dismiss'),
+    }
+  }, [page, dialogTab, key])
+  const popup = overlay || pagePopup
   const recentPanes = React.useRef([])
   useLayoutEffect(() => {
     if (!p) return
@@ -1025,10 +1077,11 @@ function App({
       )}
       {popup && (
         <Popup
-          key={popup.kind}
+          key={page?.id ?? popup.kind}
           model={popup}
           close={() => setPopup(null)}
           onCancel={() => {
+            if (pagePopup) return pagePopup.cancel()
             menuFocus.current = popup.previousFocus
             setPopup(null)
           }}

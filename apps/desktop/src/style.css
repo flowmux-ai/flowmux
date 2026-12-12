@@ -538,6 +538,15 @@ dialog p {
   margin: 8px 0 18px;
   overflow-wrap: anywhere;
 }
+dialog.page-dialog h2 {
+  overflow-wrap: anywhere;
+}
+dialog.page-dialog p {
+  white-space: pre-wrap;
+  max-height: 40vh;
+  overflow: auto;
+  user-select: text;
+}
 dialog form input {
   display: block;
   margin: 14px auto;
