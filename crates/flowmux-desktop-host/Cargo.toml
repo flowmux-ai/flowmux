@@ -12,6 +12,9 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+tokio.workspace = true
+sha2.workspace = true
+hmac = "0.12"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

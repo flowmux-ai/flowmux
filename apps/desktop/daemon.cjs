@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The profile's Electron single-instance lock serializes initial startup.
+// Only the PTY host receives the key. Its child shells inherit the CLI
+// endpoint, never the authenticated control channel or the profile key.
+const fs = require('node:fs'),
+  path = require('node:path'),
+  os = require('node:os')
+const { createHmac, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto')
+const net = require('node:net')
+const { decode, launch } = require('./transport.cjs')
+const windows = process.platform === 'win32'
+function alive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return e.code !== 'ESRCH'
+  }
+}
+function addresses(id) {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id))
+    throw Error('Invalid session marker')
+  if (windows)
+    return { endpoint: '\\\\.\\pipe\\flowmux-pty-' + id, control: '\\\\.\\pipe\\flowmux-' + id }
+  const dir = path.join(os.tmpdir(), 'flowmux-' + id)
+  return { dir, endpoint: path.join(dir, 'host'), control: path.join(dir, 'cli') }
+}
+function privateDirectory(dir) {
+  const s = fs.lstatSync(dir)
+  if (!s.isDirectory() || s.uid !== process.getuid() || (s.mode & 0o077) !== 0)
+    throw Error('Unsafe socket directory')
+}
+function clearSocket(name) {
+  const s = fs.lstatSync(name, { throwIfNoEntry: false })
+  if (s?.isSocket() && s.uid === process.getuid()) fs.unlinkSync(name)
+}
+function cleanup(record) {
+  if (!record || windows) return
+  const { dir, endpoint, control } = addresses(record.id)
+  if (!fs.existsSync(dir)) return
+  privateDirectory(dir)
+  clearSocket(endpoint)
+  clearSocket(control)
+  try {
+    fs.rmdirSync(dir)
+  } catch {}
+}
+function profileHost(profile) {
+  const marker = path.join(profile, 'desktop-host.json')
+  let record
+  if (fs.existsSync(marker)) {
+    record = JSON.parse(fs.readFileSync(marker, 'utf8'))
+    if (!alive(record.pid)) {
+      cleanup(record)
+      record = null
+    }
+  }
+  const resume = !!record
+  if (!record) record = { id: randomUUID(), key: randomBytes(32).toString('hex') }
+  const { dir, endpoint, control } = addresses(record.id)
+  if (!/^[a-f0-9]{64}$/.test(record.key)) throw Error('Invalid session key')
+  if (!windows) {
+    if (!resume) fs.mkdirSync(dir, { mode: 0o700 })
+    privateDirectory(dir)
+    clearSocket(control)
+  }
+  function connect(cwd, onMessage, onExit, env) {
+    let finished = false,
+      ready = false,
+      closing = false,
+      channel,
+      timer
+    const waitForExit = async () => {
+      for (let i = 0; i < 100 && alive(record.pid); i++)
+        await new Promise((resolve) => setTimeout(resolve, 30))
+      if (alive(record.pid)) return
+      try {
+        if (JSON.parse(fs.readFileSync(marker, 'utf8')).id !== record.id) return
+        cleanup(record)
+        fs.unlinkSync(marker)
+      } catch (e) {
+        if (e.code !== 'ENOENT') console.warn('Cannot retire session marker:', e.message)
+      }
+    }
+    let stopped
+    const pending = []
+    const deadline = Date.now() + 10000
+    const consume = decode(onMessage)
+    function finish(error) {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      channel?.destroy()
+      if (error && !closing) onMessage({ error: error.message })
+      onExit(error ? 1 : 0)
+    }
+    if (!resume) {
+      const child = launch(
+        cwd,
+        {
+          ...env,
+          FLOWMUX_DESKTOP_SOCKET: control,
+          FLOWMUX_DESKTOP_ENDPOINT: endpoint,
+          FLOWMUX_DESKTOP_SECRET: record.key,
+        },
+        true,
+      )
+      child.on('error', finish)
+      child.once('exit', (code) => {
+        if (!ready && !finished)
+          finish(Error('Terminal daemon exited during startup (' + code + ')'))
+      })
+      child.unref()
+      if (!child.pid) throw Error('Failed to start terminal daemon')
+      record.pid = child.pid
+      const tmp = marker + '.' + record.id
+      fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600, flag: 'wx' })
+      fs.renameSync(tmp, marker)
+    }
+    function attempt() {
+      if (finished) return
+      if (Date.now() > deadline)
+        return finish(
+          Error('Cannot reconnect to the running Flowmux host. The session was preserved.'),
+        )
+      const socket = (channel = net.connect(endpoint))
+      const challenge = randomBytes(32)
+      let proof = Buffer.alloc(0),
+        error
+      socket.setTimeout(4500, () => socket.destroy(Error('Terminal daemon handshake timed out')))
+      socket.on('connect', () => socket.write(challenge))
+      socket.on('error', (e) => {
+        error = e
+      })
+      socket.on('close', () => {
+        if (finished) return
+        if (
+          !ready &&
+          ['ENOENT', 'ECONNREFUSED', 'EBUSY', 'EPIPE', 'ECONNRESET'].includes(error?.code) &&
+          alive(record.pid)
+        ) {
+          timer = setTimeout(attempt, 70)
+        } else finish(error || (!ready ? Error('No terminal host response') : null))
+      })
+      socket.on('data', (chunk) => {
+        try {
+          if (ready) return consume(chunk)
+          proof = Buffer.concat([proof, chunk])
+          if (proof.length < 48) return
+          const sign = (role) =>
+            createHmac('sha256', record.key)
+              .update(role)
+              .update(challenge)
+              .update(proof.subarray(0, 16))
+              .digest()
+          if (!timingSafeEqual(sign('host'), proof.subarray(16, 48)))
+            throw Error('Unexpected terminal host identity')
+          socket.setTimeout(0)
+          socket.write(sign('desktop'))
+          ready = true
+          if (resume)
+            socket.write(
+              JSON.stringify({ op: 'shell', path: env.FLOWMUX_DESKTOP_SHELL || null }) + '\n',
+            )
+          for (const line of pending) socket.write(line)
+          pending.length = 0
+          if (closing) socket.end('{"op":"shutdown"}\n')
+          if (proof.length > 48) consume(proof.subarray(48))
+        } catch (e) {
+          finish(e)
+        }
+      })
+    }
+    attempt()
+    return {
+      pid: record.pid,
+      send(msg) {
+        if (finished || closing) return
+        const line = JSON.stringify(msg) + '\n'
+        if (ready) channel.write(line)
+        else if (pending.length < 128) pending.push(line)
+      },
+      close() {
+        if (!finished && !closing) {
+          closing = true
+          if (ready) channel.end('{"op":"shutdown"}\n')
+        }
+        return (stopped ??= waitForExit())
+      },
+      detach() {
+        if (!finished) {
+          finished = true
+          clearTimeout(timer)
+          channel?.destroy()
+        }
+      },
+    }
+  }
+  return { control, connect, resume }
+}
+module.exports = { profileHost }

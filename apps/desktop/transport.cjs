@@ -15,23 +15,39 @@ function binary() {
 // Length-prefix framing preserves arbitrary UTF-8 and VT sequences. Large data
 // frames are never decoded into JSON or retained in the React state.
 function decode(onMessage) {
-  let pending = Buffer.alloc(0)
+  const header = Buffer.alloc(4)
+  let target = header,
+    used = 0
   return (chunk) => {
-    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk
-    while (pending.length >= 4) {
-      const size = pending.readUInt32LE(0)
-      if (!size || size > 16 * 1024 * 1024) throw Error('Invalid host frame')
-      if (pending.length < size + 4) return
-      const frame = pending.subarray(4, size + 4)
-      pending = pending.subarray(size + 4)
+    let offset = 0
+    while (offset < chunk.length) {
+      const n = Math.min(target.length - used, chunk.length - offset)
+      chunk.copy(target, used, offset, offset + n)
+      used += n
+      offset += n
+      if (used < target.length) return
+      used = 0
+      if (target === header) {
+        const size = header.readUInt32LE(0)
+        if (!size || size > 16 * 1024 * 1024) throw Error('Invalid host frame')
+        // A history frame can span dozens of socket reads. Allocate only once.
+        target = Buffer.allocUnsafeSlow(size)
+        continue
+      }
+      const frame = target
+      target = header
       if (frame[0] === 74) onMessage(JSON.parse(frame.toString('utf8', 1)))
-      else if (frame[0] === 68 && frame.length >= 37)
-        onMessage({ id: frame.toString('ascii', 1, 37), bytes: new Uint8Array(frame.subarray(37)) })
+      else if ((frame[0] === 68 || frame[0] === 82) && frame.length >= 37)
+        onMessage({
+          id: frame.toString('ascii', 1, 37),
+          bytes: new Uint8Array(frame.buffer, frame.byteOffset + 37, frame.length - 37),
+          replay: frame[0] === 82,
+        })
       else throw Error('Unknown host frame')
     }
   }
 }
-function connect(cwd, onMessage, onExit, env = process.env) {
+function launch(cwd, env, detached = false) {
   const file = binary()
   if (!file) throw Error('Build flowmux-desktop-host first. See apps/desktop/README.md.')
   const cli = join(__dirname, 'bin', 'cli')
@@ -39,7 +55,16 @@ function connect(cwd, onMessage, onExit, env = process.env) {
     const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'Path'
     env = { ...env, [key]: [cli, env[key]].filter(Boolean).join(';') }
   }
-  const child = spawn(file, [], { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
+  return spawn(file, [], {
+    cwd,
+    env,
+    detached,
+    windowsHide: true,
+    stdio: detached ? 'ignore' : ['pipe', 'pipe', 'inherit'],
+  })
+}
+function connect(cwd, onMessage, onExit, env = process.env) {
+  const child = launch(cwd, env)
   const consume = decode(onMessage)
   child.stdout.on('data', (b) => {
     try {
@@ -64,4 +89,4 @@ function connect(cwd, onMessage, onExit, env = process.env) {
     },
   }
 }
-module.exports = { connect, decode }
+module.exports = { connect, decode, launch }
