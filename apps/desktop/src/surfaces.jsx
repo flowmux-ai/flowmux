@@ -32,11 +32,13 @@ export function viewEvent(event) {
     if (event.preferences) Object.assign(c, event.preferences)
     if (event.draft !== undefined) c.draft = event.draft
     if (event.model) c.currentModel = event.model
+    if (event.approval !== undefined) c.approval = event.approval
     if (event.delta) c.partial = (c.partial || '') + event.delta
     if (event.activity) c.activity = event.activity
     if (event.text || event.error) c.partial = ''
     if (event.status) {
       c.status = event.status
+      if (c.status !== 'working') c.approval = null
       c.activity = event.activity || ''
       if (c.status === 'idle') c.partial = ''
       if (c.status === 'done' && c.queue.length)
@@ -126,6 +128,36 @@ const Message = React.memo(function Message({ message: m }) {
     </div>
   )
 })
+function Approval({ id, request }) {
+  const [pending, setPending] = useState(false)
+  const [error, fail] = useState('')
+  async function answer(label) {
+    if (pending) return
+    setPending(true)
+    try {
+      await service({ op: 'answerChat', id, key: request.key, label })
+    } catch (e) {
+      fail(e.message)
+      setPending(false)
+    }
+  }
+  return (
+    <section className="chat-approval" aria-label={request.title}>
+      <strong role="status">{request.title}</strong>
+      <pre dir="ltr" tabIndex={0}>
+        {request.detail}
+      </pre>
+      {error && <div className="warning">{error}</div>}
+      <div className="row">
+        {request.labels.map((label) => (
+          <button key={label} disabled={pending} onClick={() => answer(label)}>
+            {label}
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
 export function Chat({ tab, ui }) {
   const { id, kind } = tab
   useView(id)
@@ -369,7 +401,9 @@ export function Chat({ tab, ui }) {
             : c.loading
               ? 'Loading history…'
               : busy
-                ? 'Working…'
+                ? c.approval
+                  ? 'Waiting for approval'
+                  : 'Working…'
                 : c.status === 'blocked'
                   ? 'Error'
                   : c.sessionId
@@ -434,7 +468,8 @@ export function Chat({ tab, ui }) {
         ))}
         {c.partial && <div className="reply">{c.partial}</div>}
       </div>
-      {c.activity && (
+      {c.approval && <Approval key={c.approval.key} id={id} request={c.approval} />}
+      {!c.approval && c.activity && (
         <div className="chat-activity" title={c.activity}>
           {c.activity}
         </div>

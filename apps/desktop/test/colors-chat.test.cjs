@@ -28,15 +28,9 @@ test('Provider flags keep model, effort, session and images separate from stdin'
     effort: 'high',
     files: ['a b.png'],
   })
-  assert.ok(
-    args.includes('resume') &&
-      args.includes('id') &&
-      args.includes('model_reasoning_effort="high"') &&
-      args.includes('a b.png'),
-  )
+  assert.deepEqual(args, ['app-server'])
   assert.throws(() => argumentsFor('codex', null, { model: '--bad' }))
   assert.throws(() => argumentsFor('claude', '-option'))
-  assert.ok(argumentsFor('codex', 'id', { plan: true }).includes('sandbox_mode="read-only"'))
   assert.ok(argumentsFor('claude', null, { plan: true }).includes('plan'))
   const parentId = 'aaaaaaaa-aaaa-4444-8888-dddddddddddd'
   const child = require('../fork.cjs').fork({ provider: 'claude', sessionId: parentId })
@@ -51,49 +45,41 @@ test('Provider flags keep model, effort, session and images separate from stdin'
   assert.throws(() => argumentsFor('claude', parentId, { forkFrom: parentId }))
   assert.throws(() => require('../fork.cjs').fork(child))
 })
-for (const provider of ['codex', 'claude'])
-  test(provider + ' CLI transport, session, usage and completed turn', async () => {
-    const events = []
-    const input = '한글 테스트'
-    const lines =
-      provider === 'codex'
-        ? [
-            { type: 'thread.started', thread_id: 'flow-test' },
-            { type: 'item.started', item: { type: 'command_execution', command: 'git status' } },
-            { type: 'item.completed', item: { type: 'agent_message', text: '안녕' } },
-            { type: 'turn.completed', usage: { input_tokens: 3 } },
-          ]
-        : [
-            { type: 'system', subtype: 'init', session_id: 'flow-test' },
-            { type: 'stream_event', event: { delta: { type: 'text_delta', text: '안' } } },
-            { type: 'result', session_id: 'flow-test', result: '안녕', usage: { input_tokens: 3 } },
-          ]
-    const start = (name, args) => {
-      assert.equal(name, provider)
-      assert.ok(!args.includes(input))
-      return spawn(
-        process.execPath,
-        [
-          '-e',
-          "const text=require('fs').readFileSync(0,'utf8'); if(text!==" +
-            JSON.stringify(input) +
-            ')process.exit(1); for(const line of ' +
-            JSON.stringify(lines) +
-            ')console.log(JSON.stringify(line))',
-        ],
-        { windowsHide: true },
-      )
-    }
-    const end = Promise.withResolvers()
-    const worker = chat((e) => {
-      events.push(e)
-      if (e.status === 'done' || e.status === 'blocked') end.resolve(e)
-    }, start)
-    worker.start('tab', provider, process.cwd(), input)
-    const result = await end.promise
-    assert.equal(result.status, 'done')
-    assert.deepEqual(events.find((e) => e.turn).turn, { prompt: input, answer: '안녕' })
-    assert.ok(events.some((e) => e.sessionId === 'flow-test'))
-    assert.ok(events.some((e) => e.usage?.input_tokens === 3))
-    assert.ok(events.some((e) => e.delta || e.activity))
-  })
+test('Claude CLI transport, session, usage and completed turn', async () => {
+  const provider = 'claude'
+  const events = []
+  const input = '한글 테스트'
+  const lines = [
+    { type: 'system', subtype: 'init', session_id: 'flow-test' },
+    { type: 'stream_event', event: { delta: { type: 'text_delta', text: '안' } } },
+    { type: 'result', session_id: 'flow-test', result: '안녕', usage: { input_tokens: 3 } },
+  ]
+  const start = (name, args) => {
+    assert.equal(name, provider)
+    assert.ok(!args.includes(input))
+    return spawn(
+      process.execPath,
+      [
+        '-e',
+        "const text=require('fs').readFileSync(0,'utf8'); if(text!==" +
+          JSON.stringify(input) +
+          ')process.exit(1); for(const line of ' +
+          JSON.stringify(lines) +
+          ')console.log(JSON.stringify(line))',
+      ],
+      { windowsHide: true },
+    )
+  }
+  const end = Promise.withResolvers()
+  const worker = chat((e) => {
+    events.push(e)
+    if (e.status === 'done' || e.status === 'blocked') end.resolve(e)
+  }, start)
+  worker.start('tab', provider, process.cwd(), input)
+  const result = await end.promise
+  assert.equal(result.status, 'done')
+  assert.deepEqual(events.find((e) => e.turn).turn, { prompt: input, answer: '안녕' })
+  assert.ok(events.some((e) => e.sessionId === 'flow-test'))
+  assert.ok(events.some((e) => e.usage?.input_tokens === 3))
+  assert.ok(events.some((e) => e.delta || e.activity))
+})

@@ -3,26 +3,8 @@
 const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
 function parse(provider, event) {
-  if (provider === 'codex') {
-    if (event.type === 'thread.started') return { sessionId: event.thread_id }
-    if (event.type === 'item.completed' && event.item?.type === 'agent_message')
-      return { text: event.item.text }
-    if (event.type === 'item.started' && event.item?.type !== 'agent_message') {
-      const item = event.item
-      const action =
-        item?.type === 'command_execution'
-          ? item.command
-          : item?.type === 'mcp_tool_call'
-            ? item.tool
-            : item?.type === 'file_change'
-              ? 'Editing files'
-              : null
-      if (action) return { activity: String(action).slice(0, 400) }
-    }
-    if (event.type === 'error') return { error: event.message || 'Provider error' }
-    if (event.type === 'turn.completed') return { usage: event.usage }
-    if (event.type === 'turn.failed') return { error: event.error?.message || 'Turn failed' }
-  } else if (event.type === 'system' && event.subtype === 'init') {
+  if (provider !== 'claude') return null
+  if (event.type === 'system' && event.subtype === 'init') {
     return { sessionId: event.session_id, model: event.model }
   } else if (event.type === 'stream_event') {
     const e = event.event
@@ -37,13 +19,10 @@ function parse(provider, event) {
   }
   return null
 }
-function argumentsFor(provider, resume, { model, effort, files = [], plan, forkFrom } = {}) {
+function argumentsFor(provider, resume, { model, effort, plan, forkFrom } = {}) {
   if (resume && !/^[a-zA-Z0-9_][\w-]{0,127}$/.test(resume)) throw Error('Invalid session')
   const flags = []
-  if (plan) {
-    if (provider === 'claude') flags.push('--permission-mode', 'plan')
-    else flags.push('-c', 'sandbox_mode="read-only"')
-  }
+  if (plan && provider === 'claude') flags.push('--permission-mode', 'plan')
   if (forkFrom) {
     const { uuid } = require('./fork.cjs')
     if (provider !== 'claude' || !uuid.test(forkFrom) || !uuid.test(resume) || resume === forkFrom)
@@ -56,8 +35,7 @@ function argumentsFor(provider, resume, { model, effort, files = [], plan, forkF
   }
   if (effort) {
     if (!['low', 'medium', 'high', 'xhigh'].includes(effort)) throw Error('Invalid effort')
-    if (provider === 'codex') flags.push('-c', 'model_reasoning_effort="' + effort + '"')
-    else flags.push('--effort', effort)
+    flags.push('--effort', effort)
   }
   if (provider === 'claude')
     return [
@@ -69,19 +47,7 @@ function argumentsFor(provider, resume, { model, effort, files = [], plan, forkF
       ...flags,
       ...(resume && !forkFrom ? ['--resume', resume] : []),
     ]
-  const images = files
-    .filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f))
-    .flatMap((f) => ['--image', f])
-  return [
-    'exec',
-    ...(resume ? ['resume'] : []),
-    '--json',
-    ...flags,
-    ...(resume ? [resume] : []),
-    ...images,
-    '--',
-    '-',
-  ]
+  return ['app-server']
 }
 function chat(post, spawnChild = spawn) {
   const running = new Map()
@@ -99,9 +65,16 @@ function chat(post, spawnChild = spawn) {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    let rpc,
+      completed = false
     running.set(id, {
       child,
+      answer(key, label) {
+        if (stopped || !rpc) throw Error('No pending request')
+        rpc.answer(key, label)
+      },
       cancel() {
+        rpc?.dispose()
         stopped = true
         child.kill()
       },
@@ -114,24 +87,19 @@ function chat(post, spawnChild = spawn) {
       total = 0,
       reply = false
     const update = (data) => post({ chat: id, ...data })
-    function receive(line) {
-      try {
-        const msg = parse(provider, JSON.parse(line))
-        if (msg?.sessionId) sessionId = msg.sessionId
-        if (msg?.delta) partial += msg.delta
-        if (msg?.text) {
-          reply = true
-          transcript.push(msg.text)
-          partial = ''
-        }
-        if (msg?.error) {
-          error = msg.error
-          return
-        }
-        if (msg) update(msg)
-      } catch {
-        /* CLI diagnostics are not a chat message. */
+    function receive(msg) {
+      if (msg?.sessionId) sessionId = msg.sessionId
+      if (msg?.delta) partial += msg.delta
+      if (msg?.text) {
+        reply = true
+        transcript.push(msg.text)
+        partial = ''
       }
+      if (msg?.error) {
+        error = msg.error
+        return
+      }
+      if (msg) update(msg)
     }
     update({ status: 'working', name: provider })
     child.on('error', (e) => {
@@ -143,11 +111,26 @@ function chat(post, spawnChild = spawn) {
     })
     child.stdout.on('data', (b) => {
       total += b.length
-      if (total > 8 * 1024 * 1024) child.kill()
+      if (total > 8 * 1024 * 1024) {
+        error = 'Chat response too large'
+        child.kill()
+      }
     })
-    createInterface({ input: child.stdout }).on('line', receive)
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      if (stopped || !running.has(id) || total > 8 * 1024 * 1024) return
+      let event
+      try {
+        event = JSON.parse(line)
+      } catch {
+        return
+      }
+      if (rpc) rpc.receive(event)
+      else receive(parse(provider, event))
+    })
     child.on('close', (code) => {
+      rpc?.dispose()
       if (running.get(id)?.child !== child) return
+      if (rpc) code = completed ? 0 : 1
       running.delete(id)
       if (stopped) {
         update({ name: provider, status: 'idle', activity: 'Stopped' })
@@ -174,23 +157,41 @@ function chat(post, spawnChild = spawn) {
         ? 'Plan only. Investigate the request and present a concrete plan. Do not change files.\n\n' +
           prompt
         : prompt
-    child.stdin.end(
-      refs.length
-        ? input + '\n\nAttached local files:\n' + refs.map((f) => JSON.stringify(f)).join('\n')
-        : input,
-    )
+    const body = refs.length
+      ? input + '\n\nAttached local files:\n' + refs.map((f) => JSON.stringify(f)).join('\n')
+      : input
+    if (provider === 'codex') {
+      rpc = require('./codex.cjs').codex(
+        child,
+        { cwd, resume, settings, input: body },
+        receive,
+        (reason) => {
+          if (reason) error = reason
+          else completed = true
+          child.stdin.end()
+          const kill = setTimeout(() => child.kill(), 2000)
+          kill.unref()
+          child.once('close', () => clearTimeout(kill))
+        },
+      )
+    } else child.stdin.end(body)
   }
   return {
     start,
     busy: (id) => running.has(id),
+    answer(id, key, label) {
+      const turn = running.get(id)
+      if (!turn) throw Error('No pending request')
+      turn.answer(key, label)
+    },
     stop(id) {
       running.get(id)?.cancel()
     },
     prune(ids) {
-      for (const [id, { child }] of running)
+      for (const [id, turn] of running)
         if (!ids.has(id)) {
           running.delete(id)
-          child.kill()
+          turn.cancel()
         }
     },
   }
