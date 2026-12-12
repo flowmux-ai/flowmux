@@ -41,6 +41,30 @@ const RAIL_MIN_WIDTH: i32 = 512;
 const TEXT_LIMIT: usize = 192 * 1024;
 const TRUNCATED: &str = "\n… (truncated)";
 
+// All GTK windows share one input queue. Only pace intermediate renders, never
+// delay the events themselves, the final flush, or a newly mapped tab.
+thread_local! {
+    static LAST_INPUT: Cell<Option<Instant>> = const { Cell::new(None) };
+    static LAST_RENDER: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+pub(super) fn note_input() {
+    LAST_INPUT.set(Some(Instant::now()));
+}
+
+fn defer_render(
+    input_age: Duration,
+    render_age: Duration,
+    pending: Duration,
+    active: bool,
+) -> bool {
+    let limit = if active { 320 } else { 576 };
+    (input_age < Duration::from_millis(160) && pending < Duration::from_millis(limit))
+        || (input_age < Duration::from_millis(640)
+            && render_age < Duration::from_millis(48)
+            && pending < Duration::from_millis(limit + 160))
+}
+
 pub(super) struct Transcript {
     pub root: gtk::Box,
     pub outline: gtk::MenuButton,
@@ -1682,18 +1706,43 @@ impl Transcript {
         }
         let weak = Rc::downgrade(&self.view);
         let find = Rc::downgrade(&self.find);
-        glib::timeout_add_local_once(Duration::from_millis(32), move || {
-            if let Some(view) = weak.upgrade() {
+        let scheduled = Instant::now();
+        glib::timeout_add_local(Duration::from_millis(32), move || {
+            let Some(view) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            // A chat in a hidden tab keeps its text for when the tab shows again.
+            let root = view.history.root();
+            if root.is_some() && !view.history.is_mapped() {
                 view.text_flush_scheduled.set(false);
-                // A chat in a hidden tab keeps its text for when the tab shows again.
-                if view.history.root().is_some() && !view.history.is_mapped() {
-                    return;
-                }
-                view.flush_live();
+                return glib::ControlFlow::Break;
             }
+            if let Some(input) = LAST_INPUT
+                .get()
+                .filter(|at| at.elapsed() < Duration::from_millis(640))
+            {
+                let large = view.turns.borrow().last().is_some_and(|turn| {
+                    turn.rows.values().any(|row| {
+                        matches!(row, Row::Text(text) if text.dirty && text.text.len() >= 4096)
+                    })
+                });
+                if large {
+                    let active = root
+                        .and_downcast::<gtk::Window>()
+                        .is_some_and(|window| window.is_active());
+                    let age = LAST_RENDER.get().map_or(Duration::MAX, |at| at.elapsed());
+                    if defer_render(input.elapsed(), age, scheduled.elapsed(), active) {
+                        return glib::ControlFlow::Continue;
+                    }
+                    LAST_RENDER.set(Some(Instant::now()));
+                }
+            }
+            view.text_flush_scheduled.set(false);
+            view.flush_live();
             if let Some(find) = find.upgrade() {
                 find.refresh_later();
             }
+            glib::ControlFlow::Break
         });
     }
 
@@ -3777,6 +3826,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn typing_paces_large_updates_across_windows_but_never_starves_them() {
+        let ms = Duration::from_millis;
+        assert!(!defer_render(ms(180), ms(90), ms(32), true));
+        assert!(defer_render(ms(20), ms(90), ms(32), true));
+        assert!(!defer_render(ms(20), ms(90), ms(320), true));
+        assert!(defer_render(ms(20), ms(90), ms(320), false));
+        assert!(defer_render(ms(180), ms(5), ms(320), false));
+        assert!(!defer_render(ms(20), ms(5), ms(750), false));
+    }
+
+    #[test]
     fn older_hosts_permission_choices_can_have_different_labels_and_order() {
         let mut prompt = Prompt {
             id: "request".into(),
@@ -4187,6 +4247,13 @@ mod tests {
         stack.set_visible_child_name("chat");
         settle(200);
         assert!(shows(history, "Hidden words"));
+        // A pending render during typing must not hold back the completed answer.
+        note_input();
+        transcript.text("a".into(), TextKind::Answer, " long".repeat(900), true);
+        transcript.flush_text();
+        transcript.text("a".into(), TextKind::Answer, " final words".into(), true);
+        transcript.finish("Completed", None, 1);
+        assert!(shows(history, "final words"));
         window.destroy();
     }
 

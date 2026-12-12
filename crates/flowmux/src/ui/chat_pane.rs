@@ -1285,6 +1285,7 @@ impl ChatPane {
             let ime_enter = ime_enter.clone();
             let weak = Rc::downgrade(&ui);
             move |_, text| {
+                transcript::note_input();
                 preedit.set(!text.is_empty());
                 if text.is_empty() {
                     if let Some(before) = ime_enter.borrow_mut().take() {
@@ -1312,6 +1313,7 @@ impl ChatPane {
         let weak = Rc::downgrade(&ui);
         keys.connect_key_pressed(move |keys, key, _, modifiers| {
             use gtk::gdk::{Key, ModifierType as Mod};
+            transcript::note_input();
             ime_enter.borrow_mut().take();
             if let Some(ui) = weak.upgrade().filter(|ui| {
                 !preedit.get()
