@@ -102,7 +102,21 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             .as_u64()
             .ok_or_else(|| anyhow!("No request identifier"))?;
         let verb = packet["verb"].as_str().unwrap_or_default();
-        if matches!(
+        let browser = verb.starts_with("browser_");
+        let local = if matches!(verb, "pane_read_screen" | "pane_send_keys") {
+            #[cfg(windows)]
+            if packet["token"].as_str()
+                != Some(std::env::var("FLOWMUX_DESKTOP_CLI_TOKEN")?.as_str())
+            {
+                Some(
+                    json!({"error":{"code":"invalid_argument","message":"Run inside a Flowmux terminal"}}),
+                )
+            } else {
+                offline::dispatch(&events, packet, idle).await
+            }
+            #[cfg(unix)]
+            offline::dispatch(&events, packet, idle).await
+        } else if matches!(
             verb,
             "agent_surface_current"
                 | "agent_surface_resolve"
@@ -137,7 +151,11 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 },
             )
             .await?;
-            let mut value = timeout(idle, rx).await??;
+            Some(timeout(idle, rx).await??)
+        } else {
+            None
+        };
+        if let Some(mut value) = local {
             value["kind"] = json!("response");
             value["id"] = json!(id);
             timeout(
@@ -153,7 +171,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             timeout(idle, bridge.write_all(line.as_bytes())).await??;
             let mut output = tokio::io::BufReader::new(bridge.take(4 * 1024 * 1024));
             let mut response = Vec::new();
-            let deadline = if verb.starts_with("browser_") {
+            let deadline = if browser {
                 Duration::from_secs(125)
             } else {
                 idle
