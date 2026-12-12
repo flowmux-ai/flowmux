@@ -84,7 +84,7 @@ export function Popup({ model, close, children }) {
   )
   const selected = rows[index]?.[1] ? index : rows.findIndex((row) => row[1])
   const menu = model.kind === 'menu'
-  const anchored = menu || model.kind === 'notifications' || model.kind === 'bookmarks'
+  const anchored = menu || ['notifications', 'bookmarks', 'downloads'].includes(model.kind)
   const palette = model.kind === 'palette'
   const back = () => {
     setIndex(sub.index)
@@ -182,11 +182,13 @@ export function Popup({ model, close, children }) {
       ref={ref}
       aria-label={
         model.title ||
-        (model.kind === 'bookmarks'
-          ? 'Bookmarks'
-          : model.kind === 'notifications'
-            ? 'Notifications'
-            : 'Menu')
+        (model.kind === 'downloads'
+          ? 'Downloads'
+          : model.kind === 'bookmarks'
+            ? 'Bookmarks'
+            : model.kind === 'notifications'
+              ? 'Notifications'
+              : 'Menu')
       }
       className={model.kind}
       onCancel={(e) => {
