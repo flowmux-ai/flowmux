@@ -11,6 +11,22 @@ test('Opting out discards old scrollback and keeps unrelated options', async (t)
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-profile-'))
   t.after(() => fs.rm(folder, { recursive: true, force: true }))
   const p = profile(folder, true, {})
+  p.remember(
+    { sessionId: 'root', surface: 'one', provider: 'codex' },
+    { prompt: 'first', answer: 'original' },
+  )
+  p.remember({ sessionId: 'child', parentId: 'root', provider: 'codex' })
+  p.remember(
+    { sessionId: 'child', surface: 'two', provider: 'codex' },
+    { prompt: 'second', answer: 'fork only' },
+  )
+  assert.equal(p.sessions.child.parentId, 'root')
+  assert.equal(p.sessions.root.surface, 'one')
+  assert.deepEqual(
+    p.transcript('child').map((m) => m.body),
+    ['first', 'original', 'second', 'fork only'],
+  )
+  assert.equal(p.transcript('root').length, 2)
   p.snapshot({ id: 'saved' })
   assert.equal(profile(folder, true, {}).history.id, 'saved')
   p.configure({ restore_terminal_scrollback: false, native_setting: 'kept' })

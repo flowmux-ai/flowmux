@@ -17,6 +17,7 @@ import { Tree, leaves, activeTab, activate } from './panes'
 import { syncSessions, receive, focusTerminal, getSession, onNotice } from './terminal'
 import { OutputSearch } from './search'
 import { Inbox } from './notifications'
+import { SessionFlow } from './flow'
 import { Office } from './office'
 import { Agents, presence } from './agents'
 import Sidebar from './sidebar'
@@ -301,7 +302,12 @@ function App({
       tab.kind.agent === pending.provider &&
       !pending.known.has(tab.id)
     ) {
-      viewEvent({ chat: tab.id, sessionId: pending.sessionId, draft: pending.draft })
+      viewEvent({
+        chat: tab.id,
+        sessionId: pending.sessionId,
+        draft: pending.draft,
+        preferences: pending.preferences,
+      })
       pendingChat.current = null
     }
   }, [tab])
@@ -708,11 +714,7 @@ function App({
       <Sidebar ui={ui} />
       <main>
         <header>{w ? 'flowmux - ' + w.name : 'Flowmux'}</header>
-        {panels.includes('Session Flow') && (
-          <div className="flow-strip">
-            <People ui={ui} />
-          </div>
-        )}
+        {panels.includes('Session Flow') && <SessionFlow key={w?.id} ui={ui} tab={tab} />}
         <div className="work-area">
           <div className="stage">
             {w ? (

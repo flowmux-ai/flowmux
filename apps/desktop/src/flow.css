@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+.flow-strip {
+  flex: none;
+}
+.flow-heading {
+  height: 31px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 0 10px;
+}
+.flow-heading small {
+  color: var(--dim);
+}
+.flow-heading div {
+  display: flex;
+  justify-self: end;
+}
+.flow-heading button {
+  padding: 3px 8px;
+}
+.flow-canvas {
+  height: min(140px, calc(21vh - 31px));
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  background-color: #0d1020;
+  background-image:
+    radial-gradient(circle at 25px 34px, #a1b9ff63 0.6px, transparent 1px),
+    radial-gradient(circle at 58px 22px, #c1cfff85 0.6px, transparent 1px),
+    radial-gradient(ellipse at center, #27365880, transparent);
+  background-size:
+    76px 53px,
+    145px 87px,
+    100% 100%;
+  text-align: center;
+  color: #b5bdd5;
+}
+.flow-canvas strong {
+  color: #e1e6ff;
+}
+.flow-canvas svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  stroke: #8db3ed;
+  stroke-width: 1.5;
+}
+.flow-canvas button[data-id] {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #b9d0ff, #5866a0);
+  box-shadow: 0 0 16px #a899f9a6;
+  position: absolute;
+  transform: translate(-50%, -50%);
+  color: #d4dbee;
+  cursor: pointer;
+}
+.flow-canvas button[data-live='true'] {
+  background: radial-gradient(circle at 35% 35%, #defffc, #46ccbf);
+  box-shadow: 0 0 17px #78fffa85;
+}
+.flow-canvas button:is([aria-current='true'], :hover, :focus-visible) {
+  outline: 1px solid #c5e8ff;
+  outline-offset: 5px;
+  z-index: 1;
+}
+.flow-canvas button span {
+  position: absolute;
+  top: 25px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 11px;
+  text-shadow: 0 0 4px black;
+}
