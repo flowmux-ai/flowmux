@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const BrowserTask = require('../browser-task.cjs')
+const { remote } = require('../automation.cjs')
+const make = () => new BrowserTask('A', () => {})
+test('Task details are atomic and previous UI events cannot restart or stop another task', () => {
+  const c = make()
+  const { task_id: id, revision } = c.control(null, 'start')
+  c.update(id, { name: '준비', step: 'a' })
+  assert.throws(() => c.update(id, { name: 'discard', step: 'x'.repeat(501) }))
+  assert.equal(c.status().details.name, '준비')
+  c.update(id, { step: '', waiting: '💡'.repeat(500) })
+  assert.equal(c.status().details.step, '')
+  c.control(id, 'handoff')
+  c.user(id, revision, 'resume')
+  assert.equal(c.state, 'user_needed')
+  assert.throws(() => c.control(id, 'resume'))
+  c.user(id, c.revision, 'stop')
+  c.user(id, c.revision, 'clear')
+  c.control(null, 'start')
+  c.user(id, c.revision, 'stop')
+  assert.equal(c.state, 'running')
+  assert.equal(c.status().details.waiting, null)
+})
+test('Task keeps at most 20 results and 64 native events per tab', () => {
+  const c = make()
+  c.control(null, 'start')
+  for (let i = 0; i < 70; i++) {
+    c.record('navigation', i)
+    c.result({ key: i })
+  }
+  assert.equal(c.events.length, 64)
+  assert.equal(c.events[0].sequence, 7)
+  assert.equal(c.results.length, 20)
+  assert.equal(c.results[0].key, 50)
+  c.result({ key: 65, title: 'done' })
+  assert.equal(c.results.length, 20)
+  assert.equal(c.results.at(-1).title, 'done')
+})
+test('Handoff during script preparation cancels the mutation before Chromium receives it', async () => {
+  const c = make(),
+    other = make()
+  const { task_id: task } = c.control(null, 'start')
+  let dispatch = 0,
+    finish
+  const ready = new Promise((resolve) => {
+    finish = resolve
+  })
+  const wc = {
+    isDestroyed: () => false,
+    executeJavaScriptInIsolatedWorld: () => {
+      dispatch++
+      return { ok: 'ok' }
+    },
+  }
+  const tab = { control: c, generation: 1, view: { webContents: wc } }
+  const ctx = {
+    id: 'A',
+    task,
+    tabs: new Map([['A', tab]]),
+    query: { verb: 'browser_click' },
+    valid: () => true,
+    compile: () => ready,
+  }
+  const result = remote(ctx)
+  assert.equal(c.busy, true)
+  assert.throws(() => other.admit(null, true), /progress/)
+  other.admit(null, false)()
+  c.control(task, 'handoff')
+  c.user(task, c.revision, 'resume')
+  assert.equal(c.state, 'user_needed')
+  finish({ code: 'true' })
+  await assert.rejects(result, /changed/)
+  assert.equal(dispatch, 0)
+  assert.equal(c.busy, false)
+  other.admit(null, true)()
+})
+test('Invalid receipt conditions and raw scripts fail before dispatch', async () => {
+  const control = make()
+  const tab = { control, generation: 1, view: { webContents: {} } }
+  let submitted = 0
+  const ctx = {
+    id: 'A',
+    task: null,
+    tabs: new Map([['A', tab]]),
+    query: { verb: 'browser_click' },
+    valid: () => true,
+    compile: () => {
+      submitted++
+    },
+  }
+  await assert.rejects(
+    remote({ ...ctx, receipt: { condition: { Js: 'true' }, timeout_ms: 10 } }),
+    /Unsupported/,
+  )
+  await assert.rejects(remote({ ...ctx, receipt: { timeout_ms: -1 } }), /timeout/)
+  assert.equal(submitted, 0)
+  assert.equal(control.busy, false)
+})
