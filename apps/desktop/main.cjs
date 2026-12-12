@@ -277,7 +277,7 @@ app.whenReady().then(async () => {
               pendingFork: false,
               updated: Date.now(),
             },
-            event.turn,
+            event.turn && { ...event.turn, stats: event.stats },
           )
           if (event.turn?.checkpoint)
             wc.send('desktop:event', { chat: t.id, checkpoint: event.turn.checkpoint })
@@ -493,6 +493,7 @@ app.whenReady().then(async () => {
         return selected
       }
       if (q.op === 'newConversation') {
+        chat.detach(q.id)
         settings.detachChat(q.id)
         attachments.delete(q.id)
         return
@@ -520,7 +521,11 @@ app.whenReady().then(async () => {
       if (q.op === 'transcript') {
         const s = settings.sessions[q.sessionId]
         if (!s || s.cwd !== tab.kind.cwd || s.provider !== tab.kind.agent) return []
-        if (s.surface !== q.id) settings.remember({ ...s, surface: q.id })
+        if (s.surface !== q.id) {
+          if (s.surface) chat.detach(s.surface)
+          chat.detach(q.id)
+          settings.remember({ ...s, surface: q.id })
+        }
         return settings.transcript(s.sessionId)
       }
     }

@@ -8,7 +8,14 @@ const request = (request_id, tool_name, input) =>
     request: { subtype: 'can_use_tool', tool_name, input },
   })
 const result = () =>
-  send({ type: 'result', session_id, result: '한글 응답', usage: { input_tokens: 3 } })
+  send({
+    type: 'result',
+    session_id,
+    result: '한글 응답',
+    usage: { input_tokens: 3, output_tokens: 2 },
+    modelUsage: { main: { contextWindow: 200000 } },
+    total_cost_usd: 0.003,
+  })
 require('node:readline')
   .createInterface({ input: process.stdin })
   .on('line', (line) => {
@@ -25,6 +32,24 @@ require('node:readline')
         send({ type: 'stream_event', event: { delta: { type: 'text_delta', text: '한글' } } })
         result()
       } else if (text.startsWith('Continue this conversation')) {
+        send({
+          type: 'stream_event',
+          event: {
+            type: 'message_start',
+            message: {
+              usage: {
+                input_tokens: 3,
+                cache_read_input_tokens: 40500,
+                cache_creation_input_tokens: 24,
+              },
+            },
+          },
+        })
+        send({
+          type: 'stream_event',
+          parent_tool_use_id: 'child',
+          event: { type: 'message_start', message: { usage: { input_tokens: 900000 } } },
+        })
         request('q', 'AskUserQuestion', {
           questions: [
             {

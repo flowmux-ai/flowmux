@@ -650,8 +650,62 @@ dialog.bookmarks > button {
   background: var(--hover);
   margin: 2px;
 }
+.chat-queue {
+  max-height: 120px;
+  overflow: auto;
+}
+.queued.editing span {
+  color: var(--focus);
+}
+.queued.row {
+  gap: 3px;
+}
+.queued.row .tool {
+  flex: none;
+}
+.chat-controls svg.stop {
+  fill: currentColor;
+}
 .chat-controls {
   gap: 5px;
+}
+.chat-context {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--dim);
+  gap: 4px;
+  margin-left: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.chat-context svg {
+  height: 14px;
+  width: 14px;
+  stroke-width: 2.5;
+  stroke-linecap: butt;
+}
+.chat-spinner {
+  flex: none;
+  height: 14px;
+  width: 14px;
+  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: chat-spin 0.85s linear infinite;
+}
+@keyframes chat-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-spinner {
+    animation: none;
+  }
+}
+.chat-time {
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
 }
 .chat-controls .tool {
   flex-shrink: 0;

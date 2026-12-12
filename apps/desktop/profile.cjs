@@ -108,7 +108,10 @@ function profile(dir, test, screen) {
             (!previous && history[session.parentId]) ||
             []),
           ...(turn
-            ? [{ body: turn.prompt, own: true, checkpoint: turn.checkpoint }, { body: turn.answer }]
+            ? [
+                { body: turn.prompt, own: true, checkpoint: turn.checkpoint },
+                { body: turn.answer, stats: turn.stats },
+              ]
             : []),
         ]
         const recent = []

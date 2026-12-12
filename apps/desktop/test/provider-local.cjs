@@ -15,6 +15,7 @@ async function run() {
   fs.mkdirSync(home)
   execFileSync('git', ['init', '-q'], { cwd, windowsHide: true })
   const requests = []
+  const suspended = Promise.withResolvers()
   const server = require('node:http').createServer((req, res) => {
     if (!req.url.endsWith('/responses') || req.method !== 'POST') return res.writeHead(404).end()
     let data = ''
@@ -26,6 +27,10 @@ async function run() {
         res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...obj }) + '\n\n')
       const id = 'resp_' + requests.length
       send('response.created', { response: { id, status: 'in_progress' } })
+      if (requests.length === 5) {
+        suspended.resolve()
+        return
+      }
       const item = {
         type: 'message',
         id: 'msg_' + requests.length,
@@ -95,19 +100,47 @@ wire_api="responses"
 requires_openai_auth=false
 `,
   )
+  const closed = [],
+    children = [],
+    samples = []
+  const measuring = process.argv.includes('--memory')
+  function measure(stage, child = children[0]) {
+    if (!measuring) return
+    assert.equal(child.exitCode, null)
+    const data = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-File',
+        path.join(__dirname, 'provider-memory.ps1'),
+        '-RootId',
+        String(child.pid),
+        '-Stage',
+        stage,
+      ],
+      { windowsHide: true, encoding: 'utf8', timeout: 15000 },
+    )
+    samples.push(...JSON.parse(data))
+  }
   function launch(cmd, args, opts) {
-    return spawn(cmd, args, { ...opts, env, timeout: 30000 })
+    const child = spawn(cmd, args, { ...opts, env, timeout: measuring ? 90000 : 30000 })
+    children.push(child)
+    closed.push(new Promise((resolve) => child.once('close', resolve)))
+    return child
   }
   const checkpoints = []
-  async function turn(prompt, resume) {
-    const events = []
-    const done = Promise.withResolvers()
-    chat((event) => {
-      events.push(event)
-      if (event.status === 'blocked') done.reject(Error(event.error))
-      if (event.status === 'done') done.resolve()
-    }, launch).start('tab', 'codex', cwd, prompt, resume, { plan: true })
-    await done.promise
+  let events, done
+  const worker = chat((event) => {
+    events.push(event)
+    if (event.status === 'blocked') done.reject(Error(event.error))
+    if (event.status === 'done' || event.status === 'idle') done.resolve(event.status)
+  }, launch)
+  async function turn(prompt, resume, tab = 'tab') {
+    events = []
+    done = Promise.withResolvers()
+    worker.start(tab, 'codex', cwd, prompt, resume, { plan: true })
+    assert.equal(await done.promise, 'done')
     assert.ok(
       events.some((e) => e.delta),
       'Expected streaming output',
@@ -118,28 +151,53 @@ requires_openai_auth=false
   }
   try {
     const sessionId = await turn('원래 대화')
+    measure('first')
     assert.equal(requests.length, 1)
     assert.ok(JSON.stringify(requests[0].input).includes('Plan only.'))
     const child = await fork({ cwd, provider: 'codex', sessionId }, launch)
     assert.notEqual(child.sessionId, sessionId)
     assert.equal(requests.length, 1)
-    assert.equal(await turn('분기 대화', child.sessionId), child.sessionId)
+    assert.equal(await turn('분기 대화', child.sessionId, 'fork'), child.sessionId)
+    const launches = closed.length
     assert.equal(await turn('원본 재개', sessionId), sessionId)
+    assert.equal(closed.length, launches)
+    measure('follow_up')
     assert.ok(JSON.stringify(requests[1].input).includes('원래 대화'))
     assert.ok(!JSON.stringify(requests[2].input).includes('분기 대화'))
     assert.ok(checkpoints[0])
     const earlier = await fork({ cwd, provider: 'codex', sessionId }, launch, checkpoints[0])
     assert.equal(requests.length, 3)
-    assert.equal(await turn('중간 분기', earlier.sessionId), earlier.sessionId)
+    assert.equal(await turn('중간 분기', earlier.sessionId, 'fork'), earlier.sessionId)
     const history = JSON.stringify(requests[3].input)
     assert.ok(history.includes('원래 대화'))
     assert.ok(!history.includes('원본 재개'), 'Older fork included later prompt')
     assert.ok(!history.includes('분기 대화'))
+    events = []
+    done = Promise.withResolvers()
+    const beforeStop = closed.length
+    worker.start('tab', 'codex', cwd, '중단 시험', sessionId, { plan: true })
+    await Promise.race([done.promise, suspended.promise])
+    worker.stop('tab')
+    assert.equal(await done.promise, 'idle')
+    assert.ok(!events.some((e) => e.turn))
+    assert.equal(await turn('중단 후 계속', sessionId), sessionId)
+    assert.equal(requests.length, 6)
+    assert.equal(closed.length, beforeStop)
+    measure('after_interrupt')
+    worker.detach('tab')
+    await closed[0]
+    assert.equal(await turn('재연결', sessionId), sessionId)
+    assert.equal(closed.length, beforeStop + 1)
+    measure('cold_resume', children.at(-1))
+    if (measuring) console.log(JSON.stringify(samples))
     console.log(
-      'Local Codex CLI: plan, full and checkpoint forks, isolated child and parent resume passed',
+      'Local Codex CLI passed streaming, fork isolation, checkpoint, interrupt, same process follow-up and cold resume',
     )
   } finally {
+    worker.prune(new Set())
+    server.closeAllConnections()
     server.close()
+    await Promise.all(closed)
     fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 })
   }
 }
