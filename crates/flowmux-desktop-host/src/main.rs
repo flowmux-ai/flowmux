@@ -220,6 +220,9 @@ enum Command {
     Background {
         id: SurfaceId,
     },
+    BackgroundWorkspace {
+        workspace: WorkspaceId,
+    },
     Shell {
         path: Option<PathBuf>,
     },
@@ -649,6 +652,25 @@ impl Host {
             }
             Surface { pane, kind, value } => s.surface(pane, &kind, value)?,
             Background { id } => s.background(id)?,
+            BackgroundWorkspace { workspace } => {
+                // A workspace parks in place. Its own pane id marks a whole-group
+                // restore so activating one teammate preserves splits and tools.
+                let space = s
+                    .spaces
+                    .iter_mut()
+                    .find(|w| w.id == workspace)
+                    .ok_or_else(|| anyhow!("Unknown workspace"))?;
+                ensure!(space.background.is_none(), "Already in Background");
+                space.background = Some(space.focus);
+                if s.current == Some(workspace) {
+                    s.current = s
+                        .spaces
+                        .iter()
+                        .find(|w| w.background.is_none())
+                        .map(|w| w.id)
+                        .or(Some(workspace));
+                }
+            }
             Shell { path } => {
                 if let Some(ref p) = path {
                     ensure!(

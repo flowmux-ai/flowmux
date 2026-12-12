@@ -259,7 +259,7 @@ function App({
       const model = closeAll(total)
       if (
         views.some((v) =>
-          v.spaces.some((x) =>
+          [...v.spaces, ...v.background].some((x) =>
             leaves(x.root).some((p) => p.content.surfaces.some((t) => dirty(t.id))),
           ),
         )
@@ -270,6 +270,7 @@ function App({
     if (spaces.length === 1) return closeWorkspace(w)
     setPopup({
       ...closeAll(spaces.length),
+      keep: () => spaces.forEach((x) => send({ op: 'backgroundWorkspace', workspace: x.id })),
       accept: () => spaces.forEach((x) => send({ op: 'closeWorkspace', workspace: x.id })),
     })
   }
@@ -346,19 +347,14 @@ function App({
     const sessions = leaves(x.root).flatMap((n) => n.content.surfaces)
     const keep = sessions.filter((t) => ['terminal', 'chat'].includes(t.kind.type))
     setPopup({
-      keep:
-        keep.length && keep.length === sessions.length
-          ? () => keep.forEach((t) => send({ op: 'background', id: t.id }))
-          : null,
+      keep: keep.length ? () => send({ op: 'backgroundWorkspace', workspace: x.id }) : null,
       kind: 'alert',
       title: 'Close workspace?',
       body:
         'This will close “' +
         x.name +
         '” and stop its tabs.' +
-        (keep.length === sessions.length
-          ? ' Choose Keep running to reopen them from Agents.'
-          : '') +
+        (keep.length ? ' Choose Keep running to reopen the workspace from Agents.' : '') +
         (all
           .filter((a) => a.w === x)
           .map((a) => warning(a.t))
@@ -370,12 +366,17 @@ function App({
   }
   const closePane = (node) => {
     if (panes.length === 1) return closeWorkspace(w)
+    const parkable = node.content.surfaces.every((t) => ['terminal', 'chat'].includes(t.kind.type))
     setPopup({
       kind: 'alert',
       title: 'Close Pane?',
+      keep: parkable
+        ? () => node.content.surfaces.forEach((t) => send({ op: 'background', id: t.id }))
+        : null,
       body:
         'This will close this pane and stop its tabs.' +
-        (node.content.surfaces.map(warning).find(Boolean) || ''),
+        (node.content.surfaces.map(warning).find(Boolean) || '') +
+        (parkable ? ' Choose Keep running to reopen tabs from Agents.' : ''),
       destructive: true,
       action: 'Close',
       accept: () => send({ op: 'closePane', pane: node.id }),
@@ -656,7 +657,13 @@ function App({
     newWindow: () => openWindow(),
     chats: all.filter((x) => x.t.kind.type === 'chat'),
     agents: all
-      .filter(({ t, w }) => signals[t.id] || w.background)
+      .filter(
+        ({ t, w, p }) =>
+          signals[t.id] ||
+          (w.background &&
+            (['terminal', 'chat'].includes(t.kind.type) ||
+              (w.focus === p.id && p.content.active === t.id))),
+      )
       .map((x) => ({
         ...x,
         agent: signals[x.t.id] || {

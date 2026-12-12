@@ -54,6 +54,30 @@ module.exports = async (win, paths, post, state) => {
   await count('.tab', 1)
   await count('.xterm', 1)
   assert.equal(state().pids[first], pid)
+  const original = state().spaces[0]
+  await command({ op: 'surface', kind: 'browser', pane: original.focus, value: 'about:blank' })
+  await count('.tab', 2)
+  await command({ op: 'activate', id: first })
+  await count('.xterm', 1)
+  await js(
+    "document.querySelector('.workspace.active').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))",
+  )
+  await count('dialog.menu', 1)
+  await js(
+    "Array.from(document.querySelectorAll('dialog [role=menuitem]')).find(b=>b.innerText.trim()==='Close tab').click()",
+  )
+  await count('dialog .keep', 1)
+  await click('Keep running')
+  await count('.tab', 0)
+  await count('.agent-entry', 1)
+  await js("document.querySelector('.agent-entry').click()")
+  await count('.tab', 2)
+  assert.equal(state().spaces[0].id, original.id)
+  assert.equal(state().spaces[0].focus, original.focus)
+  assert.equal(state().pids[first], pid)
+  const browser = state().spaces[0].root.content.surfaces.find((t) => t.kind.type === 'browser')
+  await command({ op: 'close', id: browser.id })
+  await count('.tab', 1)
   win.close()
   await count('dialog .keep', 1)
   await click('Keep running')
