@@ -60,6 +60,6 @@ Set FLOWMUX_TEST_FEATURES=1 for a second run of `npm run test:ui`. It exercises 
 ## Parity still required
 
 - Persistent daemon sessions, full CLI transport and SSH integration, project indexing, background close choices and native input validation.
-- AgentOffice and Session Flow currently expose session lists. Full visualization, agent lifecycle hooks, team orchestration, native usage accounting and external agent testing remain.
+- AgentOffice reuses the 48 native designs and four-frame poses. It groups teammates into four-seat rooms, with no free walking, day/night cycle or shared events yet. Regenerate the checked-in art on Linux after a native debug build with `bash tools/office.sh`. Only the rooms on the map need decoded artwork. Session Flow, agent lifecycle hooks, team orchestration, native usage accounting and external agent testing still need work.
 - Full browser automation, advanced editor and review actions, live remote PR status, additional options, skill management, automatic updates and migration of existing sessions remain.
 - Validate visible windows, IME, accessibility, performance, native clipboard, notification delivery and GTK visual parity on all platforms before switching defaults. macOS requires a separate native run.
