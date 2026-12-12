@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-param([switch]$Mixed)
+param([switch]$Mixed, [switch]$Soak)
+if ($Mixed -and $Soak) { throw 'Select one benchmark at a time' }
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $folder = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "flowmux-$(New-Guid)")).FullName
@@ -7,6 +8,8 @@ Write-Output "Measurement folder $folder"
 $previous = $env:FLOWMUX_DESKTOP_PROFILE
 $oldFeature = $env:FLOWMUX_TEST_FEATURES
 $oldMixed = $env:FLOWMUX_MIXED_BENCH
+$oldLayout = $env:FLOWMUX_BENCH_LAYOUT
+$oldSoak = $env:FLOWMUX_BENCH_SOAK
 $mode = '--memory-test'
 $lastStage = 'full12'
 if ($Mixed) {
@@ -15,18 +18,26 @@ if ($Mixed) {
 }
 try {
     $env:FLOWMUX_DESKTOP_PROFILE = $folder
+    if ($Soak) {
+        $env:FLOWMUX_BENCH_SOAK = '1'
+        $env:FLOWMUX_BENCH_LAYOUT = 'windows'
+        $lastStage = 'settled'
+    }
     if ($Mixed) {
         $env:FLOWMUX_TEST_FEATURES = '1'
         $env:FLOWMUX_MIXED_BENCH = '1'
     }
     $p = Start-Process -WindowStyle Hidden -FilePath "$root\node_modules\electron\dist\electron.exe" -ArgumentList '.', $mode -PassThru -WorkingDirectory $root -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
 } finally {
+    $env:FLOWMUX_BENCH_LAYOUT = $oldLayout
+    $env:FLOWMUX_BENCH_SOAK = $oldSoak
     $env:FLOWMUX_DESKTOP_PROFILE = $previous
     $env:FLOWMUX_TEST_FEATURES = $oldFeature
     $env:FLOWMUX_MIXED_BENCH = $oldMixed
 }
 $watch = [Diagnostics.Stopwatch]::StartNew()
-while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt 180) {
+$timeout = if ($Soak) { 420 } else { 180 }
+while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
     foreach ($f in (Get-ChildItem $folder -File -Filter '*.stage')) {
         $tag = $f.BaseName
         if (Test-Path "$folder\$tag.ok") { continue }
