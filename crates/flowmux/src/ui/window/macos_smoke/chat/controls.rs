@@ -286,7 +286,34 @@ pub(super) async fn check(controller: &WindowController, pane: PaneId, root: &st
         verifications[0].output,
         format!("{other_id} {}\n", socket.display())
     );
+    // Holding the old widget tree must not keep a command running after tab close.
+    let (dialog, entry) = open_check(
+        &other_window,
+        &find_button(other_view, "Verify again").unwrap(),
+    );
+    entry.set_text(
+        "/bin/sh -c 'echo $$ > check.pid.tmp && mv check.pid.tmp check.pid; exec sleep 90'",
+    );
+    run(dialog);
+    let pid_file = other_dir.path().join("check.pid");
+    wait_until("last check started", || {
+        pid_file.exists() && other_window.visible_dialog().is_none()
+    })
+    .await;
+    let pid = std::fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(flowmux_procmon::pid_alive(pid));
+    let retained = other.root.clone();
     other_window.close();
+    drop(other);
+    wait_until("closing the chat reaps its check", || {
+        !flowmux_procmon::pid_alive(pid)
+    })
+    .await;
+    drop(retained);
     println!("MACOS_CHAT_VERIFY_WINDOWS_OK");
     assert!(relay.is_empty());
     let records = store.load(history).unwrap().records;

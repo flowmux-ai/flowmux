@@ -3526,6 +3526,37 @@ async fn check_background_chat(
     chat.control_send("Kept conversation".into()).unwrap();
     wait_until("turn running", || chat.control_state() == "working").await;
     let history = chat.history_id();
+    let surface = only_chat(controller);
+    controller.tear_off_surface(pane, surface).await;
+    let detached = controller
+        .pane_registry
+        .borrow()
+        .pane_for_surface(surface)
+        .unwrap();
+    let window = chat
+        .root
+        .root()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
+    assert_ne!(window, controller.window);
+    close_chat_with_choice(controller, detached, surface, "cancel").await;
+    assert_eq!(chat.control_state(), "working");
+    assert!(controller.window.visible_dialog().is_none());
+    let closed_window = window.downgrade();
+    drop(window);
+    controller
+        .return_surface_to_main_window(detached, surface)
+        .await
+        .unwrap();
+    wait_until("detached chat window released", || {
+        closed_window.upgrade().is_none()
+    })
+    .await;
+    assert_eq!(
+        controller.pane_registry.borrow().pane_for_surface(surface),
+        Some(pane)
+    );
+    println!("MACOS_CHAT_DETACHED_CLOSE_CANCEL_OK");
     let closed_root = chat.root.downgrade();
     let outline_search = find(chat.root.upcast_ref(), &|widget| {
         widget
@@ -3574,23 +3605,33 @@ async fn close_chat_with_choice(
     surface: SurfaceId,
     choice: &str,
 ) {
+    let window = controller.pane_registry.borrow().chats[&surface]
+        .root
+        .root()
+        .and_downcast::<adw::ApplicationWindow>()
+        .unwrap();
     let (ack, closed) = oneshot::channel();
     controller
         .bridge
         .send_from_ui(GtkCommand::CloseSurfaceButton { pane, surface, ack });
-    wait_until("close chat dialog", || {
-        controller.window.visible_dialog().is_some()
-    })
-    .await;
-    let dialog = controller
-        .window
+    wait_until("close chat dialog", || window.visible_dialog().is_some()).await;
+    let dialog = window
         .visible_dialog()
         .and_downcast::<adw::AlertDialog>()
         .unwrap();
     assert_eq!(dialog.heading().as_deref(), Some("Close chat tab?"));
     dialog.emit_by_name::<()>("response", &[&choice]);
     dialog.close();
-    closed.await.unwrap().unwrap();
+    let result = closed.await.unwrap();
+    if choice == "cancel" {
+        assert!(result.is_err());
+        wait_until("cancelled dialog closed", || {
+            window.visible_dialog().is_none()
+        })
+        .await;
+    } else {
+        result.unwrap();
+    }
 }
 
 fn only_chat(controller: &WindowController) -> SurfaceId {

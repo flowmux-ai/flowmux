@@ -3070,9 +3070,10 @@ impl WindowController {
                 }
             }
         }
+        let window = self.workspace_window(id);
         if !agents.is_empty() || !chats.is_empty() {
             return self
-                .confirm_close_workspace_agents(&title, &agents, &chats)
+                .confirm_close_workspace_agents(&window, &title, &agents, &chats)
                 .await;
         }
         let dialog = adw::AlertDialog::new(
@@ -3095,10 +3096,8 @@ impl WindowController {
             }
         });
         let _native_browser_suspend =
-            crate::ui::browser_pane::suspend_native_browser_views_for_window(
-                self.window.upcast_ref(),
-            );
-        dialog.present(Some(&self.window));
+            crate::ui::browser_pane::suspend_native_browser_views_for_window(window.upcast_ref());
+        dialog.present(Some(&window));
         rx.await.unwrap_or(false)
     }
 

@@ -401,7 +401,8 @@ absolute paths. Flowmux saves the first image before the command runs and the
 second after it exits (up to 5 MiB each). Open the row to inspect both.
 Choose a comparison command if you want its exit code to reflect the differences.
 
-Searching the conversation or loading earlier messages keeps a check running.
+Searching the conversation, loading earlier messages or moving the chat to
+another window keeps a check running. Closing the chat tab stops its checks.
 **Stop check** interrupts only that check. Checks time out after one hour.
 When several windows are open, a check runs with the chat ID and socket of
 the window that started it. **View diff** opens in the window showing the chat.

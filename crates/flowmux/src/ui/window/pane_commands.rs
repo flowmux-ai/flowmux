@@ -841,10 +841,7 @@ impl WindowController {
             },
             GtkCommand::ShowRenameSurfaceDialog { pane, surface } => {
                 if let Some(title) = self.store.surface_title(pane, surface).await {
-                    let workspace = self.store.workspace_of_pane(pane).await;
-                    let window = workspace
-                        .map(|id| self.workspace_window(id))
-                        .unwrap_or_else(|| self.window.clone());
+                    let window = self.pane_window(pane);
                     show_rename_surface_dialog(&window, pane, surface, &title, self.bridge.clone());
                 }
             }
@@ -1258,14 +1255,26 @@ impl WindowController {
             .then_some(binding)
     }
 
+    fn pane_window(&self, pane: PaneId) -> adw::ApplicationWindow {
+        self.pane_registry
+            .borrow()
+            .workspace_of_pane(pane)
+            .map(|id| self.workspace_window(id))
+            .unwrap_or_else(|| self.window.clone())
+    }
+
     /// A tab whose agent runs, a Host agent's or a chat's, asks once about that agent.
     /// Returns whether the tab should close, or `None` when no agent runs in it.
     async fn confirm_close_running_tab(&self, pane: PaneId, surface: SurfaceId) -> Option<bool> {
         let title = self.store.surface_title(pane, surface).await?;
         if let Some(binding) = self.surface_agent_execution(pane, surface, &mut None).await {
-            return Some(self.confirm_close_agent_tab(binding, &title).await);
+            return Some(
+                self.confirm_close_agent_tab(&self.pane_window(pane), binding, &title)
+                    .await,
+            );
         }
-        self.confirm_close_chat_tab(surface, &title).await
+        self.confirm_close_chat_tab(&self.pane_window(pane), surface, &title)
+            .await
     }
 
     async fn confirm_close_tab(&self, pane: PaneId, surface: SurfaceId) -> bool {
@@ -1300,11 +1309,10 @@ impl WindowController {
                 let _ = tx.send(response == "close");
             }
         });
+        let window = self.pane_window(pane);
         let _native_browser_suspend =
-            crate::ui::browser_pane::suspend_native_browser_views_for_window(
-                self.window.upcast_ref(),
-            );
-        dialog.present(Some(&self.window));
+            crate::ui::browser_pane::suspend_native_browser_views_for_window(window.upcast_ref());
+        dialog.present(Some(&window));
         rx.await.unwrap_or(false)
     }
 

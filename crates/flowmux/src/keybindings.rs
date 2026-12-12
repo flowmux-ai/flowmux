@@ -247,7 +247,7 @@ pub(crate) fn install_actions_for_window(
         bridge.clone(),
         registry.clone(),
     );
-    let quit_app = make_quit_app_action(window.clone());
+    let quit_app = make_quit_app_action();
 
     let new_workspace = {
         let bridge = bridge.clone();
@@ -457,13 +457,8 @@ pub(crate) fn install_actions_for_window(
             .build()
     });
 
-    let copy = make_copy_action(
-        window.clone(),
-        focused.clone(),
-        registry.clone(),
-        clipboard_toast.clone(),
-    );
-    let paste = make_paste_action(window.clone(), focused.clone(), registry.clone());
+    let copy = make_copy_action(focused.clone(), registry.clone(), clipboard_toast.clone());
+    let paste = make_paste_action(focused.clone(), registry.clone());
 
     // Single-chord copy: pressing the configured accel (default
     // `Ctrl+Shift+K`) writes the focused pane's cwd to the clipboard
@@ -662,8 +657,11 @@ fn install_linux_editor_key_capture(
 ) {
     let controller = gtk::EventControllerKey::new();
     controller.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let window_for_key = window.clone();
+    let window_for_key = window.downgrade();
     controller.connect_key_pressed(move |_, keyval, _, state| {
+        let Some(window_for_key) = window_for_key.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
         let Some(action) = linux_editor_key_action(keyval, state) else {
             return glib::Propagation::Proceed;
         };
@@ -712,8 +710,11 @@ fn install_macos_editor_key_capture(
     let controller = gtk::EventControllerKey::new();
     controller.set_propagation_phase(gtk::PropagationPhase::Capture);
     let context = gtk::IMMulticontext::new();
-    let window_for_key = window.clone();
+    let window_for_key = window.downgrade();
     controller.connect_key_pressed(move |controller, keyval, _, state| {
+        let Some(window_for_key) = window_for_key.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
         let editor = {
             let registry = registry.borrow();
             registry
@@ -1222,11 +1223,9 @@ fn make_new_window_action(
 /// runs exactly the same way as a window-manager close. With NON_UNIQUE
 /// GApplication, closing the only window ends the process — i.e.
 /// "quit the whole app" — without a separate quit path.
-fn make_quit_app_action(
-    window: adw::ApplicationWindow,
-) -> gtk::gio::ActionEntry<adw::ApplicationWindow> {
+fn make_quit_app_action() -> gtk::gio::ActionEntry<adw::ApplicationWindow> {
     gtk::gio::ActionEntry::builder("quit-app")
-        .activate(move |_, _, _| {
+        .activate(move |window: &adw::ApplicationWindow, _, _| {
             tracing::debug!(action = "quit-app", "key action fired");
             let window = window.clone();
             glib::MainContext::default().spawn_local(async move {
@@ -1312,16 +1311,15 @@ pub(crate) async fn check_quit_dialog(app: &adw::Application) {
 }
 
 fn make_copy_action(
-    window: adw::ApplicationWindow,
     focused: FocusedPane,
     registry: TerminalRegistry,
     clipboard_toast: ClipboardToast,
 ) -> gtk::gio::ActionEntry<adw::ApplicationWindow> {
     gtk::gio::ActionEntry::builder("copy")
-        .activate(move |_, _, _| {
+        .activate(move |window: &adw::ApplicationWindow, _, _| {
             // This shortcut runs before the focused widget sees the key, so it
             // copies for a focused text field itself.
-            let focus = gtk::prelude::GtkWindowExt::focus(&window);
+            let focus = gtk::prelude::GtkWindowExt::focus(window);
             if let Some(focus) = focus.as_ref().filter(|focus| is_text_input(focus)) {
                 let _ = focus.activate_action("clipboard.copy", None);
                 return;
@@ -1332,7 +1330,7 @@ fn make_copy_action(
             // would copy the pane's previous terminal tab's selection (or
             // silently swallow the key in an editor-only pane).
             if let Some(editor) = r.active_editor(pane) {
-                if window_focus_is_widget(&window, &editor.root.clone().upcast()) {
+                if window_focus_is_widget(window, &editor.root.clone().upcast()) {
                     editor.copy_selection();
                     return;
                 }
@@ -1377,20 +1375,19 @@ fn window_focus_is_widget(window: &adw::ApplicationWindow, root: &gtk::Widget) -
 }
 
 fn make_paste_action(
-    window: adw::ApplicationWindow,
     focused: FocusedPane,
     registry: TerminalRegistry,
 ) -> gtk::gio::ActionEntry<adw::ApplicationWindow> {
     gtk::gio::ActionEntry::builder("paste")
-        .activate(move |_, _, _| {
-            if let Some(focus) = gtk::prelude::GtkWindowExt::focus(&window).filter(is_text_input) {
+        .activate(move |window: &adw::ApplicationWindow, _, _| {
+            if let Some(focus) = gtk::prelude::GtkWindowExt::focus(window).filter(is_text_input) {
                 let _ = focus.activate_action("clipboard.paste", None);
                 return;
             }
             let Some(pane) = focused.get() else { return };
             let r = registry.borrow();
             if let Some(editor) = r.active_editor(pane) {
-                if window_focus_is_widget(&window, &editor.root.clone().upcast()) {
+                if window_focus_is_widget(window, &editor.root.clone().upcast()) {
                     editor.paste_clipboard();
                     return;
                 }
@@ -1968,7 +1965,7 @@ mod tests {
             .default_width(320)
             .default_height(240)
             .build();
-        let entry = make_quit_app_action(window.clone());
+        let entry = make_quit_app_action();
         window.add_action_entries([entry]);
 
         // The accelerator binds to "win.quit-app", which means the
@@ -1999,7 +1996,7 @@ mod tests {
             .default_width(320)
             .default_height(240)
             .build();
-        let entry = make_quit_app_action(window.clone());
+        let entry = make_quit_app_action();
         window.add_action_entries([entry]);
 
         let close_count = Rc::new(Cell::new(0u32));

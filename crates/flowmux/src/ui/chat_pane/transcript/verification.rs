@@ -103,13 +103,22 @@ fn details(check: &Verification) -> gtk::Box {
     details
 }
 
-/// Owned by the conversation for as long as a check can be running. Rebuilding the
-/// transcript moves this widget instead of destroying the Stop button and its process.
+/// The conversation owns a running check across transcript rebuilds. GTK may keep
+/// widgets alive after their tab closes, so the panel owns cancellation too.
 pub(super) struct Panel {
     pub root: gtk::Box,
     verify: gtk::Button,
     last: RefCell<Option<(String, String)>>,
     count: Cell<usize>,
+    cancel: RefCell<Option<Arc<AtomicBool>>>,
+}
+
+impl Drop for Panel {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.get_mut() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Panel {
@@ -131,6 +140,7 @@ impl Panel {
             verify,
             last: RefCell::default(),
             count: Cell::new(0),
+            cancel: RefCell::default(),
         });
         let base = base.to_owned();
         let weak = Rc::downgrade(&panel);
@@ -148,8 +158,7 @@ impl Panel {
                     };
                     let stop = gtk::Button::with_label("Stop check");
                     let cancel = Arc::new(AtomicBool::new(false));
-                    let flag = cancel.clone();
-                    stop.connect_destroy(move |_| flag.store(true, Ordering::Relaxed));
+                    panel.cancel.replace(Some(cancel.clone()));
                     let flag = cancel.clone();
                     stop.connect_clicked(move |stop| {
                         flag.store(true, Ordering::Relaxed);
@@ -172,6 +181,7 @@ impl Panel {
                         .await
                         .unwrap_or_else(|_| Err(anyhow::anyhow!("Check worker stopped")));
                         let Some(panel) = weak.upgrade() else { return };
+                        panel.cancel.take();
                         if let Some(stop) = stop.upgrade() {
                             panel.root.remove(&stop);
                         }
@@ -201,7 +211,7 @@ impl Panel {
     }
 
     pub fn running(&self) -> bool {
-        !self.verify.get_sensitive()
+        self.cancel.borrow().is_some()
     }
 
     pub fn restore(&self, checks: Vec<Verification>, expand_last: bool) {

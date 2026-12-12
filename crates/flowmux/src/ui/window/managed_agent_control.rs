@@ -278,6 +278,7 @@ impl WindowController {
     /// Returns whether the tab should close.
     pub(super) async fn confirm_close_agent_tab(
         &self,
+        window: &adw::ApplicationWindow,
         binding: flowmux_core::AgentViewBinding,
         title: &str,
     ) -> bool {
@@ -297,10 +298,9 @@ impl WindowController {
         dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("keep"));
         dialog.set_close_response("cancel");
-        let _native_view_suspend = crate::ui::browser_pane::suspend_native_browser_views_for_window(
-            self.window.upcast_ref(),
-        );
-        match dialog.choose_future(&self.window).await.as_str() {
+        let _native_view_suspend =
+            crate::ui::browser_pane::suspend_native_browser_views_for_window(window.upcast_ref());
+        match dialog.choose_future(window).await.as_str() {
             "keep" => true,
             "stop" => match self
                 .send_agent_control(binding, TerminateMode::Terminate)
@@ -308,7 +308,7 @@ impl WindowController {
             {
                 Ok(()) => true,
                 Err(error) => {
-                    show_error_dialog(&self.window, "Cannot terminate agent", &error).await;
+                    show_error_dialog(window, "Cannot terminate agent", &error).await;
                     false
                 }
             },
@@ -321,6 +321,7 @@ impl WindowController {
     /// when no agent runs the tab's chat.
     pub(super) async fn confirm_close_chat_tab(
         &self,
+        window: &adw::ApplicationWindow,
         surface: SurfaceId,
         title: &str,
     ) -> Option<bool> {
@@ -333,10 +334,9 @@ impl WindowController {
             .filter(|chat| chat.runs())
             .cloned()?;
         let dialog = close_chat_tab_dialog(title);
-        let _native_view_suspend = crate::ui::browser_pane::suspend_native_browser_views_for_window(
-            self.window.upcast_ref(),
-        );
-        let end = match dialog.choose_future(&self.window).await.as_str() {
+        let _native_view_suspend =
+            crate::ui::browser_pane::suspend_native_browser_views_for_window(window.upcast_ref());
+        let end = match dialog.choose_future(window).await.as_str() {
             "keep" => false,
             "stop" => true,
             _ => return Some(false),
@@ -350,15 +350,15 @@ impl WindowController {
     /// Returns whether the workspace should close.
     pub(super) async fn confirm_close_workspace_agents(
         &self,
+        window: &adw::ApplicationWindow,
         title: &str,
         agents: &[flowmux_core::AgentViewBinding],
         chats: &[crate::ui::chat_pane::ChatPane],
     ) -> bool {
         let dialog = close_workspace_with_agents_dialog(title, agents.len(), chats.len());
-        let _native_view_suspend = crate::ui::browser_pane::suspend_native_browser_views_for_window(
-            self.window.upcast_ref(),
-        );
-        let end = match dialog.choose_future(&self.window).await.as_str() {
+        let _native_view_suspend =
+            crate::ui::browser_pane::suspend_native_browser_views_for_window(window.upcast_ref());
+        let end = match dialog.choose_future(window).await.as_str() {
             "keep" => false,
             "stop" => {
                 for binding in agents {
@@ -366,7 +366,7 @@ impl WindowController {
                         .send_agent_control(*binding, TerminateMode::Terminate)
                         .await
                     {
-                        show_error_dialog(&self.window, "Cannot terminate agent", &error).await;
+                        show_error_dialog(window, "Cannot terminate agent", &error).await;
                         return false;
                     }
                 }
