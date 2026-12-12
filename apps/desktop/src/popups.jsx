@@ -200,7 +200,7 @@ export function Popup({ model, close, children }) {
         }
       }}
     >
-      {model.title && <h2>{model.title}</h2>}
+      {model.title && model.kind !== 'office' && <h2>{model.title}</h2>}
       {model.body && <p>{model.body}</p>}
       {palette && (
         <input

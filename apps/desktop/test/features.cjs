@@ -254,8 +254,27 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
   await capture('chat')
   await sample('chat')
   await click('AgentOffice')
-  await count('dialog .people', 1)
+  await count('dialog .office-map .teammate', 1)
+  await js("document.querySelector('.office-sign').click()")
+  await wait("document.querySelector('.office-header').innerText.includes('All offices')")
+  const imageStatus = await js(`(async()=>{
+    const room=document.querySelector('.office-room')
+    const url=getComputedStyle(room).backgroundImage.slice(5,-2)
+    const image=new Image()
+    image.src=url
+    try{await image.decode()} catch {return url}
+    return room.clientHeight>200&&document.querySelector('.teammate').clientHeight>20
+  })()`)
+  assert.equal(imageStatus, true)
+  await capture('office')
+  await button('All offices')
+  await js("document.querySelector('.teammate').click()")
+  await count('dialog', 0)
+  assert.equal(await id(), chat)
+  await click('AgentOffice')
+  await count('.office-room', 1)
   await cancel()
+  await count('.office-room', 0)
   await click('Close Agent sessions')
   await click('Session Flow')
   await click('Add browser tab')
@@ -282,7 +301,9 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths }) =
     )
     await click('Browser tools')
     await wait("!!document.querySelector('dialog [role=menuitem]')")
-    await js("Array.from(document.querySelectorAll('dialog [role=menuitem]')).find(b=>b.innerText.startsWith('Find in page')).click()")
+    await js(
+      "Array.from(document.querySelectorAll('dialog [role=menuitem]')).find(b=>b.innerText.startsWith('Find in page')).click()",
+    )
     await count('.web-pane [role=search]', 1)
     await js(`{
       const input=document.querySelector('.web-pane [role=search] input')
