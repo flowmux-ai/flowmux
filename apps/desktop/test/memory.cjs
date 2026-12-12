@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Hidden benchmark. Real PTYs, synthetic VT records to avoid mutating shell history.
-const fs = require('node:fs')
-const path = require('node:path')
+const measure = require('./measure.cjs')
 const { setTimeout: delay } = require('node:timers/promises')
 module.exports = async (win, paths, post) => {
   const js = (s) => win.webContents.executeJavaScript(s)
-  const dir = process.env.FLOWMUX_DESKTOP_PROFILE
   async function wait(check) {
     for (let i = 0; i < 500; i++) {
       if (await check()) return
@@ -13,13 +11,7 @@ module.exports = async (win, paths, post) => {
     }
     throw Error('Timeout: ' + check)
   }
-  async function sample(name) {
-    await delay(2600)
-    const stage = path.join(dir, name)
-    fs.writeFileSync(stage + '.tmp', JSON.stringify({ pid: process.pid, tabs: paths.size }))
-    fs.renameSync(stage + '.tmp', stage + '.stage')
-    await wait(() => fs.existsSync(stage + '.ok'))
-  }
+  const sample = (name) => measure(name, paths.size, 2600)
   const split = process.env.FLOWMUX_BENCH_LAYOUT === 'grid'
   for (let n = 1; n <= 12; n++) {
     const previous = new Set(paths.keys())
