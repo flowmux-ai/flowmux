@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
+import { beginDrag, endDrag, acceptDrop } from './windows'
 import { FindBar } from './search'
 import { Icon, Tool } from './icons'
 import { mount, focusTerminal } from './terminal'
@@ -156,6 +157,7 @@ function Pane({ pane: p, ui }) {
   const root = useRef(null)
   const tab = activeTab(p)
   const focusTab = useRef(null)
+  const document = ui.document
   const selected = ui.w.focus === p.id
   const tools = ui.tools(p)
   const review = ui.review === tab.id
@@ -196,6 +198,7 @@ function Pane({ pane: p, ui }) {
     setPreview(null)
     const id = e.dataTransfer.getData(tabType)
     if (!id) return
+    acceptDrop(id)
     if (at === 'vertical' || at === 'horizontal')
       return send({ op: 'splitTab', id, pane: p.id, direction: at })
     const from = p.content.surfaces.findIndex((t) => t.id === id)
@@ -253,12 +256,16 @@ function Pane({ pane: p, ui }) {
               className={'tab' + (t.id === tab.id ? ' is-active' : '')}
               draggable
               onDragStart={(e) => {
+                beginDrag(e, t.id)
                 e.dataTransfer.setData(tabType, t.id)
                 e.dataTransfer.setDragImage(e.currentTarget, 12, 12)
                 e.currentTarget.classList.add('dragging')
                 e.dataTransfer.effectAllowed = 'move'
               }}
-              onDragEnd={(e) => e.currentTarget.classList.remove('dragging')}
+              onDragEnd={(e) => {
+                e.currentTarget.classList.remove('dragging')
+                endDrag(e, t.id)
+              }}
               onDragOver={(e) => drag(e, insertion(e, i))}
               onDrop={(e) => drop(e, insertion(e, i))}
               onContextMenu={(e) => ui.tabMenu(e, t)}

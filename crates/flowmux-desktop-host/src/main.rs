@@ -163,7 +163,13 @@ impl Space {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
-    Workspace,
+    Workspace {
+        workspace: Option<WorkspaceId>,
+    },
+    Extract {
+        id: SurfaceId,
+        workspace: WorkspaceId,
+    },
     Reorder {
         workspace: WorkspaceId,
         index: usize,
@@ -292,6 +298,43 @@ impl Layout {
         }
         self.activate(id)
     }
+    // Detaching creates a new workspace around the existing surface. No
+    // placeholder PTY is started, including when this is the last tab.
+    fn extract(&mut self, id: SurfaceId, workspace: WorkspaceId) -> Result<()> {
+        ensure!(
+            !self.spaces.iter().any(|w| w.id == workspace),
+            "Duplicate workspace"
+        );
+        let (src, pane) = self.locate(id)?;
+        let (tab, empty) = self.spaces[src]
+            .root
+            .take_surface_from_leaf(pane, id)
+            .ok_or_else(|| anyhow!("Tab no longer available"))?;
+        let used = self
+            .spaces
+            .iter()
+            .map(|w| w.color.clone())
+            .collect::<Vec<_>>();
+        let focus = PaneId::new();
+        self.spaces.push(Space {
+            id: workspace,
+            name: tab.title.clone(),
+            color: pick_workspace_color(&used, workspace.0.as_u128()),
+            focus,
+            root: Pane::Leaf {
+                id: focus,
+                content: PaneContent::Tabs {
+                    active: id,
+                    surfaces: vec![tab],
+                },
+            },
+        });
+        if empty {
+            self.remove_pane(src, pane);
+        }
+        self.current = Some(workspace);
+        Ok(())
+    }
     fn split_tab(&mut self, id: SurfaceId, pane: PaneId, direction: SplitDirection) -> Result<()> {
         let (src, from) = self.locate(id)?;
         let dst = self.pane(pane)?;
@@ -389,14 +432,28 @@ impl Host {
             .retain(|id, _| self.sessions.contains_key(id));
         self.out.json(&self.state)
     }
-    fn open(&mut self, p: Option<PaneId>, d: Option<SplitDirection>) -> Result<()> {
+    fn open(
+        &mut self,
+        p: Option<PaneId>,
+        d: Option<SplitDirection>,
+        requested: Option<WorkspaceId>,
+    ) -> Result<()> {
         // Commit only once the shell has started, so a failed split leaves no ghost tab.
         let mut next = Layout {
             spaces: self.state.spaces.clone(),
             current: self.state.current,
             pids: self.state.pids.clone(),
         };
-        let ctx = next.add(p, d)?;
+        let mut ctx = next.add(p, d)?;
+        if let Some(workspace) = requested {
+            ensure!(
+                p.is_none() && !self.state.spaces.iter().any(|w| w.id == workspace),
+                "Duplicate workspace"
+            );
+            next.spaces.last_mut().unwrap().id = workspace;
+            next.current = Some(workspace);
+            ctx.workspace = workspace;
+        }
         let child = platform::spawn(&ctx)?;
         next.pids.insert(ctx.id, child.pid);
         self.state = next;
@@ -411,15 +468,16 @@ impl Host {
         use Command::*;
         let s = &mut self.state;
         match cmd {
-            Workspace => return self.open(None, None),
+            Workspace { workspace } => return self.open(None, None, workspace),
+            Extract { id, workspace } => s.extract(id, workspace)?,
             Reorder { workspace, index } => {
                 if let Some(from) = s.spaces.iter().position(|w| w.id == workspace) {
                     let item = s.spaces.remove(from);
                     s.spaces.insert(index.min(s.spaces.len()), item);
                 }
             }
-            New { pane } => return self.open(Some(pane), None),
-            Split { pane, direction } => return self.open(Some(pane), Some(direction)),
+            New { pane } => return self.open(Some(pane), None, None),
+            Split { pane, direction } => return self.open(Some(pane), Some(direction), None),
             Select { workspace } => {
                 ensure!(
                     s.spaces.iter().any(|w| w.id == workspace),
@@ -544,7 +602,7 @@ fn main() -> Result<()> {
         }
         let _ = tx.send(Event::Stop);
     });
-    if let Err(e) = host.open(None, None) {
+    if let Err(e) = host.open(None, None, None) {
         host.out.json(&serde_json::json!({"error":e.to_string()}))?;
         return Err(e);
     }
@@ -562,7 +620,16 @@ fn main() -> Result<()> {
                     .map_err(anyhow::Error::from)
                     .and_then(|c| host.command(c))
                 {
-                    host.out.json(&serde_json::json!({"error":e.to_string()}))?;
+                    // Correlate a failed detach or spawn with its pending window.
+                    // Unrelated failures must not cancel simultaneous transfers.
+                    let failed = match serde_json::from_str::<Command>(&line) {
+                        Ok(Command::Workspace { workspace }) => workspace,
+                        Ok(Command::Extract { workspace, .. }) => Some(workspace),
+                        _ => None,
+                    };
+                    host.out.json(
+                        &serde_json::json!({"error":e.to_string(),"failedWorkspace":failed}),
+                    )?;
                 }
             }
         }

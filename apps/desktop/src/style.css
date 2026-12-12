@@ -1050,3 +1050,22 @@ dialog.output[open] {
     'Noto Sans KR Variable',
     monospace;
 }
+.empty-workspaces {
+  flex: 1;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  color: var(--dim);
+  font-size: 15px;
+}
+.empty-workspaces h2 {
+  color: var(--ink);
+  margin: 16px 0 4px;
+  font-size: 26px;
+}
+.empty-workspaces svg {
+  width: 92px;
+  height: 92px;
+  opacity: 0.5;
+  stroke-width: 1.3;
+}

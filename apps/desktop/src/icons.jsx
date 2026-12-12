@@ -81,7 +81,7 @@ const shortcuts = {
 }
 export function shortcutForPlatform(shortcut) {
   if (!shortcut || window.flowmux.platform !== 'darwin') return shortcut
-  if (/^Ctrl\+(N|Shift\+(T|Page Up|Page Down|P|K|B|W)|Alt\+(W|F|U))$/.test(shortcut))
+  if (/^Ctrl\+(N|Shift\+(N|T|Page Up|Page Down|P|K|B|W)|Alt\+(W|F|U))$/.test(shortcut))
     return shortcut.replace('Ctrl', 'Cmd')
   return shortcut
 }

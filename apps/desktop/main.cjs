@@ -18,6 +18,7 @@ const actions = new Set([
   'ack',
   'new',
   'workspace',
+  'extract',
   'activate',
   'select',
   'name',
@@ -34,7 +35,7 @@ const actions = new Set([
   'rename',
 ])
 app.whenReady().then(async () => {
-  const win = new BrowserWindow({
+  const options = {
     width: 1280,
     height: 820,
     minWidth: 600,
@@ -54,13 +55,69 @@ app.whenReady().then(async () => {
       sandbox: true,
       backgroundThrottling: !test,
     },
-  })
+  }
+  const win = new BrowserWindow(options)
   const wc = win.webContents
   if (test)
     wc.on('console-message', (detail) => {
       if (detail.level === 'error') console.error(detail.message)
     })
-  wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+  // Same-origin blank children share the renderer's live terminal objects.
+  // Do not permit URLs, arbitrary frame names, preloads or nested popups.
+  const children = new Map()
+  const prefix = 'flowmux-workspace-'
+  wc.setWindowOpenHandler(({ url, frameName }) => {
+    const key = frameName.slice(prefix.length)
+    if (
+      url !== 'about:blank' ||
+      !frameName.startsWith(prefix) ||
+      !/^[0-9a-f-]{36}$/.test(key) ||
+      children.has(key)
+    )
+      return { action: 'deny' }
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        ...options,
+        height: 800,
+        show: false,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          backgroundThrottling: !test,
+        },
+      },
+    }
+  })
+  wc.on('did-create-window', (child, { frameName }) => {
+    const key = frameName.slice(prefix.length)
+    children.set(key, child)
+    // The primary JS context owns the PTY parsers even while minimized.
+    if (!test) wc.setBackgroundThrottling(false)
+    if (test)
+      child.webContents.on('console-message', (detail) => {
+        if (detail.level === 'error') console.error(detail.message)
+      })
+    if (process.platform !== 'darwin') child.removeMenu()
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    child.webContents.on('will-navigate', (e) => e.preventDefault())
+    child.on('close', (e) => {
+      if (quitting || win.isDestroyed()) return
+      e.preventDefault()
+      post({ closeWindow: key })
+    })
+    child.on('closed', () => {
+      const unexpected = children.delete(key)
+      if (quitting || win.isDestroyed()) return
+      if (!test && !children.size) wc.setBackgroundThrottling(true)
+      if (unexpected) post({ lostWindow: key })
+    })
+  })
+  win.on('closed', () => {
+    for (const child of children.values()) if (!child.isDestroyed()) child.destroy()
+    children.clear()
+  })
   wc.on('will-navigate', (event) => event.preventDefault())
   wc.session.setPermissionRequestHandler((_, __, cb) => cb(false))
   if (process.platform !== 'darwin') win.removeMenu()
@@ -102,7 +159,17 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('desktop:command', (e, m) => {
     if (!trusted(e) || !m) return
-    if (m.op === 'quit') {
+    if (m.op === 'releaseWindow') {
+      const child = children.get(m.workspace)
+      children.delete(m.workspace)
+      child?.destroy()
+    } else if (m.op === 'showWindow') {
+      if (!test) {
+        const target = m.workspace ? children.get(m.workspace) : win
+        target?.show()
+        target?.focus()
+      }
+    } else if (m.op === 'quit') {
       quitting = true
       win.close()
     } else if (m.op === 'reveal' && paths.get(m.id))
@@ -115,7 +182,10 @@ app.whenReady().then(async () => {
     if (trusted(e) && typeof text === 'string') clipboard.writeText(text)
   })
   ipcMain.on('desktop:paste', (e) => {
-    if (trusted(e) && wc.isFocused()) wc.paste()
+    if (!trusted(e)) return
+    const focused = BrowserWindow.getFocusedWindow()
+    if (focused && (focused === win || Array.from(children.values()).includes(focused)))
+      focused.webContents.paste()
   })
   ipcMain.handle('desktop:review', async (e, id) => {
     if (!trusted(e) || !paths.has(id)) throw Error('Unknown surface')
