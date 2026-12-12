@@ -899,12 +899,44 @@ export function Browser({ tab, ui, covered }) {
     if (current.url && field.current !== ui.document.activeElement)
       field.current.value = current.url === 'about:blank' ? '' : current.url
   }, [current.url])
+  useLayoutEffect(
+    () => () => {
+      run('hide')
+    },
+    [id, ui.windowKey],
+  )
   useLayoutEffect(() => {
     const el = box.current,
       view = el.ownerDocument.defaultView
     if (covered) {
-      run('hide')
-      return
+      if (!ui.dialogOpen || blank) {
+        run('hide')
+        return
+      }
+      let cancelled = false
+      const canvas = el.ownerDocument.createElement('canvas')
+      canvas.className = 'page-still'
+      canvas.setAttribute('aria-hidden', 'true')
+      run('cover')
+        .then(async (bytes) => {
+          if (cancelled || !bytes?.length) return
+          const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }))
+          try {
+            if (cancelled || bitmap.width * bitmap.height > 1510000) return
+            canvas.width = bitmap.width
+            canvas.height = bitmap.height
+            canvas.getContext('2d').drawImage(bitmap, 0, 0)
+            el.appendChild(canvas)
+          } finally {
+            bitmap.close()
+          }
+        })
+        .catch(() => {})
+      return () => {
+        cancelled = true
+        canvas.remove()
+        canvas.width = canvas.height = 0
+      }
     }
     function position() {
       const r = el.getBoundingClientRect()
@@ -919,9 +951,8 @@ export function Browser({ tab, ui, covered }) {
     return () => {
       observer.disconnect()
       view.removeEventListener('resize', position)
-      run('hide')
     }
-  }, [id, covered, ui.windowKey, ui.panels, blank])
+  }, [id, covered, ui.dialogOpen, ui.windowKey, ui.panels, blank])
   return (
     <div
       className="web-pane"
@@ -1032,7 +1063,7 @@ export function Browser({ tab, ui, covered }) {
         </div>
       )}
       {error && <span className="warning">{error}</span>}
-      <div className="grow" ref={box}>
+      <div className="grow web-content" ref={box}>
         {blank && (
           <div className="blank-page">
             <img src="dist/flowmux.svg" alt="Flowmux" />

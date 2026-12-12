@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const downloads = require('./downloads.cjs')
-const { WebContentsView, session, shell } = require('electron')
+const { WebContentsView, session, shell, screen } = require('electron')
 function http(input) {
   const url = new URL(input)
   if (!['http:', 'https:'].includes(url.protocol)) throw Error('Use an HTTP or HTTPS URL')
@@ -20,8 +20,70 @@ module.exports = function browsers(post, settings) {
   function call(win, q) {
     const { id } = q
     let tab = tabs.get(id)
+    if (q.action === 'cover') {
+      // A native child view sits above DOM dialogs. Keep a single still frame
+      // in the owning renderer only for the lifetime of the overlay.
+      if (!tab || tab.parent !== win || !tab.view.getVisible()) return
+      const { view } = tab
+      const { width, height } = view.getBounds()
+      const scale = screen.getDisplayMatching(win.getBounds()).scaleFactor
+      if (width * height * scale ** 2 > 9000000) return view.setVisible(false)
+      tab.covered = true
+      if (tab.capture) return tab.capture
+
+      const wc = view.webContents
+      const url = wc.getURL()
+      const copy = () => wc.capturePage(undefined, { stayHidden: true, stayAwake: true })
+      // Chromium may discard the previous compositor surface on navigation.
+      // Retry once on the next frame, within the same hide deadline.
+      const capture = copy().catch(async () => {
+        if (!tab.covered || wc.isDestroyed()) return
+        wc.invalidate()
+        await new Promise((resolve) => setTimeout(resolve, 16))
+        if (tab.covered && view.getVisible() && !wc.isDestroyed()) return copy()
+      })
+      // Removing the view before Chromium copies the frame cancels that
+      // copy. Bound the delay and never hide a page that was reopened.
+      const hide = () => {
+        if (tab.covered && tabs.get(id) === tab && tab.parent === win && !wc.isDestroyed())
+          view.setVisible(false)
+      }
+      const timeout = setTimeout(hide, 70)
+      tab.capture = capture
+        .then((image) => {
+          if (
+            !image ||
+            image.isEmpty() ||
+            tabs.get(id) !== tab ||
+            tab.parent !== win ||
+            !tab.covered ||
+            wc.isDestroyed() ||
+            url !== wc.getURL()
+          )
+            return
+          const size = image.getSize()
+          const ratio = Math.sqrt(1500000 / (size.width * size.height))
+          if (ratio < 1)
+            image = image.resize({
+              width: Math.max(1, Math.floor(size.width * ratio)),
+              quality: 'good',
+            })
+          const data = image.toJPEG(88)
+          return data.length <= 2 * 1024 * 1024 ? data : undefined
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          clearTimeout(timeout)
+          hide()
+          tab.capture = null
+        })
+      return tab.capture
+    }
     if (q.action === 'hide') {
-      tab?.view.setVisible(false)
+      if (tab && tab.parent === win) {
+        tab.covered = false
+        tab.view.setVisible(false)
+      }
       return
     }
     if (!tab) {
@@ -133,6 +195,7 @@ module.exports = function browsers(post, settings) {
     }
     if (q.action === 'bounds') {
       if (!win || win.isDestroyed()) return
+      tab.covered = false
       if (tab.parent !== win) {
         if (tab.parent && !tab.parent.isDestroyed()) tab.parent.contentView.removeChildView(view)
         win.contentView.addChildView(view)
