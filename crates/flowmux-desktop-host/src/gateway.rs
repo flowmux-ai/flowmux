@@ -76,7 +76,7 @@ pub async fn listen(control: String, events: Events) -> Result<()> {
         let socket = control.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = timeout(Duration::from_secs(15), serve(stream, peer, tx, &socket)).await;
+            let _ = serve(stream, peer, tx, &socket).await;
         });
     }
 }
@@ -88,9 +88,10 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     control: &str,
 ) -> Result<()> {
     let mut reader = tokio::io::BufReader::new(stream);
+    let idle = Duration::from_secs(15);
     loop {
         let mut line = String::new();
-        let n = (&mut reader).take(65536).read_line(&mut line).await?;
+        let n = timeout(idle, (&mut reader).take(65536).read_line(&mut line)).await??;
         if n == 0 {
             return Ok(());
         }
@@ -136,26 +137,32 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 },
             )
             .await?;
-            let mut value = rx.await?;
+            let mut value = timeout(idle, rx).await??;
             value["kind"] = json!("response");
             value["id"] = json!(id);
-            reader
-                .get_mut()
-                .write_all(format!("{value}\n").as_bytes())
-                .await?;
+            timeout(
+                idle,
+                reader.get_mut().write_all(format!("{value}\n").as_bytes()),
+            )
+            .await??;
         } else {
             #[cfg(unix)]
             let mut bridge = tokio::net::UnixStream::connect(control).await?;
             #[cfg(windows)]
             let mut bridge = tokio::net::windows::named_pipe::ClientOptions::new().open(control)?;
-            bridge.write_all(line.as_bytes()).await?;
+            timeout(idle, bridge.write_all(line.as_bytes())).await??;
             let mut output = tokio::io::BufReader::new(bridge.take(4 * 1024 * 1024));
             let mut response = Vec::new();
-            output.read_until(b'\n', &mut response).await?;
+            let deadline = if verb.starts_with("browser_") {
+                Duration::from_secs(125)
+            } else {
+                idle
+            };
+            timeout(deadline, output.read_until(b'\n', &mut response)).await??;
             ensure!(response.ends_with(b"\n"), "Incomplete response");
-            reader.get_mut().write_all(&response).await?;
+            timeout(idle, reader.get_mut().write_all(&response)).await??;
         }
-        reader.get_mut().flush().await?;
+        timeout(idle, reader.get_mut().flush()).await??;
     }
 }
 

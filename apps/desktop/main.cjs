@@ -588,7 +588,7 @@ app.whenReady().then(async () => {
           : process.env.FLOWMUX_TEST_RECONNECT
             ? './test/reconnect-ui.cjs'
             : './test/live.cjs',
-    )(win, paths, post, () => latest)
+    )(win, paths, post, () => latest, { control: daemon.control, token: daemon.cliToken })
       .then(() => {
         quitting = true
         win.close()

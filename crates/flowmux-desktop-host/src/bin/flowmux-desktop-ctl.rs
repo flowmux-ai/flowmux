@@ -8,7 +8,9 @@ mod keys;
 #[path = "../store_key.rs"]
 mod store_key;
 use anyhow::{ensure, Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
+#[path = "../cli_browser.rs"]
+mod cli_browser;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -92,19 +94,11 @@ enum Action {
         pane: Option<String>,
     },
     Browser {
-        action: Browser,
-        pane: String,
-        url: Option<String>,
+        #[arg(long, global = true)]
+        surface: Option<String>,
+        #[command(subcommand)]
+        action: Box<cli_browser::Op>,
     },
-}
-#[derive(Clone, ValueEnum)]
-enum Browser {
-    Url,
-    Title,
-    Back,
-    Forward,
-    Reload,
-    Navigate,
 }
 #[derive(Subcommand)]
 enum Workspace {
@@ -183,14 +177,7 @@ fn request(action: Action) -> Result<Value> {
             };
             json!({"verb":"notify","pane":pane.as_deref().map(key),"surface":surface,"title":title,"body":body,"level":"info"})
         }
-        Browser { action, pane, url } => {
-            ensure!(
-                matches!(action, self::Browser::Navigate) == url.is_some(),
-                "Only navigate takes a URL"
-            );
-            let name = action.to_possible_value().unwrap();
-            json!({"verb":format!("browser_{}",name.get_name()),"pane":key(&pane),"url":url})
-        }
+        Browser { action, surface } => action.packet(surface.as_deref())?,
     };
     #[cfg(windows)]
     if std::env::var_os("FLOWMUX_CLI_TOKEN").is_some()
@@ -231,6 +218,7 @@ fn main() -> Result<()> {
     if hook && std::env::var_os("FLOWMUX_SOCKET_PATH").is_none() {
         return Ok(());
     }
+    let compact = matches!(&args.command,Action::Browser{action,..} if action.compact());
     let msg = request(args.command)?;
     let endpoint = std::env::var("FLOWMUX_SOCKET_PATH").context("Run inside a Flowmux terminal")?;
     let mut io = connect(&endpoint)?;
@@ -248,10 +236,21 @@ fn main() -> Result<()> {
     if hook && !args.json {
         return Ok(());
     }
+    if compact {
+        cli_browser::shorten(&mut result)?;
+    }
     let obj = result.as_object_mut().unwrap();
     obj.remove("id");
     obj.remove("kind");
     if !args.json {
+        if let Some(value) = result["browser_bool_result"]["value"].as_bool() {
+            println!("{value}");
+            return Ok(());
+        }
+        if result.get("browser_ok").is_some() {
+            println!("ok");
+            return Ok(());
+        }
         if let Some(text) = result["screen_contents"]["text"].as_str() {
             print!("{text}");
             return Ok(());
