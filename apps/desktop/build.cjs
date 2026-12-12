@@ -47,6 +47,13 @@ const tables = bindings
 const shortcuts = actions.map(([, name, id, label]) => [id, label, ...tables.map((t) => t[name])])
 if (tables.length !== 2 || !shortcuts.length || shortcuts.some((s) => s.some((v) => !v)))
   throw Error('Check the native keybinding tables')
+const dialog = fs.readFileSync('../../crates/flowmux/src/ui/options_dialog.rs', 'utf8')
+const fontList = dialog.match(/const CURATED_DEV_FONTS:[^=]*= &\[([\s\S]*?)\];/)?.[1]
+const curated = Array.from((fontList || '').matchAll(/^\s*"([^"]+)",/gm), (m) => m[1])
+if (!curated.length) throw Error('Check the native terminal font list')
+const { parse } = require('./accelerators.cjs')
+for (const [id, , other, apple] of shortcuts)
+  if (!parse(other) || !parse(apple)) throw Error('Unsupported default accelerator for ' + id)
 esbuild.buildSync({
   entryPoints: ['src/index.jsx'],
   bundle: true,
@@ -56,6 +63,7 @@ esbuild.buildSync({
   legalComments: 'linked',
   define: {
     FLOWMUX_THEMES: JSON.stringify(themes),
+    FLOWMUX_FONTS: JSON.stringify(curated),
     FLOWMUX_SHORTCUTS: JSON.stringify(shortcuts),
     'process.env.NODE_ENV': '"production"',
   },

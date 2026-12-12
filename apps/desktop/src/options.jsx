@@ -1,149 +1,239 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState } from 'react'
-import { autoFocusColor, focusColor, palette, themes, zoomSteps } from './themes'
+import { autoFocusColor, focusColor, focusOpacity, palette, themes, zoomSteps } from './themes'
+import { zoomChoices } from '../display.cjs'
+import { parse, parseList, format, label, fromEvent } from '../accelerators.cjs'
+import { Icon } from './icons'
 const mac = window.flowmux.platform === 'darwin'
-export const shortcuts = FLOWMUX_SHORTCUTS
-export const KeyHints = React.createContext({})
+const shortcuts = FLOWMUX_SHORTCUTS
 const editable = (id) => id !== 'copy' && id !== 'paste'
 function binding([id, , other, apple], options) {
   const custom = editable(id) && options.keybindings?.[id]
   return Array.isArray(custom) ? custom : [mac ? apple : other]
 }
-function normalize(value) {
-  const text = String(value)
-    .toLowerCase()
-    .replaceAll('<primary>', '<ctrl>')
-    .replaceAll('<control>', '<ctrl>')
-  return (
-    ['ctrl', 'alt', 'shift', 'meta'].filter((x) => text.includes('<' + x + '>')).join('+') +
-    ':' +
-    text.replace(/<[^>]+>|_|arrow/g, '')
-  )
-}
-const keyNames = {
-  ctrl: 'Ctrl',
-  alt: 'Alt',
-  shift: 'Shift',
-  meta: mac ? 'Cmd' : 'Meta',
-  pageup: 'Page Up',
-  pagedown: 'Page Down',
-}
-const pretty = (key) => keyNames[key] || key[0].toUpperCase() + key.slice(1)
-export function hints(opt) {
-  const result = {}
-  for (const row of shortcuts) {
-    const [id] = row
-    const keys = binding(row, opt).map(normalize)
-    result[id] = keys
-      .map((chord) => {
-        const split = chord.indexOf(':')
-        const key = chord.slice(split + 1)
-        if (!key) return ''
-        return [...chord.slice(0, split).split('+'), key].filter(Boolean).map(pretty).join('+')
-      })
-      .filter(Boolean)
-      .join(', ')
-  }
-  return result
-}
 let previous, accelerators
-export function shortcut(e, opt) {
-  const chord =
-    [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', e.metaKey && 'meta']
-      .filter(Boolean)
-      .join('+') +
-    ':' +
-    e.key.toLowerCase().replace('arrow', '')
-  if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key.length === 1) return
+function resolve(opt) {
   if (previous !== opt) {
     previous = opt
-    accelerators = new Map()
-    for (const row of shortcuts)
-      for (const value of binding(row, opt)) {
-        const key = normalize(value)
-        if (!accelerators.has(key)) accelerators.set(key, row[0])
+    const hints = {},
+      actions = new Map()
+    for (const row of shortcuts) {
+      const parsed = binding(row, opt).map(parse).filter(Boolean)
+      hints[row[0]] = parsed.map((x) => label(x, mac)).join(', ')
+      for (const item of parsed) {
+        const key = format(item)
+        if (!actions.has(key)) actions.set(key, row[0])
       }
+    }
+    accelerators = { hints, actions }
   }
-  return accelerators.get(chord)
+  return accelerators
 }
-function Keybinding({ row, draft, field }) {
+export const hints = (opt) => resolve(opt).hints
+export function shortcut(e, opt) {
+  const key = fromEvent(e)
+  if (key) return resolve(opt).actions.get(format(key))
+}
+function Modal({ title, close, onKeyDown, children }) {
+  const ref = React.useRef()
+  React.useLayoutEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    dialog.querySelector('input')?.select()
+    return () => dialog.close()
+  }, [])
+  return (
+    <dialog
+      className="option-modal"
+      ref={ref}
+      aria-label={title}
+      onCancel={(e) => {
+        e.stopPropagation()
+        e.preventDefault()
+        close()
+      }}
+      onKeyDown={onKeyDown}
+    >
+      <h2>{title}</h2>
+      {children}
+    </dialog>
+  )
+}
+function About({ close }) {
+  const [version, setVersion] = useState('')
+  React.useEffect(() => {
+    window.flowmux.service({ op: 'version' }).then(setVersion)
+  }, [])
+  return (
+    <Modal title="About" close={close}>
+      <p>Flowmux - Agent Workflow Multiplexer Terminal</p>
+      <p>
+        Maintained by JSUYA (Junsu Choi).
+        <button
+          type="button"
+          className="about-link"
+          onClick={() => window.flowmux.service({ op: 'projectHome' })}
+        >
+          https://github.com/flowmux-ai/flowmux
+        </button>
+      </p>
+      <p>Desktop preview v{version}</p>
+      <div className="actions">
+        <button className="ok" onClick={close}>
+          OK
+        </button>
+      </div>
+    </Modal>
+  )
+}
+function EditShortcut({ row, options, save, close }) {
   const [id, name] = row
+  const defaults = binding(row, {}).join(', ')
+  const [value, setValue] = useState(() => binding(row, options).join(', '))
+  const [error, fail] = useState('')
   const [recording, record] = useState(false)
-  function change(value) {
-    const bindings = { ...draft.keybindings }
-    if (value === undefined) delete bindings[id]
-    else bindings[id] = value
-    field('keybindings', bindings)
+  function edit(text) {
+    setValue(text)
+    fail('')
   }
   function capture(e) {
-    if (!recording) return
-    e.preventDefault()
     e.stopPropagation()
+    e.preventDefault()
     if (e.key === 'Escape') {
       record(false)
       return
     }
     if (
-      e.isComposing ||
       e.repeat ||
-      ['Control', 'Shift', 'Alt', 'Meta', 'Dead', 'Process', 'Unidentified', ',', ' '].includes(
-        e.key,
-      )
+      ['Control', 'Alt', 'Shift', 'Meta', 'Dead', 'Process', 'Unidentified'].includes(e.key) ||
+      e.nativeEvent.isComposing
     )
       return
-    if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return
-    const key =
-      e.key.length === 1
-        ? e.key.toLowerCase()
-        : e.key.replace(/^Arrow/, '').replace(/^Page/, 'Page_')
-    change([
-      (e.ctrlKey ? '<Ctrl>' : '') +
-        (e.altKey ? '<Alt>' : '') +
-        (e.shiftKey ? '<Shift>' : '') +
-        (e.metaKey ? '<Meta>' : '') +
-        key,
-    ])
+    const key = fromEvent(e.nativeEvent)
+    if (key) edit(format(key))
+    else fail('Use Ctrl, Alt or a system modifier with a printable key.')
     record(false)
   }
+  async function accept() {
+    try {
+      const values = parseList(value)
+      await save({ keybindings: { [id]: values.join(', ') === defaults ? null : values } })
+      close()
+    } catch (err) {
+      fail(err.message)
+    }
+  }
   return (
-    <div className="key-row" data-action={id}>
-      <label>
-        {name}
-        <input
-          aria-label={name}
-          placeholder="Unbound"
-          value={binding(row, draft).join(', ')}
-          onChange={(e) => change(e.target.value.split(',').map((x) => x.trimStart()))}
-          onBlur={(e) => {
-            if (Object.hasOwn(draft.keybindings || {}, id))
-              change(
-                e.target.value
-                  .split(',')
-                  .map((x) => x.trim())
-                  .filter(Boolean),
-              )
-          }}
-        />
-      </label>
-      <button
-        type="button"
-        onClick={(e) => {
-          e.currentTarget.focus()
-          record(!recording)
+    <Modal title={'Edit shortcut: ' + name} close={close}>
+      <p>Use GTK accelerator syntax. Comma-separate to bind several keys. Empty means unbind.</p>
+      <input
+        aria-label={name}
+        value={value}
+        placeholder="Unbound"
+        onChange={(e) => edit(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            accept()
+          }
         }}
-        onKeyDown={capture}
-        onBlur={() => record(false)}
-      >
-        {recording ? 'Press keys…' : 'Capture'}
-      </button>
-      <button
-        type="button"
-        disabled={!Object.hasOwn(draft.keybindings || {}, id)}
-        onClick={() => change()}
-      >
-        Reset
-      </button>
-    </div>
+      />
+      {error && (
+        <p role="alert" className="warning">
+          {error}
+        </p>
+      )}
+      <div className="row option-buttons">
+        <button onClick={() => record(true)}>Capture key…</button>
+        <button onClick={() => edit(defaults)}>Reset</button>
+        <button onClick={() => edit('')}>Unbind</button>
+        <span className="grow" />
+        <button onClick={close}>Cancel</button>
+        <button className="ok" onClick={accept}>
+          OK
+        </button>
+      </div>
+      {recording && (
+        <Modal title="Press a shortcut" close={() => record(false)} onKeyDown={capture}>
+          <p>
+            Press the key combination you want to bind.
+            <br />
+            (Esc cancels.)
+          </p>
+        </Modal>
+      )}
+    </Modal>
+  )
+}
+function Keybindings({ options, save, field }) {
+  const [editing, setEditing] = useState(null)
+  return (
+    <>
+      <p className="key-hint">
+        Changes take effect immediately. Use GTK accelerator syntax (e.g. {'<Ctrl><Shift>c'}).
+        Separate multiple shortcuts with commas. Leave the field blank to unbind an action.
+      </p>
+      <div className="key-list">
+        {shortcuts
+          .filter(([id]) => editable(id))
+          .map((row) => {
+            const [id, name] = row
+            return (
+              <div className="key-row" data-action={id} key={id}>
+                <div className="grow">
+                  {name}
+                  <small>{id}</small>
+                </div>
+                <span>{binding(row, options).join(', ') || '(unbound)'}</span>
+                <button aria-label={'Edit ' + name} onClick={() => setEditing(row)}>
+                  Edit
+                </button>
+              </div>
+            )
+          })}
+      </div>
+      <div className="row option-buttons">
+        <span className="grow" />
+        <button className="danger" onClick={() => field('keybindings', {})}>
+          Reset all keybindings to defaults
+        </button>
+      </div>
+      {editing && (
+        <EditShortcut row={editing} options={options} save={save} close={() => setEditing(null)} />
+      )}
+    </>
+  )
+}
+// Commit a complete path or number, never a partial edit such as "C:" or "1" in "110".
+function Entry({ name, value, field, ...props }) {
+  function commit(e) {
+    const target = e.currentTarget
+    const valid = target.checkValidity()
+    const next = target.type === 'number' ? target.valueAsNumber : target.value.trim()
+    target.value = value
+    if (valid && next !== value) field(name, next === '' ? null : next)
+  }
+  return (
+    <input
+      {...props}
+      name={name}
+      key={value}
+      defaultValue={value}
+      required={props.type === 'number'}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          commit(e)
+          e.currentTarget.blur()
+        }
+        if (e.key === 'Escape' && e.currentTarget.value !== String(value)) {
+          e.preventDefault()
+          e.currentTarget.value = value
+        }
+      }}
+    />
   )
 }
 function SystemSettings({ section }) {
@@ -277,15 +367,132 @@ function SystemSettings({ section }) {
     </>
   )
 }
-export function Options({ options, close }) {
-  const [section, setSection] = useState('General'),
-    [draft, set] = useState(options),
-    [error, fail] = useState('')
-  const field = (k, v) => set((d) => ({ ...d, [k]: v }))
+// Compare the two fallback widths only when opening General. This needs no
+// font enumeration permission and never sends the installed names over IPC.
+function localFonts() {
+  const context = document.createElement('canvas').getContext('2d')
+  if (!context) return []
+  function measure(font) {
+    context.font = '24px ' + font
+    return context.measureText('WiM0l_!').width
+  }
+  return FLOWMUX_FONTS.filter(
+    (name) => measure('"' + name + '",serif') === measure('"' + name + '",monospace'),
+  )
+}
+function FontPicker({ family, field }) {
+  const [fonts] = useState(localFonts)
+  const list = family && !fonts.includes(family) ? [...fonts, family] : fonts
+  return (
+    <label>
+      Terminal font
+      <select
+        name="font_family"
+        value={family || ''}
+        onChange={(e) => field('font_family', e.target.value || null)}
+      >
+        <option value="">System default (JetBrains Mono)</option>
+        {list.map((name) => (
+          <option key={name}>{name}</option>
+        ))}
+      </select>
+    </label>
+  )
+}
+function Opacity({ options, field }) {
+  const disabled = autoFocusColor(options)
+  const slider = React.useRef()
+  const [preview, show] = useState(null)
+  const value = focusOpacity(options)
+  // The native change event fires at the end of a drag. Keep intermediate
+  // values local so each pointer movement doesn't write the profile to disk.
+  React.useEffect(() => {
+    const node = slider.current
+    function commit() {
+      field('focus_border_opacity', node.valueAsNumber)
+      show(null)
+    }
+    node.addEventListener('change', commit)
+    return () => node.removeEventListener('change', commit)
+  }, [field])
+  return (
+    <label>
+      Focus border opacity (%)
+      <span className="row opacity-picker">
+        <input
+          type="range"
+          aria-label="Focus border opacity"
+          ref={slider}
+          min={0}
+          max={100}
+          disabled={disabled}
+          value={preview ?? value}
+          onChange={(e) => show(e.target.valueAsNumber)}
+        />
+        <Entry
+          name="focus_border_opacity"
+          aria-label="Focus border opacity (%)"
+          type="number"
+          field={field}
+          value={preview ?? value}
+          min={0}
+          max={100}
+          disabled={disabled}
+        />
+      </span>
+    </label>
+  )
+}
+const sections = {
+  General: 'gear',
+  Theme: 'swatches',
+  Keybindings: 'keyboard',
+  Update: 'refresh',
+  Skills: 'term',
+}
+export function Options({ options: draft, close }) {
+  const [section, setSection] = useState('General')
+  const [error, fail] = useState('')
+  const [about, setAbout] = useState(false)
+  const save = (options) => window.flowmux.service({ op: 'options', options })
+  const pending = React.useRef(null)
+  function field(k, v) {
+    fail('')
+    const request = save({ [k]: v })
+    pending.current = request
+    request
+      .catch((e) => fail(e.message))
+      .finally(() => {
+        if (pending.current === request) pending.current = null
+      })
+  }
+  async function finish() {
+    // A click on Close can also blur a freshly edited shell path.
+    try {
+      await pending.current
+      close()
+    } catch (e) {
+      fail(e.message)
+    }
+  }
+  async function reset() {
+    try {
+      await window.flowmux.service({ op: 'options', resetGeneral: true })
+      close()
+    } catch (e) {
+      fail(e.message)
+    }
+  }
   const flag = (label, k, defaultValue = true) => (
     <label className="option-toggle">
       <input
+        name={k}
         type="checkbox"
+        role={
+          ['persist_browser_session', 'restore_terminal_scrollback'].includes(k)
+            ? undefined
+            : 'switch'
+        }
         checked={draft[k] ?? defaultValue}
         onChange={(e) => field(k, e.target.checked)}
       />
@@ -295,80 +502,76 @@ export function Options({ options, close }) {
   const number = (label, k, value, min, max, step = 1) => (
     <label>
       {label}
-      <input
+      <Entry
         type="number"
         step={step}
-        name={k}
-        value={draft[k] ?? value}
         min={min}
         max={max}
-        onChange={(e) => field(k, +e.target.value)}
+        name={k}
+        value={draft[k] ?? value}
+        field={field}
       />
     </label>
   )
   const colors = palette(draft)
-  function override(key, color) {
-    const next = { ...draft.theme_overrides }
-    if (color) next[key] = color
-    else delete next[key]
-    field('theme_overrides', next)
+  const override = (key, color = null) => field('theme_overrides', { [key]: color })
+  function percent(label, k, steps, defaultValue) {
+    const choice = draft[k] ?? defaultValue
+    const selected = choice == null ? '' : (steps.find((x) => x >= choice) ?? steps.at(-1))
+    return (
+      <label>
+        {label}
+        <select
+          name={k}
+          value={selected}
+          onChange={(e) => field(k, e.target.value ? Number(e.target.value) : null)}
+        >
+          {defaultValue == null && <option value="">Default</option>}
+          {steps.map((x) => (
+            <option value={x} key={x}>
+              {defaultValue == null ? (x / 100).toFixed(1) : x + '%'}
+            </option>
+          ))}
+        </select>
+      </label>
+    )
   }
-  const percent = (label, k, steps, value) => (
-    <label>
-      {label}
-      <select name={k} value={draft[k] || value} onChange={(e) => field(k, Number(e.target.value))}>
-        {steps.map((step) => (
-          <option key={step} value={step}>
-            {step}%
-          </option>
-        ))}
-      </select>
-    </label>
-  )
   return (
-    <form
-      onSubmit={async (e) => {
-        e.preventDefault()
-        try {
-          await window.flowmux.service({ op: 'options', options: draft })
-          close()
-        } catch (e) {
-          fail(e.message)
-        }
-      }}
-    >
-      <div className="row opt-nav">
-        {['General', 'Theme', 'Keybindings', 'Update', 'Skills'].map((name) => (
-          <button
-            type="button"
-            key={name}
-            className={name === section ? 'highlight' : ''}
-            onClick={() => setSection(name)}
-          >
-            {name}
-          </button>
-        ))}
+    <div className="options">
+      <div className="row opt-header">
+        <div className="row opt-nav" aria-label="Preferences" role="group">
+          {Object.entries(sections).map(([name, icon]) => (
+            <button
+              key={name}
+              aria-pressed={name === section}
+              className={name === section ? 'highlight' : ''}
+              onClick={() => setSection(name)}
+            >
+              <Icon name={icon} />
+              {name}
+            </button>
+          ))}
+        </div>
+        <button onClick={finish}>Close</button>
       </div>
-      <div key={section} className="opt-fields">
+      <div key={section} className={'opt-fields opt-' + section}>
         {section === 'General' && (
           <>
             <h4>Display</h4>
-            {number('Global zoom (%)', 'zoom_percent', 100, 50, 200)}
-            <label>
-              Terminal font
-              <input
-                value={draft.font_family || ''}
-                placeholder="JetBrains Mono"
-                onChange={(e) => field('font_family', e.target.value || null)}
-              />
-            </label>
-            {number('Font size (pt)', 'font_size', 14, 8, 48)}
+            {percent(
+              'Global zoom (%)',
+              'zoom_percent',
+              zoomChoices(draft.font_size, draft.zoom_percent),
+              100,
+            )}
+            <FontPicker family={draft.font_family} field={field} />
+            {number('Font size (pt)', 'font_size', 14, 4, 96)}
             <label>
               Browser web view<span>Chromium</span>
             </label>
             <h4>Chat</h4>
             {percent('Text size', 'chat_text_percent', zoomSteps, 100)}
-            {percent('Line height', 'chat_line_height_percent', [130, 140, 150, 160, 180], 150)}
+            {percent('Line height', 'chat_line_height_percent', [130, 140, 150, 160, 180], null)}
             <h4>Focus</h4>
             {flag('Automatic focus colors', 'focus_border_auto', autoFocusColor(draft))}
             <label>
@@ -380,7 +583,7 @@ export function Options({ options, close }) {
                 onChange={(e) => field('focus_border_color', e.target.value)}
               />
             </label>
-            {number('Focus border opacity (%)', 'focus_border_opacity', 30, 0, 100)}
+            <Opacity options={draft} field={field} />
             <h4>Session restoration</h4>
             {flag('Keep browser session data', 'persist_browser_session')}
             {flag('Restore terminal scrollback', 'restore_terminal_scrollback')}
@@ -399,11 +602,11 @@ export function Options({ options, close }) {
             {number('Terminal minimap opacity (%)', 'terminal_minimap_opacity', 50, 0, 100)}
             <label>
               Default shell
-              <input
+              <Entry
                 name="default_shell"
                 placeholder={window.flowmux.platform === 'win32' ? 'PowerShell' : 'Login shell'}
                 value={draft.default_shell || ''}
-                onChange={(e) => field('default_shell', e.target.value || null)}
+                field={field}
               />
             </label>
             <h4>Notifications and activity</h4>
@@ -478,22 +681,11 @@ export function Options({ options, close }) {
               </div>
             ))}
             <button type="button" onClick={() => field('theme_overrides', {})}>
-              Reset to defaults
+              Reset theme colors
             </button>
           </>
         )}
-        {section === 'Keybindings' && (
-          <>
-            {shortcuts
-              .filter(([id]) => editable(id))
-              .map((row) => (
-                <Keybinding key={row[0]} row={row} draft={draft} field={field} />
-              ))}
-            <button type="button" onClick={() => field('keybindings', {})}>
-              Reset to defaults
-            </button>
-          </>
-        )}
+        {section === 'Keybindings' && <Keybindings options={draft} save={save} field={field} />}
         {['Update', 'Skills'].includes(section) && (
           <SystemSettings section={section} key={section} />
         )}
@@ -503,14 +695,16 @@ export function Options({ options, close }) {
           {error}
         </p>
       )}
-      <div className="actions">
-        <button type="button" onClick={close}>
-          Cancel
-        </button>
-        <button className="ok" type="submit">
-          Apply
-        </button>
+      <div className="row option-buttons">
+        {section !== 'Skills' && (
+          <button className="danger" title="Reset General preferences" onClick={reset}>
+            Reset to defaults
+          </button>
+        )}
+        <span className="grow" />
+        <button onClick={() => setAbout(true)}>About</button>
       </div>
-    </form>
+      {about && <About close={() => setAbout(false)} />}
+    </div>
   )
 }

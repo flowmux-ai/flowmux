@@ -16,7 +16,7 @@ let notify = () => {}
 export const notice = (id, message) => notify(id, message)
 const style = () => {
   return {
-    fontSize: Math.min(48, Math.max(8, Number(options.font_size) || 14)),
+    fontSize: Math.min(96, Math.max(4, Number(options.font_size) || 14)),
     fontFamily:
       options.font_family || '"JetBrains Mono Variable","Noto Sans KR Variable",monospace',
     cursorBlink: options.cursor_blink !== false,

@@ -11,7 +11,11 @@ export function autoFocusColor(opt) {
 }
 export function focusColor(opt) {
   if (!autoFocusColor(opt) && validColor(opt.focus_border_color)) return opt.focus_border_color
-  return lightTheme(opt) ? '#3d4f82' : '#fff4b3'
+  return autoFocusColor(opt) && lightTheme(opt) ? '#175cd3' : '#fff4b3'
+}
+export function focusOpacity(opt) {
+  if (autoFocusColor(opt)) return lightTheme(opt) ? 100 : 30
+  return Math.min(100, Math.max(0, opt.focus_border_opacity ?? 30))
 }
 export function palette(options) {
   const preset = themes[options.theme]?.colors

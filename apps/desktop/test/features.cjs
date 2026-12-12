@@ -104,19 +104,69 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   const option = (name, value) =>
     js(`{
     const target=document.querySelector('dialog input[name="${name}"]')
+    target.focus()
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(target,${JSON.stringify(value)})
     target.dispatchEvent(new Event('input',{bubbles:true}))
+    // A hidden Electron test window can change activeElement without emitting blur.
+    target.dispatchEvent(new FocusEvent('focusout',{bubbles:true}))
   }`)
+  const preferences = () =>
+    JSON.parse(
+      fs.readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'options.json'), 'utf8'),
+    )
+  await count('.options .actions', 0)
+  await button('About')
+  await wait("document.querySelector('.option-modal')?.innerText.includes('Desktop preview v0.')")
+  await button('OK')
+  await count('dialog', 1)
+  const pick = (name, value) =>
+    js(`{
+    const select=document.querySelector('dialog select[name="${name}"]')
+    select.value=${JSON.stringify(String(value))}
+    if(select.selectedIndex===-1)throw Error('Missing option in '+select.name)
+    select.dispatchEvent(new Event('change',{bubbles:true}))
+  }`)
+  await count('select[name=font_family]', 1)
+  await option('font_size', 97)
+  assert.equal(await js("document.querySelector('input[name=font_size]').value"), '14')
+  await option('font_size', 12)
+  await wait('!!document.querySelector(\'select[name=zoom_percent] option[value="108"]\')')
+  await pick('zoom_percent', 108)
+  await wait("document.querySelector('select[name=zoom_percent]').value==='108'")
+  await option('font_size', 14)
+  await wait("document.querySelector('input[name=font_size]').value==='14'")
+  assert.equal(await js("document.querySelector('select[name=zoom_percent]').value"), '108')
+  await pick('chat_line_height_percent', 160)
+  await wait("document.querySelector('select[name=chat_line_height_percent]').value==='160'")
+  await pick('chat_line_height_percent', '')
+  await wait("document.querySelector('select[name=chat_line_height_percent]').value===''")
+  assert.equal(preferences().chat_line_height_percent, null)
+  const automatic = "document.querySelector('input[name=focus_border_auto]')"
+  await js(automatic + '.click()')
+  await wait("!document.querySelector('.opacity-picker input').disabled")
+  await js(`{
+    const slider=document.querySelector('.opacity-picker input')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(slider,64)
+    slider.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await wait("document.querySelector('input[name=focus_border_opacity]').value==='64'")
+  assert.equal(preferences().focus_border_opacity, undefined)
+  await js(
+    "document.querySelector('.opacity-picker input').dispatchEvent(new Event('change',{bubbles:true}))",
+  )
+  await wait("document.documentElement.style.getPropertyValue('--pane-focus')==='#fff4b3a3'")
+  assert.equal(preferences().focus_border_opacity, 64)
+  await js(automatic + '.click()')
+  await wait("document.querySelector('.opacity-picker input').disabled")
   await option('default_shell', 'unknown.exe')
-  await button('Apply')
   await wait("document.querySelector('[role=alert]')?.innerText.includes('absolute path')")
+  assert.equal(preferences().default_shell, undefined)
   await option(
     'default_shell',
     process.platform === 'win32'
       ? path.join(process.env.SystemRoot, 'System32', 'cmd.exe')
       : '/bin/sh',
   )
-  await option('zoom_percent', 110)
   await option('terminal_wheel_scroll_multiplier', 1.5)
   await button('Theme')
   await count('.color-preview span', 16)
@@ -124,13 +174,22 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await js(
     "const theme=document.querySelector('dialog select');theme.value='light';theme.dispatchEvent(new Event('change',{bubbles:true}))",
   )
-  await button('Apply')
   await wait("document.documentElement.classList.contains('light')")
-  assert(Math.abs(win.webContents.getZoomFactor() - 1.1) < 0.001)
+  assert.equal(preferences().terminal_wheel_scroll_multiplier, 1.5)
+  assert.equal(
+    preferences().default_shell,
+    windows ? path.join(process.env.SystemRoot, 'System32', 'cmd.exe') : '/bin/sh',
+  )
+  await count('dialog', 1)
+  await button('Close')
+  assert(Math.abs(win.webContents.getZoomFactor() - 1.08) < 0.001)
+  await wait("document.documentElement.style.getPropertyValue('--pane-focus')==='#175cd3ff'")
   await wait("document.documentElement.style.getPropertyValue('--term-bg')==='#fbfbfa'")
   await click('Options')
+  await wait("document.querySelector('.opacity-picker input').value==='100'")
+  await capture('options-light')
   await option('default_shell', '')
-  await option('zoom_percent', 100)
+  await pick('zoom_percent', 100)
   await button('Skills')
   await count('.skill', 2)
   await count('.skill-agent', 10)
@@ -164,24 +223,88 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await button('Update')
   await wait("document.querySelector('.opt-fields').innerText.includes('Desktop preview ')")
   await button('Theme')
-  await button('Reset to defaults')
+  await button('Reset theme colors')
   await js(
     "const nextTheme=document.querySelector('dialog select');nextTheme.value='dark';nextTheme.dispatchEvent(new Event('change',{bubbles:true}))",
   )
   await button('Keybindings')
   await count('[data-action=copy],[data-action=paste]', 0)
   await capture('keys')
-  const captureButton = "document.querySelector('[data-action=new-chat-surface] button')"
-  await js(captureButton + '.click()')
-  await wait(captureButton + ".innerText.includes('Press')")
-  await js(
-    captureButton +
-      ".dispatchEvent(new KeyboardEvent('keydown',{key:'j',ctrlKey:true,shiftKey:true,bubbles:true}))",
-  )
+  await count('[data-action]', 40)
+  const chatEdit = "document.querySelector('[data-action=new-chat-surface] button')"
+  const edit = async () => {
+    await js(chatEdit + '.focus();' + chatEdit + '.click()')
+    await count('.option-modal input', 1)
+  }
+  const input = "document.querySelector('.option-modal input')"
+  const enter = (value) =>
+    js(`{
+    const target=${input}
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(target,${JSON.stringify(value)})
+    target.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await edit()
+  await enter('<Ctrl>j, <Invalid>j')
+  await button('OK')
   await wait(
-    "document.querySelector('[data-action=new-chat-surface] input').value==='<Ctrl><Shift>j'",
+    "document.querySelector('.option-modal [role=alert]')?.innerText.includes('Invalid accelerator')",
   )
-  await button('Apply')
+  await capture('key-edit')
+  await button('Cancel')
+  await count('dialog', 1)
+  await wait('document.activeElement===' + chatEdit)
+  assert.equal(preferences().keybindings?.['new-chat-surface'], undefined)
+  await edit()
+  await button('Unbind')
+  await button('OK')
+  await wait(
+    "document.querySelector('[data-action=new-chat-surface] span').innerText==='(unbound)'",
+  )
+  assert.deepEqual(preferences().keybindings['new-chat-surface'], [])
+  await edit()
+  await button('Reset')
+  await button('OK')
+  await count('dialog', 1)
+  assert.equal(preferences().keybindings['new-chat-surface'], undefined)
+  await edit()
+  await enter('<Ctrl>comma, F7')
+  await button('OK')
+  await count('dialog', 1)
+  assert.deepEqual(preferences().keybindings['new-chat-surface'], ['<Ctrl>comma', 'F7'])
+  await button('Reset all keybindings to defaults')
+  await wait(
+    "!document.querySelector('[data-action=new-chat-surface] span').innerText.includes('F7')",
+  )
+  assert.deepEqual(preferences().keybindings, {})
+  await edit()
+  const previous = await js(input + '.value')
+  const press = (keys) =>
+    js(
+      "document.querySelector('.option-modal .option-modal').dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true," +
+        keys +
+        '}))',
+    )
+  await button('Capture key…')
+  await count('dialog', 3)
+  await wait("document.activeElement===document.querySelector('.option-modal .option-modal')")
+  await press("key:'Escape'")
+  await count('dialog', 2)
+  assert.equal(await js(input + '.value'), previous)
+  await button('Capture key…')
+  await press("key:'Control',ctrlKey:true")
+  await count('dialog', 3)
+  await capture('key-capture')
+  await press("key:'j',ctrlKey:true,shiftKey:true")
+  await wait(input + ".value==='<Ctrl><Shift>j'")
+  await button('OK')
+  await count('dialog', 1)
+  assert.deepEqual(preferences().keybindings['new-chat-surface'], ['<Ctrl><Shift>j'])
+  await button('General')
+  await button('Reset to defaults')
+  await count('dialog', 0)
+  assert.equal(preferences().terminal_wheel_scroll_multiplier, undefined)
+  assert.equal(preferences().theme, 'dark')
+  assert.deepEqual(preferences().keybindings['new-chat-surface'], ['<Ctrl><Shift>j'])
   await wait("!document.documentElement.classList.contains('light')")
   assert.equal(win.webContents.getZoomFactor(), 1)
   await wait(`document.querySelector('[aria-label="Add chat"]')?.title==='Add chat (Ctrl+Shift+J)'`)

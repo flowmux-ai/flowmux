@@ -441,6 +441,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('desktop:service', async (e, q) => {
     if (!trusted(e)) throw Error('Unknown frame')
     if (q.op === 'version') return app.getVersion()
+    if (q.op === 'projectHome') return shell.openExternal('https://github.com/flowmux-ai/flowmux')
     if (q.op === 'releases')
       return shell.openExternal('https://github.com/flowmux-ai/flowmux/releases')
     if (q.op === 'latest') {
@@ -459,15 +460,24 @@ app.whenReady().then(async () => {
     if (q.op === 'checkTeam') return skills.checkTeam()
     if (q.op === 'manageSkill') return skills.change(q)
     if (q.op === 'options') {
-      if (q.options && q.options.default_shell !== settings.options.default_shell)
-        shellPath(q.options, true)
-      const previous = shellPath(settings.options)
-      const next = settings.configure(q.options)
-      const chosen = shellPath(next)
-      if (!q.options || chosen !== previous) host?.send({ op: 'shell', path: chosen })
-      applyZoom(win)
-      for (const child of children.values()) if (!child.isDestroyed()) applyZoom(child)
-      if (next.persist_browser_session === false) {
+      const before = settings.options
+      const reload = !q.options && !q.resetGeneral
+      const shellChanged =
+        reload ||
+        q.resetGeneral ||
+        (Object.hasOwn(q.options, 'default_shell') &&
+          q.options.default_shell !== before.default_shell)
+      if (shellChanged && !reload && !q.resetGeneral) shellPath(q.options, true)
+      const next = settings.configure(q.options, q.resetGeneral)
+      if (shellChanged) host?.send({ op: 'shell', path: shellPath(next) })
+      if (next.zoom_percent !== before.zoom_percent || reload) {
+        applyZoom(win)
+        for (const child of children.values()) if (!child.isDestroyed()) applyZoom(child)
+      }
+      if (
+        next.persist_browser_session === false &&
+        (before.persist_browser_session !== false || reload)
+      ) {
         urls.clear()
         for (const tab of tabs.values())
           if (tab.kind.type === 'browser') tab.kind.initial_url = 'about:blank'
