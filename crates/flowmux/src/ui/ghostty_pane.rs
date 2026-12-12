@@ -2019,6 +2019,8 @@ struct FileLinkHover {
     busy: bool,
     matched: Option<String>,
     timer: Option<glib::SourceId>,
+    /// Set while VTE may hold rows from before a scroll; see `track_vte_row_cache`.
+    vte_rows_stale: Rc<Cell<bool>>,
 }
 
 impl FileLinkHover {
@@ -2039,6 +2041,9 @@ fn refresh_file_link_hover(
     let Some((x, y)) = state.borrow().position else {
         return;
     };
+    if state.borrow().vte_rows_stale.get() {
+        return;
+    }
     let raw = terminal_file_candidate(term, regex, x, y);
     let cwd = terminal_current_dir(term, pid);
     let key = raw.map(|raw| (raw, cwd));
@@ -2074,6 +2079,9 @@ fn refresh_file_link_hover(
         let mut hover = state.borrow_mut();
         hover.busy = false;
         let Some(term) = weak.upgrade() else { return };
+        if hover.vte_rows_stale.get() {
+            return;
+        }
         let current = hover.position.and_then(|(x, y)| {
             terminal_file_candidate(&term, &candidate_regex, x, y)
                 .map(|raw| (raw, terminal_current_dir(&term, &pid)))
@@ -2102,8 +2110,60 @@ fn refresh_file_link_hover(
     });
 }
 
+/// VTE before 0.80 looks a point up in the rows it cached at its last draw, so
+/// a check made after a scroll can read past them and crash (VTE issue 2829).
+fn vte_point_checks_need_a_draw() -> bool {
+    // SAFETY: plain version getters.
+    let version = unsafe {
+        (
+            vte::ffi::vte_get_major_version(),
+            vte::ffi::vte_get_minor_version(),
+        )
+    };
+    version < (0, 80)
+}
+
+/// Marks the rows stale until a frame has drawn the terminal again.
+fn track_vte_row_cache(term: &vte::Terminal, stale: Rc<Cell<bool>>) {
+    if !vte_point_checks_need_a_draw() {
+        return;
+    }
+    let ticks = Rc::new(Cell::new(0u8));
+    let mark = Rc::new(move |term: &vte::Terminal| {
+        stale.set(true);
+        // The first tick comes before that frame draws the terminal, the second after.
+        if ticks.replace(2) == 0 {
+            let stale = stale.clone();
+            let ticks = ticks.clone();
+            term.add_tick_callback(move |_, _| {
+                ticks.set(ticks.get() - 1);
+                if ticks.get() > 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                stale.set(false);
+                glib::ControlFlow::Break
+            });
+        }
+    });
+    if let Some(adjustment) = term.vadjustment() {
+        let weak = term.downgrade();
+        let mark = mark.clone();
+        adjustment.connect_value_changed(move |_| {
+            if let Some(term) = weak.upgrade() {
+                mark(&term);
+            }
+        });
+    }
+    term.connect_contents_changed({
+        let mark = mark.clone();
+        move |term| mark(term)
+    });
+    term.connect_map(move |term| mark(term));
+}
+
 fn install_file_link_hover(term: &vte::Terminal, regex: vte::Regex, pid: Rc<Cell<Option<i32>>>) {
     let state = Rc::new(RefCell::new(FileLinkHover::default()));
+    track_vte_row_cache(term, state.borrow().vte_rows_stale.clone());
     let motion = gtk::EventControllerMotion::new();
     motion.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = term.downgrade();
@@ -2113,7 +2173,7 @@ fn install_file_link_hover(term: &vte::Terminal, regex: vte::Regex, pid: Rc<Cell
         let mut hover = hover.borrow_mut();
         hover.position = Some((x, y));
         // Drop the previous hint before VTE handles motion onto another token.
-        if let Some(term) = weak.upgrade() {
+        if let Some(term) = weak.upgrade().filter(|_| !hover.vte_rows_stale.get()) {
             if let Some((matched, _)) = hover.key.as_ref() {
                 let current = terminal_file_candidate(&term, &motion_regex, x, y);
                 if current.as_deref() != Some(matched) {
@@ -4280,6 +4340,28 @@ mod tests {
         assert_eq!(terminal_file_kind(&path), Some(TerminalFileKind::Image));
         std::fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(terminal_file_kind(&path), Some(TerminalFileKind::Editor));
+    }
+
+    #[gtk::test]
+    async fn file_hover_waits_for_a_redraw_after_a_scroll() {
+        let term = vte::Terminal::new();
+        let window = gtk::Window::new();
+        window.set_default_size(600, 300);
+        window.set_child(Some(&term));
+        window.present();
+        for line in 0..200 {
+            term.feed(format!("line {line}\r\n").as_bytes());
+        }
+        glib::timeout_future(Duration::from_millis(100)).await;
+        let stale = Rc::new(Cell::new(false));
+        track_vte_row_cache(&term, stale.clone());
+
+        let adjustment = term.vadjustment().unwrap();
+        adjustment.set_value(adjustment.lower());
+        assert_eq!(stale.get(), vte_point_checks_need_a_draw());
+        glib::timeout_future(Duration::from_millis(200)).await;
+        assert!(!stale.get(), "a redraw ends the wait");
+        window.destroy();
     }
 
     #[gtk::test]
