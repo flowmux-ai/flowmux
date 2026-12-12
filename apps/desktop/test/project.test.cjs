@@ -28,6 +28,21 @@ test('Editor preserves BOM and rejects conflicting saves, file browser confines 
   await project(cwd, { op: 'rename', path: file, name: 'renamed.md' })
   assert.equal((await project(cwd, { op: 'files' }))[0].name, 'renamed.md')
 })
+test('Review includes untracked UTF-8 changes without staging files, ignored paths or binary data', async (t) => {
+  const cwd = await folder(t)
+  await git(cwd, 'init', '-q')
+  await fs.writeFile(path.join(cwd, '.gitignore'), 'ignored.txt\n')
+  await fs.writeFile(path.join(cwd, 'ignored.txt'), 'hidden')
+  await fs.writeFile(path.join(cwd, '한글 파일.md'), 'new text\nsecond')
+  await fs.writeFile(path.join(cwd, 'image.bin'), Buffer.from([0, 255, 1]))
+  const before = await git(cwd, 'status', '--porcelain')
+  const diff = await project(cwd, { op: 'review' })
+  assert.match(diff, /한글 파일.md/)
+  assert.match(diff, /\+new text\n\+second/)
+  assert.doesNotMatch(diff, /\+hidden/)
+  assert.match(diff, /Binary file/)
+  assert.equal(await git(cwd, 'status', '--porcelain'), before)
+})
 test('Git history, diff, worktree create, dirty refusal and clean removal', async (t) => {
   const root = await folder(t),
     cwd = path.join(root, 'project')
