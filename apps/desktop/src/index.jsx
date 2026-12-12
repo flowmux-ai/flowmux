@@ -30,12 +30,12 @@ import { Agents, presence } from './agents'
 import Sidebar from './sidebar'
 import { Bookmarks, Downloads } from './surfaces'
 import { Popup } from './popups'
-import { Tool, Icon } from './icons'
+import { Tool, Icon, KeyHints } from './icons'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
-import { focusColor, lightTheme, palette as terminalPalette } from './themes'
-import { Options, shortcut, hints, KeyHints } from './options'
+import { focusColor, focusOpacity, lightTheme, palette as terminalPalette } from './themes'
+import { Options, shortcut, hints } from './options'
 import { AgentPicker, Panel, People } from './panels'
 import {
   viewEvent,
@@ -293,11 +293,11 @@ function App({
   useLayoutEffect(() => {
     const root = document.documentElement
     root.classList.toggle('light', lightTheme(options))
-    const opacity = Math.min(100, Math.max(0, options.focus_border_opacity ?? 30))
+    const opacity = focusOpacity(options)
     root.style.setProperty(
       '--pane-focus',
       focusColor(options) +
-        Math.round(opacity * 2.55)
+        Math.round((opacity * 255) / 100)
           .toString(16)
           .padStart(2, '0'),
     )
@@ -912,7 +912,7 @@ function App({
     toggleBar: () => {
       localStorage.setItem('agentBar', String(!bar))
       setBar(!bar)
-      window.flowmux.service({ op: 'options', options: { ...options, agent_bar_mode: !bar } })
+      window.flowmux.service({ op: 'options', options: { agent_bar_mode: !bar } })
     },
     w,
     p,

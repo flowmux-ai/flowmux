@@ -757,16 +757,200 @@ dialog.bookmarks > button {
 .feature form {
   padding: 0 14px 8px;
 }
+dialog.feature:has(> .options) {
+  width: min(760px, 95vw);
+  height: min(720px, 93vh);
+}
+.feature:has(> .options) > h2 {
+  display: none;
+}
+.options {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.opt-header {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
 .opt-nav {
   justify-content: center;
   gap: 4px;
   flex-wrap: wrap;
-  margin: 12px auto;
+  margin: 0 auto;
+}
+.opt-nav button[aria-pressed='true'] {
+  font-weight: 600;
 }
 .opt-fields {
-  height: min(390px, 50vh);
+  min-height: 0;
+  flex: 1;
   overflow: auto;
-  padding-inline: 6px;
+  background: color-mix(in srgb, var(--popup), black 7%);
+  padding: 20px clamp(12px, 4vw, 32px);
+}
+.light .opt-fields {
+  background: var(--side-bg);
+}
+.opt-fields label input {
+  background: var(--hover);
+}
+.opt-fields label:has(:disabled) {
+  color: var(--dim);
+}
+.opt-General label {
+  background: var(--popup);
+  border-bottom: 1px solid var(--line);
+  padding: 5px 14px;
+  min-height: 48px;
+}
+.opt-General h4 + label {
+  border-radius: 10px 10px 0 0;
+}
+.opt-General label:has(+ h4),
+.opt-General label:last-child {
+  border-radius: 0 0 10px 10px;
+  border-bottom: 0;
+}
+.opt-General label input[type='number'] {
+  max-width: 126px;
+}
+.opt-General label select {
+  width: auto;
+  max-width: 60%;
+}
+.opt-General .opacity-picker input[type='range'] {
+  flex: 1;
+  padding: 0;
+  accent-color: #ec8657;
+}
+.opt-General .opacity-picker input[type='number'] {
+  max-width: 76px;
+}
+.option-modal p.warning {
+  color: #ff938b;
+}
+.opt-General label:has(.opacity-picker) {
+  flex-wrap: wrap;
+}
+@media (max-width: 520px) {
+  .opt-General label .opacity-picker {
+    width: 100%;
+  }
+}
+.options > .option-buttons {
+  border-top: 1px solid var(--line);
+  padding: 10px 18px;
+}
+.option-buttons {
+  flex-wrap: wrap;
+}
+.option-buttons button,
+.opt-header > button,
+.key-row button {
+  background: var(--hover);
+  font-weight: 550;
+  border-radius: 7px;
+}
+.option-buttons button:hover,
+.opt-header > button:hover,
+.key-row button:hover {
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+.light .options :is(.danger, .warning) {
+  color: #a42a2a;
+}
+.options [role='alert'] {
+  position: static;
+  transform: none;
+  background: transparent;
+  padding: 0 14px;
+  margin: 10px 0;
+}
+.opt-Keybindings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+}
+.key-hint {
+  text-align: left;
+  color: var(--dim);
+  margin: 0;
+  padding: 0;
+}
+.key-list {
+  flex: 1;
+  min-height: 95px;
+  overflow: auto;
+  background: var(--popup);
+  border-radius: 11px;
+}
+.key-list .key-row {
+  padding: 8px 14px;
+  gap: 12px;
+}
+.key-list .key-row + .key-row {
+  border-top: 1px solid var(--line);
+}
+.key-row small,
+.key-row span {
+  display: block;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.key-row span {
+  max-width: 44%;
+  text-align: right;
+  user-select: text;
+}
+.option-modal {
+  width: 420px;
+}
+.option-modal p {
+  margin: 14px 0;
+  color: var(--dim);
+}
+.option-modal input {
+  display: block;
+  width: calc(100% - 36px);
+  margin: 0 auto;
+}
+.option-modal .option-buttons {
+  padding: 16px;
+  gap: 4px;
+}
+.option-modal .option-buttons button {
+  padding: 6px 9px;
+}
+.option-modal .about-link {
+  margin: 0 auto;
+  color: var(--ink);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+.option-modal .option-modal {
+  width: 320px;
+  padding-bottom: 6px;
+}
+@media (max-width: 670px) {
+  .opt-nav svg {
+    display: none;
+  }
+  .opt-nav button {
+    padding: 5px 6px;
+  }
+  .opt-header {
+    padding: 6px;
+  }
+}
+@media (max-height: 460px) {
+  .opt-Keybindings {
+    display: block;
+  }
+  .key-list {
+    margin: 8px 0;
+  }
 }
 .skill {
   margin: 14px 0;
@@ -868,7 +1052,35 @@ dialog.bookmarks > button {
 .opt-fields input[type='checkbox'] {
   width: 16px;
   height: 16px;
+  padding: 0;
   margin: 0;
+}
+.opt-General input[type='checkbox'][role='switch'] {
+  appearance: none;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ink) 24%, transparent);
+}
+.opt-General input[role='switch']::before {
+  content: '';
+  display: block;
+  background: white;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  box-shadow: 0 1px 2px #0003;
+}
+.opt-General input[role='switch']:checked {
+  background: #c56030;
+}
+.opt-General input[role='switch']:checked::before {
+  transform: translateX(16px);
+}
+.opt-General input[role='switch']:focus-visible {
+  outline-offset: 2px;
 }
 select {
   font: inherit;

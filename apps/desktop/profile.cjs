@@ -22,6 +22,48 @@ function save(file, data) {
     fs.rmSync(tmp, { force: true })
   }
 }
+// Reset only controls exposed by General. Keep theme, shortcuts, native-only
+// fields and future preferences from an imported options.json intact.
+const generalFields = [
+  'zoom_percent',
+  'font_family',
+  'font_size',
+  'chat_text_percent',
+  'chat_line_height_percent',
+  'focus_border_auto',
+  'focus_border_color',
+  'focus_border_opacity',
+  'persist_browser_session',
+  'restore_terminal_scrollback',
+  'scrollback_lines',
+  'terminal_wheel_scroll_multiplier',
+  'terminal_minimap_enabled',
+  'terminal_minimap_width',
+  'terminal_minimap_opacity',
+  'default_shell',
+  'system_notifications_enabled',
+  'agent_bar_mode',
+  'usage_bar_enabled',
+  'editor_minimap_enabled',
+  'cursor_blink',
+]
+function applyChanges(options, changes, resetGeneral) {
+  if (resetGeneral) {
+    const next = { ...options }
+    for (const field of generalFields) delete next[field]
+    // Override the legacy localStorage fallback on reopen.
+    next.agent_bar_mode = false
+    return next
+  }
+  const next = { ...options, ...changes }
+  for (const field of ['keybindings', 'theme_overrides']) {
+    const edits = changes[field]
+    if (!edits || !Object.keys(edits).length) continue
+    next[field] = { ...options[field], ...edits }
+    for (const [key, value] of Object.entries(edits)) if (value === null) delete next[field][key]
+  }
+  return next
+}
 function profile(dir, test, screen) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = (name) => path.join(dir, name + '.json')
@@ -164,9 +206,11 @@ function profile(dir, test, screen) {
     get options() {
       return options
     },
-    configure(value) {
-      if (value) {
-        if (value.restore_terminal_scrollback === false) fs.rmSync(file('history'), { force: true })
+    configure(changes, resetGeneral = false) {
+      if (changes || resetGeneral) {
+        const value = applyChanges(options, changes, resetGeneral)
+        if (changes?.restore_terminal_scrollback === false)
+          fs.rmSync(file('history'), { force: true })
         save(optionsFile, value)
         options = value
       } else options = read(optionsFile)

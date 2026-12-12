@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React from 'react'
-import { KeyHints } from './options'
+export const KeyHints = React.createContext({})
 const icons = {
   pending: 'M5 12H6M11 12H12M17 12H18',
   stop: 'M6 6H18V18H6Z',
@@ -43,6 +43,9 @@ const icons = {
 }
 Object.assign(icons, {
   bell: 'M5 17H19L17 14V10A5 5 0 0 0 7 10V14ZM10 20Q12 22 14 20M12 3V5',
+  keyboard: 'M2 5H22V19H2ZM5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1M8 15h8',
+  swatches: 'M12 3a9 9 0 1 0 0 18q3 0 2-3t3-3q5 0 4-5T12 3ZM7 10h.3M11 7h.3M16 9h.3M7 15h.3',
+  refresh: 'M20 10a8 8 0 1 0-1 7M20 4v6h-6',
   gear: 'M10 2H14L15 5L17 6L20 5L22 9L20 11V13L22 15L20 19L17 18L15 19L14 22H10L9 19L7 18L4 19L2 15L4 13V11L2 9L4 5L7 6L9 5ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12',
   home: 'M4 10L12 3L20 10V21H14V14H10V21H4Z',
   sort: 'M5 3V21M2 18L5 21L8 18M11 6H22M11 12H19M11 18H16',

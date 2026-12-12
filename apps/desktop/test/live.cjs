@@ -10,7 +10,7 @@ module.exports = async (win, paths, post, state, connection) => {
     await wc.executeJavaScript('document.fonts.ready.then(()=>true)')
     await delay(580)
     dimensions[label] =
-      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen','.project-panel','.editor:not([style*="none"])','.review-notes','.opt-fields','.compose','.flow-strip','.md-actions','.web-pane form','.blank-page img','.page-still','.bookmark-entry','.download-row','.download-file','.download-list','.chat-approval'].map(selector=>{
+      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen','.project-panel','.editor:not([style*="none"])','.review-notes','.opt-fields','.opt-header','.key-list','.option-modal','.option-modal .option-modal','.compose','.flow-strip','.md-actions','.web-pane form','.blank-page img','.page-still','.bookmark-entry','.download-row','.download-file','.download-list','.chat-approval'].map(selector=>{
       const r=document.querySelector(selector)?.getBoundingClientRect()
       return r?[selector,...[r.x,r.y,r.width,r.height].map(Math.round)]:null
     }).filter(Boolean)`)
@@ -423,6 +423,19 @@ module.exports = async (win, paths, post, state, connection) => {
   await checkAgents()
   await capture('compact')
   await cancel()
+  await count('dialog', 0)
+  await click('Options')
+  await count('.opt-fields', 1)
+  await js("document.querySelector('input[name=cursor_blink]').scrollIntoView({block:'end'})")
+  assert(
+    await js(`['.opt-header','.opt-fields','.options>.option-buttons'].every(selector=>{
+    const element=document.querySelector(selector)
+    return element.scrollWidth<=element.clientWidth&&element.getBoundingClientRect().bottom<=innerHeight
+  })`),
+  )
+  await capture('compact-preferences')
+  await cancel()
+  await count('dialog', 0)
   for (const id of ids.slice(0, 2)) {
     if (process.platform !== 'win32') await shellLine(id, '')
     vt(id, '\x1b]2;Shell\x07')
