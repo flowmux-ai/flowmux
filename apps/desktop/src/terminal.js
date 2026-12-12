@@ -282,7 +282,14 @@ export function mount(id, host, canvas) {
     const addon = gpu
     gpu = null
     accelerated--
+    // Disposing the xterm addon removes its canvas and listeners, but
+    // Chromium can retain the context and backing buffers until a later GC.
+    // Only release this terminal's existing WebGL canvas, never the link
+    // overlay, minimap or other panes. A remount gets a fresh addon.
+    const surface = el.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')
+    const gl = surface?.getContext('webgl2')
     addon.dispose()
+    if (gl && !gl.isContextLost()) gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
   // WebGL canvases created in the opener do not reliably composite in
   // another native window. Keep the transferable DOM renderer there.

@@ -24,7 +24,8 @@ export function insertSnippet(id, text) {
   const prefix = c.draft.slice(0, at)
   const insertion = (prefix && !prefix.endsWith('\n') ? '\n' : '') + text
   c.caret = at + insertion.length
-  c.focusSnippet = true
+  c.restoreCaret = true
+  c.recall = null
   viewEvent({ chat: id, draft: prefix + insertion + c.draft.slice(at) })
 }
 export function prepareReview(id, body) {
@@ -402,8 +403,8 @@ export function Chat({ tab, ui }) {
     scroll = useRef(),
     follow = useRef(true)
   useLayoutEffect(() => {
-    if (!c.focusSnippet || !input.current) return
-    c.focusSnippet = false
+    if (!c.restoreCaret || !input.current) return
+    c.restoreCaret = false
     input.current.focus()
     input.current.setSelectionRange(c.caret, c.caret)
   })
@@ -425,11 +426,16 @@ export function Chat({ tab, ui }) {
   const provider = kind.agent === 'claude' ? 'Claude Code' : 'Codex'
   const command =
     c.draft.startsWith('/') && !c.draft.includes(' ') && '/clear'.startsWith(c.draft) && open
-  const mention = open && c.draft.match(/(?:^|\s)@([^\s@]*)$/)?.[1]
-  const [choices, setChoices] = useState([]),
+  const [caret, setCaret] = useState(null)
+  const at = caret ?? c.draft.length
+  const mention =
+    open && at >= 0 && (at === c.draft.length || /\s/.test(c.draft[at]))
+      ? c.draft.slice(0, at).match(/(?:^|\s)@([^\s@]*)$/)?.[1]
+      : undefined
+  const [result, setResult] = useState(null),
     [selected, choose] = useState(0)
   useEffect(() => {
-    setChoices([])
+    setResult(null)
     choose(0)
     if (typeof mention !== 'string') return
     let active = true
@@ -437,7 +443,7 @@ export function Chat({ tab, ui }) {
       () =>
         service({ op: 'mentions', id, query: mention })
           .then((list) => {
-            if (active) setChoices(list)
+            if (active) setResult({ id, mention, list })
           })
           .catch((e) => {
             if (active) fail(e.message)
@@ -449,15 +455,20 @@ export function Chat({ tab, ui }) {
       clearTimeout(timer)
     }
   }, [mention, id])
+  const choices = result?.id === id && result.mention === mention ? result.list : []
+  function replaceDraft(value, offset, showMenu) {
+    c.caret = offset
+    c.restoreCaret = true
+    setCaret(offset)
+    setOpen(showMenu)
+    draft(value)
+  }
   const insertMention = (name) => {
-    draft(
-      c.draft.slice(0, -mention.length - 1) +
-        '@' +
-        (/\s/.test(name) ? JSON.stringify(name) : name) +
-        ' ',
-    )
-    setOpen(false)
-    focus()
+    if (name === undefined) return
+    const folder = name.endsWith('/')
+    const prefix = c.draft.slice(0, at - mention.length - 1) + '@' + name + (folder ? '' : ' ')
+    c.recall = null
+    replaceDraft(prefix + c.draft.slice(at), prefix.length, folder)
   }
   const focus = () => input.current?.focus()
   useLayoutEffect(() => {
@@ -559,6 +570,7 @@ export function Chat({ tab, ui }) {
     if (forking) return
     const turn = { prompt: c.draft, files: c.files, ...preferences() }
     c.files = []
+    c.recall = null
     draft('')
     setOpen(false)
     fail('')
@@ -814,18 +826,31 @@ export function Chat({ tab, ui }) {
       )}
       <div className="compose">
         {!!choices.length && typeof mention === 'string' && (
-          <div className="mention-menu" role="listbox" aria-label="Files">
-            {choices.map((name, index) => (
-              <button
-                key={name}
-                role="option"
-                aria-selected={index === selected}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => insertMention(name)}
-              >
-                {name}
-              </button>
-            ))}
+          <div className="mention-menu">
+            <div className="suggest-header">
+              <strong>Files</strong>
+              <span title="↑↓ select · Tab complete · Enter send or complete · Esc close">
+                ↑↓　Tab　Enter　Esc
+              </span>
+            </div>
+            <div role="listbox" aria-label="Files">
+              {choices.map((name, index) => (
+                <button
+                  key={name}
+                  title={'@' + name}
+                  tabIndex={-1}
+                  role="option"
+                  aria-selected={index === selected}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertMention(name)}
+                >
+                  <span className="suggest-path">
+                    <bdi>@{name}</bdi>
+                  </span>
+                  <small>{name.endsWith('/') ? 'Folder' : 'File'}</small>
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {command && (
@@ -863,12 +888,17 @@ export function Chat({ tab, ui }) {
           aria-label="Message"
           value={c.draft}
           onSelect={(e) => {
+            // A keydown can dispatch select before React commits the new text.
+            if (c.restoreCaret || e.target.value !== c.draft) return
             c.caret = e.target.selectionStart
+            setCaret(e.target.selectionEnd === c.caret ? c.caret : -1)
           }}
           onBlur={(e) => {
             c.caret = e.target.selectionStart
           }}
           onChange={(e) => {
+            c.caret = e.target.selectionStart
+            setCaret(c.caret)
             draft(e.target.value)
             setOpen(true)
             c.recall = null
@@ -880,6 +910,7 @@ export function Chat({ tab, ui }) {
               return finishEdit(false)
             }
             if (
+              !e.shiftKey &&
               choices.length &&
               typeof mention === 'string' &&
               ['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key)
@@ -898,7 +929,7 @@ export function Chat({ tab, ui }) {
               }
               return
             }
-            if (command && e.key === 'Escape') {
+            if ((command || typeof mention === 'string') && e.key === 'Escape') {
               e.preventDefault()
               setOpen(false)
               return
@@ -913,19 +944,32 @@ export function Chat({ tab, ui }) {
               e.preventDefault()
               submit()
             }
+            if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || c.editing) return
+            const older = e.key === 'ArrowUp'
+            if (!older && !(e.key === 'ArrowDown' && c.recall)) return
+            const { selectionStart: start, selectionEnd: end } = e.target
+            if (start !== end) return
             if (
-              (e.key === 'ArrowUp' && (!c.draft || c.recall != null)) ||
-              (e.key === 'ArrowDown' && c.recall != null)
-            ) {
-              const prompts = c.messages.filter((m) => m.own).reverse()
-              if (!prompts.length) return
-              e.preventDefault()
-              c.recall = Math.min(
-                prompts.length - 1,
-                (c.recall ?? -1) + (e.key === 'ArrowUp' ? 1 : -1),
-              )
-              draft(prompts[c.recall]?.body || '')
-              if (c.recall < 0) c.recall = null
+              older
+                ? start !== 0 && (!c.recall || c.draft.slice(0, start).includes('\n'))
+                : c.draft.slice(end).includes('\n')
+            )
+              return
+            const prompts = c.messages.filter((m) => m.own).reverse()
+            const index = (c.recall?.index ?? -1) + (older ? 1 : -1)
+            if (index >= prompts.length) return
+            e.preventDefault()
+            if (index < 0) {
+              const previous = c.recall
+              c.recall = null
+              c.files = previous.files
+              replaceDraft(previous.draft, previous.caret, previous.open)
+            } else {
+              c.recall ??= { draft: c.draft, files: c.files, caret: start, open }
+              c.recall.index = index
+              c.files = []
+              const body = prompts[index].body
+              replaceDraft(body, older ? 0 : body.length, false)
             }
           }}
         />

@@ -11,6 +11,45 @@ async function folder(t) {
   t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 4 }))
   return root
 }
+test('Chat mentions include tracked folders, obey ignores and rank filenames before path matches', async (t) => {
+  const cwd = await folder(t)
+  await git(cwd, 'init', '-q')
+  await fs.mkdir(path.join(cwd, 'docs'))
+  await fs.writeFile(path.join(cwd, '.gitignore'), 'ignored.md\n')
+  for (const name of ['docs/read me.md', 'docs/결과.md', 'docs/ignored.md', 'mydocs', 'docs.md'])
+    await fs.writeFile(path.join(cwd, name), 'local')
+  await git(cwd, 'add', 'docs/read me.md')
+  const query = (query) => project(cwd, { op: 'mentions', query })
+  assert.deepEqual(await query('DOCS'), [
+    'docs/',
+    'docs.md',
+    'docs/결과.md',
+    'docs/read me.md',
+    'mydocs',
+  ])
+  assert.deepEqual(await query('docs/결'), ['docs/결과.md'])
+  assert.deepEqual(await query('ignored'), [])
+})
+test('Chat mentions walk visible non-Git paths, cap results and share a pending listing', async (t) => {
+  const cwd = await folder(t)
+  await fs.mkdir(path.join(cwd, 'a', 'b'), { recursive: true })
+  await fs.writeFile(path.join(cwd, 'a', 'b', 'deep.txt'), '')
+  await fs.writeFile(path.join(cwd, '.hidden'), '')
+  for (let n = 0; n < 30; n++) await fs.writeFile(path.join(cwd, 'code' + n), '')
+  const query = (query) => project(cwd, { op: 'mentions', query })
+  assert.deepEqual(await query('a/'), ['a/', 'a/b/', 'a/b/deep.txt'])
+  assert.deepEqual(await query('hidden'), [])
+  assert.equal((await query('code')).length, 20)
+  let calls = 0
+  const { mentions } = require('../mentions.cjs')
+  const list = async () => {
+    calls++
+    return 'x/a.md\0y/b.md\0'
+  }
+  const results = await Promise.all(['a', 'b'].map((q) => mentions(path.join(cwd, 'a'), q, list)))
+  assert.deepEqual(results, [['x/a.md'], ['y/b.md']])
+  assert.equal(calls, 1)
+})
 test('File browser confines paths and only loads supported image extensions', async (t) => {
   const cwd = await folder(t),
     name = '테스트.md',

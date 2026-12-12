@@ -35,15 +35,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   const initial = await id()
   async function sample(stage, tabs = 2) {
     if (!process.env.FLOWMUX_MIXED_BENCH) return
-    await delay(1400)
-    const file = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, stage)
-    fs.writeFileSync(file + '.tmp', JSON.stringify({ pid: process.pid, tabs }))
-    fs.renameSync(file + '.tmp', file + '.stage')
-    for (let i = 0; i < 500; i++) {
-      if (fs.existsSync(file + '.ok')) return
-      await delay(60)
-    }
-    throw Error('No benchmark acknowledgement')
+    await require('./measure.cjs')(stage, tabs, 1400)
   }
   await sample('startup', 1)
   const cancel = () => js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
@@ -471,6 +463,55 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     await command({ op: 'activate', id: editorId })
     await require('./editor-ui.cjs')({ win, root, js, wait, capture, snippet: true })
   }
+  const message = "document.querySelector('.compose textarea')"
+  const composerKey = (key) =>
+    js(
+      message +
+        ".dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:" +
+        JSON.stringify(key) +
+        '}))',
+    )
+  if (!process.env.FLOWMUX_MIXED_BENCH) {
+    fs.mkdirSync(path.join(root, 'docs', 'api'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'docs', 'api', 'intro.md'), '')
+    fs.writeFileSync(path.join(root, 'docs', 'guide.md'), '')
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      field.focus()
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'설명 @do 부탁해')
+      field.setSelectionRange(6,6)
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await wait("document.querySelector('.mention-menu [aria-selected=true]')?.title==='@docs/'")
+    await composerKey('Tab')
+    await wait(message + ".value==='설명 @docs/ 부탁해'")
+    assert.equal(await js(message + '.selectionStart'), 9)
+    await wait("document.querySelector('.mention-menu [aria-selected=true]')?.title==='@docs/'")
+    await composerKey('ArrowDown')
+    await wait("document.querySelector('.mention-menu [aria-selected=true]')?.title==='@docs/api/'")
+    await capture('chat-mentions')
+    await composerKey('Enter')
+    await wait("document.querySelector('.mention-menu [aria-selected=true]')?.title==='@docs/api/'")
+    await composerKey('ArrowUp')
+    await composerKey('Tab')
+    await wait(
+      message + ".value==='설명 @docs/api/intro.md  부탁해' && " + message + '.selectionStart===22',
+    )
+    await count('.mention-menu', 0)
+    await count('.question', 0)
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'@docs/')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await composerKey('Escape')
+    await delay(250)
+    await count('.mention-menu', 0)
+    assert.equal(await js(message + '.value'), '@docs/')
+    console.log(
+      'Korean mid-draft folder and file completion, keyboard navigation and dismissal passed',
+    )
+  }
   await js(`{
     const field=document.querySelector('.compose textarea')
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'@hell')
@@ -561,6 +602,14 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await count('.chat-find', 1)
   await click('Close search')
   await count('[aria-label="Fork from here"]', 1)
+  if (!process.env.FLOWMUX_MIXED_BENCH) {
+    await compose('보존할 초안')
+    await js(message + '.setSelectionRange(0,0)')
+    await composerKey('ArrowUp')
+    await wait(message + ".value==='경로도 함께 표시해 주세요'")
+    await composerKey('ArrowDown')
+    await wait(message + ".value==='보존할 초안' && " + message + '.selectionStart===0')
+  }
   await compose('Wait for Stop')
   await button('Send')
   await wait("document.querySelector('.chat-approval pre')?.innerText.includes('Get-Date')")

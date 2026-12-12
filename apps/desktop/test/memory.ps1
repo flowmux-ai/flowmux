@@ -52,7 +52,7 @@ while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
             } while ($more.Count)
             $rows = @($all | Where-Object {$_.IDProcess -in $ids})
             if (@($rows | Where-Object Name -Like 'powershell*').Count -ne $meta.tabs) { throw 'Unexpected PowerShell count' }
-            $rows | Select-Object @{n='stage';e={$tag}},@{n='sample';e={$sample}},* | Export-Csv "$folder\raw.csv" -Append
+            $rows | Select-Object @{n='stage';e={$tag}},@{n='sample';e={$sample}},@{n='role';e={$meta.roles.([string]$_.IDProcess)}},* | Export-Csv "$folder\raw.csv" -Append
             [math]::Round(($rows | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB, 1)
             Start-Sleep -Milliseconds 300
         }
