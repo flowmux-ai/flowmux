@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { beginDrag, endDrag, acceptDrop } from './windows'
+import { Browser, Editor, Chat, reviewNotes, prepareReview } from './surfaces'
 import { FindBar } from './search'
 import { Icon, Tool } from './icons'
 import { mount, focusTerminal } from './terminal'
@@ -19,7 +20,18 @@ function Terminal({ id, menu }) {
     </div>
   )
 }
-function Review({ id, back }) {
+function Review({ id, back, ui }) {
+  const [history, setHistory] = useState([]),
+    [commit, setCommit] = useState('')
+  const [target, setTarget] = useState(''),
+    [, redraw] = useState(0)
+  useEffect(() => {
+    window.flowmux
+      .service({ op: 'history', id })
+      .then(setHistory)
+      .catch(() => setHistory([]))
+  }, [id])
+  const notes = reviewNotes(id)
   const [file, setFile] = useState(0),
     [query, setQuery] = useState(''),
     [revision, bump] = useState(0)
@@ -27,7 +39,7 @@ function Review({ id, back }) {
   useEffect(() => {
     let live = true
     window.flowmux
-      .review(id)
+      .review(id, commit)
       .then((r) => {
         if (live)
           setResult(
@@ -50,13 +62,30 @@ function Review({ id, back }) {
     return () => {
       live = false
     }
-  }, [id, revision])
+  }, [id, revision, commit])
+  const filename = result?.files?.[file]?.name
+  const noteKey = (commit || 'HEAD') + ' · ' + filename
   return (
     <div className="review">
       <div className="row review-head">
         <Tool label="Back to previous tab" name="back" run={back} />
         <strong>Code Review</strong>
-        <span className="grow" />
+        <select
+          className="grow"
+          aria-label="History"
+          value={commit}
+          onChange={(e) => {
+            setFile(0)
+            setCommit(e.target.value)
+          }}
+        >
+          <option value="">Working tree</option>
+          {history.map((line) => (
+            <option key={line} value={line.slice(0, line.indexOf('\t'))}>
+              {line.slice(0, 7) + ' ' + line.slice(line.indexOf('\t') + 1)}
+            </option>
+          ))}
+        </select>
         <Tool
           label="Refresh changes"
           name="reset"
@@ -97,6 +126,39 @@ function Review({ id, back }) {
         </div>
       ) : (
         <p>{result?.error || (!result ? 'Loading…' : 'No changes')}</p>
+      )}
+      {filename && (
+        <div className="row review-notes">
+          <textarea
+            className="comment grow"
+            placeholder="Add comment"
+            aria-label="Review comment"
+            value={notes[noteKey] || ''}
+            onChange={(e) => {
+              notes[noteKey] = e.target.value
+              redraw((n) => n + 1)
+            }}
+          />
+          <select aria-label="Send to" value={target} onChange={(e) => setTarget(e.target.value)}>
+            <option value="">Copy</option>
+            {ui.chats.map(({ w, t }) => (
+              <option key={t.id} value={t.id}>
+                {w.name} · {t.title}
+              </option>
+            ))}
+          </select>
+          <button
+            disabled={!notes[noteKey]?.trim()}
+            onClick={() => {
+              const body = noteKey + '\n' + notes[noteKey]
+              if (!target) return window.flowmux.copy(body)
+              prepareReview(target, body)
+              ui.jump(target)
+            }}
+          >
+            {target ? 'Open in chat' : 'Copy'}
+          </button>
+        </div>
       )}
     </div>
   )
@@ -301,7 +363,9 @@ function Pane({ pane: p, ui }) {
                 }}
                 onDoubleClick={() => ui.renameTab(t)}
               >
-                <Icon name="term" />
+                <Icon
+                  name={{ browser: 'web', editor: 'diff', chat: 'chat' }[t.kind.type] || 'term'}
+                />
                 <span>{t.title}</span>
               </button>
               <Tool label="Close tab" name="x" run={() => ui.closeTab(p, t)} />
@@ -319,7 +383,13 @@ function Pane({ pane: p, ui }) {
       {typeof preview === 'string' && <div className="drop-zone" aria-hidden="true" />}
       {ui.find === tab.id && !review && <FindBar key={tab.id} id={tab.id} close={ui.closeFind} />}
       {review ? (
-        <Review key={tab.id} id={tab.id} back={ui.leaveReview} />
+        <Review ui={ui} key={tab.id} id={tab.id} back={ui.leaveReview} />
+      ) : tab.kind.type === 'browser' ? (
+        <Browser key={tab.id} ui={ui} tab={tab} covered={ui.covered || !!preview} />
+      ) : tab.kind.type === 'editor' ? (
+        <Editor key={tab.id} tab={tab} ui={ui} />
+      ) : tab.kind.type === 'chat' ? (
+        <Chat key={tab.id} tab={tab} />
       ) : (
         <Terminal id={tab.id} menu={(e) => ui.terminalMenu(e, p)} />
       )}

@@ -456,7 +456,7 @@ nav svg {
 }
 .terminal {
   position: absolute;
-  inset: 4px 40px 1px 6px;
+  inset: 4px var(--map-width, 40px) 1px 6px;
 }
 .xterm {
   height: 100%;
@@ -469,7 +469,8 @@ nav svg {
   position: absolute;
   right: 0;
   top: 0;
-  opacity: 0.5;
+  width: var(--map-width, 40px);
+  opacity: var(--map-alpha, 0.5);
   cursor: pointer;
   z-index: 2;
   touch-action: none;

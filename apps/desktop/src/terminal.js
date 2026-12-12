@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { shortcut } from './options'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
@@ -8,7 +9,58 @@ const { send } = window.flowmux
 const sessions = new Map()
 let accelerated = 0
 let webglAvailable = true
+let options = {}
 let notify = () => {}
+export const notice = (id, message) => notify(id, message)
+const style = () => {
+  const light = options.theme === 'light'
+  return {
+    fontSize: Math.min(48, Math.max(8, Number(options.font_size) || 14)),
+    fontFamily:
+      options.font_family || '"JetBrains Mono Variable","Noto Sans KR Variable",monospace',
+    cursorBlink: options.cursor_blink !== false,
+    scrollback: Math.max(1000, Math.min(1000000, Number(options.scrollback_lines) || 5000)),
+    theme: {
+      background: light ? '#ffffff' : '#282c34',
+      foreground: light ? '#202334' : '#e7e9ee',
+      cursor: light ? '#222222' : '#f1efde',
+      selectionBackground: light ? '#bacdee' : '#535b6d',
+      green: '#98c379',
+      blue: '#61afef',
+      cyan: '#56b6c2',
+      red: '#e06c75',
+    },
+  }
+}
+export function configure(value) {
+  const before = JSON.stringify(style())
+  options = value
+  if (JSON.stringify(style()) === before) return
+  for (const s of sessions.values()) {
+    Object.assign(s.term.options, style())
+    if (s.el.isConnected) s.fit.fit()
+  }
+}
+export function snapshot() {
+  const saved = {}
+  if (options.restore_terminal_scrollback === false) return saved
+  let total = 0
+  for (const [id, s] of sessions) {
+    const buffer = s.term.buffer.normal,
+      lines = []
+    let size = 0
+    for (let i = buffer.length - 1; i >= 0; i--) {
+      const line = buffer.getLine(i)?.translateToString(true) || ''
+      // Four bytes per UTF-16 code unit is a conservative UTF-8 bound.
+      size += 4 * (line.length + 2)
+      if (size > 262144 || total + size > 8388608) break
+      lines.push(line)
+    }
+    total += size
+    saved[id] = lines.reverse().join('\r\n').trimEnd()
+  }
+  return saved
+}
 export const onNotice = (fn) => {
   notify = fn
 }
@@ -19,20 +71,7 @@ function make(id) {
   const term = new Terminal({
     cols: 100,
     rows: 30,
-    scrollback: 5000,
-    fontSize: 14,
-    fontFamily: '"JetBrains Mono Variable","Noto Sans KR Variable",monospace',
-    cursorBlink: true,
-    theme: {
-      background: '#282c34',
-      foreground: '#e7e9ee',
-      cursor: '#f1efde',
-      selectionBackground: '#535b6d',
-      green: '#98c379',
-      blue: '#61afef',
-      cyan: '#56b6c2',
-      red: '#e06c75',
-    },
+    ...style(),
   })
   const fit = new FitAddon()
   term.loadAddon(fit)
@@ -51,7 +90,14 @@ function make(id) {
       pending = pending.slice(end)
     }
   }
+  let running = false
+  function command(active) {
+    if (active === running) return
+    running = active
+    window.dispatchEvent(new CustomEvent('shell-state', { detail: { id, running } }))
+  }
   term.onData((data) => {
+    if (data.endsWith('\r')) command(true)
     pending += data
     flush()
   })
@@ -65,7 +111,26 @@ function make(id) {
     }, 150)
   })
   term.onBell(() => notify(id, 'Bell'))
+  const directory = (cwd) => {
+    command(false)
+    if (cwd && cwd.length < 4096) send({ op: 'directory', id, cwd })
+  }
+  term.parser.registerOscHandler(7, (message) => {
+    try {
+      const u = new URL(message)
+      if (u.protocol === 'file:' && !u.host) directory(decodeURIComponent(u.pathname))
+    } catch {}
+    return true
+  })
+  term.parser.registerOscHandler(133, (message) => {
+    if ('ACD'.includes(message[0])) command(message[0] === 'C')
+    return true
+  })
   term.parser.registerOscHandler(9, (message) => {
+    if (message.startsWith('9;')) {
+      directory(message.slice(2).replace(/^"|"$/g, ''))
+      return true
+    }
     notify(id, message.slice(0, 300))
     return true
   })
@@ -75,14 +140,14 @@ function make(id) {
   })
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true
-    const key = e.key.toLowerCase()
-    if ((e.ctrlKey && e.shiftKey) || e.metaKey) {
-      if (key === 'c' && term.hasSelection()) {
+    const key = shortcut(e, options)
+    if (!e.isComposing) {
+      if (key === 'copy' && term.hasSelection()) {
         window.flowmux.copy(term.getSelection())
         e.preventDefault()
         return false
       }
-      if (key === 'v') {
+      if (key === 'paste') {
         e.preventDefault()
         window.flowmux.paste()
         return false
@@ -103,14 +168,24 @@ function make(id) {
   sessions.set(id, state)
   return state
 }
-export function syncSessions(pids) {
+export function syncSessions(pids, history = {}) {
   for (const [id, s] of sessions)
     if (!Object.hasOwn(pids, id)) {
       s.detach?.()
       s.term.dispose()
       sessions.delete(id)
     }
-  for (const id of Object.keys(pids)) if (!sessions.has(id)) make(id)
+  for (const id of Object.keys(pids))
+    if (!sessions.has(id)) {
+      const s = make(id)
+      if (history[id] && options.restore_terminal_scrollback !== false)
+        s.term.write(
+          String(history[id]).replace(
+            /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/g,
+            '',
+          ) + '\r\n',
+        )
+    }
 }
 export function receive({ id, bytes, written, fixture }) {
   if (written) return sessions.get(written)?.written()
@@ -163,7 +238,7 @@ export function mount(id, host, canvas) {
   const paint = () => {
     timer = 0
     const buffer = term.buffer.active
-    canvas.hidden = buffer.type === 'alternate'
+    canvas.hidden = buffer.type === 'alternate' || options.terminal_minimap_enabled === false
     if (canvas.hidden) return
     const h = (canvas.height = host.clientHeight)
     const c = canvas.getContext('2d')
@@ -183,7 +258,7 @@ export function mount(id, host, canvas) {
   const resize = () => {
     view.cancelAnimationFrame(frame)
     frame = view.requestAnimationFrame(() => {
-      if (!host.clientWidth || !host.clientHeight) return
+      if (s.detach !== detach || !host.clientWidth || !host.clientHeight) return
       fit.fit()
       if (changingWindows) term.refresh(0, term.rows - 1)
       dirty()
@@ -215,6 +290,7 @@ export function mount(id, host, canvas) {
     for (const e of events) e.dispose()
     release()
     el.remove()
+    canvas.onpointerdown = null
   }
   s.detach = detach
   return detach

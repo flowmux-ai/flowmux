@@ -127,7 +127,7 @@ export function Agents({ ui, bar = false }) {
           />
           <div className="row">
             <strong className="grow">Agents</strong>
-            <Tool label="AgentOffice" name="home" />
+            <Tool label="AgentOffice" name="home" run={() => ui.show('AgentOffice')} />
             <Tool
               label={sorts[order]}
               name={['alert', 'list', 'down', 'up'][order]}
@@ -137,7 +137,7 @@ export function Agents({ ui, bar = false }) {
                 setOrder(next)
               }}
             />
-            <Tool label="New Agent…" name="plus" />
+            <Tool label="New Agent…" name="plus" run={ui.newAgent} />
           </div>
         </>
       )}

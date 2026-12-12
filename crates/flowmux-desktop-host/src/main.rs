@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Opt-in desktop host. One process per window. Only structural changes send
+//! Opt-in desktop host. One process per desktop. Only structural changes send
 //! a layout; PTY bytes use separate frames and never enter the layout model.
 use anyhow::{anyhow, ensure, Result};
 use flowmux_core::{
@@ -24,15 +24,18 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
+mod activity;
+mod desktop;
 struct Launch {
+    program: Option<String>,
     workspace: WorkspaceId,
     pane: PaneId,
     id: SurfaceId,
     cwd: PathBuf,
 }
 impl Launch {
-    fn vars(&self) -> [(&'static str, String); 7] {
-        [
+    fn vars(&self) -> Vec<(&'static str, String)> {
+        let mut vars = vec![
             ("FLOWMUX_WORKSPACE_ID", self.workspace.to_string()),
             ("FLOWMUX_TAB_ID", self.workspace.to_string()),
             ("FLOWMUX_PANE_ID", self.pane.to_string()),
@@ -40,7 +43,11 @@ impl Launch {
             ("TERM", "xterm-256color".into()),
             ("COLORTERM", "truecolor".into()),
             ("TERM_PROGRAM", "flowmux".into()),
-        ]
+        ];
+        if let Ok(endpoint) = std::env::var("FLOWMUX_DESKTOP_SOCKET") {
+            vars.push(("FLOWMUX_SOCKET_PATH", endpoint))
+        }
+        vars
     }
 }
 struct Spawned {
@@ -72,6 +79,7 @@ struct Session {
     process: platform::Process,
 }
 enum Event {
+    Scan,
     Command(String),
     Exited(SurfaceId),
     Stop,
@@ -128,8 +136,10 @@ impl Spawned {
         }
     }
 }
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 struct Space {
+    #[serde(default)]
+    team: bool,
     id: WorkspaceId,
     name: String,
     color: String,
@@ -163,6 +173,23 @@ impl Space {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
+    Directory {
+        id: SurfaceId,
+        cwd: PathBuf,
+    },
+    Launch {
+        #[serde(default)]
+        team: bool,
+        pane: Option<PaneId>,
+        workspace: Option<WorkspaceId>,
+        cwd: Option<PathBuf>,
+        program: Option<String>,
+    },
+    Surface {
+        pane: PaneId,
+        kind: String,
+        value: String,
+    },
     Workspace {
         workspace: Option<WorkspaceId>,
     },
@@ -239,10 +266,11 @@ enum Command {
         rows: u16,
     },
 }
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Layout {
     spaces: Vec<Space>,
     current: Option<WorkspaceId>,
+    #[serde(default, skip_deserializing)]
     pids: HashMap<SurfaceId, u32>,
 }
 impl Layout {
@@ -317,6 +345,7 @@ impl Layout {
             .collect::<Vec<_>>();
         let focus = PaneId::new();
         self.spaces.push(Space {
+            team: false,
             id: workspace,
             name: tab.title.clone(),
             color: pick_workspace_color(&used, workspace.0.as_u128()),
@@ -396,6 +425,7 @@ impl Layout {
                 .map(|w| w.color.clone())
                 .collect::<Vec<_>>();
             self.spaces.push(Space {
+                team: false,
                 id: workspace,
                 name: title,
                 color: pick_workspace_color(&used, workspace.0.as_u128()),
@@ -409,6 +439,7 @@ impl Layout {
         self.activate(id)?;
         let (i, pane) = self.locate(id)?;
         Ok(Launch {
+            program: None,
             workspace: self.spaces[i].id,
             pane,
             id,
@@ -421,6 +452,7 @@ struct Host {
     sessions: HashMap<SurfaceId, Session>,
     out: Output,
     events: Events,
+    detected: HashMap<SurfaceId, String>,
 }
 impl Host {
     fn publish(&mut self) -> Result<()> {
@@ -437,6 +469,9 @@ impl Host {
         p: Option<PaneId>,
         d: Option<SplitDirection>,
         requested: Option<WorkspaceId>,
+        cwd: Option<PathBuf>,
+        program: Option<String>,
+        team: bool,
     ) -> Result<()> {
         // Commit only once the shell has started, so a failed split leaves no ghost tab.
         let mut next = Layout {
@@ -454,6 +489,21 @@ impl Host {
             next.current = Some(workspace);
             ctx.workspace = workspace;
         }
+        if p.is_none() {
+            next.spaces.last_mut().unwrap().team = team;
+        }
+        if let Some(path) = cwd {
+            if p.is_none() {
+                next.spaces.last_mut().unwrap().name = terminal_tab_title_for_cwd(Some(&path));
+            }
+            desktop::check_dir(&path)?;
+            next.directory(ctx.id, path.clone())?;
+            ctx.cwd = path;
+        }
+        if let Some(name) = program {
+            desktop::check_program(&name)?;
+            ctx.program = Some(name);
+        }
         let child = platform::spawn(&ctx)?;
         next.pids.insert(ctx.id, child.pid);
         self.state = next;
@@ -468,7 +518,23 @@ impl Host {
         use Command::*;
         let s = &mut self.state;
         match cmd {
-            Workspace { workspace } => return self.open(None, None, workspace),
+            Workspace { workspace } => return self.open(None, None, workspace, None, None, false),
+            Launch {
+                pane,
+                workspace,
+                cwd,
+                program,
+                team,
+            } => return self.open(pane, None, workspace, cwd, program, team),
+            Directory { id, cwd } => {
+                if !self.sessions.contains_key(&id)
+                    || desktop::check_dir(&cwd).is_err()
+                    || !s.directory(id, cwd)?
+                {
+                    return Ok(());
+                }
+            }
+            Surface { pane, kind, value } => s.surface(pane, &kind, value)?,
             Extract { id, workspace } => s.extract(id, workspace)?,
             Reorder { workspace, index } => {
                 if let Some(from) = s.spaces.iter().position(|w| w.id == workspace) {
@@ -476,8 +542,10 @@ impl Host {
                     s.spaces.insert(index.min(s.spaces.len()), item);
                 }
             }
-            New { pane } => return self.open(Some(pane), None, None),
-            Split { pane, direction } => return self.open(Some(pane), Some(direction), None),
+            New { pane } => return self.open(Some(pane), None, None, None, None, false),
+            Split { pane, direction } => {
+                return self.open(Some(pane), Some(direction), None, None, None, false)
+            }
             Select { workspace } => {
                 ensure!(
                     s.spaces.iter().any(|w| w.id == workspace),
@@ -543,7 +611,9 @@ impl Host {
                 // OSC titles are hints for display only. They never authorize
                 // a command, replace a user title or identify a process.
                 if self.sessions.contains_key(&id) {
-                    let name = flowmux_core::detect_agent_name_from_signals(None, Some(&title));
+                    let name = self.detected.get(&id).map(String::as_str).or_else(|| {
+                        flowmux_core::detect_agent_name_from_signals(None, Some(&title))
+                    });
                     let status = name.and_then(|_| {
                         flowmux_core::detect_agent_status_from_signals(None, Some(&title))
                     });
@@ -592,6 +662,7 @@ fn main() -> Result<()> {
         sessions: HashMap::new(),
         out: Output(Arc::new(Mutex::new(Box::new(output)))),
         events: tx.clone(),
+        detected: HashMap::new(),
     };
     thread::spawn(move || {
         for line in BufReader::new(input).lines() {
@@ -602,13 +673,53 @@ fn main() -> Result<()> {
         }
         let _ = tx.send(Event::Stop);
     });
-    if let Err(e) = host.open(None, None, None) {
-        host.out.json(&serde_json::json!({"error":e.to_string()}))?;
-        return Err(e);
+    if let Err(error) = host.restore() {
+        eprintln!("Cannot restore the desktop layout: {error}");
     }
+    if host.state.spaces.is_empty() {
+        if let Err(e) = host.open(None, None, None, None, None, false) {
+            host.out.json(&serde_json::json!({"error":e.to_string()}))?;
+            return Err(e);
+        }
+    }
+    let scan_tx = host.events.clone();
+    thread::spawn(move || loop {
+        thread::sleep(std::time::Duration::from_secs(3));
+        if scan_tx.send(Event::Scan).is_err() {
+            break;
+        }
+    });
     for event in rx {
         match event {
             Event::Stop => break,
+            Event::Scan => {
+                if host.state.pids.is_empty() {
+                    continue;
+                }
+                let detected = activity::scan(&host.state.pids);
+                for id in host.state.pids.keys() {
+                    let new = detected.get(id);
+                    if host.detected.get(id) != new {
+                        host.out
+                            .json(&serde_json::json!({"presence":id,"name":new,"process":true}))?;
+                    }
+                }
+                host.detected = detected;
+                #[cfg(target_os = "linux")]
+                {
+                    let mut changed = false;
+                    for (id, pid) in host.state.pids.clone() {
+                        if let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+                            if cwd.is_dir() {
+                                changed |= host.state.directory(id, cwd)?;
+                            }
+                        }
+                    }
+                    if changed {
+                        host.publish()?
+                    }
+                }
+            }
             Event::Exited(id) => {
                 if host.sessions.contains_key(&id) {
                     host.state.close(id);
@@ -623,7 +734,9 @@ fn main() -> Result<()> {
                     // Correlate a failed detach or spawn with its pending window.
                     // Unrelated failures must not cancel simultaneous transfers.
                     let failed = match serde_json::from_str::<Command>(&line) {
-                        Ok(Command::Workspace { workspace }) => workspace,
+                        Ok(
+                            Command::Workspace { workspace } | Command::Launch { workspace, .. },
+                        ) => workspace,
                         Ok(Command::Extract { workspace, .. }) => Some(workspace),
                         _ => None,
                     };

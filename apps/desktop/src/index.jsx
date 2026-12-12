@@ -5,6 +5,7 @@ import {
   acceptDrop,
   openWindow,
   createWorkspace,
+  launchWorkspace,
   project,
   commitWindows,
   returnToMain,
@@ -23,27 +24,33 @@ import { Tool, Icon } from './icons'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
+import { Options, shortcut } from './options'
+import { AgentPicker, Panel, People } from './panels'
+import { viewEvent, thread, pruneViews, dirty } from './surfaces'
+import { configure, snapshot, notice } from './terminal'
 import './style.css'
+import './desktop.css'
 
 const { send, copy, platform } = window.flowmux
 const mac = platform === 'darwin'
 if (mac) document.body.className = 'mac'
 const sidebar = localStorage.getItem('sidebar')
 if (sidebar) document.documentElement.style.setProperty('--side', sidebar)
-const extraCreationItems = [['New SSH Workspace'], ['New Agent…'], ['New Team Workspace']]
+
 const closeAll = (count) => ({
   kind: 'alert',
   title: 'Close all tabs?',
   body: 'This will close all ' + count + ' workspaces and stop their tabs.',
   action: 'Close all',
   destructive: true,
-  accept: () => send({ op: 'quit' }),
+  accept: () => send({ op: 'quit', history: snapshot() }),
 })
 const fileItems = (t) => [
   ['Show in folder', () => send({ op: 'reveal', id: t.id })],
   ['Copy path', () => copy(t.kind.cwd)],
 ]
 function Desktop() {
+  const [options, setOptions] = useState({})
   const [layout, setLayout] = useState(null)
   const [request, setRequest] = useState(null)
   const [signals, setSignals] = useState({})
@@ -51,11 +58,13 @@ function Desktop() {
   const [notices, setNotices] = useState([])
   const [error, setError] = useState('')
   useEffect(() => {
+    let history = {}
     let sequence = 0
     const sources = new Map()
     onNotice((id, message) => {
       const source = sources.get(id)
       if (!source) return
+      send({ op: 'notify', id, message })
       const notice = {
         ...source,
         id,
@@ -68,8 +77,37 @@ function Desktop() {
       setNotices((old) => [notice, ...old].slice(0, 50))
     })
     window.flowmux.start((event) => {
+      if (event.history) {
+        history = event.history
+        for (const s of event.sessions || []) viewEvent({ chat: s.surface, sessionId: s.sessionId })
+        return
+      }
+      if (event.settings) {
+        setOptions(event.settings)
+        configure(event.settings)
+        if (typeof event.settings.agent_bar_mode === 'boolean')
+          setBar(event.settings.agent_bar_mode)
+        return
+      }
+      if (event.focusSurface) {
+        send({ op: 'activate', id: event.focusSurface })
+        return
+      }
+      if (event.notice) return notice(event.notice, event.message)
+      if (event.chat || event.browser) {
+        viewEvent(event)
+        if (event.chat && event.status) {
+          setSignals((old) => presence(old, { ...event, presence: event.chat }))
+          if (event.status !== 'working')
+            notice(event.chat, event.error || event.name + ' · 응답 완료')
+        }
+        return
+      }
       if (event.bytes || event.written) return receive(event)
-      if (event.presence) return setSignals((old) => presence(old, event))
+      if (event.presence)
+        return setSignals((old) =>
+          event.process && old[event.presence]?.name === event.name ? old : presence(old, event),
+        )
       if (event.error) {
         failedWindowRequest(event.failedWorkspace)
         return setError(event.error)
@@ -85,12 +123,15 @@ function Desktop() {
         for (const pane of leaves(w.root))
           for (const t of pane.content.surfaces)
             sources.set(t.id, { workspace: w.id, source: w.name + ' / ' + t.title, title: t.title })
+      const ids = new Set(sources.keys())
+      pruneViews(ids)
       setSignals((old) =>
-        Object.keys(old).some((id) => !event.pids[id])
-          ? Object.fromEntries(Object.entries(old).filter(([id]) => event.pids[id]))
+        Object.keys(old).some((id) => !ids.has(id))
+          ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
           : old,
       )
-      syncSessions(event.pids)
+      syncSessions(event.pids, history)
+      history = {}
       setLayout(event)
     })
   }, [])
@@ -108,6 +149,7 @@ function Desktop() {
     const { key, root } = view.target
     const app = (
       <App
+        options={options}
         layout={view}
         views={views}
         total={layout.spaces.length}
@@ -123,10 +165,54 @@ function Desktop() {
     return key ? createPortal(app, root, key) : <React.Fragment key="main">{app}</React.Fragment>
   })
 }
-function App({ layout, views, total, signals, bar, setBar, notices, setNotices, error, request }) {
+function App({
+  options,
+  layout,
+  views,
+  total,
+  signals,
+  bar,
+  setBar,
+  notices,
+  setNotices,
+  error,
+  request,
+}) {
   const { key, doc: document } = layout.target
   const newWorkspace = () => createWorkspace(key)
-  const creationItems = [['New workspace', newWorkspace], ...extraCreationItems]
+  const launch = (params) => launchWorkspace(key, params)
+  const [panels, setPanels] = useState([])
+  const toggle = (name) =>
+    setPanels((old) => (old.includes(name) ? old.filter((x) => x !== name) : [...old, name]))
+  const ask = (title, value, accept) => setPopup({ kind: 'edit', title, value, accept })
+  const confirm = (title, body, accept) =>
+    setPopup({ kind: 'alert', title, body, accept, action: 'Remove', destructive: true })
+  const show = (name) => setPopup({ kind: 'feature', title: name })
+  const newAgent = () =>
+    setPopup({
+      kind: 'agent',
+      title: 'New Agent',
+      open: (program) => launch({ program, cwd: tab?.kind.cwd }),
+    })
+  const ssh = () =>
+    ask('New SSH Workspace', '', (host) => launch({ program: 'ssh:' + host.trim() }))
+  const newTeam = () => launch({ team: true, cwd: tab?.kind.cwd })
+  const creationItems = [
+    ['New workspace', newWorkspace],
+    ['New SSH Workspace', ssh],
+    ['New Agent…', newAgent],
+    ['New Team Workspace', newTeam],
+  ]
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.classList.toggle('light', options.theme === 'light')
+    root.style.setProperty(
+      '--map-width',
+      (options.terminal_minimap_enabled === false ? 0 : (options.terminal_minimap_width ?? 40)) +
+        'px',
+    )
+    root.style.setProperty('--map-alpha', (options.terminal_minimap_opacity ?? 50) / 100)
+  }, [options, document])
   const [popup, setPopup] = useState(null)
   const [toast, setToast] = useState('')
   useEffect(() => {
@@ -144,7 +230,18 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
     p = panes.find((x) => x.id === w?.focus),
     tab = p && activeTab(p)
   const confirmWindow = () => {
-    if (!key) return setPopup(closeAll(total))
+    if (!key) {
+      const model = closeAll(total)
+      if (
+        views.some((v) =>
+          v.spaces.some((x) =>
+            leaves(x.root).some((p) => p.content.surfaces.some((t) => dirty(t.id))),
+          ),
+        )
+      )
+        model.body += ' Unsaved editor changes will be lost.'
+      return setPopup(model)
+    }
     if (spaces.length === 1) return closeWorkspace(w)
     setPopup({
       ...closeAll(spaces.length),
@@ -156,9 +253,10 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
   }, [request])
   useLayoutEffect(() => {
     document.title = w ? 'flowmux - ' + w.name : 'Flowmux'
+    for (const id of running) if (!layout.pids[id]) running.delete(id)
     setZoom((old) => (old === p?.id ? old : null))
     setFind((old) => (old === tab?.id ? old : null))
-    setReview((old) => (layout.pids[old] ? old : null))
+    setReview((old) => (all.some((x) => x.t.id === old) ? old : null))
   }, [layout])
   useLayoutEffect(() => {
     if (!layout?.current) return
@@ -169,6 +267,34 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
   const all = spaces.flatMap((x) =>
     leaves(x.root).flatMap((n) => n.content.surfaces.map((t) => ({ w: x, p: n, t }))),
   )
+  const running = React.useRef(new Set()).current
+  const pendingChat = React.useRef(null)
+  useLayoutEffect(() => {
+    const pending = pendingChat.current
+    if (
+      pending &&
+      tab?.kind.type === 'chat' &&
+      tab.kind.agent === pending.provider &&
+      !pending.known.has(tab.id)
+    ) {
+      viewEvent({ chat: tab.id, sessionId: pending.sessionId })
+      pendingChat.current = null
+    }
+  }, [tab])
+  useEffect(() => {
+    const update = ({ detail }) => {
+      if (detail.running) running.add(detail.id)
+      else running.delete(detail.id)
+    }
+    window.addEventListener('shell-state', update)
+    return () => window.removeEventListener('shell-state', update)
+  }, [])
+  const warning = (t) =>
+    dirty(t.id)
+      ? ' Unsaved changes will be lost.'
+      : running.has(t.id) || signals[t.id]?.status === 'working'
+        ? ' A command is running.'
+        : ''
   const select = (space) => {
     setOverview(false)
     setZoom(null)
@@ -190,7 +316,14 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
     setPopup({
       kind: 'alert',
       title: 'Close workspace?',
-      body: 'This will close “' + x.name + '” and stop its tabs.',
+      body:
+        'This will close “' +
+        x.name +
+        '” and stop its tabs.' +
+        (all
+          .filter((a) => a.w === x)
+          .map((a) => warning(a.t))
+          .find(Boolean) || ''),
       action: 'Close',
       destructive: true,
       accept: () => send({ op: 'closeWorkspace', workspace: x.id }),
@@ -200,7 +333,9 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
     setPopup({
       kind: 'alert',
       title: 'Close Pane?',
-      body: 'This will close this pane and stop its tabs.',
+      body:
+        'This will close this pane and stop its tabs.' +
+        (node.content.surfaces.map(warning).find(Boolean) || ''),
       destructive: true,
       action: 'Close',
       accept: () => send({ op: 'closePane', pane: node.id }),
@@ -218,7 +353,8 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
         '”' +
         (last
           ? ', stop its running process, and remove this pane.'
-          : ' and stop its running process.'),
+          : ' and stop its running process.') +
+        warning(t),
       action: 'Close',
       destructive: true,
       accept: () => send({ op: 'close', id: t.id }),
@@ -264,7 +400,8 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
   const copySession = (t) => {
     // A tab's layout UUID is never the native agent session ID.
     const agent = signals[t.id]
-    if (agent?.sessionId) copy(agent.sessionId)
+    if (thread(t.id)?.sessionId) copy(thread(t.id).sessionId)
+    else if (agent?.sessionId) copy(agent.sessionId)
     else setToast(agent ? 'Session ID unavailable' : 'No agent')
   }
   const terminalMenu = (e, pane) => {
@@ -342,8 +479,22 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
     ['Split right', 'split', () => send({ op: 'split', pane: node.id, direction: 'vertical' })],
     ['Split down', 'vsplit', () => send({ op: 'split', pane: node.id, direction: 'horizontal' })],
     ['Add tab', 'newtab', () => send({ op: 'new', pane: node.id })],
-    ['Add chat', 'chat'],
-    ['Add browser tab', 'web'],
+    [
+      'Add chat',
+      'chat',
+      () =>
+        setPopup({
+          kind: 'agent',
+          title: 'Add Chat',
+          mode: 'chat',
+          open: (value) => send({ op: 'surface', pane: node.id, kind: 'chat', value }),
+        }),
+    ],
+    [
+      'Add browser tab',
+      'web',
+      () => send({ op: 'surface', pane: node.id, kind: 'browser', value: 'about:blank' }),
+    ],
   ]
   const jump = (id) => {
     setZoom(null)
@@ -360,12 +511,19 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
   const openNotice = (n) => {
     setNotices((old) => old.map((x) => (x.uid === n.uid ? { ...x, read: true } : x)))
     setPopup(null)
-    if (layout.pids[n.id]) jump(n.id)
+    if (
+      views.some((v) =>
+        v.spaces.some((w) =>
+          leaves(w.root).some((p) => p.content.surfaces.some((t) => t.id === n.id)),
+        ),
+      )
+    )
+      jump(n.id)
   }
   const notifications = (e) => menu(e, null, 'notifications')
   const search = () => setPopup({ kind: 'output', title: 'Search all terminals', sources: all })
   const findHere = () => {
-    if (review === tab.id) return
+    if (review === tab.id || !layout.pids[tab.id]) return
     setFind(tab.id)
     requestAnimationFrame(() => document.querySelector('.focused .find-bar input')?.select())
   }
@@ -374,11 +532,17 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
       kind: 'palette',
       title: 'Command Palette',
       items: [
-        ['New Team Workspace'],
-        ['New SSH Workspace'],
-        ['Open browser', null, 'Ctrl+Shift+B'],
+        ['New Team Workspace', newTeam],
+        ['New SSH Workspace', ssh],
+        ['Open browser', tools(p)[5][2], 'Ctrl+Shift+B'],
+        ['Add Chat', tools(p)[4][2], 'Ctrl+Shift+H'],
+        ['New Agent…', newAgent],
+        ['Options', () => show('Options')],
+        ['File browser', () => toggle('File browser'), 'Ctrl+Alt+F'],
+        ['Worktrees', () => toggle('Worktrees'), 'Ctrl+Alt+W'],
+        ['Agent sessions', () => toggle('Agent sessions'), 'Ctrl+Alt+J'],
         ['Rename tab', () => renameWorkspace(w)],
-        ['Reload config'],
+        ['Reload config', () => window.flowmux.service({ op: 'options' })],
         ['Open unread notification', unread.length ? () => openNotice(unread[0]) : null],
         ['Workspace template: Agent + tests + browser'],
         ...spaces.flatMap((x) => [
@@ -410,13 +574,35 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
     })
   const ui = {
     document,
+    windowKey: key,
+    resume: (s) => {
+      const existing = all.find((x) => thread(x.t.id)?.sessionId === s.sessionId)
+      if (existing) return jump(existing.t.id)
+      pendingChat.current = { ...s, known: new Set(all.map((x) => x.t.id)) }
+      send({ op: 'surface', kind: 'chat', pane: p.id, value: s.provider })
+    },
+    panels,
+    toggle,
+    show,
+    ask,
+    confirm,
+    options,
+    launch,
+    newAgent,
+    covered: !!popup || overview,
+    focusAgent: (id) => {
+      setPopup(null)
+      jump(id)
+    },
     positions: layout.positions,
     newWindow: () => openWindow(),
+    chats: all.filter((x) => x.t.kind.type === 'chat'),
     agents: all.filter(({ t }) => signals[t.id]).map((x) => ({ ...x, agent: signals[x.t.id] })),
     bar,
     toggleBar: () => {
       localStorage.setItem('agentBar', String(!bar))
       setBar(!bar)
+      window.flowmux.service({ op: 'options', options: { ...options, agent_bar_mode: !bar } })
     },
     w,
     p,
@@ -461,33 +647,49 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
       <Sidebar ui={ui} />
       <main>
         <header>{w ? 'flowmux - ' + w.name : 'Flowmux'}</header>
-        <div className="stage">
-          {w ? (
-            <Tree node={panes.find((node) => node.id === zoom) ?? w.root} ui={ui} />
-          ) : (
-            <div
-              className="empty-workspaces"
-              onDragOver={(e) => {
-                if (e.dataTransfer.types.includes('application/x-flowmux-tab')) {
+        {panels.includes('Session Flow') && (
+          <div className="flow-strip">
+            <People ui={ui} />
+          </div>
+        )}
+        <div className="work-area">
+          <div className="stage">
+            {w ? (
+              <Tree node={panes.find((node) => node.id === zoom) ?? w.root} ui={ui} />
+            ) : (
+              <div
+                className="empty-workspaces"
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('application/x-flowmux-tab')) {
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
+                  }
+                }}
+                onDrop={(e) => {
+                  const id = e.dataTransfer.getData('application/x-flowmux-tab')
+                  if (!id) return
                   e.preventDefault()
-                  e.dataTransfer.dropEffect = 'move'
-                }
-              }}
-              onDrop={(e) => {
-                const id = e.dataTransfer.getData('application/x-flowmux-tab')
-                if (!id) return
-                e.preventDefault()
-                acceptDrop(id)
-                returnToMain(id, views)
-              }}
-            >
-              <Icon name="term" />
-              <h2>Flowmux</h2>
-              <span>No workspaces yet</span>
-            </div>
-          )}
+                  acceptDrop(id)
+                  returnToMain(id, views)
+                }}
+              >
+                <Icon name="term" />
+                <h2>Flowmux</h2>
+                <span>No workspaces yet</span>
+              </div>
+            )}
+          </div>
+          {tab &&
+            ['Worktrees', 'Agent sessions', 'File browser'].map(
+              (name) => panels.includes(name) && <Panel key={name} name={name} tab={tab} ui={ui} />,
+            )}
         </div>
         {bar && ui.agents.length > 0 && <Agents ui={ui} bar />}
+        {options.usage_bar_enabled !== false && ui.agents.some((x) => thread(x.t.id)?.tokens) && (
+          <div className="usage-strip">
+            <People ui={ui} usage />
+          </div>
+        )}
       </main>
       {overview && (
         <div className="overview">
@@ -509,7 +711,15 @@ function App({ layout, views, total, signals, bar, setBar, notices, setNotices, 
       )}
       {popup && (
         <Popup key={popup.kind} model={popup} close={() => setPopup(null)}>
-          {popup.kind === 'output' ? (
+          {popup.kind === 'agent' ? (
+            <AgentPicker mode={popup.mode} open={popup.open} close={() => setPopup(null)} />
+          ) : popup.kind === 'feature' ? (
+            popup.title === 'Options' ? (
+              <Options options={options} close={() => setPopup(null)} />
+            ) : (
+              <People ui={ui} usage={popup.title === 'AI usage'} />
+            )
+          ) : popup.kind === 'output' ? (
             <OutputSearch sources={popup.sources} jump={jump} close={() => setPopup(null)} />
           ) : popup.kind === 'notifications' ? (
             <Inbox items={notices} spaces={spaces} update={setNotices} open={openNotice} />
@@ -525,56 +735,71 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
     const { p, w, spaces, document } = ui
     function key(e) {
       if (ui.popup || e.isComposing) return
-      const k = e.key.toLowerCase(),
-        cmd = mac ? e.metaKey : e.ctrlKey
-      if (!p) {
-        if (cmd && k === 'n') {
+      const id = shortcut(e, ui.options)
+      if (overview) {
+        if (e.key === 'Escape') {
           e.preventDefault()
-          if (e.shiftKey) ui.newWindow()
-          else ui.newWorkspace()
+          reset()
+        }
+        return
+      }
+      if (!id) return
+      if (!p) {
+        if (id === 'new-workspace' || id === 'new-window') {
+          e.preventDefault()
+          ;(id === 'new-window' ? ui.newWindow : ui.newWorkspace)()
         }
         return
       }
       const tabs = p.content.surfaces
       const tools = ui.tools(p)
-      let run
-      if (overview) {
-        if (k === 'escape') run = reset
-        else return
-      } else if (e.ctrlKey && e.altKey)
-        run = {
-          m: tools[0][2],
-          k: ui.overview,
-          e: () => ui.toggleReview(p),
-          r: rename,
-          f: e.shiftKey ? ui.search : null,
-        }[k]
-      else if (e.ctrlKey && e.shiftKey && k === 'f') run = ui.findHere
-      else if (e.ctrlKey && k === 'tab')
+      const actions = {
+        'new-window': ui.newWindow,
+        'new-workspace': ui.newWorkspace,
+        'new-surface': tools[3][2],
+        'new-browser-surface': tools[5][2],
+        'new-chat-surface': tools[4][2],
+        'split-right': tools[1][2],
+        'split-down': tools[2][2],
+        'toggle-pane-zoom': tools[0][2],
+        'toggle-workspace-overview': ui.overview,
+        'command-palette': palette,
+        'terminal-search': ui.findHere,
+        'open-diff-review': () => ui.toggleReview(p),
+        'open-tig': () => send({ op: 'launch', pane: p.id, cwd: tab.kind.cwd, program: 'tig' }),
+        'rename-active-workspace': rename,
+        'search-all-terminals': ui.search,
+        'copy-pane-path': () => copy(tab.kind.cwd),
+        'quit-app': ui.quit,
+        'close-surface': () => ui.closeTab(p, tab),
+        'toggle-worktree-panel': () => ui.toggle('Worktrees'),
+        'toggle-file-browser': () => ui.toggle('File browser'),
+        'toggle-session-panel': () => ui.toggle('Agent sessions'),
+        'toggle-session-flow': () => ui.toggle('Session Flow'),
+        'toggle-agent-office': () => ui.show('AgentOffice'),
+        'toggle-usage-popover': () => ui.show('AI usage'),
+      }
+      let run = actions[id]
+      if (id === 'next-workspace' || id === 'prev-workspace')
         run = () =>
           ui.select(
-            spaces[(spaces.indexOf(w) + (e.shiftKey ? -1 : 1) + spaces.length) % spaces.length],
+            spaces[
+              (spaces.indexOf(w) + (id === 'prev-workspace' ? -1 : 1) + spaces.length) %
+                spaces.length
+            ],
           )
-      else if (cmd && e.shiftKey) {
-        run = {
-          n: ui.newWindow,
-          p: palette,
-          w: ui.quit,
-          k: () => copy(tab.kind.cwd),
-          t: tools[3][2],
-          pageup: tools[1][2],
-          pagedown: tools[2][2],
-        }[k]
-        if (k === 'arrowleft' || k === 'arrowright')
-          run = () =>
-            activate(
-              tabs[(tabs.indexOf(tab) + (k === 'arrowleft' ? -1 : 1) + tabs.length) % tabs.length]
-                .id,
-            )
-      } else if (cmd && k === 'n') run = ui.newWorkspace
-      else if (e.altKey && k === 'w') run = () => ui.closeTab(p, tab)
-      else if (e.altKey && spaces[Number(k) - 1]) run = () => ui.select(spaces[Number(k) - 1])
-      else if (e.altKey && k.startsWith('arrow')) {
+      if (id === 'next-surface' || id === 'prev-surface')
+        run = () =>
+          activate(
+            tabs[(tabs.indexOf(tab) + (id === 'prev-surface' ? -1 : 1) + tabs.length) % tabs.length]
+              .id,
+          )
+      if (id.startsWith('workspace-')) {
+        const target = spaces[Number(id.slice(10)) - 1]
+        if (target) run = () => ui.select(target)
+      }
+      if (id.startsWith('focus-')) {
+        const k = 'arrow' + id.slice(6)
         const rect = (id) =>
           document.querySelector('[data-pane="' + id + '"]').getBoundingClientRect()
         const here = rect(p.id)

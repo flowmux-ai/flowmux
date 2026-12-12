@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Reference scene: real terminal tabs and workspaces, simulated agent events.
+// Reference scene: real terminal, chat and workspace tabs, simulated agent events.
 // Keep the user's default shell and its output unchanged.
 const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
@@ -24,7 +24,14 @@ module.exports = async ({ js, post, click, count, capture, wait }) => {
     await send({ op: 'color', workspace, color: colors[i] })
     if (i === 0) {
       for (const title of ['Codex', '탭 포커스 복원']) {
-        await click('Add tab')
+        if (!tabs.length) await click('Add tab')
+        else
+          await send({
+            op: 'surface',
+            kind: 'chat',
+            value: 'claude',
+            pane: await js("document.querySelector('.focused[data-pane]').dataset.pane"),
+          })
         await count('.tab', tabs.length + 2)
         const id = await active()
         tabs.push(id)

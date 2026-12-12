@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const path = require('node:path'),
+  fs = require('node:fs/promises'),
+  os = require('node:os')
+const { setTimeout: delay } = require('node:timers/promises')
+const { connect } = require('../transport.cjs')
+const { profile } = require('../profile.cjs')
+test('Opting out discards old scrollback and keeps unrelated options', async (t) => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-profile-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const p = profile(folder, true, {})
+  p.snapshot({ id: 'saved' })
+  assert.equal(profile(folder, true, {}).history.id, 'saved')
+  p.configure({ restore_terminal_scrollback: false, native_setting: 'kept' })
+  p.snapshot({ id: 'ignored' })
+  await assert.rejects(fs.stat(path.join(folder, 'history.json')), { code: 'ENOENT' })
+  const restored = profile(folder, true, {})
+  assert.deepEqual(restored.history, {})
+  assert.equal(restored.options.native_setting, 'kept')
+})
+test('Relaunch restores layout, paths, tools and titles with fresh shells', async (t) => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-restore-'))
+  const sub = path.join(folder, 'next')
+  await fs.mkdir(sub)
+  let host,
+    closed = false,
+    state,
+    error,
+    output = ''
+  const launch = (env) => {
+    closed = false
+    state = null
+    host = connect(
+      folder,
+      (event) => {
+        if (event.bytes) {
+          output += Buffer.from(event.bytes).toString()
+          host.send({ op: 'ack', id: event.id })
+        }
+        if (event.spaces) state = event
+        if (event.error) error = event.error
+      },
+      () => {
+        closed = true
+      },
+      env,
+    )
+  }
+  const until = async (fn) => {
+    for (let i = 0; i < 400; i++) {
+      if (error) throw Error(error)
+      if (fn()) return
+      await delay(25)
+    }
+    throw Error('Timeout ' + fn)
+  }
+  t.after(async () => {
+    host.close()
+    await until(() => closed)
+    await fs.rm(folder, { recursive: true, force: true, maxRetries: 5 })
+  })
+  launch(process.env)
+  await until(() => state)
+  const w = state.spaces[0],
+    id = w.root.content.active
+  if (process.platform === 'win32') {
+    await until(() => output.includes(']9;9;'))
+    host.send({ op: 'input', id, data: 'cd next\r' })
+    await until(() => output.toLowerCase().includes(']9;9;' + sub.toLowerCase()))
+  }
+  host.send({ op: 'directory', id, cwd: sub })
+  host.send({ op: 'rename', id, title: '새 작업' })
+  host.send({ op: 'surface', pane: w.focus, kind: 'browser', value: 'about:blank' })
+  host.send({ op: 'surface', pane: w.focus, kind: 'chat', value: 'codex' })
+  await until(() => state.spaces[0].root.content.surfaces.length === 3)
+  assert.equal(Object.keys(state.pids).length, 1)
+  host.send({ op: 'split', pane: w.focus, direction: 'horizontal' })
+  await until(() => state.spaces[0].root.kind === 'split')
+  const saved = profile(folder, true, {})
+  saved.update(state)
+  saved.finish({ isDestroyed: () => true })
+  const previous = state
+  host.close()
+  await until(() => closed)
+  const config = profile(folder, true, {})
+  launch({ ...process.env, FLOWMUX_DESKTOP_LAYOUT: config.layoutFile })
+  await until(() => state)
+  assert.deepEqual(state.spaces, previous.spaces)
+  assert.equal(state.current, previous.current)
+  assert.equal(Object.keys(state.pids).length, 2)
+  assert.notEqual(state.pids[id], previous.pids[id])
+  const first = state.spaces[0].root.first.content.surfaces[0]
+  assert.equal(first.title, '새 작업')
+  assert.equal(first.kind.cwd, sub)
+})

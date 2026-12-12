@@ -74,7 +74,7 @@ module.exports = async (win, paths, post, capture, onlyTab = false) => {
       win,
       'document.dispatchEvent(new KeyboardEvent("keydown",{key:' +
         JSON.stringify(k) +
-        ',ctrlKey:true,metaKey:true,shiftKey:true,bubbles:true}))',
+        `,ctrlKey:${process.platform !== 'darwin'},metaKey:${process.platform === 'darwin'},shiftKey:true,bubbles:true}))`,
     )
   if (onlyTab) {
     await until(() => main('!!document.querySelector(".empty-workspaces")'))

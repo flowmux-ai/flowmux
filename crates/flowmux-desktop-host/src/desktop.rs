@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use flowmux_core::SurfaceKind;
+use std::{collections::HashSet, path::Path};
+
+pub fn check_dir(path: &Path) -> Result<()> {
+    ensure!(
+        path.is_absolute() && !path.to_string_lossy().starts_with(r"\\") && path.is_dir(),
+        "Invalid local folder"
+    );
+    Ok(())
+}
+pub fn check_program(program: &str) -> Result<()> {
+    if let Some(dest) = program.strip_prefix("ssh:") {
+        ensure!(
+            !dest.is_empty()
+                && dest.len() <= 255
+                && !dest.starts_with('-')
+                && dest
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.@:".contains(&c)),
+            "Expected [user@]host or SSH alias"
+        );
+    } else {
+        ensure!(
+            matches!(program, "codex" | "claude" | "gemini" | "opencode" | "tig"),
+            "Unsupported program"
+        );
+    }
+    Ok(())
+}
+impl Layout {
+    pub fn directory(&mut self, id: SurfaceId, cwd: PathBuf) -> Result<bool> {
+        let (i, p) = self.locate(id)?;
+        Ok(self.spaces[i].root.set_surface_cwd(p, id, cwd))
+    }
+    pub fn surface(&mut self, pane: PaneId, kind: &str, value: String) -> Result<()> {
+        let i = self.pane(pane)?;
+        let root = &mut self.spaces[i].root;
+        let cwd = root
+            .terminal_surface_cwd(pane)
+            .unwrap_or(std::env::current_dir()?);
+        let tab = match kind {
+            "browser" => PaneSurface::browser("Browser", value),
+            "chat" if matches!(value.as_str(), "codex" | "claude") => PaneSurface::chat(value, cwd),
+            "editor" => {
+                let path = PathBuf::from(value);
+                ensure!(
+                    path.is_absolute() && path.is_file(),
+                    "Choose an existing file"
+                );
+                PaneSurface::editor(
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    path,
+                )
+            }
+            _ => return Err(anyhow!("Unknown tab kind")),
+        };
+        let id = tab.id;
+        root.add_surface_to_leaf(pane, tab)
+            .ok_or_else(|| anyhow!("Invalid pane"))?;
+        self.activate(id)
+    }
+    fn launches(&mut self) -> Result<Vec<Launch>> {
+        let mut workspaces = HashSet::new();
+        let mut leaves = HashSet::new();
+        let mut ids = HashSet::new();
+        let mut launches = vec![];
+        for w in &mut self.spaces {
+            ensure!(workspaces.insert(w.id), "Duplicate workspace");
+            let mut panes = vec![];
+            w.root.for_each_leaf(|p| panes.push(p));
+            ensure!(panes.contains(&w.focus), "Invalid focus");
+            for pane in panes {
+                ensure!(leaves.insert(pane), "Duplicate pane");
+                let Some(PaneContent::Tabs { active, surfaces }) = w.root.find_leaf_content(pane)
+                else {
+                    return Err(anyhow!("Invalid tabs"));
+                };
+                ensure!(
+                    surfaces.iter().any(|t| t.id == active),
+                    "Missing active tab"
+                );
+                for tab in surfaces {
+                    ensure!(
+                        ids.insert(tab.id) && ids.len() <= 128,
+                        "Duplicate or excessive tabs"
+                    );
+                    if let SurfaceKind::Terminal { cwd, .. } = tab.kind {
+                        let cwd = cwd
+                            .filter(|c| check_dir(c).is_ok())
+                            .unwrap_or(std::env::current_dir()?);
+                        w.root.set_surface_cwd(pane, tab.id, cwd.clone());
+                        launches.push(Launch {
+                            workspace: w.id,
+                            pane,
+                            id: tab.id,
+                            cwd,
+                            program: None,
+                        });
+                    }
+                }
+            }
+        }
+        ensure!(
+            self.current.is_some_and(|id| workspaces.contains(&id)),
+            "Invalid workspace"
+        );
+        Ok(launches)
+    }
+}
+impl Host {
+    pub fn restore(&mut self) -> Result<()> {
+        let Some(file) = std::env::var_os("FLOWMUX_DESKTOP_LAYOUT") else {
+            return Ok(());
+        };
+        let file = File::open(file)?;
+        ensure!(
+            file.metadata()?.len() <= 8 * 1024 * 1024,
+            "Layout too large"
+        );
+        let mut layout: Layout = serde_json::from_reader(file)?;
+        let mut children = vec![];
+        for launch in layout.launches()? {
+            let child = platform::spawn(&launch)?;
+            layout.pids.insert(launch.id, child.pid);
+            children.push((launch.id, child));
+        }
+        self.state = layout;
+        self.out.json(&self.state)?;
+        for (id, child) in children {
+            self.sessions
+                .insert(id, child.attach(id, self.out.clone(), self.events.clone()));
+        }
+        Ok(())
+    }
+}
+#[test]
+fn restore_skips_tools_and_ignores_stale_pids() {
+    let mut l = Layout::default();
+    let first = l.add(None, None).unwrap();
+    l.surface(first.pane, "chat", "codex".into()).unwrap();
+    l.surface(first.pane, "browser", "about:blank".into())
+        .unwrap();
+    l.pids.insert(first.id, 1);
+    let mut restored: Layout = serde_json::from_value(serde_json::to_value(l).unwrap()).unwrap();
+    assert!(restored.pids.is_empty());
+    assert_eq!(restored.launches().unwrap().len(), 1);
+    assert!(check_program("ssh:-oProxyCommand").is_err());
+    assert!(check_program("ssh:user@host;pwd").is_err());
+}

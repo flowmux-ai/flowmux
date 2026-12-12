@@ -31,10 +31,10 @@ function decode(onMessage) {
     }
   }
 }
-function connect(cwd, onMessage, onExit) {
+function connect(cwd, onMessage, onExit, env = process.env) {
   const file = binary()
   if (!file) throw Error('Build flowmux-desktop-host first. See apps/desktop/README.md.')
-  const child = spawn(file, [], { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
+  const child = spawn(file, [], { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
   const consume = decode(onMessage)
   child.stdout.on('data', (b) => {
     try {

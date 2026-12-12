@@ -2,6 +2,9 @@
 const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('flowmux', {
   platform: process.platform,
+  service(request) {
+    return ipcRenderer.invoke('desktop:service', request)
+  },
   start(fn) {
     ipcRenderer.on('desktop:event', (_, value) => fn(value))
     ipcRenderer.send('desktop:start')
@@ -9,8 +12,8 @@ contextBridge.exposeInMainWorld('flowmux', {
   send(message) {
     ipcRenderer.send('desktop:command', message)
   },
-  review(id) {
-    return ipcRenderer.invoke('desktop:review', id)
+  review(id, commit) {
+    return ipcRenderer.invoke('desktop:review', id, commit)
   },
   paste() {
     ipcRenderer.send('desktop:paste')
