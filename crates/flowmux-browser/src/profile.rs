@@ -3,6 +3,7 @@
 //! Selecting a profile does not import host-browser cookies.
 
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 
@@ -49,17 +50,23 @@ impl BrowserProfile {
 
     /// Create `<platform data dir>/flowmux/browser/<slug>/` if absent.
     pub fn data_dir(&self) -> Result<PathBuf, ProfileError> {
-        let base = dirs::data_dir().ok_or(ProfileError::NoDataDir)?;
+        #[cfg(not(windows))]
+        let base = dirs::data_dir();
+        // Keep web data local on Windows and inherit the user's LocalAppData ACL.
+        #[cfg(windows)]
+        let base = dirs::data_local_dir();
+        let base = base.ok_or(ProfileError::NoDataDir)?;
         let dir = base.join("flowmux").join("browser").join(self.slug());
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.recursive(true).create(&dir)?;
         if !std::fs::symlink_metadata(&dir)?.is_dir() {
             return Err(ProfileError::InvalidName(
                 "profile storage must be a real directory".into(),
             ));
         }
+        #[cfg(unix)]
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         Ok(dir)
     }
@@ -182,6 +189,7 @@ mod tests {
         assert_eq!(BrowserProfile::parse_slug("nope"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn data_dir_under_flowmux_browser_subtree() {
         // Use a temp data root so we don't pollute the real profile dir. Linux

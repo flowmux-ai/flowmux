@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Loopback only. Drive the same endpoint as a shell in this throwaway profile.
+const assert = require('node:assert/strict')
+const { promisify } = require('node:util')
+const exec = promisify(require('node:child_process').execFile)
+const http = require('node:http')
+const path = require('node:path')
+const fs = require('node:fs')
+const html = (
+  label,
+) => `<!doctype html><html><head><meta charset=utf-8><title>Project ${label}</title><style>
+body{background:#fafafa;color:#20232a;font:16px system-ui;padding:26px}button,select,input{font:inherit;border:1px solid #bbb;border-radius:6px;padding:6px;margin:5px 0}button{color:white;background:#235648;padding:8px 24px}label{display:block;margin:12px 0}
+</style></head><body><main><h1>Project ${label}</h1>
+<label>Title<br><input id=field aria-label=Title></label>
+<label>Color <select aria-label=Color><option value=blue>Blue</option><option value=red>Red</option></select></label>
+<label><input type=checkbox aria-label=Published> Published</label>
+<button>Save</button><p id=status>Draft</p>
+<a href="/help">Documentation</a>
+<audio aria-label="Audio" controls></audio><p><input type=password aria-label=Secret value="hidden-password"></p><div id=host></div><footer style="margin-top:740px">End of project</footer></main>
+<script>
+window.__flowmuxRefs='page-owned'
+document.querySelector('#host').attachShadow({mode:'open'}).innerHTML='<button>Shadow</button>'
+field.onkeydown=e=>{if(e.key==='Enter'&&e.isTrusted)document.title='Edited'}
+document.querySelector('button').onclick=e=>{
+ document.querySelector('#status').textContent=e.isTrusted?'Saved '+field.value:'Rejected'
+ e.target.replaceWith(e.target.cloneNode(true))
+}
+</script></body></html>`
+module.exports = async ({ win, state, connection, js, count, capture, context }) => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html;charset=utf-8' })
+    res.end(html(req.url === '/a' ? 'A' : 'B'))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const base = 'http://127.0.0.1:' + server.address().port
+    const windows = process.platform === 'win32'
+    const cli = process.env.FLOWMUX_TEST_CLI || path.resolve('bin/cli/flowmux.exe')
+    const endpoint = windows
+      ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
+      : path.join(path.dirname(connection.control), 'origin')
+    const initial = state().spaces[0].root
+    const terminal = initial.content.active
+    const pid = state().pids[terminal]
+    const env = { ...process.env, FLOWMUX_PANE_ID: initial.id, FLOWMUX_SOCKET_PATH: endpoint }
+    if (windows) env.FLOWMUX_CLI_TOKEN = connection.token
+    const cmd = async (...args) =>
+      (
+        await exec(cli, ['browser', ...args], { env, windowsHide: true, timeout: 15500 })
+      ).stdout.trim()
+    const open = async (url) =>
+      JSON.parse(await cmd('open', url, '--pane', initial.id, '--json')).browser_pane_opened
+    await assert.rejects(open('file:///outside'), /HTTP/i)
+    const a = await open(base + '/a')
+    assert.equal(a.placement_strategy, 'split_right')
+    const p = 'pane:' + a.pane
+    await count('.web-pane', 1)
+    assert.equal(await cmd('wait', p, '--url', '/a'), 'true')
+    assert.equal(await cmd('wait', p, '--ready-state', 'complete'), 'true')
+    assert.equal(await cmd('wait', p, '--selector', '#missing', '--timeout-ms', '120'), 'false')
+    assert.equal(await cmd('title', p), 'Project A')
+    if (windows)
+      await assert.rejects(
+        exec(cli, ['browser', 'title', p], {
+          env: { ...env, FLOWMUX_CLI_TOKEN: 'wrong' },
+          windowsHide: true,
+        }),
+        /Run inside a Flowmux terminal/,
+      )
+    const snap = JSON.parse(
+      await cmd(
+        'snapshot',
+        p,
+        '--compact',
+        '--viewport',
+        '--max-nodes',
+        '40',
+        '--max-chars',
+        '12000',
+      ),
+    )
+    const surface = snap.page.surface_id
+    assert.ok(surface && !snap.markdown && !JSON.stringify(snap).includes('hidden-password'))
+    const ref = (name) => {
+      const entry = Object.entries(snap.refs).find(([, item]) => item.name === name)
+      assert.ok(entry, 'Missing ' + name + ': ' + Object.values(snap.refs).map((e) => e.name))
+      assert.equal(entry[1].selector, undefined)
+      return entry[0]
+    }
+    const field = ref('Title'),
+      save = ref('Save'),
+      box = ref('Published')
+    assert.equal(await cmd('text', p, ref('Shadow')), 'Shadow')
+    assert.equal(await cmd('is-visible', p, field), 'true')
+    assert.equal(await cmd('is-enabled', p, save), 'true')
+    await cmd('fill', p, field, '한글')
+    assert.equal(await cmd('value', p, field), '한글')
+    await cmd('select', p, ref('Color'), 'Red')
+    assert.equal(await cmd('value', p, ref('Color')), 'red')
+    await cmd('check', p, box)
+    assert.equal(await cmd('is-checked', p, box), 'true')
+    await cmd('uncheck', p, box)
+    assert.equal(await cmd('is-checked', p, box), 'false')
+    assert.equal(await cmd('attr', p, ref('Documentation'), 'href'), '/help')
+    assert.equal(await cmd('count', p, 'main input'), '3')
+    assert.ok((await cmd('read', p)).includes('Documentation'))
+    assert.ok((await cmd('links', p)).includes('/help'))
+    assert.ok((await cmd('options', p, ref('Color'))).includes('Blue'))
+    assert.ok((await cmd('query', p, 'a', '--attrs', 'href')).includes('/help'))
+    await assert.rejects(cmd('value', p, ref('Secret')), /redacted/i)
+    console.log(
+      'Browser open, waits, scoped snapshot, shadow DOM, fields, queries and redaction passed',
+    )
+    const fields = [
+      { target: field, action: { fill: '한글' } },
+      { target: ref('Color'), action: { select: 'Blue' } },
+      { target: box, action: { check: true } },
+    ]
+    const receipt = JSON.parse(await cmd('form', p, JSON.stringify(fields)))
+    assert.equal(receipt.submit_command_sent, false)
+    assert.deepEqual(
+      receipt.fields.map((r) => r.status),
+      ['verified', 'verified', 'verified'],
+    )
+    await assert.rejects(cmd('form', p, JSON.stringify([fields[0], fields[0]])), /unique/)
+    const condition = (c) => cmd('wait', p, '--condition', JSON.stringify(c), '--timeout-ms', '500')
+    assert.equal(
+      await condition({ Element: { target: box, expect: { State: 'checked' } } }),
+      'true',
+    )
+    assert.equal(await condition({ Element: { target: field, expect: { Value: '한글' } } }), 'true')
+    assert.equal(await condition({ ValueChanged: { selector: '#field' } }), 'false')
+    const audio = ref('Audio')
+    assert.equal(JSON.parse(await cmd('media', p, audio, 'mute')).muted, true)
+    assert.equal(JSON.parse(await cmd('media', p, audio, 'unmute')).muted, false)
+    await cmd('pointer', p, 'hover', '60', '46')
+    console.log(
+      'Verified form fields, typed conditions, unchanged baseline, audio and pointer passed',
+    )
+    await cmd('focus', p, field)
+    await cmd('type', p, ' 입력')
+    assert.equal(await cmd('value', p, field), '한글 입력')
+    await cmd('press', p, 'Enter')
+    assert.equal(await cmd('title', p), 'Edited')
+    await cmd('hover', p, save)
+    await cmd('click', p, save)
+    assert.equal(await cmd('wait', p, '--text', 'Saved 한글 입력'), 'true')
+    await assert.rejects(cmd('text', p, save), /stale/i)
+    const view = win.contentView.children.find((v) => v.webContents?.getURL() === base + '/a')
+    assert.equal(await view.webContents.executeJavaScript('window.__flowmuxRefs'), 'page-owned')
+    const snapFile = async (name, ...opts) => {
+      const file = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, name + '.png')
+      assert.equal(await cmd('screenshot', p, file, ...opts), file)
+      const data = fs.readFileSync(file)
+      assert.equal(data.readUInt32BE(0), 0x89504e47)
+      return [data.readUInt32BE(16), data.readUInt32BE(20)]
+    }
+    assert.equal(
+      await view.webContents.executeJavaScript("document.querySelector('#status').textContent"),
+      'Saved 한글 입력',
+    )
+    const viewport = await snapFile('automated-page')
+    const fieldClip = await snapFile('automated-field', '--element', field)
+    const full = await snapFile('automated-full', '--full-page')
+    assert.ok(fieldClip[0] < viewport[0] && fieldClip[1] < viewport[1] && full[1] > viewport[1])
+    await assert.rejects(snapFile('automated-page'), /EEXIST/)
+    assert.equal(view.webContents.debugger.isAttached(), false)
+    assert.equal(view.webContents.getBackgroundThrottling(), true)
+    console.log('Viewport, field and full page PNG dimensions:', viewport, fieldClip, full)
+    // Verify the actual PTY receives the CLI endpoint and can read the page.
+    const run = windows ? 'flowmux' : "'" + cli.replaceAll("'", "'\\''") + "'"
+    const data = run + ' browser title ' + p + '\r'
+    await js('window.flowmux.send(' + JSON.stringify({ op: 'input', id: terminal, data }) + ')')
+    let screen = ''
+    for (let i = 0; i < 35 && !screen.includes('Edited'); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 110))
+      screen = (
+        await exec(cli, ['read-screen', initial.id], { env, windowsHide: true, timeout: 5000 })
+      ).stdout
+    }
+    assert.match(screen, /Edited/)
+    if (process.env.FLOWMUX_CAPTURE) {
+      await context('.screen')
+      await count('dialog.menu', 1)
+      await count('.page-still', 1)
+      await capture('browser-cli')
+      await js("document.querySelector('dialog.menu').dispatchEvent(new Event('cancel'))")
+      await count('dialog', 0)
+      await count('.page-still', 0)
+    }
+    const moved = JSON.parse(await cmd('scroll', p, '--pages', '0.5'))
+    assert.equal(moved.moved, true)
+    await cmd('scroll', p, '--pages', '-1')
+    const fresh = JSON.parse(
+      await cmd('find', p, '--dense', '--role', 'button', '--name', 'Save', '--exact'),
+    )
+    assert.equal(Object.keys(fresh.refs).length, 1)
+    await assert.rejects(cmd('value', p, field), /stale/i)
+    const b = await open(base + '/b')
+    assert.equal(b.placement_strategy, 'reuse_right_sibling')
+    assert.equal(b.pane, a.pane)
+    await count('.tab', 3)
+    assert.equal(await cmd('wait', p, '--url', '/b'), 'true')
+    assert.equal(await cmd('title', p), 'Project B')
+    assert.equal(await cmd('--surface', surface, 'title', p), 'Edited')
+    await assert.rejects(cmd('--surface', surface, 'title', initial.id))
+    await assert.rejects(cmd('--surface', terminal, 'title', p))
+    const old = Object.keys(fresh.refs)[0]
+    await assert.rejects(cmd('text', p, old), /stale/i)
+    assert.equal(await cmd('--surface', surface, 'text', p, old), 'Save')
+    await js('window.flowmux.send(' + JSON.stringify({ op: 'close', id: surface }) + ')')
+    await count('.tab', 2)
+    await assert.rejects(cmd('--surface', surface, 'title', p))
+    assert.equal(await cmd('title', p), 'Project B')
+    const beforeNav = JSON.parse(await cmd('snapshot', p, '--interactive'))
+    const ready = JSON.parse(await cmd('navigate', p, base + '/a', '--wait'))
+    assert.equal(ready.loaded, true)
+    assert.equal(ready.title, 'Project A')
+    await assert.rejects(cmd('text', p, Object.keys(beforeNav.refs)[0]), /stale/i)
+    const back = JSON.parse(await cmd('back', p, '--wait'))
+    assert.equal(back.loaded, true)
+    assert.equal(back.title, 'Project B')
+    assert.equal(state().pids[terminal], pid)
+    console.log(
+      'Trusted input, invalidated refs, preserved shell, sibling reuse, pinned, closed and foreign targets passed',
+    )
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+}

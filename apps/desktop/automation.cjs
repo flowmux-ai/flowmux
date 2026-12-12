@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Only the browser WebContents is scriptable. Neither page JS nor a CLI
+// caller supplies executable code. The private DOM registry lives in this
+// Chromium world and is replaced on each snapshot.
+const { setTimeout: delay } = require('node:timers/promises')
+const world = 1101
+let serial = 0
+const value = (text) => ({ browser_result: { value: String(text) } })
+const bool = (value) => ({ browser_bool_result: { value } })
+const takeRef = (ref) => String(ref).replace(/^@/, '')
+async function run(wc, code) {
+  const result = await wc.executeJavaScriptInIsolatedWorld(world, [
+    {
+      code:
+        '(async()=>{try{return {ok:await (' +
+        code +
+        '\n)}}catch(e){return {failure:String(e.message||e)}}})()',
+    },
+  ])
+  if (!result || result.failure)
+    throw Error(result?.failure || 'Page changed during browser action')
+  return result.ok
+}
+function refElement(token, selector) {
+  const r = globalThis.__flowmuxRefs?.get(token)
+  if (
+    !r?.el.isConnected ||
+    r.el.getRootNode() !== r.root ||
+    r.root.querySelector(selector) !== r.el ||
+    r.frames.some((frame) => !frame.el.isConnected || frame.el.contentDocument !== frame.document)
+  )
+    throw Error('Stale element ref. Take a fresh snapshot')
+  return r.el
+}
+function resolve(tab, ref) {
+  if (!ref) return 'null'
+  const token = takeRef(ref)
+  const selector = tab.refs?.get(token)
+  if (!selector) throw Error('Stale element ref. Take a fresh snapshot')
+  return (
+    '(' +
+    refElement.toString() +
+    ')(' +
+    JSON.stringify(token) +
+    ',' +
+    JSON.stringify(selector) +
+    ')'
+  )
+}
+function probe(tab, condition) {
+  let [type] = Object.keys(condition || {})
+  let needle = condition?.[type]
+  let element = 'null'
+  if (type === 'Element') {
+    if (!needle?.target || !needle.expect) throw Error('Expected element target and condition')
+    element = resolve(tab, needle.target)
+    const [key] = Object.keys(needle.expect)
+    const expected = needle.expect[key]
+    type = key === 'State' ? 'ElementState' : key
+    needle = { value: expected, state: expected, before: expected?.before }
+  }
+  if (typeof needle === 'string') {
+    const str = JSON.stringify(needle)
+    switch (type) {
+      case 'ReadyState':
+        return 'document.readyState===' + str
+      case 'Text':
+        return 'document.body?.innerText.includes(' + str + ')'
+      case 'Selector':
+        return '!!document.querySelector(' + str + ')'
+      case 'Url':
+        return 'location.href.includes(' + str + ')'
+      case 'UrlExact':
+        return 'location.href===' + str
+    }
+  }
+  if (element === 'null' && typeof needle?.selector !== 'string')
+    throw Error('Unsupported browser wait condition')
+  const state = type === 'ElementState' ? needle.state : type
+  if (
+    ![
+      'Value',
+      'Text',
+      'TextChanged',
+      'ValueChanged',
+      'visible',
+      'hidden',
+      'enabled',
+      'disabled',
+      'checked',
+      'unchecked',
+      'selected',
+      'expanded',
+      'editable',
+      'focused',
+      'invalid',
+    ].includes(state)
+  )
+    throw Error('Unknown element condition')
+  return (
+    '(' +
+    matches.toString() +
+    ')(' +
+    JSON.stringify(state) +
+    ',' +
+    JSON.stringify(needle) +
+    ',' +
+    element +
+    ')'
+  )
+}
+function matches(state, q, target) {
+  const el = target || document.querySelector(q.selector)
+  const changing = state === 'TextChanged' || state === 'ValueChanged'
+  if (!el && changing && q.before == null) throw Error('Change target not found')
+  if (!el) return state === 'hidden'
+  const visible =
+    !!el.getClientRects().length &&
+    el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+  const disabled = el.matches(':disabled') || !!el.closest('[inert],[aria-disabled=true]')
+  const checked = el.checked === true || el.matches('[aria-checked=true]')
+  if (['Value', 'ValueChanged'].includes(state) && el.matches('input[type=password]'))
+    throw Error('Password values are redacted')
+  if (changing && q.before == null) {
+    const baseline = state === 'TextChanged' ? el.innerText : el.value
+    if (typeof baseline !== 'string') throw Error('Change target has no text value')
+    return { baseline }
+  }
+  switch (state) {
+    case 'Text':
+      return el.innerText === q.value
+    case 'Value':
+      return el.value === q.value
+    case 'TextChanged':
+      return el.innerText !== q.before
+    case 'ValueChanged':
+      return el.value !== q.before
+    case 'visible':
+      return visible
+    case 'hidden':
+      return !visible
+    case 'disabled':
+      return disabled
+    case 'enabled':
+      return !disabled
+    case 'checked':
+      return checked
+    case 'unchecked':
+      return !checked
+    case 'selected':
+      return el.selected === true || el.matches('[aria-selected=true]')
+    case 'expanded':
+      return el.matches('[aria-expanded=true],[open]')
+    case 'editable':
+      return !disabled && !el.readOnly && (el.isContentEditable || el.matches('input,textarea'))
+    case 'focused':
+      return el === document.activeElement
+    case 'invalid':
+      return el.matches(':invalid,[aria-invalid=true]')
+  }
+}
+async function waitFor(ctx) {
+  const { tabs, id, valid, query: q } = ctx
+  let script
+  if (
+    !Number.isSafeInteger(q.timeout_ms) ||
+    !Number.isSafeInteger(q.poll_ms) ||
+    q.timeout_ms <= 0 ||
+    q.poll_ms <= 0
+  )
+    throw Error('Expected positive timeouts')
+  const deadline = performance.now() + Math.min(120000, q.timeout_ms) // Limit long-lived CLI connections.
+  do {
+    if (!valid()) throw Error('Browser target changed')
+    const wc = tabs.get(id)?.view.webContents
+    if (wc?.getURL()) {
+      try {
+        script ??= probe(tabs.get(id), q.condition)
+        const result = await run(wc, script)
+        if (typeof result?.baseline === 'string') {
+          const pair = q.condition.Element?.expect || q.condition
+          Object.values(pair)[0].before = result.baseline
+          script = probe(tabs.get(id), q.condition)
+        } else if (result === true) {
+          if (!valid()) throw Error('Browser target changed')
+          return bool(true)
+        }
+      } catch (e) {
+        if (wc.isDestroyed() || !wc.isLoadingMainFrame()) throw e
+      }
+    }
+    const left = deadline - performance.now()
+    if (left <= 0) return bool(false)
+    await delay(Math.min(left, Math.max(20, q.poll_ms)))
+  } while (true)
+}
+function checked(result) {
+  if (typeof result !== 'string') throw Error('Missing browser result')
+  if (result.startsWith('error:')) throw Error(result.slice(6).trim())
+  return result
+}
+function pointer(wc, tab, verb, geometry) {
+  const { x, y, width, height } = JSON.parse(geometry)
+  const bounds = tab.view.getBounds()
+  if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || x >= width || y >= height)
+    throw Error('Target outside viewport')
+  const pos = {
+    x: Math.round((x * bounds.width) / width),
+    y: Math.round((y * bounds.height) / height),
+  }
+  wc.sendInputEvent({ type: 'mouseMove', ...pos })
+  if (verb === 'browser_hover') return
+  if (verb === 'browser_drag') {
+    const { end } = JSON.parse(geometry)
+    const to = {
+      x: Math.round((end.x * bounds.width) / end.width),
+      y: Math.round((end.y * bounds.height) / end.height),
+    }
+    wc.sendInputEvent({ ...pos, type: 'mouseDown', button: 'left', clickCount: 1 })
+    for (let i = 1; i <= 12; i++)
+      wc.sendInputEvent({
+        type: 'mouseMove',
+        button: 'left',
+        modifiers: ['leftButtonDown'],
+        x: Math.round(pos.x + ((to.x - pos.x) * i) / 12),
+        y: Math.round(pos.y + ((to.y - pos.y) * i) / 12),
+      })
+    wc.sendInputEvent({ ...to, type: 'mouseUp', button: 'left', clickCount: 1 })
+    return
+  }
+  for (let clickCount = 1; clickCount <= (verb === 'browser_dbl_click' ? 2 : 1); clickCount++) {
+    for (const type of ['mouseDown', 'mouseUp'])
+      wc.sendInputEvent({ ...pos, type, clickCount, button: 'left' })
+  }
+}
+function keypress(wc, plan) {
+  const modifiers = Object.keys(plan.modifiers).filter((k) => plan.modifiers[k])
+  const keyCode =
+    { ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', ' ': 'Space' }[
+      plan.key
+    ] || plan.key
+  wc.sendInputEvent({ type: 'keyDown', keyCode, modifiers })
+  if (
+    plan.key === 'Enter' ||
+    (plan.key.length === 1 &&
+      !plan.modifiers.control &&
+      !plan.modifiers.alt &&
+      !plan.modifiers.meta)
+  )
+    wc.sendInputEvent({
+      type: 'char',
+      keyCode: plan.key === 'Enter' ? '\r' : plan.event,
+      modifiers,
+    })
+  wc.sendInputEvent({ type: 'keyUp', keyCode, modifiers })
+}
+function validate(el, action, expected) {
+  const matched =
+    action === 'check'
+      ? el.checked === expected
+      : el.value === expected ||
+        (action === 'select' &&
+          Array.from(el.selectedOptions || []).some((o) => o.textContent.trim() === expected))
+  return { matched, valid: !el.matches(':invalid,[aria-invalid="true"]') }
+}
+async function form(ctx, tab, guard) {
+  const { fields } = ctx.query
+  if (!Array.isArray(fields) || !fields.length || fields.length > 20)
+    throw Error('Form requires between 1 and 20 fields')
+  const seen = new Set()
+  const tasks = fields.map(({ target, action }) => {
+    if (!target || seen.has(takeRef(target))) throw Error('Form targets must be unique')
+    seen.add(takeRef(target))
+    const element = resolve(tab, target)
+    const [name] = Object.keys(action || {})
+    if (
+      Object.keys(action || {}).length !== 1 ||
+      !['select', 'fill', 'check'].includes(name) ||
+      typeof action[name] !== (name === 'check' ? 'boolean' : 'string')
+    )
+      throw Error('Invalid form action')
+    const query = {
+      verb: 'browser_' + (name === 'check' && !action.check ? 'uncheck' : name),
+      target,
+      value: action[name],
+    }
+    return {
+      target,
+      query,
+      element,
+      check:
+        '(' +
+        validate.toString() +
+        ')(' +
+        element +
+        ',' +
+        JSON.stringify(name) +
+        ',' +
+        JSON.stringify(action[name]) +
+        ')',
+    }
+  })
+  const wc = tab.view.webContents
+  const deadline = performance.now() + 20000
+  const rows = []
+  for (const t of tasks) {
+    const target = t.target
+    if (
+      performance.now() >= deadline ||
+      !ctx.valid() ||
+      wc.isDestroyed() ||
+      ctx.generation !== tab.generation
+    ) {
+      rows.push({ target, status: 'not_run' })
+      continue
+    }
+    try {
+      const plan = await ctx.compile(tab.refs.get(takeRef(target)), t.query)
+      if (plan.error) throw Error(plan.error.message)
+      guard()
+      checked(await run(wc, plan.code))
+      guard()
+      const validation = await run(wc, t.check)
+      rows.push({
+        target,
+        status: validation.matched && validation.valid ? 'verified' : 'invalid',
+        validation,
+      })
+    } catch (e) {
+      rows.push({ target, status: 'failed', error: e.message })
+    }
+  }
+  return value(JSON.stringify({ fields: rows, submit_command_sent: false, automatic_retry: false }))
+}
+
+async function navigate(ctx, tab) {
+  const { call, id, query: q, valid } = ctx
+  const wc = tab.view.webContents
+  const start = performance.now()
+  const action = typeof q.action === 'string' ? q.action.toLowerCase() : 'navigate'
+  if (
+    !['navigate', 'back', 'forward', 'reload'].includes(action) ||
+    !Number.isInteger(q.timeout_ms) ||
+    q.timeout_ms <= 0
+  )
+    throw Error('Invalid browser load')
+  const moved =
+    action === 'back'
+      ? wc.navigationHistory.canGoBack()
+      : action === 'forward'
+        ? wc.navigationHistory.canGoForward()
+        : true
+  const generation = tab.generation || 0
+  let same = false
+  const outcome = await new Promise((resolve, reject) => {
+    if (!moved) return resolve('no_history')
+    const finish = (reason) => {
+      clearTimeout(timer)
+      wc.off('did-finish-load', completed)
+      wc.off('did-navigate-in-page', within)
+      wc.off('did-fail-load', failed)
+      wc.off('destroyed', closed)
+      resolve(reason)
+    }
+    const completed = () => finish(null)
+    const within = (_event, _url, main) => {
+      if (main) {
+        same = true
+        finish(null)
+      }
+    }
+    const failed = (_event, _code, _error, _url, main) => {
+      if (main) finish('load_failed')
+    }
+    const closed = () => finish('closed')
+    const timer = setTimeout(() => finish('timeout'), Math.min(120000, q.timeout_ms))
+    wc.once('did-finish-load', completed)
+    wc.on('did-navigate-in-page', within)
+    wc.on('did-fail-load', failed)
+    wc.once('destroyed', closed)
+    try {
+      const promise = call(tab.parent, { id, action, url: q.action?.Navigate })
+      if (promise) promise.catch(() => finish('load_failed'))
+    } catch (e) {
+      reject(e)
+      finish('invalid_url')
+    }
+  })
+  if (!valid() || wc.isDestroyed()) throw Error('Browser target changed')
+  return value(
+    JSON.stringify({
+      moved,
+      loaded: outcome === null,
+      reason: outcome,
+      url: wc.getURL(),
+      title: wc.getTitle(),
+      ready_state: outcome ? null : 'complete',
+      document_generation: tab.generation || generation,
+      elapsed_ms: Math.round(performance.now() - start),
+      ...(same ? { same_document: true } : {}),
+    }),
+  )
+}
+let capturing = false
+async function screenshot(ctx, tab, guard) {
+  const fs = require('node:fs/promises'),
+    path = require('node:path')
+  const { path: file, full_page: full, element } = ctx.query
+  if (
+    !path.isAbsolute(file) ||
+    file.startsWith('\\\\') ||
+    path.extname(file).toLowerCase() !== '.png'
+  )
+    throw Error('Use a local PNG path')
+  if (full && element) throw Error('Choose either a full page or an element')
+  const wc = tab.view.webContents
+  const driver = wc.debugger
+  let clip
+  if (element) {
+    const selector = tab.refs?.get(takeRef(element))
+    if (!selector) throw Error('Stale element ref. Take a fresh snapshot')
+    const plan = await ctx.compile(selector, { verb: 'browser_screenshot', target: element })
+    if (plan.error) throw Error(plan.error.message)
+    guard()
+    clip = JSON.parse(checked(await run(wc, plan.code)))
+  }
+  const dims = await run(
+    wc,
+    '({x:scrollX,y:scrollY,width:innerWidth,height:innerHeight,scale:devicePixelRatio,docW:Math.max(document.documentElement.scrollWidth,document.body?.scrollWidth||0),docH:Math.max(document.documentElement.scrollHeight,document.body?.scrollHeight||0)})',
+  )
+  const viewport = clip ? clip.viewport : !full
+  const width = clip?.width ?? (full ? dims.docW : dims.width)
+  const height = clip?.height ?? (full ? dims.docH : dims.height)
+  const rect = clip?.clip || { x: 0, y: 0, width, height }
+  const scale = dims.scale
+  if (
+    ![width, height, rect.x, rect.y, rect.width, rect.height, scale].every(Number.isFinite) ||
+    rect.x < 0 ||
+    rect.y < 0 ||
+    rect.width <= 0 ||
+    rect.height <= 0 ||
+    rect.x + rect.width > width + 0.01 ||
+    rect.y + rect.height > height + 0.01 ||
+    Math.ceil(width * scale) * Math.ceil(height * scale) > 16777216
+  )
+    throw Error('Capture outside page or over 64 MiB bitmap limit')
+  guard()
+  // Ask Chromium to render a fresh frame rather than copying a potentially
+  // stale compositor image. Only this tab is attached for the capture.
+  let png
+  // A hidden window may retain an old compositor surface. Request a
+  // single pixel first, avoiding a second viewport-sized bitmap.
+  const wake = () =>
+    wc.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true, stayAwake: true })
+  await wake()
+  guard()
+  if (viewport) {
+    wc.invalidate()
+    await delay(110)
+    guard()
+    let image = await wc.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    if (clip) {
+      const size = image.getSize()
+      const x = Math.floor((rect.x * size.width) / width),
+        y = Math.floor((rect.y * size.height) / height)
+      image = image.crop({
+        x,
+        y,
+        width: Math.ceil(((rect.x + rect.width) * size.width) / width) - x,
+        height: Math.ceil(((rect.y + rect.height) * size.height) / height) - y,
+      })
+    }
+    png = image.toPNG()
+  } else {
+    if (driver.isAttached()) throw Error('Close the debugger before taking a full-page screenshot')
+    driver.attach()
+    let timer
+    // Keep at most one wake-up in flight while Chromium renders an
+    // offscreen page. The timeout also releases the debugger attachment.
+    let pending = false
+    const frame = setInterval(() => {
+      if (wc.isDestroyed() || pending) return
+      pending = true
+      wake()
+        .catch(() => {})
+        .finally(() => {
+          pending = false
+        })
+    }, 80)
+    try {
+      const capture = driver.sendCommand('Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true,
+        captureBeyondViewport: true,
+        clip: {
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          scale: 1,
+        },
+      })
+      const { data } = await Promise.race([
+        capture,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('Timed out taking full-page screenshot')), 5000)
+        }),
+      ])
+      png = Buffer.from(data, 'base64')
+    } finally {
+      clearInterval(frame)
+      clearTimeout(timer)
+      if (!wc.isDestroyed() && driver.isAttached()) driver.detach()
+    }
+  }
+  guard()
+  if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47) throw Error('No PNG returned')
+  await fs.writeFile(file, png, { flag: 'wx', mode: 0o600 })
+  return value(file)
+}
+async function remote(ctx) {
+  const { tabs, id, query: q, valid, compile, call } = ctx
+  if (q.verb === 'browser_wait') return waitFor(ctx)
+  const tab = tabs.get(id)
+  if (!valid() || !tab) throw Error('No such live browser tab')
+  const wc = tab.view.webContents
+  const action = q.verb.slice(8)
+  if (action === 'title') return value(wc.getTitle())
+  if (action === 'url') return value(wc.getURL() || 'about:blank')
+  if (tab.busy) throw Error('Browser command already pending for this tab')
+  if (['navigate', 'back', 'forward', 'reload'].includes(action)) {
+    const loading = call(tab.parent, { id, action, url: q.url })
+    if (loading) loading.catch(() => {})
+    return 'browser_ok'
+  }
+  tab.busy = true
+  let restoreThrottle = false
+  try {
+    const generation = tab.generation
+    function guard() {
+      if (!valid() || wc.isDestroyed() || tabs.get(id) !== tab || generation !== tab.generation)
+        throw Error('Browser target changed')
+    }
+    if (action === 'screenshot') {
+      if (wc.getBackgroundThrottling()) {
+        wc.setBackgroundThrottling(false)
+        restoreThrottle = true
+      }
+      if (capturing) throw Error('Another screenshot is in progress')
+      capturing = true
+      try {
+        return await screenshot(ctx, tab, guard)
+      } finally {
+        capturing = false
+      }
+    }
+    if (action === 'form') return await form({ ...ctx, generation }, tab, guard)
+    if (action === 'load') return await navigate(ctx, tab)
+    const snapshot = action === 'snapshot' || action === 'inspect'
+    const ref = q.target ?? q.query?.target ?? q.query?.within ?? q.within ?? q.options?.within
+    const selector = ref != null ? tab.refs?.get(takeRef(ref)) : undefined
+    if (ref != null && !selector) throw Error('Stale element ref. Take a fresh snapshot')
+    if (q.options?.within) q.options.within = takeRef(ref)
+    if (q.options?.dense) q.options.serial = ++serial
+    const plan = await compile(selector)
+    if (plan.error) throw Error(plan.error.message)
+    guard()
+    const visible = () => tab.view.getVisible() && !tab.covered
+    if (plan.finish && !visible()) throw Error('Show the browser tab before native input')
+    if (plan.finish && wc.getBackgroundThrottling()) {
+      wc.setBackgroundThrottling(false)
+      restoreThrottle = true
+    }
+    const result = await run(wc, plan.code)
+    if (snapshot) {
+      guard()
+      const doc = JSON.parse(result)
+      doc.page.surface_id = id
+      tab.refs = new Map(Object.entries(doc.refs).map(([token, item]) => [token, item.selector]))
+      return value(JSON.stringify(doc))
+    }
+    if (['text', 'attr', 'value', 'count', 'read', 'scroll_pages', 'media'].includes(action))
+      return value(result)
+    checked(result)
+    if (action.startsWith('is_')) return bool(result === 'true')
+    if (plan.finish) {
+      try {
+        guard()
+        if (!visible()) throw Error('Browser tab is no longer visible')
+        if (action === 'type') await wc.insertText(q.text)
+        else if (action === 'press') await keypress(wc, plan)
+        else
+          pointer(
+            wc,
+            tab,
+            action === 'pointer'
+              ? 'browser_' + (q.action === 'dblclick' ? 'dbl_click' : q.action)
+              : q.verb,
+            result,
+          )
+        checked(await run(wc, plan.finish))
+      } catch (e) {
+        if (!wc.isDestroyed() && tab.generation === generation)
+          await run(wc, plan.cancel || plan.finish).catch(() => {})
+        throw e
+      }
+    }
+    return 'browser_ok'
+  } finally {
+    if (restoreThrottle && !wc.isDestroyed()) wc.setBackgroundThrottling(true)
+    tab.busy = false
+  }
+}
+module.exports = { remote }

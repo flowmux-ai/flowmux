@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Keep DOM traversal, element identity checks and trusted-input receipts
+//! identical to the GTK controller. Only the local main process receives
+//! these scripts. No renderer command accepts executable source.
+use super::*;
+use flowmux_browser::{
+    input::{KeyStroke, PointerAction},
+    scripts as js,
+};
+use flowmux_core::PlacementStrategy;
+use serde_json::{json, Value};
+
+fn string<'a>(q: &'a Value, name: &str) -> Result<&'a str> {
+    q[name].as_str().ok_or_else(|| anyhow!("Missing {name}"))
+}
+
+pub fn open(layout: &mut Layout, q: &Value) -> Result<Value> {
+    let url = string(q, "url")?;
+    ensure!(
+        url.starts_with("http://") || url.starts_with("https://") || url == "about:blank",
+        "Invalid browser URL"
+    );
+    let from: PaneId = if q["target_pane"].is_null() {
+        layout
+            .spaces
+            .iter()
+            .find(|w| Some(w.id) == layout.current)
+            .ok_or_else(|| anyhow!("No focused workspace"))?
+            .focus
+    } else {
+        serde_json::from_value(q["target_pane"].clone())?
+    };
+    let direction: SplitDirection = serde_json::from_value(q["direction"].clone())?;
+    let index = layout.pane(from)?;
+    let space = &mut layout.spaces[index];
+    ensure!(space.background.is_none(), "Workspace is in the background");
+    let tab = PaneSurface::browser("Browser", url.into());
+    let (pane, placement) = if let Some(sibling) = space.root.find_right_sibling_browser_leaf(from)
+    {
+        space
+            .root
+            .add_surface_to_leaf(sibling, tab)
+            .ok_or_else(|| anyhow!("No browser pane"))?;
+        (sibling, PlacementStrategy::ReuseRightSibling)
+    } else {
+        let content = PaneContent::Tabs {
+            active: tab.id,
+            surfaces: vec![tab],
+        };
+        let pane = space
+            .root
+            .split_leaf(from, direction, 0.5, content)
+            .ok_or_else(|| anyhow!("No source pane"))?;
+        (pane, PlacementStrategy::SplitRight)
+    };
+    Ok(json!({"pane":pane,"placement_strategy":placement}))
+}
+
+pub fn script(q: &Value, selector: Option<&str>) -> Result<Value> {
+    let verb = string(q, "verb")?;
+    let scoped = |target: &str, body: String| -> Result<String> {
+        Ok(js::with_ref(
+            target,
+            selector.ok_or_else(|| anyhow!("Take a fresh snapshot"))?,
+            &body,
+        ))
+    };
+    let text = |key| string(q, key);
+    let wrap = |code: &str| format!("(async()=>{{{code}}})()");
+    let code = match verb {
+        "browser_pointer" | "browser_drag" => {
+            let (geometry, action) = if verb == "browser_drag" {
+                let from = serde_json::from_value(q["from"].clone())?;
+                let to: [f64; 2] = serde_json::from_value(q["to"].clone())?;
+                (
+                    js::drag_target(from, to),
+                    PointerAction::Drag {
+                        to_x: to[0],
+                        to_y: to[1],
+                    },
+                )
+            } else {
+                let click = match text("action")? {
+                    "hover" => PointerAction::Hover,
+                    "click" => PointerAction::Click,
+                    "dblclick" => PointerAction::DoubleClick,
+                    _ => anyhow::bail!("Unknown pointer action"),
+                };
+                (
+                    js::coordinate_target(
+                        serde_json::from_value(q["x"].clone())?,
+                        serde_json::from_value(q["y"].clone())?,
+                        matches!(click, PointerAction::Hover),
+                    ),
+                    click,
+                )
+            };
+            return Ok(
+                json!({"code":wrap(&js::prepare_pointer_input(&geometry,action)),
+                "finish":wrap(js::FINISH_POINTER_INPUT_JS),"cancel":js::CANCEL_POINTER_INPUT_JS}),
+            );
+        }
+        "browser_snapshot" => js::snapshot_with_options(&json!({})),
+        "browser_inspect" => js::snapshot_with_options(&q["options"]),
+        "browser_count" => js::count_selector(text("selector")?),
+        "browser_read" => {
+            let query = &q["query"];
+            let within = query["within"]
+                .as_str()
+                .or_else(|| query["target"].as_str());
+            let script = js::page_read(query, within.is_some());
+            if let Some(id) = within {
+                scoped(id, script)?
+            } else {
+                script
+            }
+        }
+        "browser_scroll_pages" => {
+            let pages = q["pages"]
+                .as_f64()
+                .ok_or_else(|| anyhow!("Expected page count"))?;
+            let script = js::scroll_pages(pages, q["within"].is_string());
+            if let Some(id) = q["within"].as_str() {
+                scoped(id, script)?
+            } else {
+                script
+            }
+        }
+        "browser_type" => {
+            return Ok(
+                json!({"code":js::prepare_text_input(text("text")?),"finish":js::finish_text_input()}),
+            )
+        }
+        "browser_press" => {
+            let key = KeyStroke::parse(text("key")?).map_err(anyhow::Error::msg)?;
+            return Ok(
+                json!({"code":js::prepare_key_input(&key),"finish":wrap(js::FINISH_KEY_INPUT_JS),
+            "key":key.key,"event":key.event_key(),"modifiers":{"control":key.control,"alt":key.alt,"shift":key.shift,"meta":key.meta}}),
+            );
+        }
+        _ => {
+            let target = text("target")?;
+            let s = selector.ok_or_else(|| anyhow!("Missing element ref"))?;
+            let code = match verb {
+                "browser_screenshot" => js::element_capture(s),
+                "browser_media" => js::media(s, &q["action"].to_string()),
+                "browser_fill" => js::fill_by_selector(s, text("value")?),
+                "browser_select" => js::select_option_by_selector(s, text("value")?),
+                "browser_text" => js::text_of_selector(s),
+                "browser_value" => js::value_of_selector(s),
+                "browser_attr" => js::attr_of_selector(s, text("name")?),
+                "browser_focus" => js::focus_by_selector(s),
+                "browser_blur" => js::blur_by_selector(s),
+                "browser_check" => js::check_by_selector(s),
+                "browser_uncheck" => js::uncheck_by_selector(s),
+                "browser_is_visible" => js::is_visible_selector(s),
+                "browser_is_enabled" => js::is_enabled_selector(s),
+                "browser_is_checked" => js::is_checked_selector(s),
+                "browser_scroll" => js::scroll_by_selector(
+                    s,
+                    serde_json::from_value(q["x"].clone())?,
+                    serde_json::from_value(q["y"].clone())?,
+                ),
+                "browser_hover" | "browser_click" | "browser_dbl_click" => {
+                    let action = match verb {
+                        "browser_click" => PointerAction::Click,
+                        "browser_hover" => PointerAction::Hover,
+                        _ => PointerAction::DoubleClick,
+                    };
+                    let geometry = scoped(target, js::pointer_target(s, verb == "browser_hover"))?;
+                    return Ok(
+                        json!({"code":wrap(&js::prepare_pointer_input(&geometry,action)),
+                    "finish":wrap(js::FINISH_POINTER_INPUT_JS),"cancel":js::CANCEL_POINTER_INPUT_JS}),
+                    );
+                }
+                _ => anyhow::bail!("Unsupported browser command"),
+            };
+            scoped(target, code)?
+        }
+    };
+    Ok(json!({"code":code}))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn browser_reuses_sibling_and_keeps_terminal_focus() {
+        let mut l = Layout::default();
+        let term = l.add(None, None).unwrap();
+        let q =
+            json!({"url":"https://example.test/","direction":"vertical","target_pane":term.pane});
+        let first = open(&mut l, &q).unwrap();
+        let next = open(&mut l, &q).unwrap();
+        assert_eq!(first["placement_strategy"], "split_right");
+        assert_eq!(next["placement_strategy"], "reuse_right_sibling");
+        assert_eq!(next["pane"], first["pane"]);
+        assert_eq!(l.spaces[0].focus, term.pane);
+        assert_eq!(l.spaces[0].root.active_surface_id(term.pane), Some(term.id));
+        assert!(open(
+            &mut l,
+            &json!({"url":"file:///outside","direction":"vertical"})
+        )
+        .is_err());
+    }
+    #[test]
+    fn scripts_only_accept_supported_operations() {
+        assert!(script(&json!({"verb":"browser_eval","source":"alert(1)"}), None).is_err());
+        assert!(script(
+            &json!({"verb":"browser_fill","target":"wrong","value":"x"}),
+            None
+        )
+        .is_err());
+        let s = script(
+            &json!({"verb":"browser_text","target":"@e9-42"}),
+            Some("#item"),
+        )
+        .unwrap();
+        assert!(s["code"].as_str().unwrap().contains("stale element ref"));
+    }
+}

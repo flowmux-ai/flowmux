@@ -180,6 +180,12 @@ module.exports = function browsers(post, settings) {
         'did-stop-loading',
       ])
         wc.on(e, changed)
+      wc.on('did-start-navigation', (_event, _url, _inPlace, main) => {
+        if (main !== false) {
+          tab.generation = (tab.generation || 0) + 1
+          tab.refs = undefined
+        }
+      })
       wc.on('focus', () => post({ focusSurface: id }))
     }
     const { view } = tab,
@@ -260,19 +266,8 @@ module.exports = function browsers(post, settings) {
   return {
     call,
     has: (id) => tabs.has(id),
-    remote(id, action, url) {
-      const tab = tabs.get(id),
-        wc = tab.view.webContents
-      if (action === 'title' || action === 'url')
-        return { browser_result: { value: action === 'title' ? wc.getTitle() : wc.getURL() } }
-      try {
-        Promise.resolve(call(tab.parent, { id, action, url })).catch((e) =>
-          post({ error: e.message }),
-        )
-        return 'browser_ok'
-      } catch (e) {
-        return { error: { code: 'invalid_argument', message: e.message } }
-      }
+    remote(id, query, valid, compile) {
+      return require('./automation.cjs').remote({ id, query, valid, compile, tabs, call })
     },
     prune(ids) {
       for (const id of tabs.keys()) if (!ids.has(id)) remove(id)

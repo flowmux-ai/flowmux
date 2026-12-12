@@ -1150,6 +1150,7 @@ version = "0.16.2"
 dependencies = [
  "anyhow",
  "clap",
+ "flowmux-browser",
  "flowmux-core",
  "flowmux-editor",
  "hmac",
