@@ -10,7 +10,7 @@ module.exports = async (win, paths, post, state, connection) => {
     await wc.executeJavaScript('document.fonts.ready.then(()=>true)')
     await delay(580)
     dimensions[label] =
-      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen','.project-panel','.editor:not([style*="none"])','.review-notes','.opt-fields','.opt-header','input[name=cursor_blink_interval_ms]','.key-list','.option-modal','.option-modal .option-modal','.compose','.flow-strip','.md-actions','.web-pane form','.blank-page img','.page-still','.bookmark-entry','.download-row','.download-file','.download-list','.chat-approval','.page-dialog h2','.page-dialog p','.page-dialog input','.page-dialog .actions','.page-dialog button','.page-dialog button[type=submit]','.browser-task-bar','.browser-detail','.browser-result','.pane:has(.web-pane) .tab.is-active'].map(selector=>{
+      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen','.project-panel','.editor:not([style*="none"])','.review-notes','.opt-fields','.opt-header','input[name=cursor_blink_interval_ms]','.key-list','.option-modal','.option-modal .option-modal','.compose','.mention-menu','.suggest-header','.mention-menu [aria-selected=true]','.flow-strip','.md-actions','.web-pane form','.blank-page img','.page-still','.bookmark-entry','.download-row','.download-file','.download-list','.chat-approval','.page-dialog h2','.page-dialog p','.page-dialog input','.page-dialog .actions','.page-dialog button','.page-dialog button[type=submit]','.browser-task-bar','.browser-detail','.browser-result','.pane:has(.web-pane) .tab.is-active'].map(selector=>{
       const r=document.querySelector(selector)?.getBoundingClientRect()
       return r?[selector,...[r.x,r.y,r.width,r.height].map(Math.round)]:null
     }).filter(Boolean)`)
@@ -86,8 +86,27 @@ module.exports = async (win, paths, post, state, connection) => {
   await capture('startup')
   await require('./windows.cjs')(win, paths, post, capture, true)
   await require('./design.cjs')({ js, post, click, count, capture, wait })
+  // Hold the previous context so a garbage collection cannot mask a leak.
+  const accelerated = await js(`(() => {
+    const canvas = document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')
+    const gl = canvas?.getContext('webgl2')
+    if (!gl?.getExtension('WEBGL_lose_context')) return false
+    window.oldContext = gl
+    return true
+  })()`)
   await click('Add tab')
   await count('.tab', 2)
+  if (accelerated) {
+    await wait('window.oldContext.isContextLost()')
+    await js('delete window.oldContext')
+    await wait(
+      "document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')?.getContext('webgl2')?.isContextLost()===false",
+    )
+    console.log('Released inactive WebGL context and confirmed the next tab is accelerated')
+  } else {
+    await count('.xterm', 1)
+    console.log('No WebGL context release extension in this run')
+  }
   await js(
     'document.querySelector(".tab.is-active [role=tab]").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))',
   )

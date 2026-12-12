@@ -612,24 +612,57 @@ dialog.bookmarks > button {
 .mention-menu {
   position: absolute;
   bottom: calc(100% + 6px);
-  left: 0;
-  max-height: min(34vh, 260px);
-  max-width: 100%;
-  min-width: min(320px, 100%);
-  overflow: auto;
+  inset-inline: 8px;
+  overflow: hidden;
   background: var(--popup);
   border: 1px solid var(--line);
   border-radius: 12px;
   box-shadow: 0 4px 24px #0003;
-  padding: 6px;
+  padding: 4px;
   z-index: 1;
 }
+.mention-menu [role='listbox'] {
+  max-height: min(30vh, 276px);
+  overflow: auto;
+}
+.suggest-header,
 .mention-menu button {
+  display: flex;
+  align-items: center;
+  padding: 5px 8px;
+  gap: 8px;
   width: 100%;
-  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: nowrap;
+  border-radius: 7px;
+}
+.suggest-header {
+  padding-block: 4px 3px;
+  justify-content: space-between;
+  font-size: 0.87em;
+  color: var(--dim);
+}
+.suggest-header span,
+.suggest-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.suggest-path {
+  direction: rtl;
+  flex: 1;
+  font-family: 'JetBrains Mono Variable', monospace;
+}
+.suggest-path bdi {
+  direction: ltr;
+}
+.mention-menu small {
+  font-weight: 600;
+  border-radius: 99px;
+  padding: 1px 7px;
+  background: var(--chat-fill);
 }
 .mention-menu [aria-selected='true'] {
-  background: var(--hover);
+  background: color-mix(in srgb, var(--accent, #ec8657) 16%, transparent);
 }
 .compose .slash {
   position: absolute;
