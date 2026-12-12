@@ -13,9 +13,9 @@ function read(file, fallback = {}) {
   }
   return fallback
 }
-function save(file, data) {
+function save(file, data, replacer) {
   const tmp = file + '.' + crypto.randomUUID()
-  fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 })
+  fs.writeFileSync(tmp, JSON.stringify(data, replacer), { mode: 0o600 })
   try {
     fs.renameSync(tmp, file)
   } finally {
@@ -99,7 +99,18 @@ function profile(dir, test, screen) {
   function flush() {
     clearTimeout(timer)
     if (!layout) return
-    if (layout.spaces.length) save(layoutFile, { spaces: layout.spaces, current: layout.current })
+    if (layout.spaces.length)
+      save(
+        layoutFile,
+        { spaces: layout.spaces, current: layout.current },
+        options.persist_browser_session === false
+          ? function (key, value) {
+              if (key === 'title' && this.kind?.type === 'browser' && !this.title_locked)
+                return 'Browser'
+              return value
+            }
+          : undefined,
+      )
     else fs.rmSync(layoutFile, { force: true })
   }
   return {
