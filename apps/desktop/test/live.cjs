@@ -405,7 +405,7 @@ module.exports = async (win, paths, post, state, connection) => {
   if (process.env.FLOWMUX_TEST_FILES)
     return require('./file-menu.cjs')({ js, wait, click, count, context, capture })
   if (process.env.FLOWMUX_TEST_ACP)
-    return require('./acp-ui.cjs')({ js, wait, click, count, capture })
+    return require('./acp-ui.cjs')({ js, wait, click, count, capture, connection })
   if (process.env.FLOWMUX_TEST_WORK)
     return require('./work-ui.cjs')({ js, wait, click, count, capture })
   if (process.env.FLOWMUX_TEST_SIDE) {

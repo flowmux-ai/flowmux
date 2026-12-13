@@ -367,6 +367,157 @@ function startTurn(id, c, turn) {
     }
   })
 }
+// `flowmux chat …` from the CLI, with GTK's reply shapes. Messages go through
+// the visible chat, as its Send button would. The CLI cannot answer prompts.
+const chatLabels = {
+  codex: 'Codex',
+  claude: 'Claude',
+  gemini: 'Gemini',
+  opencode: 'OpenCode',
+  agy: 'Antigravity',
+}
+function chatControlState(c) {
+  if (c?.loading) return 'loading'
+  if (c?.status !== 'working') return 'ready'
+  if (c.activity === 'Stopping…') return 'stopping'
+  return c.approval ? 'waiting_input' : 'working'
+}
+function chatTurns(c, last) {
+  const turns = []
+  for (const m of c?.messages || []) {
+    if (m.own && !m.steered)
+      turns.push({ prompt: m.body, steered: [], answer: [], waiting_for: [], status: 'Completed' })
+    else if (!turns.length) continue
+    else if (m.own) turns.at(-1).steered.push(m.body)
+    else {
+      const turn = turns.at(-1)
+      if (m.error) turn.detail = m.body
+      else turn.answer.push(m.body)
+      if (m.outcome) turn.status = m.outcome
+    }
+  }
+  const running = turns.at(-1)
+  if (running && c.status === 'working') {
+    running.status = null
+    if (c.partial) running.answer.push(c.partial)
+    if (c.approval) running.waiting_for = [c.approval.title || 'Approval']
+  }
+  return turns
+    .slice(-Math.max(1, last))
+    .map((t) => ({ ...t, answer: t.answer.join('\n\n'), detail: t.detail ?? null }))
+}
+const leaves = (n) => (n.kind === 'leaf' ? [n] : [...leaves(n.first), ...leaves(n.second)])
+export async function controlChat(q, layout) {
+  const spaces = layout()?.spaces || []
+  const tabs = spaces.flatMap((w) =>
+    leaves(w.root).flatMap((p) =>
+      p.content.surfaces.filter((t) => t.kind.type === 'chat').map((t) => ({ w, p, t })),
+    ),
+  )
+  const entry = ({ w, p, t }) => {
+    const c = chats.get(t.id)
+    return {
+      surface: t.id,
+      pane: p.id,
+      workspace: w.id,
+      history: t.id,
+      agent: chatLabels[t.kind.agent] || t.kind.agent,
+      cwd: t.kind.cwd ?? null,
+      state: chatControlState(c),
+      queued: c?.queue.length || 0,
+      queue_paused: !!c?.queue[0]?.uncertain,
+      notice: c?.branchError || null,
+      context: c?.context ? { used: c.context.used, window: c.context.window } : null,
+    }
+  }
+  const target = () => {
+    const { pane, surface } = q.target || {}
+    let id = surface
+    if (!id && pane) {
+      const owner = spaces.flatMap((w) => leaves(w.root)).find((p) => p.id === pane)
+      id = owner?.content.active
+      if (!tabs.some(({ t }) => t.id === id))
+        throw Error('pane ' + pane + ' has no active chat tab')
+    }
+    if (!id) throw Error('Name a chat tab with --surface or --pane.')
+    const found = tabs.find(({ t }) => t.id === id)
+    if (!found) throw Error('chat tab not found: ' + id)
+    if (pane && found.p.id !== pane) throw Error('chat tab ' + id + ' is not in pane ' + pane)
+    return found
+  }
+  switch (q.op) {
+    case 'list':
+      return tabs.filter(({ w }) => !q.workspace || w.id === q.workspace).map(entry)
+    case 'status': {
+      const found = target()
+      return { ...entry(found), last_turn: chatTurns(chats.get(found.t.id), 1).pop() ?? null }
+    }
+    case 'read': {
+      const found = target()
+      const c = chats.get(found.t.id)
+      return { surface: found.t.id, state: chatControlState(c), turns: chatTurns(c, q.turns) }
+    }
+    case 'send': {
+      const { t } = target()
+      const c = conversation(t.id)
+      const text = typeof q.text === 'string' ? q.text : ''
+      if (!text.trim()) throw Error('The message is empty.')
+      if (new Blob([text]).size > 128 * 1024)
+        throw Error('The message is too long. Limit messages to 128 KiB.')
+      if (c.loading || c.branching || c.editing || c.steering)
+        throw Error('The chat is ' + (c.loading ? 'loading' : 'busy') + ', not ready.')
+      if (c.queue.length >= 32) throw Error('The message queue is full.')
+      const turn = { prompt: text, files: [], model: c.model, effort: c.effort, plan: c.plan }
+      if (c.status === 'working' || c.queue.length) {
+        c.queue.push(turn)
+        viewEvent({ chat: t.id })
+        return { surface: t.id, result: 'queued' }
+      }
+      sendTurn(t.id, c, turn)
+      return { surface: t.id, result: 'sent' }
+    }
+    case 'stop': {
+      const { t } = target()
+      if (chats.get(t.id)?.status !== 'working') throw Error('No turn is running.')
+      await service({ op: 'stopChat', id: t.id })
+      return { surface: t.id, result: 'stopping' }
+    }
+    case 'end': {
+      const { t } = target()
+      await service({ op: 'endChat', id: t.id })
+      return { surface: t.id, result: 'ending' }
+    }
+    case 'resolve': {
+      const found = tabs.find(({ t }) => t.id === q.history)
+      if (!found) throw Error('This window does not show that chat.')
+      return { pane: found.p.id, surface: found.t.id, workspace: found.w.id }
+    }
+    case 'new': {
+      const key = Object.keys(chatLabels).find(
+        (k) =>
+          k === String(q.agent).toLowerCase() ||
+          chatLabels[k].toLowerCase() === String(q.agent).toLowerCase(),
+      )
+      if (!key) throw Error('unknown chat agent: ' + q.agent)
+      const w = spaces.find((s) => leaves(s.root).some((p) => p.id === q.pane))
+      if (!w) throw Error('pane not found: ' + q.pane)
+      if (w.ssh) throw Error('Chats open in local panes only.')
+      if (!(await service({ op: 'chatAgents' })).includes(chatLabels[key]))
+        throw Error(chatLabels[key] + ' is not installed or does not support chat on this machine.')
+      const before = new Set(tabs.map(({ t }) => t.id))
+      send({ op: 'surface', pane: q.pane, kind: 'chat', value: key, cwd: q.cwd ?? undefined })
+      for (let i = 0; i < 100; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        const created = (await controlChat({ op: 'list' }, layout)).find(
+          (c) => !before.has(c.surface) && c.pane === q.pane,
+        )
+        if (created) return created
+      }
+      throw Error('The chat tab could not be opened.')
+    }
+  }
+  throw Error('Unsupported chat request')
+}
 let markdown
 function renderAnswer(text) {
   if (!markdown) {

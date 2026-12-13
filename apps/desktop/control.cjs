@@ -14,7 +14,7 @@ function parentOf(node, id) {
   if (node.first.id === id || node.second.id === id) return node
   return parentOf(node.first, id) || parentOf(node.second, id)
 }
-function answer(q, layout, send, post, pages, create, terminal, web, closeTarget, inbox) {
+function answer(q, layout, send, post, pages, create, terminal, web, closeTarget, inbox, chat) {
   const spaces = layout?.spaces || [],
     panes = spaces.flatMap((w) => leaves(w.root))
   const pane = panes.find((p) => p.id === q.pane)
@@ -184,6 +184,10 @@ function answer(q, layout, send, post, pages, create, terminal, web, closeTarget
     case 'notifications_clear':
       // The renderer owns the inbox shown in the side panel.
       return inbox(q)
+    case 'chat':
+      // Chat tabs live in the renderer, which replies in GTK's shapes.
+      if (typeof q.request?.op !== 'string') return fail()
+      return chat(q.request)
     default:
       return { error: { code: 'unimplemented', message: 'Unsupported desktop request' } }
   }
@@ -203,6 +207,12 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
       (e) => e.value,
       (request) =>
         post({ notices: { request, verb, unread_only: unread_only === true, notification_id } }),
+    )
+  const chat = (request) =>
+    wait(
+      (e) => ({ chat: { value: e.value } }),
+      (id) => post({ chatControl: { id, request } }),
+      30000,
     )
   async function web(query, id, pinned, options) {
     const invoke = (op, q, selector) =>
@@ -328,6 +338,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
             web,
             closeTarget,
             inbox,
+            chat,
           )
           const payload = typeof result === 'string' ? { [result]: null } : result
           socket.end(JSON.stringify({ id, kind: 'response', ...payload }) + '\n')

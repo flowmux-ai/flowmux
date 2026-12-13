@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Chat mode with ACP agents, through the isolated ACP fixture.
 const assert = require('node:assert/strict')
-module.exports = async ({ js, wait, click, count, capture }) => {
+module.exports = async ({ js, wait, click, count, capture, connection }) => {
   const button = async (text) => {
     const q = `[...document.querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(text)}&&!b.disabled)`
     await wait(q + '!=null')
@@ -49,4 +49,37 @@ module.exports = async ({ js, wait, click, count, capture }) => {
     if (provider === 'gemini') await capture('acp-chat')
   }
   console.log('Gemini, Antigravity and OpenCode chats answered, asked permission and continued')
+  const windows = process.platform === 'win32'
+  const cli =
+    process.env.FLOWMUX_TEST_CLI || (windows && require('node:path').resolve('bin/cli/flowmux.exe'))
+  if (!cli) return
+  // `flowmux chat` drives the visible chat with GTK's replies.
+  const env = {
+    ...process.env,
+    FLOWMUX_SOCKET_PATH: windows
+      ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
+      : require('node:path').join(require('node:path').dirname(connection.control), 'origin'),
+  }
+  const run = (...args) =>
+    require('node:util')
+      .promisify(require('node:child_process').execFile)(cli, args, {
+        env,
+        windowsHide: true,
+        timeout: 30000,
+      })
+      .then((r) => r.stdout)
+  const chats = JSON.parse(await run('--json', 'chat', 'list'))
+  assert.deepEqual(chats.map((c) => c.agent).sort(), ['Antigravity', 'Gemini', 'OpenCode'])
+  const pane = chats.find((c) => c.agent === 'OpenCode').pane
+  assert.equal((await run('chat', 'send', '--pane', pane, 'from cli')).trim(), 'sent')
+  assert.match(
+    await run('chat', 'wait', '--timeout', '20', '--pane', pane),
+    /> from cli\nHello ACP .*\n\[Completed\]/,
+  )
+  await wait("document.querySelector('.transcript')?.innerText.includes('from cli')")
+  const status = JSON.parse(await run('--json', 'chat', 'status', '--pane', pane))
+  assert.equal(status.state, 'ready')
+  assert.equal(status.context.window, 1000)
+  await assert.rejects(run('chat', 'stop', '--pane', pane), /No turn is running/)
+  console.log('flowmux chat listed, sent, waited for and read the visible chat')
 }
