@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Desktop
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feat/shared-desktop-parity]
+    paths: &desktop
+      - '.github/workflows/desktop.yml'
+      - 'apps/desktop/**'
+      - 'crates/**'
+      - 'editor/flowmux-editor-web/**'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+  pull_request:
+    paths: *desktop
+
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/flowmux-desktop-host/Cargo.toml') }}
+      - name: Build host and CLI on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2
+          cargo build --locked -p flowmux-desktop-host -p flowmux-cli
+          echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
+          echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
+      - name: Build host and stage Windows CLI
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked -p flowmux-desktop-host
+          New-Item -ItemType Directory -Force apps/desktop/bin/cli
+          Copy-Item target/debug/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmux.exe
+          Copy-Item target/debug/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmuxctl.exe
+      - run: cargo test --locked -p flowmux-desktop-host
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm test
+        working-directory: apps/desktop
+      - name: Exercise desktop windows, chat, restart and PTY recovery
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          FLOWMUX_DESKTOP_CWD: ${{ github.workspace }}
+        run: |
+          run=()
+          if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
+          "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_SIDE=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_FEATURES=1 "${run[@]}" node test/run-ui.cjs
+          "${run[@]}" node test/reconnect.cjs
