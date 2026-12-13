@@ -949,6 +949,17 @@ enum MediaAction {
 enum AgentOp {
     /// Start an agent in the background Host and open its live view.
     Run(agent_run::AgentRunArgs),
+    /// List live Host PTYs or attach one to this terminal without restarting it.
+    Handoff {
+        /// Host instance ID. Omit to list both agents and ordinary hosted shells.
+        instance: Option<flowmux_core::AgentInstanceId>,
+        /// Explicitly transfer input from an existing view after the first frame.
+        #[arg(long, requires = "instance")]
+        r#move: bool,
+        /// Use this existing Agent Host only. Never starts or stops a daemon.
+        #[arg(long)]
+        host_socket: Option<PathBuf>,
+    },
     /// List Host executions, including agents without an open tab.
     Ls,
     /// Send Ctrl+C to an existing execution; the provider may interrupt work or exit.
@@ -1398,7 +1409,22 @@ async fn run_cli(mut cli: Cli) -> anyhow::Result<()> {
         Cmd::Agent {
             op: AgentOp::Run(args),
         } => return agent_run::run(args, cli.socket.clone(), cli.json).await,
-        Cmd::Agent { op: AgentOp::Ls } => return agent_run::list(cli.json).await,
+        Cmd::Agent { op: AgentOp::Ls } => return agent_run::list(cli.json, None).await,
+        Cmd::Agent {
+            op:
+                AgentOp::Handoff {
+                    instance,
+                    r#move,
+                    host_socket,
+                },
+        } => {
+            let socket = host_socket.clone().unwrap_or_else(paths::agent_host_socket);
+            return if let Some(instance) = instance {
+                agent_run::handoff(&socket, *instance, *r#move).await
+            } else {
+                agent_run::list(cli.json, Some(&socket)).await
+            };
+        }
         Cmd::Agent {
             op: AgentOp::Interrupt { instance },
         } => {

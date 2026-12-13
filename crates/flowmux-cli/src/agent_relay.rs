@@ -1044,6 +1044,30 @@ async fn view(
     }
     // EOF releases the input lease. Never retry an ambiguous control mutation.
     drop(control);
+    // A committed move retires the old reader. Do not hide an initial
+    // attach failure or an uncertain disconnect behind a successful exit.
+    if !require_gui
+        && end.shown.load(std::sync::atomic::Ordering::Relaxed)
+        && result.as_ref().is_err_and(|e| {
+            matches!(
+                e.downcast_ref::<HostRpcError>(),
+                Some(HostRpcError(RpcError::InvalidArgument(_)))
+            )
+        })
+        && crate::agent_run::snapshot(socket, true)
+            .await
+            .is_ok_and(|agents| {
+                agents.iter().any(|a| {
+                    a.instance == instance
+                        && a.epoch == epoch
+                        && a.attachment
+                            .as_ref()
+                            .is_some_and(|next| next.ready && next.key.generation > key.generation)
+                })
+            })
+    {
+        return Ok(());
+    }
     result
 }
 
