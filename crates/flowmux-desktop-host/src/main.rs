@@ -870,7 +870,11 @@ impl Host {
             desktop::check_program(&name)?;
             if let Some(dest) = name.strip_prefix("ssh:") {
                 let connection = ssh.unwrap_or_else(|| ssh::Connection::Alias(dest.into()));
-                args = connection.args(ctx.id)?;
+                #[cfg(unix)]
+                let control = ssh::control_path(ctx.workspace);
+                #[cfg(windows)]
+                let control = None;
+                args = connection.args(ctx.id, control.as_deref())?;
                 let (i, pane) = next.locate(ctx.id)?;
                 next.spaces[i]
                     .root
@@ -1044,7 +1048,10 @@ impl Host {
                     cwd: space.cwd.clone(),
                     shell: self.shell.clone(),
                     program: Some(program),
-                    args: dest.args(id)?,
+                    #[cfg(unix)]
+                    args: dest.args(id, ssh::control_path(space.id).as_deref())?,
+                    #[cfg(windows)]
+                    args: dest.args(id, None)?,
                 })?;
                 s.pids.insert(id, child.pid);
                 self.sessions.insert(

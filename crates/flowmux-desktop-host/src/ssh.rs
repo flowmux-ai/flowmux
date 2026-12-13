@@ -49,6 +49,21 @@ pub enum Connection {
     },
 }
 
+/// One OpenSSH connection per SSH workspace. Tabs and port forwards then
+/// reuse its login, including a password or second factor. The socket lives
+/// in a private, short directory. Windows OpenSSH has no multiplexing.
+#[cfg(unix)]
+pub fn control_path(workspace: flowmux_core::WorkspaceId) -> Option<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    // SAFETY: geteuid is a read-only process credential query.
+    let uid = unsafe { libc::geteuid() };
+    let dir = PathBuf::from(format!("/tmp/flowmux-ssh-{uid}"));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    (meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0)
+        .then(|| dir.join(&workspace.to_string()[..13]))
+}
+
 impl Connection {
     pub fn set_directory(&mut self, path: PathBuf) -> Result<()> {
         let dir = path
@@ -98,8 +113,23 @@ impl Connection {
         Ok(target)
     }
 
-    pub fn args(&self, id: SurfaceId) -> Result<Vec<String>> {
+    pub fn args(&self, id: SurfaceId, control: Option<&std::path::Path>) -> Result<Vec<String>> {
         let target = self.target()?;
+        let mut shared = Vec::new();
+        if let Some(path) = control {
+            let path = path
+                .to_str()
+                .ok_or_else(|| anyhow!("Invalid SSH control path"))?;
+            // The first tab authenticates. The master stays in the background
+            // for its other tabs and forwards, then exits a minute after the last.
+            for option in [
+                "ControlMaster=auto".to_owned(),
+                format!("ControlPath={path}"),
+                "ControlPersist=60".to_owned(),
+            ] {
+                shared.extend(["-o".into(), option]);
+            }
+        }
         let Self::Options {
             port,
             identity_file,
@@ -109,9 +139,10 @@ impl Connection {
             ..
         } = self
         else {
+            // Older layouts keep their original command line.
             return Ok(vec!["--".into(), target.destination()]);
         };
-        let mut args = Vec::new();
+        let mut args = shared;
         for option in [
             "ForwardAgent=no",
             "ForwardX11=no",
@@ -174,7 +205,7 @@ fn split_ssh_login_signal_only_matches_its_own_terminal() {
 fn saved_connections_validate_arguments_and_preserve_tmux_identity() {
     let id = SurfaceId::new();
     let config: Connection = serde_json::from_str(r#"{"host":"me@[::1]","port":2222,"identity_file":"a b","config_file":"cfg","cwd":"/a'b","tmux":true}"#).unwrap();
-    let args = config.args(id).unwrap();
+    let args = config.args(id, None).unwrap();
     let last = args.last().unwrap();
     assert!(last.contains(&format!("flowmux-{id}")));
     assert!(last.starts_with(&format!("cd {} || exit; ", shell_quote("/a'b"))));
@@ -183,8 +214,23 @@ fn saved_connections_validate_arguments_and_preserve_tmux_identity() {
     ));
     let restored: Connection =
         serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
-    assert_eq!(restored.args(id).unwrap(), args);
-    assert_ne!(restored.args(SurfaceId::new()).unwrap(), args);
+    assert_eq!(restored.args(id, None).unwrap(), args);
+    assert_ne!(restored.args(SurfaceId::new(), None).unwrap(), args);
+    let shared = restored
+        .args(id, Some(std::path::Path::new("/tmp/flowmux-ssh-1/abc")))
+        .unwrap();
+    assert_eq!(
+        &shared[..6],
+        [
+            "-o",
+            "ControlMaster=auto",
+            "-o",
+            "ControlPath=/tmp/flowmux-ssh-1/abc",
+            "-o",
+            "ControlPersist=60"
+        ]
+    );
+    assert!(shared.ends_with(&args));
     for invalid in [
         r#"{"host":"-bad"}"#,
         r#"{"host":"ok","port":0}"#,
@@ -193,7 +239,7 @@ fn saved_connections_validate_arguments_and_preserve_tmux_identity() {
     ] {
         assert!(serde_json::from_str::<Connection>(invalid)
             .unwrap()
-            .args(id)
+            .args(id, None)
             .is_err());
     }
 }
