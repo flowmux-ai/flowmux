@@ -393,6 +393,13 @@ function Pane({ pane: p, ui }) {
         <Editor key={tab.id} tab={tab} ui={ui} />
       ) : tab.kind.type === 'chat' ? (
         <Chat key={tab.id} tab={tab} ui={ui} />
+      ) : ui.offlineSsh(tab.id) ? (
+        <div className="row">
+          <span>SSH disconnected · {ui.offlineSsh(tab.id)}</span>
+          <button className="ok" onClick={() => send({ op: 'reconnectSsh', id: tab.id })}>
+            Reconnect
+          </button>
+        </div>
       ) : (
         <Terminal suspended={ui.suspended} id={tab.id} menu={(e) => ui.terminalMenu(e, p)} />
       )}

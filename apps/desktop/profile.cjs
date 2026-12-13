@@ -123,6 +123,24 @@ function profile(dir, test, screen) {
           bounds.y >= a.y &&
           bounds.y < a.y + a.height - 40,
       )
+  const drafts = new Map(Object.entries(read(file('chat-recovery'))))
+  let draftTimer
+  function writeDrafts() {
+    if (!draftTimer) return
+    clearTimeout(draftTimer)
+    draftTimer = undefined
+    if (!drafts.size) return fs.rmSync(file('chat-recovery'), { force: true })
+    save(file('chat-recovery'), Object.fromEntries(drafts))
+  }
+  function dirtyDrafts() {
+    draftTimer ??= setTimeout(() => {
+      try {
+        writeDrafts()
+      } catch (e) {
+        console.error('Cannot save recovered chat text', e.message)
+      }
+    }, 200)
+  }
   let timer, layout
   function flush() {
     clearTimeout(timer)
@@ -130,7 +148,7 @@ function profile(dir, test, screen) {
     if (layout.spaces.length)
       save(
         layoutFile,
-        { spaces: layout.spaces, current: layout.current },
+        { spaces: layout.spaces, current: layout.current, ssh: layout.ssh },
         function (key, value) {
           // The first layout can be saved before Chromium commits a navigation.
           const keep = options.persist_browser_session !== false
@@ -165,6 +183,32 @@ function profile(dir, test, screen) {
         save(path, items)
       }
       return items
+    },
+    recover(tabs) {
+      const rows = []
+      for (const [id, value] of drafts) {
+        if (
+          tabs.get(id)?.kind.type !== 'chat' ||
+          typeof value?.draft !== 'string' ||
+          !Array.isArray(value.pending) ||
+          value.pending.some((p) => typeof p !== 'string')
+        ) {
+          drafts.delete(id)
+          dirtyDrafts()
+        } else rows.push({ chat: id, recovery: value })
+      }
+      return rows
+    },
+    saveDraft(id, value) {
+      if (!value.draft && !value.pending.length) {
+        if (drafts.delete(id)) dirtyDrafts()
+        return
+      }
+      const next = new Map(drafts).set(id, value)
+      if (Buffer.byteLength(JSON.stringify(Object.fromEntries(next))) > 8 * 1024 * 1024)
+        throw Error('Chat recovery is full. The last saved draft was kept.')
+      drafts.set(id, value)
+      dirtyDrafts()
     },
     sessions: read(file('sessions')),
     detachChat(id) {
@@ -270,6 +314,7 @@ function profile(dir, test, screen) {
       }, 500)
     },
     finish(win) {
+      writeDrafts()
       flush()
       if (!win.isDestroyed()) save(file('window'), win.getNormalBounds())
     },

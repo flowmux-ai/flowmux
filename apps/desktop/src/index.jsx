@@ -447,6 +447,7 @@ function App({
           (thread(t.id)?.status === 'working' ||
             thread(t.id)?.draft ||
             thread(t.id)?.queue.length ||
+            thread(t.id)?.recovered?.length ||
             thread(t.id)?.files.length),
       )
       if (busy)
@@ -890,6 +891,7 @@ function App({
   const ui = {
     document,
     windowKey: key,
+    offlineSsh: (id) => !layout.pids[id] && layout.ssh?.[id],
     addSnippet(id, text) {
       const source = all.find((x) => x.t.id === id)
       if (!source || source.w !== w) return
@@ -953,6 +955,7 @@ function App({
     },
     positions: layout.positions,
     newWindow: () => openWindow(),
+    toast: setToast,
     chats: all.filter((x) => x.t.kind.type === 'chat'),
     agents: all
       .filter(

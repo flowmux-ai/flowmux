@@ -15,6 +15,60 @@ module.exports = async (win, paths, post, state) => {
     }
     throw Error('Timed out: ' + fn + ' ' + (await js('document.body.innerText.slice(0,500)')))
   }
+  if (process.env.FLOWMUX_TEST_CHAT_RECOVERY) {
+    const field = "document.querySelector('.compose textarea')"
+    if (process.env.FLOWMUX_TEST_RECONNECT === 'start') {
+      await wait(() => js('!!document.querySelector(".xterm")'))
+      const space = state().spaces[0]
+      const pid = state().pids[space.root.content.active]
+      await js(
+        'window.flowmux.send(' +
+          JSON.stringify({ op: 'surface', pane: space.focus, kind: 'chat', value: 'codex' }) +
+          ')',
+      )
+      await wait(() => js('!!' + field))
+      const type = async (value) => {
+        await js(
+          '{' +
+            'const f=' +
+            field +
+            ';Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(f,' +
+            JSON.stringify(value) +
+            ');f.dispatchEvent(new Event("input",{bubbles:true}))}',
+        )
+        await wait(() => js(field + '.value===' + JSON.stringify(value)))
+      }
+      const submit = () => js("document.querySelector('.compose .ok').click()")
+      await type('Parent prompt')
+      await submit()
+      await wait(() => js('!!document.querySelector(".chat-approval")'))
+      await type('Queued once')
+      await submit()
+      await type('미전송 초안')
+      const recovery = path.join(profile, 'chat-recovery.json')
+      await wait(
+        () => fs.existsSync(recovery) && fs.readFileSync(recovery, 'utf8').includes('미전송 초안'),
+      )
+      fs.writeFileSync(proof, JSON.stringify({ pid }))
+      return new Promise(() => {})
+    }
+    await wait(() => js(field + "?.value==='미전송 초안'"))
+    await wait(() => js("document.querySelectorAll('.queued').length===2"))
+    assert.deepEqual(
+      await js(
+        "Array.from(document.querySelectorAll('.queued button[title]'), b=>b.title).filter(t=>t!=='Dismiss recovered message')",
+      ),
+      ['Parent prompt', 'Queued once'],
+    )
+    await js("document.querySelector('.queued button').click()")
+    await wait(() => js(field + ".value==='미전송 초안\\n\\nParent prompt'"))
+    assert.equal(
+      await js("document.querySelectorAll('.question,.chat-approval,.chat-spinner').length"),
+      0,
+    )
+    console.log('Recovered the draft, interrupted prompt and queue without resubmitting')
+    return
+  }
   await wait(() => js('!!document.querySelector(".xterm")'))
   const id = state().spaces[0].root.content.active
   const pid = state().pids[id]

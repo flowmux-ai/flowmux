@@ -146,6 +146,7 @@ impl Layout {
         let mut leaves = HashSet::new();
         let mut ids = HashSet::new();
         let mut launches = vec![];
+        let mut ssh_tabs = 0;
         for w in &mut self.spaces {
             ensure!(workspaces.insert(w.id), "Duplicate workspace");
             migrate_editors(&mut w.root);
@@ -179,6 +180,12 @@ impl Layout {
                         }
                     }
                     if let SurfaceKind::Terminal { cwd, .. } = tab.kind {
+                        if let Some(dest) = self.ssh.get(&tab.id) {
+                            check_program(&format!("ssh:{dest}"))?;
+                            ssh_tabs += 1;
+                            // Never initiate network access just by loading saved state.
+                            continue;
+                        }
                         ensure!(launches.len() < MAX_TERMINALS, "Too many desktop terminals");
                         let cwd = cwd
                             .filter(|c| check_dir(c).is_ok())
@@ -207,6 +214,7 @@ impl Layout {
             self.current.is_some_and(|id| workspaces.contains(&id)),
             "Invalid workspace"
         );
+        ensure!(ssh_tabs == self.ssh.len(), "Invalid SSH tab");
         Ok(launches)
     }
 }

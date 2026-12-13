@@ -80,3 +80,4 @@ jobs:
           FLOWMUX_TEST_SIDE=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_FEATURES=1 "${run[@]}" node test/run-ui.cjs
           "${run[@]}" node test/reconnect.cjs
+          FLOWMUX_TEST_CHAT_RECOVERY=1 "${run[@]}" node test/reconnect.cjs

@@ -110,7 +110,7 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         if let Some(program) = &ctx.program {
             if let Some(host) = program.strip_prefix("ssh:") {
                 command.push_str(&format!(
-                    " & ($env:SystemRoot+'\\System32\\OpenSSH\\ssh.exe') -- '{host}'"
+                    " & ($env:SystemRoot+'\\System32\\OpenSSH\\ssh.exe') -- '{host}'; exit $LASTEXITCODE"
                 ));
             } else {
                 command.push_str(&format!(" & '{program}'"));

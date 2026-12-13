@@ -112,6 +112,7 @@ export function project(layout) {
       background: key ? [] : background,
       current: current?.id,
       pids: layout.pids,
+      ssh: layout.ssh,
       positions,
     })
   }
