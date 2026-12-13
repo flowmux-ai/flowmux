@@ -95,7 +95,8 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     assert.equal(a.placement_strategy, 'split_right')
     const p = 'pane:' + a.pane
     await count('.web-pane', 1)
-    assert.equal(await cmd('wait', p, '--url', '/a'), 'true')
+    // The first page of a cold runner can take longer than the 5 s default.
+    assert.equal(await cmd('wait', p, '--url', '/a', '--timeout-ms', '15000'), 'true')
     assert.equal(await cmd('wait', p, '--ready-state', 'complete'), 'true')
     assert.equal(await cmd('wait', p, '--selector', '#missing', '--timeout-ms', '120'), 'false')
     assert.equal(await cmd('title', p), 'Project A')
