@@ -45,6 +45,16 @@ module.exports = async (win, paths, post, state, connection) => {
     el.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:r.x+r.width*.65,clientY:r.y+r.height*.55}))
   }`)
   await js("window.addEventListener('error',e=>console.error(e.error?.stack||e.message))")
+  if (process.env.FLOWMUX_TEST_IMPORT === 'large') {
+    const started = Date.now()
+    await count('.workspace', Number(process.env.FLOWMUX_TEST_LARGE_SPACES))
+    await js(
+      "[...document.querySelectorAll('.tab [role=tab]')].find(t=>t.innerText.includes('Codex')).click()",
+    )
+    await wait("document.querySelector('.transcript')?.innerText.includes('answer 399')")
+    console.log('Opened the large import and a chat transcript in', Date.now() - started, 'ms')
+    return
+  }
   if (process.env.FLOWMUX_TEST_IMPORT) {
     const reopen = process.env.FLOWMUX_TEST_IMPORT === 'reopen'
     const doc = "document.querySelector('iframe.editor')?.contentDocument"
