@@ -153,20 +153,39 @@ module.exports = async (win, paths, post, state) => {
     await cmd('resize-pane', 'pane:' + split.new_pane, '--ratio', '0.62')
     await wait("document.querySelector('.split-first').style.flexBasis.startsWith('62')")
     await cmd('notify', '--pane', created.pane, '--title', 'CliNotice', 'Done')
+    await cmd('notify-complete', '--agent', 'Claude', '--pane', created.pane)
     let listed
-    for (let i = 0; i < 50 && !listed?.notifications.entries.length; i++) {
+    for (let i = 0; i < 50 && listed?.notifications.entries.length !== 2; i++) {
       if (i) await delay(100)
       listed = await cmd('notifications', 'list')
     }
-    const [notice] = listed.notifications.entries
-    assert.equal(notice.title, 'CliNotice · Done')
-    assert.equal(notice.surface, created.id)
-    assert.equal(listed.notifications.unread_count, 1)
+    const [notice, complete] = listed.notifications.entries
+    // The inbox keeps the request's fields, as the GTK app lists them.
+    assert.deepEqual(
+      [notice.title, notice.body, notice.level, notice.pane, notice.surface],
+      ['CliNotice', 'Done', 'info', created.pane, null],
+    )
+    assert.deepEqual([complete.title, complete.level], ['Claude ready', 'turn_completed'])
+    assert.equal(listed.notifications.unread_count, 2)
     assert.deepEqual(await cmd('notifications', 'mark-read', notice.id), {
       notification_state: { changed: true },
     })
+    assert.equal((await cmd('notifications', 'list', '--unread')).notifications.entries.length, 1)
+    // Opening a read notification still shows its tab, which acknowledges
+    // every notification that tab raised.
+    assert.deepEqual(await cmd('notifications', 'open', notice.id), {
+      notification_state: { changed: true },
+    })
+    for (let i = 0; i < 50; i++) {
+      if (!(await cmd('notifications', 'list', '--unread')).notifications.entries.length) break
+      await delay(100)
+    }
     const unread = await cmd('notifications', 'list', '--unread')
     assert.equal(unread.notifications.entries.length, 0)
+    assert.deepEqual(await cmd('notifications', 'jump-to-unread'), {
+      notification_state: { changed: false },
+    })
+    await cmd('focus-pane', split.new_pane)
     await assert.rejects(
       cmd('notifications', 'open', require('node:crypto').randomUUID()),
       /No such notification/,

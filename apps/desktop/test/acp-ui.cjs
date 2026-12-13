@@ -81,5 +81,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   assert.equal(status.state, 'ready')
   assert.equal(status.context.window, 1000)
   await assert.rejects(run('chat', 'stop', '--pane', pane), /No turn is running/)
+  // The host explains agents in GTK's shape; chat tabs are not terminal agents.
+  assert.deepEqual(JSON.parse(await run('--json', 'agents', '--explain')), [])
   console.log('flowmux chat listed, sent, waited for and read the visible chat')
 }

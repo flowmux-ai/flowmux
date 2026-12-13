@@ -174,7 +174,19 @@ function answer(q, layout, send, post, pages, create, terminal, web, closeTarget
     case 'notify': {
       const id = q.surface || pane?.content.active
       if (!panes.some((p) => p.content.surfaces.some((t) => t.id === id))) return fail()
-      post({ notice: id, message: [q.title, q.body].filter(Boolean).join(' · ').slice(0, 300) })
+      const text = (v) => (typeof v === 'string' ? v.slice(0, 300) : '')
+      post({
+        notice: id,
+        message: [q.title, q.body].filter(Boolean).join(' · ').slice(0, 300),
+        // The inbox lists the request's own fields, as the GTK app does.
+        detail: {
+          title: text(q.title),
+          body: text(q.body),
+          level: typeof q.level === 'string' ? q.level : 'info',
+          pane: q.pane ?? null,
+          surface: q.surface ?? null,
+        },
+      })
       return 'ok'
     }
     case 'notifications_list':

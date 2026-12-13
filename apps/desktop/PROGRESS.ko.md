@@ -33,6 +33,17 @@
 
 ## 이번 작업에서 달라진 점
 
+### 2026-12-14 01:10 KST · GTK 1:1 CLI 비교 · 알림·에이전트 설명·기록 이동
+
+- **비교 방법** · 설치된 GTK v0.16.2와 데스크톱을 각각 격리 실행하고 같은 순서로 CLI 102개를 실행했다. UUID, 포트와 경로를 정규화해 종료 코드와 출력을 비교했다. 처음 차이 29건 중 결함 5종을 고쳤다.
+- **알림 목록** · `notify`, `notify-complete`, `notify-stream` 알림이 제목과 본문을 합친 한 줄, `info` 수준, 빈 pane으로 나열됐다. 요청의 title, body, level, pane, surface를 그대로 보존한다.
+- **알림 읽음** · 탭을 표시하거나 알림을 열면 그 탭의 알림을 모두 읽음으로 처리한다. 이미 읽은 알림도 탭을 표시하면 `ok`를 반환한다.
+- **agents --explain** · "unavailable from this server"로 실패했다. 호스트가 트리의 에이전트 식별·상태로 GTK 형식 설명을 반환한다. 대기·하위 작업 기록은 없어 `children`은 null이다. 가짜 `claude` 프로세스로 확인했다.
+- **browser back/forward** · `ok` 대신 GTK처럼 기록 이동 가능 여부(`true`/`false`)를 반환한다.
+- **남은 차이** · `ssh` 하위 명령은 미구현이다. 워크스페이스 이름은 GTK가 포커스 탭 제목을 따르고 데스크톱은 생성 시 이름(cwd, SSH 대상, 템플릿)을 유지한다. 오류 문구 3건, 스냅숏 텍스트 공백(WebKit과 Chromium 차이), session-name 해시는 동작 차이가 아니다. GTK 클릭·호버는 격리된 비활성 창에서 네이티브 입력 시간 초과로 비교하지 못했다.
+- **메모리 정정** · 아래 00:30 기록의 RSS 합계는 공유 페이지를 중복 집계한다. phys_footprint 중앙값은 유휴 211, 탭 1개 245, 4개 317, 12개 470 MB다. 같은 방식으로 잰 GTK v0.16.2는 탭 1개 153, 4개 441, 12개 673 MB다(Agent Host와 relay 포함).
+- 시험 · Node 162개 통과·4개 제외, 호스트 단위 50개, BACKGROUND, ACP(+CLI), BROWSER, FEATURES, 기본 live 통과.
+
 ### 2026-12-14 00:30 KST · macOS 잔여 작업 · ACP 채팅·우클릭·CLI·권한·측정
 
 - **채팅 모드 ACP** · Gemini, Antigravity, OpenCode 채팅을 ACP로 연다(`d325cacd`). 권한 요청, 중지, 사용량을 표시한다. 설치된 실제 CLI 세 개의 initialize 응답을 확인했다.
