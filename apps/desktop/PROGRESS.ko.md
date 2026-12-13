@@ -33,6 +33,14 @@
 
 ## 이번 작업에서 달라진 점
 
+### 2026-12-13 21:26 KST · macOS 회귀 수정과 CI 단계 재실행
+
+- `d8bb2e34`의 Desktop CI가 Windows·Linux 모두 `test/side-ui.cjs:151`에서 실패했다. 입력창 폭을 GTK AdwClamp에 맞춰 838px로 줄이면서 명령 메뉴 힌트의 `min(36ch, 35%)` 상한이 278px가 됐고, 36자인 `/goal` 힌트(281px)가 잘렸다. GTK 명령 행처럼 설명을 먼저 줄이도록 35% 상한을 제거했다. macOS에서 같은 실패를 재현했고 수정 후 통과했다.
+- macOS에서 `test/claude-local.cjs`가 실패했다. Claude는 해석된 작업 폴더(`/private/var/...`)로 기록 폴더 이름과 `cwd`를 저장하지만, 복원은 `/var/...` 경로로 찾아 ENOENT가 발생했다. 이제 원래 경로와 해석된 경로를 함께 비교하고, 폴더가 없으면 저장된 메시지만 표시한다. 심볼릭 링크로 연결한 사용자 폴더도 같은 경우다. 링크된 폴더 단위 시험을 추가해 수정 전 실패와 수정 후 통과를 확인했다.
+- macOS(Apple Silicon) 격리 프로필에서 desktop.yml의 UI·네이티브 단계 19개를 모두 통과했다. 브라우저 RETURN·DIALOG·UNLOAD·COMPOSITE, AgentOffice와 motion, Team, 재연결과 채팅 복구, GTK 이관이 포함된다. FEATURES는 git 저장소를 `FLOWMUX_DESKTOP_CWD`로 지정해야 한다.
+- 추가로 MENU_REFERENCE(GTK 100% 측정값), MOVE, FILES, UTF8=extended(UI와 restore 단위 시험), BACKGROUND, GITHUB=offline, AUTO_ALLOW, file-memory, 설치된 Codex의 provider-local과 Claude의 claude-local을 통과했다. Rust 호스트 시험은 64개 통과·1개 제외, Node 시험은 147개 통과·4개 제외다. 호스트 Clippy와 fmt도 통과했다.
+- 이번 결과는 macOS 자동 시험 범위에 한정된다. 실제 IME·OS 알림·클립보드, 다중 배율, 실계정 장기 작업, GTK 세션 인계 UI, SSH와 2시간 시험은 다시 실행하지 않았다. Windows·WSL 재검증과 장시간 시험 재실행도 남아 있다. 기능군 판정과 진행률 74%는 유지했다.
+
 ### 2026-12-13 18:48 KST · 4단계 긴 대화 탐색
 
 - 원격 HEAD `bdea7e05`는 64%, 로컬은 74%다. 이미 확인한 채팅 기본 동작을 보완해 4단계 80%를 유지했다.
