@@ -152,6 +152,27 @@ module.exports = async (win, paths, post, state) => {
     assert.equal(state().pids[first], pid)
     await cmd('resize-pane', 'pane:' + split.new_pane, '--ratio', '0.62')
     await wait("document.querySelector('.split-first').style.flexBasis.startsWith('62')")
+    await cmd('notify', '--pane', created.pane, '--title', 'CliNotice', 'Done')
+    let listed
+    for (let i = 0; i < 50 && !listed?.notifications.entries.length; i++) {
+      if (i) await delay(100)
+      listed = await cmd('notifications', 'list')
+    }
+    const [notice] = listed.notifications.entries
+    assert.equal(notice.title, 'CliNotice · Done')
+    assert.equal(notice.surface, created.id)
+    assert.equal(listed.notifications.unread_count, 1)
+    assert.deepEqual(await cmd('notifications', 'mark-read', notice.id), {
+      notification_state: { changed: true },
+    })
+    const unread = await cmd('notifications', 'list', '--unread')
+    assert.equal(unread.notifications.entries.length, 0)
+    await assert.rejects(
+      cmd('notifications', 'open', require('node:crypto').randomUUID()),
+      /No such notification/,
+    )
+    await cmd('notifications', 'clear')
+    assert.equal((await cmd('notifications', 'list')).notifications.entries.length, 0)
     if (windows)
       await assert.rejects(cmd('read-screen', split.new_pane), /Run inside a Flowmux terminal/)
     const target = 'pane:' + split.new_pane

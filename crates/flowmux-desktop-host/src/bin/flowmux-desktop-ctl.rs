@@ -112,13 +112,19 @@ enum Action {
         pane: String,
     },
     Notify {
-        #[arg(long)]
+        #[arg(long, default_value = "Terminal")]
         title: String,
-        #[arg(long, default_value = "")]
-        body: String,
+        #[arg(long, default_value = "info", value_parser = ["info", "attention", "error"])]
+        level: String,
+        /// Message text, as in the original CLI.
+        text: Option<String>,
+        #[arg(long, conflicts_with = "text")]
+        body: Option<String>,
         #[arg(long)]
         pane: Option<String>,
     },
+    #[command(subcommand)]
+    Notifications(Notifications),
     Browser {
         #[arg(long, global = true)]
         surface: Option<String>,
@@ -129,6 +135,25 @@ enum Action {
         #[command(subcommand)]
         action: Box<cli_browser::Op>,
     },
+}
+#[derive(Subcommand)]
+enum Notifications {
+    /// List notifications, oldest first.
+    List {
+        #[arg(long)]
+        unread: bool,
+    },
+    /// Mark a notification read and focus its source tab.
+    Open {
+        id: uuid::Uuid,
+    },
+    #[command(name = "jump-to-unread")]
+    JumpToUnread,
+    #[command(name = "mark-read")]
+    MarkRead {
+        id: uuid::Uuid,
+    },
+    Clear,
 }
 #[derive(Subcommand)]
 enum Workspace {
@@ -216,14 +241,39 @@ fn request(action: Action) -> Result<Value> {
         Split { pane, down, .. } => {
             json!({"verb":"pane_split","pane":key(&pane),"direction":if down{"horizontal"}else{"vertical"}})
         }
-        Notify { pane, title, body } => {
+        Notify {
+            pane,
+            title,
+            level,
+            text,
+            body,
+        } => {
+            let body = text.or(body).unwrap_or_default();
+            let level = if level == "attention" {
+                "needs_input"
+            } else {
+                &level
+            };
             let surface = if pane.is_none() {
                 std::env::var("FLOWMUX_SURFACE_ID").ok()
             } else {
                 None
             };
-            json!({"verb":"notify","pane":pane.as_deref().map(key),"surface":surface,"title":title,"body":body,"level":"info"})
+            json!({"verb":"notify","pane":pane.as_deref().map(key),"surface":surface,"title":title,"body":body,"level":level})
         }
+        Notifications(n) => match n {
+            self::Notifications::List { unread } => {
+                json!({"verb":"notifications_list","unread_only":unread})
+            }
+            self::Notifications::Open { id } => {
+                json!({"verb":"notification_open","notification_id":id})
+            }
+            self::Notifications::JumpToUnread => json!({"verb":"notification_jump_to_unread"}),
+            self::Notifications::MarkRead { id } => {
+                json!({"verb":"notification_mark_read","notification_id":id})
+            }
+            self::Notifications::Clear => json!({"verb":"notifications_clear"}),
+        },
         Browser {
             action,
             surface,
@@ -328,6 +378,17 @@ fn main() -> Result<()> {
             .or_else(|| result["browser_result"]["value"].as_str())
         {
             println!("{value}");
+            return Ok(());
+        }
+        if let Some(list) = result["notifications"]["entries"].as_array() {
+            for n in list {
+                println!(
+                    "{} {} {}",
+                    n["id"].as_str().unwrap_or_default(),
+                    if n["read"] == true { "read" } else { "unread" },
+                    n["title"].as_str().unwrap_or_default()
+                );
+            }
             return Ok(());
         }
         if let Some(list) = result["tree"]["workspaces"].as_array() {
