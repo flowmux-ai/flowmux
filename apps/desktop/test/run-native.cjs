@@ -52,8 +52,9 @@ const soak = Number(process.env.FLOWMUX_TEST_TEAM_SOAK_SECONDS || 0)
 assert.ok(Number.isInteger(soak) && soak >= 0 && soak <= 86400)
 assert.ok(!soak || (process.env.FLOWMUX_TEST_TEAM && !restore))
 for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claude']) {
-  const profile = fs.mkdtempSync(
-    path.join(process.env.FLOWMUX_TEST_ROOT || os.tmpdir(), 'flowmux-hooks-'),
+  // Expand Windows 8.3 names such as RUNNER~1 so PowerShell's $pwd matches PATH.
+  const profile = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(process.env.FLOWMUX_TEST_ROOT || os.tmpdir(), 'flowmux-hooks-')),
   )
   console.log(agent, profile)
   const root = path.join(profile, 'fixture')
