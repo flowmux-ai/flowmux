@@ -30,7 +30,7 @@ import { Office } from './office'
 import { Agents, presence } from './agents'
 import { Destination, destinations } from './handoff'
 import Sidebar from './sidebar'
-import { Bookmarks, Downloads, browserUrl } from './surfaces'
+import { Bookmarks, Downloads, browserUrl, controlChat } from './surfaces'
 import { Popup } from './popups'
 import { SshBar, SshPorts } from './ssh'
 import { Tool, Icon, KeyHints } from './icons'
@@ -108,6 +108,8 @@ function Desktop() {
   const [notices, setNotices] = useState([])
   const noticesRef = useRef(notices)
   noticesRef.current = notices
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
   const [error, setError] = useState('')
   useEffect(() => {
     let history = {}
@@ -251,6 +253,13 @@ function Desktop() {
       }
       if (event.terminal) return terminalRequest(event.terminal)
       if (event.notices) return inbox(event.notices)
+      if (event.chatControl) {
+        const { id, request } = event.chatControl
+        return controlChat(request, () => layoutRef.current).then(
+          (value) => send({ op: 'chatResult', request: id, value }),
+          (e) => send({ op: 'chatResult', request: id, failure: e.message }),
+        )
+      }
       if (event.bytes || event.written) return receive(event)
       if (event.presence)
         return setSignals((old) =>

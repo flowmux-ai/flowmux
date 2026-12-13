@@ -488,7 +488,7 @@ app.whenReady().then(async () => {
     }
     if (m.op === 'editor') return editors.handle(m)
     if (m.op === 'confirmCliClose') return ctl.confirmClose(m)
-    if (m.op === 'noticesResult')
+    if (m.op === 'noticesResult' || m.op === 'chatResult')
       return ctl.complete({ created: m.request, value: m.value, failure: m.failure })
     if (m.op === 'terminalResult')
       return ctl.complete({ created: m.request, text: m.text, failure: m.failure })
@@ -901,6 +901,7 @@ app.whenReady().then(async () => {
       return
     }
     if (q.op === 'stopChat') return chat.stop(q.id)
+    if (q.op === 'endChat') return chat.detach(q.id)
     if (q.op === 'image' && tab.kind.type === 'editor')
       return imageData(tab.kind.session.active_file)
     return project(paths.get(q.id), q)
