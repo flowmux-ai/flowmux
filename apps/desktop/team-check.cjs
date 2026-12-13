@@ -161,6 +161,7 @@ async function diagnose(home, env, roots) {
           details.push('Check lifecycle hooks: ' + e.message)
         }
         details.push('Sign-in not checked')
+        if (agent === 'gemini' || agent === 'agy') details.push('Team lead and worker supported')
         return [label, details.join(' · ')]
       }),
     ),

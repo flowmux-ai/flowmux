@@ -65,6 +65,8 @@ test('Team preflight recognizes native event tables without running providers or
   assert.match(initial.Codex, /Install codex/)
   assert.match(initial['Claude Code'], /claude found/)
   assert.match(initial['Gemini CLI'], /Python 3.9\+ required/)
+  assert.match(initial['Gemini CLI'], /Team lead and worker supported/)
+  assert.doesNotMatch(initial.Codex, /Team lead and worker/)
   const hooks = {}
   for (const { name, action, matcher, timeout } of require('../dist/hook-events.json').codex) {
     const command =
