@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
 const {
   claudeWindows,
   codexWindows,
@@ -166,3 +169,41 @@ test('Codex token totals and Antigravity quotas follow GTK', () => {
     /did not run \/usage/,
   )
 })
+
+test('Gemini quotas come from the /model picker, with UTC resets across midnight', () => {
+  const { geminiQuota } = require('../plan-limits.cjs')
+  const now = Date.parse('2030-01-01T23:45:45Z')
+  const reading =
+    'Select Model\n─────\nModel usage\n\nPro         ▬▬▬▬▬▬    75%  Resets: 12:15 AM (30m)\nFlash Lite   ▬▬▬▬▬▬    12%  Resets: 1:45 AM (2h)\n\n(Press Esc to close)\n'
+  const windows = geminiQuota(reading, now)
+  assert.equal(windows.length, 2)
+  assert.equal(windows[0].scope, 'Pro')
+  assert.equal(windows[0].used, 75)
+  assert.equal(windows[0].resets, Date.parse('2030-01-02T00:15:00Z'))
+  assert.equal(windows[1].scope, 'Flash Lite')
+  assert.equal(geminiQuota('Gemini response\n 75%', now), undefined)
+})
+
+test(
+  'the Gemini probe reads the picker in a terminal and reports sign-in',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const { geminiLimits } = require('../plan-limits.cjs')
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-probe-'))
+    const script = (body) =>
+      fs.writeFileSync(path.join(bin, 'gemini'), '#!/bin/sh\n' + body, { mode: 0o755 })
+    const env = { PATH: bin + path.delimiter + '/usr/bin:/bin', HOME: bin }
+    script(
+      '[ -t 1 ] || exit 3\nstty size\nprintf "Model usage\\n\\nPro  ▬▬  40%%  Resets: 1:00 AM (1h)\\n\\n(Press Esc to close)\\n"\nsleep 30\n',
+    )
+    const windows = await geminiLimits(env)
+    assert.deepEqual(
+      windows.map((w) => [w.scope, w.used]),
+      [['Pro', 40]],
+    )
+    script('printf "How would you like to authenticate for this project?\\n"\nsleep 30\n')
+    await assert.rejects(geminiLimits(env), /Sign in to an eligible account/)
+    script('exit 0\n')
+    await assert.rejects(geminiLimits(env), /did not report account quotas/)
+  },
+)
