@@ -8,6 +8,7 @@ protocol.registerSchemesAsPrivileged([
 ])
 const { project, imageData } = require('./project.cjs')
 const { profileHost } = require('./daemon.cjs')
+const { savedBrowserUrl } = require('./profile.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
 const bench = process.argv.includes('--memory-test')
 const test = process.argv.includes('--integration-test') || bench
@@ -245,16 +246,16 @@ app.whenReady().then(async () => {
     pages.prune(new Set())
     chat.prune(new Set())
   })
-  function collect(p) {
+  function collect(p, workspaceRoot) {
     if (p.kind === 'leaf') {
       for (const t of p.content.surfaces) {
-        const cwd = t.kind.cwd || t.kind.workspace_root || paths.get(t.id) || root
+        const cwd = t.kind.cwd || t.kind.workspace_root || workspaceRoot || paths.get(t.id) || root
         paths.set(t.id, cwd)
         tabs.set(t.id, t)
       }
     } else {
-      collect(p.first)
-      collect(p.second)
+      collect(p.first, workspaceRoot)
+      collect(p.second, workspaceRoot)
     }
   }
   function post(event) {
@@ -294,16 +295,10 @@ app.whenReady().then(async () => {
       event.url &&
       settings.options.persist_browser_session !== false
     ) {
-      try {
-        const url = new URL(event.url)
-        if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
-          url.hash = ''
-          url.search = ''
-          urls.set(event.browser, url.href)
-          tabs.get(event.browser).kind.initial_url = url.href
-          settings.update(latest)
-        }
-      } catch {}
+      const url = savedBrowserUrl(event.url)
+      urls.set(event.browser, url)
+      tabs.get(event.browser).kind.initial_url = url
+      settings.update(latest)
     }
     if (firstLayout && Array.isArray(event.resumedAgents)) {
       // A restored provider draws its own screen. Other tabs still receive
@@ -312,6 +307,7 @@ app.whenReady().then(async () => {
       return
     }
     if (event.spaces) {
+      const restoring = firstLayout && (daemon.resume || settings.layoutFile)
       if (firstLayout) {
         firstLayout = false
         wc.send('desktop:event', {
@@ -323,7 +319,7 @@ app.whenReady().then(async () => {
       latest = event
       settings.update(event)
       tabs.clear()
-      for (const w of event.spaces) collect(w.root)
+      for (const w of event.spaces) collect(w.root, w.cwd)
       for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
       editors.prune()
       pages.prune(tabs)
@@ -333,9 +329,11 @@ app.whenReady().then(async () => {
       for (const t of tabs.values()) {
         t.kind.cwd = paths.get(t.id)
         if (t.kind.type === 'browser') {
-          if (settings.options.persist_browser_session === false) t.kind.initial_url = 'about:blank'
-          else if (urls.has(t.id)) t.kind.initial_url = urls.get(t.id)
-          else if (t.kind.initial_url) urls.set(t.id, t.kind.initial_url)
+          if (restoring) {
+            const keep = settings.options.persist_browser_session !== false
+            urls.set(t.id, keep ? savedBrowserUrl(t.kind.initial_url) : 'about:blank')
+          }
+          if (urls.has(t.id)) t.kind.initial_url = urls.get(t.id)
         }
       }
     }
@@ -491,9 +489,8 @@ app.whenReady().then(async () => {
         next.persist_browser_session === false &&
         (before.persist_browser_session !== false || reload)
       ) {
-        urls.clear()
         for (const tab of tabs.values())
-          if (tab.kind.type === 'browser') tab.kind.initial_url = 'about:blank'
+          if (tab.kind.type === 'browser') urls.set(tab.id, 'about:blank')
         if (latest) settings.update(latest)
       }
       post({ settings: next })
@@ -589,7 +586,7 @@ app.whenReady().then(async () => {
         const s = settings.sessions[q.sessionId]
         if (!s || s.cwd !== tab.kind.cwd || s.provider !== tab.kind.agent) return []
         if (s.surface !== q.id) {
-          if (s.surface) chat.detach(s.surface)
+          if (tabs.has(s.surface)) throw Error('This conversation is already open in another tab.')
           chat.detach(q.id)
           attachments.clear(s.surface)
           attachments.clear(q.id)

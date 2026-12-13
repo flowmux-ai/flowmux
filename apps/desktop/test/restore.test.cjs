@@ -71,18 +71,17 @@ test('Opting out discards old scrollback and keeps unrelated options', async (t)
   assert.deepEqual(restored.history, {})
   assert.equal(restored.options.native_setting, 'kept')
 })
-test('Relaunch restores layout, paths, tools and titles with fresh shells', async (t) => {
+async function desktop(t) {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-restore-'))
-  const sub = path.join(folder, 'next')
-  await fs.mkdir(sub)
   let host,
     closed = false,
     state,
     error,
     output = ''
-  const launch = (env) => {
+  const launch = async (layout, expectError = false) => {
     closed = false
     state = null
+    error = null
     host = connect(
       folder,
       (event) => {
@@ -96,55 +95,120 @@ test('Relaunch restores layout, paths, tools and titles with fresh shells', asyn
       () => {
         closed = true
       },
-      env,
+      { ...process.env, FLOWMUX_DESKTOP_LAYOUT: layout },
     )
+    await until(() => state, expectError)
+    return error
   }
-  const until = async (fn) => {
+  const until = async (fn, expectError = false) => {
     for (let i = 0; i < 400; i++) {
-      if (error) throw Error(error)
+      if (error && !expectError) throw Error(error)
       if (fn()) return
       await delay(25)
     }
     throw Error('Timeout ' + fn)
   }
   t.after(async () => {
-    host.close()
-    await until(() => closed)
+    host?.close()
+    if (host) await until(() => closed, true)
     await fs.rm(folder, { recursive: true, force: true, maxRetries: 5 })
   })
-  launch(process.env)
-  await until(() => state)
-  const w = state.spaces[0],
+  async function restart() {
+    const saved = profile(folder, true, {})
+    saved.update(state)
+    saved.finish({ isDestroyed: () => true })
+    const previous = state
+    host.close()
+    await until(() => closed)
+    await launch(profile(folder, true, {}).layoutFile)
+    assert.deepEqual(state.spaces, previous.spaces)
+    assert.equal(state.current, previous.current)
+  }
+  return {
+    folder,
+    launch,
+    restart,
+    until,
+    send: (msg) => host.send(msg),
+    get state() {
+      return state
+    },
+    get output() {
+      return output
+    },
+  }
+}
+test('Relaunch restores layout, paths, tools and titles with fresh shells', async (t) => {
+  const app = await desktop(t)
+  const sub = path.join(app.folder, 'next')
+  await fs.mkdir(sub)
+  await app.launch()
+  const w = app.state.spaces[0],
     id = w.root.content.active
   if (process.platform === 'win32') {
-    await until(() => output.includes(']9;9;'))
-    host.send({ op: 'input', id, data: 'cd next\r' })
-    await until(() => output.toLowerCase().includes(']9;9;' + sub.toLowerCase()))
+    await app.until(() => app.output.includes(']9;9;'))
+    app.send({ op: 'input', id, data: 'cd next\r' })
+    await app.until(() => app.output.toLowerCase().includes(']9;9;' + sub.toLowerCase()))
   }
-  host.send({ op: 'directory', id, cwd: sub })
-  host.send({ op: 'rename', id, title: '새 작업' })
-  host.send({ op: 'surface', pane: w.focus, kind: 'browser', value: 'about:blank' })
-  host.send({ op: 'surface', pane: w.focus, kind: 'chat', value: 'codex' })
-  await until(() => state.spaces[0].root.content.surfaces.length === 3)
-  assert.equal(Object.keys(state.pids).length, 1)
-  host.send({ op: 'split', pane: w.focus, direction: 'horizontal' })
-  await until(() => state.spaces[0].root.kind === 'split')
-  const saved = profile(folder, true, {})
-  saved.update(state)
-  saved.finish({ isDestroyed: () => true })
-  const previous = state
-  host.close()
-  await until(() => closed)
-  const config = profile(folder, true, {})
-  launch({ ...process.env, FLOWMUX_DESKTOP_LAYOUT: config.layoutFile })
-  await until(() => state)
-  assert.deepEqual(state.spaces, previous.spaces)
-  assert.equal(state.current, previous.current)
-  assert.equal(Object.keys(state.pids).length, 2)
-  assert.notEqual(state.pids[id], previous.pids[id])
-  const first = state.spaces[0].root.first.content.surfaces[0]
+  app.send({ op: 'directory', id, cwd: sub })
+  app.send({ op: 'rename', id, title: '새 작업' })
+  app.send({ op: 'surface', pane: w.focus, kind: 'browser', value: 'about:blank' })
+  app.send({ op: 'surface', pane: w.focus, kind: 'chat', value: 'codex' })
+  await app.until(() => app.state.spaces[0].root.content.surfaces.length === 3)
+  assert.equal(Object.keys(app.state.pids).length, 1)
+  app.send({ op: 'split', pane: w.focus, direction: 'horizontal' })
+  await app.until(() => app.state.spaces[0].root.kind === 'split')
+  const previous = app.state
+  await app.restart()
+  assert.equal(Object.keys(app.state.pids).length, 2)
+  assert.notEqual(app.state.pids[id], previous.pids[id])
+  const first = app.state.spaces[0].root.first.content.surfaces[0]
   assert.equal(first.title, '새 작업')
   assert.equal(first.kind.cwd, sub)
+})
+test('A browser-only workspace keeps its project through a 129-tab restart', async (t) => {
+  const app = await desktop(t)
+  const project = path.join(app.folder, 'project')
+  await fs.mkdir(project)
+  await app.launch()
+  app.send({ op: 'launch', cwd: project })
+  await app.until(() => app.state.spaces.length === 2)
+  const pane = app.state.spaces[1].focus
+  const tabs = () => app.state.spaces[1].root.content.surfaces
+  const terminal = tabs()[0].id
+  for (let i = 0; i < 128; i++)
+    app.send({ op: 'surface', pane, kind: 'browser', value: 'about:blank' })
+  app.send({ op: 'close', id: terminal })
+  await app.until(() => tabs().length === 128 && tabs().every((t) => t.kind.type === 'browser'))
+  await app.restart()
+  app.send({ op: 'surface', pane, kind: 'chat', value: 'codex' })
+  await app.until(() => tabs().length === 129)
+  assert.equal(tabs().at(-1).kind.cwd, project)
+  app.send({ op: 'activate', id: tabs()[0].id })
+  app.send({ op: 'new', pane })
+  await app.until(() => tabs().length === 130)
+  assert.equal(tabs().at(-1).kind.cwd, project)
+})
+test('Oversized layout writes keep the last restorable snapshot', async (t) => {
+  const app = await desktop(t)
+  const p = profile(app.folder, true, {})
+  const file = path.join(app.folder, 'layout.json')
+  const finish = () => p.finish({ isDestroyed: () => true })
+  p.update({ spaces: [{ name: 'original' }] })
+  finish()
+  const original = await fs.readFile(file, 'utf8')
+  p.update({ spaces: [{ name: '한'.repeat(3 * 1024 * 1024) }] })
+  assert.throws(finish, /8 MiB/)
+  assert.equal(await fs.readFile(file, 'utf8'), original)
+})
+test('A failed restore preserves the original layout before starting a fresh shell', async (t) => {
+  const app = await desktop(t)
+  const layout = path.join(app.folder, 'layout.json')
+  await fs.writeFile(layout, '{incomplete')
+  assert.match(await app.launch(layout, true), /Could not restore layout/)
+  const backup = (await fs.readdir(app.folder)).find((f) => f.startsWith('layout.unrestored-'))
+  assert.equal(await fs.readFile(path.join(app.folder, backup), 'utf8'), '{incomplete')
+  assert.equal(Object.keys(app.state.pids).length, 1)
 })
 test('A fork includes every steer in its own exchange and excludes later prompts', async (t) => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-steer-'))

@@ -192,4 +192,39 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   await count('.question', 0)
   assert.equal(stored('chat-history')[session.sessionId].length, 4)
   console.log('Claude catalog, argument hints, fork identity and local clear passed')
+
+  await control({ op: 'activate', id: parent })
+  await wait(active + '===' + JSON.stringify(parent))
+  await js(`{
+    const tab = document.querySelector('.focused .tab.is-active')
+    const dataTransfer = new DataTransfer()
+    tab.dispatchEvent(new DragEvent('dragstart', { bubbles:true, dataTransfer }))
+    tab.dispatchEvent(new DragEvent('dragend', { clientX:-90, clientY:82, bubbles:true, dataTransfer }))
+  }`)
+  await count('.tab', 4)
+  await click('Agent sessions')
+  const row = "document.querySelector('.tree-path[title=test-session]')"
+  await wait('!!' + row)
+  // Observe the actual activation and window routing, even in hidden test windows.
+  const { ipcMain } = require('electron')
+  const commands = []
+  const record = (_, message) => commands.push(message)
+  ipcMain.on('desktop:command', record)
+  try {
+    await js(row + '.click()')
+    assert.ok(commands.some((m) => m.op === 'activate' && m.id === parent))
+    assert.ok(commands.some((m) => m.op === 'showWindow' && m.workspace))
+    assert.equal(stored('sessions')['test-session'].surface, parent)
+    assert.equal(await js("document.querySelectorAll('.tab').length"), 4)
+    const followUp = { op: 'chat', id: parent, resume: 'test-session', prompt: 'Later message' }
+    await js('window.flowmux.service(' + JSON.stringify(followUp) + ')')
+    for (let i = 0; i < 100; i++) {
+      if (stored('chat-history')['test-session'].at(-1).body === 'Later response') break
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    }
+    assert.equal(stored('chat-history')['test-session'].at(-1).body, 'Later response')
+  } finally {
+    ipcMain.off('desktop:command', record)
+  }
+  console.log('Resume routes to the original detached chat without changing ownership')
 }

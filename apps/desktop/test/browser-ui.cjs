@@ -27,7 +27,12 @@ document.querySelector('button').onclick=e=>{
 }
 </script></body></html>`
 module.exports = async ({ win, state, connection, js, count, capture, context }) => {
+  let pendingPage
   const server = http.createServer((req, res) => {
+    if (req.url === '/pending?value=1') {
+      pendingPage = res
+      return
+    }
     if (req.url === '/report' || req.url === '/partial') {
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
@@ -387,7 +392,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     assert.equal(failure.steps[0].status, 'failed')
     assert.equal(failure.stopped.reason, 'error')
     assert.equal(failure.steps[1].status, 'not_run')
-    const destination = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'downloads')
+    const destination = path.join(fs.realpathSync(process.env.FLOWMUX_DESKTOP_PROFILE), 'downloads')
     fs.mkdirSync(destination)
     const existing = path.join(destination, 'report.txt')
     fs.writeFileSync(existing, 'existing')
@@ -627,6 +632,28 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     console.log(
       'Opener, message, popup tab, closed child, receipt, event bounds, sandbox, unsolicited block and batch stop passed',
     )
+    // Hold the response past the profile flush. The live request needs the
+    // query, but even the first on-disk snapshot must omit it and the fragment.
+    const pendingUrl = base + '/pending?value=1#section'
+    const pendingTab = await open(pendingUrl)
+    const file = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'layout.json')
+    let savedLayout
+    for (let i = 0; i < 100; i++) {
+      if (pendingPage && fs.existsSync(file)) {
+        savedLayout = fs.readFileSync(file, 'utf8')
+        if (savedLayout.includes(base + '/pending')) break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    assert.ok(savedLayout?.includes(base + '/pending"'))
+    assert.ok(!savedLayout.includes('value=1') && !savedLayout.includes('#section'))
+    pendingPage.end(html('Pending'))
+    assert.equal(await cmd('wait', 'pane:' + pendingTab.pane, '--url', pendingUrl), 'true')
+    await js("window.flowmux.service({op:'options', options:{persist_browser_session:false}})")
+    const privateUrl = base + '/private?value=1#section'
+    const privateTab = await open(privateUrl)
+    assert.equal(await cmd('wait', 'pane:' + privateTab.pane, '--url', privateUrl), 'true')
+    assert.equal(await cmd('url', 'pane:' + privateTab.pane), privateUrl)
     assert.equal(state().pids[terminal], pid)
     console.log(
       'Trusted input, invalidated refs, preserved shell, sibling reuse, pinned, closed and foreign targets passed',

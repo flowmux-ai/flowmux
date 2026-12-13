@@ -17,13 +17,15 @@ test(
       layout,
       log = '',
       error,
+      rejected,
       replays = 0
     function attach() {
       const profile = profileHost(dir)
       host = profile.connect(
         dir,
         (event) => {
-          if (event.error) error = event.error
+          if (event.error === 'Desktop command exceeds 8 MiB') rejected = true
+          else if (event.error) error = event.error
           if (event.spaces) layout = event
           if (event.bytes) {
             log += Buffer.from(event.bytes).toString()
@@ -94,6 +96,24 @@ test(
     input(windows ? "Write-Output ($proof+'Live')" : 'echo ${proof}Live')
     await until(() => log.includes('SessionPreservedLive'))
     assert.equal(log.match(/SessionPreservedLive/g).length, 1)
+
+    const pane = layout.spaces[0].focus
+    const tabs = () => layout.spaces[0].root.content.surfaces
+    host.send({ op: 'surface', pane, kind: 'editor', value: __filename })
+    await until(() => tabs().length === 2)
+    const id = tabs()[1].id
+    const open_files = Array.from({ length: 400 }, (_, i) => ({
+      path: path.join(dir, '한글'.repeat(32) + i + '.txt'),
+    }))
+    const session = { open_files, active_file: open_files[0].path }
+    assert.ok(Buffer.byteLength(JSON.stringify(session)) > 65536)
+    host.send({ op: 'editorSession', id, session })
+    await until(() => tabs()[1].kind.session.open_files.length === open_files.length)
+    // A rejected multi-byte frame must not swallow the following command or end the PTY.
+    host.send({ op: 'rename', id, title: '한'.repeat(3 * 1024 * 1024) })
+    host.send({ op: 'rename', id, title: 'Still connected' })
+    await until(() => rejected && tabs()[1].title === 'Still connected')
+    assert.equal(layout.pids[sid], shell)
     await host.close()
     assert.ok(!fs.existsSync(path.join(dir, 'desktop-host.json')))
     function ended(pid) {

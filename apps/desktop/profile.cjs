@@ -15,7 +15,10 @@ function read(file, fallback = {}) {
 }
 function save(file, data, replacer) {
   const tmp = file + '.' + crypto.randomUUID()
-  fs.writeFileSync(tmp, JSON.stringify(data, replacer), { mode: 0o600 })
+  const json = JSON.stringify(data, replacer)
+  if (path.basename(file) === 'layout.json' && Buffer.byteLength(json) > 8 * 1024 * 1024)
+    throw Error('Layout exceeds 8 MiB. The previous layout was kept.')
+  fs.writeFileSync(tmp, json, { mode: 0o600 })
   try {
     fs.renameSync(tmp, file)
   } finally {
@@ -79,6 +82,17 @@ function question(turn) {
   if (turn.automatic) row.automatic = true
   return row
 }
+function savedBrowserUrl(value) {
+  try {
+    const url = new URL(value)
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
+      url.search = ''
+      url.hash = ''
+      return url.href
+    }
+  } catch {}
+  return 'about:blank'
+}
 function profile(dir, test, screen) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = (name) => path.join(dir, name + '.json')
@@ -117,13 +131,15 @@ function profile(dir, test, screen) {
       save(
         layoutFile,
         { spaces: layout.spaces, current: layout.current },
-        options.persist_browser_session === false
-          ? function (key, value) {
-              if (key === 'title' && this.kind?.type === 'browser' && !this.title_locked)
-                return 'Browser'
-              return value
-            }
-          : undefined,
+        function (key, value) {
+          // The first layout can be saved before Chromium commits a navigation.
+          const keep = options.persist_browser_session !== false
+          if (key === 'initial_url' && this.type === 'browser')
+            return keep ? savedBrowserUrl(value) : 'about:blank'
+          if (!keep && key === 'title' && this.kind?.type === 'browser' && !this.title_locked)
+            return 'Browser'
+          return value
+        },
       )
     else fs.rmSync(layoutFile, { force: true })
   }
@@ -260,4 +276,4 @@ function profile(dir, test, screen) {
     layoutFile: fs.existsSync(layoutFile) ? layoutFile : undefined,
   }
 }
-module.exports = { profile, read, save }
+module.exports = { profile, read, save, savedBrowserUrl }

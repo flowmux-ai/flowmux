@@ -63,6 +63,7 @@ function answer(q, layout, send, post, pages, create, terminal, web, closeTarget
           workspaces: spaces.map((w) => {
             const list = leaves(w.root),
               root =
+                w.cwd ||
                 list.flatMap((p) => p.content.surfaces).find((t) => t.kind.cwd)?.kind.cwd ||
                 process.cwd()
             return {

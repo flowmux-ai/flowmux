@@ -928,8 +928,10 @@ function App({
       }
       const existing =
         s.sessionId &&
-        all.find((x) => x.t.kind.agent === s.provider && thread(x.t.id)?.sessionId === s.sessionId)
-      if (existing) return jump(existing.t.id)
+        workspaceTabs(views.flatMap((v) => [...v.spaces, ...v.background])).find(
+          (t) => t.kind.agent === s.provider && thread(t.id)?.sessionId === s.sessionId,
+        )
+      if (existing) return jump(existing.id)
       pendingChat.current = { ...s, known: new Set(all.map((x) => x.t.id)) }
       send({ op: 'surface', kind: 'chat', pane: p.id, value: s.provider })
     },
