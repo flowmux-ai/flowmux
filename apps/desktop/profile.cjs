@@ -394,6 +394,8 @@ function profile(dir, test, screen) {
       visible && !test
         ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }
         : {},
+    // GTK restores the maximized state with the size from before maximizing.
+    maximized: visible && !test && bounds.maximized === true,
     get options() {
       return options
     },
@@ -421,7 +423,8 @@ function profile(dir, test, screen) {
     finish(win) {
       writeDrafts()
       flush()
-      if (!win.isDestroyed()) save(file('window'), win.getNormalBounds())
+      if (!win.isDestroyed())
+        save(file('window'), { ...win.getNormalBounds(), maximized: win.isMaximized() })
     },
     layoutFile: fs.existsSync(layoutFile) ? layoutFile : undefined,
   }
