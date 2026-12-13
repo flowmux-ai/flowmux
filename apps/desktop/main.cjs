@@ -10,6 +10,7 @@ const { project, imageData } = require('./project.cjs')
 const { pruneFileJobs } = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
 const { savedBrowserUrl } = require('./profile.cjs')
+const { planLimits } = require('./plan-limits.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
 const bench = process.argv.includes('--memory-test')
 const test = process.argv.includes('--integration-test') || bench
@@ -21,6 +22,7 @@ else app.setPath('userData', path.join(app.getPath('appData'), 'flowmux-desktop-
 // One writer per profile. Launching the preview again resumes the original
 // host instead of reading the same saved layout into a second set of shells.
 let stopping
+let limits
 // An interrupted integration run must not report success.
 let passed = !test
 const primary = app.requestSingleInstanceLock()
@@ -589,6 +591,31 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'version') return app.getVersion()
     if (q.op === 'accountUsage') return settings.accountUsage()
+    if (q.op === 'planLimits') {
+      // Tests never read the user's keychain, logins or network.
+      const fixture = test && process.env.FLOWMUX_TEST_PLAN_LIMITS
+      if (test && !fixture) return null
+      // GTK refreshes at most once a minute.
+      if (!limits || Date.now() - limits.started > 60000) {
+        const started = Date.now()
+        limits = {
+          started,
+          value: planLimits(
+            fixture ? { ...process.env, PATH: fixture, CLAUDE_CONFIG_DIR: fixture } : process.env,
+            fixture && {
+              secret: () => undefined,
+              request: async () =>
+                new Response(
+                  await require('node:fs/promises').readFile(
+                    path.join(fixture, 'claude-usage.json'),
+                  ),
+                ),
+            },
+          ),
+        }
+      }
+      return limits.value
+    }
     if (q.op === 'projectHome') return shell.openExternal('https://github.com/flowmux-ai/flowmux')
     if (q.op === 'checkUpdates') return updates.check()
     if (q.op === 'release') return updates.act(q.action, q.target)

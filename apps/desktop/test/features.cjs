@@ -856,9 +856,47 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
       .readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'), 'utf8')
       .includes('local-only-test'),
   )
+  // Plan limits read only these fixtures: no keychain, login or network.
+  const plans = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'plan-limits')
+  fs.mkdirSync(plans, { recursive: true })
+  fs.writeFileSync(
+    path.join(plans, '.credentials.json'),
+    JSON.stringify({ claudeAiOauth: { accessToken: 'fixture' } }),
+  )
+  const later = Math.floor(Date.now() / 1000) + 3 * 3600 + 600
+  fs.writeFileSync(
+    path.join(plans, 'claude-usage.json'),
+    JSON.stringify({ five_hour: { utilization: 12.4, resets_at: later }, seven_day: null }),
+  )
+  fs.writeFileSync(
+    path.join(plans, 'codex.js'),
+    'require("readline").createInterface({input:process.stdin}).on("line",l=>{const q=JSON.parse(l);if(q.id===1)console.log(JSON.stringify({id:1,result:{rateLimits:{primary:{usedPercent:40,windowDurationMins:300,resetsAt:' +
+      later +
+      '},secondary:{usedPercent:7,windowDurationMins:10080}}}}))})',
+  )
+  // The fixture runs on this Electron binary in Node mode.
+  if (process.platform === 'win32')
+    fs.writeFileSync(
+      path.join(plans, 'codex.cmd'),
+      '@set ELECTRON_RUN_AS_NODE=1\r\n@"' + process.execPath + '" "%~dp0codex.js" %*\r\n',
+    )
+  else
+    fs.writeFileSync(
+      path.join(plans, 'codex'),
+      '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ' +
+        JSON.stringify(process.execPath) +
+        ' "${0%/*}/codex.js"\n',
+      { mode: 0o755 },
+    )
+  process.env.FLOWMUX_TEST_PLAN_LIMITS = plans
   await click('AI usage')
   await wait("document.querySelector('.account-usage')?.innerText.includes('claude')")
   assert.match(await js("document.querySelector('.account-usage').innerText"), /codex/)
+  await wait("document.querySelector('.plan-limits')?.innerText.includes('Weekly · 7% used')")
+  assert.match(
+    await js("document.querySelector('.plan-limits').innerText"),
+    /Claude\s+5 hours · 12% used · 3h \d\dm[\s\S]*Codex\s+5 hours · 40% used · 3h \d\dm/,
+  )
   await cancel()
   await command({ op: 'close', id: await id() })
   await command({ op: 'activate', id: chat })
