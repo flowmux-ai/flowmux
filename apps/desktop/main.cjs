@@ -925,7 +925,9 @@ app.whenReady().then(async () => {
     win.destroy()
   })
   win.once('ready-to-show', () => {
-    if (!test) win.show()
+    if (test) return
+    if (settings.maximized) win.maximize()
+    win.show()
   })
   await win.loadFile(path.join(__dirname, 'index.html'))
   if (test)

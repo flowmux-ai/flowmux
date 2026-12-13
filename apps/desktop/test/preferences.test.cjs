@@ -173,3 +173,23 @@ test('Disabling browser persistence drops page titles while keeping user tab nam
     ['https://example.org/private', 'https://example.org/private', 'about:blank'],
   )
 })
+
+test('the window reopens maximized with its earlier size', () => {
+  const root = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'flowmux-window-'))
+  const display = {
+    getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }],
+  }
+  const instance = profile(root, false, display)
+  assert.equal(instance.maximized, false)
+  const win = {
+    isDestroyed: () => false,
+    getNormalBounds: () => ({ x: 40, y: 50, width: 1000, height: 700 }),
+    isMaximized: () => true,
+  }
+  instance.finish(win)
+  const reopened = profile(root, false, display)
+  assert.deepEqual(reopened.bounds, { x: 40, y: 50, width: 1000, height: 700 })
+  assert.equal(reopened.maximized, true)
+  // Test windows never reuse a saved size.
+  assert.equal(profile(root, true, display).maximized, false)
+})
