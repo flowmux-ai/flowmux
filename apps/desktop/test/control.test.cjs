@@ -119,7 +119,7 @@ test(
         if (fn()) return
         await new Promise((r) => setTimeout(r, 40))
       }
-      throw Error('Timed out: ' + fn)
+      throw Error('Timed out: ' + fn + ' last output ' + JSON.stringify(consoleText.slice(-500)))
     }
     await until(() => state)
     const current = state.current

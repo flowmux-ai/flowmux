@@ -72,7 +72,8 @@ test('Opting out discards old scrollback and keeps unrelated options', async (t)
   assert.equal(restored.options.native_setting, 'kept')
 })
 async function desktop(t) {
-  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-restore-'))
+  // PowerShell emits the long form even when TEMP uses an 8.3 alias.
+  const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-restore-')))
   let host,
     closed = false,
     state,
@@ -106,7 +107,7 @@ async function desktop(t) {
       if (fn()) return
       await delay(25)
     }
-    throw Error('Timeout ' + fn)
+    throw Error('Timeout ' + fn + ' last output ' + JSON.stringify(output.slice(-500)))
   }
   t.after(async () => {
     host?.close()
