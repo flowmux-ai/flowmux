@@ -4,7 +4,7 @@ import { beginDrag, endDrag, acceptDrop } from './windows'
 import { Browser, Editor, Chat, reviewNotes, prepareReview } from './surfaces'
 import { FindBar } from './search'
 import { Icon, Tool } from './icons'
-import { mount, focusTerminal } from './terminal'
+import { mount, focusTerminal, pasteToAgent } from './terminal'
 import { files, note, anchor, fingerprint, stale, prompt, refresh } from '../review-notes.cjs'
 const { send } = window.flowmux
 export const leaves = (n) => (n.kind === 'leaf' ? [n] : [...leaves(n.first), ...leaves(n.second)])
@@ -144,6 +144,20 @@ function Review({ id, back, ui }) {
   function send() {
     try {
       const body = prompt(result.root, notes, result.files)
+      const agent = target.startsWith('term:') && ui.agents.find((x) => 'term:' + x.t.id === target)
+      if (target.startsWith('term:')) {
+        if (!agent || agent.w !== ui.w)
+          throw Error('This agent ended or restarted. Select its current session and try again.')
+        if (!['idle', 'done'].includes(agent.agent.status))
+          throw Error('This agent is busy or waiting for approval. Send again when it is ready.')
+        return pasteToAgent(agent.t.id, agent.agent.name, body).then(
+          () => {
+            setStatus('Feedback sent to agent')
+            if (agent.t.id !== id) ui.jump(agent.t.id)
+          },
+          (e) => setStatus(e.message),
+        )
+      }
       if (!target) window.flowmux.copy(body)
       else {
         prepareReview(target, body)
@@ -349,6 +363,13 @@ function Review({ id, back, ui }) {
                     {w.name} · {t.title}
                   </option>
                 ))}
+                {ui.agents
+                  .filter((x) => x.t.kind.type === 'terminal' && x.w === ui.w)
+                  .map(({ t, agent }) => (
+                    <option key={t.id} value={'term:' + t.id}>
+                      {agent.name} · {t.title}
+                    </option>
+                  ))}
               </select>
               <button disabled={!notes.length} onClick={send}>
                 Send · {notes.length}
