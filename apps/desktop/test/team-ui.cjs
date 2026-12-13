@@ -44,7 +44,15 @@ module.exports = async ({ js, wait, click, count }) => {
     await click('Send')
     await wait(input + ".value===''")
   }
-  const jobs = (state, n = 1) => count('[data-task="' + state + '"]', n)
+  const jobs = async (state, n = 1) => {
+    try {
+      await count('[data-task="' + state + '"]', n)
+    } catch (e) {
+      console.error('Terminal tasks', await js("document.querySelector('.team-jobs')?.innerText"))
+      console.error('Fixture files', fs.readdirSync(process.env.FLOWMUX_DESKTOP_CWD))
+      throw e
+    }
+  }
   await draft(address)
   await wait("document.querySelector('.mention-menu')?.innerText.includes('Terminal')")
   await assign('first\n' + parallel + ' independent')
