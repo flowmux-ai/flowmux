@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const send = (e) => console.log(JSON.stringify(e))
 const original = 'aaaa0000-aaaa-4444-8888-dddddddddddd'
+const waiting = new Set(['q', 'p', 'c'])
 const isFork = process.argv.includes('--fork-session')
 const session_id = isFork ? process.argv[process.argv.indexOf('--session-id') + 1] : original
 const request = (request_id, tool_name, input) =>
@@ -54,6 +55,48 @@ require('node:readline')
         result()
       } else if (/^@claude-[0-9a-f]{8} Review$/.test(text)) {
         result()
+      } else if (text === 'Summarize files') {
+        const tool = (type, part, parent_tool_use_id) =>
+          send({ type, message: { content: [part] }, parent_tool_use_id })
+        tool('assistant', {
+          type: 'tool_use',
+          id: 'agent',
+          name: 'Agent',
+          input: { description: 'Inspect files', subagent_type: 'Explore' },
+        })
+        tool(
+          'assistant',
+          { type: 'tool_use', id: 'child', name: 'Grep', input: { pattern: 'shell' } },
+          'agent',
+        )
+        send({
+          type: 'stream_event',
+          parent_tool_use_id: 'agent',
+          event: { delta: { type: 'text_delta', text: 'nested message' } },
+        })
+        tool(
+          'user',
+          {
+            type: 'tool_result',
+            tool_use_id: 'child',
+            content: [
+              { type: 'image', data: 'binary-data' },
+              { type: 'text', text: 'PowerShell' },
+            ],
+          },
+          'agent',
+        )
+        tool('user', {
+          type: 'tool_result',
+          tool_use_id: 'agent',
+          content: 'Found a terminal setting',
+        })
+        send({
+          type: 'assistant',
+          uuid: '126c1265-00fd-47c1-a530-a0b922fc5b46',
+          message: { content: [{ type: 'text', text: '한글 응답' }] },
+        })
+        result()
       } else if (text === '한글 테스트') {
         send({ type: 'stream_event', event: { delta: { type: 'text_delta', text: '한글' } } })
         result()
@@ -96,11 +139,15 @@ require('node:readline')
       } else process.exit(2)
     } else if (event.type === 'control_response') {
       const { request_id, response: r } = event.response
-      if (request_id === 'q' && r?.updatedInput?.answers?.['Which platforms?'] === 'Windows, Linux')
-        return
-      if (request_id === 'p' && r?.behavior === 'deny') return
-      if (request_id === 'c' && r?.behavior === 'allow' && r?.updatedInput.command === 'pwd')
-        return result()
-      process.exit(3)
+      const valid =
+        (request_id === 'q' &&
+          r?.updatedInput?.answers?.['Which platforms?'] === 'Windows, Linux') ||
+        (request_id === 'p' && r?.behavior === 'deny') ||
+        (request_id === 'c' &&
+          r?.behavior === 'allow' &&
+          r?.updatedInput.command === 'pwd' &&
+          !r.updatedPermissions)
+      if (!valid || !waiting.delete(request_id)) process.exit(3)
+      if (!waiting.size) result()
     }
   })

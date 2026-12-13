@@ -29,9 +29,18 @@ mod browser;
 mod daemon;
 mod desktop;
 mod gateway;
+#[cfg(unix)]
+mod handoff;
+mod history;
+#[cfg(windows)]
+mod hook_clock;
+mod lineage;
 mod native;
 mod offline;
+mod ssh;
+mod ssh_history;
 mod store_key;
+mod worker;
 #[derive(Clone)]
 struct Launch {
     team_agent: bool,
@@ -56,6 +65,13 @@ impl Launch {
             ("COLORTERM", "truecolor".into()),
             ("TERM_PROGRAM", "flowmux".into()),
         ];
+        #[cfg(unix)]
+        use flowmux_ipc::agent_host::{hook_timebase_ns, HOOK_TIMEBASE_ENV};
+        #[cfg(windows)]
+        use hook_clock::{hook_timebase_ns, HOOK_TIMEBASE_ENV};
+        if let Some(base) = hook_timebase_ns() {
+            vars.push((HOOK_TIMEBASE_ENV, base.to_string()));
+        }
         #[cfg(windows)]
         if let Ok(token) = std::env::var("FLOWMUX_DESKTOP_CLI_TOKEN") {
             vars.push(("FLOWMUX_CLI_TOKEN", token));
@@ -109,6 +125,8 @@ struct Session {
     process: platform::Process,
 }
 enum Event {
+    #[cfg(unix)]
+    Hosted(String, Result<serde_json::Value>),
     Attach(daemon::Client),
     Detach,
     Scan,
@@ -123,19 +141,20 @@ enum Event {
     },
     Command(String),
     CommandError(&'static str),
-    Exited(SurfaceId),
+    SshReady(SurfaceId, u32),
+    Exited(SurfaceId, u32),
     CheckTeam,
     Stop,
 }
 type Events = mpsc::SyncSender<Event>;
 impl Spawned {
-    fn attach(self, id: SurfaceId, out: Output, events: Events) -> Session {
+    fn attach(self, id: SurfaceId, out: Output, events: Events, ssh: bool) -> Session {
         let Spawned {
             mut reader,
             mut writer,
             process,
             wait,
-            ..
+            pid,
         } = self;
         // At most 32 unacknowledged 16 KiB chunks per surface. Closing drops
         // the credit sender, unblocking even a reader stalled on a hidden view.
@@ -146,6 +165,7 @@ impl Spawned {
         let credit = Arc::new(credit);
         let detached = Arc::downgrade(&credit);
         let written = out.clone();
+        let mut login = ssh.then(|| (ssh::Login::new(id), events.clone()));
         thread::spawn(move || {
             let tag = format!("D{id}");
             let mut buf = [0; 16384];
@@ -153,6 +173,12 @@ impl Spawned {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
+                        if let Some((marker, tx)) = &mut login {
+                            if marker.read(&buf[..n]) {
+                                let _ = tx.send(Event::SshReady(id, pid));
+                                login = None;
+                            }
+                        }
                         let sent = out.0.lock().unwrap().data(id, tag.as_bytes(), &buf[..n]);
                         match sent {
                             Ok(true) => {}
@@ -191,7 +217,7 @@ impl Spawned {
         });
         thread::spawn(move || {
             wait();
-            let _ = events.send(Event::Exited(id));
+            let _ = events.send(Event::Exited(id, pid));
         });
         Session {
             size: offline::Size::INITIAL,
@@ -203,6 +229,9 @@ impl Spawned {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Space {
+    // Retain the destination even when the only remaining tab is a browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ssh: Option<ssh::Connection>,
     // A background tab keeps its surface and running process. The source
     // pane can go away before the user asks to bring the tab back.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -250,6 +279,14 @@ impl Space {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct OpenSpec {
+    // Only the local CLI gateway can supply an executable for a Team split.
+    #[serde(skip)]
+    worker: Option<worker::Worker>,
+    #[cfg(unix)]
+    #[serde(skip)]
+    relay: Option<handoff::Target>,
+    #[serde(skip)]
+    ssh: Option<ssh::Connection>,
     #[serde(skip)]
     args: Vec<String>,
     template: bool,
@@ -264,6 +301,15 @@ struct OpenSpec {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
+    #[cfg(unix)]
+    ListHosted {
+        request: String,
+    },
+    #[cfg(unix)]
+    AttachHosted {
+        request: String,
+        target: handoff::Target,
+    },
     SaveAgents,
     AssignTeam {
         request: String,
@@ -272,6 +318,9 @@ enum Command {
     },
     CancelTask {
         task: uuid::Uuid,
+    },
+    DisconnectSsh {
+        workspace: WorkspaceId,
     },
     ReconnectSsh {
         id: SurfaceId,
@@ -306,7 +355,7 @@ enum Command {
     },
     Create {
         request: String,
-        spec: OpenSpec,
+        spec: Box<OpenSpec>,
     },
     SelectTab {
         pane: PaneId,
@@ -319,8 +368,12 @@ enum Command {
     Directory {
         id: SurfaceId,
         cwd: PathBuf,
+        #[serde(default)]
+        remote_only: bool,
     },
     Launch {
+        ssh: Option<ssh::Connection>,
+        name: Option<String>,
         #[serde(default)]
         template: bool,
         #[serde(default)]
@@ -334,6 +387,16 @@ enum Command {
         pane: PaneId,
         kind: String,
         value: String,
+        cwd: Option<PathBuf>,
+    },
+    ResumeSession {
+        pane: PaneId,
+        provider: String,
+        session: String,
+        cwd: PathBuf,
+        yolo: bool,
+        #[serde(default)]
+        split: bool,
     },
     Workspace {
         workspace: Option<WorkspaceId>,
@@ -388,6 +451,7 @@ enum Command {
     },
     Close {
         id: SurfaceId,
+        opener: Option<SurfaceId>,
     },
     Rename {
         id: SurfaceId,
@@ -424,7 +488,9 @@ enum Command {
 struct Layout {
     spaces: Vec<Space>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    ssh: HashMap<SurfaceId, String>,
+    ssh: HashMap<SurfaceId, ssh::Connection>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    ssh_ready: Vec<SurfaceId>,
     current: Option<WorkspaceId>,
     #[serde(default, skip_deserializing)]
     pids: HashMap<SurfaceId, u32>,
@@ -460,9 +526,21 @@ impl Layout {
             }
         }
     }
+    fn validate_move(&self, src: usize, dst: usize) -> Result<()> {
+        ensure!(
+            src == dst || (self.spaces[src].ssh.is_none() && self.spaces[dst].ssh.is_none()),
+            "Moving tabs across SSH workspaces is not supported"
+        );
+        Ok(())
+    }
     fn move_tab(&mut self, id: SurfaceId, pane: PaneId, index: usize) -> Result<()> {
         let (src, from) = self.locate(id)?;
         let dst = self.pane(pane)?;
+        // Parking extracts a tab temporarily. It can always return to the
+        // original pane, even in an SSH workspace.
+        if self.spaces[src].background != Some(pane) {
+            self.validate_move(src, dst)?;
+        }
         if from == pane {
             self.spaces[src]
                 .root
@@ -501,6 +579,7 @@ impl Layout {
             .collect::<Vec<_>>();
         let focus = PaneId::new();
         self.spaces.push(Space {
+            ssh: self.ssh.get(&id).or(self.spaces[src].ssh.as_ref()).cloned(),
             background: None,
             team: false,
             id: workspace,
@@ -525,6 +604,7 @@ impl Layout {
     fn split_tab(&mut self, id: SurfaceId, pane: PaneId, direction: SplitDirection) -> Result<()> {
         let (src, from) = self.locate(id)?;
         let dst = self.pane(pane)?;
+        self.validate_move(src, dst)?;
         // A split moves the existing surface. Validate both endpoints before
         // removing anything and never spawn a temporary shell.
         if from == pane && self.spaces[src].root.surface_count(from) == Some(1) {
@@ -573,13 +653,14 @@ impl Layout {
     }
     fn activate(&mut self, id: SurfaceId) -> Result<()> {
         let (i, p) = self.locate(id)?;
-        if let Some(source) = self.spaces[i].background.take() {
+        if let Some(source) = self.spaces[i].background {
             if self
                 .pane(source)
                 .is_ok_and(|dst| dst != i && self.spaces[dst].background.is_none())
             {
                 return self.move_tab(id, source, usize::MAX);
             }
+            self.spaces[i].background = None;
         }
         let w = &mut self.spaces[i];
         w.root.set_active_surface(p, id);
@@ -588,13 +669,23 @@ impl Layout {
         Ok(())
     }
     fn add(&mut self, at: Option<PaneId>, direction: Option<SplitDirection>) -> Result<Launch> {
+        self.add_bound(at, direction, None)
+    }
+    fn add_bound(
+        &mut self,
+        at: Option<PaneId>,
+        direction: Option<SplitDirection>,
+        binding: Option<(flowmux_core::AgentViewBinding, PathBuf)>,
+    ) -> Result<Launch> {
         let parent = at.map(|p| self.pane(p).map(|i| (i, p))).transpose()?;
         let cwd = match parent {
             Some((i, p)) => self.spaces[i].tab_cwd(p),
             None => std::env::current_dir()?,
         };
         let title = terminal_tab_title_for_cwd(Some(&cwd));
-        let tab = PaneSurface::terminal(title.clone(), Some(cwd.clone()));
+        let (agent, directory) = binding.unzip();
+        let mut tab = PaneSurface::terminal(&title, directory.or_else(|| Some(cwd.clone())));
+        tab.agent_binding = agent;
         let id = tab.id;
         let content = || PaneContent::Tabs {
             active: id,
@@ -616,6 +707,7 @@ impl Layout {
                 .map(|w| w.color.clone())
                 .collect::<Vec<_>>();
             self.spaces.push(Space {
+                ssh: None,
                 background: None,
                 team: false,
                 id: workspace,
@@ -646,6 +738,8 @@ impl Layout {
     }
 }
 struct Host {
+    #[cfg(unix)]
+    ipc: Option<tokio::runtime::Handle>,
     shell: Option<PathBuf>,
     state: Layout,
     sessions: HashMap<SurfaceId, Session>,
@@ -653,7 +747,8 @@ struct Host {
     events: Events,
     detected: HashMap<SurfaceId, activity::Provider>,
     bindings: HashMap<SurfaceId, native::Binding>,
-    forks: HashMap<SurfaceId, (String, String)>,
+    forks: HashMap<SurfaceId, lineage::Pending>,
+    fork_writer: lineage::Writer,
     team: native::team::Team,
 }
 impl Host {
@@ -667,6 +762,9 @@ impl Host {
         self.state
             .pids
             .retain(|id, _| self.sessions.contains_key(id));
+        self.state
+            .ssh_ready
+            .retain(|id| self.sessions.contains_key(id));
         self.bindings.retain(|id, _| self.sessions.contains_key(id));
         self.forks.retain(|id, _| self.sessions.contains_key(id));
         self.detected.retain(|id, _| self.sessions.contains_key(id));
@@ -680,15 +778,55 @@ impl Host {
         program: Option<String>,
     ) -> Result<Launch> {
         let OpenSpec {
-            args,
+            worker,
+            #[cfg(unix)]
+            relay,
+            mut args,
+            mut ssh,
             template,
             pane: p,
             direction: d,
-            cwd,
+            mut cwd,
             team,
             background,
             name,
         } = spec;
+        // Resolve the active tab before add() changes focus. A moved local
+        // terminal stays local, while a browser uses the workspace default.
+        #[cfg(unix)]
+        let binding = relay.as_ref().map(|r| (r.binding, r.cwd.clone()));
+        #[cfg(windows)]
+        let binding = None;
+        if let Some(pane) = p
+            .filter(|_| worker.is_none() && binding.is_none() && program.is_none() && ssh.is_none())
+        {
+            let space = &self.state.spaces[self.state.pane(pane)?];
+            let active = space
+                .root
+                .active_surface_id(pane)
+                .ok_or_else(|| anyhow!("Missing active tab"))?;
+            ssh = self.state.ssh.get(&active).cloned();
+            if ssh.is_none()
+                && !space
+                    .root
+                    .find_surface_ref(pane, active)
+                    .is_some_and(|t| matches!(t.kind, flowmux_core::SurfaceKind::Terminal { .. }))
+            {
+                ssh.clone_from(&space.ssh);
+            }
+        }
+        let program = if let Some(connection) = &mut ssh {
+            ensure!(
+                program.is_none() && !team && !template,
+                "Invalid SSH launch"
+            );
+            if let Some(path) = cwd.take() {
+                connection.set_directory(path)?;
+            }
+            Some(format!("ssh:{}", connection.host()))
+        } else {
+            program
+        };
         ensure!(
             self.sessions.len() + 1 + usize::from(template) <= desktop::MAX_TERMINALS,
             "Too many desktop terminals"
@@ -697,10 +835,11 @@ impl Host {
         let mut next = Layout {
             spaces: self.state.spaces.clone(),
             ssh: self.state.ssh.clone(),
+            ssh_ready: self.state.ssh_ready.clone(),
             current: self.state.current,
             pids: self.state.pids.clone(),
         };
-        let mut ctx = next.add(p, d)?;
+        let mut ctx = next.add_bound(p, d, binding)?;
         if let Some(workspace) = requested {
             ensure!(
                 p.is_none() && !self.state.spaces.iter().any(|w| w.id == workspace),
@@ -726,14 +865,17 @@ impl Host {
         if let Some(name) = program {
             desktop::check_program(&name)?;
             if let Some(dest) = name.strip_prefix("ssh:") {
-                next.ssh.insert(ctx.id, dest.to_owned());
+                let connection = ssh.unwrap_or_else(|| ssh::Connection::Alias(dest.into()));
+                args = connection.args(ctx.id)?;
                 let (i, pane) = next.locate(ctx.id)?;
                 next.spaces[i]
                     .root
                     .rename_surface(pane, ctx.id, dest.to_owned());
                 if p.is_none() {
                     next.spaces[i].name = dest.to_owned();
+                    next.spaces[i].ssh = Some(connection.clone());
                 }
+                next.ssh.insert(ctx.id, connection);
             }
             ctx.team_agent = team && p.is_some() && matches!(name.as_str(), "codex" | "claude");
             if ctx.team_agent {
@@ -746,6 +888,10 @@ impl Host {
             ctx.program = Some(name);
             ctx.args = args;
         }
+        #[cfg(unix)]
+        if let Some(r) = relay {
+            r.configure(&mut next, &mut ctx)?;
+        }
         if p.is_none() {
             if let Some(label) = name.filter(|s| !s.trim().is_empty()) {
                 next.spaces.last_mut().unwrap().name = label.trim().to_owned();
@@ -755,6 +901,19 @@ impl Host {
             next.current = self.state.current;
         }
         ctx.shell = self.shell.clone();
+        let mut recipient = if ctx.team_agent {
+            ctx.program.clone()
+        } else {
+            None
+        };
+        if let Some(worker) = worker {
+            let i = next.pane(ctx.pane)?;
+            next.spaces[i].focus = self.state.spaces[i].focus;
+            next.spaces[i]
+                .root
+                .rename_surface(ctx.pane, ctx.id, worker.role);
+            recipient = worker.command.configure(&mut ctx);
+        }
         let mut tests = None;
         if template {
             ensure!(
@@ -785,20 +944,28 @@ impl Host {
             tests = Some((cmd.id, process));
         }
         let child = platform::spawn(&ctx)?;
-        if ctx.team_agent {
-            self.team.register(ctx.id, ctx.program.clone().unwrap());
+        if let Some(agent) = recipient {
+            self.team.register(ctx.id, agent);
         }
         next.pids.insert(ctx.id, child.pid);
         self.state = next;
         self.out.layout(&self.state)?;
         self.sessions.insert(
             ctx.id,
-            child.attach(ctx.id, self.out.clone(), self.events.clone()),
+            child.attach(
+                ctx.id,
+                self.out.clone(),
+                self.events.clone(),
+                matches!(
+                    self.state.ssh.get(&ctx.id),
+                    Some(ssh::Connection::Options { .. })
+                ),
+            ),
         );
         if let Some((id, process)) = tests {
             self.sessions.insert(
                 id,
-                process.attach(id, self.out.clone(), self.events.clone()),
+                process.attach(id, self.out.clone(), self.events.clone(), false),
             );
         }
         Ok(ctx)
@@ -813,6 +980,23 @@ impl Host {
         use Command::*;
         let s = &mut self.state;
         match cmd {
+            #[cfg(unix)]
+            ListHosted { request } => {
+                let Some(ipc) = &self.ipc else {
+                    return self.cli_reply(request, Err(anyhow!("Missing desktop connection")));
+                };
+                let events = self.events.clone();
+                ipc.spawn(async move {
+                    let result = handoff::snapshot().await;
+                    let _ = daemon::send(&events, Event::Hosted(request, result)).await;
+                });
+                return Ok(());
+            }
+            #[cfg(unix)]
+            AttachHosted { request, target } => {
+                let result = target.open(self).map(|ctx| serde_json::json!(ctx.id));
+                return self.cli_reply(request, result);
+            }
             SaveAgents => return self.save_agents(),
             AssignTeam {
                 request,
@@ -827,6 +1011,15 @@ impl Host {
                 self.team.cancel(task)?;
                 return self.update_team(false);
             }
+            DisconnectSsh { workspace } => {
+                let space = s
+                    .spaces
+                    .iter()
+                    .find(|w| w.id == workspace && w.ssh.is_some())
+                    .ok_or_else(|| anyhow!("Unknown SSH workspace"))?;
+                self.sessions
+                    .retain(|id, _| !s.ssh.contains_key(id) || space.find(*id).is_none());
+            }
             ReconnectSsh { id } => {
                 ensure!(!self.sessions.contains_key(&id), "SSH is already connected");
                 ensure!(
@@ -834,8 +1027,7 @@ impl Host {
                     "Too many desktop terminals"
                 );
                 let dest = s.ssh.get(&id).ok_or_else(|| anyhow!("Not an SSH tab"))?;
-                let program = format!("ssh:{dest}");
-                desktop::check_program(&program)?;
+                let program = format!("ssh:{}", dest.host());
                 let (i, pane) = s.locate(id)?;
                 let space = &s.spaces[i];
                 let child = platform::spawn(&crate::Launch {
@@ -848,11 +1040,18 @@ impl Host {
                     cwd: space.cwd.clone(),
                     shell: self.shell.clone(),
                     program: Some(program),
-                    args: vec![],
+                    args: dest.args(id)?,
                 })?;
                 s.pids.insert(id, child.pid);
-                self.sessions
-                    .insert(id, child.attach(id, self.out.clone(), self.events.clone()));
+                self.sessions.insert(
+                    id,
+                    child.attach(
+                        id,
+                        self.out.clone(),
+                        self.events.clone(),
+                        matches!(dest, ssh::Connection::Options { .. }),
+                    ),
+                );
             }
             ForkTerminal { id, pane, session } => return self.branch(id, pane, session),
             CheckedClose {
@@ -888,7 +1087,7 @@ impl Host {
                 selector,
             } => return self.cli_reply(request, browser::script(&query, selector.as_deref())),
             Create { request, spec } => {
-                let result = match self.open(spec, None, None) {
+                let result = match self.open(*spec, None, None) {
                     Ok(tab) => {
                         serde_json::json!({"created":request,"workspace":tab.workspace,"pane":tab.pane,"surface":tab.id})
                     }
@@ -909,6 +1108,8 @@ impl Host {
                 return self.open(OpenSpec::default(), workspace, None).map(drop)
             }
             Launch {
+                ssh,
+                name,
                 template,
                 pane,
                 workspace,
@@ -919,6 +1120,8 @@ impl Host {
                 return self
                     .open(
                         OpenSpec {
+                            ssh,
+                            name,
                             template,
                             pane,
                             cwd,
@@ -928,7 +1131,7 @@ impl Host {
                         workspace,
                         program,
                     )
-                    .map(drop)
+                    .map(drop);
             }
             EditorSession { id, session } => {
                 let Ok((index, pane)) = s.locate(id) else {
@@ -941,15 +1144,57 @@ impl Host {
                     return Ok(());
                 }
             }
-            Directory { id, cwd } => {
-                if !self.sessions.contains_key(&id)
+            Directory {
+                id,
+                cwd,
+                remote_only,
+            } => {
+                if !self.sessions.contains_key(&id) {
+                    return Ok(());
+                }
+                // Remote OSC 7 paths must never become local file or Git roots.
+                if let Some(connection) = s.ssh.get_mut(&id) {
+                    if matches!(connection, ssh::Connection::Options {cwd: Some(current), ..} if Some(current.as_str()) == cwd.to_str())
+                        || connection.set_directory(cwd).is_err()
+                    {
+                        return Ok(());
+                    }
+                } else if remote_only
                     || desktop::check_dir(&cwd).is_err()
                     || !s.directory(id, cwd)?
                 {
                     return Ok(());
                 }
             }
-            Surface { pane, kind, value } => s.surface(pane, &kind, value)?,
+            Surface {
+                pane,
+                kind,
+                value,
+                cwd,
+            } => s.surface(pane, &kind, value, cwd)?,
+            ResumeSession {
+                pane,
+                provider,
+                session,
+                cwd,
+                yolo,
+                split,
+            } => {
+                let (program, args) = history::resume(&provider, &session, yolo)?;
+                return self
+                    .open(
+                        OpenSpec {
+                            pane: Some(pane),
+                            cwd: Some(cwd),
+                            direction: split.then_some(SplitDirection::Vertical),
+                            args,
+                            ..Default::default()
+                        },
+                        None,
+                        Some(program),
+                    )
+                    .map(drop);
+            }
             Background { id } => s.background(id)?,
             BackgroundWorkspace { workspace } => {
                 // A workspace parks in place. Its own pane id marks a whole-group
@@ -1050,7 +1295,12 @@ impl Host {
                 }
             }
             Activate { id } => s.activate(id)?,
-            Close { id } => s.close(id),
+            Close { id, opener } => {
+                if let Some(source) = opener {
+                    browser::return_to_opener(s, id, source);
+                }
+                s.close(id)
+            }
             ClosePane { pane } => {
                 let i = s.pane(pane)?;
                 s.remove_pane(i, pane)
@@ -1139,6 +1389,31 @@ mod editor;
 mod tests;
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--session-history")) {
+        return history::run(false);
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--session-lineage")) {
+        return history::run(true);
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ssh-history")) {
+        return ssh_history::run();
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--import-scrollback")) {
+        // One bounded VTE snapshot per line. This mode never starts a PTY.
+        let reader = io::stdin().lock();
+        let mut out = io::stdout().lock();
+        let max_line = flowmux_core::TERMINAL_SCROLLBACK_MAX_BYTES * 6 + 3;
+        for line in reader.take(64 * 1024 * 1024 + 1).lines() {
+            let line = line?;
+            ensure!(line.len() < max_line, "Oversized scrollback record");
+            let html: String = serde_json::from_str(&line)?;
+            let text =
+                flowmux_core::scrollback::import_vte_html(&html).map_err(anyhow::Error::msg)?;
+            serde_json::to_writer(&mut out, &text)?;
+            writeln!(out)?;
+        }
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-layout")) {
         let file = std::env::args_os()
             .nth(2)
@@ -1151,10 +1426,16 @@ fn main() -> Result<()> {
     }
     let (tx, rx) = mpsc::sync_channel(128);
     let mut sink = daemon::Sink::default();
+    #[cfg(unix)]
+    let mut ipc = None;
     if let Ok(endpoint) = std::env::var("FLOWMUX_DESKTOP_ENDPOINT") {
         #[cfg(windows)]
         windows::clear_handles()?;
-        daemon::start(endpoint, tx.clone())?;
+        let _handle = daemon::start(endpoint, tx.clone())?;
+        #[cfg(unix)]
+        {
+            ipc = Some(_handle);
+        }
         let Event::Attach(client) = rx.recv_timeout(std::time::Duration::from_secs(20))? else {
             anyhow::bail!("Desktop client unavailable")
         };
@@ -1174,6 +1455,8 @@ fn main() -> Result<()> {
         });
     }
     let mut host = Host {
+        #[cfg(unix)]
+        ipc,
         shell: None,
         state: Layout::default(),
         sessions: HashMap::new(),
@@ -1182,6 +1465,7 @@ fn main() -> Result<()> {
         detected: HashMap::new(),
         bindings: HashMap::new(),
         forks: HashMap::new(),
+        fork_writer: lineage::Writer::default(),
         team: Default::default(),
     };
     let saved = native::restore_agents::take();
@@ -1261,6 +1545,9 @@ fn main() -> Result<()> {
                 {
                     let mut changed = false;
                     for (id, pid) in host.state.pids.clone() {
+                        if host.state.ssh.contains_key(&id) {
+                            continue;
+                        }
                         if let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
                             if cwd.is_dir() {
                                 changed |= host.state.directory(id, cwd)?;
@@ -1272,8 +1559,14 @@ fn main() -> Result<()> {
                     }
                 }
             }
-            Event::Exited(id) => {
-                if host.sessions.remove(&id).is_some() {
+            Event::SshReady(id, pid) => {
+                if host.state.pids.get(&id) == Some(&pid) && !host.state.ssh_ready.contains(&id) {
+                    host.state.ssh_ready.push(id);
+                    host.publish()?
+                }
+            }
+            Event::Exited(id, pid) => {
+                if host.state.pids.get(&id) == Some(&pid) && host.sessions.remove(&id).is_some() {
                     if !host.state.ssh.contains_key(&id) {
                         host.state.close(id);
                     }
@@ -1296,6 +1589,8 @@ fn main() -> Result<()> {
                 let _ = reply.send(answer);
                 host.update_team(false)?;
             }
+            #[cfg(unix)]
+            Event::Hosted(request, result) => host.cli_reply(request, result)?,
             Event::CommandError(error) => host.out.json(&serde_json::json!({"error":error}))?,
             Event::Command(line) => {
                 if let Err(e) = serde_json::from_str(&line)

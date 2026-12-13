@@ -1,22 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { randomUUID } = require('node:crypto')
-const { PageDialogs } = require('./page-dialogs.cjs')
+const { PageDialogs, framePath } = require('./page-dialogs.cjs')
+const beforeUnload = require('./before-unload.cjs')
+const underlay = require('./page-underlay.cjs')
 const dialogPreload = require.resolve('./dialog-preload.cjs')
 const BrowserTask = require('./browser-task.cjs')
 const downloads = require('./downloads.cjs')
-const { app, WebContentsView, session, shell, screen } = require('electron')
+const { app, WebContentsView, session, shell, screen, webFrameMain } = require('electron')
 function http(input) {
   const url = new URL(input)
   if (!['http:', 'https:'].includes(url.protocol)) throw Error('Use an HTTP or HTTPS URL')
   return url.href
 }
-module.exports = function browsers(post, settings, send) {
+function popupAddress(url) {
+  if (url === 'about:blank' || url === '') return true
+  try {
+    const target = new URL(http(url))
+    return !target.username && !target.password
+  } catch {
+    return false
+  }
+}
+module.exports = function browsers(post, settings, send, desktop) {
   const tabs = new Map()
   const partitions = new Set()
   function remove(id) {
     const tab = tabs.get(id)
     if (!tab) return
     tabs.delete(id)
+    underlay.revoke(tab)
     clearTimeout(tab.pending)
     clearTimeout(tab.titleTimer)
     tab.control.revision++
@@ -44,12 +56,7 @@ module.exports = function browsers(post, settings, send) {
       if (!tab.view.getVisible() || tab.covered || !(tab.gesture > performance.now()))
         return { action: 'deny' }
       tab.gesture = 0
-      try {
-        const target = new URL(http(url))
-        if (target.username || target.password) return { action: 'deny' }
-      } catch {
-        return { action: 'deny' }
-      }
+      if (!popupAddress(url)) return { action: 'deny' }
       return {
         action: 'allow',
         outlivesOpener: true,
@@ -64,7 +71,11 @@ module.exports = function browsers(post, settings, send) {
         },
         createWindow(options) {
           const child = randomUUID()
-          const contents = call(null, { id: child }, options)
+          const contents = call(
+            null,
+            { id: child },
+            { ...options, openerId: id, blankPopup: !url || url === 'about:blank' },
+          )
           tab.control.record('popup', tab.generation, child)
           send({ op: 'browserPopup', source: id, id: child })
           return contents
@@ -76,14 +87,29 @@ module.exports = function browsers(post, settings, send) {
     const { id } = q
     let tab = tabs.get(id)
     if (q.action === 'cover') {
-      // A native child view sits above DOM dialogs. Keep a single still frame
-      // in the owning renderer only for the lifetime of the overlay.
-      if (!tab || tab.parent !== win || !tab.view.getVisible()) return
+      if (!tab || tab.parent !== win || (!tab.covered && !tab.view.getVisible())) return
+      tab.covered = true
+      if (q.deferStream) {
+        underlay.revoke(tab)
+        tab.view.setVisible(false)
+        return
+      }
+      const scale = screen.getDisplayMatching(win.getBounds()).scaleFactor
+      const stream = underlay.start(tab, desktop, scale)
+      if (stream) {
+        tab.view.setVisible(false)
+        return stream
+      }
+    }
+    if (q.action === 'cover' || q.action === 'coverStill') {
+      // A blocking page prompt or unavailable tab stream can still supply
+      // a single bounded compositor image.
+      if (!tab?.covered || tab.parent !== win) return
+      underlay.revoke(tab)
       const { view } = tab
       const { width, height } = view.getBounds()
       const scale = screen.getDisplayMatching(win.getBounds()).scaleFactor
       if (width * height * scale ** 2 > 9000000) return view.setVisible(false)
-      tab.covered = true
       if (tab.capture) return tab.capture
 
       const wc = view.webContents
@@ -136,6 +162,7 @@ module.exports = function browsers(post, settings, send) {
     }
     if (q.action === 'hide') {
       if (tab && tab.parent === win) {
+        underlay.revoke(tab)
         tab.covered = false
         tab.view.setVisible(false)
       }
@@ -147,7 +174,7 @@ module.exports = function browsers(post, settings, send) {
       const ses = session.fromPartition(partition)
       if (!partitions.has(partition)) {
         partitions.add(partition)
-        ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false))
+        ses.setPermissionRequestHandler(underlay.permission)
         ses.setPermissionCheckHandler(() => false)
         ses.on('will-download', (event, item, source) => {
           // Keep Save As unless a directory was set on this tab. Only the initiating tab owns
@@ -178,9 +205,15 @@ module.exports = function browsers(post, settings, send) {
         },
       })
       const wc = view.webContents
-      if (child) view.setVisible(false)
+      // Do not retain the createWindow options or a form POST in event listeners.
+      const popup = Boolean(child)
+      if (popup) view.setVisible(false)
       for (const event of ['will-navigate', 'will-redirect'])
         wc.on(event, (ev, url) => {
+          if (popup) {
+            if (!popupAddress(url)) ev.preventDefault()
+            return
+          }
           try {
             http(url)
           } catch {
@@ -189,6 +222,7 @@ module.exports = function browsers(post, settings, send) {
         })
       tab = {
         view,
+        popup,
         parent: null,
         zoom: 100,
         generation: 0,
@@ -249,6 +283,12 @@ module.exports = function browsers(post, settings, send) {
         post({ browser: id, matches: 0, ordinal: 0, zoom: tab.zoom })
       })
       tabs.set(id, tab)
+      beforeUnload.watch(tab, id, post)
+      wc.on('did-frame-navigate', (_event, _url, _status, _text, main, pid, routingId) => {
+        if (main || wc.isDestroyed()) return
+        const path = framePath(wc.mainFrame, webFrameMain.fromId(pid, routingId))
+        if (path) wc.send('browser:frame-committed', path)
+      })
       tab.dialogs = new PageDialogs(wc, (dialog) => {
         if (tabs.get(id) !== tab) return
         if (dialog) tab.control.record('dialog', tab.generation)
@@ -272,6 +312,9 @@ module.exports = function browsers(post, settings, send) {
         post({
           browser: id,
           url: wc.getURL(),
+          // A script-created blank document is a live page with an opener.
+          // The Flowmux placeholder belongs only to user-created empty tabs.
+          popupDocument: popup,
           title: wc.getTitle(),
           back: wc.navigationHistory.canGoBack(),
           forward: wc.navigationHistory.canGoForward(),
@@ -293,7 +336,9 @@ module.exports = function browsers(post, settings, send) {
       })
       wc.on('focus', () => post({ focusSurface: id }))
       if (child) {
+        const opener = child.openerId
         tab.started = true
+        tab.blankPopup = child.blankPopup
         tab.refresh = changed
         wc.on('did-start-loading', () => {
           tab.loaded = false
@@ -303,7 +348,9 @@ module.exports = function browsers(post, settings, send) {
         })
         tab.pending = setTimeout(() => remove(id), 10000)
         wc.once('destroyed', () => {
-          if (tabs.has(id)) send({ op: 'close', id })
+          if (tabs.get(id) !== tab) return
+          tab.popupClosed = true
+          send({ op: 'close', id, opener })
         })
         return wc
       }
@@ -335,6 +382,7 @@ module.exports = function browsers(post, settings, send) {
     }
     if (q.action === 'bounds') {
       if (!win || win.isDestroyed()) return
+      underlay.revoke(tab)
       tab.covered = false
       if (tab.parent !== win) {
         if (tab.parent && !tab.parent.isDestroyed()) tab.parent.contentView.removeChildView(view)
@@ -391,7 +439,11 @@ module.exports = function browsers(post, settings, send) {
       }
       return
     }
-    if (q.action === 'navigate') return wc.loadURL(http(q.url))
+    if (q.action === 'navigate')
+      return wc.loadURL(http(q.url)).catch((error) => {
+        // A cancelled or superseded navigation keeps the current view.
+        if (error.code !== 'ERR_ABORTED') throw error
+      })
     if (q.action === 'reload') wc.reload()
     if (q.action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
     if (q.action === 'forward' && wc.navigationHistory.canGoForward())
@@ -399,6 +451,15 @@ module.exports = function browsers(post, settings, send) {
   }
   return {
     call,
+    remove,
+    checkClose(id, confirmed) {
+      return beforeUnload.check(tabs.get(id), confirmed)
+    },
+    resumePreview(id, url) {
+      const tab = tabs.get(id)
+      if (tab?.started && !tab.view.webContents.isDestroyed())
+        tab.view.webContents.loadURL(http(url)).catch(() => {})
+    },
     has: (id) => tabs.has(id),
     remote(id, query, valid, options, compile) {
       return require('./automation.cjs').remote({

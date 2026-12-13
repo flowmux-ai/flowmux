@@ -17,6 +17,8 @@ body{background:#fafafa;color:#20232a;font:16px system-ui;padding:26px}button,se
 <button>Save</button><p id=status>Draft</p>
 <a href="/help">Documentation</a>
 <audio aria-label="Audio" controls></audio><p><input type=password aria-label=Secret value="hidden-password"></p><div id=host></div><footer style="margin-top:740px">End of project</footer></main>
+<div aria-disabled="true" style="opacity:0"><div id="nested" contenteditable="true" aria-checked="false"></div></div>
+<div id="tiny" style="width:0;height:10px"></div>
 <script>
 window.__flowmuxRefs='page-owned'
 document.querySelector('#host').attachShadow({mode:'open'}).innerHTML='<button>Shadow</button>'
@@ -27,8 +29,27 @@ document.querySelector('button').onclick=e=>{
 }
 </script></body></html>`
 module.exports = async ({ win, state, connection, js, count, capture, context }) => {
-  let pendingPage
+  let pendingPage, stalledScript
   const server = http.createServer((req, res) => {
+    if (req.url === '/frame-script.js') {
+      stalledScript = res
+      return
+    }
+    if (req.url === '/frame-loading') {
+      res.writeHead(200, { 'Content-Type': 'text/html;charset=utf-8' })
+      return res.end(
+        '<!doctype html><label>작업 이름 <input value="초안"></label><script src="/frame-script.js"></script>',
+      )
+    }
+    if (req.url === '/post-report') {
+      let body = ''
+      req.on('data', (data) => (body += data))
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'text/html;charset=utf-8' })
+        res.end(html(req.method === 'POST' && body === 'period=August' ? 'August' : 'Invalid'))
+      })
+      return
+    }
     if (req.url === '/pending?value=1') {
       pendingPage = res
       return
@@ -87,8 +108,37 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
         }),
         /Run inside a Flowmux terminal/,
       )
+    if (process.env.FLOWMUX_TEST_RETURN)
+      return await require('./popup-return.cjs')({ win, js, count, capture, context, base, open, cmd, p })
+    if (process.env.FLOWMUX_TEST_COMPOSITE)
+      return await require('./composite-ui.cjs')({
+        win,
+        js,
+        count,
+        capture,
+        base,
+        context,
+        cmd,
+        pane: a.pane,
+      })
     if (process.env.FLOWMUX_TEST_DIALOG)
-      return await require('./dialog-ui.cjs')({ win, js, count, capture, base, open, cmd, p })
+      return await require('./dialog-ui.cjs')({
+        win,
+        js,
+        count,
+        capture,
+        base,
+        open,
+        cmd,
+        p,
+        releaseScript: () => {
+          assert.ok(stalledScript)
+          stalledScript.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
+          stalledScript.end(
+            "document.querySelector('input').value=prompt('작업 이름 변경','초안') || '초안'",
+          )
+        },
+      })
     const snap = JSON.parse(
       await cmd(
         'snapshot',
@@ -146,6 +196,25 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     )
     await assert.rejects(cmd('form', p, JSON.stringify([fields[0], fields[0]])), /unique/)
     const condition = (c) => cmd('wait', p, '--condition', JSON.stringify(c), '--timeout-ms', '500')
+    const stateOf = (target, state) => condition({ Element: { target, expect: { State: state } } })
+    assert.equal(await stateOf(save, 'unchecked'), 'false')
+    assert.equal(await stateOf(box, 'editable'), 'false')
+    assert.equal(await stateOf(field, 'editable'), 'true')
+    assert.equal(
+      await condition({ ElementState: { selector: 'button', state: 'unchecked' } }),
+      'false',
+    )
+    assert.equal(
+      await condition({ ElementState: { selector: '#missing', state: 'hidden' } }),
+      'true',
+    )
+    for (const [selector, state] of [
+      ['#nested', 'disabled'],
+      ['#nested', 'unchecked'],
+      ['#nested', 'hidden'],
+      ['#tiny', 'hidden'],
+    ])
+      assert.equal(await condition({ ElementState: { selector, state } }), 'true')
     assert.equal(
       await condition({ Element: { target: box, expect: { State: 'checked' } } }),
       'true',
@@ -207,11 +276,11 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     if (process.env.FLOWMUX_CAPTURE) {
       await context('.screen')
       await count('dialog.menu', 1)
-      await count('.page-still', 1)
+      await count('.page-underlay', 1)
       await capture('browser-cli')
       await js("document.querySelector('dialog.menu').dispatchEvent(new Event('cancel'))")
       await count('dialog', 0)
-      await count('.page-still', 0)
+      await count('.page-underlay', 0)
     }
     const status = async () => JSON.parse(await cmd('control', p, 'status'))
     const task = JSON.parse(await cmd('control', p, 'start'))
@@ -292,11 +361,11 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
       assert.equal(view.getBounds().height, Math.round(page))
       await context('.screen')
       await count('dialog.menu', 1)
-      await count('.page-still', 1)
+      await count('.page-underlay', 1)
       await capture('browser-task')
       await js("document.querySelector('dialog.menu').dispatchEvent(new Event('cancel'))")
       await count('dialog', 0)
-      await count('.page-still', 0)
+      await count('.page-underlay', 0)
     }
     await clickTask('.pane:has(.web-pane) [aria-label="Maximize pane"]')
     await count('.zoom-badge', 1)
@@ -316,11 +385,11 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     if (process.env.FLOWMUX_CAPTURE) {
       await context('.tab.is-active')
       await count('dialog.menu', 1)
-      await count('.page-still', 1)
+      await count('.page-underlay', 1)
       await capture('browser-task-wide')
       await js("document.querySelector('dialog.menu').dispatchEvent(new Event('cancel'))")
       await count('dialog', 0)
-      await count('.page-still', 0)
+      await count('.page-underlay', 0)
     }
     await clickTask('.pane:has(.web-pane) [aria-label="Restore pane"]')
     await count('.zoom-badge', 0)
@@ -439,7 +508,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     await count('.download-row', 2)
     await count('.download-file[title="report (2).txt"]:disabled', 1)
     await count('.download-file[title="report (1).txt"]:not(:disabled)', 1)
-    await count('.page-still', 1)
+    await count('.page-underlay', 1)
     await capture('browser-download')
     await download('cancel', '2')
     await awaitDownload(2, (row) => row.state === 'cancelled')
@@ -448,7 +517,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     assert.match(await js("document.querySelector('.download-list').innerText"), /Cancelled/)
     await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
     await count('dialog', 0)
-    await count('.page-still', 0)
+    await count('.page-underlay', 0)
     await clickTask('.pane:has(.web-pane) [aria-label="Restore pane"]')
     await count('.zoom-badge', 0)
     if (await js("!!document.querySelector('.browser-detail')"))
@@ -585,7 +654,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     assert.equal(await js('document.title'), 'flowmux - Project Report')
     await context('.pane:has(.web-pane) .tab.is-active')
     await count('dialog.menu', 1)
-    await count('.page-still', 1)
+    await count('.page-underlay', 1)
     assert.deepEqual(
       await js(
         "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]'), el=>el.textContent.trim())",
@@ -603,9 +672,18 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
       ipcMain.on('desktop:copy', inspect)
       await js("document.querySelector('dialog.menu [role=menuitem]').click()")
       await count('dialog', 0)
-      await count('.page-still', 0)
+      await count('.page-underlay', 0)
       await count('[role=alert]', 1)
       assert.deepEqual(copied, [url])
+      await context('.workspace.active')
+      await count('dialog.menu', 1)
+      await js(
+        "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]')).find(b=>b.innerText==='Copy path').click()",
+      )
+      await count('dialog', 0)
+      await count('.page-underlay', 0)
+      assert.deepEqual(copied, [url, url])
+      console.log('Workspace Copy path matched the current browser URL')
     } finally {
       ipcMain.off('desktop:copy', inspect)
       for (const listener of copy) ipcMain.on('desktop:copy', listener)
@@ -624,6 +702,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     await count('.tab', 2)
     assert.equal(await cmd('url', p), base + '/b')
     assert.equal(await popupReady(event.sequence - 1), 'false')
+    await checkBlankPopup({ win, parent, findPopup, cmd, p, base, count, js, capture, context })
     const stop = await batch([['click', await findPopup()], ['title']])
     assert.equal(stop.stopped?.reason, 'popup_created', JSON.stringify(stop))
     assert.equal(stop.steps[1].status, 'not_run')
@@ -662,4 +741,142 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     server.closeAllConnections()
     server.close()
   }
+}
+
+// A site may open a blank reference in a trusted click, populate the document
+// itself and only later redirect it to the final report.
+async function checkBlankPopup({
+  win,
+  parent,
+  findPopup,
+  cmd,
+  p,
+  base,
+  count,
+  js,
+  capture,
+  context,
+}) {
+  const change = (body) =>
+    parent.executeJavaScript(
+      "document.querySelector('main button').onclick=()=>{" + body + '};true',
+    )
+  assert.equal(await parent.executeJavaScript("window.open('about:blank')===null"), true)
+  for (const target of [
+    'about:settings',
+    'data:text/plain,not-a-report',
+    'http://user:pass@127.0.0.1/',
+  ]) {
+    await change('window.blocked=window.open(' + JSON.stringify(target) + ')===null')
+    await cmd('click', p, await findPopup())
+    assert.equal(await parent.executeJavaScript('window.blocked'), true, target)
+    await count('.tab', 2)
+  }
+  await change(
+    "window.report=window.open();window.duplicateBlocked=window.open('/duplicate')===null;" +
+      "if(report){report.document.write('<!doctype html><title>Monthly report</title><style>body{font:16px system-ui;margin:32px;color:#293752}h1{font-size:24px}</style><h1>Monthly report</h1><p>Prepared in the original tab</p>');report.document.close()}",
+  )
+  const receipt = JSON.parse(
+    await cmd(
+      'click',
+      p,
+      await findPopup(),
+      '--receipt',
+      '--expect',
+      JSON.stringify({ PopupReady: { url: 'about:blank' } }),
+      '--outcome-timeout-ms',
+      '2500',
+    ),
+  )
+  assert.equal(receipt.status, 'outcome_confirmed', JSON.stringify(receipt))
+  const id = receipt.events.find((e) => e.kind === 'popup')?.identifier
+  assert.ok(id)
+  await count('.tab', 3)
+  await count('.blank-page', 0)
+  await count('.tab.is-active [role=tab][title="Monthly report"]', 1)
+  assert.equal(await parent.executeJavaScript('duplicateBlocked'), true)
+  const page = win.contentView.children.find(
+    (v) => v.getVisible() && v.webContents?.getTitle() === 'Monthly report',
+  )
+  assert.ok(page, 'The child document must be visible, without a Flowmux placeholder')
+  const wc = page.webContents
+  assert.equal(
+    await wc.executeJavaScript("typeof require+'/'+typeof process+'/'+typeof window.flowmux"),
+    'undefined/undefined/undefined',
+  )
+  assert.equal(
+    await wc.executeJavaScript(
+      "window.opener.postMessage('blank-ready', '*');document.querySelector('h1').textContent",
+    ),
+    'Monthly report',
+  )
+  assert.equal(await cmd('url', p), 'about:blank')
+  assert.equal(await js("document.querySelector('input[aria-label=Address]').value"), '')
+  // The native child is not included in the shell's capturePage. Check the
+  // actual compositor pixels under a tab menu as well as the page's own DOM.
+  wc.setBackgroundThrottling(false)
+  wc.invalidate()
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  await context('.pane:has(.web-pane) .tab.is-active')
+  await count('dialog.menu', 1)
+  await count('.page-underlay', 1)
+  assert.equal(
+    await js(`(()=>{
+    const src=document.querySelector('.page-underlay')
+    const canvas=document.createElement('canvas')
+    canvas.width=src.videoWidth||src.width
+    canvas.height=src.videoHeight||src.height
+    canvas.getContext('2d').drawImage(src,0,0)
+    const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,Math.min(canvas.height,160)).data
+    return pixels.some((p,i)=>i%4===0&&p>240)&&pixels.some((p,i)=>i%4===0&&p<95)
+  })()`),
+    true,
+  )
+  await capture('browser-blank-popup')
+  await js("document.querySelector('dialog.menu').dispatchEvent(new Event('cancel'))")
+  await count('dialog', 0)
+  await count('.page-underlay', 0)
+  assert.ok(page.getVisible())
+  assert.equal(await parent.executeJavaScript('window.reply'), 'blank-ready')
+  await parent.executeJavaScript("report.location.href='/popup';true")
+  assert.equal(await cmd('wait', p, '--url', '/popup'), 'true')
+  await count('.tab.is-active [role=tab][title="Project Report"]', 1)
+  assert.equal(wc.getURL(), base + '/popup')
+  assert.equal(JSON.parse(await cmd('snapshot', p, '--compact')).page.surface_id, id)
+  await wc.executeJavaScript('setTimeout(()=>window.close(),10);true')
+  await count('.tab', 2)
+  assert.equal(await cmd('url', p), base + '/b')
+  assert.ok(wc.isDestroyed())
+  assert.equal(await parent.executeJavaScript('window.report.closed'), true)
+  await change("window.report=window.open('about:blank','deferred-report')")
+  await cmd('click', p, await findPopup())
+  await count('.tab', 3)
+  await count('.blank-page', 0)
+  const deferred = win.contentView.children.find(
+    (v) =>
+      v.getVisible() &&
+      v.webContents !== parent &&
+      (!v.webContents.getURL() || v.webContents.getURL() === 'about:blank'),
+  )
+  assert.ok(deferred)
+  await parent.executeJavaScript(`{
+    const form=document.createElement('form')
+    form.method='POST'
+    form.action='/post-report'
+    form.target='deferred-report'
+    form.innerHTML='<input name="period" value="August">'
+    document.body.appendChild(form)
+    form.submit()
+    true
+  }`)
+  await count('.tab.is-active [role=tab][title="Project August"]', 1)
+  assert.equal(deferred.webContents.getURL(), base + '/post-report')
+  await count('.tab', 3)
+  await parent.executeJavaScript('report.close();true')
+  await count('.tab', 2)
+  assert.equal(await cmd('url', p), base + '/b')
+  await change("window.report=window.open('/popup','report-window')")
+  console.log(
+    'Blank popup, opener, sandbox, document write, menu pixels, one gesture, delayed POST and cleanup passed',
+  )
 }

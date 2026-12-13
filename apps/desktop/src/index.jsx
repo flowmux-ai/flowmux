@@ -17,6 +17,7 @@ import { Tree, leaves, activeTab, activate } from './panes'
 import {
   syncSessions,
   terminalRequest,
+  visibleCodexSession,
   receive,
   focusTerminal,
   getSession,
@@ -27,9 +28,11 @@ import { Inbox } from './notifications'
 import { SessionFlow } from './flow'
 import { Office } from './office'
 import { Agents, presence } from './agents'
+import { Destination, destinations } from './handoff'
 import Sidebar from './sidebar'
 import { Bookmarks, Downloads, browserUrl } from './surfaces'
 import { Popup } from './popups'
+import { SshBar, SshPorts } from './ssh'
 import { Tool, Icon, KeyHints } from './icons'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
@@ -67,10 +70,7 @@ const closeAll = (count) => ({
   destructive: true,
   accept: () => send({ op: 'quit', history: snapshot() }),
 })
-const fileItems = (t) => [
-  ['Show in folder', () => send({ op: 'reveal', id: t.id })],
-  ['Copy path', () => copy(t.kind.cwd)],
-]
+const statusHint = 'Run /status in this Codex tab, then copy the session ID again.'
 function focusDirection(document, w, p, direction) {
   const rect = (id) => document.querySelector('[data-pane="' + id + '"]')?.getBoundingClientRect()
   const here = rect(p.id)
@@ -96,12 +96,14 @@ function focusDirection(document, w, p, direction) {
 }
 function Desktop() {
   const [options, setOptions] = useState({})
+  const [release, setRelease] = useState({})
   const [layout, setLayout] = useState(null)
   const [pageDialogs, setPageDialogs] = useState({})
   const [suspended, suspend] = useState(false)
   const [request, setRequest] = useState(null)
   const [signals, setSignals] = useState({})
   const [teamTasks, setTeamTasks] = useState({ agents: {}, jobs: [] })
+  const [hosted, setHosted] = useState([])
   const [bar, setBar] = useState(() => localStorage.getItem('agentBar') === 'true')
   const [notices, setNotices] = useState([])
   const [error, setError] = useState('')
@@ -135,6 +137,10 @@ function Desktop() {
           if (s.surface) viewEvent({ chat: s.surface, sessionId: s.sessionId })
         return
       }
+      if (event.release) {
+        setRelease(event.release)
+        return
+      }
       if (event.settings) {
         setOptions(event.settings)
         configure(event.settings)
@@ -142,6 +148,13 @@ function Desktop() {
           setBar(event.settings.agent_bar_mode)
         return
       }
+      if (event.sshPortsChanged) {
+        window.dispatchEvent(
+          new CustomEvent('ssh-ports-changed', { detail: event.sshPortsChanged }),
+        )
+        return
+      }
+      if (event.hosted) return setHosted(event.hosted)
       if (event.teamTasks) return setTeamTasks(event.teamTasks)
       if (event.focusSurface) {
         send({ op: 'activate', id: event.focusSurface })
@@ -249,12 +262,14 @@ function Desktop() {
       <KeyHints.Provider value={labels}>
         <App
           options={options}
+          release={release}
           layout={view}
           pageDialogs={pageDialogs}
           suspended={suspended}
           views={views}
           total={layout.spaces.length}
           signals={signals}
+          hosted={hosted}
           teamTasks={teamTasks}
           bar={bar}
           setBar={setBar}
@@ -270,12 +285,14 @@ function Desktop() {
 }
 function App({
   pageDialogs,
+  release,
   options,
   layout,
   views,
   suspended,
   total,
   signals,
+  hosted,
   teamTasks,
   bar,
   setBar,
@@ -289,11 +306,14 @@ function App({
   const newWorkspace = () => createWorkspace(key)
   const launch = (params) => launchWorkspace(key, params)
   const [panels, setPanels] = useState([])
+  const flow = React.useRef(null)
   const toggle = (name) =>
-    setPanels((old) => (old.includes(name) ? old.filter((x) => x !== name) : [...old, name]))
+    name === 'Session Flow'
+      ? flow.current?.toggle()
+      : setPanels((old) => (old.includes(name) ? old.filter((x) => x !== name) : [...old, name]))
   const ask = (title, value, accept) => setPopup({ kind: 'edit', title, value, accept })
-  const confirm = (title, body, accept) =>
-    setPopup({ kind: 'alert', title, body, accept, action: 'Remove', destructive: true })
+  const confirm = (title, body, accept, action = 'Remove') =>
+    setPopup({ kind: 'alert', title, body, accept, action, destructive: true })
   const show = (name) =>
     setPopup({ kind: name === 'AgentOffice' ? 'office' : 'feature', title: name })
   const newAgent = () =>
@@ -302,8 +322,7 @@ function App({
       title: 'New Agent',
       open: (program) => launch({ program, cwd: tab?.kind.cwd }),
     })
-  const ssh = () =>
-    ask('New SSH Workspace', '', (host) => launch({ program: 'ssh:' + host.trim() }))
+  const ssh = () => setPopup({ kind: 'ssh', title: 'New SSH Workspace', accept: launch })
   const newTeam = () => launch({ team: true, cwd: tab?.kind.cwd })
   const creationItems = [
     ['New workspace', newWorkspace],
@@ -322,7 +341,9 @@ function App({
           .toString(16)
           .padStart(2, '0'),
     )
-    root.style.setProperty('--term-bg', terminalPalette(options).background)
+    const colors = terminalPalette(options)
+    root.style.setProperty('--term-bg', colors.background)
+    root.style.setProperty('--term-fg', colors.foreground)
     root.style.setProperty(
       '--map-width',
       (options.terminal_minimap_enabled === false ? 0 : (options.terminal_minimap_width ?? 40)) +
@@ -332,10 +353,13 @@ function App({
   }, [options, document])
   const [overlay, setPopup] = useState(null)
   const menuFocus = React.useRef(null)
-  const [toast, setToast] = useState('')
+  const [toast, showToast] = useState(null)
+  const setToast = (message) => showToast({ message, duration: 2400 })
+  const clipboardToast = (message) =>
+    showToast({ message, duration: message === statusHint ? 5000 : 1400, clipboard: true })
   useEffect(() => {
     if (!toast) return
-    const timer = setTimeout(() => setToast(''), 2400)
+    const timer = setTimeout(() => showToast(null), toast.duration)
     return () => clearTimeout(timer)
   }, [toast])
   const [zoom, setZoom] = useState(null)
@@ -390,13 +414,51 @@ function App({
   }, [p?.id])
   const workspaceTabs = (spaces) =>
     spaces.flatMap((x) => leaves(x.root).flatMap((p) => p.content.surfaces))
-  const protectEditors =
-    (tabs, close, pending) =>
+  const protectTabs =
+    (tabs, close, pending, checked) =>
     async (choice = 'check') => {
       try {
+        const browsers = tabs.filter((t) => t.kind.type === 'browser')
+        const review = async (t, confirmed) => {
+          const result = await window.flowmux.service({
+            op: 'checkBrowserClose',
+            id: t.id,
+            confirmed,
+          })
+          if (result.problem) throw Error(result.problem)
+          return result
+        }
+        const verify = () => Promise.all(browsers.map((t, i) => review(t, checked[i].key)))
+        if (browsers.length && !checked) {
+          checked = await Promise.all(browsers.map((t) => review(t)))
+          if (pending && pending !== externalClose.current) return
+          const sites = checked.map((row) => row.site).filter(Boolean)
+          if (sites.length) {
+            const hosts = [...new Set(sites)]
+            return setPopup({
+              kind: 'alert',
+              title: sites.length === 1 ? 'Leave site?' : 'Leave ' + sites.length + ' tabs?',
+              body:
+                'Changes you made on ' +
+                hosts.slice(0, 8).join(', ') +
+                (hosts.length > 8 ? ' and ' + (hosts.length - 8) + ' more sites' : '') +
+                ' may not be saved.',
+              action: 'Leave',
+              destructive: true,
+              pending,
+              accept: protectTabs(tabs, close, pending, checked),
+            })
+          }
+        }
+        if (checked && choice !== 'check') await verify()
+        if (pending && pending !== externalClose.current) return
         const files = await finishEditors(tabs, choice)
         if (pending && pending !== externalClose.current) return
-        if (!files.length) return close()
+        if (!files.length) {
+          if (checked) await verify()
+          if (!pending || pending === externalClose.current) return close()
+          return
+        }
         const body =
           files.length === 1
             ? '“' + files[0] + '” has unsaved changes.'
@@ -414,8 +476,8 @@ function App({
           primary: true,
           action: 'Save',
           pending,
-          accept: () => protectEditors(tabs, close, pending)('save'),
-          discard: () => protectEditors(tabs, close, pending)('discard'),
+          accept: () => protectTabs(tabs, close, pending, checked)('save'),
+          discard: () => protectTabs(tabs, close, pending, checked)('discard'),
         })
       } catch (e) {
         pending?.finish(e.message)
@@ -444,7 +506,7 @@ function App({
         },
       }
       externalClose.current = pending
-      const proceed = () => protectEditors(tabs, () => pending.finish(), pending)()
+      const proceed = () => protectTabs(tabs, () => pending.finish(), pending)()
       const busy = tabs.find(
         (t) =>
           t.kind.type === 'chat' &&
@@ -487,14 +549,14 @@ function App({
     if (!key) {
       const model = closeAll(total)
       const tabs = workspaceTabs([...new Set(views.flatMap((v) => [...v.spaces, ...v.background]))])
-      model.accept = protectEditors(tabs, model.accept)
+      model.accept = protectTabs(tabs, model.accept)
       return setPopup(model)
     }
     if (spaces.length === 1) return closeWorkspace(w)
     setPopup({
       ...closeAll(spaces.length),
       keep: () => spaces.forEach((x) => send({ op: 'backgroundWorkspace', workspace: x.id })),
-      accept: protectEditors(workspaceTabs(spaces), () =>
+      accept: protectTabs(workspaceTabs(spaces), () =>
         spaces.forEach((x) => send({ op: 'closeWorkspace', workspace: x.id })),
       ),
     })
@@ -534,6 +596,7 @@ function App({
       pending &&
       tab?.kind.type === 'chat' &&
       tab.kind.agent === pending.provider &&
+      (!pending.cwd || pending.cwd === tab.kind.cwd) &&
       !pending.known.has(tab.id)
     ) {
       viewEvent({
@@ -564,9 +627,14 @@ function App({
     e.preventDefault()
     const r = e.currentTarget.getBoundingClientRect(),
       atPointer = e.type === 'contextmenu'
+    const surface = ['workspace', 'tab', 'screen', 'transcript'].find((name) =>
+      e.currentTarget.classList.contains(name),
+    )
     setPopup({
       kind,
       browser,
+      surface,
+      fromPointer: atPointer && e.button === 2,
       previousFocus: kind === 'menu' ? document.activeElement : null,
       above: atPointer ? 0 : r.top - 3,
       x: atPointer ? e.clientX : r.left,
@@ -592,7 +660,7 @@ function App({
           .find(Boolean) || ''),
       action: 'Close',
       destructive: true,
-      accept: protectEditors(sessions, () => send({ op: 'closeWorkspace', workspace: x.id })),
+      accept: protectTabs(sessions, () => send({ op: 'closeWorkspace', workspace: x.id })),
     })
   }
   const closePane = (node) => {
@@ -610,7 +678,7 @@ function App({
         (parkable ? ' Choose Keep running to reopen tabs from Agents.' : ''),
       destructive: true,
       action: 'Close',
-      accept: protectEditors(node.content.surfaces, () => send({ op: 'closePane', pane: node.id })),
+      accept: protectTabs(node.content.surfaces, () => send({ op: 'closePane', pane: node.id })),
     })
   }
   const closeTab = (node, t) => {
@@ -618,8 +686,7 @@ function App({
     const chat = t.kind.type === 'chat'
     const canKeep = chat || t.kind.type === 'terminal'
     if (last && panes.length === 1) return closeWorkspace(w)
-    if (t.kind.type === 'editor')
-      return protectEditors([t], () => send({ op: 'close', id: t.id }))()
+    if (t.kind.type === 'editor') return protectTabs([t], () => send({ op: 'close', id: t.id }))()
     setPopup({
       kind: 'alert',
       title: chat ? 'Close chat tab?' : 'Close tab?',
@@ -635,7 +702,7 @@ function App({
         (canKeep ? ' Choose Keep running to reopen it from Agents.' : ''),
       action: 'Close',
       destructive: true,
-      accept: () => send({ op: 'close', id: t.id }),
+      accept: protectTabs([t], () => send({ op: 'close', id: t.id })),
     })
   }
   const renameWorkspace = (x) =>
@@ -653,8 +720,28 @@ function App({
       value: t.title,
       accept: (title) => send({ op: 'rename', id: t.id, title }),
     })
+  const copied = (kind, value) => {
+    if (!value) return clipboardToast('Nothing to copy')
+    copy(value)
+    clipboardToast('Copied ' + kind + ': ' + value)
+  }
+  const copyLocation = (t, workspace) => {
+    const remote = layout.ssh?.[t.id]
+    const browser = t.kind.type === 'browser'
+    const value = browser ? browserUrl(t) : remote ? remote.cwd : t.kind.cwd
+    if (!value && workspace)
+      return copied('location', workspace.ssh?.host || workspace.ssh || workspace.cwd)
+    copied(browser ? 'URL' : remote ? 'remote path' : 'path', value)
+  }
+  const fileItems = (t, workspace) => [
+    ['Show in folder', () => send({ op: 'reveal', id: t.id })],
+    ['Copy path', () => copyLocation(t, workspace)],
+  ]
   const workspaceMenu = (e, x) => {
-    const first = activeTab(leaves(x.root).find((p) => p.id === x.focus))
+    if (e.target.closest('.tool, input, [contenteditable=true]')) return
+    const nodes = leaves(x.root)
+    const first = activeTab((x.id === current && nodes.find((p) => p.id === x.focus)) || nodes[0])
+    const files = fileItems(first, x)
     menu(e, [
       ...creationItems,
       ['Change tab name', () => renameWorkspace(x), 'separator'],
@@ -671,16 +758,44 @@ function App({
       ],
       ['Close tab', () => closeWorkspace(x), 'separator'],
       ['Close all tabs', confirmWindow],
-      [...fileItems(first)[0], 'separator'],
-      fileItems(first)[1],
+      [...files[0], 'separator'],
+      files[1],
     ])
   }
   const copySession = (t) => {
     // A tab's layout UUID is never the native agent session ID.
     const agent = signals[t.id]
-    if (thread(t.id)?.sessionId) copy(thread(t.id).sessionId)
-    else if (agent?.sessionId) copy(agent.sessionId)
-    else setToast(agent ? 'Session ID unavailable' : 'No agent')
+    const chat = t.kind.type === 'chat'
+    const session = chat ? thread(t.id)?.sessionId : agent?.sessionId
+    if (session?.trim()) return copied('session ID', session)
+    if (!chat && agent?.name?.toLowerCase() === 'codex') {
+      const id = visibleCodexSession(t.id, document)
+      if (!id) return clipboardToast(statusHint)
+      return setPopup({
+        kind: 'alert',
+        title: 'Copy session ID from /status?',
+        body:
+          id +
+          '\n\nThis ID is visible in this tab. If you switched conversations, run /status again to see the current ID.',
+        primary: true,
+        action: 'Copy displayed ID',
+        accept: () => copied('session ID from /status', id),
+      })
+    }
+    clipboardToast(chat || agent ? 'Session ID unavailable' : 'No agent')
+  }
+  const paneMenu = (e, pane, items) => {
+    const t = activeTab(pane)
+    const actions = tools(pane)
+    menu(e, [
+      ...items,
+      ['View session flow', () => flow.current?.toggle(true)],
+      ['Split Right', actions[1][2], t.kind.type === 'chat' ? 'separator' : undefined],
+      ['Split Down', actions[2][2]],
+      ['Copy path', () => copyLocation(t), 'separator'],
+      ['Copy session ID', () => copySession(t)],
+      ['Close Pane', () => closePane(pane), 'separator'],
+    ])
   }
   const terminalMenu = (e, pane) => {
     const t = activeTab(pane)
@@ -688,8 +803,7 @@ function App({
     if (!term) return
     if (term.modes.mouseTrackingMode !== 'none' && !e.shiftKey) return
     const selection = term.getSelection()
-    const actions = tools(pane)
-    menu(e, [
+    paneMenu(e, pane, [
       [
         'Copy',
         () => {
@@ -713,30 +827,26 @@ function App({
       [
         'Fork session',
         signals[t.id]?.forkable
-          ? () =>
+          ? () => {
+              if ((document.querySelector('[data-pane="' + pane.id + '"]')?.clientWidth || 0) < 480)
+                return setToast(
+                  'Not enough space for a right split. Enlarge this pane before opening the session.',
+                )
               send({
                 op: 'forkTerminal',
                 id: t.id,
                 pane: pane.id,
                 session: signals[t.id].sessionId,
               })
+            }
           : null,
         'separator',
       ],
-      [
-        'View session flow',
-        () => setPanels((old) => (old.includes('Session Flow') ? old : [...old, 'Session Flow'])),
-      ],
-      ['Split Right', actions[1][2]],
-      ['Split Down', actions[2][2]],
-      ['Copy path', () => copy(t.kind.cwd), 'separator'],
-      ['Copy session ID', () => copySession(t)],
-      ['Close Pane', () => closePane(pane), 'separator'],
     ])
   }
   const tabMenu = (e, t) => {
     const targets = spaces.flatMap((x, i) =>
-      x.id === current
+      x.id === current || w.ssh || x.ssh
         ? []
         : [
             [
@@ -751,17 +861,11 @@ function App({
             ],
           ],
     )
-    const copyUrl = () => {
-      const url = browserUrl(t)
-      if (!url) return setToast('Nothing to copy')
-      copy(url)
-      setToast('Copied URL: ' + url)
-    }
     menu(e, [
       ...(t.kind.type === 'browser'
-        ? [['Copy URL', copyUrl]]
+        ? [['Copy URL', () => copyLocation(t)]]
         : [...fileItems(t), ['Copy session ID', () => copySession(t)]]),
-      ...(key ? [['Move to main window', () => returnToMain(t.id, views)]] : []),
+      ...(key ? [['Move to main window', () => returnToMain(t.id, views, w.ssh)]] : []),
       ['Move', targets.length ? targets : null, targets.length ? '›' : ''],
     ])
   }
@@ -782,13 +886,15 @@ function App({
     [
       'Add chat',
       'chat',
-      () =>
-        setPopup({
-          kind: 'agent',
-          title: 'Add Chat',
-          mode: 'chat',
-          open: (value) => send({ op: 'surface', pane: node.id, kind: 'chat', value }),
-        }),
+      w.ssh
+        ? null
+        : () =>
+            setPopup({
+              kind: 'agent',
+              title: 'Add Chat',
+              mode: 'chat',
+              open: (value) => send({ op: 'surface', pane: node.id, kind: 'chat', value }),
+            }),
     ],
     [
       'Add browser tab',
@@ -885,17 +991,51 @@ function App({
         ['Split pane right', tools(p)[1][2], labels['split-right']],
         ['Split pane down', tools(p)[2][2], labels['split-down']],
         ['Toggle pane zoom', tools(p)[0][2], labels['toggle-pane-zoom']],
-        ['Copy pane path', () => copy(tab.kind.cwd), labels['copy-pane-path']],
+        ['Copy pane path', () => copyLocation(tab, w), labels['copy-pane-path']],
         ['Find in terminal', findHere, labels['terminal-search']],
         ['Search all terminals', search, labels['search-all-terminals']],
         ['Toggle workspace overview', () => setOverview(true), labels['toggle-workspace-overview']],
         ['Open diff review', () => toggleReview(p), labels['open-diff-review']],
       ],
     })
+  // The relay can exit before the Agent Host publishes its next lease.
+  const available = hosted.filter((row) => !row.local || layout.pids[row.local])
+  const managed = available.filter((row) => !row.shell)
   const ui = {
+    release,
+    managed,
+    hosted: available,
+    openHosted(row, pane) {
+      if (!row || !row.ready)
+        return setToast("The agent's view changed. Choose its destination again.")
+      if (row.local) return ui.focusAgent(row.local)
+      const choices = destinations(views, layout.ssh)
+      if (pane) {
+        const dest = choices.find((d) => d.pane === pane)
+        if (!dest) return setToast('Choose a local terminal pane.')
+        return ui.attach(row.key, dest).catch((e) => setToast(e.message))
+      }
+      setPopup({
+        kind: 'handoff',
+        title: row.moving ? 'Move agent to…' : 'Open agent in…',
+        row,
+        choices,
+        previousFocus: document.activeElement,
+      })
+    },
+    async attach(key, dest) {
+      const destination = dest ? { workspace: dest.workspace, pane: dest.pane } : null
+      const id = await window.flowmux.service({ op: 'attachHosted', key, destination })
+      if (id) jump(id)
+    },
     document,
     windowKey: key,
-    offlineSsh: (id) => !layout.pids[id] && layout.ssh?.[id],
+    recentPanes: recentPanes.current,
+    ssh: layout.ssh,
+    offlineSsh: (id) => {
+      const connection = layout.ssh?.[id]
+      return !layout.pids[id] && (connection?.host ?? connection)
+    },
     addSnippet(id, text) {
       const source = all.find((x) => x.t.id === id)
       if (!source || source.w !== w) return
@@ -939,13 +1079,24 @@ function App({
         )
       if (existing) return jump(existing.id)
       pendingChat.current = { ...s, known: new Set(all.map((x) => x.t.id)) }
-      send({ op: 'surface', kind: 'chat', pane: p.id, value: s.provider })
+      send({ op: 'surface', kind: 'chat', pane: p.id, value: s.provider, cwd: s.cwd })
     },
     freshChat: (id) => setSignals((old) => presence(old, { presence: id })),
     panels,
     toggle,
     show,
     ask,
+    renameFile(value, save) {
+      setPopup({
+        kind: 'edit',
+        title: 'Rename',
+        action: 'Rename',
+        fieldLabel: 'Name',
+        previousFocus: document.activeElement,
+        value,
+        save,
+      })
+    },
     confirm,
     options,
     launch,
@@ -960,12 +1111,14 @@ function App({
     positions: layout.positions,
     newWindow: () => openWindow(),
     toast: setToast,
+    copied,
     teamTasks,
     recipients: all.filter(
       (x) => x.t.kind.type === 'chat' || (w?.team && x.w === w && teamTasks.agents[x.t.id]),
     ),
     chats: all.filter((x) => x.t.kind.type === 'chat'),
     agents: all
+      .filter(({ t }) => !managed.some((row) => row.local === t.id))
       .filter(
         ({ t, w, p }) =>
           signals[t.id] ||
@@ -1000,6 +1153,7 @@ function App({
     closeTab,
     select,
     renameTab,
+    paneMenu,
     terminalMenu,
     tabMenu,
     workspaceMenu,
@@ -1030,7 +1184,22 @@ function App({
       <Sidebar ui={ui} />
       <main>
         <header>{windowTitle}</header>
-        {panels.includes('Session Flow') && <SessionFlow key={w?.id} ui={ui} tab={tab} />}
+        {w?.ssh && (
+          <SshBar
+            layout={layout}
+            w={w}
+            panes={panes}
+            jump={jump}
+            open={() =>
+              setPopup({
+                kind: 'ssh-ports',
+                title: 'SSH Ports — local browser preview',
+                workspace: w.id,
+              })
+            }
+          />
+        )}
+        {w && <SessionFlow ref={flow} key={w.id} ui={ui} tab={tab} />}
         <div className="work-area">
           <div className="stage">
             {w ? (
@@ -1063,7 +1232,7 @@ function App({
               (name) => panels.includes(name) && <Panel key={name} name={name} tab={tab} ui={ui} />,
             )}
         </div>
-        {bar && ui.agents.length > 0 && <Agents ui={ui} bar />}
+        {bar && ui.agents.length + managed.length > 0 && <Agents ui={ui} bar />}
         {options.usage_bar_enabled !== false && ui.agents.some((x) => thread(x.t.id)?.tokens) && (
           <div className="usage-strip">
             <People ui={ui} usage />
@@ -1099,13 +1268,17 @@ function App({
             setPopup(null)
           }}
         >
-          {popup.kind === 'office' ? (
+          {popup.kind === 'handoff' ? (
+            <Destination ui={ui} model={popup} close={() => setPopup(null)} />
+          ) : popup.kind === 'ssh-ports' ? (
+            <SshPorts workspace={popup.workspace} close={() => setPopup(null)} />
+          ) : popup.kind === 'office' ? (
             <Office ui={ui} close={() => setPopup(null)} />
           ) : popup.kind === 'agent' ? (
             <AgentPicker mode={popup.mode} open={popup.open} close={() => setPopup(null)} />
           ) : popup.kind === 'feature' ? (
             popup.title === 'Options' ? (
-              <Options options={options} close={() => setPopup(null)} />
+              <Options options={options} release={release} close={() => setPopup(null)} />
             ) : (
               <People
                 ui={ui}
@@ -1124,7 +1297,11 @@ function App({
           ) : null}
         </Popup>
       )}
-      {(error || toast) && <div role="alert">{error || toast}</div>}
+      {(error || toast) && (
+        <div role="alert" className={!error && toast?.clipboard ? 'clipboard-toast' : undefined}>
+          {error || toast.message}
+        </div>
+      )}
     </>
   )
 }
@@ -1133,6 +1310,15 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
     const { p, w, spaces, document } = ui
     function key(e) {
       if (ui.popup || e.isComposing) return
+      if (
+        e.target.closest?.('.file-row') &&
+        e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        (['c', 'x', 'v'].includes(e.key.toLowerCase()) ||
+          (e.shiftKey && e.key.toLowerCase() === 'k'))
+      )
+        return
       const id = shortcut(e, ui.options)
       if (overview) {
         if (e.key === 'Escape') {
@@ -1167,7 +1353,7 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
         'open-tig': () => send({ op: 'launch', pane: p.id, cwd: tab.kind.cwd, program: 'tig' }),
         'rename-active-workspace': rename,
         'search-all-terminals': ui.search,
-        'copy-pane-path': () => copy(tab.kind.cwd),
+        'copy-pane-path': () => copyLocation(tab, w),
         'quit-app': ui.quit,
         'close-surface': () => ui.closeTab(p, tab),
         'toggle-worktree-panel': () => ui.toggle('Worktrees'),

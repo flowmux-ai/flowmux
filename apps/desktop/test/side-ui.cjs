@@ -122,6 +122,7 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   await wait(field + ".value==='원본 초안'")
   await count('.queued', 0)
   await count('.reply', 1)
+  await require('./chat-menu.cjs')({ js, wait, count, capture, draft })
   console.log(
     'Codex queue delivered a side question once to the child, preserving parent history and draft',
   )
@@ -281,7 +282,7 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   }`)
   await count('.tab', 4)
   await click('Agent sessions')
-  const row = "document.querySelector('.tree-path[title=test-session]')"
+  const row = "document.querySelector('[data-session-id=test-session]')"
   await wait('!!' + row)
   // Observe the actual activation and window routing, even in hidden test windows.
   const { ipcMain } = require('electron')
@@ -290,6 +291,12 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   ipcMain.on('desktop:command', record)
   try {
     await js(row + '.click()')
+    await wait("!!document.querySelector('.session-resume:not(:disabled)')")
+    assert.ok(!commands.some((m) => m.op === 'activate' && m.id === parent))
+    await js("document.querySelector('.session-resume').click()")
+    await wait("!document.querySelector('.session-resume:disabled')")
+    for (let i = 0; i < 80 && !commands.some((m) => m.op === 'showWindow'); i++)
+      await new Promise((resolve) => setTimeout(resolve, 25))
     assert.ok(commands.some((m) => m.op === 'activate' && m.id === parent))
     assert.ok(commands.some((m) => m.op === 'showWindow' && m.workspace))
     assert.equal(stored('sessions')['test-session'].surface, parent)

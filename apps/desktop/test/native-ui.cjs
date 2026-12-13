@@ -33,11 +33,12 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
     const select = async (tab) => {
       await send({ op: 'activate', id: tab })
       await wait(
-        "document.querySelector('.tab.is-active')?.dataset.surface===" + JSON.stringify(tab),
+        "document.querySelector('.focused .tab.is-active')?.dataset.surface===" +
+          JSON.stringify(tab),
       )
     }
     const pane = await js(
-      "document.querySelector('.tab.is-active').closest('[data-pane]').dataset.pane",
+      `document.querySelector('.tab[data-surface="${id}"]').closest('[data-pane]').dataset.pane`,
     )
     const endpoint = win
       ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
@@ -86,6 +87,34 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
         "document.querySelector('input[name=auto_resume_agent_sessions]')?.checked===false",
       )
       await cancel()
+      await count('dialog', 0)
+      // The open graph and its height survive a full host and renderer restart.
+      await wait(
+        "document.querySelector('.flow-strip')?.clientHeight===Number(" +
+          JSON.stringify(fs.readFileSync(file('flow-height'), 'utf8')) +
+          ')',
+      )
+      await count('.flow-strip line', 1)
+      await count('.flow-strip [data-live=false]', 2)
+      const node = `document.querySelector('.flow-strip [data-id="${child}"]')`
+      await wait(`${node}?.dataset.key==='terminal:${provider}:${child}'`)
+      await capture('native-' + provider + '-closed')
+      assert.ok(!fs.existsSync(file('resumed')))
+      await js(node + '.click()')
+      await ready('resumed')
+      const [surface, flag, session] = fs.readFileSync(file('resumed'), 'utf8').split(' ')
+      assert.notEqual(surface, id)
+      assert.equal(flag, { codex: 'resume', claude: '--resume', opencode: '--session' }[provider])
+      assert.equal(session, child)
+      await count('.pane', 3)
+      await count('.flow-strip [data-live=true]', 1)
+      await count('.flow-strip line', 1)
+      signal('finish-resume')
+      await ready('resume-finished')
+      console.log(
+        provider,
+        'closed fork restored from trusted hooks, unrelated history excluded and manual resume verified',
+      )
       return
     }
     await ready('resumed')
@@ -98,7 +127,7 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
     )
     const live = await read()
     assert.doesNotMatch(live, /PreviousAgentHistory/)
-    assert(live.includes(child))
+    assert(live.replace(/\s+/g,'').includes(child))
     await capture('native-' + provider + '-restore')
     signal('finish-resume')
     await ready('resume-finished')
@@ -150,6 +179,12 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
   await js(menu + '.click()')
   await count('.tab', 2)
   await ready('child-ready')
+  await count('.pane', 2)
+  assert.ok(
+    await js(
+      "document.querySelectorAll('.pane')[1].getBoundingClientRect().left>document.querySelectorAll('.pane')[0].getBoundingClientRect().left",
+    ),
+  )
   assert.equal(
     fs.readFileSync(file('child-ready'), 'utf8'),
     {
@@ -161,13 +196,24 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
   await click('Session Flow')
   await count('.flow-strip button[data-live=true]', 2)
   await count('.flow-strip line', 1)
+  if (mode === 'save') {
+    const height = "document.querySelector('.flow-strip').clientHeight"
+    const before = await js(height)
+    await js(
+      "document.querySelector('.flow-resize').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))",
+    )
+    await wait(height + '===' + (before + 12))
+    fs.writeFileSync(file('flow-height'), String(before + 12))
+  }
   await wait(
     "document.querySelector('.flow-strip [aria-current=true]')?.dataset.id===" +
       JSON.stringify(child),
   )
   await capture('native-' + provider + '-flow')
   await js('document.querySelector(\'.flow-strip [data-id="' + parent + '"]\').click()')
-  await wait("document.querySelector('.tab.is-active').dataset.surface===" + JSON.stringify(source))
+  await wait(
+    "document.querySelector('.focused .tab.is-active').dataset.surface===" + JSON.stringify(source),
+  )
   await context('.screen')
   await wait(menu + '?.disabled===false')
   signal('end-parent')

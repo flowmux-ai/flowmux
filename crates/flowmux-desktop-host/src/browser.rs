@@ -92,6 +92,25 @@ pub fn popup(layout: &mut Layout, source: SurfaceId, id: SurfaceId) -> Result<()
     Ok(())
 }
 
+// A popup can close itself long after it was created. Restore its opener only
+// in the same leaf, without switching workspaces, panes or background tabs.
+pub fn return_to_opener(layout: &mut Layout, id: SurfaceId, source: SurfaceId) {
+    let Ok((index, pane)) = layout.locate(id) else {
+        return;
+    };
+    let root = &mut layout.spaces[index].root;
+    if root.active_surface_id(pane) == Some(id)
+        && [id, source].iter().all(|tab| {
+            matches!(
+                root.find_surface_ref(pane, *tab).map(|s| &s.kind),
+                Some(flowmux_core::SurfaceKind::Browser { .. })
+            )
+        })
+    {
+        root.set_active_surface(pane, source);
+    }
+}
+
 pub fn script(q: &Value, selector: Option<&str>) -> Result<Value> {
     let verb = string(q, "verb")?;
     let scoped = |target: &str, body: String| -> Result<String> {
@@ -264,6 +283,35 @@ mod tests {
         assert!(popup(&mut layout, id, term.id).is_err());
         layout.close(id);
         assert_eq!(layout.spaces[0].root.active_surface_id(pane), Some(source));
+    }
+    #[test]
+    fn popup_close_respects_selection_and_removed_openers() {
+        let mut layout = Layout::default();
+        let term = layout.add(None, None).unwrap();
+        let request = json!({"url":"about:blank","direction":"vertical","target_pane":term.pane});
+        let reply = open(&mut layout, &request).unwrap();
+        let pane = serde_json::from_value(reply["pane"].clone()).unwrap();
+        let source = layout.spaces[0].root.active_surface_id(pane).unwrap();
+        open(&mut layout, &request).unwrap();
+        let other = layout.spaces[0].root.active_surface_id(pane).unwrap();
+        assert_ne!(source, other);
+        for case in ["return", "background", "gone"] {
+            let child = SurfaceId::new();
+            layout.activate(source).unwrap();
+            popup(&mut layout, source, child).unwrap();
+            if case == "background" {
+                layout.activate(other).unwrap();
+            } else if case == "gone" {
+                layout.close(source);
+            }
+            return_to_opener(&mut layout, child, source);
+            layout.close(child);
+            let expected = if case == "return" { source } else { other };
+            assert_eq!(
+                layout.spaces[0].root.active_surface_id(pane),
+                Some(expected)
+            );
+        }
     }
     #[test]
     fn scripts_only_accept_supported_operations() {

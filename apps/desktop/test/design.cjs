@@ -42,22 +42,49 @@ module.exports = async ({ js, post, click, count, capture, wait }) => {
   }
   await send({ op: 'activate', id: initial })
   await count('.tab', 3)
-  await delay(800)
+  if (process.platform === 'win32') {
+    // Each new ConPTY can publish its initial title late and retire a
+    // synthetic presence. Wait for output acknowledged by the renderer.
+    const { ipcMain } = require('electron')
+    const pending = new Set(signals.filter((_, i) => i !== 1))
+    const ready = (_event, m) => {
+      if (m.op === 'titleSignal' && m.title === 'flowmux-design-ready') pending.delete(m.id)
+    }
+    ipcMain.on('desktop:command', ready)
+    try {
+      for (const id of pending)
+        await send({ op: 'input', id, data: "$Host.UI.RawUI.WindowTitle='flowmux-design-ready'\r" })
+      for (let i = 0; pending.size && i < 200; i++) await delay(50)
+      assert.equal(pending.size, 0, 'PowerShell startup title acknowledgement')
+    } finally {
+      ipcMain.off('desktop:command', ready)
+    }
+  } else await delay(800)
   const statuses = ['done', 'blocked', 'working', 'idle', 'done']
   signals.forEach((presence, i) =>
     post({ presence, name: i === 1 || i === 4 ? 'claude' : 'codex', status: statuses[i] }),
   )
   await count('.agent-entry', 5)
+  if (process.env.FLOWMUX_TEST_OFFICE)
+    return require('./office-ui.cjs')({ js, post, click, count, capture, wait, signals })
   await count('.workspace.active .ws-agent', 2)
   await count('.workspace.active .ws-agent .path', 4)
   await count('.agent-entry .emblem', 5)
-  await wait("document.querySelector('.ws-agent .path').textContent==='응답 완료'")
-  // Rounded CSS pixels measured in the 1280 x 820 desktop design.
+  // Workspace::collect_agent_blocks sorts by rollup_rank before tab order.
+  assert.deepEqual(
+    await js(
+      "Array.from(document.querySelectorAll('.workspace.active .ws-agent'),a=>a.querySelector('.path').textContent)",
+    ),
+    ['응답 대기', '응답 완료'],
+  )
+  // GTK omits the standalone 16px path of a pane already represented by
+  // an agent block. Keep checking the original height with a separate shell.
+  await count('.workspace.active .ws-path', 0)
   const expected = [
-    ['.workspace.active', 0, 43, 259, 142],
-    ['.workspace:nth-child(2)', 0, 185, 259, 78],
-    ['.workspace:nth-child(3)', 0, 263, 259, 78],
-    ['.workspace:nth-child(4)', 0, 341, 259, 78],
+    ['.workspace.active', 0, 43, 259, 126],
+    ['.workspace:nth-child(2)', 0, 169, 259, 78],
+    ['.workspace:nth-child(3)', 0, 247, 259, 78],
+    ['.workspace:nth-child(4)', 0, 325, 259, 78],
     ['.ws-target', 38, 48, 211, 20],
     ['.ws-agent', 45, 68, 204, 48],
     ['.ws-agent .path', 63, 84, 186, 16],
@@ -77,6 +104,25 @@ module.exports = async ({ js, post, click, count, capture, wait }) => {
   assert.deepEqual(actual, expected)
   await wait("getComputedStyle(document.querySelector('.blossom')).maskImage !== 'none'")
   await capture('reference')
+  await click('Split right')
+  await count('.pane', 2)
+  await count('.workspace.active .ws-path', 1)
+  assert.deepEqual(
+    await js(
+      "Array.from(document.querySelectorAll('.workspace'),w=>[w.offsetHeight, Math.round(w.getBoundingClientRect().y)])",
+    ),
+    [
+      [142, 43],
+      [78, 185],
+      [78, 263],
+      [78, 341],
+    ],
+  )
+  const shell = await js("document.querySelector('.focused .tab.is-active').dataset.surface")
+  assert(![initial, ...tabs].includes(shell))
+  await send({ op: 'close', id: shell })
+  await count('.pane', 1)
+  await count('.workspace.active .ws-path', 0)
   await send({ op: 'rename', id: initial, title: '' })
   for (const workspace of created) await send({ op: 'closeWorkspace', workspace })
   for (const id of tabs) await send({ op: 'close', id })

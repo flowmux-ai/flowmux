@@ -1,7 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { expand, replace, change, peers, assignments } = require('../composer.cjs')
+const {
+  expand,
+  replace,
+  quote,
+  change,
+  peers,
+  assignments,
+  retryMessage,
+} = require('../composer.cjs')
+
+test('Retry keeps accepted steers and images without copying answers, decisions or other turns', () => {
+  const rows = [
+    { own: true, body: 'Earlier turn' },
+    { own: true, body: ' Primary ', files: ['first'] },
+    { body: 'Partial reply', receipts: [{ label: 'Deny' }] },
+    { own: true, steered: true, body: ' Follow-up ', files: ['second'] },
+    { body: 'Interrupted' },
+    { own: true, body: 'Later turn' },
+  ]
+  assert.deepEqual(retryMessage(rows, 4), {
+    prompt: 'Primary\n\nFollow-up',
+    files: ['first', 'second'],
+  })
+  assert.equal(retryMessage(rows.slice(2), 2), undefined)
+  assert.equal(retryMessage([{ own: true, automatic: true, body: 'System turn' }], 0), undefined)
+})
+
+test('Quote in Reply keeps the draft, caret, blank lines and pasted text on either side', () => {
+  const middle = quote({ draft: '앞뒤' }, 1, '한글\r\n\r\n  > nested   \n')
+  assert.equal(middle.draft, '앞\n> 한글\n> \n>   > nested\n\n뒤')
+  assert.equal(middle.caret, middle.draft.length - 1)
+  assert.equal(quote({ draft: 'a\nb' }, 2, 'x').draft, 'a\n> x\n\nb')
+  const folded = replace({ draft: '뒤' }, 0, 0, '내용\n2', true)
+  assert.equal(expand(quote(folded, 0, '먼저')), '> 먼저\n\n내용\n2뒤')
+  assert.equal(expand(quote(folded, 1, '나중')), '내용\n2\n> 나중\n\n뒤')
+})
 
 test('folds preserve graphemes, selection edits, duplicate previews and text order', () => {
   const first = '👩‍💻'.repeat(32)

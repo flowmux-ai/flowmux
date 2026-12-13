@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async ({ win, js, count, capture, base, open, cmd, p }) => {
+module.exports = async ({ win, js, count, capture, base, open, cmd, p, releaseScript }) => {
   const page = win.contentView.children.find(
     (v) => v.webContents?.getURL() === base + '/a',
   ).webContents
@@ -16,7 +16,7 @@ module.exports = async ({ win, js, count, capture, base, open, cmd, p }) => {
   const submit = async () => js("document.querySelector('dialog.page-dialog form').requestSubmit()")
   const closed = async () => {
     await count('dialog', 0)
-    await count('.page-still', 0)
+    await count('.page-underlay', 0)
     assert.equal(await status(), null)
   }
   const shown = async (kind) => {
@@ -95,6 +95,79 @@ module.exports = async ({ win, js, count, capture, base, open, cmd, p }) => {
   await cancel()
   assert.equal(await saved, true)
   await closed()
+  const frames = await evaluate(`(async()=>{
+    const add=(html,sandbox)=>{
+      const el=document.createElement('iframe')
+      if(sandbox) el.sandbox='allow-same-origin'
+      el.srcdoc=html
+      const loaded=new Promise(resolve=>el.onload=()=>resolve(el))
+      document.body.append(el)
+      return loaded
+    }
+    window.embedded=await add('<label>Project details</label><iframe srcdoc="Notes"></iframe>')
+    const restricted=await add('Restricted',true)
+    const custom=await add('<script>window.confirm=()=>42</script>')
+    const child=embedded.contentWindow
+    return [child.origin,child.prompt===prompt,child.frames[0].alert===alert,
+            restricted.contentWindow.prompt===prompt,custom.contentWindow.confirm(),
+            typeof child.require, typeof child.process, typeof child.flowmux]
+  })()`)
+  assert.deepEqual(frames, [base, true, true, false, 42, 'undefined', 'undefined', 'undefined'])
+  const rename = evaluate("embedded.contentWindow.prompt('Rename embedded project','First')")
+  const embeddedPrompt = await shown('prompt')
+  assert.equal(embeddedPrompt.default_text, 'First')
+  await capture('browser-frame-prompt')
+  await answer('accept', embeddedPrompt.id, '--text', '두 번째')
+  assert.equal(await rename, '두 번째')
+  await closed()
+  const nestedQuestion = evaluate(
+    "embedded.contentWindow.frames[0].confirm('Save embedded changes?')",
+  )
+  await shown('confirm')
+  await cancel()
+  assert.equal(await nestedQuestion, false)
+  await closed()
+  const nestedAlert = evaluate("embedded.contentWindow.frames[0].alert('Saved');true")
+  await shown('alert')
+  await submit()
+  assert.equal(await nestedAlert, true)
+  await closed()
+  assert.equal(
+    await evaluate(`new Promise(resolve=>{
+    embedded.onload=()=>resolve(embedded.contentWindow.confirm===confirm)
+    embedded.srcdoc='<label>Reopened</label>'
+  })`),
+    true,
+  )
+  await evaluate(`{
+    const inner=embedded.contentDocument.createElement('iframe')
+    inner.src='/frame-loading'
+    embedded.contentDocument.body.append(inner)
+    true
+  }`)
+  const slow = 'embedded.contentWindow.frames[0]'
+  let connected = false
+  for (let i = 0; i < 60; i++) {
+    connected = await page.mainFrame.executeJavaScript(
+      slow + '.prompt===prompt && ' + slow + ".document.querySelector('input')!==null",
+    )
+    if (connected) break
+    await delay(30)
+  }
+  assert.equal(await page.mainFrame.executeJavaScript(slow + '.document.readyState'), 'loading')
+  assert.ok(connected, 'Nested frame still lacks a prompt while the script is pending')
+  releaseScript()
+  const loadingPrompt = await shown('prompt')
+  assert.equal(loadingPrompt.message, '작업 이름 변경')
+  await capture('browser-loading-frame')
+  await answer('accept', loadingPrompt.id, '--text', '새 이름')
+  await closed()
+  assert.equal(await evaluate(slow + ".document.querySelector('input').value"), '새 이름')
+  console.log('A pending script opened the nested prompt during load and received a Korean reply')
+  await evaluate("document.querySelectorAll('iframe').forEach(el=>el.remove());true")
+  console.log(
+    'Loaded same-origin and nested questions used the owning tab, sandbox and custom handlers untouched',
+  )
   const first = Object.keys(snap.refs).find((r) => snap.refs[r].name === 'Title')
   const checkbox = Object.keys(snap.refs).find((r) => snap.refs[r].name === 'Published')
   await evaluate("field.addEventListener('input',()=>alert('Please review'),{once:true})")

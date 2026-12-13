@@ -12,6 +12,7 @@ mod ui {
         mod theme;
         use flowmux_core::AgentStatus::*;
         use gtk::cairo::{Context, Format, ImageSurface};
+        use props::Daylight;
         use std::{fs::File, rc::Rc};
         const SCALE: i32 = 2;
         const WIDTH: i32 = 44 * SCALE;
@@ -21,11 +22,16 @@ mod ui {
 
         pub const DESIGNS: usize = theme::DESIGNS;
         pub fn bake(design: usize) {
-            let plan = Rc::new(layout::Plan::fit(SEATS as usize, design, 1.65));
+            let plan = Rc::new(layout::Plan::fit(SEATS as usize, design, layout::ASPECT));
             let width = plan.width.ceil() as i32 * SCALE;
             let height = plan.height.ceil() as i32 * SCALE;
-            let bg = scene::Background::new(&plan, 2., props::Daylight::Day).unwrap();
-            let paint = |actors: &[&scene::Actor], frame, x, y, w, h| {
+            let clocks: Vec<_> = plan
+                .items
+                .iter()
+                .filter(|i| i.kind == layout::Kind::Clock)
+                .collect();
+            let positions: Vec<_> = clocks.iter().map(|i| [i.x * 2., i.y * 2.]).collect();
+            let paint = |bg: &scene::Background, actors: &[&scene::Actor], frame, x, y, w, h| {
                 let surface = ImageSurface::create(Format::ARgb32, w, h).unwrap();
                 let cr = Context::new(&surface).unwrap();
                 cr.translate(-f64::from(x), -f64::from(y));
@@ -39,25 +45,48 @@ mod ui {
                         pizza: None,
                     },
                     frame,
-                    (10, 30),
+                    (0, 0),
                     2.,
-                    Some(&bg),
+                    Some(bg),
                 );
+                // Hands are drawn from local time by the desktop, not baked into the art.
+                for item in &clocks {
+                    let face = props::item_sprite(item, design, Daylight::Day);
+                    sprite::paint(&cr, &face, item.x, item.y);
+                }
                 let mut pixels = Vec::new();
                 surface
                     .with_data(|bytes| pixels.extend_from_slice(bytes))
                     .unwrap();
                 pixels
             };
-            let base = paint(&[], 0, 0, 0, width, height);
+            let bg = scene::Background::new(&plan, 2., Daylight::Day).unwrap();
+            let base = paint(&bg, &[], 0, 0, 0, width, height);
+            // Only the current background is loaded. Reuse identical lighting
+            // variants (e.g. enclosed rooms) and the same compact pose sheet.
+            let mut skies = Vec::new();
+            let mut lights = Vec::new();
+            for hour in [5, 7, 17, 19] {
+                let daylight = Daylight::at(hour);
+                let back = scene::Background::new(&plan, 2., daylight).unwrap();
+                let art = paint(&back, &[], 0, 0, 0, width, height);
+                let index = skies
+                    .iter()
+                    .position(|other| other == &art)
+                    .unwrap_or_else(|| {
+                        skies.push(art);
+                        skies.len() - 1
+                    });
+                lights.push(index);
+            }
+            for (i, art) in skies.into_iter().enumerate() {
+                save(&format!("{design}-{i}"), width, height, art);
+            }
             let statuses = [Working, Blocked, Done, Idle, Unknown];
             let name = theme::design_name(design);
-            let columns = width / (FRAMES * WIDTH);
             let count = statuses.len() as i32 * SEATS;
-            let total = height + (count + columns - 1) / columns * HEIGHT;
-            let mut atlas = base.clone();
-            atlas.resize((total * width * 4) as usize, 0);
-            print!("{{\"design\":{design},\"name\":{name:?},\"width\":{width},\"height\":{height},\"total\":{total},\"sprites\":[");
+            let mut frames = Vec::new();
+            print!("{{\"design\":{design},\"name\":{name:?},\"width\":{width},\"height\":{height},\"clocks\":{positions:?},\"lights\":{lights:?},\"sprites\":[");
             for i in 0..count {
                 let slot = (i / statuses.len() as i32) as usize;
                 let mut actor = scene::Actor::new(
@@ -71,29 +100,56 @@ mod ui {
                     (actor.position.0.round() as i32 * SCALE - WIDTH / 2).clamp(0, width - WIDTH);
                 let y = (actor.position.1.round() as i32 * SCALE - 54 * SCALE)
                     .clamp(0, height - HEIGHT);
-                let sx = i % columns * WIDTH * FRAMES;
-                let sy = height + i / columns * HEIGHT;
                 if i > 0 {
                     print!(",");
                 }
-                print!("[{x},{y},{sx},{sy},{WIDTH},{HEIGHT}]");
+                let mut indices = Vec::new();
                 for f in 0..FRAMES {
-                    let patch = paint(&[&actor], f as u32, x, y, WIDTH, HEIGHT);
+                    let mut patch = paint(&bg, &[&actor], f as u32, x, y, WIDTH, HEIGHT);
                     for row in 0..HEIGHT {
                         for col in 0..WIDTH {
                             let start = ((row * WIDTH + col) * 4) as usize;
-                            let pixel = &patch[start..start + 4];
+                            let pixel = &mut patch[start..start + 4];
                             let src = (((row + y) * width + x + col) * 4) as usize;
-                            if pixel != &base[src..src + 4] {
-                                let dest =
-                                    (((row + sy) * width + sx + f * WIDTH + col) * 4) as usize;
-                                atlas[dest..dest + 4].copy_from_slice(pixel);
+                            if pixel == &base[src..src + 4] {
+                                pixel.fill(0);
                             }
                         }
                     }
+                    let index = frames
+                        .iter()
+                        .position(|other| other == &patch)
+                        .unwrap_or_else(|| {
+                            frames.push(patch);
+                            frames.len() - 1
+                        });
+                    indices.push(index);
+                }
+                let [cx, cy] = [
+                    actor.position.0.round() as i32 * SCALE,
+                    actor.position.1.round() as i32 * SCALE,
+                ];
+                print!("[{x},{y},{cx},{cy},{indices:?}]");
+            }
+            let cols = (frames.len() as f64).sqrt().ceil() as usize;
+            let rows = frames.len().div_ceil(cols);
+            print!("],\"sheet\":[{cols},{rows},{WIDTH},{HEIGHT}]}}");
+            let stride = WIDTH as usize * 4;
+            let mut atlas = vec![0; rows * cols * HEIGHT as usize * stride];
+            for (i, frame) in frames.iter().enumerate() {
+                for (row, pixels) in frame.chunks_exact(stride).enumerate() {
+                    let start = ((i / cols * HEIGHT as usize + row) * cols + i % cols) * stride;
+                    atlas[start..start + stride].copy_from_slice(pixels);
                 }
             }
-            print!("]}}");
+            save(
+                &design.to_string(),
+                cols as i32 * WIDTH,
+                rows as i32 * HEIGHT,
+                atlas,
+            );
+        }
+        fn save(name: &str, width: i32, total: i32, mut atlas: Vec<u8>) {
             for p in atlas.chunks_exact_mut(4) {
                 let alpha = u32::from(p[3]);
                 p.swap(0, 2);
@@ -103,7 +159,7 @@ mod ui {
                     }
                 }
             }
-            let out = File::create(format!("apps/desktop/office/{design}.png")).unwrap();
+            let out = File::create(format!("apps/desktop/office/{name}.png")).unwrap();
             let mut encoder = png::Encoder::new(out, width as u32, total as u32);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);

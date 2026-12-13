@@ -3,6 +3,7 @@
 const { spawn } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
 const { compatible } = require('./steer.cjs')
+const { appendReceipt } = require('./receipts.cjs')
 const { createInterface } = require('node:readline')
 function claudeUsage(data, cost) {
   const count = (k) => (Number.isSafeInteger(data?.[k]) && data[k] >= 0 ? data[k] : 0)
@@ -22,6 +23,7 @@ function parse(provider, event) {
       const usage = claudeUsage(e.type === 'message_start' ? e.message?.usage : e.usage)
       if (usage) return { used: usage.input_tokens + usage.output_tokens }
     }
+    if (event.parent_tool_use_id) return null
     if (e?.delta?.type === 'text_delta') return { delta: e.delta.text }
     if (e?.content_block?.type === 'tool_use') return { activity: e.content_block.name }
   } else if (event.type === 'result') {
@@ -71,7 +73,7 @@ function argumentsFor(provider, resume, { model, effort, plan, forkFrom, forkAt 
     ]
   return ['app-server']
 }
-function chat(post, spawnChild = spawn) {
+function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   const sessions = new Map()
   function close(id, force = false) {
     const session = sessions.get(id)
@@ -123,9 +125,11 @@ function chat(post, spawnChild = spawn) {
           prompt: turn.prompt,
           ...(turn.settings.imageIds?.length ? { imageIds: turn.settings.imageIds } : {}),
           ...(turn.automatic ? { automatic: true } : {}),
+          ...(turn.receipts ? { receipts: turn.receipts } : {}),
           answer: turn.transcript.join('\n\n'),
           ...(turn.steers.length ? { steers: turn.steers, parts: turn.transcript } : {}),
           ...(turn.checkpoint ? { checkpoint: turn.checkpoint } : {}),
+          ...(turn.pulls?.size ? { pulls: [...turn.pulls] } : {}),
         },
       })
     const error =
@@ -242,11 +246,19 @@ function chat(post, spawnChild = spawn) {
           turn.owner = owner
         })
     function emit(msg) {
-      if (!msg || session.turn !== turn) return
+      if (!msg || sessions.get(id) !== session || session.turn !== turn) return
       if (msg.steerReady !== undefined) {
         turn.key = msg.steerReady && !turn.stopped ? randomUUID() : null
         msg.steerKey = turn.key
         delete msg.steerReady
+      }
+      if (msg.pulls) {
+        turn.pulls ??= new Set()
+        for (const url of msg.pulls) {
+          if (turn.pulls.size >= 20) break
+          turn.pulls.add(url)
+        }
+        return
       }
       if (msg.checkpoint) {
         if (/^[\w-]{1,128}$/.test(msg.checkpoint)) turn.checkpoint = msg.checkpoint
@@ -260,6 +272,7 @@ function chat(post, spawnChild = spawn) {
       if (msg.usage) turn.usage = msg.usage
       if (msg.context) turn.context = msg.context
       if (msg.sessionId) session.thread = msg.sessionId
+      if (msg.receipt) appendReceipt(turn, msg.receipt)
       if (msg.delta) turn.partial += msg.delta
       if (msg.text) {
         turn.transcript.push(msg.text)
@@ -271,7 +284,31 @@ function chat(post, spawnChild = spawn) {
       }
       post({ chat: id, ...msg })
     }
-    const context = { cwd, resume, settings, input: prompt }
+    // Read the saved preference at decision time, never from turn input.
+    function autoAllow() {
+      const { child } = session
+      if (
+        sessions.get(id) !== session ||
+        session.turn !== turn ||
+        turn.finished ||
+        turn.stopped ||
+        session.plan ||
+        !child.stdin.writable ||
+        child.killed ||
+        child.exitCode != null ||
+        child.signalCode != null
+      )
+        return false
+      const options = readOptions()
+      const agent = provider === 'codex' ? 'Codex' : provider === 'claude' ? 'Claude' : null
+      return (
+        agent !== null &&
+        options.chat_auto_allow === true &&
+        Array.isArray(options.chat_auto_allow_agents) &&
+        options.chat_auto_allow_agents.includes(agent)
+      )
+    }
+    const context = { cwd, resume, settings, input: prompt, autoAllow }
     const finish = (reason) => {
       if (session.turn !== turn) return
       if (provider === 'claude' && !reason) {
@@ -287,6 +324,9 @@ function chat(post, spawnChild = spawn) {
   return {
     start,
     busy: (id) => !!sessions.get(id)?.turn,
+    refreshPermissions() {
+      for (const session of sessions.values()) if (session.turn) session.rpc.refreshPermissions()
+    },
     steer(id, key, message) {
       const session = sessions.get(id),
         turn = session?.turn

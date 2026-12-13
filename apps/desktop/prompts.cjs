@@ -2,6 +2,7 @@
 // Provider IDs, the original tool input and possible RPC replies stay in
 // the main process. Each decision is valid only once, on its own tab.
 const { randomUUID } = require('node:crypto')
+const { receipt } = require('./receipts.cjs')
 function questions(provider, list, input) {
   if (!Array.isArray(list) || !list.length || list.length > 12) return
   const claude = provider === 'claude'
@@ -46,16 +47,39 @@ function questions(provider, list, input) {
     choices,
   }
 }
-function promptQueue(name, emit, send) {
+function promptQueue(name, emit, send, autoAllow = () => false) {
   const queue = []
+  // Only provider-marked, single-use replies qualify. Never infer a grant from a label.
+  const sent = new Set()
+  function tryOnce(id, once, view, choices) {
+    if (!once || sent.size >= 1024 || sent.has(id) || !autoAllow()) return false
+    sent.add(id)
+    send(id, once)
+    const label = choices.find(([, reply]) => reply === once)?.[0] || 'Allow once'
+    emit({
+      name,
+      activity: view.title + ' · Automatically allowed once',
+      receipt: receipt(view, label, undefined, true),
+    })
+    return true
+  }
   const show = () => emit({ approval: queue[0]?.view || null, name })
   return {
-    has: (id) => queue.some((q) => q.id === id),
+    has: (id) => sent.has(id) || queue.some((q) => q.id === id),
+    refreshPermissions() {
+      const head = queue[0]
+      for (const q of [...queue]) {
+        if (tryOnce(q.id, q.once, q.view, q.choices)) queue.splice(queue.indexOf(q), 1)
+      }
+      if (queue[0] !== head) show()
+    },
     add(id, prompt) {
       if (queue.length >= 16) throw Error('Too many simultaneous approval requests')
-      const { choices, ...fields } = prompt
+      const { choices, once, ...fields } = prompt
+      if (tryOnce(id, once, fields, choices)) return
       queue.push({
         id,
+        once,
         choices,
         view: { ...fields, key: randomUUID(), labels: choices.map((c) => c[0]) },
       })
@@ -64,11 +88,13 @@ function promptQueue(name, emit, send) {
     remove(id) {
       const i = queue.findIndex((q) => q.id === id)
       if (i === -1) return
-      queue.splice(i, 1)
+      const [removed] = queue.splice(i, 1)
+      emit({ name, receipt: receipt(removed.view) })
       if (!i) show()
     },
     clear() {
-      queue.length = 0
+      for (const q of queue.splice(0)) emit({ name, receipt: receipt(q.view) })
+      sent.clear()
     },
     answer(key, label, answers) {
       const head = queue[0]
@@ -77,6 +103,7 @@ function promptQueue(name, emit, send) {
       const result = typeof choice[1] === 'function' ? choice[1](answers) : choice[1]
       send(head.id, result)
       queue.shift()
+      emit({ name, receipt: receipt(head.view, label, label === 'Answer' ? answers : undefined) })
       show()
     },
   }

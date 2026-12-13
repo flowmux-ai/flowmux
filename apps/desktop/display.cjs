@@ -21,4 +21,25 @@ function zoomChoices(points, current) {
   if (Number.isInteger(current)) choices.add(Math.max(50, Math.min(200, current)))
   return [...choices].sort((a, b) => a - b)
 }
-module.exports = { zoomChoices }
+// Mirror recommended_families in options_dialog.rs. Preserve an override even
+// when the computer no longer has that font installed.
+function fontChoices(installed, curated, current) {
+  const bases = curated.map((name) => name.toLowerCase())
+  const ranks = new Map()
+  for (const name of installed) {
+    const key = name.toLowerCase()
+    const rank = bases.findIndex((base) => key === base || key.startsWith(base + ' '))
+    if (rank !== -1 && !ranks.has(key)) ranks.set(key, { name, rank, key })
+  }
+  const names = Array.from(ranks.values())
+    .sort((a, b) => a.rank - b.rank || (a.key < b.key ? -1 : 1))
+    .map((item) => item.name)
+  if (current && !names.includes(current)) names.push(current)
+  return names
+}
+
+function terminalFont(name) {
+  const base = '"JetBrains Mono Variable","Noto Sans KR Variable",monospace'
+  return name ? JSON.stringify(name) + ',' + base : base
+}
+module.exports = { zoomChoices, fontChoices, terminalFont }

@@ -62,6 +62,9 @@ export function Popup({ model, close, onCancel, children }) {
   const ref = useRef(null),
     list = useRef(null)
   const [sub, setSub] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const [initialPointer, setInitialPointer] = useState(model.fromPointer)
   const [query, setQuery] = useState(''),
     [index, setIndex] = useState(0)
   const rows = React.useMemo(
@@ -105,6 +108,7 @@ export function Popup({ model, close, onCancel, children }) {
     }
   }
   const dismiss = () => {
+    if (saving) return
     model.pending?.finish('Close cancelled')
     onCancel()
   }
@@ -119,7 +123,8 @@ export function Popup({ model, close, onCancel, children }) {
     d.showModal()
     const first = model.primary
       ? d.querySelector('button[type=submit]')
-      : d.querySelector('input') || d.querySelector('button:not(:disabled)')
+      : d.querySelector('input:not([popover] input),.handoff select') ||
+        d.querySelector('button:not(:disabled)')
     first?.focus()
     if (first?.type === 'text') first.select()
     return () => d.close()
@@ -161,14 +166,16 @@ export function Popup({ model, close, onCancel, children }) {
       window.removeEventListener('resize', position)
     }
   }, [model])
+  const focusItem = (i) => list.current?.querySelectorAll('[role=menuitem]')[i]?.focus()
   useLayoutEffect(() => {
-    if (menu) list.current?.children[selected]?.focus()
+    if (menu) focusItem(selected)
   }, [sub])
   useEffect(() => {
-    list.current?.children[selected]?.scrollIntoView({ block: 'nearest' })
+    if (palette) list.current?.children[selected]?.scrollIntoView({ block: 'nearest' })
   }, [selected])
   function keys(e) {
     if (e.isComposing || !rows.length || !(palette || menu)) return
+    if (initialPointer) setInitialPointer(false)
     if (menu && e.key === 'ArrowRight' && Array.isArray(rows[selected]?.[1])) {
       e.preventDefault()
       choose(selected)
@@ -194,8 +201,28 @@ export function Popup({ model, close, onCancel, children }) {
       if (rows[next][1]) break
     }
     setIndex(next)
-    if (menu) list.current.children[next]?.focus()
+    if (menu) focusItem(next)
   }
+  const item = ([name, fn, key], i) => (
+    <button
+      key={i}
+      role={menu ? 'menuitem' : undefined}
+      aria-haspopup={Array.isArray(fn) ? 'menu' : undefined}
+      data-separator={key === 'separator' || undefined}
+      onPointerMove={(e) => {
+        if (initialPointer) setInitialPointer(false)
+        if (menu && e.currentTarget.ownerDocument.activeElement !== e.currentTarget)
+          e.currentTarget.focus({ preventScroll: true })
+      }}
+      disabled={!fn}
+      onFocus={() => setIndex(i)}
+      className={selected === i && (palette || (menu && !initialPointer)) ? 'highlight' : ''}
+      onClick={() => choose(i)}
+    >
+      {name}
+      {key && key !== 'separator' && <small>{key}</small>}
+    </button>
+  )
   return (
     <dialog
       ref={ref}
@@ -213,6 +240,8 @@ export function Popup({ model, close, onCancel, children }) {
         model.kind === 'page-dialog' && model.body ? 'page-dialog-message' : undefined
       }
       className={model.kind}
+      data-surface-menu={menu ? model.surface : undefined}
+      data-pointer-open={initialPointer || undefined}
       onCancel={(e) => {
         e.preventDefault()
         if (sub) back()
@@ -258,45 +287,58 @@ export function Popup({ model, close, onCancel, children }) {
         />
       )}
       {children ??
-        (model.items ? (
+        (model.kind === 'ssh' ? (
+          <SshForm cancel={dismiss} connect={(params) => run(() => model.accept(params))} />
+        ) : model.items ? (
           <div className="choices" ref={list} role={menu ? 'menu' : undefined}>
-            {rows.map(([name, fn, key], i) => (
-              <button
-                key={i}
-                role={menu ? 'menuitem' : undefined}
-                aria-haspopup={Array.isArray(fn) ? 'menu' : undefined}
-                data-separator={key === 'separator' || undefined}
-                onPointerMove={(e) => {
-                  if (menu && e.currentTarget.ownerDocument.activeElement !== e.currentTarget)
-                    e.currentTarget.focus({ preventScroll: true })
-                }}
-                disabled={!fn}
-                onFocus={() => setIndex(i)}
-                className={selected === i && palette ? 'highlight' : ''}
-                onClick={() => choose(i)}
-              >
-                {name}
-                {key && key !== 'separator' && <small>{key}</small>}
-              </button>
-            ))}
+            {sub ? (
+              <>
+                {item(rows[0], 0)}
+                <div className="menu-destinations" role="none">
+                  {sub.items.map((row, i) => item(row, i + 1))}
+                </div>
+              </>
+            ) : (
+              rows.map(item)
+            )}
             {!rows.length && <p>No matching commands</p>}
           </div>
         ) : (
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault()
               if (model.destructive && e.nativeEvent.submitter?.value !== 'commit') return dismiss()
-              const value = e.currentTarget.elements.field?.value
+              const field = e.currentTarget.elements.field
+              const value = field?.value
+              if (model.save) {
+                if (saving) return
+                setSaving(true)
+                try {
+                  await model.save(value)
+                  if (field.isConnected) close()
+                } catch (err) {
+                  setSaveError(err.message)
+                  setSaving(false)
+                  field.focus()
+                }
+                return
+              }
               run(() => model.accept(value))
             }}
           >
+            {model.fieldLabel && <label htmlFor="edit-name">{model.fieldLabel}</label>}
             {model.kind === 'color' ? (
               <TabColor value={model.value} />
             ) : (
               model.value !== undefined && (
                 <input
+                  id={model.fieldLabel ? 'edit-name' : undefined}
+                  readOnly={saving}
+                  aria-invalid={saveError ? true : undefined}
                   aria-label={
-                    model.kind === 'page-dialog' ? model.body || model.title : model.title
+                    model.kind === 'page-dialog'
+                      ? model.body || model.title
+                      : model.fieldLabel || model.title
                   }
                   type="text"
                   name="field"
@@ -305,9 +347,14 @@ export function Popup({ model, close, onCancel, children }) {
                 />
               )
             )}
+            {saveError && (
+              <p className="warning" aria-live="polite">
+                {saveError}
+              </p>
+            )}
             <div className="actions">
               {!model.alert && (
-                <button type="button" onClick={dismiss}>
+                <button type="button" disabled={saving} onClick={dismiss}>
                   Cancel
                 </button>
               )}
@@ -316,7 +363,12 @@ export function Popup({ model, close, onCancel, children }) {
                   Discard
                 </button>
               )}
-              <button type="submit" value="commit" className={model.destructive ? 'danger' : 'ok'}>
+              <button
+                type="submit"
+                disabled={saving}
+                value="commit"
+                className={model.destructive ? 'danger' : 'ok'}
+              >
                 {model.action || 'OK'}
               </button>
               {model.keep && (
@@ -328,5 +380,118 @@ export function Popup({ model, close, onCancel, children }) {
           </form>
         ))}
     </dialog>
+  )
+}
+
+function SshForm({ cancel, connect }) {
+  const [error, setError] = useState('')
+  const form = useRef(null),
+    edited = useRef(false)
+  const [status, setStatus] = useState('Loading last successful connection…')
+  useEffect(() => {
+    let live = true
+    window.flowmux
+      .service({ op: 'sshHistory' })
+      .then((saved) => {
+        if (!live) return
+        if (!saved || edited.current) {
+          setStatus('Successful connections are remembered in your system keyring.')
+          return
+        }
+        for (const key of ['host', 'cwd', 'name', 'port', 'identity_file', 'config_file'])
+          form.current.elements.namedItem(key).value =
+            (key === 'name' ? saved.name : saved.ssh[key]) ?? ''
+        form.current.elements.namedItem('tmux').checked = !!saved.ssh.tmux
+        setStatus('Last successful connection loaded from system keyring.')
+      })
+      .catch(() => {
+        if (live)
+          setStatus('SSH history unavailable. Unlock or enable your system keyring and try again.')
+      })
+    return () => {
+      live = false
+    }
+  }, [])
+  function submit(event) {
+    event.preventDefault()
+    const fields = event.currentTarget.elements
+    const value = (key) => fields.namedItem(key).value.trim() || undefined
+    const host = value('host'),
+      cwd = value('cwd'),
+      port = value('port')
+    function invalid(key, message) {
+      fields.namedItem(key).focus()
+      setError(message)
+    }
+    if (!host || !/^(?:(?!-)[\w.-]+@)?(?!-)(?:[\w.:%-]+|\[[\w.:%-]+\])$/.test(host))
+      return invalid('host', 'Enter a host alias or user@hostname.')
+    if (cwd && !cwd.startsWith('/'))
+      return invalid('cwd', 'Enter an absolute remote directory starting with /.')
+    if (port && (!/^\d+$/.test(port) || +port < 1 || +port > 65535))
+      return invalid('port', 'SSH port must be between 1 and 65535.')
+    connect({
+      name: value('name'),
+      ssh: {
+        host,
+        cwd,
+        port: port ? +port : undefined,
+        identity_file: value('identity_file'),
+        config_file: value('config_file'),
+        tmux: fields.namedItem('tmux').checked,
+      },
+    })
+  }
+  return (
+    <form
+      ref={form}
+      onInput={() => {
+        edited.current = true
+      }}
+      onSubmit={submit}
+    >
+      <div className="ssh-fields">
+        {[
+          ['host', 'Host', 'Host alias or user@hostname'],
+          ['cwd', 'Remote directory', '/srv/project (optional)'],
+          ['name', 'Workspace name', 'Optional'],
+          ['port', 'Port', 'From SSH config (default 22)'],
+          ['identity_file', 'Identity file', 'Optional local key path'],
+          ['config_file', 'SSH config file', 'Optional; defaults to ~/.ssh/config'],
+        ].map(([key, label, hint]) => (
+          <label key={key}>
+            {label}
+            <input
+              name={key}
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={hint}
+              inputMode={key === 'port' ? 'numeric' : undefined}
+              maxLength={key === 'host' || key === 'name' ? 255 : 4096}
+            />
+          </label>
+        ))}
+        <label className="row">
+          <input name="tmux" type="checkbox" />
+          Keep remote sessions with tmux
+        </label>
+        <small>
+          Authentication and host key confirmation use OpenSSH.
+          <br />
+          Remote host requires a POSIX-compatible login shell.
+          <br />
+          <span role="status">{status}</span>
+        </small>
+        {error && <div role="alert">{error}</div>}
+      </div>
+      <div className="actions">
+        <button type="button" onClick={cancel}>
+          Cancel
+        </button>
+        <button type="submit" className="ok">
+          Connect
+        </button>
+      </div>
+    </form>
   )
 }

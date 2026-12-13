@@ -240,20 +240,20 @@ async fn listen(endpoint: String, events: Events, key: String) -> Result<()> {
         let _ = serve(stream, &events, key.as_bytes()).await;
     }
 }
-pub fn start(endpoint: String, events: Events) -> Result<()> {
+pub fn start(endpoint: String, events: Events) -> Result<tokio::runtime::Handle> {
     let key = std::env::var("FLOWMUX_DESKTOP_SECRET")?;
     ensure!(key.len() == 64, "Invalid profile key");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let handle = runtime.handle().clone();
     thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
         if let Err(error) = runtime.block_on(listen(endpoint, events.clone(), key)) {
             eprintln!("Desktop IPC stopped: {error}");
             let _ = events.send(Event::Stop);
         }
     });
-    Ok(())
+    Ok(handle)
 }
 
 #[cfg(test)]

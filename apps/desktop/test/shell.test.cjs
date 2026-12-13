@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { windowsShell } = require('../shell.cjs')
+
+test(
+  'Windows console staging reuses verified offline files and rejects a mismatched archive',
+  {
+    skip: process.platform !== 'win32',
+  },
+  async (t) => {
+    const stage = require('../tools/build-conpty.cjs')
+    const fs = require('node:fs/promises')
+    const path = require('node:path')
+    const folder = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'flowmux-conpty-'))
+    t.after(() => fs.rm(folder, { recursive: true, force: true }))
+    for (const name of ['OpenConsole.exe', 'conpty.dll']) {
+      await fs.copyFile(path.resolve(__dirname, '../bin/conpty', name), path.join(folder, name))
+    }
+    await stage(folder, process.arch, () => assert.fail('An offline build must reuse both images'))
+    assert.match(
+      await fs.readFile(path.join(folder, 'LICENSE.txt'), 'utf8'),
+      /Microsoft Corporation/,
+    )
+    await fs.writeFile(path.join(folder, 'OpenConsole.exe'), 'invalid fixture')
+    await assert.rejects(
+      stage(folder, process.arch, () => Buffer.from('invalid archive')),
+      /SHA-256/,
+    )
+    assert.equal(await fs.readFile(path.join(folder, 'OpenConsole.exe'), 'utf8'), 'invalid fixture')
+  },
+)
+
+const root = 'C:\\work\\project'
+const installed = 'C:\\Program Files\\PowerShell\\7'
+const portable = 'D:\\Apps\\PowerShell'
+const legacy = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+
+test('Windows honors explicit shell selection before probing installations', () => {
+  for (const selected of [legacy, 'C:\\Tools\\custom.exe'])
+    assert.equal(
+      windowsShell({ FLOWMUX_DESKTOP_SHELL: selected }, root, () => assert.fail()),
+      selected,
+    )
+})
+
+test('PowerShell 7 discovery prefers the standard installation and accepts a complete portable installation', () => {
+  const env = { PATH: '"' + portable + '\\";D:\\bin' }
+  assert.equal(
+    windowsShell(env, root, () => true),
+    installed + '\\pwsh.exe',
+  )
+  assert.equal(
+    windowsShell(env, root, (file) => file.startsWith(portable + '\\')),
+    portable + '\\pwsh.exe',
+  )
+  assert.equal(
+    windowsShell(env, root, (file) => file.endsWith('.exe')),
+    legacy,
+  )
+  assert.equal(
+    windowsShell({ ProgramW6432: 'E:\\Programs' }, root, () => true),
+    'E:\\Programs\\PowerShell\\7\\pwsh.exe',
+  )
+})
+
+test('PowerShell discovery ignores workspace, relative entries, network shares, preview and shims', () => {
+  const Path =
+    ';.;powershell;D:powershell;\\\\server\\powershell;C:\\Work\\PowerShell\\;C:\\work\\powershell\\bin\\pwsh;D:\\PowerShell\\7-preview;C:\\bin'
+  assert.equal(
+    windowsShell({ Path }, 'C:\\work\\powershell', (file) => {
+      assert(file.startsWith(installed + '\\'), file)
+      return false
+    }),
+    legacy,
+  )
+})

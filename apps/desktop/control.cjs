@@ -141,7 +141,7 @@ function answer(q, layout, send, post, pages, create, terminal, web, closeTarget
         }
       return closeTarget(
         { pane: pane.id, surface, expected: tabs.map((t) => t.id) },
-        tabs.some((t) => ['chat', 'editor'].includes(t.kind.type)),
+        tabs.some((t) => ['chat', 'editor', 'browser'].includes(t.kind.type)),
       )
     }
     case 'pane_read_screen':
@@ -326,6 +326,16 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
   server.listen(endpoint)
   return {
     endpoint,
+    listHosted: () =>
+      wait(
+        (e) => e.value,
+        (request) => send({ op: 'listHosted', request }),
+      ),
+    attachHosted: (target) =>
+      wait(
+        (e) => e.value,
+        (request) => send({ op: 'attachHosted', request, target }),
+      ),
     assignTeam: (source, tasks) =>
       wait(
         (event) => event.value,

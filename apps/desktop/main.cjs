@@ -7,6 +7,7 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'flowmux-doc', privileges: { standard: true, secure: true } },
 ])
 const { project, imageData } = require('./project.cjs')
+const { pruneFileJobs } = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
 const { savedBrowserUrl } = require('./profile.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
@@ -30,6 +31,7 @@ const actions = new Set([
   'launch',
   'cancelTask',
   'reconnectSsh',
+  'disconnectSsh',
   'input',
   'resize',
   'ack',
@@ -67,17 +69,25 @@ app.whenReady().then(async () => {
   })
   if (process.platform === 'win32') app.setAppUserModelId('org.flowmux.desktop.preview')
   const settings = require('./profile.cjs').profile(app.getPath('userData'), test, screen)
+  const isolatedHistory = test ? app.getPath('userData') : undefined
+  // Serialize the bounded history reads when a layout reopens many chats at once.
+  let workReader = Promise.resolve()
+  const agentFile = path.join(app.getPath('userData'), 'terminal-agents.json')
+  const historyPanel = require('./session-history.cjs').historyPanels(settings, isolatedHistory)
+  const sessionFlow = require('./session-history.cjs').sessionFlow(
+    settings,
+    agentFile,
+    isolatedHistory,
+  )
+  const history = require('./ssh-history.cjs').sshHistory(
+    app.getPath('userData'),
+    test ? require('./test/ssh-history-fixture.cjs') : undefined,
+    (error) => post({ error }),
+  )
   const fallbackShell =
-    process.env.FLOWMUX_DESKTOP_SHELL ||
-    (process.platform === 'win32'
-      ? path.join(
-          process.env.SystemRoot || 'C:\\Windows',
-          'System32',
-          'WindowsPowerShell',
-          'v1.0',
-          'powershell.exe',
-        )
-      : process.env.SHELL || '/bin/sh')
+    process.platform === 'win32'
+      ? require('./shell.cjs').windowsShell(process.env, root)
+      : process.env.FLOWMUX_DESKTOP_SHELL || process.env.SHELL || '/bin/sh'
   function shellPath(value, strict = false) {
     const chosen = value?.default_shell?.trim?.()
     if (!chosen) return fallbackShell
@@ -211,7 +221,18 @@ app.whenReady().then(async () => {
     children.clear()
   })
   wc.on('will-navigate', (event) => event.preventDefault())
-  wc.session.setPermissionRequestHandler((_, __, cb) => cb(false))
+  // Only the local shell's top frame can enumerate fonts. Browser surfaces
+  // use a different partition and continue denying every permission.
+  const desktopUrl = pathToFileURL(path.join(__dirname, 'index.html')).href
+  wc.session.setPermissionRequestHandler((sender, permission, cb, details) => {
+    cb(
+      permission === 'local-fonts' &&
+        sender === wc &&
+        details.isMainFrame &&
+        details.requestingUrl === desktopUrl &&
+        wc.getURL() === desktopUrl,
+    )
+  })
   if (process.platform !== 'darwin') win.removeMenu()
   let host,
     quitting = false
@@ -219,12 +240,39 @@ app.whenReady().then(async () => {
     tabs = new Map()
   let latest,
     firstLayout = true
+  const github =
+    !test || process.env.FLOWMUX_TEST_GITHUB === 'live'
+      ? require('./github.cjs').createGitHub()
+      : null
   const urls = new Map()
-  const pages = require('./browser.cjs')(post, settings, (m) => host?.send(m))
+  const pages = require('./browser.cjs')(post, settings, (m) => host?.send(m), wc)
+  const binding = (id) => 'flowmux-ssh-preview://' + id + '/'
+  const { ports, contains } = require('./ssh-ports.cjs')
+  const tunnels = ports(
+    app.getPath('userData'),
+    (id, workspace) => {
+      if (!win.isDestroyed()) post({ sshPortsChanged: workspace })
+      for (const t of tabs.values()) {
+        if (t.kind.initial_url !== binding(id)) continue
+        pages.remove(t.id)
+        if (!win.isDestroyed() && !quitting) host?.send({ op: 'close', id: t.id })
+      }
+    },
+    (error) => post({ error }),
+    (workspace, id, url) => {
+      post({ sshPortsChanged: workspace })
+      const w = latest?.spaces.find((w) => w.id === workspace)
+      if (w)
+        for (const t of tabs.values())
+          if (t.kind.initial_url === binding(id) && contains(w.root, t.id))
+            pages.resumePreview(t.id, url)
+    },
+  )
   const editors = require('./editor.cjs')(app.getPath('userData'), tabs, post, (m) => host?.send(m))
   const chat = require('./chat.cjs').chat(
     post,
     test ? require('./test/chat-fixture.cjs') : undefined,
+    () => settings.options,
   )
   const attachments = require('./attachments.cjs').attachments(app.getPath('userData'))
   const branching = new Set()
@@ -242,12 +290,27 @@ app.whenReady().then(async () => {
     daemon.cliToken,
   )
   process.env.FLOWMUX_DESKTOP_SOCKET = ctl.endpoint
+  const handoff =
+    process.platform !== 'win32' && (!test || process.env.FLOWMUX_TEST_GTK === '1')
+      ? require('./handoff.cjs').monitor({
+          binary: require('./transport.cjs').binary(),
+          layout: () => latest,
+          publish: post,
+          list: ctl.listHosted,
+          open: ctl.attachHosted,
+          visible: () => !sleeping && !win.isDestroyed() && (test || win.isVisible()),
+        })
+      : null
+  if (handoff) win.on('focus', handoff.refresh)
   if (settings.layoutFile) process.env.FLOWMUX_DESKTOP_LAYOUT = settings.layoutFile
   else delete process.env.FLOWMUX_DESKTOP_LAYOUT
   win.once('closed', () => {
+    handoff?.close()
+    pruneFileJobs(new Map())
     editors.stop()
     ctl.close()
     pages.prune(new Set())
+    tunnels.close()
     chat.prune(new Set())
   })
   function collect(p, workspaceRoot) {
@@ -287,8 +350,12 @@ app.whenReady().then(async () => {
             },
             event.turn && { ...event.turn, stats: event.stats },
           )
-          if (event.turn?.checkpoint)
-            wc.send('desktop:event', { chat: t.id, checkpoint: event.turn.checkpoint })
+          if (event.turn?.checkpoint || event.turn?.pulls)
+            wc.send('desktop:event', {
+              chat: t.id,
+              checkpoint: event.turn.checkpoint,
+              pulls: event.turn.pulls,
+            })
         } catch (err) {
           wc.send('desktop:event', { error: 'Cannot save conversation: ' + err.message })
         }
@@ -299,6 +366,7 @@ app.whenReady().then(async () => {
       event.browser &&
       tabs.has(event.browser) &&
       event.url &&
+      !tabs.get(event.browser).kind.initial_url?.startsWith('flowmux-ssh-preview://') &&
       settings.options.persist_browser_session !== false
     ) {
       const url = savedBrowserUrl(event.url)
@@ -316,17 +384,22 @@ app.whenReady().then(async () => {
       const restoring = firstLayout && (daemon.resume || settings.layoutFile)
       if (firstLayout) {
         firstLayout = false
+        handoff?.refresh()
         wc.send('desktop:event', {
           history: daemon.resume ? {} : settings.history,
           sessions: Object.values(settings.sessions),
         })
         settings.history = {}
       }
+      history.update(latest, event)
       latest = event
+      handoff?.reconcile(event.pids)
       settings.update(event)
       tabs.clear()
       for (const w of event.spaces) collect(w.root, w.cwd)
+      tunnels.update(event)
       for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
+      pruneFileJobs(paths)
       for (const entry of settings.recover(tabs)) if (restoring) wc.send('desktop:event', entry)
       editors.prune()
       pages.prune(tabs)
@@ -347,11 +420,22 @@ app.whenReady().then(async () => {
     wc.send('desktop:event', event)
   }
   const trusted = (e) => e.sender === wc && e.senderFrame === wc.mainFrame
+  const fixture =
+    test && process.env.FLOWMUX_TEST_UPDATES ? require('./test/update-fixture.cjs')() : null
+  const updates = require('./updates.cjs').updates({
+    running: app.getVersion(),
+    fetch: test ? fixture?.fetch : (...args) => net.fetch(...args),
+    open: test ? fixture?.open : (url) => shell.openExternal(url),
+    settings,
+    notify: (release) => post({ release }),
+  })
+  win.once('closed', () => updates.stop())
   ipcMain.on('desktop:start', (e) => {
     if (!trusted(e) || host) return
     try {
       applyZoom(win)
       post({ settings: settings.options })
+      updates.start()
       host = daemon.connect(
         root,
         post,
@@ -368,7 +452,7 @@ app.whenReady().then(async () => {
         {
           ...process.env,
           FLOWMUX_DESKTOP_SHELL: shellPath(settings.options),
-          FLOWMUX_DESKTOP_AGENT_FILE: path.join(app.getPath('userData'), 'terminal-agents.json'),
+          FLOWMUX_DESKTOP_AGENT_FILE: agentFile,
           FLOWMUX_DESKTOP_RESUME_AGENTS:
             settings.options.auto_resume_agent_sessions === false ? '0' : '1',
         },
@@ -466,23 +550,38 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('desktop:service', async (e, q) => {
     if (!trusted(e)) throw Error('Unknown frame')
+    if (q.op === 'sessionView') return settings.flowView(q.workspace, q.view)
+    if (q.op === 'sessionFlow') {
+      // A short-lived provider can exit between the presence and layout events.
+      if (q.action === 'list' && !tabs.has(q.id)) return { rows: [] }
+      return sessionFlow(e.sender, q, paths.get(q.id), host)
+    }
+    if (q.op === 'sessionHistory') {
+      if (q.action !== 'close' && !tabs.has(q.id)) throw Error('Tab closed')
+      return historyPanel(e.sender, q, host)
+    }
+    if (q.op === 'attachHosted' && handoff && host) return handoff.attach(q.key, q.destination)
+    if (q.op === 'sshHistory') return history.read()
+    if (q.op === 'sshPorts') {
+      const w = latest?.spaces.find((w) => w.id === q.workspace && w.ssh)
+      if (!w) throw Error('Unknown SSH workspace')
+      if (q.action === 'preview') {
+        tunnels.resolve(w.id, q.id)
+        host.send({ op: 'surface', pane: w.focus, kind: 'browser', value: binding(q.id) })
+        return
+      }
+      return tunnels.request(w.id, q)
+    }
+    if (q.op === 'linkedPull') {
+      const workspace = latest?.spaces.find((w) => w.id === q.workspace)
+      if (!workspace || workspace.ssh || workspace.background) return null
+      return github?.linked(workspace.cwd) ?? null
+    }
     if (q.op === 'version') return app.getVersion()
     if (q.op === 'accountUsage') return settings.accountUsage()
     if (q.op === 'projectHome') return shell.openExternal('https://github.com/flowmux-ai/flowmux')
-    if (q.op === 'releases')
-      return shell.openExternal('https://github.com/flowmux-ai/flowmux/releases')
-    if (q.op === 'latest') {
-      const res = await require('electron').net.fetch(
-        'https://api.github.com/repos/flowmux-ai/flowmux/releases/latest',
-        {
-          credentials: 'omit',
-          redirect: 'error',
-          signal: AbortSignal.timeout(10000),
-        },
-      )
-      if (!res.ok) throw Error('GitHub release check failed (' + res.status + ')')
-      return String((await res.json()).tag_name).slice(0, 80)
-    }
+    if (q.op === 'checkUpdates') return updates.check()
+    if (q.op === 'release') return updates.act(q.action, q.target)
     if (q.op === 'skills') return skills.scan()
     if (q.op === 'checkTeam') {
       const report = await skills.checkTeam()
@@ -499,6 +598,15 @@ app.whenReady().then(async () => {
       return require('./hook-setup.cjs').verify(process.env, root)
     }
     if (q.op === 'manageSkill') return skills.change(q)
+    if (q.op === 'chatAgents') {
+      const names = ['Codex', 'Claude']
+      if (test) return names
+      const { executable } = require('./team-check.cjs')
+      const available = await Promise.all(
+        names.map((name) => executable(process.env, name.toLowerCase())),
+      )
+      return names.filter((_, i) => available[i])
+    }
     if (q.op === 'options') {
       const before = settings.options
       const reload = !q.options && !q.resetGeneral
@@ -523,17 +631,41 @@ app.whenReady().then(async () => {
         if (latest) settings.update(latest)
       }
       post({ settings: next })
+      if (
+        reload ||
+        next.chat_auto_allow !== before.chat_auto_allow ||
+        next.chat_auto_allow_agents !== before.chat_auto_allow_agents
+      )
+        chat.refreshPermissions()
       return next
     }
     const tab = tabs.get(q.id)
+    if (!tab && q.op === 'sessions') return []
     // React unmounts a closed browser after its native view has been removed.
-    if (!tab && q.op === 'browser' && q.action === 'hide') return
+    if (!tab && q.op === 'browser' && ['hide', 'bounds', 'cover'].includes(q.action)) return
     if (!tab) throw Error('Tab closed')
+    if (q.op === 'checkBrowserClose' && tab.kind.type === 'browser')
+      return pages.checkClose(q.id, q.confirmed)
     if (q.op === 'sessions')
       return Object.values(settings.sessions).filter((s) => s.cwd === paths.get(q.id))
-    if (q.op === 'browser' && tab.kind.type === 'browser')
+    if (q.op === 'browser' && tab.kind.type === 'browser') {
+      if (q.action === 'bounds' && tab.kind.initial_url?.startsWith('flowmux-ssh-preview://')) {
+        const w = latest.spaces.find((w) => w.ssh && contains(w.root, q.id))
+        try {
+          q.url = tunnels.resolve(w.id, new URL(tab.kind.initial_url).hostname)
+        } catch {
+          q.url = 'about:blank'
+        }
+      }
       return pages.call(q.window ? children.get(q.window) : win, q)
+    }
     if (tab.kind.type === 'chat') {
+      if (q.op === 'describeGitHub') return github?.describe(q.url) ?? null
+      if (q.op === 'openChatLink') {
+        const url = require('./github-links.cjs').webUrl(q.url)
+        if (!url) throw Error('Expected a web link')
+        return shell.openExternal(url)
+      }
       if (
         branching.has(q.id) &&
         ['chat', 'forkChat', 'newConversation', 'transcript'].includes(q.op)
@@ -616,6 +748,36 @@ app.whenReady().then(async () => {
         } finally {
           branching.delete(q.id)
         }
+      }
+      if (q.op === 'transcriptWork') {
+        const valid = () => {
+          const saved = settings.sessions[q.sessionId]
+          const current = tabs.get(q.id)
+          return (
+            saved &&
+            current?.kind.type === 'chat' &&
+            saved.surface === q.id &&
+            saved.sessionId === q.sessionId &&
+            saved.cwd === current.kind.cwd &&
+            saved.provider === current.kind.agent &&
+            !e.sender.isDestroyed()
+          )
+        }
+        if (!valid()) return []
+        const job = workReader
+          .then(async () => {
+            if (!valid()) return []
+            const session = settings.sessions[q.sessionId]
+            const result = await require('./restore-work.cjs').restoreWork(
+              session,
+              settings.transcript(session.sessionId),
+              isolatedHistory ? { HOME: isolatedHistory } : process.env,
+            )
+            return valid() ? result : []
+          })
+          .catch(() => [])
+        workReader = job.then(() => {})
+        return job
       }
       if (q.op === 'transcript') {
         const s = settings.sessions[q.sessionId]

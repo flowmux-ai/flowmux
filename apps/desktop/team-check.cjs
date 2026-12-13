@@ -166,4 +166,4 @@ async function diagnose(home, env, roots) {
     ),
   )
 }
-module.exports = { diagnose }
+module.exports = { diagnose, executable }

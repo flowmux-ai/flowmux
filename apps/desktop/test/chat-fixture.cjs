@@ -7,9 +7,11 @@ if (require.main === module) {
     interrupted = false,
     initialized = false,
     attached = false
-  let threadId = 'test-session'
+  let threadId = process.env.FLOWMUX_TEST_WORK
+    ? '27e52cf3-2a51-4d44-a526-4bf3a30210ae'
+    : 'test-session'
   const branchId = 'bbbbbbbb-aaaa-4444-8888-dddddddddddd',
-    turnId = 'test-turn'
+    turnId = process.env.FLOWMUX_TEST_WORK ? '01a26e6c-13ec-77f3-83cb-156c9a0bd74c' : 'test-turn'
   const event = (method, params, id) =>
     send({ method, params: { threadId, turnId, ...params }, id })
   require('node:readline')
@@ -119,8 +121,52 @@ if (require.main === module) {
             }),
           250,
         )
+      } else if (method === 'turn/start' && params.input[0].text === 'Check workspace') {
+        send({ id, result: { turn: { id: turnId } } })
+        event('item/started', {
+          item: {
+            type: 'commandExecution',
+            id: 'scan',
+            command: 'Get-Content README.md',
+            commandActions: [{ type: 'read' }],
+          },
+        })
+        event('item/commandExecution/outputDelta', {
+          turnId: 'stale',
+          itemId: 'scan',
+          delta: 'incorrect turn',
+        })
+        event('item/commandExecution/outputDelta', { itemId: 'scan', delta: 'Flowmux project' })
+        event('item/commandExecution/requestApproval', { command: 'npm install' }, 91)
+      } else if (id === 91 && result?.decision === 'decline') {
+        event('item/completed', { item: { id: 'scan', type: 'commandExecution', exitCode: 0 } })
+        event('item/completed', {
+          item: {
+            id: 'docs',
+            type: 'fileChange',
+            changes: [{ path: 'README.md', diff: '+ Getting started' }],
+          },
+        })
+        event('item/completed', {
+          item: {
+            id: 'test',
+            type: 'commandExecution',
+            command: 'npm test',
+            exitCode: 1,
+            aggregatedOutput: 'Missing <script>test</script> entry',
+          },
+        })
+        event('item/completed', {
+          item: { type: 'agentMessage', text: 'README.md updated. The test command failed.' },
+        })
+        event('turn/completed', { turn: { id: turnId, status: 'completed' } })
       } else if (method === 'turn/start' && params.input[0].text?.endsWith('Wait for Stop')) {
         send({ id, result: { turn: { id: 'pending' } } })
+        if (process.env.FLOWMUX_TEST_WORK)
+          event('item/started', {
+            turnId: 'pending',
+            item: { type: 'commandExecution', id: 'scan', command: 'npm run watch' },
+          })
         event(
           'item/commandExecution/requestApproval',
           { turnId: 'pending', command: 'Get-Date' },
@@ -139,6 +185,54 @@ if (require.main === module) {
         })
       } else if (method === 'turn/start' && params.input[0].text === 'Exit during request') {
         process.exit(6)
+      } else if (method === 'turn/start' && params.input[0].text?.includes('Check PR links ')) {
+        const port = params.input[0].text.match(/Check PR links (\d+)$/)[1]
+        send({ id, result: { turn: { id: turnId } } })
+        for (const exitCode of [1, 0, 0]) {
+          event('item/completed', {
+            turnId,
+            item: {
+              type: 'commandExecution',
+              command: 'gh pr create',
+              status: 'completed',
+              exitCode,
+              aggregatedOutput:
+                'PRIVATE_TOOL_OUTPUT\nhttps://github.com/flowmux-ai/flowmux/pull/' +
+                (exitCode ? 13 : 16) +
+                '\n',
+            },
+          })
+        }
+        const text =
+          '[Sidebar fix](https://github.com/flowmux-ai/flowmux/pull/16) · [Local preview](http://127.0.0.1:' +
+          port +
+          '/preview)'
+        event('item/completed', { turnId, item: { type: 'agentMessage', text } })
+        event('turn/completed', { turnId, turn: { id: turnId, status: 'completed' } })
+      } else if (
+        method === 'turn/start' &&
+        threadId === branchId &&
+        ['GTK prompt', 'Continue from where you stopped.'].includes(params.input[0].text)
+      ) {
+        const retry = params.input[0].text === 'GTK prompt'
+        if (
+          retry &&
+          (params.input.length !== 2 ||
+            params.input[1].type !== 'localImage' ||
+            !require('node:fs').existsSync(params.input[1].path))
+        )
+          process.exit(10)
+        if (!retry && params.input.length !== 1) process.exit(11)
+        const turnId = retry ? 'retry' : 'continue'
+        send({ id, result: { turn: { id: turnId } } })
+        event('item/completed', {
+          turnId,
+          item: {
+            type: 'agentMessage',
+            text: retry ? 'Retry with image received' : 'Continuation received',
+          },
+        })
+        event('turn/completed', { turnId, turn: { id: turnId, status: 'completed' } })
       } else if (method === 'turn/start' && params.input[0].text?.endsWith('Later message')) {
         const turnId = 'later'
         event('turn/completed', { turn: { id: 'test-turn', status: 'completed' } })
@@ -214,7 +308,7 @@ if (require.main === module) {
       } else if (id === 100 && ['accept', 'acceptForSession'].includes(result?.decision)) {
         allowed = result.decision === 'acceptForSession'
         event('serverRequest/resolved', { requestId: 100 })
-      } else if (id === 101 && result?.decision === 'decline') {
+      } else if (id === 101 && ['decline', 'accept'].includes(result?.decision)) {
         event(
           'item/tool/requestUserInput',
           {

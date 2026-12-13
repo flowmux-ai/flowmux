@@ -3,8 +3,15 @@ import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
 import { Thumbnail, isImage, encode } from './chat-images'
+import { showUnderlay } from './underlay'
 import { compatible } from '../steer.cjs'
 import * as composer from '../composer.cjs'
+import { ChatWork } from './chat-work'
+import { Transcript, Outline } from './chat-navigation'
+import { turnsOf } from '../chat-navigation.cjs'
+import { appendReceipt, matchesReceipt } from '../receipts.cjs'
+import { updateWork, finishWork, matchesWork, mergeWork } from '../transcript-work.cjs'
+import { reference, webUrl } from '../github-links.cjs'
 import MarkdownIt from 'markdown-it'
 import { Icon, Tool } from './icons'
 const { service, send } = window.flowmux
@@ -95,6 +102,13 @@ function ContextGauge({ chat }) {
     </span>
   )
 }
+function durationLabel(seconds) {
+  const hours = Math.floor(seconds / 3600),
+    minutes = Math.floor(seconds / 60) % 60
+  return (
+    (hours ? hours + 'h ' : '') + (hours || minutes ? minutes + 'm ' : '') + (seconds % 60) + 's'
+  )
+}
 function TurnTime({ started, elapsed, status }) {
   const [, tick] = useState(0)
   useEffect(() => {
@@ -105,11 +119,15 @@ function TurnTime({ started, elapsed, status }) {
   const busy = started != null
   if (!busy && elapsed == null) return null
   const seconds = busy ? Math.floor((performance.now() - started) / 1000) : elapsed
-  const hours = Math.floor(seconds / 3600),
-    minutes = Math.floor(seconds / 60) % 60
-  const time =
-    (hours ? hours + 'h ' : '') + (hours || minutes ? minutes + 'm ' : '') + (seconds % 60) + 's'
-  const label = status === 'idle' ? 'Stopped · ' : status === 'blocked' ? 'Failed · ' : 'Took '
+  const time = durationLabel(seconds)
+  const label =
+    status === 'idle'
+      ? 'Stopped · '
+      : status === 'blocked'
+        ? 'Failed · '
+        : status === 'interrupted'
+          ? 'Interrupted · '
+          : 'Took '
   return (
     <>
       {busy && <span className="chat-spinner" aria-hidden="true" />}
@@ -123,6 +141,8 @@ function TurnTime({ started, elapsed, status }) {
 export function viewEvent(event) {
   if (event.chat) {
     const c = conversation(event.chat)
+    if (event.pulls && c.messages.length && !c.messages.at(-1).own)
+      c.messages[c.messages.length - 1] = { ...c.messages.at(-1), pulls: event.pulls }
     if (event.checkpoint) {
       const own = c.messages.findLastIndex((m) => m.own && !m.steered)
       if (own !== -1) c.messages[own].checkpoint = event.checkpoint
@@ -148,10 +168,22 @@ export function viewEvent(event) {
     }
     if (event.model) c.currentModel = event.model
     if (event.approval !== undefined) c.approval = event.approval
+    if (event.receipt) {
+      const owner = c.messages.findLast((m) => m.own && !m.steered)
+      if (owner) {
+        appendReceipt(owner, event.receipt)
+        c.workVersion = (c.workVersion || 0) + 1
+      }
+    }
     if (event.delta) c.partial = (c.partial || '') + event.delta
     if (event.activity) c.activity = event.activity
+    if (event.work) {
+      updateWork(c, event.work)
+      c.activity = ''
+    }
     if (event.text || event.error) c.partial = ''
     if (event.steerKey !== undefined) c.steerKey = event.steerKey
+    const wasRunning = c.started != null
     if (event.status) {
       if (event.status === 'working') c.started ??= performance.now()
       else if (c.started != null) {
@@ -160,6 +192,7 @@ export function viewEvent(event) {
       }
       c.status = event.status
       if (c.status !== 'working') {
+        finishWork(c, c.status)
         c.approval = null
         c.steerKey = null
         c.activeSettings = null
@@ -175,6 +208,12 @@ export function viewEvent(event) {
     if (event.usage || event.context) account(c, event)
     if (event.text || event.error)
       c.messages.push({ body: event.text || event.error, error: !!event.error })
+    if (wasRunning && c.messages.length) {
+      if (event.status === 'blocked' && event.error) c.messages.at(-1).outcome = 'Failed'
+      if (event.status === 'idle' && event.activity === 'Stopped')
+        c.messages.at(-1).outcome = 'Stopped'
+      if (event.status && c.messages.at(-1).outcome) c.messages.at(-1).outcomeSeconds = c.elapsed
+    }
     let size = 0
     for (let i = c.messages.length - 1; i >= 0; i--) {
       size += c.messages[i].body.length
@@ -332,35 +371,82 @@ let markdown
 function renderAnswer(text) {
   if (!markdown) {
     markdown = new MarkdownIt({ html: false, breaks: true }).disable('image')
-    markdown.renderer.rules.link_open = () => '<span class="chat-link">'
+    markdown.renderer.rules.link_open = (tokens, i) => {
+      const url = webUrl(tokens[i].attrGet('href'))
+      if (!url) return '<span>'
+      const escape = markdown.utils.escapeHtml
+      return (
+        '<span class="chat-link" role="link" tabindex="0" data-url="' +
+        escape(url) +
+        '" title="' +
+        escape(reference(url)?.short || url) +
+        '">'
+      )
+    }
     markdown.renderer.rules.link_close = () => '</span>'
   }
   return markdown.render(text)
 }
-const Message = React.memo(function Message({ message: m, fork, tab }) {
-  const ref = useRef()
-  const html = React.useMemo(
-    () => (m.own || m.error || m.body.length > 200000 ? null : renderAnswer(m.body)),
-    [m.body, m.own, m.error],
+function PullItem({ url, tab }) {
+  const ref = reference(url)
+  const [title, setTitle] = useState('')
+  useEffect(() => {
+    if (!reference(url)?.pull) return
+    let active = true
+    service({ op: 'describeGitHub', id: tab, url })
+      .then((text) => {
+        if (active && text) setTitle(text)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [tab, url])
+  if (!ref?.pull) return null
+  return (
+    <button className="chat-pr" data-url={url} title={url}>
+      {title || ref.short}
+    </button>
   )
+}
+// Updating turn controls must not replace the Markdown subtree and its
+// per-block copy buttons when a streaming reply becomes the final answer.
+const ReplyBody = React.memo(function ReplyBody({ body }) {
+  const ref = useRef()
+  const html = React.useMemo(() => renderAnswer(body), [body])
   useLayoutEffect(() => {
-    if (!html) return
+    const buttons = []
     for (const block of ref.current.querySelectorAll('pre > code')) {
       const button = block.ownerDocument.createElement('button')
       button.className = 'code-copy'
       button.textContent = 'Copy code'
       button.onclick = () => window.flowmux.copy(block.textContent)
       block.before(button)
+      buttons.push(button)
     }
+    return () => buttons.forEach((button) => button.remove())
   }, [html])
+  return <div ref={ref} className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />
+})
+const Message = React.memo(function Message({ message: m, fork, tab, final }) {
   return (
     <div className={'chat-message ' + (m.own ? 'question' : m.error ? 'reply warning' : 'reply')}>
       {fork && <Tool name="branch" label="Fork from here" run={() => fork(m.checkpoint)} />}
-      <Tool name="copy" label="Copy message" run={() => window.flowmux.copy(m.body)} />
-      {html ? (
-        <div ref={ref} className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />
-      ) : (
-        m.body
+      {!final && <Tool name="copy" label="Copy message" run={() => window.flowmux.copy(m.body)} />}
+      {m.own || m.error || m.body.length > 200000 ? m.body : <ReplyBody body={m.body} />}
+      {final && (
+        <button className="copy-response" onClick={() => window.flowmux.copy(m.body)}>
+          <Icon name="copy" />
+          Copy response
+        </button>
+      )}
+      {Array.isArray(m.pulls) && m.pulls.length > 0 && (
+        <details className="chat-pulls" open>
+          <summary>Pull requests · {m.pulls.length}</summary>
+          {m.pulls.map((url) => (
+            <PullItem key={url} tab={tab} url={url} />
+          ))}
+        </details>
       )}
       {!!m.files?.length && (
         <div className="attached-images">
@@ -372,6 +458,20 @@ const Message = React.memo(function Message({ message: m, fork, tab }) {
     </div>
   )
 })
+function Receipt({ entry }) {
+  return (
+    <section className="chat-receipt" aria-label={entry.title}>
+      <strong>{entry.title}</strong>
+      {entry.questions?.map((q, i) => (
+        <div key={i}>
+          {q.title}
+          {q.answer && <div>{q.answer}</div>}
+        </div>
+      ))}
+      <span>{entry.label}</span>
+    </section>
+  )
+}
 function Approval({ id, request }) {
   const [pending, setPending] = useState(false)
   const [error, fail] = useState('')
@@ -460,7 +560,19 @@ function Approval({ id, request }) {
     </section>
   )
 }
-export function Chat({ tab, ui }) {
+function transcriptSelection(root) {
+  const selection = root.ownerDocument.getSelection()
+  if (
+    !selection ||
+    selection.isCollapsed ||
+    !root.contains(selection.anchorNode) ||
+    !root.contains(selection.focusNode)
+  )
+    return ''
+  const text = selection.toString()
+  return text.trim() ? text : ''
+}
+export function Chat({ tab, pane, ui }) {
   const { id, kind } = tab
   useView(id)
   const c = conversation(id)
@@ -475,6 +587,32 @@ export function Chat({ tab, ui }) {
           c.messages = rows
           for (const row of rows) if (row.stats) account(c, row.stats)
           if (c.elapsed != null) c.status = 'done'
+          const last = rows.at(-1)
+          if (last?.outcome && last.outcomeSeconds != null) {
+            c.elapsed = last.outcomeSeconds
+            c.status =
+              last.outcome === 'Stopped'
+                ? 'idle'
+                : last.outcome === 'Interrupted'
+                  ? 'interrupted'
+                  : 'blocked'
+          }
+          if (rows.some((row) => row.checkpoint)) {
+            const { sessionId } = c
+            service({ op: 'transcriptWork', id, sessionId })
+              .then((restored) => {
+                if (
+                  !restored?.length ||
+                  chats.get(id) !== c ||
+                  c.sessionId !== sessionId ||
+                  c.messages !== rows
+                )
+                  return
+                mergeWork(c, restored)
+                viewEvent({ chat: id })
+              })
+              .catch(() => {})
+          }
         }
       })
       .catch((e) => {
@@ -502,10 +640,21 @@ export function Chat({ tab, ui }) {
     [error, fail] = useState('')
   const forking = c.branching
   const preferences = () => ({ model: c.model, effort: c.effort, plan: c.plan })
+  const navigation = useRef()
+  const turns = React.useMemo(
+    () => turnsOf(c.messages, c.status, c.approval),
+    [c.messages, c.messages.length, c.messages[0], c.messages.at(-1), c.status, c.approval],
+  )
   const matches = []
   if (find)
     c.messages.forEach((m, i) => {
-      if (m.body.toLowerCase().includes(find.toLowerCase())) matches.push(i)
+      const query = find.toLowerCase()
+      if (
+        m.body.toLowerCase().includes(query) ||
+        m.work?.some((row) => matchesWork(row, query)) ||
+        m.receipts?.some((entry) => matchesReceipt(entry, query))
+      )
+        matches.push(i)
     })
   const position = matches.length ? ((match % matches.length) + matches.length) % matches.length : 0
   const redraw = () => viewEvent({ chat: id })
@@ -607,11 +756,6 @@ export function Chat({ tab, ui }) {
     )
   }
   const focus = () => input.current?.focus()
-  useLayoutEffect(() => {
-    if (find && matches.length)
-      scroll.current.children[matches[position]]?.scrollIntoView({ block: 'center' })
-    else if (follow.current) scroll.current.scrollTop = scroll.current.scrollHeight
-  }, [c.messages.length, c.partial, busy, find, position])
   useLayoutEffect(() => {
     if (!ui.covered && ui.p?.content.active === id) focus()
   }, [ui.covered, ui.p?.content.active, id])
@@ -794,7 +938,7 @@ export function Chat({ tab, ui }) {
     draft('')
     setOpen(false)
     fail('')
-    follow.current = true
+    navigation.current?.toLatest()
     if (busy) {
       c.queue.push(turn)
       redraw()
@@ -802,6 +946,86 @@ export function Chat({ tab, ui }) {
     focus()
   }
   const canFork = c.sessionId && !busy && !forking && !c.loading && !c.queue.length
+  function recoveryActions(m, index) {
+    const retry = composer.retryMessage(c.messages, index)
+    const disabled =
+      busy || forking || c.loading || c.steering || c.editing || c.assigning || c.queue.length > 0
+    const resume = (entry) => {
+      if (disabled || chats.get(id) !== c || c.status === 'working' || c.messages[index] !== m)
+        return
+      if (entry.prompt.length > 100000) return fail('Message exceeds 100,000 characters.')
+      if (entry.files.length > 4) return fail('This turn has more than four images.')
+      fail('')
+      navigation.current?.toLatest()
+      startTurn(id, c, { ...entry, ...preferences() })
+      focus()
+    }
+    return (
+      <div className="chat-recovery">
+        {retry && m.outcome !== 'Stopped' && (
+          <button
+            disabled={!!disabled}
+            title="Send this message again"
+            onClick={() => resume(retry)}
+          >
+            Retry
+          </button>
+        )}
+        {retry && (
+          <button
+            disabled={!!disabled}
+            title="Ask the agent to go on from where it stopped"
+            onClick={() => resume({ prompt: 'Continue from where you stopped.', files: [] })}
+          >
+            Continue
+          </button>
+        )}
+        <small className="chat-interrupted">
+          {m.outcome}
+          {m.outcomeSeconds != null && ' · ' + durationLabel(m.outcomeSeconds)}
+        </small>
+      </div>
+    )
+  }
+  function quote(text) {
+    const field = input.current
+    if (!field || !text) return
+    const at = field.selectionDirection === 'backward' ? field.selectionStart : field.selectionEnd
+    editText(composer.quote(c, at, text))
+  }
+  function transcriptKey(e) {
+    const primary =
+      window.flowmux.platform === 'darwin' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+    if (!primary || !e.shiftKey || e.altKey || e.isComposing || e.key.toLowerCase() !== 'q') return
+    const text = transcriptSelection(e.currentTarget)
+    if (!text) return
+    e.preventDefault()
+    if (!e.repeat) quote(text)
+  }
+  function transcriptMenu(e) {
+    // Opening a modal moves focus and can collapse the selection.
+    const text = transcriptSelection(e.currentTarget)
+    ui.paneMenu(e, pane, [
+      ['Copy', text && (() => window.flowmux.copy(text))],
+      ['Quote in Reply', text && (() => quote(text))],
+      [
+        'Paste',
+        () =>
+          requestAnimationFrame(() => {
+            const field = input.current
+            if (!field?.isConnected || field.ownerDocument.querySelector('dialog[open]')) return
+            field.focus()
+            if (field.ownerDocument.activeElement === field) window.flowmux.paste()
+          }),
+        'separator',
+      ],
+      [
+        'Fork conversation',
+        () =>
+          canFork ? forkConversation() : ui.toast('This chat can fork once it has a conversation.'),
+      ],
+    ])
+  }
   async function forkConversation(checkpoint) {
     if (!canFork || c.branching) return
     c.branching = true
@@ -933,9 +1157,36 @@ export function Chat({ tab, ui }) {
     }
   }
   const background = ui.options.theme_overrides?.chat_background
+  function describeLink(e) {
+    const link = e.target.closest('.chat-link')
+    if (!link || link.dataset.loading || !reference(link.dataset.url)) return
+    link.dataset.loading = 'true'
+    service({ op: 'describeGitHub', id, url: link.dataset.url })
+      .then((text) => {
+        if (text && link.isConnected) link.title = text
+      })
+      .catch(() => {})
+      .finally(() => {
+        delete link.dataset.loading
+      })
+  }
+  function openLink(e) {
+    if (e.type === 'keydown' && (e.key !== 'Enter' || e.repeat)) return
+    const url = webUrl(e.target.closest('.chat-link, .chat-pr')?.dataset.url)
+    if (!url) return
+    e.preventDefault()
+    const pane = e.currentTarget.closest('[data-pane]').dataset.pane
+    if (e.ctrlKey || e.metaKey)
+      service({ op: 'openChatLink', id, url }).catch((err) => fail(err.message))
+    else send({ op: 'surface', pane, kind: 'browser', value: url })
+  }
   return (
     <div
       className="conversation"
+      onPointerOver={describeLink}
+      onFocus={describeLink}
+      onClick={openLink}
+      onKeyDown={openLink}
       style={{
         fontSize: size + '%',
         lineHeight: (ui.options.chat_line_height_percent || 150) / 100,
@@ -963,68 +1214,83 @@ export function Chat({ tab, ui }) {
                     ? 'Ready'
                     : 'Ready to connect'}
         </small>
-        <Tool
-          name="search"
-          label="Find in chat"
-          run={() => {
-            setFind(find === null ? '' : null)
-            selectMatch(0)
-          }}
-        />
+        {turns.length > 0 && (
+          <Outline turns={turns} messages={c.messages} navigation={navigation} />
+        )}
       </div>
-      {find !== null && (
-        <div className="row chat-find">
-          <input
-            autoFocus
-            placeholder="Find"
-            aria-label="Find"
-            value={find}
-            onChange={(e) => {
-              setFind(e.target.value)
-              selectMatch(0)
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                setFind(null)
-                focus()
-              }
-              if (e.key === 'Enter') selectMatch(match + (e.shiftKey ? -1 : 1))
-            }}
-          />
-          <small>
-            {matches.length ? position + 1 : 0} / {matches.length}
-          </small>
-          <Tool name="up" label="Previous match" run={() => selectMatch(match - 1)} />
-          <Tool name="down" label="Next match" run={() => selectMatch(match + 1)} />
-          <Tool
-            name="x"
-            label="Close search"
-            run={() => {
-              setFind(null)
-              focus()
-            }}
-          />
-        </div>
-      )}
-      <div
-        className="transcript"
-        ref={scroll}
-        onScroll={(e) => {
-          const s = e.currentTarget
-          follow.current = s.scrollHeight - s.scrollTop - s.clientHeight < 48
-        }}
-      >
-        {c.messages.map((m, i) => (
-          <div key={i} className={find && matches[position] === i ? 'match' : ''}>
+      <Transcript
+        navigation={navigation}
+        turns={turns}
+        messages={c.messages}
+        scroll={scroll}
+        follow={follow}
+        partial={c.partial}
+        match={matches[position]}
+        onContextMenu={transcriptMenu}
+        onKeyDown={transcriptKey}
+        renderRow={(m, i) => (
+          <div key={i} data-row={i} className={find && matches[position] === i ? 'match' : ''}>
             <Message
               message={m}
+              final={
+                !m.own &&
+                !m.error &&
+                (i === c.messages.length - 1
+                  ? !busy
+                  : c.messages[i + 1].own && !c.messages[i + 1].steered)
+              }
               tab={id}
               fork={m.own && m.checkpoint && canFork ? forkConversation : null}
             />
+            {m.receipts?.map((entry, j) => (
+              <Receipt key={j} entry={entry} />
+            ))}
+            {!!m.work?.length && (
+              <ChatWork
+                rows={m.work}
+                query={find && matches[position] === i ? find.toLowerCase() : ''}
+              />
+            )}
+            {m.outcome && recoveryActions(m, i)}
           </div>
-        ))}
-        {c.partial && <div className="reply">{c.partial}</div>}
-      </div>
+        )}
+      >
+        {find !== null && (
+          <div className="row chat-find">
+            <input
+              autoFocus
+              placeholder="Find in conversation"
+              aria-label="Find in conversation"
+              value={find}
+              onChange={(e) => {
+                setFind(e.target.value)
+                selectMatch(0)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setFind(null)
+                  focus()
+                }
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing)
+                  selectMatch(match + (e.shiftKey ? -1 : 1))
+              }}
+            />
+            <small>
+              {matches.length ? position + 1 : 0} / {matches.length}
+            </small>
+            <Tool name="up" label="Previous match" run={() => selectMatch(match - 1)} />
+            <Tool name="down" label="Next match" run={() => selectMatch(match + 1)} />
+            <Tool
+              name="x"
+              label="Close search"
+              run={() => {
+                setFind(null)
+                focus()
+              }}
+            />
+          </div>
+        )}
+      </Transcript>
       {c.approval && <Approval key={c.approval.key} id={id} request={c.approval} />}
       {!c.approval && c.activity && c.status !== 'idle' && (
         <div className="chat-activity" title={c.activity}>
@@ -1733,6 +1999,7 @@ export function Browser({ tab, ui, covered }) {
   const [expanded, setExpanded] = useState(null)
   const taskId = current.task?.task_id
   const blank = !current.url || current.url === 'about:blank'
+  const placeholder = blank && !current.popupDocument
   const [compact, setCompact] = useState(false)
   const active = current.downloads?.filter((r) => r.active).length
   const downloadLabel = active ? 'Downloads — ' + active + ' in progress' : 'Downloads'
@@ -1762,6 +2029,10 @@ export function Browser({ tab, ui, covered }) {
   useLayoutEffect(() => {
     const key = (e) => {
       if (e.detail.browser !== id) return
+      if (e.detail.command === 'restoreAddress') {
+        field.current.value = e.detail.url === 'about:blank' ? '' : e.detail.url
+        setError('')
+      }
       if (e.detail.command === 'address') field.current.select()
       if (e.detail.command === 'search') openSearch()
     }
@@ -1776,9 +2047,9 @@ export function Browser({ tab, ui, covered }) {
   )
   const [error, setError] = useState('')
   const run = (action, extra = {}) =>
-    service({ op: 'browser', id, window: ui.windowKey, action, ...extra }).catch((e) =>
-      setError(e.message),
-    )
+    service({ op: 'browser', id, window: ui.windowKey, action, ...extra }).catch((e) => {
+      setError(e.message)
+    })
   useEffect(() => {
     if (current.url && field.current !== ui.document.activeElement)
       field.current.value = current.url === 'about:blank' ? '' : current.url
@@ -1793,40 +2064,21 @@ export function Browser({ tab, ui, covered }) {
     const el = box.current,
       view = el.ownerDocument.defaultView
     if (covered) {
-      if (!ui.dialogOpen || blank) {
+      if (!ui.dialogOpen || placeholder) {
         run('hide')
         return
       }
-      let cancelled = false
-      const canvas = el.ownerDocument.createElement('canvas')
-      canvas.className = 'page-still'
-      canvas.setAttribute('aria-hidden', 'true')
-      run('cover')
-        .then(async (bytes) => {
-          if (cancelled || !bytes?.length) return
-          const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }))
-          try {
-            if (cancelled || bitmap.width * bitmap.height > 1510000) return
-            canvas.width = bitmap.width
-            canvas.height = bitmap.height
-            canvas.getContext('2d').drawImage(bitmap, 0, 0)
-            el.appendChild(canvas)
-          } finally {
-            bitmap.close()
-          }
-        })
-        .catch(() => {})
-      return () => {
-        cancelled = true
-        canvas.remove()
-        canvas.width = canvas.height = 0
-      }
+      return showUnderlay(el, run, id)
     }
     function position() {
       const r = el.getBoundingClientRect()
       const [x, y, width, height] = [r.x, r.y, r.width, r.height].map(Math.round)
       setCompact(width < 560)
-      run('bounds', { bounds: { x, y, width, height }, url: tab.kind.initial_url, blank })
+      run('bounds', {
+        bounds: { x, y, width, height },
+        url: tab.kind.initial_url,
+        blank: placeholder,
+      })
     }
     const observer = new view.ResizeObserver(position)
     observer.observe(el)
@@ -1838,7 +2090,7 @@ export function Browser({ tab, ui, covered }) {
     }
     // Synchronize native bounds during this commit. ResizeObserver callbacks
     // can be throttled while a window is in the background.
-  }, [id, covered, ui.dialogOpen, ui.windowKey, ui.panels, blank, taskId, expanded, search])
+  }, [id, covered, ui.dialogOpen, ui.windowKey, ui.panels, placeholder, taskId, expanded, search])
   return (
     <div
       className="web-pane"
@@ -1957,7 +2209,7 @@ export function Browser({ tab, ui, covered }) {
         downloads={current.downloads}
       >
         <div className="grow web-content" ref={box}>
-          {blank && (
+          {placeholder && (
             <div className="blank-page">
               <img src="dist/flowmux.svg" alt="Flowmux" />
             </div>

@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+module.exports = async ({ js, wait, click, count, capture }) => {
+  const transcript = "document.querySelector('.transcript')"
+  const work = "document.querySelector('.chat-work')"
+  const root = process.env.FLOWMUX_DESKTOP_PROFILE
+  const saved = () => fs.readFileSync(path.join(root, 'chat-history.json'), 'utf8')
+  if (process.env.FLOWMUX_TEST_REOPEN) {
+    await count('.tab [role=tab]', 3)
+    await js("document.querySelectorAll('.tab [role=tab]')[2].click()")
+    await wait(transcript + "?.innerText.includes('한글 응답')")
+    await wait(work + "?.innerText.includes('Tool · Grep')")
+    await js(work + ".querySelector('summary').click()")
+    await wait(transcript + ".innerText.includes('PowerShell from native history')")
+    await capture('chat-restored-claude')
+    await js("document.querySelectorAll('.tab [role=tab]')[1].click()")
+    await wait(transcript + "?.innerText.includes('The test command failed.')")
+    await wait(transcript + ".innerText.includes('Exit code 1')")
+    assert.match(await js(work + '.innerText'), /Missing test from native history/)
+    assert.doesNotMatch(await js(transcript + '.textContent'), /unrelated|Stopped ·/)
+    await capture('chat-restored-codex')
+    assert.doesNotMatch(saved(), /native history|unrelated|Exit code/)
+    console.log('Reopened Codex and Claude tool history by checkpoint without saving outputs')
+    return
+  }
+  async function open(agent) {
+    const pane = await js("document.querySelector('[data-pane]').dataset.pane")
+    await js(
+      'window.flowmux.send(' +
+        JSON.stringify({ op: 'surface', pane, kind: 'chat', value: agent }) +
+        ')',
+    )
+    await wait(
+      "document.querySelector('.chat-settings')?.innerText.includes('" +
+        (agent === 'codex' ? 'Codex' : 'Claude') +
+        "')",
+    )
+  }
+  async function ask(prompt) {
+    await js(
+      "{const field=document.querySelector('.compose textarea');field.focus();Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field," +
+        JSON.stringify(prompt) +
+        ");field.dispatchEvent(new Event('input',{bubbles:true}))}",
+    )
+    await click('Send')
+  }
+  await open('codex')
+  await ask('Check workspace')
+  await wait(work + "?.innerText.includes('Running · Read')")
+  await count('.chat-work pre', 0)
+  assert.match(await js(work + '.innerText'), /Running · Read · Get-Content/)
+  await js(work + ".querySelector('summary').click()")
+  await wait(transcript + ".innerText.includes('Flowmux project')")
+  assert.doesNotMatch(await js(transcript + '.textContent'), /incorrect turn/)
+  await js(
+    "Array.from(document.querySelectorAll('.chat-approval button')).find(b=>b.innerText==='Deny').click()",
+  )
+  await wait(transcript + ".innerText.includes('Exit code 1')")
+  await wait(transcript + ".innerText.includes('The test command failed.')")
+  assert.match(await js(work + '.innerText'), /1 read · 1 command · 1 file change · 1 failed/)
+  assert.match(await js(work + '.innerText'), /Failed · Command · npm test/)
+  await count('.chat-work script', 0)
+  await count('.chat-work .chat-work', 3)
+  await js(
+    "document.querySelectorAll('.chat-work .chat-work summary').forEach((s,i)=>{if(i<2)s.click()})",
+  )
+  await wait(transcript + ".innerText.includes('Getting started')")
+  await capture('chat-work')
+  await js(work + ".querySelector('summary').click()")
+  await wait('!' + work + '.open')
+  await count('.chat-work pre', 0)
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true}))",
+  )
+  await count('.chat-find input', 1)
+  await js(
+    "{const field=document.querySelector('.chat-find input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Getting started');field.dispatchEvent(new Event('input',{bubbles:true}))}",
+  )
+  await wait("document.querySelector('.transcript .match')?.innerText.includes('Getting started')")
+  await click('Close search')
+  await ask('Wait for Stop')
+  await wait(transcript + ".innerText.includes('Running · Command · npm run watch')")
+  await click('Stop')
+  await wait(transcript + ".innerText.includes('Stopped · Command · npm run watch')")
+  await open('claude')
+  await ask('Summarize files')
+  await wait(work + "?.innerText.includes('Agent · Inspect files · 1 read')")
+  await js(work + ".querySelector('summary').click()")
+  await count('.chat-work .chat-work', 1)
+  await js(work + ".querySelector(':scope > .chat-work > summary').click()")
+  await wait(transcript + ".innerText.includes('PowerShell')")
+  await wait(transcript + ".innerText.includes('한글 응답')")
+  assert.doesNotMatch(await js(transcript + '.textContent'), /binary-data|nested message|Running ·/)
+  await capture('chat-work-agent')
+  const history = fs.readFileSync(
+    path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'),
+    'utf8',
+  )
+  assert.match(history, /README.md updated/)
+  assert.doesNotMatch(history, /PowerShell|Getting started|Flowmux project|<script>|npm run watch/)
+  const sessions = JSON.parse(fs.readFileSync(path.join(root, 'sessions.json'), 'utf8'))
+  const write = (dir, name, records) => {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, name + '.jsonl'),
+      records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+    )
+  }
+  for (const [sessionId, rows] of Object.entries(JSON.parse(history))) {
+    const { cwd, provider } = sessions[sessionId]
+    const checkpoint = rows[0].checkpoint
+    assert.ok(checkpoint)
+    if (provider === 'codex') {
+      const completed = (turn_id, output) => ({
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          turn_id,
+          thread_id: sessionId,
+          item: {
+            type: 'CommandExecution',
+            id: 'test',
+            command: ['npm', 'test'],
+            status: 'failed',
+            exit_code: 1,
+            aggregated_output: output,
+          },
+        },
+      })
+      write(
+        path.join(root, '.codex', 'sessions', '2026', '12', '13'),
+        'rollout-2026-12-13-' + sessionId,
+        [
+          { type: 'session_meta', payload: { id: sessionId, cwd, source: 'cli' } },
+          completed(checkpoint, 'Missing test from native history'),
+          completed('unrelated', 'unrelated output'),
+        ],
+      )
+    } else {
+      const use = require('node:crypto').randomUUID(),
+        result = require('node:crypto').randomUUID()
+      const step = (type, uuid, parentUuid, part) => ({
+        type,
+        uuid,
+        parentUuid,
+        cwd,
+        sessionId,
+        message: { content: [part] },
+      })
+      write(path.join(root, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-')), sessionId, [
+        step('assistant', use, null, {
+          type: 'tool_use',
+          name: 'Grep',
+          id: 'grep',
+          input: { pattern: 'shell' },
+        }),
+        step('user', result, use, {
+          type: 'tool_result',
+          tool_use_id: 'grep',
+          content: 'PowerShell from native history',
+        }),
+        step('assistant', checkpoint, result, { type: 'text', text: '한글 응답' }),
+      ])
+    }
+  }
+  console.log(
+    'Codex tool output, approval, grouping, failed commands, stop, Claude agent and transient details passed',
+  )
+}

@@ -44,6 +44,17 @@ function replace(c, start, end, value, paste = false) {
     caret: start + insert.length,
   }
 }
+function quote(c, caret, text) {
+  // A folded paste is a single item. Inserting inside its preview must
+  // not replace the original text or split the preview.
+  const [, at] = range(c, caret, caret)
+  const lines = text
+    .trimEnd()
+    .split(/\r\n?|\n/)
+    .map((line) => '> ' + line + '\n')
+  const prefix = at && c.draft[at - 1] !== '\n' ? '\n' : ''
+  return replace(c, at, at, prefix + lines.join('') + '\n')
+}
 function change(c, draft, caret) {
   if (!c.folds?.length || c.draft === draft) return { draft, folds: c.folds, caret }
   // Anchor the edit at the new caret to disambiguate repeated labels.
@@ -84,4 +95,18 @@ function assignments(text, targets, team) {
   }
   return tasks
 }
-module.exports = { expand, replace, change, peers, assignments }
+// Match GTK retry: send just the user's original prompt and accepted steers.
+// A clipped history can begin in the middle of a turn. Never retry its suffix.
+function retryMessage(rows, end) {
+  let start = end
+  while (start >= 0 && (!rows[start].own || rows[start].steered)) start--
+  if (start < 0 || rows[start].automatic) return
+  const inputs = rows.slice(start, end + 1).filter((m) => m.own && !m.automatic)
+  const prompt = inputs
+    .map((m) => m.body.trim())
+    .filter(Boolean)
+    .join('\n\n')
+  const files = inputs.flatMap((m) => m.files || [])
+  if (prompt || files.length) return { prompt, files }
+}
+module.exports = { expand, replace, quote, change, peers, assignments, retryMessage }

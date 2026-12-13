@@ -20,7 +20,7 @@ chrono = { workspace = true }
 fs2 = { workspace = true }
 # Keep checked u64 revisions and usize query limits supported.
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
-url = "2"
+flowmux-session-history.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

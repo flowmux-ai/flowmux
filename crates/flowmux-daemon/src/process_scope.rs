@@ -6,6 +6,36 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zbus::{OwnedObjectPath, Variant};
 
+const UNIFIED: &str = "/sys/fs/cgroup";
+const HYBRID: &str = "/sys/fs/cgroup/unified";
+
+// Some systemd installations (including hybrid WSL) use v2 for process
+// membership while memory is still controlled by v1. Keep one mount for
+// admission, peer checks and cleanup throughout the Host's lifetime.
+fn v2_root() -> Option<&'static Path> {
+    static ROOT: std::sync::OnceLock<Option<&Path>> = std::sync::OnceLock::new();
+    *ROOT.get_or_init(|| choose_root(|p| p.join("cgroup.controllers").is_file()))
+}
+
+fn choose_root(has_v2: impl Fn(&Path) -> bool) -> Option<&'static Path> {
+    [Path::new(UNIFIED), Path::new(HYBRID)]
+        .into_iter()
+        .find(|p| has_v2(p))
+}
+
+fn membership(text: &str) -> Option<&Path> {
+    let name = text.lines().find_map(|s| s.strip_prefix("0::"))?;
+    let path = Path::new(name).strip_prefix("/").ok()?;
+    // A process outside this cgroup namespace can appear as /../...
+    path.components()
+        .all(|p| matches!(p, std::path::Component::Normal(_)))
+        .then_some(path)
+}
+
+pub(crate) fn process_cgroup(text: &str) -> Option<PathBuf> {
+    Some(v2_root()?.join(membership(text)?))
+}
+
 #[derive(Clone)]
 pub enum ScopeIsolation {
     Available {
@@ -72,15 +102,14 @@ async fn probe_at(enabled: bool, address: Option<&str>) -> ScopeIsolation {
         if flowmux_config::paths::is_flatpak_sandbox() {
             return Err("Flatpak sandbox".into());
         }
-        if !Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
-            return Err("cgroup v2 is not mounted".into());
+        let root = v2_root().ok_or("cgroup v2 is not mounted")?;
+        // The GTK pane isolation path requires unified memory accounting.
+        // Only the Agent Host probes the user manager at an explicit address.
+        if root == Path::new(HYBRID) && address.is_none() {
+            return Err("pane isolation requires a unified cgroup v2 hierarchy".into());
         }
         let cgroup = std::fs::read_to_string("/proc/self/cgroup").map_err(|e| e.to_string())?;
-        let own = cgroup
-            .lines()
-            .find_map(|s| s.strip_prefix("0::"))
-            .ok_or("own cgroup unknown")?;
-        let path = Path::new(own);
+        let path = membership(&cgroup).ok_or("own cgroup unknown")?;
         let slice = path
             .ancestors()
             .filter_map(|p| p.file_name()?.to_str())
@@ -130,6 +159,11 @@ pub async fn start_scope(
     limits: ScopeLimits,
 ) -> Result<PaneScope, String> {
     let manager = iso.manager().await?;
+    if v2_root() == Some(Path::new(HYBRID))
+        && (limits.memory_high.is_some() || limits.memory_max.is_some())
+    {
+        return Err("configured pane memory limits require a unified cgroup v2 hierarchy".into());
+    }
     let mut props = vec![
         ("PIDs", Variant::from(vec![child_pid])),
         ("Description", Variant::from(description)),
@@ -159,14 +193,12 @@ pub async fn start_scope(
     loop {
         let cgroup = std::fs::read_to_string(format!("/proc/{child_pid}/cgroup"))
             .map_err(|e| format!("child cgroup: {e}"))?;
-        if let Some(path) = cgroup
-            .lines()
-            .find_map(|s| s.strip_prefix("0::"))
-            .filter(|s| Path::new(s).file_name().is_some_and(|s| s == unit))
+        if let Some(cgroup_dir) =
+            process_cgroup(&cgroup).filter(|path| path.file_name().is_some_and(|s| s == unit))
         {
             return Ok(PaneScope {
                 unit: unit.into(),
-                cgroup_dir: Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/')),
+                cgroup_dir,
             });
         }
         if tokio::time::Instant::now() >= deadline {
@@ -285,6 +317,38 @@ pub fn cgroup_oom_kills(dir: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unified_mount_takes_precedence_and_no_v2_stays_unavailable() {
+        assert_eq!(choose_root(|_| true), Some(Path::new(UNIFIED)));
+        assert_eq!(
+            choose_root(|p| p == Path::new(HYBRID)),
+            Some(Path::new(HYBRID))
+        );
+        assert_eq!(choose_root(|_| false), None);
+    }
+
+    #[test]
+    fn only_unified_in_namespace_membership_counts() {
+        let mixed = "5:memory:/init.scope\n0::/user.slice/agent.scope/task\n";
+        let relative = membership(mixed).unwrap();
+        assert_eq!(relative, Path::new("user.slice/agent.scope/task"));
+        for mount in [UNIFIED, HYBRID] {
+            let scope = Path::new(mount).join("user.slice/agent.scope");
+            assert!(Path::new(mount).join(relative).starts_with(&scope));
+            assert!(!Path::new(mount)
+                .join("user.slice/agent.scope-extra")
+                .starts_with(&scope));
+        }
+        for invalid in [
+            "1:memory:/agent.scope",
+            "0::relative",
+            "0::/../agent.scope",
+            "0::/a/../b",
+        ] {
+            assert!(membership(invalid).is_none());
+        }
+    }
 
     #[test]
     fn unit_names_and_stale_scope_ownership() {

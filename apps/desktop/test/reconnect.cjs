@@ -14,7 +14,10 @@ assert.ok(
     (!process.env.FLOWMUX_TEST_CHAT_RECOVERY &&
       (process.platform === 'win32' || process.env.FLOWMUX_TEST_CLI)),
 )
-const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-reconnect-')))
+// Host-only soaks can outlive a system temp sweep. Always create a fresh
+// subdirectory even when a persistent scratch root is provided.
+const root = process.env.FLOWMUX_TEST_ROOT || os.tmpdir()
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'flowmux-reconnect-')))
 const file = (name) => path.join(dir, name)
 function run(stage) {
   const env = {
@@ -52,12 +55,44 @@ async function wait(fn) {
   }
   throw Error('Timeout ' + fn)
 }
-async function offlineTerminal(workspace) {
+// Sample just the surviving host and shell. RSS includes shared pages, so
+// keep each series separate from the whole-app private working set gate.
+async function soakMemory(host, shell) {
+  assert([host, shell].every((pid) => Number.isSafeInteger(pid) && pid > 0))
+  let values
+  if (process.platform === 'win32') {
+    const exe = path.join(
+      process.env.SystemRoot,
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    )
+    const query = [host, shell]
+      .map((pid) => '[Diagnostics.Process]::GetProcessById(' + pid + ').WorkingSet64 / 1KB')
+      .join(';')
+    const result = await exec(exe, ['-NoProfile', '-NonInteractive', '-Command', query], {
+      windowsHide: true,
+      timeout: 15000,
+    })
+    values = result.stdout.trim().split(/\s+/).map(Number)
+  } else {
+    values = await Promise.all(
+      [host, shell].map(async (pid) =>
+        Number((await exec('ps', ['-o', 'rss=', '-p', String(pid)])).stdout.trim()),
+      ),
+    )
+  }
+  assert.equal(values.length, 2)
+  assert(values.every((n) => Number.isFinite(n) && n > 0))
+  console.log('Resident KiB', { host: values[0], shell: values[1] })
+}
+async function offlineTerminal(workspace, host, shell, profile) {
   const pane = workspace.panes[0].id,
     original = workspace.panes[0].tabs[0].id
   const windows = process.platform === 'win32'
   const cli = process.env.FLOWMUX_TEST_CLI || path.resolve(__dirname, '../bin/cli/flowmux.exe')
-  const { control, cliToken, resume } = require('../daemon.cjs').profileHost(dir)
+  const { control, cliToken, resume } = profile
   assert.ok(resume)
   const endpoint = windows
     ? control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
@@ -102,15 +137,24 @@ async function offlineTerminal(workspace) {
   assert.equal(fs.readFileSync(file('received'), 'utf8').trim(), '1')
   let lastMarker = 'FlowContinuedFromCLI'
   if (soak) {
+    await soakMemory(host, shell)
     const started = performance.now()
     const expected = []
     const receipts = () => fs.readFileSync(file('receipts'), 'utf8').trim().split(/\r?\n/)
     do {
-      await delay(Math.min(300000, soak * 1000 - (performance.now() - started)))
-      const nonce = require('node:crypto').randomUUID().slice(0, 8)
+      const target = Math.min(soak * 1000, (expected.length + 1) * 300000)
+      await delay(Math.max(0, target - (performance.now() - started)))
+      assert.ok(
+        fs.existsSync(file('desktop-host.json')),
+        'Isolated test profile was removed during the soak',
+      )
+      // Exercise leading zeros on every run. PowerShell converts unquoted numeric
+      // arguments to integers before Add-Content writes the receipt.
+      const nonce = expected.length ? require('node:crypto').randomUUID().slice(0, 8) : '01036157'
       const command = windows
-        ? "Write-Host ($proof+'" + nonce + "'); Add-Content receipts " + nonce
+        ? "Write-Host ($proof+'" + nonce + "'); Add-Content receipts '" + nonce + "'"
         : 'echo "$proof"' + nonce + '; echo ' + nonce + ' >> receipts'
+      const sent = performance.now()
       await invoke('send-keys', pane, command)
       await invoke('send-key', 'Enter', '--pane', pane)
       expected.push(nonce)
@@ -129,8 +173,11 @@ async function offlineTerminal(workspace) {
         expected.length,
         Math.round((performance.now() - started) / 1000),
         's',
+        Math.round(performance.now() - sent),
+        'ms including CLI launch, shell execution and read-screen',
       )
-    } while (performance.now() - started < soak * 1000)
+      await soakMemory(host, shell)
+    } while (expected.length * 300 < soak)
     assert.deepEqual(receipts(), expected)
   }
   // A second shell should have its own grid, even after its history wraps.
@@ -191,7 +238,7 @@ async function offlineTerminal(workspace) {
 }
 async function main() {
   let app = run('start')
-  let host, shell
+  let host, shell, profile
   try {
     await wait(() => fs.existsSync(file('armed')) || app.child.exitCode !== null)
     host = JSON.parse(fs.readFileSync(file('desktop-host.json'))).pid
@@ -211,7 +258,8 @@ async function main() {
           JSON.parse(fs.readFileSync(file('armed'))).id,
         )
         console.log('CLI returned the original terminal ID while Electron was absent')
-        await offlineTerminal(tree.workspaces[0])
+        profile = require('../daemon.cjs').profileHost(dir)
+        await offlineTerminal(tree.workspaces[0], host, shell, profile)
       }
     }
     app = run('recover')
@@ -229,9 +277,12 @@ async function main() {
       app.child.kill('SIGKILL')
       await app.exited
     }
-    if (host && !dead(host) && fs.existsSync(file('desktop-host.json'))) {
-      const profile = require('../daemon.cjs').profileHost(dir)
-      if (profile.resume)
+    if (host && !dead(host)) {
+      // Reuse the authenticated handle for this exact test host even if the
+      // directory was cleaned up while the renderer was disconnected.
+      if (!profile && fs.existsSync(file('desktop-host.json')))
+        profile = require('../daemon.cjs').profileHost(dir)
+      if (profile?.resume)
         await profile
           .connect(
             dir,

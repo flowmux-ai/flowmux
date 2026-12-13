@@ -107,7 +107,10 @@ async function worktrees(cwd) {
     })
 }
 async function project(cwd, q) {
+  if (q.op === 'cancelFiles' || q.op === 'fileProgress')
+    return require('./file-operations.cjs').fileControl(q)
   if (!cwd) throw Error('Select a local workspace')
+  if (q.op === 'fileOperation') return require('./file-operations.cjs').fileOperation(cwd, q)
   const root = await fs.realpath(cwd)
   const checked = async (file) => {
     const target = await fs.realpath(file || root)
@@ -119,17 +122,29 @@ async function project(cwd, q) {
   switch (q.op) {
     case 'mentions':
       return require('./mentions.cjs').mentions(root, q.query, git)
-    case 'reveal':
-      return require('electron').shell.showItemInFolder(await checked(q.path))
+    case 'reveal': {
+      const file = await checked(q.path)
+      return require('electron').shell.showItemInFolder(file)
+    }
+    case 'openExternally': {
+      const file = await checked(q.path)
+      const failure = await require('electron').shell.openPath(file)
+      if (failure) throw Error(failure)
+      return
+    }
     case 'files': {
       const folder = await checked(q.path)
+      // GTK groups folders first, then compares lowercase UTF-8 names.
+      // The system locale can otherwise change Shift-selection ranges.
       return (await fs.readdir(folder, { withFileTypes: true }))
         .filter((e) => e.isDirectory() || e.isFile())
-        .sort(
-          (a, b) =>
-            Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name),
-        )
-        .map((e) => ({ name: e.name, folder: e.isDirectory(), path: path.join(folder, e.name) }))
+        .map((e) => ({
+          name: e.name,
+          folder: e.isDirectory(),
+          key: Buffer.from(e.name.toLowerCase()),
+        }))
+        .sort((a, b) => Number(b.folder) - Number(a.folder) || a.key.compare(b.key))
+        .map(({ name, folder: isDir }) => ({ name, folder: isDir, path: path.join(folder, name) }))
     }
     case 'create':
     case 'rename':

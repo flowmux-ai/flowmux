@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const assert = require('node:assert/strict')
+const { shell, ipcMain } = require('electron')
+const path = require('node:path')
+const fs = require('node:fs')
+module.exports = async ({ js, wait, click, count, context, capture }) => {
+  const root = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'files-demo')
+  const dir = path.join(root, '자료')
+  fs.mkdirSync(dir, { recursive: true })
+  const nested = path.join(dir, '시작.md')
+  fs.writeFileSync(nested, 'First file')
+  fs.writeFileSync(path.join(root, 'notes.md'), 'Second file')
+  await js('window.flowmux.send(' + JSON.stringify({ op: 'launch', cwd: root }) + ')')
+  await count('.workspace', 2)
+  await wait("document.querySelector('.workspace.active')?.innerText.includes('files-demo')")
+  await click('File browser')
+  await count('.file-row', 2)
+  const row = '.file-row[data-depth="1"]'
+  const key = async (key, extras = {}) =>
+    js(
+      'document.activeElement.dispatchEvent(new KeyboardEvent("keydown",' +
+        JSON.stringify({ key, bubbles: true, cancelable: true, ...extras }) +
+        '))',
+    )
+  const menu = "[...document.querySelectorAll('dialog [role=menuitem]')]"
+  const choose = async (label) => {
+    await js(menu + '.find(x=>x.innerText===' + JSON.stringify(label) + ').click()')
+    await count('dialog', 0)
+  }
+  const cancel = async () => {
+    await js(
+      "document.querySelector('dialog').dispatchEvent(new Event('cancel',{cancelable:true}))",
+    )
+    await count('dialog', 0)
+  }
+  await js(
+    "document.querySelector('.file-row').dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}))",
+  )
+  await wait("document.activeElement.innerText.trim()==='자료'")
+  assert.equal(await js("document.querySelectorAll('.file-row').length"), 2)
+  await key('ArrowRight')
+  await count('.file-row', 3)
+  await key('ArrowDown')
+  await wait("document.activeElement.innerText.trim()==='시작.md'")
+  await key('ArrowLeft')
+  await wait("document.activeElement.innerText.trim()==='자료'")
+  await key('ArrowLeft')
+  await count('.file-row', 2)
+  await key('Enter')
+  await count(row, 1)
+  await key('ArrowRight')
+  await wait("document.activeElement.innerText.trim()==='시작.md'")
+  const copy = ipcMain.listeners('desktop:copy')
+  const calls = []
+  const inspect = (_e, s) => calls.push(['copy', s])
+  const { openPath, showItemInFolder } = shell
+  for (const listener of copy) ipcMain.off('desktop:copy', listener)
+  try {
+    ipcMain.on('desktop:copy', inspect)
+    shell.openPath = async (file) => {
+      calls.push(['external', file])
+      return ''
+    }
+    shell.showItemInFolder = (file) => {
+      calls.push(['show', file])
+    }
+    await key('K', { ctrlKey: true, shiftKey: true })
+    await wait("document.querySelector('[role=alert]')?.innerText.includes('시작.md')")
+    await key('F2')
+    await count('dialog.edit input', 1)
+    assert.equal(await js("document.querySelector('dialog input').value"), '시작.md')
+    assert.equal(
+      await js("document.querySelector('dialog button[type=submit]').innerText"),
+      'Rename',
+    )
+    await js(
+      "document.querySelector('dialog input').value='../escape.md';document.querySelector('dialog form').requestSubmit()",
+    )
+    await count('dialog.edit .warning', 1)
+    await count('dialog input[aria-invalid=true]', 1)
+    await count('.clipboard-toast', 0)
+    await capture('file-rename-error')
+    await cancel()
+    await wait('document.activeElement===document.querySelector(' + JSON.stringify(row) + ')')
+    await key('Delete', { shiftKey: true })
+    await count('dialog.alert', 1)
+    await wait("document.querySelector('dialog').innerText.includes('Delete permanently?')")
+    await cancel()
+    assert.equal(fs.readFileSync(nested, 'utf8'), 'First file')
+    await context(row)
+    await count('dialog.menu', 1)
+    await count('.file-row[data-focused]', 1)
+    assert.deepEqual(await js(menu + '.map(x=>x.innerText)'), [
+      'Open',
+      'Open Externally',
+      'Show in folder',
+    ])
+    await capture('file-context')
+    await choose('Open Externally')
+    await context(row)
+    await count('dialog.menu', 1)
+    await choose('Show in folder')
+    for (let n = 0; calls.length < 3 && n < 80; n++)
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.deepEqual(calls, [
+      ['copy', nested],
+      ['external', nested],
+      ['show', nested],
+    ])
+  } finally {
+    shell.openPath = openPath
+    shell.showItemInFolder = showItemInFolder
+    ipcMain.off('desktop:copy', inspect)
+    for (const listener of copy) ipcMain.on('desktop:copy', listener)
+  }
+  await js(
+    "document.querySelector('.file-row').dispatchEvent(new MouseEvent('dblclick',{bubbles:true,detail:2}))",
+  )
+  await count('.file-row', 2)
+  await js(
+    "document.querySelector('.file-row').dispatchEvent(new MouseEvent('dblclick',{bubbles:true,detail:2}))",
+  )
+  await count(row, 1)
+  await js('document.querySelector(' + JSON.stringify(row) + ').focus()')
+  await key('F2')
+  await count('dialog.edit input', 1)
+  await js(
+    "document.querySelector('dialog input').value='문서.md';document.querySelector('dialog form').requestSubmit()",
+  )
+  await count('dialog', 0)
+  await wait("document.querySelector('.file-row[data-depth=\"1\"]')?.innerText.trim()==='문서.md'")
+  assert.equal(fs.readFileSync(path.join(dir, '문서.md'), 'utf8'), 'First file')
+  await require('./file-selection.cjs')({ js, wait, count, key, capture, root, dir })
+  await context(row)
+  await count('dialog.menu', 1)
+  await choose('Open')
+  await count('iframe.editor', 1)
+  await wait(
+    "document.querySelector('iframe.editor').contentDocument?.querySelector('.view-lines')?.textContent.replaceAll('\\u00a0', ' ').includes('First file')",
+  )
+  console.log(
+    'Files tree navigation, keyboard actions, cancel, menu ordering, isolated shell calls and editor open passed',
+  )
+}

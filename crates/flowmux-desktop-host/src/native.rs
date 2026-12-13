@@ -418,10 +418,15 @@ impl Host {
             }
             let cwd = h.cwd.clone().unwrap_or(directory);
             desktop::check_dir(&cwd)?;
-            let parent = self
-                .forks
-                .remove(&id)
-                .and_then(|(agent, key)| (agent == h.agent && key != h.session).then_some(key));
+            let parent = self.forks.remove(&id).and_then(|fork| {
+                fork.observe(
+                    &h.agent,
+                    &h.session,
+                    h.store.as_deref(),
+                    &cwd,
+                    &mut self.fork_writer,
+                )
+            });
             self.bindings.insert(
                 id,
                 Binding {
@@ -495,18 +500,20 @@ impl Host {
             "Source process changed"
         );
         let name = b.provider.name.clone();
+        let fork = lineage::Pending::new(&name, &key, b.store.clone(), b.cwd.clone());
         let args = fork_args(&name, &key)?;
         let ctx = self.open(
             OpenSpec {
                 pane: Some(p),
                 cwd: Some(b.cwd.clone()),
+                direction: Some(flowmux_core::SplitDirection::Vertical),
                 args,
                 ..Default::default()
             },
             None,
             Some(name.clone()),
         )?;
-        self.forks.insert(ctx.id, (name, key));
+        self.forks.insert(ctx.id, fork);
         Ok(())
     }
 }

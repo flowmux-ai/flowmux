@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Read-only adapters for native agent databases. Never migrate agent schemas.
+//! Read-only adapters for native agent databases shared by both desktop clients.
 
 use super::*;
 use rusqlite::{Connection, OpenFlags};
@@ -223,7 +223,8 @@ mod tests {
         let writer = Connection::open(&path).unwrap();
         writer.execute_batch("PRAGMA journal_mode=WAL;
             CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time TEXT, preview TEXT, parent_conversation_id TEXT, nesting_depth INTEGER);").unwrap();
-        writer.execute("INSERT INTO conversation_summaries VALUES (?1, 'WAL title', '[\"file:///tmp/project\"]', '2026-09-03T02:05:48Z', 'WAL summary', '', 0)", [ID]).unwrap();
+        let uri = url::Url::from_file_path(home.path().join("project")).unwrap();
+        writer.execute("INSERT INTO conversation_summaries VALUES (?1, 'WAL title', ?2, '2026-09-03T02:05:48Z', 'WAL summary', '', 0)", [ID,&json!([uri.as_str()]).to_string()]).unwrap();
         let before = fs::read(&path).unwrap();
         let wal_before = fs::read(&wal).unwrap();
         assert!(!wal_before.is_empty());
@@ -245,8 +246,8 @@ mod tests {
         db.execute_batch(r#"CREATE TABLE session(id TEXT, title TEXT, directory TEXT, time_updated INTEGER, parent_id TEXT, time_archived INTEGER);
             CREATE TABLE message(id TEXT, session_id TEXT, data TEXT);
             CREATE TABLE part(id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
-            INSERT INTO session VALUES ('ses_abc123', '한글 title', '/repo', 1786001628258, NULL, NULL), ('ses_child', 'child', '/repo', 1, 'ses_abc123', NULL), ('ses_archived', 'archived', '/repo', 1, NULL, 1);
             INSERT INTO message VALUES ('msg_a', 'ses_abc123', '{"role":"assistant"}');"#).unwrap();
+        db.execute("INSERT INTO session VALUES ('ses_abc123', '한글 title', ?1, 1786001628258, NULL, NULL), ('ses_child', 'child', ?1, 1, 'ses_abc123', NULL), ('ses_archived', 'archived', ?1, 1, NULL, 1)",[home.path().to_str().unwrap()]).unwrap();
         for (i, part) in [
             json!({"type":"reasoning","text":"private"}),
             json!({"type":"text","text":"hidden","synthetic":true}),
@@ -287,10 +288,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let db = Connection::open(home.path().join("conversation_summaries.db")).unwrap();
         db.execute_batch("CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time TEXT, preview TEXT, parent_conversation_id TEXT, nesting_depth INTEGER);").unwrap();
-        db.execute("INSERT INTO conversation_summaries VALUES (?1, 'Title', ?2, '2026-09-03 02:05:48.241518043+00:00', 'Summary', '', 0)", rusqlite::params![ID, "[\"file:///tmp/project%20%ED%95%9C%EA%B8%80\"]"]).unwrap();
+        let project = home.path().join("project 한글");
+        let uri = url::Url::from_file_path(&project).unwrap();
+        db.execute("INSERT INTO conversation_summaries VALUES (?1, 'Title', ?2, '2026-09-03 02:05:48.241518043+00:00', 'Summary', '', 0)", [ID,&json!([uri.as_str()]).to_string()]).unwrap();
         let items = list_sessions(SessionAgent::Antigravity, home.path()).unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].cwd, Path::new("/tmp/project 한글"));
+        assert_eq!(items[0].cwd, project);
         assert_eq!(
             items[0].resume_command().unwrap(),
             format!("agy --conversation {ID}")
@@ -308,7 +311,7 @@ mod tests {
         db.execute_batch("CREATE TABLE sessions(session_id TEXT, metadata_json TEXT, cwd TEXT, updated_at TEXT, prompt TEXT, parent_session_id TEXT, is_subagent INTEGER, messages_path TEXT);").unwrap();
         let path = home.path().join("messages.json");
         fs::write(&path, json!({"messages":[{"role":"system","content":"private"},{"role":"user","content":"질문"},{"role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"answer"}]}]}).to_string()).unwrap();
-        db.execute(r#"INSERT INTO sessions VALUES (?1, '{"title":"Cline title"}', '/repo', '2026-09-16T01:00:00Z', 'question', NULL, 0, ?2)"#, rusqlite::params!["1794909262241_3rtal", path.to_str().unwrap()]).unwrap();
+        db.execute(r#"INSERT INTO sessions VALUES (?1, '{"title":"Cline title"}', ?3, '2026-09-16T01:00:00Z', 'question', NULL, 0, ?2)"#, rusqlite::params!["1794909262241_3rtal", path.to_str().unwrap(),home.path().to_str().unwrap()]).unwrap();
         let items = list_sessions(SessionAgent::Cline, home.path()).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Cline title");

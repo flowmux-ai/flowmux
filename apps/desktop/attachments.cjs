@@ -29,6 +29,38 @@ function png(bytes, thumb = false) {
 }
 function attachments(profile) {
   const dir = path.join(profile, 'chat-images')
+  // GTK stores only the originals. Generate a preview on first display, one
+  // at a time, rather than decoding the entire imported history at startup.
+  let previews = Promise.resolve()
+  async function preview(id) {
+    const name = file(id, true)
+    await directory()
+    const stat = await fs.lstat(name).catch((e) => {
+      if (e.code !== 'ENOENT') throw e
+    })
+    if (stat) {
+      if (!stat.isFile() || stat.size > 32768) throw Error(unavailable)
+      return png(await fs.readFile(name), true)
+    }
+    await size(file(id), limit)
+    const data = png(await fs.readFile(file(id)))
+    if (digest(data) !== id) throw Error(unavailable)
+    const original = require('electron').nativeImage.createFromBuffer(data)
+    if (original.isEmpty()) throw Error(unavailable)
+    const { width, height } = original.getSize()
+    const ratio = Math.min(1, 72 / Math.max(width, height))
+    const thumb = png(
+      original
+        .resize({
+          width: Math.max(1, Math.round(width * ratio)),
+          height: Math.max(1, Math.round(height * ratio)),
+        })
+        .toPNG(),
+      true,
+    )
+    await write(name, thumb)
+    return thumb
+  }
   const tabs = new Map()
   function grant(tab, ids) {
     const set = tabs.get(tab) || new Set()
@@ -90,10 +122,17 @@ function attachments(profile) {
     },
     async thumbnail(tab, id) {
       check(tab, [id])
-      await directory()
-      const name = file(id, true)
-      await size(name, 32768)
-      return 'data:image/png;base64,' + png(await fs.readFile(name), true).toString('base64')
+      const next = previews.then(() => {
+        check(tab, [id])
+        return preview(id)
+      })
+      previews = next.then(
+        () => {},
+        () => {},
+      )
+      const thumb = await next
+      check(tab, [id])
+      return 'data:image/png;base64,' + thumb.toString('base64')
     },
     restore(tab, rows, extras = []) {
       grant(tab, extras)
@@ -127,4 +166,4 @@ function attachments(profile) {
     },
   }
 }
-module.exports = { attachments, valid }
+module.exports = { attachments, valid, png, digest, limit }

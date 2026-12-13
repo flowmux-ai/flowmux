@@ -14,6 +14,7 @@ module.exports = async function buildEditor() {
   if (require(path.join(root, 'package.json')).dependencies['monaco-editor'] !== version)
     throw Error('Keep Monaco versions aligned with flowmux-editor-web')
   let applied = false
+  let highlights = false
   await esbuild.build({
     entryPoints: [path.join(root, 'src/main.ts')],
     outfile: 'dist/editor/main.js',
@@ -27,8 +28,23 @@ module.exports = async function buildEditor() {
     alias: { 'monaco-editor': path.resolve('node_modules/monaco-editor') },
     plugins: [
       {
-        name: 'clip-selection-to-viewport',
+        name: 'desktop-monaco',
         setup(build) {
+          // Switching models disposes the 50 ms word-highlighting Delayer.
+          // Monaco's own handler ignores cancellations and reports real errors.
+          build.onLoad(
+            { filter: /[/\\]wordHighlighter[/\\]browser[/\\]wordHighlighter\.js$/ },
+            ({ path: file }) => {
+              const src = fs.readFileSync(file, 'utf8')
+              const call = /this\.runDelayer\.trigger\(\(\) => \{ [^\r\n]+?; \}\);/g
+              if (src.match(call)?.length !== 3 || !src.includes('import { onUnexpectedError,'))
+                throw Error('Review Monaco word highlighting before updating')
+              highlights = true
+              return {
+                contents: src.replace(call, (line) => line.slice(0, -1) + '.catch(onUnexpectedError);'),
+              }
+            },
+          )
           build.onLoad(
             { filter: /[/\\]viewParts[/\\]selections[/\\]selections\.js$/ },
             ({ path: file }) => {
@@ -50,4 +66,5 @@ module.exports = async function buildEditor() {
     ],
   })
   if (!applied) throw Error('Missing Monaco selection overlay')
+  if (!highlights) throw Error('Missing Monaco word highlighter')
 }

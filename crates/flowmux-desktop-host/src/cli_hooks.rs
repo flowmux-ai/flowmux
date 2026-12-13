@@ -26,11 +26,18 @@ struct Input {
 }
 
 pub fn request(agent: &str, action: &str, surface: String, pane: Option<String>) -> Result<Value> {
+    #[cfg(unix)]
+    use flowmux_ipc::agent_host::hook_sequence_ns;
+    #[cfg(windows)]
+    use hook_clock::hook_sequence_ns;
     use std::time::{SystemTime, UNIX_EPOCH};
-    let seq = SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_nanos()
-        .to_string();
+    let seq = match hook_sequence_ns() {
+        Some(value) => value.to_string(),
+        None => SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .as_nanos()
+            .to_string(),
+    };
     let input: Input = serde_json::from_reader(std::io::stdin().lock())?;
     let lifecycle = transition(agent, action, &input)?;
     Ok(

@@ -105,7 +105,7 @@ pub fn prepare_launch(
         "invalid launch environment"
     );
     Ok(LaunchAgent {
-        request_id: uuid::Uuid::now_v7(),
+        request_id: LaunchAgent::new_request_id(),
         label: provider.clone(),
         provider,
         argv,

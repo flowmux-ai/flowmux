@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const esbuild = require('esbuild')
 const fs = require('node:fs')
+const agentIcons = {}
+const colors = fs
+  .readFileSync('../../crates/flowmux-core/src/lib.rs', 'utf8')
+  .split('pub const WORKSPACE_PALETTE:')[1]
+  .split('];')[0]
+  .match(/#[a-f0-9]{6}/g)
+const icons = fs.readFileSync('../../crates/flowmux/src/builtin_icons.rs', 'utf8')
+for (const agent of ['claude', 'opencode', 'antigravity', 'cline', 'gemini']) {
+  const svg = icons.split('agent: "' + agent + '"')[1]?.match(/svg: r##"(<svg.*?<\/svg>)"##/)?.[1]
+  if (!svg) throw Error('Missing GTK icon for ' + agent)
+  agentIcons[agent] = 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64')
+}
 // GTK and the shared desktop use the same names, descriptions and argument hints.
 const source = fs.readFileSync('../../crates/flowmux-daemon/src/chat_runtime/commands.rs', 'utf8')
 const commands = Array.from(
@@ -15,6 +27,13 @@ if (
 )
   throw Error('Review Codex command handling in the desktop adapter')
 fs.mkdirSync('dist', { recursive: true })
+esbuild.buildSync({
+  entryPoints: ['office-engine/worker.cjs'],
+  bundle: true,
+  minify: true,
+  loader: { '.wasm': 'binary' },
+  outfile: 'dist/office-worker.js',
+})
 fs.writeFileSync('dist/codex-commands.json', JSON.stringify(commands))
 const config = '../../crates/flowmux-config/'
 const labels = fs.readFileSync(config + 'src/presets.rs', 'utf8')
@@ -96,6 +115,8 @@ const desktop = esbuild.build({
   legalComments: 'linked',
   define: {
     FLOWMUX_THEMES: JSON.stringify(themes),
+    FLOWMUX_AGENT_ICONS: JSON.stringify(agentIcons),
+    FLOWMUX_PROJECT_COLORS: JSON.stringify(colors),
     FLOWMUX_FONTS: JSON.stringify(curated),
     FLOWMUX_SHORTCUTS: JSON.stringify(shortcuts),
     'process.env.NODE_ENV': '"production"',
@@ -148,7 +169,8 @@ for (const family of ['inter', 'jetbrains-mono', 'noto-sans-kr']) {
     'dist/fonts/' + family + '-LICENSE.txt',
   )
 }
-Promise.all([desktop, require('./build-editor.cjs')()]).catch((e) => {
+const conpty = process.platform === 'win32' && require('./tools/build-conpty.cjs')()
+Promise.all([desktop, require('./build-editor.cjs')(), conpty]).catch((e) => {
   console.error(e)
   process.exitCode = 1
 })

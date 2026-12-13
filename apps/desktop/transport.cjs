@@ -51,6 +51,13 @@ function launch(cwd, env, detached = false) {
   const file = binary()
   if (!file) throw Error('Build flowmux-desktop-host first. See apps/desktop/README.md.')
   const cli = join(__dirname, 'bin', 'cli')
+  if (process.platform === 'win32') {
+    env = {
+      ...env,
+      FLOWMUX_DESKTOP_SHELL: require('./shell.cjs').windowsShell(env, cwd),
+      FLOWMUX_DESKTOP_CONPTY: join(__dirname, 'bin', 'conpty'),
+    }
+  }
   if (process.platform === 'win32' && existsSync(join(cli, 'flowmux.exe'))) {
     const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'Path'
     env = { ...env, [key]: [cli, env[key]].filter(Boolean).join(';') }

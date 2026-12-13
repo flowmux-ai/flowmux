@@ -210,6 +210,7 @@ const compactTools = [
   'Add Browser Tab',
 ]
 const tabType = 'application/x-flowmux-tab'
+const agentType = 'application/x-flowmux-agent'
 
 // Match GTK's three drop regions. The tab strip always reorders, even
 // when its pointer is over the right half of the pane.
@@ -230,12 +231,6 @@ function Pane({ pane: p, ui }) {
     const compact = root.current.clientWidth <= 245
     ui.menu(e, [
       ...(compact ? tools.map(([, , run], i) => [compactTools[i], run]) : []),
-      ...(ui.w.team
-        ? ['codex', 'claude'].map((program) => [
-            'Add ' + (program === 'codex' ? 'Codex' : 'Claude') + ' Team terminal',
-            () => send({ op: 'launch', pane: p.id, team: true, program, cwd: ui.w.cwd }),
-          ])
-        : []),
       ['Code Review', () => ui.toggleReview(p)],
       ['Close Pane', () => ui.closePane(p)],
     ])
@@ -253,7 +248,8 @@ function Pane({ pane: p, ui }) {
   }, [selected, tab.id, review, ui.popup])
   const [preview, setPreview] = useState(null)
   function drag(e, at) {
-    if (!e.dataTransfer.types.includes(tabType)) return
+    if (e.dataTransfer.types.includes(agentType)) at = 'tab'
+    else if (!e.dataTransfer.types.includes(tabType)) return
     e.preventDefault()
     e.stopPropagation()
     e.dataTransfer.dropEffect = 'move'
@@ -267,6 +263,12 @@ function Pane({ pane: p, ui }) {
     e.preventDefault()
     e.stopPropagation()
     setPreview(null)
+    const key = e.dataTransfer.getData(agentType)
+    if (key)
+      return ui.openHosted(
+        ui.managed.find((row) => row.key === key),
+        p.id,
+      )
     const id = e.dataTransfer.getData(tabType)
     if (!id) return
     acceptDrop(id)
@@ -398,7 +400,7 @@ function Pane({ pane: p, ui }) {
       ) : tab.kind.type === 'editor' ? (
         <Editor key={tab.id} tab={tab} ui={ui} />
       ) : tab.kind.type === 'chat' ? (
-        <Chat key={tab.id} tab={tab} ui={ui} />
+        <Chat key={tab.id} tab={tab} pane={p} ui={ui} />
       ) : ui.offlineSsh(tab.id) ? (
         <div className="row">
           <span>SSH disconnected · {ui.offlineSsh(tab.id)}</span>

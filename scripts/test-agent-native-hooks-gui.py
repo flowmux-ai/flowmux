@@ -180,7 +180,8 @@ while True:
         stale = {"FLOWMUX_SOCKET_PATH": str(gui), "FLOWMUX_SOCKET": str(gui),
                  "FLOWMUX_PANE_ID": pane, "FLOWMUX_SURFACE_ID": str(uuid.uuid4()),
                  "FLOWMUX_WORKSPACE_ID": ws, "FLOWMUX_TAB_ID": ws,
-                 "FLOWMUX_AGENT_PID": "1", "FLOWMUX_AGENT_NAME": "wrong"}
+                 "FLOWMUX_AGENT_PID": "1", "FLOWMUX_AGENT_NAME": "wrong",
+                 "FLOWMUX_AGENT_HOOK_TIMEBASE_NS": "42"}
         for name in ("claude", "codex", "gemini", "opencode", "cline", "antigravity"):
             program = h.root / ("agy" if name == "antigravity" else name)
             program.symlink_to("/usr/bin/python3")
@@ -199,7 +200,10 @@ while True:
             assert env["FLOWMUX_AGENT_INSTANCE_ID"] == agent["instance"]
             assert env["FLOWMUX_AGENT_HOST_EPOCH"] == agent["epoch"]
             assert env["FLOWMUX_SOCKET_PATH"] == str(socket)
-            assert all(key not in env for key in stale if key != "FLOWMUX_SOCKET_PATH"), env.keys()
+            base = int(env["FLOWMUX_AGENT_HOOK_TIMEBASE_NS"])
+            assert base > 42
+            assert all(key not in env for key in stale
+                       if key not in ("FLOWMUX_SOCKET_PATH", "FLOWMUX_AGENT_HOOK_TIMEBASE_NS")), env.keys()
 
             def hook(event, session="native-session", **overrides):
                 expected = overrides.pop("expected", 0)
@@ -227,8 +231,10 @@ while True:
 
             fixture.wait_for(lambda: agent_summary(name), "registry is visible before native hooks")
             desktop_before = len(desktop_adds())
+            before_start = base + time.monotonic_ns()
             hook("session-start")
             fixture.wait_for(lambda: presence() and presence()["session_id"] == "native-session", "native SessionStart reaches Host")
+            assert before_start <= presence()["seq"] <= base + time.monotonic_ns(), presence()
             hook("prompt-submit" if name == "claude" else "turn-start")
             assert presence()["status"] == "working", presence()
             hook("permission-request" if name == "claude" else "notification",
@@ -419,7 +425,7 @@ while True:
                         def lifecycle(event):
                             return client.call("lifecycle", instance=agent["instance"], epoch=agent["epoch"],
                                 pid=agent["pid"], process_start=agent["process_start"], session_id="wait-screen",
-                                seq=time.time_ns(), event=event, notification=None)
+                                seq=base + time.monotonic_ns(), event=event, notification=None)
                         lifecycle({"event": "permission_wait_started", "reason": "approval",
                                    "scope": None, "message": None, "status_text": "Approval required"})
                         time.sleep(.8)

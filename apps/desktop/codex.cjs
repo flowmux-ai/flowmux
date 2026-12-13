@@ -2,7 +2,9 @@
 // One app-server per live Codex conversation. Keep RPC IDs and the exact replies in
 // the main process. Renderers can answer only the current prompt for their tab.
 const { promptQueue, questions } = require('./prompts.cjs')
+const { createsPull, createdPulls } = require('./github-links.cjs')
 const { randomUUID } = require('node:crypto')
+const { codexWork, commandStream } = require('./work.cjs')
 const maxDetail = 32768
 function approval(method, params, item, plan) {
   if (method === 'item/tool/requestUserInput') return questions('codex', params.questions)
@@ -14,7 +16,8 @@ function approval(method, params, item, plan) {
   const command = method === 'item/commandExecution/requestApproval'
   const file = method === 'item/fileChange/requestApproval'
   if (!permissions && !command && !file) return
-  let known = true
+  let known = true,
+    once
   if (permissions) {
     title = 'Permissions request'
     known = !!params.permissions && typeof params.permissions === 'object'
@@ -53,14 +56,25 @@ function approval(method, params, item, plan) {
     if (permissions)
       choices.push(['Allow for this turn', { permissions: params.permissions, scope: 'turn' }])
     else if (offers('accept')) {
-      choices.push(['Allow once', { decision: 'accept' }])
+      const accept = { decision: 'accept' }
+      choices.push(['Allow once', accept])
+      if (
+        params.grantRoot == null &&
+        params.permissions == null &&
+        params.networkApprovalContext == null &&
+        params.additionalPermissions == null &&
+        (command
+          ? typeof (params.command || item?.command) === 'string'
+          : Array.isArray(item?.changes))
+      )
+        once = accept
       if (offers('acceptForSession'))
         choices.push(['Allow for this session', { decision: 'acceptForSession' }])
     }
   }
   if (detail.length > maxDetail) detail = detail.slice(0, maxDetail) + '\n…'
   choices.push(['Deny', deny])
-  return { title, detail, choices }
+  return { title, detail, choices, once }
 }
 function inputItems(text, files = []) {
   const images = files
@@ -91,6 +105,7 @@ function codex(child, automatic) {
   function dispose() {
     if (!current) return
     clearTimeout(current.timer)
+    current.stream.dispose()
     current.queue.clear()
     current.items.clear()
     current = null
@@ -113,14 +128,16 @@ function codex(child, automatic) {
     })
   }
   function begin(context, emit, finish) {
+    const items = new Map()
     current = {
       before: total,
       context,
       emit,
       finish,
-      items: new Map(),
+      items,
+      stream: commandStream(items, emit),
       early: [],
-      queue: promptQueue('codex', emit, (id, result) => send({ id, result })),
+      queue: promptQueue('codex', emit, (id, result) => send({ id, result }), context.autoAllow),
       timer: setTimeout(() => end('Codex did not start a turn'), 30000),
     }
   }
@@ -343,21 +360,36 @@ function codex(child, automatic) {
     if (current.stopping && method !== 'turn/completed') return
     const item = p.item
     switch (method) {
-      case 'item/started':
-        if (item?.id) items.set(item.id, item)
-        if (
-          item?.type === 'commandExecution' ||
-          item?.type === 'mcpToolCall' ||
-          item?.type === 'fileChange'
-        )
-          emit({ activity: String(item.command || item.tool || 'Editing files').slice(0, 400) })
+      case 'item/started': {
+        const work = codexWork(item, true)
+        if (work) {
+          items.set(item.id, item)
+          emit({ work })
+        }
+        break
+      }
+      case 'item/commandExecution/outputDelta':
+        current.stream.append(p.itemId, p.delta)
         break
       case 'item/agentMessage/delta':
       case 'item/plan/delta':
         if (p.delta) emit({ delta: p.delta })
         break
       case 'item/completed':
-        if (item?.id) items.delete(item.id)
+        if (
+          item?.type === 'commandExecution' &&
+          item.status === 'completed' &&
+          (item.exitCode == null || item.exitCode === 0) &&
+          createsPull(item.command || items.get(item.id)?.command)
+        ) {
+          const pulls = createdPulls(item.aggregatedOutput)
+          if (pulls.length) emit({ pulls })
+        }
+        if (item?.id) {
+          const work = current.stream.finish(item)
+          if (work) emit({ work })
+          items.delete(item.id)
+        }
         if (item?.type === 'exitedReviewMode' && item.review) emit({ text: item.review })
         if (['agentMessage', 'plan'].includes(item?.type) && item.text) emit({ text: item.text })
         break
@@ -447,6 +479,9 @@ function codex(child, automatic) {
     receive,
     dispose,
     interrupt,
+    refreshPermissions() {
+      if (current && !current.stopping) current.queue.refreshPermissions()
+    },
     answer(key, label, answers) {
       if (!current || current.stopping) throw Error('No pending request')
       current.queue.answer(key, label, answers)

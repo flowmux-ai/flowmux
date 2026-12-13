@@ -81,9 +81,9 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
                 .arg(program)
                 .args(&ctx.args);
             c
-        } else if let Some(dest) = program.strip_prefix("ssh:") {
+        } else if program.starts_with("ssh:") {
             let mut c = Command::new("ssh");
-            c.arg("--").arg(dest);
+            c.args(&ctx.args);
             c
         } else {
             let mut c = Command::new(program);
@@ -117,6 +117,13 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         .stdin(slave.try_clone()?)
         .stdout(slave.try_clone()?)
         .stderr(slave);
+    if ctx.args.first().is_some_and(|arg| arg == "agent-relay") {
+        // A relay connects to the local Agent Host, never the desktop CLI socket.
+        cmd.env_remove("FLOWMUX_SOCKET_PATH");
+        if let Some(runtime) = std::env::var_os("FLOWMUX_RUNTIME_DIR") {
+            cmd.env("FLOWMUX_RUNTIME_DIR", runtime);
+        }
+    }
     // SAFETY: only async-signal-safe operations between fork and exec.
     unsafe {
         cmd.pre_exec(|| {

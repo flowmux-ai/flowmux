@@ -3,15 +3,55 @@
 // transplant a GTK daemon's process IDs, live bindings or executable settings.
 const fs = require('node:fs')
 const path = require('node:path')
+const os = require('node:os')
+const { pathToFileURL } = require('node:url')
 const { randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const { save, savedBrowserUrl } = require('../profile.cjs')
 const { restore } = require('../scrollback.cjs')
+const { importAssets } = require('./import-assets.cjs')
+const { receipt, appendReceipt } = require('../receipts.cjs')
 const limit = 8 * 1024 * 1024
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 function json(file) {
   if (fs.statSync(file).size > 64 * 1024 * 1024) throw Error('GTK snapshot too large')
   return JSON.parse(fs.readFileSync(file, 'utf8'))
+}
+// Opening a WAL database read-only can still create -shm and -wal files.
+// Immutable makes a checkpointed offline database side-effect free, but
+// ignores outstanding WAL records. Replay those on a private copy only.
+function historySnapshot(file) {
+  function inspect(name) {
+    const stat = fs.lstatSync(name, { throwIfNoEntry: false })
+    if (stat && !stat.isFile()) throw Error('Expected a regular database file: ' + name)
+    return stat
+  }
+  if (!inspect(file)) return {}
+  if (inspect(file + '-journal')?.size) throw Error('Finish GTK database recovery before import')
+  const { DatabaseSync } = require('node:sqlite')
+  if (!inspect(file + '-wal')?.size) {
+    const url = pathToFileURL(file)
+    url.searchParams.set('immutable', '1')
+    return { db: new DatabaseSync(url.href, { readOnly: true }) }
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-import-history-'))
+  const copy = path.join(dir, 'history.sqlite3')
+  const cleanup = () => {
+    for (const suffix of ['-shm', '-wal', '']) fs.rmSync(copy + suffix, { force: true })
+    fs.rmdirSync(dir)
+  }
+  try {
+    for (const suffix of ['', '-wal'])
+      fs.copyFileSync(
+        file + suffix,
+        copy + suffix,
+        fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE,
+      )
+    return { db: new DatabaseSync(copy, { readOnly: true }), cleanup }
+  } catch (e) {
+    cleanup()
+    throw e
+  }
 }
 function transcript(db, chat) {
   const rows = [],
@@ -26,10 +66,50 @@ function transcript(db, chat) {
     if (bytes > 512 * 1024) break
     records.push(JSON.parse(payload))
   }
+  let turn
+  const pending = new Map()
+  function finish(status, elapsed = 0) {
+    if (turn && ['Failed', 'Disconnected', 'Interrupted', 'Stopped'].includes(status)) {
+      rows.at(-1).outcome = status
+      if (Number.isSafeInteger(elapsed) && elapsed >= 0) rows.at(-1).outcomeSeconds = elapsed
+    }
+    // No live provider is attached to an offline snapshot. Unresolved
+    // cards retain their default "Request closed" receipt, just like GTK.
+    pending.clear()
+    turn = undefined
+  }
   for (const r of records.reverse()) {
     if (r.type === 'begin') {
-      if (!r.steer) parts.clear()
-      rows.push({ own: true, body: r.prompt, automatic: !!r.own, steered: !!r.steer })
+      if (!r.steer) {
+        finish('Interrupted')
+        parts.clear()
+      }
+      if (r.images != null && (!Array.isArray(r.images) || r.images.length > 4))
+        throw Error('Invalid GTK image list')
+      rows.push({
+        own: true,
+        body: r.prompt,
+        automatic: !!r.own,
+        steered: !!r.steer,
+        ...(r.images?.length ? { files: r.images } : {}),
+      })
+      if (!r.steer) turn = rows.at(-1)
+    } else if (r.type === 'prompt' && turn && typeof r.id === 'string') {
+      const card = receipt(r)
+      const owner = rows.at(-1)
+      ;(owner.receipts ??= []).push(card)
+      pending.set(r.id, { prompt: r, card })
+    } else if (r.type === 'resolved' && pending.has(r.id) && typeof r.label === 'string') {
+      const { prompt, card } = pending.get(r.id)
+      pending.delete(r.id)
+      const index = prompt.automatic_choice
+      const automatic =
+        Number.isSafeInteger(index) &&
+        Array.isArray(prompt.choices) &&
+        prompt.choices[index] === r.label
+      Object.assign(card, receipt(prompt, r.label, r.answers, automatic))
+    } else if (r.type === 'finished') {
+      finish(r.status, r.elapsed)
     } else if (r.type === 'text' && r.kind === 'answer' && !r.parent) {
       if (!parts.has(r.id)) {
         const row = { body: '' }
@@ -40,7 +120,40 @@ function transcript(db, chat) {
       row.body = (r.append ? row.body : '') + r.text
     }
   }
-  return rows.slice(-200)
+  finish('Interrupted')
+  const recent = rows.slice(-200)
+  // Apply the same display limit as live turns once the final answer
+  // sizes are known. A late answer can be longer than its question.
+  for (const row of recent) {
+    if (!row.receipts) continue
+    const cards = row.receipts
+    delete row.receipts
+    for (const card of cards.slice(-32)) appendReceipt(row, card)
+  }
+  return recent
+}
+function convertScrollback(binary, styled, history) {
+  if (!styled.size) return
+  const lines = Array.from(styled.values(), (html) => JSON.stringify(html)).join('\n') + '\n'
+  const output = execFileSync(binary, ['--import-scrollback'], {
+    input: lines,
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 15000,
+    maxBuffer: limit,
+  })
+    .trimEnd()
+    .split('\n')
+  if (output.length !== styled.size) throw Error('Incomplete VTE conversion')
+  let i = 0
+  for (const id of styled.keys()) {
+    // GTK emits a reset and then a new set of rendition attributes. Use
+    // desktop's reset-prefixed form, never arbitrary terminal instructions.
+    const text = JSON.parse(output[i++])
+      .replaceAll('\x1b[0m\x1b[', '\x1b[0;')
+      .replaceAll('\n', '\r\n')
+    if (text) history[id] = { version: 2, text: restore({ version: 2, text }) }
+  }
 }
 function migrate(stateFile, destination, agentDir) {
   const state = json(stateFile)
@@ -51,12 +164,13 @@ function migrate(stateFile, destination, agentDir) {
     ssh = {},
     sessions = {},
     history = {},
+    styled = new Map(),
     messages = {},
     warnings = []
-  const file = path.join(path.dirname(stateFile), 'chat-history.sqlite3')
-  const db = fs.existsSync(file)
-    ? new (require('node:sqlite').DatabaseSync)(file, { readOnly: true })
-    : null
+  const source = path.dirname(stateFile)
+  const assets = importAssets(source, destination, warnings)
+  const file = path.join(source, 'chat-history.sqlite3')
+  const { db, cleanup } = historySnapshot(file)
   const agents = {}
   function remember(provider, sessionId, cwd, surface, updated) {
     if (!uuid.test(sessionId) || sessionId === '00000000-0000-0000-0000-000000000000')
@@ -90,11 +204,15 @@ function migrate(stateFile, destination, agentDir) {
               ? scrollback.content
               : ''
         if (plain) history[id] = restore(plain)
+        else if (scrollback?.format === 'vte_html' && scrollback.content)
+          styled.set(id, scrollback.content)
         for (const [provider, index] of Object.entries(agents)) {
           const record = index[id]
           if (record)
             remember(provider, record.session_id || record, kind.cwd || cwd, undefined, Date.now())
         }
+      } else if (kind.type === 'editor') {
+        assets.editor(id, kind)
       } else if (kind.type === 'browser') {
         kind.initial_url = savedBrowserUrl(kind.initial_url)
         if (!tab.title_locked) tab.title = 'Browser'
@@ -164,7 +282,11 @@ function migrate(stateFile, destination, agentDir) {
       }
     }
   } finally {
-    db?.close()
+    try {
+      db?.close()
+    } finally {
+      cleanup?.()
+    }
   }
   const current = spaces.some((w) => w.id === state.active_workspace)
     ? state.active_workspace
@@ -173,8 +295,10 @@ function migrate(stateFile, destination, agentDir) {
   const data = { layout: { spaces, current, ssh }, sessions, 'chat-history': messages, history }
   const binary = require('../transport.cjs').binary()
   if (!binary) throw Error('Build flowmux-desktop-host first')
+  convertScrollback(binary, styled, history)
   fs.mkdirSync(destination, { mode: 0o700 })
   try {
+    const copied = assets.copy(messages)
     for (const [key, value] of Object.entries(data)) {
       if (Buffer.byteLength(JSON.stringify(value)) > limit) throw Error('Too large: ' + key)
       save(path.join(destination, key + '.json'), value)
@@ -182,13 +306,19 @@ function migrate(stateFile, destination, agentDir) {
     execFileSync(binary, ['--check-layout', path.join(destination, 'layout.json')], {
       timeout: 10000,
     })
+    return {
+      workspaces: spaces.length,
+      sessions: Object.keys(sessions).length,
+      ...copied,
+      warnings,
+    }
   } catch (error) {
+    assets.rollback()
     for (const key of Object.keys(data))
       fs.rmSync(path.join(destination, key + '.json'), { force: true })
     fs.rmdirSync(destination)
     throw error
   }
-  return { workspaces: spaces.length, sessions: Object.keys(sessions).length, warnings }
 }
 module.exports = { migrate }
 if (require.main === module) {

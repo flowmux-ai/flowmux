@@ -19,6 +19,9 @@ function lineText(line, cols, cell) {
     if (c.isBold()) style += ';1'
     if (c.isItalic()) style += ';3'
     if (c.isUnderline()) style += ';4'
+    if (c.isBlink()) style += ';5'
+    if (c.isStrikethrough()) style += ';9'
+    if (c.isOverline()) style += ';53'
     if (c.isInverse()) style += ';7'
     if (c.isInvisible()) style += ';8'
     if (style !== last) {
@@ -34,8 +37,42 @@ function restore(value) {
   const sgr = value?.version === 2 && typeof value.text === 'string'
   const text = sgr ? value.text : typeof value === 'string' ? value : ''
   return text.replace(
-    /\x1b\[0(?:;\d{1,3}){0,18}m|[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/g,
+    /\x1b\[0(?:;(?:4:[2-5]|\d{1,3})){0,24}m|[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/g,
     (s) => (sgr && s.length > 1 ? s : ''),
   )
 }
-module.exports = { lineText, restore }
+// Match the visible Codex /status card, including a clipped card in a short
+// pane. A standalone session field or two different cards are ambiguous.
+function displayedCodexSession(screen) {
+  let model = false,
+    fields = false,
+    found
+  for (const row of screen.split('\n')) {
+    const line = row
+      .trim()
+      .replace(/^│+|│+$/g, '')
+      .trim()
+    const split = line.indexOf(':')
+    if (split < 0) {
+      model = fields = false
+      continue
+    }
+    const field = line.slice(0, split)
+    if (field === 'Model') {
+      model = true
+      fields = false
+    } else if (field === 'Directory') fields = model
+    else if (field === 'Collaboration mode') fields = true
+    else if (fields && field === 'Session') {
+      const id = line
+        .slice(split + 1)
+        .trim()
+        .toLowerCase()
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id) || (found && found !== id))
+        return
+      found = id
+    }
+  }
+  return found
+}
+module.exports = { lineText, restore, displayedCodexSession }

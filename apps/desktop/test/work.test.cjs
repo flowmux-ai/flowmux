@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { codexWork, commandStream, claudeWork } = require('../work.cjs')
+const { summary, updateWork, finishWork, matchesWork } = require('../transcript-work.cjs')
+const command = { id: 'run', type: 'commandExecution', command: 'npm test' }
+test('Codex groups reads, commands, edits, agents and calls in GTK order', () => {
+  const rows = [
+    codexWork(
+      {
+        id: 'a',
+        type: 'mcpToolCall',
+        tool: 'lint',
+        arguments: { secret: 'hidden' },
+        result: {
+          isError: true,
+          content: [
+            { type: 'image', data: 'hidden' },
+            { type: 'text', text: 'missing' },
+          ],
+        },
+      },
+      false,
+    ),
+    codexWork(
+      { id: 'b', type: 'collabAgentToolCall', tool: 'spawnAgent', prompt: 'Check files\nNow' },
+      false,
+    ),
+    codexWork({ id: 'c', type: 'fileChange', changes: [{ path: 'foo', diff: '+ bar' }] }, false),
+    codexWork({ ...command, commandActions: [{ type: 'read' }, { type: 'search' }] }, false),
+    codexWork(
+      { ...command, commandActions: [{ type: 'read' }, { type: 'unknown' }], exitCode: 1 },
+      false,
+    ),
+    codexWork(command, true),
+  ]
+  assert.equal(
+    summary(rows),
+    '1 read · 2 commands · 1 file change · 1 agent · 1 tool call · 2 failed · Running · Command · npm test',
+  )
+  assert.equal(rows[0].detail, 'missing')
+  assert.equal(rows[1].title, 'Agent · Check files')
+  assert.equal(rows[2].detail, 'foo\n+ bar')
+  assert.doesNotMatch(JSON.stringify(rows), /hidden/)
+  assert.equal(codexWork({ id: 'x', type: 'reasoning' }, true), undefined)
+  assert.ok(codexWork({ ...command, status: 'declined' }, false).failed)
+})
+test('Command streams coalesce, prefer final output and cancel queued updates', async () => {
+  const sent = []
+  const items = new Map([['run', { ...command }]])
+  const stream = commandStream(items, (msg) => sent.push(msg))
+  stream.append('unknown', 'no')
+  for (let i = 0; i < 1000; i++) stream.append('run', 'line.' + i + '\n')
+  await new Promise((resolve) => setTimeout(resolve, 330))
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].work.detail, /line\.0\n[\s\S]*line\.999$/)
+  stream.append('run', 'more\n')
+  assert.equal(
+    stream.finish({ id: 'run', aggregatedOutput: 'last', exitCode: 0 }).detail,
+    'npm test\nlast\nExit code 0',
+  )
+  stream.append('run', 'late')
+  stream.dispose()
+  await new Promise((resolve) => setTimeout(resolve, 330))
+  assert.equal(sent.length, 1)
+})
+test('Tool ids are scoped to a turn. Steering and interrupted turns keep the correct rows', () => {
+  const chat = { messages: [{ body: 'first' }] }
+  const start = claudeWork(
+    'assistant',
+    { type: 'tool_use', id: 'run', name: 'Read', input: { file_path: 'doc', password: 'secret' } },
+    'agent',
+  )
+  const end = claudeWork('user', {
+    type: 'tool_result',
+    tool_use_id: 'run',
+    is_error: true,
+    content: [
+      { type: 'text', text: 'Denied' },
+      { type: 'image', data: 'secret' },
+    ],
+  })
+  updateWork(chat, start)
+  chat.messages.push({ body: 'steer' })
+  updateWork(chat, end)
+  updateWork(chat, start)
+  assert.equal(chat.messages[0].work.length, 1)
+  assert.equal(chat.messages[0].work[0].parent, 'agent')
+  assert.equal(chat.messages[0].work[0].detail, 'doc\n\nDenied')
+  assert.equal(chat.messages[0].work[0].failed, true)
+  assert.ok(matchesWork(chat.messages[0].work[0], 'denied'))
+  assert.doesNotMatch(JSON.stringify(chat), /secret/)
+  finishWork(chat, 'done')
+  updateWork(chat, end)
+  assert.equal(chat.messages[1].work, undefined)
+  updateWork(chat, codexWork(command, true))
+  finishWork(chat, 'idle')
+  assert.equal(chat.messages[1].work[0].interrupted, 'Stopped')
+  assert.equal(chat.messages[1].work[0].running, false)
+})
+test('Long tool history stays bounded without evicting prompts or answers', () => {
+  const chat = { messages: [] }
+  const output = '한'.repeat(30000)
+  for (let i = 0; i < 150; i++) {
+    chat.messages.push({ body: String(i) })
+    updateWork(chat, codexWork({ ...command, aggregatedOutput: output, exitCode: 0 }, false))
+    finishWork(chat, 'done')
+  }
+  const rows = chat.messages.flatMap((m) => m.work)
+  assert.equal(chat.messages.length, 150)
+  assert.equal(rows.length, 128)
+  assert.ok(rows.reduce((n, r) => n + r.detail.length, 0) <= 256 * 1024)
+  assert.match(rows.at(-1).detail, /^npm test\n한+[\s\S]*Exit code 0$/)
+})

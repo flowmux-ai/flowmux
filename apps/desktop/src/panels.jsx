@@ -1,95 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useState } from 'react'
-import { Tool, Icon } from './icons'
+import { Tool } from './icons'
 import { AgentLabel, statusText } from './agents'
 import { thread } from './surfaces'
-const { service, send, copy } = window.flowmux
-function Directory({ path, ui, request, depth = 0 }) {
-  const [files, set] = useState([]),
-    [opened, toggle] = useState(new Set()),
-    [error, fail] = useState('')
-  useEffect(() => {
-    let alive = true
-    request('files', { path })
-      .then((rows) => {
-        if (alive) set(rows)
-      })
-      .catch((e) => {
-        if (alive) fail(e.message)
-      })
-    return () => {
-      alive = false
-    }
-  }, [path, ui.revision])
-  return (
-    <>
-      {error && <p className="warning">{error}</p>}
-      {files.map((file) => (
-        <React.Fragment key={file.path}>
-          <button
-            className="file-row"
-            title={file.path}
-            style={{ paddingLeft: 8 + depth * 15 }}
-            onContextMenu={(e) =>
-              ui.menu(e, [
-                ...(file.folder
-                  ? [
-                      [
-                        'New file',
-                        () =>
-                          ui.ask('New file', '', (name) =>
-                            ui.change('create', { name, path: file.path }),
-                          ),
-                      ],
-                      [
-                        'New folder',
-                        () =>
-                          ui.ask('New folder', '', (name) =>
-                            ui.change('create', { name, path: file.path, folder: true }),
-                          ),
-                      ],
-                    ]
-                  : []),
-                ['Copy path', () => copy(file.path)],
-                [
-                  'Show in folder',
-                  () => request('reveal', { path: file.path }).catch((e) => fail(e.message)),
-                ],
-                [
-                  'Rename',
-                  () =>
-                    ui.ask('Rename', file.name, (name) =>
-                      ui.change('rename', { path: file.path, name }),
-                    ),
-                ],
-                [
-                  'Move to Trash',
-                  () =>
-                    ui.confirm('Move to Trash?', file.path, () =>
-                      ui.change('trash', { path: file.path }),
-                    ),
-                ],
-              ])
-            }
-            onClick={() => {
-              if (!file.folder)
-                return send({ op: 'surface', kind: 'editor', pane: ui.p.id, value: file.path })
-              const next = new Set(opened)
-              if (!next.delete(file.path)) next.add(file.path)
-              toggle(next)
-            }}
-          >
-            <Icon name={file.folder ? 'folder' : 'diff'} />
-            {file.name}
-          </button>
-          {opened.has(file.path) && (
-            <Directory path={file.path} ui={ui} request={request} depth={depth + 1} />
-          )}
-        </React.Fragment>
-      ))}
-    </>
-  )
-}
+import { Files } from './files'
+import { SessionPanel } from './session-panel'
+const { service } = window.flowmux
 function AccountUsage() {
   const [rows, setRows] = useState([])
   useEffect(() => {
@@ -130,6 +46,24 @@ export function People({ ui, usage = false, accounts = false }) {
   return (
     <div className="people">
       {accounts && <AccountUsage />}
+      {!usage &&
+        ui.hosted.map((row) => (
+          <button
+            key={row.instance}
+            disabled={!row.ready}
+            title={[row.label, row.cwd, row.instance].join('\n')}
+            aria-current={row.local === ui.p?.content.active}
+            onClick={() => ui.openHosted(row)}
+          >
+            <AgentLabel agent={{ name: row.provider, status: 'working' }} />
+            <small>
+              {row.shell && row.label === row.provider
+                ? row.cwd.split('/').filter(Boolean).at(-1) || '/'
+                : row.label}{' '}
+              · {row.status}
+            </small>
+          </button>
+        ))}
       {ui.agents
         .filter((x) => !usage || thread(x.t.id)?.tokens)
         .map(({ agent, w, t }) => (
@@ -143,7 +77,7 @@ export function People({ ui, usage = false, accounts = false }) {
             </small>
           </button>
         ))}
-      {!ui.agents.some((x) => !usage || thread(x.t.id)?.tokens) && (
+      {(usage || !ui.hosted.length) && !ui.agents.some((x) => !usage || thread(x.t.id)?.tokens) && (
         <p>{usage ? 'No usage data' : 'No active sessions'}</p>
       )}
     </div>
@@ -182,41 +116,25 @@ export function Panel({ name, ui, tab }) {
       live = false
     }
   }, [revision, tab.id, tab.kind.cwd])
-  const [sessions, setSessions] = useState([])
-  useEffect(() => {
-    if (name !== 'Agent sessions') return
-    let live = true
-    request('sessions')
-      .then((rows) => {
-        if (live) setSessions(rows)
-      })
-      .catch((e) => {
-        if (live) fail(e.message)
-      })
-    return () => {
-      live = false
-    }
-  }, [name, tab.id, tab.kind.cwd, ui.agents.length, revision])
+  if (name === 'Agent sessions')
+    return (
+      <SessionPanel
+        ui={ui}
+        tab={tab}
+        hosted={ui.hosted.length ? <People ui={{ ...ui, agents: [] }} /> : null}
+      />
+    )
   const files = name === 'File browser'
   return (
     <section className="project-panel">
       <div className="row">
-        <strong className="grow">{name}</strong>
-        {files && (
-          <>
-            <Tool
-              name="plus"
-              label="New file"
-              run={() => ui.ask('New file', '', (name) => change('create', { name }))}
-            />
-            <Tool
-              name="folder"
-              label="New folder"
-              run={() =>
-                ui.ask('New folder', '', (name) => change('create', { name, folder: true }))
-              }
-            />
-          </>
+        {files ? (
+          <div className="grow file-heading">
+            <strong>Files</strong>
+            <small title={tab.kind.cwd}>{tab.kind.cwd}</small>
+          </div>
+        ) : (
+          <strong className="grow">{name}</strong>
         )}
         {name === 'Worktrees' && (
           <Tool
@@ -225,63 +143,41 @@ export function Panel({ name, ui, tab }) {
             run={() => ui.ask('New branch', '', (branch) => change('addTree', { branch }))}
           />
         )}
-        {name !== 'Agent sessions' && <Tool name="reset" label="Refresh" run={reload} />}
+        <Tool name="reset" label="Refresh" run={reload} />
         <Tool name="x" label={'Close ' + name} run={() => ui.toggle(name)} />
       </div>
       {error && <p className="warning">{error}</p>}
-      <div className="panel-scroll">
-        {files ? (
-          <>
-            <small>{tab.kind.cwd}</small>
-            <Directory
-              key={tab.kind.cwd}
-              path={tab.kind.cwd}
-              ui={{ ...ui, change, revision }}
-              request={request}
-            />
-          </>
-        ) : name === 'Agent sessions' ? (
-          <>
-            <People ui={ui} />
-            {sessions.map((s) => (
-              <button
-                key={s.sessionId}
-                title={s.sessionId}
-                className="tree-path"
-                onClick={() => ui.resume(s)}
-              >
-                <strong>{s.provider}</strong>
-                <small>
-                  {new Date(s.updated).toLocaleString()} · {s.sessionId.slice(0, 8)}
-                </small>
+      {files ? (
+        <Files
+          key={tab.kind.cwd}
+          path={tab.kind.cwd}
+          ui={{ ...ui, revision, reload }}
+          request={request}
+        />
+      ) : (
+        <div className="panel-scroll">
+          <pre>{status}</pre>
+          {trees.map((t) => (
+            <div className="row" key={t.path}>
+              <button className="grow tree-path" onClick={() => ui.launch({ cwd: t.path })}>
+                <strong>{t.branch}</strong>
+                <small>{t.path}</small>
               </button>
-            ))}
-          </>
-        ) : (
-          <>
-            <pre>{status}</pre>
-            {trees.map((t) => (
-              <div className="row" key={t.path}>
-                <button className="grow tree-path" onClick={() => ui.launch({ cwd: t.path })}>
-                  <strong>{t.branch}</strong>
-                  <small>{t.path}</small>
-                </button>
-                {!t.locked && (
-                  <Tool
-                    label="Remove worktree"
-                    name="x"
-                    run={() =>
-                      ui.confirm('Remove worktree?', t.path, () =>
-                        change('removeTree', { path: t.path }),
-                      )
-                    }
-                  />
-                )}
-              </div>
-            ))}
-          </>
-        )}
-      </div>
+              {!t.locked && (
+                <Tool
+                  label="Remove worktree"
+                  name="x"
+                  run={() =>
+                    ui.confirm('Remove worktree?', t.path, () =>
+                      change('removeTree', { path: t.path }),
+                    )
+                  }
+                />
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   )
 }
