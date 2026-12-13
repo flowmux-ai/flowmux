@@ -202,7 +202,26 @@ impl Host {
         };
         match verb {
             "ping" => return Ok(json!({"pong":null})),
-            "workspace_tree" => return self.state.tree(),
+            "workspace_tree" => {
+                let mut tree = self.state.tree()?;
+                for tab in tree["tree"]["workspaces"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|w| w["panes"].as_array_mut().into_iter().flatten())
+                    .flat_map(|p| p["tabs"].as_array_mut().into_iter().flatten())
+                {
+                    let Ok(id) = serde_json::from_value::<SurfaceId>(tab["id"].clone()) else {
+                        continue;
+                    };
+                    if let Some(binding) = self.bindings.get(&id) {
+                        tab["agent"] = binding.tree_agent();
+                    } else if let Some(found) = self.detected.get(&id) {
+                        tab["agent"] = json!({"name":found.name,"status":"unknown","activity":"idle","source":"process"});
+                    }
+                }
+                return Ok(tree);
+            }
             "workspace_current" => {
                 return Ok(json!({"workspace_current":{"id":self.state.current}}))
             }

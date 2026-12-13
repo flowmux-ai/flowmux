@@ -246,6 +246,17 @@ impl Binding {
     pub fn live(&self) -> bool {
         !self.session.is_empty()
     }
+    /// The original CLI's tree entry for a hook-verified agent.
+    pub fn tree_agent(&self) -> Value {
+        let status = self.status();
+        let activity = match status {
+            "working" => "running",
+            "blocked" => "needs_input",
+            _ => "idle",
+        };
+        json!({"name":self.provider.name,"status":status,"activity":activity,"source":"hook",
+            "session_id":self.live().then_some(&self.session)})
+    }
     pub fn event(&self, id: SurfaceId) -> Value {
         json!({"presence":id,"name":self.provider.name,"status":self.status(),"process":true,
             "sessionId":self.live().then_some(&self.session),"parentId":self.parent,"forkable":self.live()&&matches!(self.status(),"idle"|"done")})
