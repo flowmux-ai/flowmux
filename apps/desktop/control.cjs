@@ -14,7 +14,7 @@ function parentOf(node, id) {
   if (node.first.id === id || node.second.id === id) return node
   return parentOf(node.first, id) || parentOf(node.second, id)
 }
-function answer(q, layout, send, post, pages, create, terminal, web, closeTarget) {
+function answer(q, layout, send, post, pages, create, terminal, web, closeTarget, inbox) {
   const spaces = layout?.spaces || [],
     panes = spaces.flatMap((w) => leaves(w.root))
   const pane = panes.find((p) => p.id === q.pane)
@@ -177,6 +177,13 @@ function answer(q, layout, send, post, pages, create, terminal, web, closeTarget
       post({ notice: id, message: [q.title, q.body].filter(Boolean).join(' · ').slice(0, 300) })
       return 'ok'
     }
+    case 'notifications_list':
+    case 'notification_open':
+    case 'notification_jump_to_unread':
+    case 'notification_mark_read':
+    case 'notifications_clear':
+      // The renderer owns the inbox shown in the side panel.
+      return inbox(q)
     default:
       return { error: { code: 'unimplemented', message: 'Unsupported desktop request' } }
   }
@@ -191,6 +198,12 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
   const create = (spec, encode) => wait(encode, (request) => send({ op: 'create', request, spec }))
   const terminal = (spec, encode) =>
     wait(encode, (request) => post({ terminal: { ...spec, request } }))
+  const inbox = ({ verb, unread_only, notification_id }) =>
+    wait(
+      (e) => e.value,
+      (request) =>
+        post({ notices: { request, verb, unread_only: unread_only === true, notification_id } }),
+    )
   async function web(query, id, pinned, options) {
     const invoke = (op, q, selector) =>
       wait(
@@ -314,6 +327,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
             terminal,
             web,
             closeTarget,
+            inbox,
           )
           const payload = typeof result === 'string' ? { [result]: null } : result
           socket.end(JSON.stringify({ id, kind: 'response', ...payload }) + '\n')

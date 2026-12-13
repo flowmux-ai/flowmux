@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import React, { useState, useEffect, useLayoutEffect } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import {
   acceptDrop,
@@ -106,6 +106,8 @@ function Desktop() {
   const [hosted, setHosted] = useState([])
   const [bar, setBar] = useState(() => localStorage.getItem('agentBar') === 'true')
   const [notices, setNotices] = useState([])
+  const noticesRef = useRef(notices)
+  noticesRef.current = notices
   const [error, setError] = useState('')
   useEffect(() => {
     let history = {}
@@ -122,10 +124,55 @@ function Desktop() {
         kind: 'Information',
         time: Date.now(),
         uid: ++sequence,
+        nid: crypto.randomUUID(),
         read: false,
       }
       setNotices((old) => [notice, ...old].slice(0, 50))
     })
+    // CLI notification requests use the GTK reply shapes.
+    function inbox({ request, verb, unread_only, notification_id }) {
+      const list = noticesRef.current
+      const reply = (value) => send({ op: 'noticesResult', request, value })
+      const state = (changed) => reply({ notification_state: { changed } })
+      const unread = list.filter((n) => !n.read)
+      if (verb === 'notifications_list')
+        return reply({
+          notifications: {
+            // The inbox keeps the newest first. The CLI lists the oldest first.
+            entries: (unread_only ? unread : list)
+              .slice()
+              .reverse()
+              .map((n) => ({
+                id: n.nid,
+                title: n.message,
+                body: '',
+                level: 'info',
+                created_at: new Date(n.time).toISOString(),
+                read: n.read,
+                pane: null,
+                surface: n.id,
+                workspace: n.workspace ?? null,
+              })),
+            unread_count: unread.length,
+          },
+        })
+      if (verb === 'notifications_clear') {
+        setNotices([])
+        return state(list.length > 0)
+      }
+      const target =
+        verb === 'notification_jump_to_unread'
+          ? unread.at(-1)
+          : list.find((n) => n.nid === notification_id)
+      if (!target)
+        return verb === 'notification_jump_to_unread'
+          ? state(false)
+          : reply({ error: { code: 'not_found', message: 'No such notification' } })
+      setNotices((old) => old.map((x) => (x.nid === target.nid ? { ...x, read: true } : x)))
+      if (verb !== 'notification_mark_read' && sources.has(target.id))
+        send({ op: 'activate', id: target.id })
+      state(!target.read)
+    }
     window.flowmux.start((event) => {
       if (typeof event.suspended === 'boolean') {
         suspend(event.suspended)
@@ -203,6 +250,7 @@ function Desktop() {
         return
       }
       if (event.terminal) return terminalRequest(event.terminal)
+      if (event.notices) return inbox(event.notices)
       if (event.bytes || event.written) return receive(event)
       if (event.presence)
         return setSignals((old) =>

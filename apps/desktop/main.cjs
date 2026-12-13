@@ -481,6 +481,8 @@ app.whenReady().then(async () => {
     }
     if (m.op === 'editor') return editors.handle(m)
     if (m.op === 'confirmCliClose') return ctl.confirmClose(m)
+    if (m.op === 'noticesResult')
+      return ctl.complete({ created: m.request, value: m.value, failure: m.failure })
     if (m.op === 'terminalResult')
       return ctl.complete({ created: m.request, text: m.text, failure: m.failure })
     if (m.op === 'notify') {
