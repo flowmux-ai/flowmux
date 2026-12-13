@@ -565,8 +565,9 @@ async function screenshot(ctx, tab, guard) {
     }
     png = image.toPNG()
   } else {
-    if (driver.isAttached()) throw Error('Close the debugger before taking a full-page screenshot')
-    driver.attach()
+    // The tab's file chooser keeps the protocol attached; reuse that session.
+    const owned = !driver.isAttached()
+    if (owned) driver.attach()
     let timer
     // Keep at most one wake-up in flight while Chromium renders an
     // offscreen page. The timeout also releases the debugger attachment.
@@ -603,7 +604,7 @@ async function screenshot(ctx, tab, guard) {
     } finally {
       clearInterval(frame)
       clearTimeout(timer)
-      if (!wc.isDestroyed() && driver.isAttached()) driver.detach()
+      if (owned && !wc.isDestroyed() && driver.isAttached()) driver.detach()
     }
   }
   guard()
@@ -621,6 +622,11 @@ async function dispatch(ctx) {
   if (action === 'dialog') return value(JSON.stringify(tab.dialogs.control(q.action)))
   if (action === 'download')
     return value(JSON.stringify(await tab.downloads.control(q.action, valid)))
+  if (action === 'file_chooser') {
+    if (!tab.files)
+      throw Error('File chooser automation is unavailable while DevTools owns this tab')
+    return value(JSON.stringify(await tab.files.control(q.action)))
+  }
   if (action === 'title') return value(wc.getTitle())
   if (action === 'url') return value(wc.getURL() || 'about:blank')
   if (tab.dialogs?.current) throw new DialogPending()
@@ -746,9 +752,35 @@ async function evaluate(tab, q, valid) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 300000)
     throw Error('Invalid script timeout')
   const generation = tab.generation
+  const expression = async ? '(async()=>{' + code + '\n})()' : code
+  const driver = wc.debugger
+  // The protocol converts in the page, so functions and nodes need no clone.
+  const run = driver.isAttached()
+    ? async () => {
+        const { result, exceptionDetails } = await driver.sendCommand('Runtime.evaluate', {
+          expression,
+          awaitPromise: async,
+          userGesture: true,
+        })
+        if (exceptionDetails)
+          throw Error(exceptionDetails.exception?.description || exceptionDetails.text)
+        if (result.objectId) {
+          const text = await driver.sendCommand('Runtime.callFunctionOn', {
+            objectId: result.objectId,
+            functionDeclaration: 'function(){return String(this)}',
+            returnByValue: true,
+          })
+          return text.result.value
+        }
+        if (result.type === 'undefined') return 'undefined'
+        if (result.type === 'bigint') return result.unserializableValue.slice(0, -1)
+        if (result.unserializableValue === '-0') return '0'
+        return result.unserializableValue ?? result.value
+      }
+    : () => wc.executeJavaScript(expression)
   let timer
   const result = await Promise.race([
-    whileReady(wc, () => wc.executeJavaScript(async ? '(async()=>{' + code + '\n})()' : code)),
+    whileReady(wc, run),
     new Promise((_, reject) => {
       timer = setTimeout(
         () => reject(Error('async script timed out; its page effects may still complete')),
@@ -889,6 +921,7 @@ async function remote(ctx) {
     ].includes(action) ||
     (action === 'dialog' && q.action?.op === 'status') ||
     (action === 'download' && q.action?.op === 'list') ||
+    (action === 'file_chooser' && q.action?.op === 'status') ||
     (action === 'media' && q.action?.op === 'status')
   const revision = c.revision,
     owner = c.id

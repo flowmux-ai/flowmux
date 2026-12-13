@@ -6,6 +6,7 @@ const exec = promisify(require('node:child_process').execFile)
 const http = require('node:http')
 const path = require('node:path')
 const fs = require('node:fs')
+const { setTimeout: delay } = require('node:timers/promises')
 const html = (
   label,
 ) => `<!doctype html><html><head><meta charset=utf-8><title>Project ${label}</title><style>
@@ -109,6 +110,56 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
       cmd('eval-async', p, 'await new Promise(() => {})', '--timeout-ms', '100'),
       /timed out/,
     )
+    // A page file chooser waits for the CLI, which may only pick files in its scope.
+    const uploads = fs.mkdtempSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'upload-'))
+    fs.writeFileSync(path.join(uploads, 'a.txt'), 'a')
+    fs.writeFileSync(path.join(uploads, 'b.txt'), 'bb')
+    await cmd(
+      'eval',
+      p,
+      `document.querySelector('main').insertAdjacentHTML('beforeend','<input type=file id=upload aria-label=Upload multiple>');
+      upload.onchange=()=>document.title='Files '+[...upload.files].map(f=>f.name+':'+f.size).join(',');
+      upload.oncancel=()=>document.title='Upload cancelled'`,
+    )
+    const chooser = async () => {
+      const found = await cmd('find', p, '--dense', '--role', 'textbox', '--name', 'Upload')
+      const ref = Object.keys(JSON.parse(found).refs)[0]
+      await cmd('click', p, ref)
+      for (let i = 0; i < 50; i++) {
+        const { file_chooser: picker } = JSON.parse(await cmd('file-chooser', p, 'status'))
+        if (picker) return picker
+        await delay(100)
+      }
+      throw Error('No file chooser')
+    }
+    let picker = await chooser()
+    assert.equal(picker.multiple, true)
+    assert.equal(picker.selection_requires_scope, true)
+    const picked = ['a.txt', 'b.txt'].map((name) => path.join(uploads, name))
+    await assert.rejects(
+      cmd('file-chooser', p, 'select', picker.id, ...picked, '--root', path.join(uploads, '..', 'x')),
+    )
+    await assert.rejects(
+      cmd('file-chooser', p, 'select', picker.id, __filename, '--root', uploads),
+      /outside/,
+    )
+    await cmd('file-chooser', p, 'select', picker.id, ...picked, '--root', uploads)
+    const titled = (prefix) =>
+      cmd(
+        'eval-async',
+        p,
+        `while (!document.title.startsWith(${JSON.stringify(prefix)}))
+          await new Promise((r) => setTimeout(r, 20))
+        return document.title`,
+      )
+    assert.equal(await titled('Files'), 'Files a.txt:1,b.txt:2')
+    assert.equal(JSON.parse(await cmd('file-chooser', p, 'status')).file_chooser, null)
+    await assert.rejects(cmd('file-chooser', p, 'cancel', picker.id), /stale/)
+    picker = await chooser()
+    await cmd('file-chooser', p, 'cancel', picker.id)
+    assert.equal(await titled('Upload'), 'Upload cancelled')
+    await cmd('eval', p, "upload.remove(); document.title = 'Project A'; scrollTo(0, 0)")
+    console.log('Eval in the page world and scoped file chooser selection and cancel passed')
     await count('.tab.is-active [role=tab][title="Project A"]', 1)
     if (windows)
       await assert.rejects(
@@ -265,7 +316,8 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     const full = await snapFile('automated-full', '--full-page')
     assert.ok(fieldClip[0] < viewport[0] && fieldClip[1] < viewport[1] && full[1] > viewport[1])
     await assert.rejects(snapFile('automated-page'), /EEXIST/)
-    assert.equal(view.webContents.debugger.isAttached(), false)
+    // The screenshot reuses the file chooser's protocol session and keeps it.
+    assert.equal(view.webContents.debugger.isAttached(), true)
     assert.equal(view.webContents.getBackgroundThrottling(), true)
     console.log('Viewport, field and full page PNG dimensions:', viewport, fieldClip, full)
     // Verify the actual PTY receives the CLI endpoint and can read the page.
