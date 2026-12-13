@@ -15,6 +15,9 @@ function resets(at) {
     return Math.floor(s / 3600) + 'h ' + String(Math.floor((s % 3600) / 60)).padStart(2, '0') + 'm'
   return Math.floor(s / 86400) + 'd ' + Math.floor((s % 86400) / 3600) + 'h'
 }
+// GTK's compact token counts.
+const compact = (n) =>
+  n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n)
 function PlanLimits() {
   const [plans, setPlans] = useState(null)
   useEffect(() => {
@@ -29,24 +32,38 @@ function PlanLimits() {
   return (
     plans && (
       <div className="account-usage plan-limits">
-        <strong>Plan limits</strong>
-        {['Claude', 'Codex'].map((name) => (
-          <div key={name}>
-            {name}
-            {plans[name].error ? (
-              <small>{plans[name].error}</small>
-            ) : plans[name].windows.length ? (
-              plans[name].windows.map((w) => (
+        <strong>Provider usage</strong>
+        {Object.entries(plans)
+          .filter(([, p]) => p && typeof p === 'object')
+          .map(([name, p]) => (
+            <div key={name} data-provider={name}>
+              {name}
+              {(p.today !== undefined || p.lifetime !== undefined) && (
+                <small>
+                  {[
+                    p.today !== undefined && 'Today ' + compact(p.today) + ' tokens',
+                    p.lifetime !== undefined && 'Lifetime ' + compact(p.lifetime),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </small>
+              )}
+              {Object.entries(p.byModel || {}).map(([model, n]) => (
+                <small key={model}>
+                  {model} · {compact(n)}
+                </small>
+              ))}
+              {p.tokenError && <small>{p.tokenError}</small>}
+              {p.error && <small>{p.error}</small>}
+              {p.windows?.map((w) => (
                 <small key={w.id}>
                   {[w.label, w.scope].filter(Boolean).join(' · ')} · {Math.round(w.used)}% used
                   {w.resets ? ' · ' + resets(w.resets) : ''}
                 </small>
-              ))
-            ) : (
-              <small>No limits reported</small>
-            )}
-          </div>
-        ))}
+              ))}
+              {p.windows && !p.windows.length && <small>No limits reported</small>}
+            </div>
+          ))}
       </div>
     )
   )

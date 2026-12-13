@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { claudeWindows, codexWindows, durationLabel } = require('../plan-limits.cjs')
+const {
+  claudeWindows,
+  codexWindows,
+  codexTokens,
+  antigravityWindows,
+  durationLabel,
+} = require('../plan-limits.cjs')
 
 test('Claude limits keep scoped and enterprise windows without duplicates', () => {
   const windows = claudeWindows({
@@ -82,4 +88,81 @@ test('Duration labels match GTK', () => {
     '0 minutes',
     'Usage limit',
   ])
+})
+
+test('Codex token totals and Antigravity quotas follow GTK', () => {
+  const day = '2026-12-13'
+  assert.deepEqual(
+    codexTokens(
+      {
+        id: 2,
+        result: {
+          summary: { lifetimeTokens: 9 },
+          dailyUsageBuckets: [
+            { startDate: '2026-12-12', tokens: 1 },
+            { startDate: day, tokens: 5 },
+          ],
+        },
+      },
+      day,
+    ),
+    { today: 5, lifetime: 9 },
+  )
+  assert.deepEqual(codexTokens({ id: 2, result: {} }, day), {
+    today: undefined,
+    lifetime: undefined,
+  })
+  assert.throws(() => codexTokens({ id: 2, result: { dailyUsageBuckets: {} } }, day), /invalid/)
+  const output =
+    'startup log\n' +
+    JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-weekly',
+                  window: 'weekly',
+                  remaining_fraction: 0.25,
+                  reset_time: '2030-01-02T03:00:00Z',
+                },
+                { id: 'gemini-5h', window: '5h', remaining_fraction: 1, disabled: true },
+              ],
+            },
+            {
+              name: 'Claude and GPT models',
+              buckets: [
+                {
+                  id: '3p-weekly',
+                  window: 'weekly',
+                  remaining_fraction: 0,
+                  reset_time: '1970-01-01T00:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+  const windows = antigravityWindows(output)
+  assert.deepEqual(
+    windows.map((w) => [w.id, w.label, w.scope, w.used, !!w.resets]),
+    [
+      ['gemini-weekly', 'Weekly', 'Gemini Models', 75, true],
+      ['3p-weekly', 'Weekly', 'Claude and GPT models', 100, false],
+    ],
+  )
+  assert.throws(
+    () => antigravityWindows(JSON.stringify({ status: 'ERROR', error: 'oauth2: invalid_grant' })),
+    /Sign in/,
+  )
+  assert.throws(
+    () =>
+      antigravityWindows(JSON.stringify({ status: 'SUCCESS', response: 'usage', num_turns: 1 })),
+    /did not run \/usage/,
+  )
 })

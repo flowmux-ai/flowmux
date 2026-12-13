@@ -49,7 +49,10 @@ function fable(limit) {
   if (!['weekly_scoped', 'weekly', 'seven_day'].includes(limit.kind) || limit.scope?.surface)
     return false
   const model = limit.scope?.model
-  if (model) return ['display_name', 'id'].some((k) => /^(claude-)?fable$/i.test(String(model[k] ?? '').trim()))
+  if (model)
+    return ['display_name', 'id'].some((k) =>
+      /^(claude-)?fable$/i.test(String(model[k] ?? '').trim()),
+    )
   return typeof limit.group === 'string' && /^fable$/i.test(limit.group)
 }
 function claudeWindows(body) {
@@ -225,6 +228,7 @@ async function codex(env) {
     return await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Error('The Codex usage request timed out.')), 10000)
       let buffer = ''
+      const replies = {}
       child.on('error', () => reject(Error('Could not start the Codex usage collector.')))
       child.on('exit', () => reject(Error('The Codex usage response was incomplete.')))
       child.stdout.on('data', (chunk) => {
@@ -239,13 +243,21 @@ async function codex(env) {
           } catch {
             continue
           }
-          if (reply.id !== 1) continue
+          if (reply.id === 1 || reply.id === 2) replies[reply.id] = reply
+          if (!replies[1] || !replies[2]) continue
           clearTimeout(timer)
+          const out = {}
           try {
-            resolve(codexWindows(reply))
+            out.windows = codexWindows(replies[1])
           } catch (e) {
-            reject(e)
+            out.error = e.message
           }
+          try {
+            Object.assign(out, codexTokens(replies[2], today()))
+          } catch (e) {
+            out.tokenError = e.message
+          }
+          resolve(out)
         }
       })
       const send = (x) => child.stdin.write(JSON.stringify(x) + '\n')
@@ -257,19 +269,301 @@ async function codex(env) {
       })
       send({ method: 'initialized', params: {} })
       send({ method: 'account/rateLimits/read', id: 1 })
+      send({ method: 'account/usage/read', id: 2 })
     })
   } finally {
     child.kill()
   }
 }
-// Each provider reports its own failure; the other still shows.
-async function planLimits(env = process.env, deps) {
-  const settle = (p) =>
-    p.then(
-      (windows) => ({ windows }),
-      (e) => ({ error: e.message }),
-    )
-  const [a, b] = await Promise.all([settle(claude(env, deps)), settle(codex(env))])
-  return { Claude: a, Codex: b, at: Date.now() }
+// Local calendar day, as GTK counts today's tokens.
+const today = (at = Date.now()) => new Date(at).toLocaleDateString('sv')
+function codexTokens(reply, day) {
+  if (reply.error) {
+    codexWindows(reply)
+  }
+  const result = reply.result
+  const invalid = () => Error('The Codex usage response was invalid.')
+  if (!result || typeof result !== 'object') throw invalid()
+  let lifetime, todayTokens
+  if (result.summary != null) {
+    if (typeof result.summary !== 'object') throw invalid()
+    const n = result.summary.lifetimeTokens
+    if (n != null && !Number.isSafeInteger(n)) throw invalid()
+    lifetime = n ?? undefined
+  }
+  if (result.dailyUsageBuckets != null) {
+    if (!Array.isArray(result.dailyUsageBuckets)) throw invalid()
+    for (const bucket of result.dailyUsageBuckets) {
+      if (typeof bucket?.startDate !== 'string' || !Number.isSafeInteger(bucket.tokens))
+        throw invalid()
+      if (bucket.startDate === day) {
+        todayTokens = bucket.tokens
+        break
+      }
+    }
+  }
+  return { today: todayTokens, lifetime }
 }
-module.exports = { planLimits, claudeWindows, codexWindows, durationLabel }
+async function* lines(file) {
+  const rl = require('node:readline').createInterface({
+    input: require('node:fs').createReadStream(file),
+    crlfDelay: Infinity,
+  })
+  for await (const line of rl) yield line
+}
+// Files untouched since midnight cannot hold today's entries.
+async function recent(dir, match, since, depth = 6) {
+  const out = []
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch((e) => {
+    if (e.code === 'ENOENT') return []
+    throw e
+  })
+  for (const entry of entries) {
+    const file = path.join(dir, entry.name)
+    if (entry.isDirectory() && depth > 0) out.push(...(await recent(file, match, since, depth - 1)))
+    else if (entry.isFile() && match(entry.name, file)) {
+      const stat = await fs.stat(file).catch(() => null)
+      if (stat && stat.mtimeMs >= since) out.push(file)
+    }
+  }
+  return out
+}
+const midnight = () => new Date(new Date().setHours(0, 0, 0, 0)).getTime()
+async function claudeTokens(env) {
+  const root = path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects')
+  if (!(await fs.stat(root).catch(() => null))?.isDirectory())
+    throw Error('The local Claude usage history was not found.')
+  const day = today()
+  const seen = new Set()
+  let total = 0
+  for (const file of await recent(root, (name) => name.endsWith('.jsonl'), midnight())) {
+    for await (const line of lines(file)) {
+      let entry
+      try {
+        entry = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const at = Date.parse(entry?.timestamp)
+      const usage = entry?.message?.usage
+      const id = entry?.message?.id || entry?.uuid
+      if (entry?.type !== 'assistant' || Number.isNaN(at) || today(at) !== day || !usage || !id)
+        continue
+      if (seen.has(id)) continue
+      seen.add(id)
+      for (const key of [
+        'input_tokens',
+        'output_tokens',
+        'cache_creation_input_tokens',
+        'cache_read_input_tokens',
+      ])
+        if (Number.isSafeInteger(usage[key])) total += usage[key]
+    }
+  }
+  return { today: total }
+}
+async function geminiTokens(env) {
+  const home = env.GEMINI_CLI_HOME || path.join(os.homedir(), '.gemini')
+  const day = today()
+  const messages = new Map()
+  const chats = (name, file) =>
+    /\.jsonl?$/.test(name) && path.basename(path.dirname(file)) === 'chats'
+  for (const file of await recent(path.join(home, 'tmp'), chats, midnight())) {
+    for await (const line of lines(file)) {
+      let item
+      try {
+        item = JSON.parse(line)
+      } catch {
+        continue
+      }
+      // A resume rewrites the history so far under $set.messages.
+      for (const m of [...(Array.isArray(item?.$set?.messages) ? item.$set.messages : []), item]) {
+        const at = Date.parse(m?.timestamp)
+        const model = m?.model
+        if (
+          m?.type !== 'gemini' ||
+          Number.isNaN(at) ||
+          today(at) !== day ||
+          typeof m.id !== 'string' ||
+          typeof model !== 'string' ||
+          !model ||
+          model.length > 120 ||
+          /[\u0000-\u001f\u007f]/.test(model) ||
+          !Number.isSafeInteger(m.tokens?.total)
+        )
+          continue
+        messages.set(m.id, [model, m.tokens.total])
+      }
+    }
+  }
+  const byModel = {}
+  for (const [model, n] of messages.values()) byModel[model] = (byModel[model] || 0) + n
+  const values = Object.values(byModel)
+  return { today: values.length ? values.reduce((a, b) => a + b, 0) : undefined, byModel }
+}
+function antigravityWindows(stdout) {
+  let signedOut = false
+  for (const line of stdout.split('\n')) {
+    let r
+    try {
+      r = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (r?.num_turns > 0 || (typeof r?.conversation_id === 'string' && r.conversation_id))
+      throw Error('This Antigravity CLI did not run /usage as a quota command.')
+    if (r?.status === 'SUCCESS' && r.command?.name === 'usage') {
+      const out = []
+      for (const group of Array.isArray(r.command.data?.groups) ? r.command.data.groups : []) {
+        const name = group?.name
+        if (typeof name !== 'string' || !name || /[\u0000-\u001f]/.test(name)) continue
+        for (const b of Array.isArray(group.buckets) ? group.buckets : []) {
+          const left = b?.remaining_fraction
+          if (typeof b?.id !== 'string' || !b.id || typeof left !== 'number') continue
+          if (left < 0 || left > 1 || b.disabled === true) continue
+          const minutes = { '5h': 300, daily: 1440, '24h': 1440, weekly: 10080, '1w': 10080 }[
+            b.window
+          ]
+          const reset = resetAt(b.reset_time)
+          out.push({
+            id: b.id,
+            label:
+              minutes !== undefined
+                ? durationLabel(minutes)
+                : typeof b.name === 'string' && !/[\u0000-\u001f]/.test(b.name)
+                  ? b.name
+                  : 'Usage limit',
+            scope: name,
+            used: (1 - left) * 100,
+            resets: reset > 0 ? reset : undefined,
+          })
+        }
+      }
+      if (out.length) return out
+      throw Error('Antigravity reported no account quota.')
+    }
+    if (r?.status === 'ERROR')
+      signedOut ||=
+        /sign in|sign-in|log in|not logged|login required|unauthenticated|unauthorized|invalid_grant/.test(
+          String(r.error || '').toLowerCase(),
+        )
+  }
+  throw Error(
+    signedOut
+      ? 'Sign in to refresh Antigravity quotas.'
+      : 'Antigravity CLI did not report account quotas.',
+  )
+}
+// Run agy without letting it open a browser, and stop at a login prompt.
+function capture(bin, args, options, ms) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    const timer = setTimeout(() => {
+      child.kill()
+      reject(Error('Antigravity quota check timed out.'))
+    }, ms)
+    child.on('error', () => reject(Error('Could not start Antigravity CLI.')))
+    child.stdout.on('data', (d) => {
+      out += d
+      if (out.length > 512 * 1024) child.kill()
+    })
+    child.stderr.on('data', (d) => {
+      const s = String(d).toLowerCase()
+      if (s.includes('to log in') || (s.includes('paste') && s.includes('authorization code'))) {
+        child.kill()
+        reject(Error('Sign in to refresh Antigravity quotas.'))
+      }
+    })
+    child.on('close', () => {
+      clearTimeout(timer)
+      resolve(out)
+    })
+  })
+}
+async function antigravity(env, { secretExists } = {}) {
+  const bin = await executable(env, 'agy')
+  if (!bin) throw Error('Antigravity CLI was not found.')
+  const home = env.HOME || os.homedir()
+  const token = await fs
+    .stat(path.join(home, '.gemini/antigravity-cli/antigravity-oauth-token'))
+    .catch(() => null)
+  const keyring = () =>
+    process.platform === 'darwin'
+      ? new Promise((resolve) =>
+          execFile(
+            '/usr/bin/security',
+            ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'],
+            { timeout: 2000 },
+            (error) => resolve(!error),
+          ),
+        )
+      : Promise.resolve(false)
+  if (!(token?.isFile() && token.size > 0) && !(await (secretExists || keyring)()))
+    throw Error('Sign in to refresh Antigravity quotas.')
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-agy-'))
+  try {
+    for (const opener of ['open', 'xdg-open'])
+      await fs.symlink('/usr/bin/true', path.join(work, opener))
+    const options = {
+      cwd: work,
+      env: {
+        ...env,
+        PATH: work + path.delimiter + (env.PATH || ''),
+        AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+        BROWSER: '/usr/bin/false',
+        DISPLAY: '',
+        WAYLAND_DISPLAY: '',
+      },
+    }
+    const version = /(\d+)\.(\d+)\.(\d+)/.exec(
+      (await capture(bin, ['--version'], options, 5000)).trim().split(/\s+/).at(-1) || '',
+    )
+    const [, a, b, c] = (version || []).map(Number)
+    if (!version || a * 1e6 + b * 1e3 + c < 1001011)
+      throw Error('Antigravity CLI 1.1.11 or newer is required for quota checks.')
+    const out = await capture(
+      bin,
+      ['-p', '/usage', '--output-format', 'json', '--print-timeout', '20s'],
+      options,
+      25000,
+    )
+    return antigravityWindows(out)
+  } finally {
+    await fs.rm(work, { recursive: true, force: true })
+  }
+}
+// Each provider and field reports its own failure; the rest still shows.
+async function planLimits(env = process.env, deps = {}) {
+  const field = (p, key, error) =>
+    p.then(
+      (value) => (key ? { [key]: value } : value),
+      (e) => ({ [error]: e.message }),
+    )
+  const [claudeLimits, claudeToday, codexAll, gemini, agy] = await Promise.all([
+    field(claude(env, deps), 'windows', 'error'),
+    field(claudeTokens(env), null, 'tokenError'),
+    field(codex(env), null, 'error'),
+    field(geminiTokens(env), null, 'tokenError'),
+    // GTK checks Antigravity on Unix only.
+    process.platform === 'win32' ? undefined : field(antigravity(env, deps), 'windows', 'error'),
+  ])
+  return {
+    Claude: { ...claudeLimits, ...claudeToday },
+    Codex: codexAll,
+    'Gemini CLI': gemini,
+    ...(agy && { Antigravity: agy }),
+    at: Date.now(),
+  }
+}
+module.exports = {
+  planLimits,
+  claudeWindows,
+  codexWindows,
+  codexTokens,
+  claudeTokens,
+  geminiTokens,
+  antigravityWindows,
+  durationLabel,
+  today,
+}

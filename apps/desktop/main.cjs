@@ -616,9 +616,18 @@ app.whenReady().then(async () => {
         limits = {
           started,
           value: planLimits(
-            fixture ? { ...process.env, PATH: fixture, CLAUDE_CONFIG_DIR: fixture } : process.env,
+            fixture
+              ? {
+                  ...process.env,
+                  PATH: fixture,
+                  HOME: fixture,
+                  CLAUDE_CONFIG_DIR: fixture,
+                  GEMINI_CLI_HOME: fixture,
+                }
+              : process.env,
             fixture && {
               secret: () => undefined,
+              secretExists: async () => false,
               request: async () =>
                 new Response(
                   await require('node:fs/promises').readFile(
