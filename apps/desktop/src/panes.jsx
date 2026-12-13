@@ -5,6 +5,7 @@ import { Browser, Editor, Chat, reviewNotes, prepareReview } from './surfaces'
 import { FindBar } from './search'
 import { Icon, Tool } from './icons'
 import { mount, focusTerminal } from './terminal'
+import { files, note, anchor, fingerprint, stale, prompt } from '../review-notes.cjs'
 const { send } = window.flowmux
 export const leaves = (n) => (n.kind === 'leaf' ? [n] : [...leaves(n.first), ...leaves(n.second)])
 export const activeTab = (p) => p.content.surfaces.find((t) => t.id === p.content.active)
@@ -34,30 +35,25 @@ function Review({ id, back, ui }) {
       .then(setHistory)
       .catch(() => setHistory([]))
   }, [id])
-  const notes = reviewNotes(id)
+  // Comments outlive the review view and its scope changes, as in GTK.
+  const saved = reviewNotes(id)
+  const all = (saved.list ||= [])
+  const scope = commit || 'WORKING'
+  const notes = all.filter((n) => n.scope === scope)
   const [file, setFile] = useState(0),
     [query, setQuery] = useState(''),
     [revision, bump] = useState(0)
   const [result, setResult] = useState(null)
+  const [selection, select] = useState(null),
+    [draft, setDraft] = useState(null),
+    [listing, list] = useState(false),
+    [status, setStatus] = useState('')
   useEffect(() => {
     let live = true
     window.flowmux
       .review(id, commit)
       .then((r) => {
-        if (live)
-          setResult(
-            r.error
-              ? { error: r.error }
-              : {
-                  files: r.diff
-                    .split(/^diff --git /m)
-                    .filter(Boolean)
-                    .map((text) => ({
-                      name: text.split('\n', 1)[0].split(' b/').pop(),
-                      text: text.slice(text.indexOf('\n') + 1),
-                    })),
-                },
-          )
+        if (live) setResult(r.error ? { error: r.error } : { files: files(r.diff), root: r.root })
       })
       .catch((err) => {
         if (live) setResult({ error: err.message })
@@ -66,8 +62,69 @@ function Review({ id, back, ui }) {
       live = false
     }
   }, [id, revision, commit])
-  const filename = result?.files?.[file]?.name
-  const noteKey = (commit || 'HEAD') + ' · ' + filename
+  const current = result?.files?.[file]
+  const range = selection && [Math.min(...selection), Math.max(...selection)]
+  const save = (next, message) => {
+    saved.list = next
+    setStatus(message)
+    redraw((n) => n + 1)
+  }
+  function begin(whole) {
+    setDraft({ whole, text: '' })
+    setStatus('')
+  }
+  function commitDraft() {
+    try {
+      if (draft.id) {
+        const old = all.find((n) => n.id === draft.id)
+        if (!draft.text.trim()) throw Error('Write a review comment first.')
+        save(
+          all.map((n) => (n === old ? { ...n, text: draft.text.trim() } : n)),
+          'Comment saved',
+        )
+      } else
+        save(
+          [
+            ...all,
+            note(crypto.randomUUID(), scope, current, draft.whole ? null : range, draft.text),
+          ],
+          'Comment saved',
+        )
+      setDraft(null)
+    } catch (e) {
+      setStatus(e.message)
+    }
+  }
+  function jump(n) {
+    const i = result?.files?.findIndex((f) => f.name === n.path)
+    if (i >= 0) setFile(i)
+    select(n.range && !stale(n, result.files) ? n.range : null)
+    list(false)
+  }
+  function reattach(n) {
+    try {
+      const at = anchor(current, range)
+      save(
+        all.map((x) => (x === n ? { ...x, ...at, fingerprint: fingerprint(current.text) } : x)),
+        'Comment reattached',
+      )
+    } catch (e) {
+      setStatus(e.message)
+    }
+  }
+  function send() {
+    try {
+      const body = prompt(result.root, notes, result.files)
+      if (!target) window.flowmux.copy(body)
+      else {
+        prepareReview(target, body)
+        ui.jump(target)
+      }
+      setStatus(target ? 'Feedback added to the chat draft' : 'Feedback copied')
+    } catch (e) {
+      setStatus(e.message)
+    }
+  }
   return (
     <div className="review">
       <div className="row review-head">
@@ -79,32 +136,87 @@ function Review({ id, back, ui }) {
           value={commit}
           onChange={(e) => {
             setFile(0)
+            select(null)
             setCommit(e.target.value)
           }}
         >
-          <option value="">Working tree</option>
+          <option value="">Unstaged + Staged</option>
           {history.map((line) => (
             <option key={line} value={line.slice(0, line.indexOf('\t'))}>
               {line.slice(0, 7) + ' ' + line.slice(line.indexOf('\t') + 1)}
             </option>
           ))}
         </select>
+        <button aria-expanded={listing} onClick={() => list(!listing)}>
+          Comments · {notes.length}
+        </button>
         <Tool
           label="Refresh changes"
           name="reset"
           run={() => {
             setFile(0)
+            select(null)
             bump((x) => x + 1)
           }}
         />
       </div>
+      {listing && (
+        <div className="review-list" role="list" aria-label="Comments">
+          {notes.map((n) => (
+            <div key={n.id} role="listitem">
+              <button className="grow" onClick={() => jump(n)}>
+                {n.path} · {n.location}
+                <small>{n.text.split('\n')[0]}</small>
+              </button>
+              {result?.files && stale(n, result.files) && (
+                <button
+                  title="Attach to selected lines"
+                  disabled={!range || current?.name !== n.path}
+                  onClick={() => reattach(n)}
+                >
+                  Reattach
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  jump(n)
+                  setDraft({ id: n.id, text: n.text })
+                }}
+              >
+                Edit
+              </button>
+              <button
+                onClick={() =>
+                  save(
+                    all.filter((x) => x !== n),
+                    'Comment deleted',
+                  )
+                }
+              >
+                Delete
+              </button>
+            </div>
+          ))}
+          <button
+            disabled={!notes.length}
+            onClick={() =>
+              save(
+                all.filter((x) => x.scope !== scope),
+                'All comments removed',
+              )
+            }
+          >
+            Remove all comments
+          </button>
+        </div>
+      )}
       {result?.files?.length ? (
         <div className="review-body">
           <div className="file-list">
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search files"
+              placeholder="Filter files"
             />
             {result.files.map(
               (x, i) =>
@@ -112,17 +224,43 @@ function Review({ id, back, ui }) {
                   <button
                     key={i}
                     className={i === file ? 'highlight' : ''}
-                    onClick={() => setFile(i)}
+                    onClick={() => {
+                      setFile(i)
+                      select(null)
+                    }}
                   >
                     {x.name}
+                    {notes.some((n) => n.path === x.name) ? ' ●' : ''}
                   </button>
                 ),
             )}
           </div>
-          <pre>
-            {result.files[file]?.text.split('\n').map((line, i) => (
-              <div key={i} className={line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : ''}>
-                {line || ' '}
+          <pre
+            className="diff"
+            tabIndex={0}
+            aria-label="Diff with old and new line numbers"
+            onKeyDown={(e) => {
+              if (e.key === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey && range) {
+                e.preventDefault()
+                begin(false)
+              }
+            }}
+          >
+            {current?.rows.map((row, i) => (
+              <div
+                key={i}
+                className={
+                  (row.text[0] === '+' && row.new
+                    ? 'add'
+                    : row.text[0] === '-' && row.old
+                      ? 'del'
+                      : '') + (range && i >= range[0] && i <= range[1] ? ' selected' : '')
+                }
+                onClick={(e) => select(e.shiftKey && selection ? [selection[0], i] : [i, i])}
+              >
+                <span className="ln">{row.old ?? ''}</span>
+                <span className="ln">{row.new ?? ''}</span>
+                {row.text || ' '}
               </div>
             ))}
           </pre>
@@ -130,37 +268,64 @@ function Review({ id, back, ui }) {
       ) : (
         <p>{result?.error || (!result ? 'Loading…' : 'No changes')}</p>
       )}
-      {filename && (
+      {current && (
         <div className="row review-notes">
-          <textarea
-            className="comment grow"
-            placeholder="Add comment"
-            aria-label="Review comment"
-            value={notes[noteKey] || ''}
-            onChange={(e) => {
-              notes[noteKey] = e.target.value
-              redraw((n) => n + 1)
-            }}
-          />
-          <select aria-label="Send to" value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="">Copy</option>
-            {ui.chats.map(({ w, t }) => (
-              <option key={t.id} value={t.id}>
-                {w.name} · {t.title}
-              </option>
-            ))}
-          </select>
-          <button
-            disabled={!notes[noteKey]?.trim()}
-            onClick={() => {
-              const body = noteKey + '\n' + notes[noteKey]
-              if (!target) return window.flowmux.copy(body)
-              prepareReview(target, body)
-              ui.jump(target)
-            }}
-          >
-            {target ? 'Open in chat' : 'Copy'}
-          </button>
+          {draft ? (
+            <>
+              <textarea
+                autoFocus
+                className="comment grow"
+                placeholder={
+                  draft.whole ? 'Comment on the whole file' : 'Comment on selected lines'
+                }
+                aria-label="Review comment"
+                value={draft.text}
+                onChange={(e) => setDraft({ ...draft, text: e.target.value })}
+              />
+              <button disabled={!draft.text.trim()} onClick={commitDraft}>
+                {draft.id ? 'Save comment' : 'Add comment'}
+              </button>
+              <button
+                onClick={() => {
+                  setDraft(null)
+                  setStatus('Comment cancelled')
+                }}
+              >
+                Cancel
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                disabled={!range}
+                title="Comment on selected lines (C)"
+                onClick={() => begin(false)}
+              >
+                Line comment
+              </button>
+              <button title="Comment on whole file" onClick={() => begin(true)}>
+                File comment
+              </button>
+              <span className="grow" role="status">
+                {status}
+              </span>
+              <select
+                aria-label="Send to"
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+              >
+                <option value="">Copy feedback</option>
+                {ui.chats.map(({ w, t }) => (
+                  <option key={t.id} value={t.id}>
+                    {w.name} · {t.title}
+                  </option>
+                ))}
+              </select>
+              <button disabled={!notes.length} onClick={send}>
+                Send · {notes.length}
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
