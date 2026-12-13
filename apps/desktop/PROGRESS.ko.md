@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux 공통 데스크톱 구현 기록
 
-2026-12-13 23:40 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · 작업 중단 및 인계
+2026-12-14 00:30 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · 작업 중단 및 인계
 
 ## 이번 변경 포함 76% · 남은 작업 24%
 
@@ -32,6 +32,21 @@
 확인·부분·미구현 개수는 로컬 변경을 포함한다. 기존 50개 기능군에 같은 비중을 적용했다. 확인 1점, 부분 0.5점, 미구현 0점으로 38점이다. 각 단계별 비중은 20%다. 이 수치는 남은 시간이나 테스트 통과율과 다르다. 여러 줄 붙여넣기와 계정별 집계는 추가됐지만 해당 기능군에 검증과 연동이 남아 부분으로 유지했다.
 
 ## 이번 작업에서 달라진 점
+
+### 2026-12-14 00:30 KST · macOS 잔여 작업 · ACP 채팅·우클릭·CLI·권한·측정
+
+- **채팅 모드 ACP** · Gemini, Antigravity, OpenCode 채팅을 ACP로 연다(`d325cacd`). 권한 요청, 중지, 사용량을 표시한다. 설치된 실제 CLI 세 개의 initialize 응답을 확인했다.
+- **우클릭 메뉴** · 웹페이지 링크·이미지·입력란·선택·빈 영역, 앱 입력란, 사이드바 빈 영역에 메뉴를 표시한다(`4b7972fa`). Monaco와 기존 React 메뉴는 그대로 둔다.
+- **아이콘·간격** · 아이콘 클래스가 레이아웃 규칙과 겹치던 문제를 고쳤다(`5296d903`, `ed5a70c5`). 76개 장면 점검에서 종 아이콘 6px 치우침, 분할 아이콘 늘어남, 포크·복사 버튼 크기 차이를 수정했다. 아이콘만 있는 버튼은 1px 이내 중앙 정렬을 시험한다.
+- **Gemini 한도** · GTK와 같은 `/model` 화면 판독으로 Gemini CLI 모델별 사용률을 표시한다(`698a36a1`). 10분마다 다시 확인하고 실패 후에는 재시도하지 않는다. 실제 실행 시 Gemini CLI가 자체 자동 업데이트(0.27.3 → 0.73.0)를 수행했다. 개인 계정은 GTK와 같은 "할당량 미제공" 안내를 받는다.
+- **창 복원** · 최대화 상태로 닫은 창은 최대화로 다시 연다(`06c19375`).
+- **웹 팝업 macOS** · RETURN, DIALOG, UNLOAD 시험이 macOS에서 통과했다. 인라인 스크립트가 연결보다 빠른 팝업 확인창도 포함한다.
+- **CLI 동등성** · GTK `flowmuxctl`로 데스크톱 터미널에서 명령 40여 개를 실행했다. `chat` 명령이 "Unsupported desktop request"였으므로 list, new, send, status, read, wait, stop, end를 GTK 응답 형식으로 구현했다(`6cfbd356`). `ssh`, `agent_session_*`, `claude_teams`, `tmux_compat` 요청은 아직 미구현이다.
+- **사이트 권한** · 마이크, 카메라, 화면 공유, 위치, 알림, 클립보드, 보호 미디어 요청을 무조건 거부하던 동작을 GTK처럼 사용자 확인으로 바꿨다(`123f6c20`). 상위 페이지와 요청 프레임 출처를 표시한다. 브라우저 CLI는 거부만 할 수 있다.
+- **Gemini·Antigravity 훅** · 데스크톱 호스트는 Codex, Claude, OpenCode 수명주기 훅만 받는다. Gemini는 node 프로세스로 실행되어 이름으로 식별되지 않고 Antigravity는 식별 대상이 아니다. 이식에는 명령줄 기반 식별, 세션 ID 검증과 이벤트 대응이 필요하다. 팀 진단은 GTK와 같으며 두 에이전트의 설치 명령 안내만 추가했다.
+- **macOS 측정** · Apple Silicon에서 숨김 시험 3회의 프로세스 트리 RSS 합계 중앙값은 유휴 476.5, 탭 1개 5,000줄 499.6, 4개 580.1, 12개 734.6 MiB다. 공유 페이지가 중복될 수 있다. 키 입력에서 PTY 응답이 터미널에 반영되기까지 p50 3.6–3.9, p90 6.7–7.7, p99 10.5–11.9 ms다(3회, 회당 50타). 화면 표시 1프레임은 포함하지 않는다. macOS GTK 실행은 문서 폴더 권한 창 위험으로 비교하지 않았다.
+- **대화상자 키보드** · 열리는 대화상자 6종에서 초기 포커스가 대화상자 안에 있고 Esc로 닫혔다. 메뉴는 Tab으로 벗어나면 닫힌다. 위험 동작 버튼에 기본 포커스가 가는 경우는 없었다.
+- 시험 · Node 162개 통과·4개 제외, FEATURES, BROWSER, DIALOG, ACP(+CLI), FILES, SIDE, WORK, REOPEN, 기본 live 통과.
 
 ### 2026-12-13 23:40 KST · 코드 리뷰·사용량·macOS SSH·대형 이관
 
