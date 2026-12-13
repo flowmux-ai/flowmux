@@ -174,7 +174,16 @@ Use **Options → Skills → Check Team setup** to check the Python version, loc
 
 Run `FLOWMUX_TEST_TEAM=1 node test/run-native.cjs` with the desktop host, CLI and hook fixture built in debug mode to exercise two dedicated terminals, queueing, cancellation, manual permission handling, session exit and cold host recovery without replay. This test uses local executable fixtures and no account.
 
-For a **paid** chat check, first confirm both CLIs are signed in to the accounts you intend to use. Run `node test/provider-account.cjs --use-paid-accounts` outside CI. This consumes quota and can create sessions in the providers' histories. It sends two short requests per provider from empty temporary folders, checks streamed responses and asks a new CLI process to recall a random marker in the same session. It checks account continuity and reported token counts on both turns. It does not test terminal dispatch or approve tool requests.
+Two optional duration tests run outside the default CI suite. Use a whole number of seconds up to 86400. The two-hour examples below use local fixtures and an isolated profile. Run each command from `apps/desktop` after building the host, CLI, hook fixture and UI.
+
+```sh
+FLOWMUX_TEST_TEAM=1 FLOWMUX_TEST_TEAM_SOAK_SECONDS=7200 node test/run-native.cjs
+FLOWMUX_TEST_CLI="$PWD/../../target/debug/flowmuxctl" FLOWMUX_TEST_RECONNECT_SOAK_SECONDS=7200 node test/reconnect.cjs
+```
+
+The Team test holds the first task in progress for half the time and waits for permission for the rest. It checks the UI, the persisted queue and the absence of a second delivery every minute. The reconnect test terminates only its own Electron process and uses the CLI to send a unique marker to the surviving PTY every five minutes. It checks receipt order, then reopens the same shell and searches for every marker. On Windows use the staged desktop CLI. Neither test reboots the OS.
+
+For a **paid** chat check, first confirm both CLIs are signed in to the accounts you intend to use. Run `node test/provider-account.cjs --use-paid-accounts` outside CI. This consumes quota and can create sessions in the providers' histories. It sends two short requests per provider from empty temporary folders, checks streamed responses and asks a new CLI process to recall a random marker in the same session. It reloads a temporary desktop profile and checks account continuity, transcript length, token totals and available costs on both turns. It does not test terminal dispatch or approve tool requests.
 
 For an opt-in local Codex smoke test, run `node test/provider-local.cjs`. This runs the installed Codex binary against an isolated loopback fixture and checks streaming, independent forks, same-process follow-up, interruption and cold resume. On Windows, `node test/provider-local.cjs --memory` also prints three private working set and private byte samples of the isolated parent Codex server and its descendants after the first response, follow-up, interruption and cold resume. This excludes Electron, the Node harness and any independent fork servers. Run `node test/claude-local.cjs` with Claude Code installed for a loopback Messages test covering a question and a denied write. It uses a temporary home and disables settings sources and MCP loading. On Windows, set FLOWMUX_TEST_TERMINAL_CLAUDE to the installed Claude executable and FLOWMUX_TEST_CLI to the desktop CLI to include a separate PowerShell test with local lifecycle hooks in a temporary profile. The UI suite uses separate local subprocess fixtures. No user session is used.
 

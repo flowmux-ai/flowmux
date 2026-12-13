@@ -81,9 +81,30 @@ module.exports = async ({ js, wait, click, count }) => {
   await jobs('queued', 2)
   await click('Cancel queued task')
   await jobs('cancelled')
+  // Both providers stay attached. Only the primary fixture waits for input.
+  const hold = async (state) => {
+    if (!fs.existsSync(file('soak'))) return
+    const duration = Number(fs.readFileSync(file('soak'), 'utf8')) * 500
+    const start = performance.now()
+    do {
+      const left = duration - (performance.now() - start)
+      await new Promise((resolve) => setTimeout(resolve, Math.min(60000, left)))
+      await jobs(state)
+      await jobs('queued')
+      assert.ok(!fs.existsSync(file('received-2')))
+      assert.deepEqual(
+        JSON.parse(fs.readFileSync(journal)).map((j) => j.state),
+        [state, 'queued'],
+      )
+      console.log(agent, state, Math.round((performance.now() - start) / 1000), 's, queue intact')
+    } while (performance.now() - start < duration)
+  }
+  await jobs('finished')
+  await hold('running')
   fs.writeFileSync(file('block'), '')
   await jobs('waiting')
   await jobs('finished')
+  await hold('waiting')
   const saved = JSON.parse(fs.readFileSync(journal))
   assert.deepEqual(
     saved.map((j) => j.state),

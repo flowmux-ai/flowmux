@@ -13,7 +13,12 @@ use std::{
 const PARENT: &str = "31fb54ca-ac7c-43eb-a449-1cf605d73528";
 const CHILD: &str = "2a2b0266-c3c6-42c7-9c81-fb56b83d92df";
 fn wait(file: &str) -> Result<()> {
-    for _ in 0..600 {
+    let extra = fs::read_to_string("soak")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(0)
+        .min(86400);
+    for _ in 0..600 + 20 * extra {
         if Path::new(file).is_file() {
             return Ok(());
         }

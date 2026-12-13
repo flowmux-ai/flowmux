@@ -123,6 +123,12 @@ module.exports = async (win, paths, post, state) => {
   }`)
   const markers =
     windows || process.env.FLOWMUX_TEST_CLI ? ['After', 'FromCLI', 'Live'] : ['After', 'Live']
+  const receipts = path.join(profile, 'receipts')
+  if (fs.existsSync(receipts)) {
+    const nonces = fs.readFileSync(receipts, 'utf8').trim().split(/\r?\n/)
+    assert.equal(new Set(nonces).size, nonces.length)
+    markers.push(...nonces)
+  }
   await wait(() =>
     js(
       JSON.stringify(markers) +
