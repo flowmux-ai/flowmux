@@ -100,7 +100,11 @@ module.exports = async ({ js, wait, click, count, connection, state, capture }) 
     const worker = await spawn(pane, n === 2 ? agent : file(agent + (windows ? '.exe' : '')), role)
     const row = (await workspace()).panes.find((p) => p.id === worker.pane)
     assert.notEqual(worker.pane, pane)
-    assert.deepEqual(row.tabs, [{ id: worker.id, title: role, kind: 'terminal', active: true }])
+    assert.equal(row.tabs.length, 1)
+    // A worker's hooks may already have bound it when the tree is read.
+    const [{ agent: bound, ...tab }] = row.tabs
+    assert.deepEqual(tab, { id: worker.id, title: role, kind: 'terminal', active: true })
+    if (bound) assert.equal(bound.name, agent)
     if (n === 2) {
       assert.equal(state().current, original.id)
       await count('.pane', 1)
