@@ -120,6 +120,8 @@ function transcript(db, chat) {
       row.body = (r.append ? row.body : '') + r.text
     }
   }
+  // Node 23 can finalize a statement that is unreachable mid-iteration.
+  void query.sourceSQL
   finish('Interrupted')
   const recent = rows.slice(-200)
   // Apply the same display limit as live turns once the final answer
@@ -133,27 +135,54 @@ function transcript(db, chat) {
   return recent
 }
 function convertScrollback(binary, styled, history) {
-  if (!styled.size) return
-  const lines = Array.from(styled.values(), (html) => JSON.stringify(html)).join('\n') + '\n'
-  const output = execFileSync(binary, ['--import-scrollback'], {
-    input: lines,
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 15000,
-    maxBuffer: limit,
-  })
-    .trimEnd()
-    .split('\n')
-  if (output.length !== styled.size) throw Error('Incomplete VTE conversion')
-  let i = 0
-  for (const id of styled.keys()) {
-    // GTK emits a reset and then a new set of rendition attributes. Use
-    // desktop's reset-prefixed form, never arbitrary terminal instructions.
-    const text = JSON.parse(output[i++])
-      .replaceAll('\x1b[0m\x1b[', '\x1b[0;')
-      .replaceAll('\n', '\r\n')
-    if (text) history[id] = { version: 2, text: restore({ version: 2, text }) }
+  // Convert a few terminals per call; each GTK snapshot can hold 256 KiB.
+  const entries = [...styled]
+  for (let start = 0; start < entries.length; start += 8) {
+    const batch = entries.slice(start, start + 8)
+    const lines = batch.map(([, html]) => JSON.stringify(html)).join('\n') + '\n'
+    const output = execFileSync(binary, ['--import-scrollback'], {
+      input: lines,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000,
+      maxBuffer: limit,
+    })
+      .trimEnd()
+      .split('\n')
+    if (output.length !== batch.length) throw Error('Incomplete VTE conversion')
+    batch.forEach(([id], i) => {
+      // GTK emits a reset and then a new set of rendition attributes. Use
+      // desktop's reset-prefixed form, never arbitrary terminal instructions.
+      const text = JSON.parse(output[i])
+        .replaceAll('\x1b[0m\x1b[', '\x1b[0;')
+        .replaceAll('\n', '\r\n')
+      if (text) history[id] = { version: 2, text: restore({ version: 2, text }) }
+    })
   }
+}
+// Keep the newest lines within the budget the desktop applies to its own
+// snapshots: 256 KiB per terminal and 8 MiB in total.
+function budget(history) {
+  let total = 0,
+    trimmed = 0
+  for (const [id, value] of Object.entries(history)) {
+    const text = typeof value === 'string' ? value : value.text
+    const lines = text.split('\n'),
+      kept = []
+    let size = 0
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const bytes = 4 * (lines[i].length + 2) + 2 * (lines[i].match(/\x1b/g)?.length || 0)
+      if (size + bytes > 262144 || total + size + bytes > limit) break
+      size += bytes
+      kept.push(lines[i])
+    }
+    total += size
+    if (kept.length === lines.length) continue
+    trimmed++
+    const next = kept.reverse().join('\n')
+    history[id] = typeof value === 'string' ? next : { ...value, text: next }
+  }
+  return trimmed
 }
 function migrate(stateFile, destination, agentDir) {
   const state = json(stateFile)
@@ -296,6 +325,8 @@ function migrate(stateFile, destination, agentDir) {
   const binary = require('../transport.cjs').binary()
   if (!binary) throw Error('Build flowmux-desktop-host first')
   convertScrollback(binary, styled, history)
+  const trimmed = budget(history)
+  if (trimmed) warnings.push('Kept only the newest output of ' + trimmed + ' terminals')
   fs.mkdirSync(destination, { mode: 0o700 })
   try {
     const copied = assets.copy(messages)
@@ -303,9 +334,14 @@ function migrate(stateFile, destination, agentDir) {
       if (Buffer.byteLength(JSON.stringify(value)) > limit) throw Error('Too large: ' + key)
       save(path.join(destination, key + '.json'), value)
     }
-    execFileSync(binary, ['--check-layout', path.join(destination, 'layout.json')], {
-      timeout: 10000,
-    })
+    try {
+      execFileSync(binary, ['--check-layout', path.join(destination, 'layout.json')], {
+        timeout: 10000,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      })
+    } catch (e) {
+      throw Error(String(e.stderr || e.message).trim())
+    }
     return {
       workspaces: spaces.length,
       sessions: Object.keys(sessions).length,
