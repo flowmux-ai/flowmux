@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // This test makes two real requests per provider. Never run it in CI.
 const { chat } = require('../chat.cjs')
+const { profile } = require('../profile.cjs')
+const assert = require('node:assert/strict')
 if (process.env.CI || process.argv[2] !== '--use-paid-accounts') {
   console.error('Requires --use-paid-accounts outside CI. Uses Codex and Claude account quota.')
   process.exit(2)
@@ -20,9 +22,13 @@ const fs = require('fs'),
 async function check(provider) {
   const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-paid-'))
   const marker = 'FM' + randomUUID().slice(0, 8)
-  let usageTotal, owner
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-usage-'))
+  const expected = { input: 0, output: 0, cost: 0, missing: 0 }
+  let owner
   async function turn(text, resume) {
-    let session,
+    const desktop = profile(dir, true, {})
+    let completed,
+      session,
       answer,
       usage,
       stream = false
@@ -33,7 +39,7 @@ async function check(provider) {
         if (e.delta) stream = true
         if (e.turn) {
           answer = e.turn.answer
-          usageTotal = e.stats.usageTotal
+          completed = { ...e.turn, stats: e.stats }
           if (!e.stats.owner || (owner && e.stats.owner !== owner))
             done.reject(Error('Missing or changed account'))
           owner = e.stats.owner
@@ -67,19 +73,36 @@ async function check(provider) {
         plan: true,
         effort: 'low',
         trackUsage: true,
-        usageTotal,
+        usageTotal: desktop.sessions[resume]?.usageTotal,
       })
       await done.promise
       if (!usage || usage.input_tokens + usage.output_tokens <= 0) throw Error('Missing usage')
       if (!session || (resume && session !== resume) || !answer?.includes(marker) || !stream)
         throw Error('Missing marker, stream or matching session')
+      desktop.remember({ sessionId: session, cwd, provider }, completed)
+      expected.input += usage.input_tokens
+      expected.output += usage.output_tokens
+      if (usage.cost == null) expected.missing++
+      else expected.cost += usage.cost
+      const restored = profile(dir, true, {})
+      assert.deepEqual(restored.accountUsage(), [
+        { provider, account: owner.slice(0, 8), ...expected },
+      ])
+      assert.equal(restored.transcript(session).length, resume ? 4 : 2)
+      if (provider === 'codex') {
+        assert.ok(completed.stats.usageTotal)
+        assert.deepEqual(restored.sessions[session].usageTotal, {
+          input: expected.input,
+          output: expected.output,
+        })
+      }
       console.log(
         provider,
         resume ? 'cold resume' : 'initial',
         'correct marker, same identity validated, streamed:',
         stream,
-        'usage reported:',
-        !!usage,
+        'account totals restored, reported cost:',
+        usage.cost != null,
       )
       return session
     } finally {
@@ -97,6 +120,7 @@ async function check(provider) {
       id,
     )
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
     if (fs.readdirSync(cwd).length === 0) fs.rmdirSync(cwd)
   }
 }
