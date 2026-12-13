@@ -7,7 +7,7 @@ const { spawn, execFile } = require('node:child_process')
 const exec = require('node:util').promisify(execFile)
 const { setTimeout: delay } = require('node:timers/promises')
 const assert = require('node:assert/strict')
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-reconnect-'))
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-reconnect-')))
 const file = (name) => path.join(dir, name)
 function run(stage) {
   const env = {

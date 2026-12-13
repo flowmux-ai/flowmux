@@ -1095,6 +1095,13 @@ mod editor;
 mod tests;
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-layout")) {
+        let file = std::env::args_os()
+            .nth(2)
+            .ok_or_else(|| anyhow!("Expected a layout path"))?;
+        Layout::load_layout(std::path::Path::new(&file))?;
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--editor")) {
         return editor::run();
     }

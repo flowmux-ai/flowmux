@@ -93,6 +93,27 @@ Start a task with `flowmux browser control PANE start`. Pass the returned IDs as
 - A visible page can open one HTTP(S) popup in the second following a mouse press, Enter or Space. The new tab shares its opener's pane. A popup event identifies the child surface. For an input receipt, use `--expect '{"PopupReady":{"url":"https://example.org/report"}}'` to observe a fully loaded child at that exact URL. Standalone waits can set `after_sequence` in `PopupReady` to an earlier event sequence. Pin the opener with `--surface` after focus moves to the child. Without a sequence, the wait watches for a new popup. An input batch stops on `popup_created`.
 - Use `download PANE list` to get the directory and tab-local download IDs. Use `download PANE directory PATH` with an existing directory to save subsequent files from this tab automatically until the tab closes. The destination name can change during a transfer to avoid replacing an existing file. Read the completed row for the final path. Use `download PANE cancel ID` for an in-progress transfer. Pass the numeric ID in a wait or receipt such as `wait PANE --condition '{"DownloadComplete":{"id":1}}'`. A timeout returns false. Missing IDs, cancellations and failures return errors.
 
+## Drafts and Team tasks
+
+A multiline paste shows a preview of up to 32 graphemes from the first nonblank line. Use **Expand pasted text** to edit individual lines. Copying or cutting through a folded block includes its entire text. The up and down keys return to your original draft after browsing history.
+
+Type `@` and select an open Codex or Claude chat in this window. The address includes the first eight characters of its tab ID. Check the displayed recipients before choosing **Assign**. A repeated address receives one message. Files and images cannot be forwarded. In a Team workspace, start each task on a new line with its own address to distribute different instructions. Unaddressed continuation lines belong to the preceding task. Busy chats queue tasks. Check each recipient tab for results. Terminal shells never receive these messages.
+
+The local profile stores draft, interrupted and queued text in `chat-recovery.json` with a 200 ms write delay and an 8 MiB limit. The text is not encrypted. Recovered messages require manual review and resubmission. Check the provider history first and reattach files. Closing a tab removes its saved drafts.
+
+## Reconnect and import
+
+An SSH tab retains its destination when the remote process exits. **Reconnect** starts a new OpenSSH connection in that tab. Reopening a saved workspace never makes an SSH connection on its own. Use an SSH alias for nondefault options.
+
+To copy an offline GTK v5 snapshot, build the desktop host first. Run the following from `apps/desktop` with Node 24. Use paths on the same machine and a new destination directory. Keep `chat-history.sqlite3` beside `state.json`. The final argument is optional.
+
+```sh
+node tools/import-gtk.cjs /path/to/state.json /path/to/new-profile /path/to/agent-sessions
+FLOWMUX_DESKTOP_PROFILE=/path/to/new-profile npm start
+```
+
+The importer validates the layout without launching shells. It copies local and Team workspaces, splits, tabs, plain scrollback and recent Codex or Claude chat text with matching native session IDs. Terminal agent IDs appear in **Agent sessions** for manual resume. The original files remain in place. Use the same provider homes and avoid concurrent writes to the same conversation from GTK. Additional top-level surfaces become separate workspaces. Shells start fresh. Running daemon processes, unsaved buffers, image data, VTE markup, approval state, and advanced SSH configurations are outside the import. Unsupported layouts fail before use. A chat with no native ID opens empty with an import warning.
+
 ## Preview data
 
 The first launch copies an existing Flowmux options.json into the separate flowmux-desktop-preview user data folder when found. Unsupported fields are kept. Use FLOWMUX_DESKTOP_PROFILE to isolate test runs. Layout and window bounds are saved locally. The preview allows up to 128 simultaneous terminal processes. Browser, editor and chat tabs do not count toward this limit. A layout larger than 8 MiB leaves the previous snapshot in place. If restoration fails, the host backs up the original as `layout.unrestored-<uuid>.json` before starting a fresh shell. Relaunch starts fresh shells and restores tab types and saved paths. SSH and shell command lines are never replayed.
@@ -140,7 +161,7 @@ For an opt-in local Codex smoke test, run `node test/provider-local.cjs`. This r
 
 ## Parity still required
 
-- Migration from existing GTK daemon sessions, full CLI support and SSH integration, project indexing and native input validation.
+- Live GTK daemon handoff, full CLI support, advanced SSH configuration, project indexing and native input validation.
 - AgentOffice reuses the 48 native designs and four-frame poses. It groups teammates into four-seat rooms, with no free walking, day/night cycle or shared events yet. Regenerate the checked-in art on Linux after a native debug build with `bash tools/office.sh`. Only the rooms on the map need decoded artwork. Offline terminal history, hook installation, team orchestration, full hook trust checks, native usage accounting and external agent testing still need work.
 - File chooser automation, blank-window popups, recording, advanced wait types, browser profiles, advanced editor and review actions, live remote PR status, additional options, automatic updates and migration of existing sessions remain.
 - Validate visible windows, IME, accessibility, performance, native clipboard, notification delivery and GTK visual parity on all platforms before switching defaults. macOS requires a separate native run.

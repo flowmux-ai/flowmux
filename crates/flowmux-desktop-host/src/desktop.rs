@@ -141,6 +141,16 @@ impl Layout {
             .ok_or_else(|| anyhow!("Invalid pane"))?;
         self.activate(id)
     }
+    pub fn load_layout(file: &Path) -> Result<(Self, Vec<Launch>)> {
+        let file = File::open(file)?;
+        ensure!(
+            file.metadata()?.len() <= MAX_LAYOUT_BYTES,
+            "Layout too large"
+        );
+        let mut layout: Self = serde_json::from_reader(file)?;
+        let launches = layout.launches()?;
+        Ok((layout, launches))
+    }
     fn launches(&mut self) -> Result<Vec<Launch>> {
         let mut workspaces = HashSet::new();
         let mut leaves = HashSet::new();
@@ -224,15 +234,10 @@ impl Host {
         file: &Path,
         mut saved: HashMap<SurfaceId, native::restore_agents::Saved>,
     ) -> Result<()> {
-        let file = File::open(file)?;
-        ensure!(
-            file.metadata()?.len() <= MAX_LAYOUT_BYTES,
-            "Layout too large"
-        );
-        let mut layout: Layout = serde_json::from_reader(file)?;
+        let (mut layout, launches) = Layout::load_layout(file)?;
         let mut children = vec![];
         let mut resumed = vec![];
-        for launch in layout.launches()? {
+        for launch in launches {
             let child = match saved.remove(&launch.id).map(|s| s.spawn(&launch)) {
                 Some(Ok(child)) => {
                     resumed.push(launch.id);

@@ -514,7 +514,15 @@ export function Chat({ tab, ui }) {
   let tasks, addressError
   if (!c.editing && c.draft.includes('@')) {
     try {
-      tasks = composer.assignments(composer.expand(c), peers, ui.w.team)
+      // A pasted log may contain someone else's mention. Do not silently
+      // forward hidden lines or split them into extra Team assignments.
+      tasks = composer.assignments(c.draft, peers, ui.w.team)
+      if (tasks.size && c.folds?.length) {
+        const expanded = composer.assignments(composer.expand(c), peers, ui.w.team)
+        if (expanded.size !== tasks.size || [...expanded.keys()].some((peer) => !tasks.has(peer)))
+          throw Error('Expand the pasted text to review all recipients before assigning.')
+        tasks = expanded
+      }
     } catch (e) {
       addressError = e.message
     }
