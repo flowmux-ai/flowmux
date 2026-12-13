@@ -130,6 +130,15 @@ pub(super) enum Op {
         pane: String,
         steps: String,
     },
+    /// Record the visible page to an MP4 file with ffmpeg (libx264) on PATH.
+    Record {
+        pane: String,
+        path: PathBuf,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=60))]
+        seconds: u64,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=10))]
+        fps: u32,
+    },
     /// Reserve, hand off or end a browser task. Only the user can resume it.
     Control {
         pane: String,
@@ -486,8 +495,8 @@ impl Op {
         receipt: Receipt,
     ) -> Result<Value> {
         ensure!(
-            !matches!(self, Self::Run { .. }),
-            "Run is a local CLI operation"
+            !matches!(self, Self::Run { .. } | Self::Record { .. }),
+            "Run and record are local CLI operations"
         );
         let mut q = serde_json::to_value(self)?;
         let op = q.as_object_mut().unwrap().remove("op").unwrap();
