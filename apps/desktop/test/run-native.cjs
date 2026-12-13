@@ -21,6 +21,10 @@ for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claud
   const root = path.join(profile, 'fixture')
   fs.mkdirSync(root)
   fs.writeFileSync(path.join(root, 'fixture.ok'), '')
+  if (process.env.FLOWMUX_TEST_TEAM) {
+    fs.writeFileSync(path.join(root, 'team.ok'), agent)
+    fs.copyFileSync(fixture, path.join(root, (agent === 'codex' ? 'claude' : 'codex') + suffix))
+  }
   fs.copyFileSync(fixture, path.join(root, agent + suffix))
   fs.copyFileSync(cli, path.join(root, 'flowmuxctl' + suffix))
   const env = {

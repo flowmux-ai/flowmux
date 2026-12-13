@@ -99,8 +99,12 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         .is_some_and(|s| s.eq_ignore_ascii_case("powershell") || s.eq_ignore_ascii_case("pwsh"));
     if powershell {
         // Keep the user's profile and prompt. The console forwards OSC 9;9 to the renderer.
+        // A Team PTY must never fall back to an interactive shell on provider exit.
+        if !ctx.team_agent {
+            command.push_str(" -NoExit");
+        }
         command.push_str(concat!(
-            r#" -NoExit -Command "$global:FlowmuxSavedPrompt=$function:prompt;"#,
+            r#" -Command "$global:FlowmuxSavedPrompt=$function:prompt;"#,
             "function global:prompt { $e=[char]27;",
             "[Console]::Write((''+$e+']9;9;'+$PWD.ProviderPath+[char]7));",
             "$p=& $global:FlowmuxSavedPrompt;",

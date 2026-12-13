@@ -326,6 +326,11 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
   server.listen(endpoint)
   return {
     endpoint,
+    assignTeam: (source, tasks) =>
+      wait(
+        (event) => event.value,
+        (request) => send({ op: 'assignTeam', request, source, tasks }),
+      ),
     branchChat: (source) =>
       wait(
         (e) => e.value,

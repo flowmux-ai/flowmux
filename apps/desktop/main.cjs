@@ -28,6 +28,7 @@ const actions = new Set([
   'surface',
   'directory',
   'launch',
+  'cancelTask',
   'reconnectSsh',
   'input',
   'resize',
@@ -522,6 +523,11 @@ app.whenReady().then(async () => {
         ['chat', 'forkChat', 'newConversation', 'transcript'].includes(q.op)
       )
         throw Error('Wait for this conversation to finish forking.')
+      if (q.op === 'assignTeam') {
+        const result = await ctl.assignTeam(q.id, q.tasks)
+        if (result?.error) throw Error(result.error.message)
+        return result
+      }
       if (q.op === 'answerChat') return chat.answer(q.id, q.key, q.label, q.answers)
       if (q.op === 'imageBudget') return attachments.budget(q.id, q.files, q.count)
       if (q.op === 'pasteImage') return attachments.save(q.id, q.files, q.bytes, q.preview)

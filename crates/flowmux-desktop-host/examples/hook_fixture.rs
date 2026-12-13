@@ -32,7 +32,8 @@ fn main() -> Result<()> {
     );
     let agent = bin.file_stem().unwrap().to_str().unwrap();
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let parent = args == ["--fixture"];
+    let team = args.is_empty() && root.join("team.ok").is_file();
+    let parent = team || args == ["--fixture"];
     let (parent_id, child_id, flag) = match agent {
         "codex" => (PARENT, CHILD, "resume"),
         "claude" => (PARENT, CHILD, "--resume"),
@@ -48,7 +49,12 @@ fn main() -> Result<()> {
         };
         ensure!(args == expected, "Invalid fork arguments");
     }
-    let session = if parent { parent_id } else { child_id };
+    let secondary = team && fs::read_to_string("team.ok")? != agent;
+    let session = if parent && !secondary {
+        parent_id
+    } else {
+        child_id
+    };
     println!("\x1b[36m{agent} hook fixture\x1b[0m  {session}");
     if !parent {
         println!("\x1b[32m{agent} {}\x1b[0m", args.join(" "));
@@ -69,6 +75,41 @@ fn main() -> Result<()> {
         "session-start",
         json!({"source":if parent{"startup"}else if resumed{"resume"}else{"fork"}}),
     )?;
+    if team {
+        emit("prompt-submit", json!({"turn_id":"warmup"}))?;
+        emit("stop", json!({"turn_id":"warmup"}))?;
+        for n in 1..=3 {
+            let line = read_assignment()?;
+            let file = if secondary {
+                "parallel".into()
+            } else {
+                format!("received-{n}")
+            };
+            fs::write(file, &line)?;
+            let turn = json!({"turn_id":format!("job-{n}")});
+            emit("prompt-submit", turn.clone())?;
+            if secondary {
+                emit("stop", turn)?;
+                wait("finish-parallel")?;
+                return Ok(());
+            }
+            if n == 1 {
+                wait("block")?;
+                emit("permission-request", json!({"tool_name":"Write"}))?;
+                ensure!(
+                    read_assignment()?.trim().is_empty(),
+                    "Expected a manual confirmation"
+                );
+                emit("post-tool-batch", json!({}))?;
+            }
+            if n == 3 {
+                emit("session-end", json!({}))?;
+                return Ok(());
+            }
+            emit("stop", turn)?;
+        }
+        return Ok(());
+    }
     if resumed {
         let surface = std::env::var("FLOWMUX_SURFACE_ID")?;
         fs::OpenOptions::new()
@@ -123,4 +164,44 @@ fn main() -> Result<()> {
         fs::write("child-ready", args.join(" "))?;
     }
     wait("exit")
+}
+
+#[cfg(unix)]
+fn read_assignment() -> Result<String> {
+    let mut line = String::new();
+    ensure!(std::io::stdin().read_line(&mut line)? > 0, "stdin closed");
+    Ok(line)
+}
+
+// ConPTY's cooked input treats Escape as a line edit. Like a TUI, use
+// raw input and render the draft before waiting for the submit key.
+#[cfg(windows)]
+fn read_assignment() -> Result<String> {
+    use std::io::Read;
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_INPUT, STD_INPUT_HANDLE,
+    };
+    // SAFETY: the fixture owns the input console of its disposable PTY.
+    unsafe {
+        ensure!(
+            SetConsoleMode(
+                GetStdHandle(STD_INPUT_HANDLE),
+                ENABLE_VIRTUAL_TERMINAL_INPUT
+            ) != 0,
+            "Cannot set raw input"
+        );
+    }
+    let mut line = Vec::new();
+    for b in std::io::stdin().lock().bytes() {
+        let b = b?;
+        if matches!(b, b'\n' | b'\r') {
+            break;
+        }
+        if b.is_ascii_graphic() || b == b' ' {
+            line.push(b);
+            std::io::stdout().write_all(&[b])?;
+            std::io::stdout().flush()?;
+        }
+    }
+    Ok(String::from_utf8(line)?)
 }

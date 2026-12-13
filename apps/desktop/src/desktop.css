@@ -728,6 +728,15 @@ dialog.bookmarks > button {
   max-height: 120px;
   overflow: auto;
 }
+.team-jobs summary {
+  cursor: pointer;
+  color: var(--dim);
+  font-size: 0.85em;
+}
+.team-jobs [data-task='waiting'] strong,
+.team-jobs [data-task='unconfirmed'] strong {
+  color: var(--focus);
+}
 .queued.editing span {
   color: var(--focus);
 }

@@ -101,6 +101,7 @@ function Desktop() {
   const [suspended, suspend] = useState(false)
   const [request, setRequest] = useState(null)
   const [signals, setSignals] = useState({})
+  const [teamTasks, setTeamTasks] = useState({ agents: {}, jobs: [] })
   const [bar, setBar] = useState(() => localStorage.getItem('agentBar') === 'true')
   const [notices, setNotices] = useState([])
   const [error, setError] = useState('')
@@ -141,6 +142,7 @@ function Desktop() {
           setBar(event.settings.agent_bar_mode)
         return
       }
+      if (event.teamTasks) return setTeamTasks(event.teamTasks)
       if (event.focusSurface) {
         send({ op: 'activate', id: event.focusSurface })
         return
@@ -253,6 +255,7 @@ function Desktop() {
           views={views}
           total={layout.spaces.length}
           signals={signals}
+          teamTasks={teamTasks}
           bar={bar}
           setBar={setBar}
           notices={notices}
@@ -273,6 +276,7 @@ function App({
   suspended,
   total,
   signals,
+  teamTasks,
   bar,
   setBar,
   notices,
@@ -956,6 +960,10 @@ function App({
     positions: layout.positions,
     newWindow: () => openWindow(),
     toast: setToast,
+    teamTasks,
+    recipients: all.filter(
+      (x) => x.t.kind.type === 'chat' || (w?.team && x.w === w && teamTasks.agents[x.t.id]),
+    ),
     chats: all.filter((x) => x.t.kind.type === 'chat'),
     agents: all
       .filter(

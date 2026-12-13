@@ -76,10 +76,12 @@ impl Host {
         match q["verb"].as_str() {
             Some("pane_send_keys") => {
                 let keys = q["keys"].as_str().ok_or_else(|| anyhow!("Expected keys"))?;
+                self.team.input(id, keys);
                 let (tx, rx) = oneshot::channel();
                 session
                     .input
                     .try_send(InputChunk {
+                        team: false,
                         bytes: keys.as_bytes().to_vec(),
                         receipt: Some(tx),
                     })
@@ -130,7 +132,7 @@ pub async fn dispatch(events: &Events, packet: Value, idle: Duration) -> Option<
     }
 }
 
-fn screen(size: Size, bytes: &[u8]) -> Result<String> {
+pub(super) fn screen(size: Size, bytes: &[u8]) -> Result<String> {
     // Reuse the daemon's VT engine only on demand. No scrollback, clipboard,
     // listener, PTY replies or second persistent grid for inactive tabs.
     let config = Config {

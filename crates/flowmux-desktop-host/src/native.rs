@@ -34,6 +34,7 @@ struct Turn {
     stop: Option<(u64, Instant)>,
     ready: bool,
     done: bool,
+    interrupted: bool,
     children: HashMap<String, (String, u64, bool)>,
     waits: HashSet<String>,
     resolved: HashSet<String>,
@@ -136,6 +137,7 @@ impl Turn {
                 }
                 *self = Self {
                     done: true,
+                    interrupted: h.event == "codex_turn_interrupted",
                     id: self.id.clone(),
                     start: seq,
                     progress: seq,
@@ -286,6 +288,8 @@ fn resume_args(name: &str, key: &str) -> Result<Vec<String>> {
 
 #[path = "restore_agents.rs"]
 pub(super) mod restore_agents;
+#[path = "team.rs"]
+pub(super) mod team;
 
 impl Host {
     pub fn native_packet(&mut self, peer: u32, q: &Value) -> Result<Value> {
@@ -444,6 +448,9 @@ impl Host {
             b.turn = Turn::default();
         } else if !start && !b.turn.reduce(&h, seq) {
             return Ok(());
+        }
+        if start || h.event == "turn_started" {
+            self.team.started(id);
         }
         self.detected.insert(id, proc);
         self.out.json(&b.event(id))

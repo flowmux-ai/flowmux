@@ -97,7 +97,18 @@ Start a task with `flowmux browser control PANE start`. Pass the returned IDs as
 
 A multiline paste shows a preview of up to 32 graphemes from the first nonblank line. Use **Expand pasted text** to edit individual lines. Copying or cutting through a folded block includes its entire text. The up and down keys return to your original draft after browsing history.
 
-Type `@` and select an open Codex or Claude chat in this window. The address includes the first eight characters of its tab ID. Check the displayed recipients before choosing **Assign**. A repeated address receives one message. Files and images cannot be forwarded. In a Team workspace, start each task on a new line with its own address to distribute different instructions. Unaddressed continuation lines belong to the preceding task. Busy chats queue tasks. Check each recipient tab for results. Terminal shells never receive these messages.
+Type `@` and select an open Codex or Claude chat in this window. The address includes the first eight characters of its tab ID. Check the displayed recipients before choosing **Assign**. A repeated address receives one message. Files and images cannot be forwarded. In a Team workspace, start each task on a new line with its own address to distribute different instructions. Unaddressed continuation lines belong to the preceding task. Busy chats queue tasks. Check each recipient tab for results. Send chat and terminal assignments in separate batches.
+
+In a Team workspace, choose **Pane actions → Add Codex Team terminal** or **Add Claude Team terminal**. The provider must be installed, signed in and reporting lifecycle hooks. Complete any trust or setup prompts yourself. If the session is still unknown, finish a short manual turn first. In a chat in the same workspace, select the **Terminal** entry from the `@` menu. Use one plain text line per terminal, up to 4096 bytes each. For example, replace these sample addresses with your own.
+
+```text
+@codex-11223344 Check the changed files for regressions.
+@claude-aabbccdd Summarize the test results.
+```
+
+**Terminal tasks** shows each recipient and its queue. Select the recipient to inspect the terminal. Different terminals work independently. A busy terminal receives its next task after its current turn ends. Only queued tasks can be cancelled. Respond to permission requests in the terminal yourself. Pending manual input pauses dispatch until a new turn starts. Each prompt includes a unique task marker. The host checks the process, session and visible marker before sending Enter. **Finished** means the provider reported the end of a turn. Review the output for correctness. For **unconfirmed**, check the terminal before resending. Flowmux never retries automatically.
+
+The queue stays in the running PTY host across frontend reconnects. It is not saved to disk or restored on a fresh host. Closing the source chat or losing the recipient session cancels undelivered work. Ordinary shells, SSH sessions and restored terminals are excluded.
 
 The local profile stores draft, interrupted and queued text in `chat-recovery.json` with a 200 ms write delay and an 8 MiB limit. The text is not encrypted. Recovered messages require manual review and resubmission. Check the provider history first and reattach files. Closing a tab removes its saved drafts.
 
@@ -157,11 +168,15 @@ To test terminal hooks, build `cargo build -p flowmux-desktop-host --example hoo
 
 Use **Options → Skills → Check Team setup** to check the Python version, locate agent commands on PATH and inspect lifecycle entries without running an agent. A matching registration does not prove that hooks are trusted, loaded or runnable. This check reads JSON files up to 2 MiB each and skips Windows Store execution aliases. It does not install hooks or check sign-in.
 
+Run `FLOWMUX_TEST_TEAM=1 node test/run-native.cjs` with the desktop host, CLI and hook fixture built in debug mode to exercise two dedicated terminals, queueing, cancellation, manual permission handling and session exit. This test uses local executable fixtures and no account.
+
+For a **paid** chat check, first confirm both CLIs are signed in to the accounts you intend to use. Run `node test/provider-account.cjs --use-paid-accounts` outside CI. This consumes quota and can create sessions in the providers' histories. It sends two short requests per provider from empty temporary folders, checks streamed responses and asks a new CLI process to recall a random marker in the same session. It does not test terminal dispatch or approve tool requests.
+
 For an opt-in local Codex smoke test, run `node test/provider-local.cjs`. This runs the installed Codex binary against an isolated loopback fixture and checks streaming, independent forks, same-process follow-up, interruption and cold resume. On Windows, `node test/provider-local.cjs --memory` also prints three private working set and private byte samples of the isolated parent Codex server and its descendants after the first response, follow-up, interruption and cold resume. This excludes Electron, the Node harness and any independent fork servers. Run `node test/claude-local.cjs` with Claude Code installed for a loopback Messages test covering a question and a denied write. It uses a temporary home and disables settings sources and MCP loading. On Windows, set FLOWMUX_TEST_TERMINAL_CLAUDE to the installed Claude executable and FLOWMUX_TEST_CLI to the desktop CLI to include a separate PowerShell test with local lifecycle hooks in a temporary profile. The UI suite uses separate local subprocess fixtures. No user session is used.
 
 ## Parity still required
 
 - Live GTK daemon handoff, full CLI support, advanced SSH configuration, project indexing and native input validation.
-- AgentOffice reuses the 48 native designs and four-frame poses. It groups teammates into four-seat rooms, with no free walking, day/night cycle or shared events yet. Regenerate the checked-in art on Linux after a native debug build with `bash tools/office.sh`. Only the rooms on the map need decoded artwork. Offline terminal history, hook installation, team orchestration, full hook trust checks, native usage accounting and external agent testing still need work.
+- AgentOffice reuses the 48 native designs and four-frame poses. It groups teammates into four-seat rooms, with no free walking, day/night cycle or shared events yet. Regenerate the checked-in art on Linux after a native debug build with `bash tools/office.sh`. Only the rooms on the map need decoded artwork. Offline terminal history, hook installation, persistent team queues, full hook trust checks, native usage accounting and external agent testing still need work.
 - File chooser automation, blank-window popups, recording, advanced wait types, browser profiles, advanced editor and review actions, live remote PR status, additional options, automatic updates and migration of existing sessions remain.
 - Validate visible windows, IME, accessibility, performance, native clipboard, notification delivery and GTK visual parity on all platforms before switching defaults. macOS requires a separate native run.
