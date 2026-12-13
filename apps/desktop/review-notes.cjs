@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Review comments with diff line anchors, following GTK's review notes.
-// ponytail: a note whose file diff changed needs Reattach; GTK also relocates
-// moved code by content, add that if reattaching becomes routine.
+// A changed diff relocates a note by its code and nearby context; a note that
+// matches nowhere or more than once needs Reattach.
 function files(diff) {
   return diff
     .split(/^diff --git /m)
@@ -41,10 +41,13 @@ function anchor(file, range) {
     if (n.length) parts.push(side + ' lines ' + n[0] + '–' + n.at(-1))
   }
   if (!parts.length) throw Error('Select code lines, or add a whole-file comment.')
+  const code = (list) => list.filter((r) => r.old || r.new).map((r) => r.text)
   return {
     location: parts.join(', '),
     excerpt: rows.map((r) => r.text + '\n').join(''),
     range,
+    before: code(file.rows.slice(Math.max(0, range[0] - 3), range[0])),
+    after: code(file.rows.slice(range[1] + 1, range[1] + 4)),
   }
 }
 function note(id, scope, file, range, text) {
@@ -57,6 +60,68 @@ function note(id, scope, file, range, text) {
     ...anchor(file, range),
     text: text.trim(),
   }
+}
+const isCode = (s) => /^[ +-]/.test(s)
+const codeText = (s) => s.slice(1).replace(/^[ \t]+/, '')
+function score(actual, saved) {
+  let n = 0
+  for (let i = 0; i < Math.min(actual.length, saved.length); i++) {
+    if (codeText(actual[i]) !== codeText(saved[i])) break
+    if (codeText(actual[i])) n++
+  }
+  return n
+}
+// GTK's locate: match the selected code on the same diff side, then prefer
+// the candidates whose surrounding code still matches.
+function locate(n, file) {
+  const selected = n.excerpt.split('\n').filter(isCode)
+  if (!selected.length) return
+  const newSide = selected.every((s) => s[0] !== '-')
+  const oldSide = !newSide && selected.every((s) => s[0] !== '+')
+  const side = (s) => (!newSide || s[0] !== '-') && (!oldSide || s[0] !== '+')
+  const numbered = (r) => r.old !== undefined || r.new !== undefined
+  const code = file.rows.map((r, i) => [r, i]).filter(([r]) => numbered(r) && side(r.text))
+  const found = []
+  for (let k = 0; k + selected.length <= code.length; k++) {
+    const window = code.slice(k, k + selected.length)
+    const same = window.every(
+      ([r], j) =>
+        (newSide || oldSide || r.text[0] === selected[j][0]) &&
+        codeText(r.text) === codeText(selected[j]),
+    )
+    if (!same) continue
+    const start = window[0][1],
+      end = window.at(-1)[1]
+    const near = (rows) => rows.filter((r) => numbered(r) && side(r.text)).map((r) => r.text)
+    let before = []
+    for (let i = start - 1; i >= 0 && numbered(file.rows[i]); i--) before.push(file.rows[i])
+    let after = []
+    for (let i = end + 1; i < file.rows.length && numbered(file.rows[i]); i++)
+      after.push(file.rows[i])
+    found.push({
+      range: [start, end],
+      score:
+        score(near(before), [...(n.before || [])].reverse().filter(side)) +
+        score(near(after), (n.after || []).filter(side)),
+    })
+  }
+  const best = Math.max(0, ...found.map((f) => f.score))
+  const top = found.filter((f) => f.score === best)
+  return top.length === 1 ? top[0].range : undefined
+}
+// Bring notes up to date with the current diff. Returns the same array when
+// nothing changed.
+function refresh(notes, list) {
+  let changed = false
+  const next = notes.map((n) => {
+    const file = list.find((f) => f.name === n.path)
+    if (!file || fingerprint(file.text) === n.fingerprint) return n
+    const range = n.excerpt ? locate(n, file) : null
+    if (range === undefined) return n
+    changed = true
+    return { ...n, ...anchor(file, range), fingerprint: fingerprint(file.text) }
+  })
+  return changed ? next : notes
 }
 const stale = (n, list) => {
   const file = list.find((f) => f.name === n.path)
@@ -94,4 +159,4 @@ function prompt(root, notes, list) {
   })
   return out
 }
-module.exports = { files, note, anchor, fingerprint, stale, prompt }
+module.exports = { files, note, anchor, fingerprint, stale, prompt, locate, refresh }

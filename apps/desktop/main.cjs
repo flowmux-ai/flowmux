@@ -9,7 +9,7 @@ protocol.registerSchemesAsPrivileged([
 const { project, imageData, git } = require('./project.cjs')
 const { pruneFileJobs } = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
-const { savedBrowserUrl } = require('./profile.cjs')
+const { savedBrowserUrl, read, save } = require('./profile.cjs')
 const { planLimits } = require('./plan-limits.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
 const bench = process.argv.includes('--memory-test')
@@ -593,6 +593,19 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'version') return app.getVersion()
     if (q.op === 'accountUsage') return settings.accountUsage()
+    // Review comments per repository, as GTK keeps its review drafts.
+    if (q.op === 'reviewNotes' || q.op === 'saveReviewNotes') {
+      if (typeof q.root !== 'string' || !path.isAbsolute(q.root)) throw Error('Invalid repository')
+      const file = path.join(app.getPath('userData'), 'review-notes.json')
+      const all = read(file)
+      if (q.op === 'reviewNotes') return Object.hasOwn(all, q.root) ? all[q.root] : []
+      if (!Array.isArray(q.notes) || q.notes.length > 1000) throw Error('Too many review comments')
+      if (q.notes.length) all[q.root] = q.notes
+      else delete all[q.root]
+      if (JSON.stringify(all).length > 8 * 1024 * 1024) throw Error('Review comments are too large')
+      save(file, all)
+      return true
+    }
     if (q.op === 'planLimits') {
       // Tests never read the user's keychain, logins or network.
       const fixture = test && process.env.FLOWMUX_TEST_PLAN_LIMITS

@@ -5,7 +5,7 @@ import { Browser, Editor, Chat, reviewNotes, prepareReview } from './surfaces'
 import { FindBar } from './search'
 import { Icon, Tool } from './icons'
 import { mount, focusTerminal } from './terminal'
-import { files, note, anchor, fingerprint, stale, prompt } from '../review-notes.cjs'
+import { files, note, anchor, fingerprint, stale, prompt, refresh } from '../review-notes.cjs'
 const { send } = window.flowmux
 export const leaves = (n) => (n.kind === 'leaf' ? [n] : [...leaves(n.first), ...leaves(n.second)])
 export const activeTab = (p) => p.content.surfaces.find((t) => t.id === p.content.active)
@@ -35,15 +35,17 @@ function Review({ id, back, ui }) {
       .then(setHistory)
       .catch(() => setHistory([]))
   }, [id])
-  // Comments outlive the review view and its scope changes, as in GTK.
-  const saved = reviewNotes(id)
-  const all = (saved.list ||= [])
-  const scope = commit || 'WORKING'
-  const notes = all.filter((n) => n.scope === scope)
   const [file, setFile] = useState(0),
     [query, setQuery] = useState(''),
     [revision, bump] = useState(0)
   const [result, setResult] = useState(null)
+  // Comments belong to the repository and are saved, as in GTK.
+  const [loaded, setLoaded] = useState(null)
+  const root = result?.root
+  const saved = root && loaded === root ? reviewNotes(root) : { list: [] }
+  const all = saved.list
+  const scope = commit || 'WORKING'
+  const notes = all.filter((n) => n.scope === scope)
   const [selection, select] = useState(null),
     [draft, setDraft] = useState(null),
     [listing, list] = useState(false),
@@ -65,10 +67,37 @@ function Review({ id, back, ui }) {
   const current = result?.files?.[file]
   const range = selection && [Math.min(...selection), Math.max(...selection)]
   const save = (next, message) => {
+    // Never replace saved comments before they have loaded.
+    if (loaded !== root) return setStatus('Comments are still loading')
     saved.list = next
-    setStatus(message)
     redraw((n) => n + 1)
+    window.flowmux
+      .service({ op: 'saveReviewNotes', root, notes: next })
+      .then(() => setStatus(message))
+      .catch((e) => setStatus('Could not save comments: ' + e.message))
   }
+  useEffect(() => {
+    if (!root || !result.files) return
+    let live = true
+    const cache = reviewNotes(root)
+    const ready = cache.list
+      ? Promise.resolve(cache.list)
+      : window.flowmux.service({ op: 'reviewNotes', root })
+    ready
+      .then((list) => {
+        if (!live) return
+        // Follow code that moved since the comments were written.
+        const next = refresh(list, result.files)
+        cache.list = next
+        if (next !== list) window.flowmux.service({ op: 'saveReviewNotes', root, notes: next })
+        setLoaded(root)
+        redraw((n) => n + 1)
+      })
+      .catch((e) => setStatus('Cannot load comments: ' + e.message))
+    return () => {
+      live = false
+    }
+  }, [result])
   function begin(whole) {
     setDraft({ whole, text: '' })
     setStatus('')
