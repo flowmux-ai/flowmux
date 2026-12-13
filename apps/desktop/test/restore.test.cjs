@@ -378,7 +378,8 @@ test('SSH tabs and splits inherit the remote directory without changing the loca
   assert.deepEqual(Object.keys(app.state.ssh), [fourth])
 })
 
-if (process.env.FLOWMUX_TEST_SSHD)
+// The tmux session needs the Linux server; macOS covers SSH through the ports UI test.
+if (process.env.FLOWMUX_TEST_SSHD && process.platform !== 'darwin')
   test('OpenSSH authenticates and tmux preserves the shell across host restart', async (t) => {
     // WSL's relay may keep its Windows working directory open after the
     // proxy exits. Keep it separate from the disposable profile and keys.
