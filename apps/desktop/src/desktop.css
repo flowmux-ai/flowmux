@@ -1439,6 +1439,11 @@ dialog.feature:has(> .options) {
   margin-left: auto;
   width: 48%;
 }
+.opt-fields label .static-value {
+  /* Read-only values sit at the right edge with the other controls. */
+  width: auto;
+  padding-right: 12px;
+}
 .opt-fields .option-toggle {
   flex-direction: row-reverse;
   justify-content: space-between;
