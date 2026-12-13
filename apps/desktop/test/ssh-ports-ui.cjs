@@ -47,7 +47,10 @@ module.exports = async ({ win, js, wait, count, context, state, capture }) => {
         await js('document.querySelector(".ssh-fields input[name=name]").value'),
         'Development',
       )
-      assert.ok(await js('document.querySelector(".ssh-fields input[name=tmux]").checked'))
+      assert.equal(
+        await js('document.querySelector(".ssh-fields input[name=tmux]").checked'),
+        ssh.tmux,
+      )
       await capture('ssh-history')
       await click('Cancel', 'dialog')
       await open()
@@ -111,7 +114,12 @@ module.exports = async ({ win, js, wait, count, context, state, capture }) => {
         state().spaces[1].root.content.surfaces.at(-1).kind.initial_url,
         /^flowmux-ssh-preview:\/\//,
       )
-      const saved = await fs.readFile(path.join(folder, 'layout.json'), 'utf8')
+      // The layout is written after the state update.
+      let saved = ''
+      for (let i = 0; i < 100 && !saved.includes('flowmux-ssh-preview://'); i++) {
+        if (i) await new Promise((resolve) => setTimeout(resolve, 50))
+        saved = await fs.readFile(path.join(folder, 'layout.json'), 'utf8')
+      }
       assert.ok(saved.includes('flowmux-ssh-preview://'))
       assert.ok(!saved.includes('127.0.0.1:' + local))
       await click('Disconnect')

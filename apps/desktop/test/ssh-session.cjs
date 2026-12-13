@@ -42,9 +42,10 @@ module.exports = async function verifySession(app) {
       user,
       hostKey,
       remote_port,
+      port,
     } = JSON.parse((await lines.next()).value)
     const known = path.join(root, 'known_hosts')
-    await fs.writeFile(known, 'test-remote ' + hostKey)
+    await fs.writeFile(known, (port ? '[127.0.0.1]:' + port : 'test-remote') + ' ' + hostKey)
     // Do not leave WSL holding the Windows profile directory after exit.
     const proxy = windows ? 'wsl.exe --cd / --exec ' : ''
     await fs.writeFile(
@@ -58,11 +59,14 @@ module.exports = async function verifySession(app) {
         '  StrictHostKeyChecking yes',
         '  GlobalKnownHostsFile ' + (windows ? 'NUL' : '/dev/null'),
         '  UserKnownHostsFile "' + known.replaceAll('\\', '/') + '"',
-        '  ProxyCommand ' + proxy + sshd + ' -i -e -f ' + remote + '/server',
+        ...(port
+          ? ['  HostName 127.0.0.1', '  Port ' + port]
+          : ['  ProxyCommand ' + proxy + sshd + ' -i -e -f ' + remote + '/server']),
         '',
       ].join('\n'),
     )
-    const ssh = { host: 'test-remote', identity_file, config_file, cwd, tmux: true }
+    // macOS has no system tmux for the listener's default PATH.
+    const ssh = { host: 'test-remote', identity_file, config_file, cwd, tmux: !port }
     if (app.verifyPorts) return await app.verifyPorts(ssh, remote_port)
     const tmux = (...args) => run('tmux', ...args)
     await app.launch()
