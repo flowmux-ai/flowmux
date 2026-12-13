@@ -71,7 +71,7 @@ test('Opting out discards old scrollback and keeps unrelated options', async (t)
   assert.deepEqual(restored.history, {})
   assert.equal(restored.options.native_setting, 'kept')
 })
-async function desktop(t) {
+async function desktop(t, workingDirectory, env = {}) {
   // PowerShell emits the long form even when TEMP uses an 8.3 alias.
   const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-restore-')))
   let host,
@@ -84,7 +84,7 @@ async function desktop(t) {
     state = null
     error = null
     host = connect(
-      folder,
+      workingDirectory ?? folder,
       (event) => {
         if (event.bytes) {
           output += Buffer.from(event.bytes).toString()
@@ -98,6 +98,7 @@ async function desktop(t) {
       },
       {
         ...process.env,
+        ...env,
         ...(process.platform === 'win32' ? {} : { PATH: folder + ':' + process.env.PATH }),
         FLOWMUX_DESKTOP_LAYOUT: layout,
       },
@@ -143,6 +144,69 @@ async function desktop(t) {
     },
   }
 }
+const extended = '한글 입력 ████████ café 字 🐈 ₽ ◀ ❯ ✓ ▉ ▄ ┌'
+async function roundTrip(app, text) {
+  await app.launch()
+  const id = app.state.spaces[0].root.content.active
+  const windows = process.platform === 'win32'
+  if (windows) await app.until(() => app.output.includes(']9;9;'))
+  // Let the interactive line editor take over after the first OSC prompt.
+  if (windows) await delay(900)
+  const data = windows
+    ? `[IO.File]::WriteAllBytes("$PWD/utf8.txt",[Text.Encoding]::UTF8.GetBytes('${text}')); Write-Host ('FM'+'UTF8:'+'${text}')\r`
+    : `printf '%s' '${text}' > utf8.txt; printf 'FM%s:%s\\n' UTF8 '${text}'\r`
+  app.send({ op: 'input', id, data })
+  const file = path.join(app.folder, 'utf8.txt')
+  await app.until(
+    () => app.output.includes('FMUTF8:') && app.output.split('FMUTF8:').at(-1).includes('\n'),
+  )
+  assert.equal(await fs.readFile(file, 'utf8'), text)
+  assert(app.output.includes('FMUTF8:' + text), JSON.stringify(app.output.slice(-300)))
+  return id
+}
+test('The default shell preserves Korean, CJK and accented input through its real PTY', async (t) => {
+  const app = await desktop(t)
+  await roundTrip(
+    app,
+    process.env.FLOWMUX_TEST_UTF8 === 'extended' ? extended : '한글 입력 café 字',
+  )
+})
+test(
+  'Windows PowerShell 5.1 keeps extended input, PSReadLine editing and resize',
+  {
+    skip: process.platform !== 'win32',
+  },
+  async (t) => {
+    const app = await desktop(t, undefined, {
+      FLOWMUX_DESKTOP_SHELL: path.join(
+        process.env.SystemRoot,
+        'System32',
+        'WindowsPowerShell',
+        'v1.0',
+        'powershell.exe',
+      ),
+    })
+    const id = await roundTrip(app, extended)
+    const type = (data) => app.send({ op: 'input', id, data })
+    app.send({ op: 'resize', id, cols: 113, rows: 33 })
+    await fs.writeFile(path.join(app.folder, 'fm-complete.txt'), 'completion')
+    type(
+      "Write-Host ('FM'+'VERSION:'+$PSVersionTable.PSVersion.ToString(2)+':'+(Get-Module PSReadLine).Name+':'+[Console]::WindowWidth)\r",
+    )
+    await app.until(() => app.output.includes('FMVERSION:5.1:PSReadLine:113'))
+    // Recall and cancel the test command without executing anything from history.
+    const start = app.output.length
+    type('\x1b[A')
+    await app.until(() => app.output.slice(start).includes('PSVersionTable'))
+    const recalled = app.output.length
+    type('\x03')
+    await app.until(() => app.output.slice(recalled).includes(']9;9;'))
+    type('Write-Output .\\fm-comple\t')
+    await app.until(() => app.output.slice(start).includes('fm-complete.txt'))
+    type('\r')
+    await app.until(() => app.output.slice(start).split('fm-complete.txt').length >= 3)
+  },
+)
 test('Relaunch restores layout, paths, tools and titles with fresh shells', async (t) => {
   const app = await desktop(t)
   const sub = path.join(app.folder, 'next')
@@ -248,8 +312,82 @@ test('A fork includes every steer in its own exchange and excludes later prompts
   )
   assert.equal(reopened.filter((m) => m.checkpoint).length, 1)
 })
+test('OpenSSH keeps options across restart and connects only on explicit request', async (t) => {
+  const app = await desktop(t)
+  const local = await require('./ssh-loopback.cjs')(app.folder)
+  t.after(local.close)
+  await app.launch()
+  app.send({ op: 'launch', name: 'SSH test', ssh: local.ssh })
+  await app.until(() => app.state.spaces.length === 2)
+  const space = app.state.spaces[1]
+  assert.equal(space.name, 'SSH test')
+  const id = space.root.content.active
+  for (const n of [1, 2]) {
+    if (n === 2) {
+      await app.restart()
+      assert.ok(!app.state.pids[id])
+      assert.equal(local.attempts.length, 1)
+      app.send({ op: 'reconnectSsh', id })
+    }
+    await app.until(() => local.attempts.length === n)
+    assert.ok(app.state.pids[id])
+    assert.deepEqual(app.state.ssh[id], { ...local.ssh, identity_file: null })
+    assert.match(local.attempts[n - 1].banner, /^SSH-2\.0-OpenSSH/)
+    local.attempts[n - 1].socket.destroy()
+    await app.until(() => !app.state.pids[id])
+  }
+  app.send({ op: 'close', id })
+  await app.until(() => app.state.spaces.length === 1)
+  assert.ok(!app.state.ssh)
+})
+test('SSH tabs and splits inherit the remote directory without changing the local project', async (t) => {
+  const app = await desktop(t)
+  const local = await require('./ssh-loopback.cjs')(app.folder)
+  t.after(local.close)
+  await app.launch()
+  app.send({ op: 'launch', ssh: local.ssh })
+  await app.until(() => local.attempts.length === 1)
+  const space = () => app.state.spaces[1]
+  const pane = space().focus
+  const id = space().root.content.active
+  const cwd = "/srv/team's 작업"
+  app.send({ op: 'directory', id, cwd, remote_only: true })
+  app.send({ op: 'new', pane })
+  await app.until(() => local.attempts.length === 2)
+  const second = space().root.content.active
+  assert.notEqual(second, id)
+  assert.equal(app.state.ssh[second].cwd, cwd)
+  assert.equal(space().cwd, app.folder)
+  app.send({ op: 'split', pane, direction: 'vertical' })
+  await app.until(() => local.attempts.length === 3)
+  const third = space().root.second.content.active
+  assert.deepEqual(app.state.ssh[third], app.state.ssh[second])
+  assert.equal(new Set([id, second, third].map((s) => app.state.pids[s])).size, 3)
+  app.send({ op: 'surface', pane, kind: 'browser', value: 'about:blank' })
+  for (const tab of [id, second, third]) app.send({ op: 'close', id: tab })
+  await app.until(() => !app.state.ssh)
+  await app.restart()
+  assert.equal(local.attempts.length, 3)
+  app.send({ op: 'new', pane })
+  await app.until(() => local.attempts.length === 4)
+  const fourth = space().root.content.active
+  assert.equal(app.state.ssh[fourth].cwd, local.ssh.cwd)
+  const localPane = app.state.spaces[0].focus
+  app.send({ op: 'new', pane: localPane })
+  await app.until(() => app.state.spaces[0].root.content.surfaces.length === 2)
+  assert.deepEqual(Object.keys(app.state.ssh), [fourth])
+})
+
+if (process.env.FLOWMUX_TEST_SSHD)
+  test('OpenSSH authenticates and tmux preserves the shell across host restart', async (t) => {
+    // WSL's relay may keep its Windows working directory open after the
+    // proxy exits. Keep it separate from the disposable profile and keys.
+    const app = await desktop(t, process.platform === 'win32' ? process.cwd() : undefined)
+    await require('./ssh-session.cjs')(app)
+  })
+
 test(
-  'SSH exits to a disconnected tab and reconnects on request across restarts',
+  'Legacy SSH aliases reconnect through the Unix PATH',
   { skip: process.platform === 'win32' },
   async (t) => {
     const app = await desktop(t)

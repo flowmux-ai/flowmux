@@ -7,7 +7,11 @@ license.workspace = true
 publish = false
 description = "Domain types for flowmux: workspaces, surfaces, panes, notifications."
 
+[features]
+vte-html = ["dep:quick-xml"]
+
 [dependencies]
+quick-xml = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }

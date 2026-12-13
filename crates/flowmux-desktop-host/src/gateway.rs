@@ -130,6 +130,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 | "workspace_create"
                 | "workspace_focus"
                 | "surface_create"
+                | "team_spawn"
                 | "pane_split"
                 | "pane_resize"
                 | "pane_focus"
@@ -235,6 +236,23 @@ impl Host {
                 ensure!(q["shell"].is_null(), "Use the default shell");
                 spec.pane = Some(space.focus);
                 spec.cwd = serde_json::from_value(q["cwd"].clone())?;
+                let ctx = self.open(spec, None, None)?;
+                return Ok(json!({"surface_created":{"id":ctx.id,"pane":ctx.pane}}));
+            }
+            "team_spawn" => {
+                let source = pane()?;
+                let space = &self.state.spaces[self.state.pane(source)?];
+                ensure!(
+                    space.team && space.background.is_none(),
+                    "Flowmux team requires a Team workspace. Use New Team Workspace."
+                );
+                spec.pane = Some(source);
+                spec.direction = Some(SplitDirection::Vertical);
+                spec.cwd = Some(serde_json::from_value(q["cwd"].clone())?);
+                spec.worker = Some(worker::Worker::new(
+                    q["role"].as_str().unwrap_or_default(),
+                    q["shell"].as_str().unwrap_or_default(),
+                )?);
                 let ctx = self.open(spec, None, None)?;
                 return Ok(json!({"surface_created":{"id":ctx.id,"pane":ctx.pane}}));
             }

@@ -25,6 +25,23 @@ async function whileReady(wc, work) {
   }
 }
 
+// Address a newly committed document from the top-level preload. Do not
+// enable Node or install a preload inside third-party subframes.
+function framePath(root, frame) {
+  if (!frame || root.origin === 'null') return
+  const path = []
+  while (frame !== root) {
+    if (frame.isDestroyed() || frame.origin !== root.origin) return
+    const parent = frame.parent
+    if (!parent || parent.isDestroyed()) return
+    const index = parent.frames.indexOf(frame)
+    if (index < 0) return
+    path.push(index)
+    frame = parent
+  }
+  if (path.length) return path.reverse()
+}
+
 class PageDialogs {
   current = null
   waiters = new Set()
@@ -103,4 +120,4 @@ class PageDialogs {
     return { dialog: null }
   }
 }
-module.exports = { PageDialogs, DialogPending, whileReady }
+module.exports = { PageDialogs, DialogPending, whileReady, framePath }

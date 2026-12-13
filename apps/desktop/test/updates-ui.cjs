@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const fs = require('node:fs')
+const path = require('node:path')
+const assert = require('node:assert/strict')
+module.exports = async ({ js, wait, click, count, capture }) => {
+  const profile = process.env.FLOWMUX_DESKTOP_PROFILE
+  const banner = '.release-banner'
+  const openOptions = async () => {
+    await click('Options')
+    await wait(
+      "Array.from(document.querySelectorAll('.opt-nav button')).some(b=>b.innerText.trim()==='Update')",
+    )
+    await js(
+      "Array.from(document.querySelectorAll('.opt-nav button')).find(b=>b.innerText.trim()==='Update').click()",
+    )
+    await wait("document.querySelector('.update-rows [role=status]')?.innerText.includes('9.9.9')")
+  }
+  if (!process.env.FLOWMUX_TEST_REOPEN) {
+    await count(banner, 1)
+    await wait("document.querySelector('.release-banner').innerText.includes('9.9.9')")
+    await capture('update-banner')
+    await js("document.querySelector('.release-banner button:first-child').click()")
+    await js("document.querySelector('.release-banner button:last-child').click()")
+    await count(banner, 0)
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile, 'ignored-update.json'))), {
+      version: '9.9.9',
+    })
+    await openOptions()
+    await capture('update-settings')
+    await js("document.querySelector('.update-rows button+button').click()")
+    await wait("!document.querySelector('.update-rows button').disabled")
+    const url = 'https://github.com/flowmux-ai/flowmux/releases/tag/v9.9.9\n'
+    assert.equal(fs.readFileSync(path.join(profile, 'opened.txt'), 'utf8'), url + url)
+    console.log('Startup, both release actions and skip passed')
+  } else {
+    await openOptions()
+    await count(banner, 0)
+    await click('Refresh available updates')
+    await wait("document.querySelector('.opt-Update .warning')?.innerText.includes('503')")
+    await count(banner, 0)
+    await click('Refresh available updates')
+    await wait("document.querySelector('.update-rows [role=status]')?.innerText.includes('9.10.0')")
+    await wait("document.querySelector('.release-banner')?.innerText.includes('9.10.0')")
+    await count('.opt-Update .warning', 0)
+    console.log('Persistent skip, unavailable server, retry and strictly newer version passed')
+  }
+}

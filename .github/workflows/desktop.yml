@@ -53,6 +53,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
+          rustup target add wasm32-wasip1
+          bash apps/desktop/office-engine/build.sh
           cargo build --locked -p flowmux-desktop-host -p flowmux-cli
           echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
           echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
@@ -63,12 +65,20 @@ jobs:
           New-Item -ItemType Directory -Force apps/desktop/bin/cli
           Copy-Item target/debug/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmux.exe
           Copy-Item target/debug/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmuxctl.exe
-      - run: cargo test --locked -p flowmux-desktop-host
+      - run: cargo test --locked -p flowmux-desktop-host -p flowmux-session-history
       - run: cargo build --locked -p flowmux-desktop-host --example hook_fixture
       - run: npm ci
         working-directory: apps/desktop
       - run: npm test
         working-directory: apps/desktop
+      - name: Exercise Windows PowerShell 5.1 terminal input and search
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        shell: pwsh
+        run: |
+          $env:FLOWMUX_DESKTOP_SHELL = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+          $env:FLOWMUX_TEST_UTF8 = 'extended'
+          node test/run-ui.cjs
       - name: Exercise desktop windows, chat, restart and PTY recovery
         working-directory: apps/desktop
         shell: bash
@@ -79,6 +89,20 @@ jobs:
           if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
           "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_SIDE=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_OFFICE=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_OFFICE=motion "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_WORK=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_RAIL=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_SESSIONS=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_UPDATES=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_BROWSER=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_DIALOG=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_RETURN=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_COMPOSITE=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_UNLOAD=1 "${run[@]}" node test/run-ui.cjs
+          suffix=''
+          if [[ "$RUNNER_OS" = Windows ]]; then suffix=.exe; fi
+          "${run[@]}" node test/run-native.cjs "../../target/debug/examples/hook_fixture$suffix" "../../target/debug/flowmux-desktop-ctl$suffix" --restore
           FLOWMUX_TEST_TEAM=1 "${run[@]}" node test/run-native.cjs
           FLOWMUX_TEST_FEATURES=1 "${run[@]}" node test/run-ui.cjs
           "${run[@]}" node test/reconnect.cjs

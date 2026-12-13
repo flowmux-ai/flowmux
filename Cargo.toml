@@ -12,6 +12,7 @@ default-members = [
     "crates/flowmux-ipc",
     "crates/flowmux-cli",
     "crates/flowmux-state",
+    "crates/flowmux-session-history",
     "crates/flowmux-vcs",
     "crates/flowmux-procmon",
     "crates/flowmux-daemon",
@@ -80,6 +81,7 @@ flowmux-terminal = { path = "crates/flowmux-terminal" }
 flowmux-notify = { path = "crates/flowmux-notify" }
 flowmux-ipc = { path = "crates/flowmux-ipc" }
 flowmux-state = { path = "crates/flowmux-state" }
+flowmux-session-history = { path = "crates/flowmux-session-history" }
 flowmux-vcs = { path = "crates/flowmux-vcs" }
 flowmux-procmon = { path = "crates/flowmux-procmon" }
 flowmux-daemon = { path = "crates/flowmux-daemon" }

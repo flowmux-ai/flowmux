@@ -61,8 +61,16 @@ test(
       pane = first.focus,
       id = first.root.content.active
     pids.push(state.pids[id])
-    if (process.platform === 'win32') await until(() => log.get(id)?.includes('PowerShell'))
     if (process.platform === 'win32') {
+      await until(() => log.get(id)?.includes(']9;9;'))
+      host.send({
+        op: 'input',
+        id,
+        data: "Write-Output ('FlowShell-'+(Get-Process -Id $PID).ProcessName+'!')\r",
+      })
+      const shell = require('../shell.cjs').windowsShell(process.env, process.cwd())
+      const name = require('node:path').parse(shell).name.toLowerCase()
+      await until(() => log.get(id)?.toLowerCase().includes('flowshell-' + name + '!'))
       host.send({
         op: 'input',
         id,

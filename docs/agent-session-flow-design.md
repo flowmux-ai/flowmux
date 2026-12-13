@@ -56,8 +56,8 @@
 
 | 현재 파일 | 확인한 동작 | 확장 방향 |
 | --- | --- | --- |
-| [session_history.rs](../crates/flowmux-state/src/session_history.rs) | 여섯 도구의 기록과 resume 명령, 홈·설정 경로 구분. `HistorySession`에는 계보 필드 없음 | 목록 표시를 유지하며 계보 metadata 조회를 별도 추가 |
-| [session_history/sqlite.rs](../crates/flowmux-state/src/session_history/sqlite.rs) | Native DB 읽기 전용. 일부 목록에서 child/archived 항목 제외 | 기존 목록 필터를 풀기보다 계보 전용 조회 추가 |
+| [session history](../crates/flowmux-session-history/src/lib.rs) | 여섯 도구의 기록과 resume 명령, 홈·설정 경로 구분. `HistorySession`에는 계보 필드 없음 | 목록 표시를 유지하며 계보 metadata 조회를 별도 추가 |
+| [sqlite.rs](../crates/flowmux-session-history/src/sqlite.rs) | Native DB 읽기 전용. 일부 목록에서 child/archived 항목 제외 | 기존 목록 필터를 풀기보다 계보 전용 조회 추가 |
 | [agent_sessions.rs](../crates/flowmux-state/src/agent_sessions.rs) | Surface와 세션 매핑을 잠금·atomic JSON으로 저장. 자동 복원 대상은 현재 네 도구 | 기존 파일 형식 보존. 계보와 실행 잠금을 별도 저장 |
 | [window/sessions.rs](../crates/flowmux/src/ui/window/sessions.rs) | 세션별 환경 확인, generation 재검사, 새 tab에서 resume. 중복 검사는 현재 focused surface 중심 | 공통 launch 준비와 새 split 배치를 분리하고 중복 검사 범위 확장 |
 | [ghostty_pane.rs](../crates/flowmux/src/ui/ghostty_pane.rs) | 우클릭 메뉴와 직접 callback, pane·surface 문맥 | Fork callback과 비활성 이유 추가 |

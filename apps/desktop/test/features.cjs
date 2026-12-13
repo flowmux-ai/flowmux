@@ -63,7 +63,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     await wait(
       "document.querySelector('.reply')?.innerText.includes('Flowmux desktop integration test')",
     )
-    await wait("!!document.querySelector('.tree-path[title=test-session]')")
+    await wait("!!document.querySelector('[data-session-id=test-session]')")
     await wait("document.querySelector('.question img.chat-thumbnail')?.naturalWidth===72")
     console.log('Restored a saved image thumbnail after a full restart')
     assert.equal(
@@ -79,18 +79,43 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     )
     return
   }
-  if (process.platform === 'win32' && !process.env.FLOWMUX_MIXED_BENCH) {
+  if (!process.env.FLOWMUX_MIXED_BENCH) {
     await delay(700)
     await command({ op: 'input', id: initial, data: 'git --no-pager branch --list\r' })
     await delay(550)
     await command({
       op: 'input',
       id: initial,
-      data: "Write-Host 'Flowmux' -ForegroundColor Cyan; Write-Host 'PowerShell' -ForegroundColor Green\r",
+      data: windows
+        ? "Write-Host ' Flowmux ' -BackgroundColor Cyan -ForegroundColor Black; Write-Host ' PowerShell ' -BackgroundColor Green -ForegroundColor Black\r"
+        : "printf '\\033[30;106m Flowmux \\033[0m\\n\\033[30;102m Shell       \\033[0m\\n'\r",
     })
-    await delay(350)
-    await delay(350)
+    // Check painted terminal pixels. A PTY may deliver SGR bytes even when
+    // the active renderer loses color. Count solid backgrounds independently
+    // so syntax highlighting or the prompt alone cannot pass the test.
+    const area = await js(`(() => {
+      const r = document.querySelector('.xterm-screen').getBoundingClientRect()
+      return {x:Math.round(r.x),y:Math.round(r.y),width:90,height:Math.round(r.height)}
+    })()`)
+    let cyan = 0,
+      green = 0
+    for (let i = 0; i < 24; i++) {
+      await delay(150)
+      const shot = await win.webContents.capturePage(area, { stayHidden: true, stayAwake: true })
+      const pixels = shot.toBitmap()
+      cyan = green = 0
+      for (let p = 0; p < pixels.length; p += 4) {
+        const b = pixels[p],
+          g = pixels[p + 1],
+          r = pixels[p + 2]
+        if (g > 145 && g - r > 55 && b - r > 60 && Math.abs(g - b) < 40) cyan++
+        else if (g > 155 && g - r > 22 && g - b > 46) green++
+      }
+      if (cyan > 700 && green > 700) break
+    }
     await capture('colors')
+    assert(cyan > 700 && green > 700, `Rendered terminal colors: cyan=${cyan} green=${green}`)
+    console.log('Rendered terminal colors passed', { cyan, green })
   }
   await click('Options')
   await count('.opt-fields', 1)
@@ -109,6 +134,27 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
       fs.readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'options.json'), 'utf8'),
     )
   await count('.options .actions', 0)
+  const auto = "document.querySelector('input[name=chat_auto_allow]')"
+  const claudeCheck = "document.querySelector('input[name=chat_auto_allow_agents][value=Claude]')"
+  const selectClaude = async () => {
+    await wait(auto + '?.checked===false')
+    await count('.auto-warning', 1)
+    await count('.auto-agents', 0)
+    await js(auto + '.click()')
+    await count('.auto-agents input', 2)
+    await js(claudeCheck + '.click()')
+    await wait(claudeCheck + '?.checked')
+    assert.deepEqual(preferences().chat_auto_allow_agents, ['Claude'])
+    assert.equal(preferences().chat_auto_allow, true)
+  }
+  await selectClaude()
+  await js(claudeCheck + '.scrollIntoView({block:"center"})')
+  await capture('experimental-chat')
+  await js(auto + '.click()')
+  await count('.auto-agents', 0)
+  assert.equal(preferences().chat_auto_allow, false)
+  assert.deepEqual(preferences().chat_auto_allow_agents, ['Claude'])
+  await js("document.querySelector('.opt-fields').scrollTop=0")
   await button('About')
   await wait("document.querySelector('.option-modal')?.innerText.includes('Desktop preview v0.')")
   await button('OK')
@@ -154,7 +200,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     await js(interval + ".scrollIntoView({block:'end'})")
     await capture('cursor-interval')
   }
-  await count('select[name=font_family]', 1)
+  await count('button[name=font_family]', 1)
   await option('font_size', 97)
   assert.equal(await js("document.querySelector('input[name=font_size]').value"), '14')
   await option('font_size', 12)
@@ -289,7 +335,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   assert.ok(fs.existsSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, '.codex', 'hooks.json')))
   assert.ok(!fs.existsSync(skillPath))
   await button('Update')
-  await wait("document.querySelector('.opt-fields').innerText.includes('Desktop preview ')")
+  await wait("document.querySelector('.update-rows')?.innerText.includes('Running version')")
   await button('Theme')
   await button('Reset theme colors')
   await js(
@@ -373,6 +419,8 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await wait(cycle + "==='1060ms'")
   assert.equal(preferences().cursor_blink_interval_ms, undefined)
   assert.equal(preferences().auto_resume_agent_sessions, undefined)
+  assert.equal(preferences().chat_auto_allow, undefined)
+  assert.equal(preferences().chat_auto_allow_agents, undefined)
   assert.equal(preferences().terminal_wheel_scroll_multiplier, undefined)
   assert.equal(preferences().theme, 'dark')
   assert.deepEqual(preferences().keybindings['new-chat-surface'], ['<Ctrl><Shift>j'])
@@ -603,12 +651,24 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await button('Answer')
   await count('.chat-approval', 0)
   await count('.reply', 1)
+  await count('.chat-receipt', 3)
+  const decisions = await js(
+    "Array.from(document.querySelectorAll('.chat-receipt'), el=>el.innerText)",
+  )
+  assert.match(decisions[0], /Allow for this session/)
+  assert.match(decisions[1], /Deny/)
+  assert.match(decisions[2], /PowerShell[\s\S]*••••••/)
+  assert.doesNotMatch(decisions.join(' '), /local-only-test/)
+  await capture('chat-decisions')
   await wait("document.querySelector('.chat-context')?.innerText==='11%'")
   assert.match(await js("document.querySelector('.chat-context').title"), /100 in · 12 out/)
   await wait("document.querySelector('.chat-time')?.innerText.startsWith('Took ')")
   await count('.reply h2', 1)
   await count('.reply .code-copy', 1)
-  await click('Find in chat')
+  await count('.reply .copy-response', 1)
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true}))",
+  )
   await count('.chat-find', 1)
   await click('Close search')
   await count('[aria-label="Fork from here"]', 1)
@@ -662,6 +722,9 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await count('.chat-approval', 0)
   await count('.chat-spinner', 0)
   await wait("document.querySelector('.chat-time')?.innerText.startsWith('Stopped · ')")
+  await count('.chat-recovery button', 1)
+  assert.equal(await js("document.querySelector('.chat-recovery button').innerText"), 'Continue')
+  assert.equal(await js("document.querySelector('.chat-recovery button').disabled"), true)
   assert.equal(await js("document.querySelectorAll('.reply').length"), 1)
   await click('Send now')
   await count('.queued', 0)
@@ -753,12 +816,21 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await count('.queued', 0)
   await wait("document.querySelector('.transcript').innerText.includes('Linux도 확인해 주세요')")
   await capture('claude-question')
+  if (process.env.FLOWMUX_TEST_AUTO_ALLOW) {
+    await click('Options')
+    await selectClaude()
+    await button('Close')
+    await count('.chat-approval input[type=checkbox]', 3)
+    assert.equal(preferences().desktop_chat_auto_allow_opt_in, true)
+  }
   await button('Answer')
   await count('.approval-plan h2', 1)
   await capture('claude-plan')
   await button('Keep planning')
-  await wait("document.querySelector('.chat-approval strong')?.innerText==='Allow Bash'")
-  await button('Allow once')
+  if (!process.env.FLOWMUX_TEST_AUTO_ALLOW) {
+    await wait("document.querySelector('.chat-approval strong')?.innerText==='Allow Bash'")
+    await button('Allow once')
+  }
   await wait("document.querySelector('.reply')?.innerText.includes('한글 응답')")
   await count('[aria-label="Stop"]', 0)
   assert.match(
@@ -808,18 +880,15 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await click('AgentOffice')
   await count('dialog .office-map .teammate', 1)
   await js("document.querySelector('.office-sign').click()")
-  await wait("document.querySelector('.office-header').innerText.includes('All offices')")
+  await count('.office-header button', 1)
   const imageStatus = await js(`(async()=>{
     const room=document.querySelector('.office-room')
-    const url=getComputedStyle(room).backgroundImage.slice(5,-2)
-    const image=new Image()
-    image.src=url
-    try{await image.decode()} catch {return url}
-    return room.clientHeight>200&&document.querySelector('.teammate').clientHeight>20
+    const rendered=room.querySelector('.office-canvas')
+    return rendered?.width>200&&room.clientHeight>200&&document.querySelector('.teammate').clientHeight>20
   })()`)
   assert.equal(imageStatus, true)
   await capture('office')
-  await button('All offices')
+  assert.ok(await js("document.querySelector('.office-name').innerText.length>0"))
   await js("document.querySelector('.teammate').click()")
   await count('dialog', 0)
   assert.equal(await id(), chat)
@@ -894,25 +963,29 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     await button('Bookmark this page')
     await count('.bookmark-entry', 1)
     await wait("document.querySelector('.bookmark-entry span').innerText==='Local Flowmux fixture'")
-    const still = async () => {
-      await count('.page-still', 1)
+    const underlay = async () => {
+      await count('.page-underlay', 1)
       assert.equal(page().getVisible(), false)
       assert.ok(
         await js(`(()=>{
-        const canvas=document.querySelector('.page-still')
+        const src=document.querySelector('.page-underlay')
+        const canvas=document.createElement('canvas')
+        canvas.width=src.videoWidth||src.width
+        canvas.height=src.videoHeight||src.height
+        canvas.getContext('2d').drawImage(src,0,0)
         const pixels=canvas.getContext('2d').getImageData(0,0,Math.min(canvas.width,360),Math.min(canvas.height,130)).data
         return canvas.width*canvas.height <= 1510000 && pixels.some((p,i)=>i%4===0&&p>240)&&pixels.some((p,i)=>i%4===0&&p<35)
       })()`),
       )
     }
-    await still()
+    await underlay()
     await capture('bookmarks')
     await button('Bookmark this page')
     await wait("!!document.querySelector('.bookmark-entry:enabled')")
     await count('.bookmark-entry', 1)
     await js("document.querySelector('.bookmark-entry').click()")
     await count('dialog', 0)
-    await count('.page-still', 0)
+    await count('.page-underlay', 0)
     assert.ok(page().getVisible())
     await delay(300)
     page().webContents.focus()
@@ -939,7 +1012,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     }
     await click('Downloads')
     await wait("document.querySelector('.download-list')?.innerText.includes('No downloads yet')")
-    await still()
+    await underlay()
     await cancel()
     await count('dialog', 0)
     page().webContents.invalidate()
@@ -956,7 +1029,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
       await js(`Array.from(document.querySelectorAll('.download-file')).every(b =>
       b.lastElementChild.getBoundingClientRect().top >= b.firstElementChild.getBoundingClientRect().bottom)`),
     )
-    await still()
+    await underlay()
     page().webContents.setBackgroundThrottling(true)
     await capture('downloads')
     await button('Clear all')

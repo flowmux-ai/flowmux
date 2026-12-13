@@ -153,6 +153,15 @@ async function run() {
       turn: { checkpoint },
     } = events.find((e) => e.turn)
     assert.ok(checkpoint)
+    const restored = await require('../restore-work.cjs').restoreWork(
+      { provider: 'claude', cwd: dir, sessionId },
+      [{ own: true, checkpoint }],
+      env,
+    )
+    assert.ok(restored[0]?.work.some((row) => row.title === 'Tool · Write' && row.failed))
+    assert.ok(!JSON.stringify(restored).includes('한국어 문서'))
+    assert.ok(!events.some((e) => e.work?.id === 'toolu_question'))
+    console.log('Restored installed Claude write denial without the question response')
     const commands = events.find((e) => e.commands)?.commands
     assert.ok(commands?.length, 'Expected a Claude command catalog')
     assert.ok(!commands.some((c) => ['side', 'btw', 'clear'].includes(c.name)))

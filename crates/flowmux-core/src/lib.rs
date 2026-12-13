@@ -10,6 +10,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub mod json;
+#[cfg(feature = "vte-html")]
+pub mod scrollback;
 pub mod session_flow;
 
 pub const AGENT_HOST_PROTOCOL_VERSION: u32 = 20;

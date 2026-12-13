@@ -15,11 +15,46 @@ const [
   cli = path.join(target, 'flowmux-desktop-ctl' + suffix),
 ] = process.argv
 const restore = process.argv.includes('--restore')
+function history(profile, root, agent) {
+  const ids = ['31fb54ca-ac7c-43eb-a449-1cf605d73528', '2a2b0266-c3c6-42c7-9c81-fb56b83d92df']
+  if (agent === 'opencode') {
+    const dir = path.join(profile, '.local', 'share', 'opencode')
+    fs.mkdirSync(dir, { recursive: true })
+    const { DatabaseSync } = require('node:sqlite')
+    const db = new DatabaseSync(path.join(dir, 'opencode.db'))
+    db.exec(
+      'CREATE TABLE message(id TEXT,session_id TEXT,data TEXT); CREATE TABLE part(id TEXT,message_id TEXT,session_id TEXT,time_created INTEGER,data TEXT)',
+    )
+    db.exec(
+      'CREATE TABLE session(id TEXT,title TEXT,directory TEXT,time_updated INTEGER,parent_id TEXT,time_archived INTEGER)',
+    )
+    const insert = db.prepare('INSERT INTO session VALUES (?,?,?,?,NULL,NULL)')
+    for (const id of ['ses_parent', 'ses_child', 'ses_unrelated'])
+      insert.run(id, id, root, Date.now())
+    db.close()
+    return
+  }
+  const dir =
+    agent === 'claude'
+      ? path.join(profile, '.claude', 'projects', 'fixture')
+      : path.join(profile, '.codex', 'sessions', '2026', '12', '13')
+  fs.mkdirSync(dir, { recursive: true })
+  for (const id of [...ids, 'b448d8d2-974c-46b9-9f2b-862f66246158']) {
+    // No transcript includes lineage. Only the observed Flowmux fork can connect them.
+    const entry =
+      agent === 'claude'
+        ? { type: 'user', sessionId: id, cwd: root, message: { role: 'user', content: 'Fixture' } }
+        : { type: 'session_meta', payload: { id, cwd: root, source: 'cli' } }
+    fs.writeFileSync(path.join(dir, id + '.jsonl'), JSON.stringify(entry) + '\n')
+  }
+}
 const soak = Number(process.env.FLOWMUX_TEST_TEAM_SOAK_SECONDS || 0)
 assert.ok(Number.isInteger(soak) && soak >= 0 && soak <= 86400)
 assert.ok(!soak || (process.env.FLOWMUX_TEST_TEAM && !restore))
 for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claude']) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-hooks-'))
+  const profile = fs.mkdtempSync(
+    path.join(process.env.FLOWMUX_TEST_ROOT || os.tmpdir(), 'flowmux-hooks-'),
+  )
   console.log(agent, profile)
   const root = path.join(profile, 'fixture')
   fs.mkdirSync(root)
@@ -82,6 +117,9 @@ for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claud
     )
     launch('restore')
     assert(!fs.existsSync(saved))
+    history(profile, root, agent)
+    for (const name of ['resumed', 'finish-resume', 'resume-finished'])
+      fs.unlinkSync(path.join(root, name))
     // Emulate opting out between a clean quit and the next launch.
     fs.writeFileSync(saved, data, { flag: 'wx', mode: 0o600 })
     fs.writeFileSync(

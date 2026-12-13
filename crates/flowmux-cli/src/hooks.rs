@@ -279,6 +279,10 @@ fn parent_process_pid() -> Option<u32> {
 }
 
 pub(crate) fn hook_seq() -> Option<u64> {
+    #[cfg(unix)]
+    if let Some(seq) = flowmux_ipc::agent_host::hook_sequence_ns() {
+        return Some(seq);
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

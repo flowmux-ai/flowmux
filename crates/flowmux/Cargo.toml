@@ -70,7 +70,7 @@ required-features = ["native-smoke"]
 
 [dependencies]
 uuid = { workspace = true }
-flowmux-core = { workspace = true }
+flowmux-core = { workspace = true, features = ["vte-html"] }
 flowmux-cli = { path = "../flowmux-cli" }
 flowmux-config = { workspace = true }
 flowmux-ipc = { workspace = true }
@@ -93,7 +93,6 @@ chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 comrak = { version = "0.52", default-features = false }
-quick-xml = { workspace = true }
 reqwest = { workspace = true }
 sha2 = { workspace = true }
 zbus = { workspace = true }

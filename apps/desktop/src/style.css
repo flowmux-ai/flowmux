@@ -261,6 +261,12 @@ aside header .bell {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.ws-team {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--accent, #ec8657);
+}
 .ws-target strong {
   font-weight: 600;
   font-size: 14px;
@@ -311,6 +317,27 @@ aside header .bell {
 .ws-agent:hover,
 .ws-path:hover {
   color: var(--ink);
+}
+.ws-pr[data-state='open'] {
+  color: #57c785;
+}
+.ws-pr[data-state='merged'] {
+  color: var(--accent, #ec8657);
+}
+.ws-pr[data-state='closed'] {
+  color: #f6c158;
+}
+.ws-pr[data-state='draft'] {
+  color: var(--dim);
+}
+.light .ws-pr[data-state='open'] {
+  color: #167744;
+}
+.light .ws-pr[data-state='merged'] {
+  color: #b04815;
+}
+.light .ws-pr[data-state='closed'] {
+  color: #8d5900;
 }
 .workspace .tool {
   position: absolute;
@@ -545,6 +572,74 @@ dialog p {
 dialog.page-dialog h2 {
   overflow-wrap: anywhere;
 }
+.ssh-bar {
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  background: var(--side-bg);
+}
+.ssh-bar span,
+.ssh-port span {
+  flex: 1 1 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ssh-bar small {
+  color: var(--dim);
+}
+.ssh-bar button,
+.ssh-port button {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+}
+.ssh-port {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+dialog.handoff,
+dialog.ssh-ports,
+dialog.ssh {
+  width: 460px;
+}
+.handoff label {
+  display: grid;
+  gap: 8px;
+  padding: 0 16px;
+}
+.handoff select {
+  min-width: 0;
+  width: 100%;
+  padding: 8px;
+}
+.handoff small {
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.handoff [role='alert'] {
+  color: var(--error, #ec8383);
+}
+.ssh-fields {
+  display: grid;
+  padding: 0 16px;
+  gap: 12px;
+}
+.ssh-fields input {
+  width: 100%;
+  margin: 4px 0 0;
+}
+.ssh-fields input[type='checkbox'] {
+  width: auto;
+  margin: 0 8px 0 0;
+}
+.ssh-fields small {
+  color: var(--dim);
+  line-height: 1.5;
+}
+.ssh-fields [role='alert'] {
+  color: var(--error, #ec8383);
+}
 dialog.page-dialog p {
   white-space: pre-wrap;
   max-height: 40vh;
@@ -685,6 +780,45 @@ pre div {
   z-index: 10;
 }
 
+/* theme.rs shifts each sRGB channel of the terminal background by 0.12. */
+:root {
+  --overlay-shift: 30.6;
+}
+:root.light {
+  --overlay-shift: -30.6;
+}
+.clipboard-toast,
+dialog.menu:is([data-surface-menu='tab'], [data-surface-menu='workspace']) {
+  background: rgb(
+    from var(--term-bg) calc(r + var(--overlay-shift)) calc(g + var(--overlay-shift))
+      calc(b + var(--overlay-shift)) / 94%
+  );
+  border: 1px solid rgb(from var(--term-fg) r g b / 18%);
+  color: var(--term-fg);
+}
+.clipboard-toast {
+  pointer-events: none;
+  top: 10px;
+  bottom: auto;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+  padding: 8px 12px;
+  animation: clipboard-slide 140ms ease-out;
+}
+@keyframes clipboard-slide {
+  from {
+    transform: translate(-50%, -100%);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clipboard-toast {
+    animation: none;
+  }
+}
+
 /* The drop feedback is local to each pane and never changes its layout. */
 .drop-zone {
   position: absolute;
@@ -733,25 +867,56 @@ pre div {
   }
 }
 .menu button[data-separator] {
-  margin-top: 9px;
+  margin-top: 1px;
   position: relative;
 }
 .menu button[data-separator]:before {
   content: '';
   position: absolute;
-  left: 5px;
-  right: 5px;
-  top: -5px;
+  left: 0;
+  right: 0;
+  top: -1px;
   height: 1px;
-  background: #ffffff25;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+.menu-destinations {
+  /* GTK keeps Back visible while the workspace picker scrolls. */
+  max-height: min(240px, calc(95vh - 56px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+dialog.menu:not([data-pointer-open]) button:focus-visible {
+  background: var(--hover);
 }
 dialog.menu button:focus-visible {
-  background: var(--hover);
   outline: 0;
 }
 dialog.menu button {
   padding: 7px 10px;
-  line-height: 1.55;
+  line-height: 20px;
+}
+dialog.menu[data-surface-menu] button:disabled {
+  opacity: 0.4;
+}
+dialog.menu:is([data-surface-menu='tab'], [data-surface-menu='workspace']) {
+  padding: 4px 0;
+  box-shadow: none;
+}
+dialog.menu[data-surface-menu='workspace'] {
+  min-width: min(200px, 94vw);
+}
+dialog.menu[data-surface-menu='tab'] {
+  min-width: min(156px, 94vw);
+}
+dialog.menu:is([data-surface-menu='screen'], [data-surface-menu='transcript']) {
+  min-width: min(183px, 94vw);
+  padding: 12px 8px;
+  border: 0;
+  border-radius: 12px;
+}
+dialog.menu[data-surface-menu] button {
+  font-weight: 550;
+  padding-inline: 17px;
 }
 .menu [aria-haspopup] small {
   font-size: 18px;

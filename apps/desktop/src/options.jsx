@@ -4,6 +4,7 @@ import { autoFocusColor, focusColor, focusOpacity, palette, themes, zoomSteps } 
 import { zoomChoices } from '../display.cjs'
 import { parse, parseList, format, label, fromEvent } from '../accelerators.cjs'
 import { Icon } from './icons'
+import { FontPicker } from './font-picker'
 const mac = window.flowmux.platform === 'darwin'
 const shortcuts = FLOWMUX_SHORTCUTS
 const editable = (id) => id !== 'copy' && id !== 'paste'
@@ -236,19 +237,17 @@ function Entry({ name, value, field, ...props }) {
     />
   )
 }
-function SystemSettings({ section }) {
-  const [version, setVersion] = useState(''),
-    [latest, setLatest] = useState(''),
-    [skills, setSkills] = useState([]),
+function SystemSettings({ section, release }) {
+  const [skills, setSkills] = useState([]),
     [team, setTeam] = useState({}),
     [notice, setNotice] = useState(''),
     [error, fail] = useState(''),
     [busy, check] = useState(false)
-  async function query(op, update) {
+  async function query(op, update, args) {
     fail('')
     check(true)
     try {
-      const result = await window.flowmux.service({ op })
+      const result = await window.flowmux.service({ op, ...args })
       update?.(result)
     } catch (e) {
       fail(e.message)
@@ -292,22 +291,51 @@ function SystemSettings({ section }) {
   }
   React.useEffect(() => {
     if (section === 'Skills') scan()
-    else query('version', setVersion)
   }, [section])
   return (
     <>
       {section === 'Update' ? (
         <>
-          <p>Flowmux · Desktop preview {version}</p>
-          <p>This build runs from source. Release checks are manual.</p>
-          {latest && <p>Latest Flowmux release · {latest}</p>}
-          <div className="row">
-            <button type="button" disabled={busy} onClick={() => query('latest', setLatest)}>
-              Check for updates
-            </button>
-            <button type="button" onClick={() => query('releases')}>
-              View releases
-            </button>
+          <h4>Software Update</h4>
+          <p>Check for a new Flowmux release and use the update action for this install.</p>
+          <div className="update-rows">
+            <div>
+              Running version<small>v{release.running}</small>
+            </div>
+            <div className="row">
+              <div>
+                Update status
+                <small role="status">
+                  {release.checking
+                    ? 'Checking for updates…'
+                    : release.available
+                      ? 'Flowmux v' + release.available + ' is available.'
+                      : release.checked
+                        ? 'You are using the latest version of Flowmux.'
+                        : 'Check for updates to see if a newer version is available.'}
+                </small>
+              </div>
+              <button
+                type="button"
+                disabled={busy || release.checking}
+                aria-label="Refresh available updates"
+                title="Refresh available updates"
+                onClick={() => query('checkUpdates')}
+              >
+                <Icon name="refresh" />
+              </button>
+              {release.available && (
+                <button
+                  type="button"
+                  disabled={busy || release.checking}
+                  onClick={() =>
+                    query('release', null, { action: 'open', target: release.available })
+                  }
+                >
+                  Open release page
+                </button>
+              )}
+            </div>
           </div>
         </>
       ) : (
@@ -405,38 +433,6 @@ function SystemSettings({ section }) {
     </>
   )
 }
-// Compare the two fallback widths only when opening General. This needs no
-// font enumeration permission and never sends the installed names over IPC.
-function localFonts() {
-  const context = document.createElement('canvas').getContext('2d')
-  if (!context) return []
-  function measure(font) {
-    context.font = '24px ' + font
-    return context.measureText('WiM0l_!').width
-  }
-  return FLOWMUX_FONTS.filter(
-    (name) => measure('"' + name + '",serif') === measure('"' + name + '",monospace'),
-  )
-}
-function FontPicker({ family, field }) {
-  const [fonts] = useState(localFonts)
-  const list = family && !fonts.includes(family) ? [...fonts, family] : fonts
-  return (
-    <label>
-      Terminal font
-      <select
-        name="font_family"
-        value={family || ''}
-        onChange={(e) => field('font_family', e.target.value || null)}
-      >
-        <option value="">System default (JetBrains Mono)</option>
-        {list.map((name) => (
-          <option key={name}>{name}</option>
-        ))}
-      </select>
-    </label>
-  )
-}
 function Opacity({ options, field }) {
   const disabled = autoFocusColor(options)
   const slider = React.useRef()
@@ -488,7 +484,52 @@ const sections = {
   Update: 'refresh',
   Skills: 'term',
 }
-export function Options({ options: draft, close }) {
+function AutoAllowAgents({ draft, field }) {
+  const [available, setAvailable] = useState(null)
+  React.useEffect(() => {
+    let active = true
+    window.flowmux.service({ op: 'chatAgents' }).then(
+      (names) => active && setAvailable(names),
+      () => active && setAvailable([]),
+    )
+    return () => {
+      active = false
+    }
+  }, [])
+  const selected = Array.isArray(draft.chat_auto_allow_agents)
+    ? draft.chat_auto_allow_agents.filter((name) => typeof name === 'string')
+    : []
+  const names = [...new Set([...(available || []), ...selected])]
+  return (
+    <div className="auto-agents">
+      Allow permission requests from:
+      {names.map((name) => (
+        <label key={name}>
+          <input
+            type="checkbox"
+            name="chat_auto_allow_agents"
+            value={name}
+            checked={selected.includes(name)}
+            onChange={(e) =>
+              field(
+                'chat_auto_allow_agents',
+                e.target.checked ? [...selected, name] : selected.filter((item) => item !== name),
+              )
+            }
+          />
+          {name}
+          {available && !available.includes(name) && ' (not available)'}
+        </label>
+      ))}
+      {!available ? (
+        <p>Checking which agents are available…</p>
+      ) : (
+        !names.length && <p>No agents are available for chat.</p>
+      )}
+    </div>
+  )
+}
+export function Options({ options: draft, close, release }) {
   const [section, setSection] = useState('General')
   const [error, fail] = useState('')
   const [about, setAbout] = useState(false)
@@ -679,6 +720,14 @@ export function Options({ options: draft, close }) {
             {flag('Editor minimap', 'editor_minimap_enabled')}
             {flag('Cursor blink', 'cursor_blink')}
             {number('Cursor blink interval (ms)', 'cursor_blink_interval_ms', 530, 100, 2000, 10)}
+            <h4>Experimental</h4>
+            {flag('Allow All Agent Permission Request (Chat mode)', 'chat_auto_allow', false)}
+            <p className="auto-warning">
+              <strong>Warning</strong> — Checked agents can run commands and change or delete files
+              without asking, including for requests already waiting in chat tabs. Questions, plans
+              and requests for more sandbox access still wait for you. Use at your own risk.
+            </p>
+            {draft.chat_auto_allow === true && <AutoAllowAgents draft={draft} field={field} />}
           </>
         )}
         {section === 'Theme' && (
@@ -750,7 +799,7 @@ export function Options({ options: draft, close }) {
         )}
         {section === 'Keybindings' && <Keybindings options={draft} save={save} field={field} />}
         {['Update', 'Skills'].includes(section) && (
-          <SystemSettings section={section} key={section} />
+          <SystemSettings section={section} key={section} release={release} />
         )}
       </div>
       {error && (

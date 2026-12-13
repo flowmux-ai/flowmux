@@ -118,11 +118,64 @@ function matches(state, q, target) {
   const changing = state === 'TextChanged' || state === 'ValueChanged'
   if (!el && changing && q.before == null) throw Error('Change target not found')
   if (!el) return state === 'hidden'
-  const visible =
-    !!el.getClientRects().length &&
-    el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-  const disabled = el.matches(':disabled') || !!el.closest('[inert],[aria-disabled=true]')
-  const checked = el.checked === true || el.matches('[aria-checked=true]')
+  // Match the native selector checks through slots, shadow hosts and frames.
+  // Read geometry only for visibility waits, never while polling text or values.
+  if (
+    state === 'visible' ||
+    state === 'hidden' ||
+    state === 'enabled' ||
+    state === 'disabled' ||
+    state === 'editable'
+  ) {
+    const visibility = state === 'visible' || state === 'hidden'
+    if (visibility) {
+      const rect = el.getBoundingClientRect()
+      if (
+        rect.width < 1 ||
+        rect.height < 1 ||
+        el.ownerDocument.defaultView.getComputedStyle(el).visibility === 'hidden'
+      )
+        return state === 'hidden'
+    } else if (el.matches(':disabled')) return state === 'disabled'
+    for (
+      let node = el;
+      node;
+      node =
+        node.assignedSlot ||
+        node.parentElement ||
+        node.getRootNode().host ||
+        node.ownerDocument.defaultView.frameElement
+    ) {
+      if (visibility) {
+        const style = node.ownerDocument.defaultView.getComputedStyle(node)
+        if (
+          Number(style.opacity) === 0 ||
+          style.display === 'none' ||
+          (node.matches('iframe,frame') && style.visibility !== 'visible')
+        )
+          return state === 'hidden'
+      } else if (node.matches('[inert],[aria-disabled=true]')) return state === 'disabled'
+    }
+    if (state === 'editable')
+      return (
+        el.isContentEditable ||
+        (el.matches('input,textarea') &&
+          !el.readOnly &&
+          ![
+            'button',
+            'checkbox',
+            'color',
+            'file',
+            'hidden',
+            'image',
+            'radio',
+            'range',
+            'reset',
+            'submit',
+          ].includes(el.type))
+      )
+    return state === 'visible' || state === 'enabled'
+  }
   if (['Value', 'ValueChanged'].includes(state) && el.matches('input[type=password]'))
     throw Error('Password values are redacted')
   if (changing && q.before == null) {
@@ -139,26 +192,16 @@ function matches(state, q, target) {
       return el.innerText !== q.before
     case 'ValueChanged':
       return el.value !== q.before
-    case 'visible':
-      return visible
-    case 'hidden':
-      return !visible
-    case 'disabled':
-      return disabled
-    case 'enabled':
-      return !disabled
     case 'checked':
-      return checked
+      return el.checked === true || el.matches('[aria-checked=true]')
     case 'unchecked':
-      return !checked
+      return el.checked === false || el.matches('[aria-checked=false]')
     case 'selected':
       return el.selected === true || el.matches('[aria-selected=true]')
     case 'expanded':
-      return el.matches('[aria-expanded=true],[open]')
-    case 'editable':
-      return !disabled && !el.readOnly && (el.isContentEditable || el.matches('input,textarea'))
+      return el.matches('[aria-expanded=true]')
     case 'focused':
-      return el === document.activeElement
+      return el === el.getRootNode().activeElement
     case 'invalid':
       return el.matches(':invalid,[aria-invalid=true]')
   }
@@ -205,11 +248,15 @@ async function waitFor(ctx) {
       for (const e of tabs.get(id).control.events) {
         if (e.kind !== 'popup' || e.sequence <= popup.after_sequence) continue
         const child = tabs.get(e.identifier)
+        if (!child || child.pending || child.view.webContents.isDestroyed()) continue
+        const contents = child.view.webContents
+        // An initial empty document can finish without a navigation or
+        // did-finish-load. Never treat a pending HTTP popup as that document.
+        const url = contents.getURL() || (child.blankPopup ? 'about:blank' : '')
+        if (url !== popup.url) continue
         if (
-          child?.loaded &&
-          !child.pending &&
-          !child.view.webContents.isDestroyed() &&
-          child.view.webContents.getURL() === popup.url
+          child.loaded ||
+          (child.blankPopup && url === 'about:blank' && !contents.isLoadingMainFrame())
         )
           return bool(true)
       }
@@ -647,6 +694,7 @@ async function dispatch(ctx) {
     checked(result)
     if (action.startsWith('is_')) return bool(result === 'true')
     if (plan.finish) {
+      let sent = false
       try {
         guard()
         if (!visible()) throw Error('Browser tab is no longer visible')
@@ -661,11 +709,20 @@ async function dispatch(ctx) {
               : q.verb,
             result,
           )
+        sent = true
         checked(await run(wc, plan.finish))
       } catch (e) {
         // The input was delivered. Page JavaScript cannot finish while its
         // dialog is up, so report the interruption and never replay input.
         if (e instanceof DialogPending) return 'browser_ok'
+        // A child can close itself synchronously in its click handler, before
+        // Chromium can acknowledge the input. Never retry on the opener.
+        if (sent && tab.popup && !wc.isDestroyed() && /frame was disposed/i.test(e.message)) {
+          await require('node:events')
+            .once(wc, 'destroyed', { signal: AbortSignal.timeout(120) })
+            .catch(() => {})
+        }
+        if (sent && tab.popupClosed) return 'browser_ok'
         if (!wc.isDestroyed() && tab.generation === generation)
           await run(wc, plan.cancel || plan.finish).catch(() => {})
         throw e
@@ -813,6 +870,7 @@ async function remote(ctx) {
   // A popup activates a sibling. Only observation after delivery can follow
   // that switch. Never allow another input to run against an inactive opener.
   const observed = () => {
+    if (tab.popupClosed) return false
     const popup = c.events.find((e) => e.sequence > sequence && e.kind === 'popup')
     return ctx.valid(popup?.identifier) && tabs.get(id) === tab && c.revision === revision
   }
@@ -843,7 +901,7 @@ async function remote(ctx) {
         throw e
       }
     }
-    if (receipt?.condition && !error && !tab.dialogs?.current) {
+    if (receipt?.condition && !error && !tab.dialogs?.current && !tab.popupClosed) {
       try {
         const waited = await waitFor({
           ...ctx,

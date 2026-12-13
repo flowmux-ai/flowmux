@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { palette } from './themes'
-import { lineText, restore } from '../scrollback.cjs'
+import { lineText, restore, displayedCodexSession } from '../scrollback.cjs'
+import { minimap } from '../minimap.cjs'
+import { terminalFont } from '../display.cjs'
 import { shortcut } from './options'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -22,8 +24,7 @@ export const notice = (id, message) => notify(id, message)
 const style = () => {
   return {
     fontSize: Math.min(96, Math.max(4, Number(options.font_size) || 14)),
-    fontFamily:
-      options.font_family || '"JetBrains Mono Variable","Noto Sans KR Variable",monospace',
+    fontFamily: terminalFont(options.font_family),
     cursorBlink: options.cursor_blink !== false,
     scrollSensitivity: Math.max(
       0.5,
@@ -36,13 +37,16 @@ const style = () => {
 }
 export function configure(value) {
   const before = JSON.stringify(style())
+  const changedMap =
+    options.terminal_minimap_enabled !== value.terminal_minimap_enabled ||
+    options.terminal_minimap_width !== value.terminal_minimap_width
   options = value
   const ms = Number.isInteger(value.cursor_blink_interval_ms)
     ? Math.max(100, Math.min(2000, value.cursor_blink_interval_ms))
     : 530
   const changed = blinkMs !== ms
   const restyle = JSON.stringify(style()) !== before
-  if (!changed && !restyle) return
+  if (!changed && !restyle && !changedMap) return
   blinkMs = ms
   setBlinkInterval(ms)
   for (const s of sessions.values()) {
@@ -54,6 +58,7 @@ export function configure(value) {
         s.term.options.cursorBlink = true
       }
     }
+    if (changedMap || restyle) s.map?.refresh()
     if (!restyle) continue
     Object.assign(s.term.options, style())
     if (s.el.isConnected) s.fit.fit()
@@ -136,15 +141,15 @@ function make(id) {
     }, 150)
   })
   term.onBell(() => !replaying && notify(id, 'Bell'))
-  const directory = (cwd) => {
+  const directory = (cwd, remote_only = false) => {
     if (replaying) return
     command(false)
-    if (cwd && cwd.length < 4096) send({ op: 'directory', id, cwd })
+    if (cwd && cwd.length < 4096) send({ op: 'directory', id, cwd, remote_only })
   }
   term.parser.registerOscHandler(7, (message) => {
     try {
       const u = new URL(message)
-      if (u.protocol === 'file:' && !u.host) directory(decodeURIComponent(u.pathname))
+      if (u.protocol === 'file:') directory(decodeURIComponent(u.pathname), !!u.host)
     } catch {}
     return true
   })
@@ -228,6 +233,24 @@ export function syncSessions(pids, history = {}) {
       }
     }
 }
+function readGrid(s, joinWrapped = false) {
+  const buffer = s.term.buffer.active
+  const first = s.el.isConnected ? buffer.viewportY : buffer.baseY
+  let text = ''
+  for (let row = first; row < first + s.term.rows; row++) {
+    const line = buffer.getLine(row)
+    if (!line) break
+    const wraps = joinWrapped && row + 1 < first + s.term.rows && buffer.getLine(row + 1)?.isWrapped
+    text += line.translateToString(!wraps) + (wraps ? '' : '\n')
+    if (text.length > 512 * 1024) return null
+  }
+  return text
+}
+export function visibleCodexSession(id, document) {
+  const s = sessions.get(id)
+  if (!s?.el.isConnected || s.el.ownerDocument !== document || !s.el.getClientRects().length) return
+  return displayedCodexSession(readGrid(s, true) || '')
+}
 export function terminalRequest({ id, keys, request }) {
   const s = sessions.get(id)
   const reply = (text, failure) => send({ op: 'terminalResult', request, text, failure })
@@ -240,15 +263,8 @@ export function terminalRequest({ id, keys, request }) {
   // live grid even if the user previously scrolled up in that tab.
   s.term.write('', () => {
     if (sessions.get(id) !== s) return reply(null, 'Terminal closed')
-    const buffer = s.term.buffer.active
-    const first = s.el.isConnected ? buffer.viewportY : buffer.baseY
-    let text = ''
-    for (let row = first; row < first + s.term.rows; row++) {
-      const line = buffer.getLine(row)
-      if (!line) break
-      text += line.translateToString(true) + '\n'
-      if (text.length > 512 * 1024) return reply(null, 'Terminal screen too large')
-    }
+    const text = readGrid(s)
+    if (text === null) return reply(null, 'Terminal screen too large')
     reply(text)
   })
 }
@@ -307,63 +323,30 @@ export function mount(id, host, canvas) {
     }
   }
   const view = host.ownerDocument.defaultView
-  let frame, timer
-  const paint = () => {
-    timer = 0
-    const buffer = term.buffer.active
-    canvas.hidden = buffer.type === 'alternate' || options.terminal_minimap_enabled === false
-    if (canvas.hidden) return
-    const h = (canvas.height = host.clientHeight)
-    const c = canvas.getContext('2d')
-    c.clearRect(0, 0, 40, h)
-    const step = Math.max(1, Math.ceil(buffer.length / h))
-    c.fillStyle = '#c5c9d3'
-    for (let y = 0; y < h && y * step < buffer.length; y++) {
-      const line = buffer.getLine(y * step)?.translateToString(true)
-      if (line) c.fillRect(0, y, Math.ceil((line.length * 40) / term.cols), 1)
-    }
-    c.fillStyle = '#becaf02b'
-    c.fillRect(0, buffer.viewportY / step, 40, Math.max(2, term.rows / step))
-  }
-  const dirty = () => {
-    if (!timer) timer = setTimeout(paint, 200)
-  }
+  let frame
+  const map = minimap(term, host, canvas, () => options.terminal_minimap_enabled !== false)
+  s.map = map
   const resize = () => {
     view.cancelAnimationFrame(frame)
     frame = view.requestAnimationFrame(() => {
       if (s.detach !== detach || !host.clientWidth || !host.clientHeight) return
       fit.fit()
       if (changingWindows) term.refresh(0, term.rows - 1)
-      dirty()
+      map.refresh()
     })
   }
   const observer = new view.ResizeObserver(resize)
   observer.observe(host)
-  const events = [term.onWriteParsed(dirty), term.onScroll(dirty)]
-  canvas.onpointerdown = (e) => {
-    canvas.setPointerCapture(e.pointerId)
-    const scroll = (ev) => {
-      const b = term.buffer.active
-      const offset = ev.clientY - canvas.getBoundingClientRect().top
-      term.scrollToLine(
-        Math.max(0, Math.round(offset * Math.ceil(b.length / canvas.height) - term.rows / 2)),
-      )
-    }
-    scroll(e)
-    canvas.onpointermove = scroll
-    canvas.onlostpointercapture = () => (canvas.onpointermove = null)
-  }
   resize()
   const detach = () => {
     if (s.detach !== detach) return
     s.detach = null
     observer.disconnect()
     view.cancelAnimationFrame(frame)
-    clearTimeout(timer)
-    for (const e of events) e.dispose()
+    map.dispose()
+    s.map = null
     release()
     el.remove()
-    canvas.onpointerdown = null
   }
   s.detach = detach
   return detach

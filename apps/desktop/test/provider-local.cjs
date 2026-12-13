@@ -20,6 +20,7 @@ async function run() {
   )
   execFileSync('git', ['init', '-q'], { cwd, windowsHide: true })
   const requests = []
+  let checkWork = false
   const suspended = Promise.withResolvers()
   const waiting = Promise.withResolvers(),
     release = Promise.withResolvers()
@@ -34,6 +35,22 @@ async function run() {
         res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...obj }) + '\n\n')
       const id = 'resp_' + requests.length
       send('response.created', { response: { id, status: 'in_progress' } })
+      if (checkWork) {
+        checkWork = false
+        const item = {
+          type: 'function_call',
+          call_id: 'call_history',
+          id: 'fc_history',
+          name: 'exec_command',
+          arguments: JSON.stringify({ cmd: 'echo FlowmuxLocal' }),
+        }
+        send('response.output_item.added', { output_index: 0, item: { ...item, arguments: '' } })
+        send('response.output_item.done', { output_index: 0, item })
+        send('response.completed', {
+          response: { id, model: 'gpt-5', status: 'completed', output: [item] },
+        })
+        return res.end()
+      }
       if (requests.length === 5) {
         suspended.resolve()
         return
@@ -144,6 +161,7 @@ requires_openai_auth=false
   let events, done
   const worker = chat((event) => {
     events.push(event)
+    if (event.approval) worker.answer('tab', event.approval.key, 'Deny')
     if (event.status === 'blocked') done.reject(Error(event.error))
     if (event.status === 'done' || event.status === 'idle') done.resolve(event.status)
   }, launch)
@@ -245,6 +263,20 @@ requires_openai_auth=false
       assert.ok(JSON.stringify(requests.at(-1).input).includes('data:image/png;base64,'))
       assert.deepEqual(events.find((e) => e.turn).turn.imageIds, image.imageIds)
       console.log('Installed Codex supplied PNG input to the local model')
+      if (process.argv.includes('--work')) {
+        checkWork = true
+        await turn('Check command history', sessionId)
+        const checkpoint = checkpoints.at(-1)
+        const restored = await require('../restore-work.cjs').restoreWork(
+          { provider: 'codex', cwd, sessionId },
+          [{ own: true, checkpoint }],
+          env,
+        )
+        const row = restored[0]?.work.find((work) => work.id === 'call_history')
+        assert.match(row?.title, /FlowmuxLocal/)
+        if (events.some((e) => e.approval)) assert.ok(row.failed)
+        console.log('Restored installed Codex command using saved turn and thread IDs')
+      }
     }
     if (measuring) console.log(JSON.stringify(samples))
     console.log(

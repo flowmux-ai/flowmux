@@ -10,6 +10,8 @@ use std::os::windows::{
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::System::{Console::*, JobObjects::*, Threading::*};
 
+mod conpty;
+
 fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
         Err(io::Error::last_os_error())
@@ -44,11 +46,14 @@ pub fn clear_handles() -> io::Result<()> {
     Ok(())
 }
 
-struct Console(HPCON);
+struct Console {
+    handle: HPCON,
+    api: &'static conpty::Api,
+}
 impl Drop for Console {
     fn drop(&mut self) {
-        // SAFETY: acquired exclusively by CreatePseudoConsole.
-        unsafe { ClosePseudoConsole(self.0) }
+        // SAFETY: this console owns the handle and its matching API.
+        unsafe { (self.api.close)(self.handle) }
     }
 }
 struct Attr(Vec<usize>);
@@ -72,32 +77,65 @@ fn coord(cols: u16, rows: u16) -> COORD {
 impl Process {
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
         // SAFETY: self owns this live handle, dimensions are checked in the host.
-        hr(unsafe { ResizePseudoConsole(self.console.0, coord(cols, rows)) })
+        hr(unsafe { (self.console.api.resize)(self.console.handle, coord(cols, rows)) })
     }
+}
+
+// OpenSSH consumes CRT argv. Escape backslashes before a quote, including the
+// closing quote, without interpreting any argument in a PowerShell script.
+fn push_arg(command: &mut String, arg: &str) {
+    command.push_str(" \"");
+    let mut slashes = 0;
+    for c in arg.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        if c == '"' {
+            slashes = slashes * 2 + 1;
+        }
+        command.extend(std::iter::repeat_n('\\', slashes));
+        command.push(c);
+        slashes = 0;
+    }
+    command.extend(std::iter::repeat_n('\\', slashes * 2));
+    command.push('"');
 }
 
 pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     let (to_console, writer) = io::pipe()?;
     let (reader, from_console) = io::pipe()?;
-    let shell = ctx
-        .shell
-        .clone()
-        .or_else(|| std::env::var_os("FLOWMUX_DESKTOP_SHELL").map(PathBuf::from))
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
-                .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe")
-        });
+    let ssh = ctx
+        .program
+        .as_deref()
+        .is_some_and(|p| p.starts_with("ssh:"));
+    let system =
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+            .join("System32");
+    let shell = if ssh {
+        system.join(r"OpenSSH\ssh.exe")
+    } else {
+        ctx.shell
+            .clone()
+            .or_else(|| std::env::var_os("FLOWMUX_DESKTOP_SHELL").map(PathBuf::from))
+            .unwrap_or_else(|| system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+    };
     anyhow::ensure!(
         shell.is_absolute() && shell.is_file(),
         "Shell executable not found: {}",
         shell.display()
     );
     let exe = wide(&shell);
+    let api = conpty::for_shell(&shell)?;
     let mut command = format!("\"{}\"", shell.display());
     let powershell = shell
         .file_stem()
         .is_some_and(|s| s.eq_ignore_ascii_case("powershell") || s.eq_ignore_ascii_case("pwsh"));
-    if powershell {
+    if ssh {
+        for arg in &ctx.args {
+            push_arg(&mut command, arg);
+        }
+    } else if powershell {
         // Keep the user's profile and prompt. The console forwards OSC 9;9 to the renderer.
         // A Team PTY must never fall back to an interactive shell on provider exit.
         if !ctx.team_agent {
@@ -112,21 +150,15 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
             "return (''+$e+'[92mPS '+$e+'[96m'+$PWD+$e+'[93m>'+$e+'[0m ') }; $p };"
         ));
         if let Some(program) = &ctx.program {
-            if let Some(host) = program.strip_prefix("ssh:") {
-                command.push_str(&format!(
-                    " & ($env:SystemRoot+'\\System32\\OpenSSH\\ssh.exe') -- '{host}'; exit $LASTEXITCODE"
-                ));
-            } else {
-                command.push_str(&format!(" & '{program}'"));
-                // Fork and resume use only validated provider arguments.
-                for arg in &ctx.args {
-                    ensure!(
-                        arg.bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
-                        "Invalid provider argument"
-                    );
-                    command.push_str(&format!(" '{arg}'"));
-                }
+            command.push_str(&format!(" & '{program}'"));
+            // Fork and resume use only validated provider arguments.
+            for arg in &ctx.args {
+                ensure!(
+                    arg.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
+                    "Invalid provider argument"
+                );
+                command.push_str(&format!(" '{arg}'"));
             }
         }
         command.push('"');
@@ -161,14 +193,14 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     // the environment are terminated and owned until the API returns.
     unsafe {
         let mut handle = 0;
-        hr(CreatePseudoConsole(
+        hr((api.create)(
             coord(offline::Size::INITIAL.cols, offline::Size::INITIAL.rows),
             to_console.as_raw_handle(),
             from_console.as_raw_handle(),
             0,
             &mut handle,
         ))?;
-        let console = Console(handle);
+        let console = Console { handle, api };
         drop((to_console, from_console));
         let mut bytes = 0;
         InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
@@ -220,6 +252,11 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         if let Err(e) = check(AssignProcessToJobObject(raw, child.as_raw_handle())) {
             TerminateProcess(child.as_raw_handle(), 1);
             return Err(e.into());
+        }
+        // Once a client is attached the extra console reference is no longer
+        // needed. The job guard terminates the suspended child on failure.
+        if let Some(release) = api.release {
+            hr(release(handle))?;
         }
         if ResumeThread(main_thread.as_raw_handle()) == u32::MAX {
             return Err(io::Error::last_os_error().into());

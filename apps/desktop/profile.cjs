@@ -51,6 +51,9 @@ const generalFields = [
   'editor_minimap_enabled',
   'cursor_blink',
   'cursor_blink_interval_ms',
+  'chat_auto_allow',
+  'chat_auto_allow_agents',
+  'desktop_chat_auto_allow_opt_in',
 ]
 function applyChanges(options, changes, resetGeneral) {
   if (resetGeneral) {
@@ -60,7 +63,19 @@ function applyChanges(options, changes, resetGeneral) {
     next.agent_bar_mode = false
     return next
   }
+  if (Object.hasOwn(changes, 'chat_auto_allow') && typeof changes.chat_auto_allow !== 'boolean')
+    throw Error('Invalid chat auto-allow setting')
+  if (Object.hasOwn(changes, 'chat_auto_allow_agents')) {
+    const agents = changes.chat_auto_allow_agents
+    if (
+      !Array.isArray(agents) ||
+      !agents.every((name) => typeof name === 'string' && name.length > 0 && name.length <= 128)
+    )
+      throw Error('Invalid chat agent list')
+  }
   const next = { ...options, ...changes }
+  if (Object.hasOwn(changes, 'chat_auto_allow'))
+    next.desktop_chat_auto_allow_opt_in = changes.chat_auto_allow
   for (const field of ['keybindings', 'theme_overrides']) {
     const edits = changes[field]
     if (!edits || !Object.keys(edits).length) continue
@@ -83,6 +98,7 @@ function question(turn) {
   return row
 }
 function savedBrowserUrl(value) {
+  if (/^flowmux-ssh-preview:\/\/[a-f0-9-]{36}\/$/.test(value)) return value
   try {
     const url = new URL(value)
     if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
@@ -93,9 +109,30 @@ function savedBrowserUrl(value) {
   } catch {}
   return 'about:blank'
 }
+function cleanFlowView(value) {
+  if (!value || typeof value !== 'object') return null
+  const limit = (n, low, high, otherwise = 0) =>
+    Number.isFinite(n) ? Math.min(high, Math.max(low, n)) : otherwise
+  const coord = (n) => limit(n, -100000, 100000)
+  const offsets = {}
+  for (const [key, point] of Object.entries(value.offsets || {}).slice(-256)) {
+    if (/^(chat|terminal):[a-z]+:[a-zA-Z0-9_-]{1,128}$/.test(key) && point)
+      offsets[key] = { x: coord(point.x), y: coord(point.y) }
+  }
+  return {
+    open: value.open === true,
+    height: value.height ? limit(value.height, 180, 8192) : 0,
+    scale: limit(value.scale, 0.25, 5, 1),
+    x: coord(value.x),
+    y: coord(value.y),
+    offsets,
+  }
+}
+
 function profile(dir, test, screen) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = (name) => path.join(dir, name + '.json')
+  let flowViews
   const optionsFile = file('options'),
     layoutFile = file('layout')
   const original = path.join(
@@ -110,7 +147,18 @@ function profile(dir, test, screen) {
   )
   if (!test && !fs.existsSync(optionsFile) && fs.existsSync(original))
     save(optionsFile, read(original))
-  let options = read(optionsFile)
+  function readOptions() {
+    const value = read(optionsFile)
+    // Earlier versions copied GTK preferences verbatim before desktop chat
+    // supported this feature. Require an explicit opt-in on this desktop.
+    if (
+      value.chat_auto_allow !== false &&
+      (value.desktop_chat_auto_allow_opt_in !== true || value.chat_auto_allow !== true)
+    )
+      delete value.chat_auto_allow
+    return value
+  }
+  let options = readOptions()
   const bounds = read(file('window'))
   const visible =
     ['x', 'y', 'width', 'height'].every((k) => Number.isSafeInteger(bounds[k])) &&
@@ -163,6 +211,23 @@ function profile(dir, test, screen) {
   }
   return {
     history: options.restore_terminal_scrollback === false ? {} : read(file('history')),
+    ignoredRelease(version) {
+      const target = file('ignored-update')
+      if (version === undefined) return read(target)?.version
+      save(target, { version })
+    },
+    flowView(workspace, value) {
+      if (!/^[0-9a-f-]{36}$/i.test(workspace)) throw Error('Invalid workspace')
+      const path = file('session-views')
+      flowViews ??= read(path)
+      if (value === undefined) return cleanFlowView(flowViews[workspace])
+      const next = cleanFlowView(value)
+      if (!next) throw Error('Invalid session view')
+      delete flowViews[workspace]
+      flowViews[workspace] = next
+      flowViews = Object.fromEntries(Object.entries(flowViews).slice(-64))
+      save(path, flowViews)
+    },
     bookmarks(change) {
       const path = file('bookmarks')
       let items = []
@@ -228,6 +293,23 @@ function profile(dir, test, screen) {
         if (session.surface === id) delete session.surface
       save(file('sessions'), this.sessions)
     },
+    chatSummaries(provider) {
+      const history = read(file('chat-history'))
+      return Object.values(this.sessions)
+        .filter((s) => !provider || s.provider === provider)
+        .map(({ provider, sessionId, cwd, updated, title, surface }) => {
+          const first = history[sessionId]?.find((m) => m.own)?.body
+          return {
+            provider,
+            sessionId,
+            cwd,
+            updated,
+            surface,
+            saved: true,
+            title: title || first?.trim().split('\n')[0].slice(0, 120) || sessionId,
+          }
+        })
+    },
     transcript(sessionId, through) {
       const rows = read(file('chat-history'))[sessionId] || []
       if (through === undefined) return rows
@@ -247,12 +329,16 @@ function profile(dir, test, screen) {
         if (require('./usage.cjs').record(ledger, session, turn))
           save(file('account-usage'), ledger)
       }
-      if (turn || (session.parentId && !previous)) {
+      if (turn || ((session.parentId || forkRows) && !previous)) {
         // Keep just the visible exchange, only image IDs, never file paths or tool calls.
         const history = read(file('chat-history'))
         const exchange = []
         if (turn) {
-          exchange.push({ ...question(turn), checkpoint: turn.checkpoint })
+          exchange.push({
+            ...question(turn),
+            checkpoint: turn.checkpoint,
+            ...(turn.receipts?.length ? { receipts: turn.receipts } : {}),
+          })
           // Steers belong to the initial checkpoint, even when the provider
           // accepted one after a partial response.
           const parts = turn.parts || [turn.answer]
@@ -264,6 +350,7 @@ function profile(dir, test, screen) {
               exchange.push({
                 body: parts[i],
                 stats: i === parts.length - 1 ? turn.stats : undefined,
+                ...(i === parts.length - 1 && turn.pulls?.length ? { pulls: turn.pulls } : {}),
               })
           }
         }
@@ -317,7 +404,7 @@ function profile(dir, test, screen) {
           fs.rmSync(file('history'), { force: true })
         save(optionsFile, value)
         options = value
-      } else options = read(optionsFile)
+      } else options = readOptions()
       return options
     },
     update(event) {

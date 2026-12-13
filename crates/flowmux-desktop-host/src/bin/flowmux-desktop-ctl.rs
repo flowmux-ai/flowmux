@@ -3,6 +3,9 @@
 // Use the original CLI's key names and escape sequences.
 #[path = "../cli_hooks.rs"]
 mod cli_hooks;
+#[cfg(windows)]
+#[path = "../hook_clock.rs"]
+mod hook_clock;
 #[path = "../../../flowmux-cli/src/keys.rs"]
 mod keys;
 #[path = "../store_key.rs"]
@@ -69,6 +72,16 @@ enum Action {
         workspace: String,
         #[arg(long)]
         cwd: Option<PathBuf>,
+    },
+    /// Launch a worker in a new split without taking focus from the Team workspace.
+    TeamSpawn {
+        pane: String,
+        #[arg(long)]
+        cwd: PathBuf,
+        #[arg(long)]
+        shell: String,
+        #[arg(long)]
+        role: String,
     },
     Split {
         pane: String,
@@ -184,6 +197,14 @@ fn request(action: Action) -> Result<Value> {
         NewTab { workspace, cwd } => {
             json!({"verb":"surface_create","workspace":key(&workspace),"cwd":cwd.map(std::path::absolute).transpose()?})
         }
+        TeamSpawn {
+            pane,
+            cwd,
+            shell,
+            role,
+        } => {
+            json!({"verb":"team_spawn","pane":key(&pane),"cwd":std::path::absolute(cwd)?,"shell":shell,"role":role})
+        }
         ClosePane { pane } => json!({"verb":"pane_close","pane":key(&pane)}),
         CloseTab { surface, pane } => {
             json!({"verb":"surface_close","pane":key(&pane),"surface":key(&surface)})
@@ -216,6 +237,7 @@ fn request(action: Action) -> Result<Value> {
             q["verb"].as_str(),
             Some(
                 "pane_read_screen"
+                    | "team_spawn"
                     | "pane_send_keys"
                     | "pane_close"
                     | "surface_close"

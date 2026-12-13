@@ -1,6 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-.flow-strip {
+.flow-strip:has(.flow-canvas) {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 180px;
+  max-height: calc(100% - 120px);
+  overflow: hidden;
+}
+.flow-resize {
+  flex: 0 0 6px;
+  cursor: row-resize;
+  touch-action: none;
+}
+.flow-resize:hover {
+  background: var(--tree);
 }
 .flow-heading {
   height: 31px;
@@ -20,7 +33,8 @@
   padding: 3px 8px;
 }
 .flow-canvas {
-  height: min(140px, calc(21vh - 31px));
+  flex: 1;
+  min-height: 0;
   position: relative;
   display: grid;
   place-items: center;
@@ -74,6 +88,9 @@
 }
 .flow-canvas button span {
   position: absolute;
+  max-width: 170px;
+  text-overflow: ellipsis;
+  overflow: hidden;
   top: 25px;
   left: 50%;
   transform: translateX(-50%);

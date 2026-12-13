@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { randomUUID } = require('node:crypto')
+const { claudeWork } = require('./work.cjs')
 const { questions, promptQueue } = require('./prompts.cjs')
+const { createsPull, createdPulls } = require('./github-links.cjs')
 function permission(request) {
   const { tool_name: name, input, permission_suggestions: rules } = request
   if (
@@ -39,7 +41,19 @@ function permission(request) {
     }
   }
   choices.push(['Deny', deny])
-  return { title: 'Allow ' + name, detail: text, choices }
+  const ordinary = [
+    'Bash',
+    'Read',
+    'Write',
+    'Edit',
+    'MultiEdit',
+    'Glob',
+    'Grep',
+    'NotebookEdit',
+  ].includes(name)
+  const once =
+    ordinary && !input.dangerouslyDisableSandbox && request.blocked_path == null ? allow : undefined
+  return { title: 'Allow ' + name, detail: text, choices, once }
 }
 function content(text, images = []) {
   const items = images.map((data) => ({
@@ -49,10 +63,12 @@ function content(text, images = []) {
   if (text.trim() || !items.length) items.unshift({ type: 'text', text })
   return items
 }
-function claude(child, { resume, input, settings = {} }, emit, finish, parse) {
+function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish, parse) {
   let used,
     thread = resume
   const start = randomUUID()
+  const pendingPulls = new Set()
+  const visibleTools = new Set()
   let ready = false,
     done = false
   const send = (data) => {
@@ -60,8 +76,11 @@ function claude(child, { resume, input, settings = {} }, emit, finish, parse) {
   }
   const reply = (id, fields) =>
     send({ type: 'control_response', response: { request_id: id, ...fields } })
-  const queue = promptQueue('claude', emit, (id, response) =>
-    reply(id, { subtype: 'success', response }),
+  const queue = promptQueue(
+    'claude',
+    emit,
+    (id, response) => reply(id, { subtype: 'success', response }),
+    autoAllow,
   )
   const timer = setTimeout(() => end('Claude did not initialize'), 30000)
   function dispose() {
@@ -116,6 +135,36 @@ function claude(child, { resume, input, settings = {} }, emit, finish, parse) {
       return queue.add(id, prompt)
     }
     if (!ready) return
+    if (Array.isArray(event.message?.content)) {
+      for (const part of event.message.content) {
+        const work = claudeWork(type, part, event.parent_tool_use_id)
+        if (work?.running) visibleTools.add(work.id)
+        if (work && (work.running || visibleTools.delete(work.id))) emit({ work })
+        if (
+          type === 'assistant' &&
+          part?.type === 'tool_use' &&
+          part.name === 'Bash' &&
+          part.id &&
+          createsPull(part.input?.command)
+        )
+          pendingPulls.add(part.id)
+        if (
+          type === 'user' &&
+          part?.type === 'tool_result' &&
+          pendingPulls.delete(part.tool_use_id) &&
+          !part.is_error
+        ) {
+          const output = Array.isArray(part.content)
+            ? part.content
+                .filter((b) => b?.type === 'text')
+                .map((b) => b.text)
+                .join('\n')
+            : part.content
+          const pulls = createdPulls(output)
+          if (pulls.length) emit({ pulls })
+        }
+      }
+    }
     if (type === 'assistant' && !event.parent_tool_use_id && event.uuid)
       emit({ checkpoint: event.uuid })
     const msg = parse('claude', event)
@@ -142,6 +191,12 @@ function claude(child, { resume, input, settings = {} }, emit, finish, parse) {
     request_id: start,
     request: { subtype: 'initialize', hooks: {} },
   })
-  return { receive, steer, answer: queue.answer, dispose }
+  return {
+    receive,
+    steer,
+    answer: queue.answer,
+    refreshPermissions: queue.refreshPermissions,
+    dispose,
+  }
 }
 module.exports = { claude, permission }

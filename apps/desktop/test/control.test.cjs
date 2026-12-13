@@ -135,7 +135,7 @@ test(
       )
     if (process.platform === 'win32') {
       const first = state.spaces[0].root.content.active
-      await until(() => consoleText.includes('PowerShell'))
+      await until(() => consoleText.includes(']9;9;'))
       host.send({
         op: 'input',
         id: first,

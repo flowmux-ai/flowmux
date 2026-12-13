@@ -91,13 +91,22 @@ module.exports = async (win, paths, post, capture, onlyTab = false) => {
     console.log('Final tab detach and drop back onto empty main window passed')
     return
   }
-  // Deliver a marker through the same parser as real PTY bytes and verify
-  // it is painted in the detached window, not just present in scrollback.
-  post({
-    id,
-    bytes: Buffer.from('\r\n'.repeat(10) + 'Flowmux detached terminal 62831\r\n'),
-    fixture: 'rows',
-  })
+  // A ConPTY resize can repaint its whole screen over renderer-only
+  // fixture bytes. Put the marker in the actual PTY before checking paint.
+  if (process.platform === 'win32') {
+    const command = {
+      op: 'input',
+      id,
+      data: "Write-Output ('Flowmux detached terminal 62'+'831')\r",
+    }
+    await main('window.flowmux.send(' + JSON.stringify(command) + ')')
+  } else {
+    post({
+      id,
+      bytes: Buffer.from('\r\n'.repeat(10) + 'Flowmux detached terminal 62831\r\n'),
+      fixture: 'rows',
+    })
+  }
   await until(() => other("document.querySelector('.xterm-rows')?.textContent.includes('62831')"))
   const echo =
     process.platform === 'win32'

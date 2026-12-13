@@ -10,6 +10,15 @@ $oldFeature = $env:FLOWMUX_TEST_FEATURES
 $oldMixed = $env:FLOWMUX_MIXED_BENCH
 $oldLayout = $env:FLOWMUX_BENCH_LAYOUT
 $oldSoak = $env:FLOWMUX_BENCH_SOAK
+$shellName = if ($env:FLOWMUX_DESKTOP_SHELL) {
+    [IO.Path]::GetFileNameWithoutExtension($env:FLOWMUX_DESKTOP_SHELL)
+} else {
+    $resolved = node -e "console.log(require(process.argv[1]).windowsShell(process.env,process.cwd()))" "$root\shell.cjs"
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve default shell' }
+    [IO.Path]::GetFileNameWithoutExtension($resolved)
+}
+if ($shellName -notin 'powershell', 'pwsh') { throw 'Benchmark requires PowerShell' }
+Write-Output "Expected shell $shellName"
 $mode = '--memory-test'
 $lastStage = 'full12'
 if ($Mixed) {
@@ -51,7 +60,7 @@ while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
                 $ids += $more
             } while ($more.Count)
             $rows = @($all | Where-Object {$_.IDProcess -in $ids})
-            if (@($rows | Where-Object Name -Like 'powershell*').Count -ne $meta.tabs) { throw 'Unexpected PowerShell count' }
+            if (@($rows | Where-Object { ($_.Name -split '#')[0] -eq $shellName }).Count -ne $meta.tabs) { throw 'Unexpected PowerShell count' }
             $rows | Select-Object @{n='stage';e={$tag}},@{n='sample';e={$sample}},@{n='role';e={$meta.roles.([string]$_.IDProcess)}},* | Export-Csv "$folder\raw.csv" -Append
             [math]::Round(($rows | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB, 1)
             Start-Sleep -Milliseconds 300

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import { Icon, Tool } from './icons'
+import { priority } from '../sidebar-details.cjs'
 const lastScroll = { bar: 0, list: 0 }
 const modes = ['attention', 'workspace', 'recently_finished', 'oldest_finished']
 const sorts = [
@@ -9,7 +10,6 @@ const sorts = [
   'Sort: recently finished first',
   'Sort: longest finished first',
 ]
-const priority = { blocked: 0, done: 1, working: 2, idle: 3, unknown: 4 }
 export const statusText = {
   blocked: '응답 대기',
   done: '응답 완료',
@@ -59,7 +59,7 @@ function State({ agent }) {
     </span>
   )
 }
-function Emblem({ name }) {
+export function Emblem({ name }) {
   if (name === 'codex') return <span className="emblem blossom" aria-hidden="true" />
   if (name === 'claude')
     return (
@@ -72,12 +72,13 @@ function Emblem({ name }) {
     )
   return <Icon name="term" />
 }
-export function AgentLabel({ agent }) {
+export function AgentLabel({ agent, overflow = 0 }) {
   return (
     <span className="agent-label">
       <State agent={agent} />
       <Emblem name={agent.name} />
       {agent.name}
+      {overflow > 0 && ' +' + overflow + (overflow === 1 ? ' agent' : ' agents')}
     </span>
   )
 }
@@ -170,6 +171,35 @@ export function Agents({ ui, bar = false }) {
           if (bar) e.currentTarget.scrollLeft += e.deltaY
         }}
       >
+        {ui.managed.map((row) => (
+          <button
+            key={row.instance}
+            className="agent-entry"
+            disabled={!row.ready}
+            title={[row.label, row.cwd, row.instance].join('\n')}
+            aria-current={row.local === active}
+            onClick={() => ui.openHosted(row)}
+            draggable={row.ready}
+            onDragStart={(e) => {
+              e.dataTransfer.setData(
+                row.local ? 'application/x-flowmux-tab' : 'application/x-flowmux-agent',
+                row.local || row.key,
+              )
+              e.dataTransfer.effectAllowed = 'move'
+            }}
+          >
+            <State agent={{ status: 'working' }} />
+            <span className="grow">
+              <span className="agent-label">
+                <Emblem name={row.provider} />
+                <strong>
+                  {row.provider} · {row.label}
+                </strong>
+              </span>
+              <span className="agent-desc">{row.status}</span>
+            </span>
+          </button>
+        ))}
         {[...ui.agents]
           .sort((a, b) => compare(a, b, order))
           .map(({ t, w, agent }) => (

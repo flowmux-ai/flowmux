@@ -95,12 +95,22 @@ test(
     assert.ok(events.some((e) => e.delta))
     assert.ok(events.some((e) => e.usage?.output_tokens === 12))
     assert.ok(events.some((e) => e.turn?.answer.includes('한글 입력')))
+    const saved = events.find((e) => e.turn).turn.receipts
+    assert.deepEqual(
+      saved.map((r) => r.label),
+      ['Allow once', 'Deny', 'Answer'],
+    )
+    assert.deepEqual(
+      saved[2].questions.map((q) => q.answer),
+      ['PowerShell', '••••••'],
+    )
+    assert.doesNotMatch(JSON.stringify(saved), /local-only-test|Get-Location|"key"|decision/)
     assert.equal(worker.busy('tab'), false)
   },
 )
 // The provider owns the grant. Its child process is the only place where
 // the fixture remembers it. Replaying an approval is a test failure.
-function conversation(t) {
+function conversation(t, readOptions) {
   const children = [],
     messages = []
   let pending
@@ -118,6 +128,7 @@ function conversation(t) {
       children.push({ child, closed })
       return child
     },
+    readOptions,
   )
   t.after(async () => {
     cli.prune(new Set())
@@ -156,6 +167,45 @@ function conversation(t) {
   }
   return { cli, children, messages, approval, finished, start, answer, grant, later }
 }
+test(
+  'Chat permissions apply to selected agents, including existing requests, without a session grant',
+  { timeout: 15000 },
+  async (t) => {
+    const options = { chat_auto_allow: true, chat_auto_allow_agents: ['Claude'] }
+    const { cli, messages, approval, finished, start, answer, later } = conversation(
+      t,
+      () => options,
+    )
+    const first = await approval(() => start('한글 입력'))
+    assert.equal(first.title, 'Allow command')
+    assert.ok(!Object.hasOwn(first, 'once'))
+    options.chat_auto_allow_agents = ['Codex']
+    const q = await approval(() => cli.refreshPermissions())
+    cli.refreshPermissions()
+    assert.throws(() => answer(first, 'Allow once'))
+    assert.ok(q.questions)
+    assert.equal(
+      messages.filter((m) => m.activity?.includes('Automatically allowed once')).length,
+      2,
+    )
+    assert.equal(
+      (await finished(() => answer(q, 'Answer', ['PowerShell', 'local-only-test']))).status,
+      'done',
+    )
+    assert.equal(await later(), 'Later response')
+    options.chat_auto_allow = false
+    await approval(() => start('Wait for Stop', 'test-session'))
+    await finished(() => {
+      cli.stop('tab')
+      options.chat_auto_allow = true
+      cli.refreshPermissions()
+    })
+    assert.equal(
+      messages.filter((m) => m.activity?.includes('Automatically allowed once')).length,
+      2,
+    )
+  },
+)
 test(
   'Session grant stays with the live process through an interrupted turn, not a plan or another tab',
   { timeout: 12000 },

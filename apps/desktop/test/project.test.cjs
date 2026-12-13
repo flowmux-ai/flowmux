@@ -115,6 +115,16 @@ test('Git history, diff, worktree create, dirty refusal and clean removal', asyn
   await project(cwd, { op: 'removeTree', path: created.path })
   assert.equal((await project(cwd, { op: 'worktrees' })).length, 1)
 })
+test('File menu checks the resolved workspace boundary before opening a path', async (t) => {
+  const root = await folder(t)
+  const cwd = path.join(root, 'project')
+  await fs.mkdir(cwd)
+  const outside = path.join(root, 'outside.md')
+  await fs.writeFile(outside, 'private')
+  for (const op of ['reveal', 'openExternally']) {
+    await assert.rejects(project(cwd, { op, path: outside }), /Outside workspace/)
+  }
+})
 test('Chat extracts provider identities and final replies without guessing from OSC', () => {
   assert.equal(parse('claude', { type: 'result', session_id: 'test', result: 'done' }).text, 'done')
   assert.equal(

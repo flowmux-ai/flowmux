@@ -3,7 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
-const { randomUUID } = require('node:crypto')
+const { randomUUID, createHash } = require('node:crypto')
 const assert = require('node:assert/strict')
 const { DatabaseSync } = require('node:sqlite')
 const { migrate } = require('../tools/import-gtk.cjs')
@@ -17,6 +17,37 @@ const workspace = randomUUID(),
   terminal = randomUUID()
 const native = 'bbbbbbbb-aaaa-4444-8888-dddddddddddd'
 const shellSession = randomUUID()
+const editor = randomUUID()
+const file = path.join(source, '문서.md')
+const original = '\ufeff# Saved\r\n'
+fs.writeFileSync(file, original)
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const canonical = (p) => path.toNamespacedPath(fs.realpathSync.native(p))
+const workspaceId = sha(canonical(source))
+const snapshotDir = path.join(source, 'editor-recovery', workspaceId)
+const snapshotName = sha(editor) + '-' + sha(canonical(file)) + '.json'
+const recovery = JSON.stringify({
+  formatVersion: 1,
+  workspaceId,
+  identityPath: canonical(file),
+  baseHash: sha(original),
+  documentVersion: 2,
+  content: '# Restored 한글\n',
+  encoding: 'utf8_bom',
+  lineEnding: 'cr_lf',
+})
+fs.mkdirSync(snapshotDir, { recursive: true })
+fs.writeFileSync(path.join(snapshotDir, snapshotName), recovery)
+fs.writeFileSync(
+  path.join(snapshotDir, sha(randomUUID()) + '-' + sha(canonical(file)) + '.json'),
+  'unrelated',
+)
+const { png } = require('./local-image.cjs')
+const image = sha(png).slice(0, 32)
+const imageDir = path.join(source, 'chat-images')
+fs.mkdirSync(imageDir)
+fs.writeFileSync(path.join(imageDir, image + '.png'), png)
+fs.writeFileSync(path.join(imageDir, 'f'.repeat(32) + '.png'), 'unrelated')
 const state = {
   schema_version: 5,
   active_workspace: workspace,
@@ -38,10 +69,26 @@ const state = {
                   id: terminal,
                   title: 'Terminal',
                   shell_binding: { instance: randomUUID() },
-                  scrollback: 'safe\x07',
+                  scrollback: {
+                    format: 'vte_html',
+                    content:
+                      '<pre><span style="background-color:#38734c"><font color="#00ccff"><b>GTK 한글 &amp; color</b></font></span>\n<strike>previous</strike> output&#7;</pre>',
+                  },
                   kind: { type: 'terminal', cwd: source, shell: 'ignored' },
                 },
                 { id: chat, title: 'Codex', kind: { type: 'chat', agent: 'codex', cwd: source } },
+                {
+                  id: editor,
+                  title: '문서.md',
+                  kind: {
+                    type: 'editor',
+                    workspace_root: source,
+                    session: {
+                      open_files: [{ path: file }],
+                      active_file: file,
+                    },
+                  },
+                },
                 {
                   id: randomUUID(),
                   title: 'secret',
@@ -56,6 +103,7 @@ const state = {
   ],
 }
 const db = new DatabaseSync(path.join(source, 'chat-history.sqlite3'))
+db.exec('PRAGMA journal_mode=WAL')
 db.exec(
   'CREATE TABLE chats (id TEXT PRIMARY KEY,agent TEXT,cwd BLOB,modified INTEGER,native_id TEXT); CREATE TABLE chat_records(chat_id TEXT,payload TEXT)',
 )
@@ -68,37 +116,146 @@ db.prepare('INSERT INTO chats VALUES(?,?,?,?,?)').run(
 )
 const insert = db.prepare('INSERT INTO chat_records VALUES(?,?)')
 for (const r of [
-  { type: 'begin', prompt: 'GTK prompt' },
+  { type: 'begin', prompt: 'GTK prompt', images: [image] },
   { type: 'text', id: '1', kind: 'reasoning', text: 'private' },
   { type: 'text', id: '2', kind: 'answer', text: 'GTK ' },
   { type: 'text', id: '2', kind: 'answer', append: true, text: 'response' },
+  {
+    type: 'prompt',
+    id: 'deny',
+    title: 'Allow file changes',
+    choices: ['Allow once', 'Deny'],
+    automatic_choice: 0,
+    detail: 'private command',
+    questions: [],
+  },
+  { type: 'resolved', id: 'deny', label: 'Deny' },
+  {
+    type: 'prompt',
+    id: 'a',
+    title: 'Allow command',
+    choices: ['Allow once', 'Deny'],
+    automatic_choice: 0,
+    detail: 'private tool',
+    questions: [],
+  },
+  { type: 'resolved', id: 'a', label: 'Allow once' },
+  {
+    type: 'prompt',
+    id: 'q',
+    title: 'Question from Codex',
+    choices: ['Answer'],
+    detail: '',
+    questions: [
+      { id: 'shell', title: 'Shell', options: [] },
+      { id: 'secret', title: 'Token', secret: true, options: [] },
+    ],
+  },
+  { type: 'resolved', id: 'q', label: 'Answer', answers: ['PowerShell', 'private secret'] },
+  {
+    type: 'prompt',
+    id: 'a',
+    title: 'Review pending change',
+    choices: ['Allow once', 'Deny'],
+    detail: 'private data',
+    questions: [],
+  },
 ])
   insert.run(chat, JSON.stringify(r))
-db.close()
 fs.writeFileSync(snapshot, JSON.stringify(state))
 fs.writeFileSync(path.join(source, 'claude.json'), JSON.stringify({ [terminal]: shellSession }))
-assert.equal(migrate(snapshot, profile, source).sessions, 2)
+function originals() {
+  return Object.fromEntries(
+    fs
+      .readdirSync(source, { recursive: true })
+      .filter((name) => name !== 'new' && !name.startsWith('new' + path.sep))
+      .map((name) => [
+        name,
+        fs.lstatSync(path.join(source, name)).isFile()
+          ? sha(fs.readFileSync(path.join(source, name)))
+          : null,
+      ]),
+  )
+}
+// A transaction committed to the WAL must appear, and the importer must
+// never claim the writer's lock, create a shared-memory file or checkpoint it.
+const wal = originals()
+assert.ok(wal['chat-history.sqlite3-wal'])
+const copied = path.join(source, 'uncheckpointed')
+assert.equal(migrate(snapshot, copied, source).images, 1)
+assert.equal(read(path.join(copied, 'chat-history.json'))[native][1].body, 'GTK response')
+fs.rmSync(copied, { recursive: true, force: true })
+assert.deepEqual(originals(), wal)
+db.close()
+const before = originals()
+assert.ok(!before['chat-history.sqlite3-wal'])
+// A bad draft must roll back an already copied image and leave no partial profile.
+fs.writeFileSync(
+  path.join(snapshotDir, snapshotName),
+  JSON.stringify({ ...JSON.parse(recovery), identityPath: 'wrong' }),
+)
+assert.throws(() => migrate(snapshot, profile, source), /Mismatched GTK recovery/)
+assert.ok(!fs.existsSync(profile))
+fs.writeFileSync(path.join(snapshotDir, snapshotName), recovery)
+fs.writeFileSync(path.join(imageDir, image + '.png'), Buffer.concat([png, Buffer.of(0)]))
+assert.throws(() => migrate(snapshot, profile, source), /digest mismatch/)
+assert.ok(!fs.existsSync(profile))
+fs.writeFileSync(path.join(imageDir, image + '.png'), png)
+assert.deepEqual(migrate(snapshot, profile, source), {
+  workspaces: 1,
+  sessions: 2,
+  images: 1,
+  recoveries: 1,
+  warnings: [],
+})
+assert.deepEqual(fs.readdirSync(path.join(profile, 'chat-images')), [image + '.png'])
+assert.deepEqual(fs.readdirSync(path.join(profile, 'editor-recovery', workspaceId)), [snapshotName])
 assert.throws(() => migrate(snapshot, profile), /new profile/)
+assert.deepEqual(originals(), before)
 assert.equal(fs.readFileSync(snapshot, 'utf8'), JSON.stringify(state))
 const get = (key) => read(path.join(profile, key + '.json'))
 assert.equal(get('sessions')[shellSession].surface, undefined)
 assert.equal(get('sessions')[native].surface, chat)
-assert.equal(get('history')[terminal], 'safe')
+function verifyHistory() {
+  const saved = get('history')[terminal]
+  assert.equal(saved.version, 2)
+  assert.ok(saved.text.includes('GTK 한글 & color'))
+  assert.ok(saved.text.includes('38;2;0;204;255'))
+  assert.ok(saved.text.includes('48;2;56;115;76'))
+  assert.ok(saved.text.includes('\x1b[0;9mprevious'))
+  assert.doesNotMatch(saved.text, /\x07|<pre>|<font/)
+}
+verifyHistory()
 assert.doesNotMatch(JSON.stringify(get('layout')), /shell_binding|ignored|secret/)
 assert.doesNotMatch(JSON.stringify(get('chat-history')), /private/)
-const result = spawnSync(require('electron'), ['.', '--integration-test'], {
-  cwd: path.resolve(__dirname, '..'),
-  stdio: 'inherit',
-  timeout: 60000,
-  windowsHide: true,
-  env: {
-    ...process.env,
-    FLOWMUX_DESKTOP_PROFILE: profile,
-    FLOWMUX_DESKTOP_CWD: source,
-    FLOWMUX_TEST_IMPORT: '1',
-  },
-})
-if (result.error) throw result.error
-assert.equal(result.status, 0)
-assert.equal(get('chat-history')[native].at(-1).body, 'Later response')
-fs.rmSync(source, { recursive: true, force: true, maxRetries: 5 })
+for (const pass of ['first', 'reopen']) {
+  const result = spawnSync(require('electron'), ['.', '--integration-test'], {
+    cwd: path.resolve(__dirname, '..'),
+    stdio: 'inherit',
+    timeout: 60000,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      FLOWMUX_DESKTOP_PROFILE: profile,
+      FLOWMUX_DESKTOP_CWD: source,
+      FLOWMUX_TEST_IMPORT: pass,
+    },
+  })
+  if (result.error) throw result.error
+  assert.equal(result.status, 0)
+  verifyHistory()
+  assert.equal(
+    get('chat-history')[native].at(-1).body,
+    pass === 'first' ? 'Later response' : 'Continuation received',
+  )
+  assert.doesNotMatch(JSON.stringify(get('chat-history')), /private|automatic_choice|allow_once/)
+  assert.deepEqual(get('chat-history')[native][0].files, [image])
+  assert.ok(fs.existsSync(path.join(profile, 'chat-images', image + '.thumb.png')))
+  assert.equal(fs.readFileSync(file, 'utf8'), original)
+  assert.equal(fs.readFileSync(snapshot, 'utf8'), JSON.stringify(state))
+  assert.equal(fs.readFileSync(path.join(snapshotDir, snapshotName), 'utf8'), recovery)
+  assert.deepEqual(fs.readFileSync(path.join(imageDir, image + '.png')), png)
+  assert.deepEqual(originals(), before)
+}
+if (process.env.FLOWMUX_CAPTURE) console.log('Test profile', profile)
+else fs.rmSync(source, { recursive: true, force: true, maxRetries: 5 })

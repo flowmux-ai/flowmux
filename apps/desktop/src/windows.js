@@ -113,6 +113,7 @@ export function project(layout) {
       current: current?.id,
       pids: layout.pids,
       ssh: layout.ssh,
+      ssh_ready: layout.ssh_ready,
       positions,
     })
   }
@@ -132,10 +133,11 @@ export function commitWindows(views) {
   }
 }
 
-export function returnToMain(id, views) {
+export function returnToMain(id, views, remote) {
   const primary = views[0]
   const w = primary.spaces.find((space) => space.id === primary.current)
-  if (w) send({ op: 'move', id, pane: w.focus, index: Number.MAX_SAFE_INTEGER })
+  if (w && !remote && !w.ssh)
+    send({ op: 'move', id, pane: w.focus, index: Number.MAX_SAFE_INTEGER })
   else send({ op: 'extract', id, workspace: crypto.randomUUID() })
   send({ op: 'showWindow' })
 }

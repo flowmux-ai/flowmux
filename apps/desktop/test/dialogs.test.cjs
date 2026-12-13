@@ -2,7 +2,30 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
-const { PageDialogs, DialogPending, whileReady } = require('../page-dialogs.cjs')
+const { PageDialogs, DialogPending, whileReady, framePath } = require('../page-dialogs.cjs')
+
+test('A loading frame must still belong to the same-origin tree of its tab', () => {
+  function add(parent, origin = 'https://example.test') {
+    const frame = { parent, origin, frames: [], isDestroyed: () => false }
+    parent?.frames.push(frame)
+    return frame
+  }
+  const root = add(null)
+  const foreign = add(root, 'https://other.test')
+  const local = add(root)
+  const nested = add(local)
+  assert.deepEqual(framePath(root, nested), [1, 0])
+  assert.equal(framePath(root, add(foreign)), undefined)
+  assert.equal(framePath(root, add(add(null))), undefined)
+  assert.equal(framePath(root, undefined), undefined)
+  assert.equal(framePath(root, root), undefined)
+  assert.equal(framePath(root, add(local, 'null')), undefined)
+  local.frames.shift()
+  assert.equal(framePath(root, nested), undefined)
+  const detached = add(local)
+  detached.isDestroyed = () => true
+  assert.equal(framePath(root, detached), undefined)
+})
 
 function fixture() {
   const wc = Object.assign(new EventEmitter(), {

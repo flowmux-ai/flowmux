@@ -48,13 +48,54 @@ dialog.alert .keep {
 .panel-scroll pre {
   white-space: pre-wrap;
 }
-.file-row {
+.file-heading {
+  min-width: 0;
+}
+.file-heading small,
+.file-row span {
+  display: block;
   white-space: nowrap;
-  min-width: 100%;
-  padding: 5px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-heading small {
+  color: var(--dim);
+}
+.file-row {
+  width: 100%;
+  min-height: 28px;
+  gap: 6px;
+  padding: 4px 8px;
+}
+.file-row[aria-pressed='true'] {
+  background: var(--hover);
+}
+.file-row[data-cut] {
+  opacity: 0.45;
+}
+.file-status {
+  overflow-wrap: anywhere;
+  padding: 4px 0;
+}
+.file-row[data-focused] {
+  outline: 2px solid var(--pane-focus, var(--focus));
+  outline-offset: -2px;
 }
 .file-row svg {
+  flex: none;
+}
+.file-row svg.folder {
   color: #d3ba8f;
+}
+.file-row svg.down {
+  width: 14px;
+  height: 12px;
+}
+.file-row:not([aria-expanded]) svg.down {
+  visibility: hidden;
+}
+.file-row[aria-expanded='false'] svg.down {
+  transform: rotate(-90deg);
 }
 .tree-path,
 .people button {
@@ -188,12 +229,13 @@ dialog.alert .keep {
 .web-content {
   position: relative;
 }
-.page-still {
+.page-underlay {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
+  object-fit: fill;
 }
 .blank-page {
   height: 100%;
@@ -393,13 +435,14 @@ dialog.bookmarks > button {
   font-size: 0.85em;
 }
 .transcript {
-  padding: 0 2px;
+  padding: 16px min(4%, 38px) 0 min(2%, 14px);
 }
 .transcript .match {
   outline: 2px solid #da602a;
   outline-offset: -2px;
   border-radius: 12px;
 }
+.chat-receipt,
 .chat-approval {
   margin: 6px 5%;
   padding: 12px 14px;
@@ -409,6 +452,36 @@ dialog.bookmarks > button {
   max-height: 45%;
   overflow: auto;
   user-select: text;
+}
+.chat-receipt {
+  margin-inline: 0;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 10px;
+  display: grid;
+  gap: 6px;
+  max-height: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-receipt > span,
+.chat-interrupted {
+  color: var(--dim);
+}
+.chat-recovery {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin: 12px 0;
+}
+.chat-recovery button {
+  padding: 7px 16px;
+  font-weight: 600;
+  background: var(--hover);
+  border-radius: 6px;
+}
+.chat-recovery button:hover:not(:disabled) {
+  background: var(--chat-rule);
 }
 .conversation .chat-approval pre {
   margin: 9px 0 10px;
@@ -504,6 +577,41 @@ dialog.bookmarks > button {
 .chat-message {
   position: relative;
 }
+.chat-work {
+  color: var(--dim);
+  font-size: 0.94em;
+  margin: 5px 0;
+  min-width: 0;
+}
+.chat-work .chat-work {
+  margin-left: 12px;
+  font-size: inherit;
+}
+.chat-work > summary {
+  padding: 4px 6px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  border-radius: 5px;
+}
+.chat-work > summary:hover {
+  background: var(--chat-fill);
+}
+.chat-work.failed > summary {
+  color: var(--red, #df7066);
+}
+.chat-work > pre {
+  margin: 3px 0 8px 12px;
+  padding: 6px 10px;
+  max-height: 180px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  border-left: 2px solid var(--chat-rule);
+  color: var(--fg);
+  font-size: 0.95em;
+}
 .chat-message > .tool {
   position: absolute;
   right: 6px;
@@ -511,7 +619,7 @@ dialog.bookmarks > button {
   visibility: hidden;
 }
 .chat-message.question > .tool[aria-label='Fork from here'] {
-  right: calc(100% + 4px);
+  right: calc(100% + 32px);
   width: 26px;
   padding: 4px;
   visibility: visible;
@@ -527,15 +635,40 @@ dialog.bookmarks > button {
 }
 .chat-message.question {
   border-radius: 12px;
-  padding: 8px 38px 8px 13px;
+  padding: 8px 13px;
   background: color-mix(in srgb, currentColor 9%, transparent);
   max-width: min(92%, calc(100% - 32px));
   margin-block: 12px;
 }
 .chat-message.reply {
-  padding: 10px 34px 10px 12px;
+  padding: 10px 12px;
   border-color: var(--chat-rule);
   background: var(--chat-fill);
+  margin: 6px 0;
+}
+.chat-message.question > .tool[aria-label='Copy message'] {
+  left: -30px;
+  padding: 5px;
+  width: 24px;
+  height: 24px;
+  visibility: visible;
+}
+.chat-message.question:has([aria-label='Fork from here']) {
+  max-width: calc(100% - 60px);
+}
+.copy-response {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  background: transparent;
+  font-size: 0.85em;
+  font-weight: 600;
+  padding: 7px 10px;
+  margin-top: 4px;
+}
+.copy-response svg {
+  width: 16px;
+  height: 16px;
 }
 .chat-md {
   white-space: normal;
@@ -588,6 +721,36 @@ dialog.bookmarks > button {
   padding-left: 10px;
   margin-left: 6px;
 }
+.chat-pulls {
+  margin-top: 10px;
+  font-size: 12px;
+}
+.chat-pulls summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.chat-pulls .chat-pr {
+  display: block;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  margin-top: 4px;
+}
+.chat-link {
+  color: var(--accent, #ec8657);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.light .chat-link {
+  color: #ac4513;
+}
+.chat-link:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
+}
 .code-copy {
   float: right;
   font-size: 0.85em;
@@ -596,7 +759,7 @@ dialog.bookmarks > button {
 .compose {
   position: relative;
   margin: 0 auto 6px;
-  width: min(100%, 1092px);
+  width: min(100%, var(--composer-width, 1092px));
   padding: 8px 10px 5px;
   border-radius: 16px;
   border-color: var(--chat-rule);
@@ -725,6 +888,8 @@ dialog.bookmarks > button {
   height: 14px;
 }
 .chat-queue {
+  width: min(100%, var(--composer-width, 1092px));
+  align-self: center;
   max-height: 120px;
   overflow: auto;
 }
@@ -884,6 +1049,46 @@ dialog.feature:has(> .options) {
 .light .opt-fields {
   background: var(--side-bg);
 }
+.release-banner {
+  background: color-mix(in srgb, var(--accent, #ec8657) 12%, var(--side-bg));
+  text-align: center;
+  padding: 9px 6px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.release-banner .row {
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: 5px;
+}
+.release-banner button:first-child {
+  background: var(--hover);
+}
+.update-rows {
+  background: var(--popup);
+  border-radius: 10px;
+}
+.update-rows > div {
+  padding: 10px 14px;
+}
+.update-rows .row {
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.update-rows .row > div {
+  flex: 1 1 150px;
+  overflow-wrap: anywhere;
+}
+.update-rows small {
+  display: block;
+  color: var(--dim);
+}
+.update-rows button + button {
+  background: var(--accent, #ec8657);
+  color: #181818;
+  font-weight: 600;
+  padding: 7px 12px;
+}
 .opt-fields label input {
   background: var(--hover);
 }
@@ -907,9 +1112,92 @@ dialog.feature:has(> .options) {
 .opt-General label input[type='number'] {
   max-width: 126px;
 }
+.opt-General .auto-warning,
+.opt-General .auto-agents {
+  text-align: left;
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--popup);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.opt-General .auto-warning:last-child,
+.opt-General .auto-agents {
+  border-radius: 0 0 10px 10px;
+}
+.opt-General .auto-agents label {
+  justify-content: flex-start;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 0;
+  border: none;
+}
+.opt-General .auto-agents input[type='checkbox'] {
+  margin: 0;
+  flex: none;
+}
 .opt-General label select {
   width: auto;
   max-width: 60%;
+}
+.font-trigger {
+  anchor-name: --terminal-font;
+  max-width: 60%;
+  margin-left: auto;
+  background: var(--side-bg);
+  border: 1px solid var(--line);
+}
+.font-trigger b {
+  font-weight: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.font-menu {
+  position: fixed;
+  position-anchor: --terminal-font;
+  inset: auto;
+  position-area: bottom span-left;
+  justify-self: end;
+  position-try-order: most-height;
+  position-try-fallbacks: flip-block;
+  margin: 4px 0;
+  width: min(315px, calc(100% - 8px));
+  max-height: min(330px, calc(100% - 12px));
+  padding: 8px;
+  color: var(--ink);
+  background: var(--popup);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 8px 25px #0005;
+}
+.font-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.font-menu input[type='search'] {
+  width: 100%;
+  margin: 0;
+  flex: none;
+  background: var(--hover);
+}
+.font-menu [role='listbox'] {
+  overflow: auto;
+}
+.font-menu button {
+  width: 100%;
+  justify-content: space-between;
+  min-height: 34px;
+  overflow-wrap: anywhere;
+}
+.font-menu [aria-selected='true'] svg {
+  color: #ec8657;
+}
+.font-menu [role='status'] {
+  padding: 10px;
+  color: var(--dim);
+  text-align: center;
 }
 .opt-General .opacity-picker input[type='range'] {
   flex: 1;

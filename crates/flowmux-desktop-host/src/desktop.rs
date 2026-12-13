@@ -16,18 +16,14 @@ pub fn check_dir(path: &Path) -> Result<()> {
 }
 pub fn check_program(program: &str) -> Result<()> {
     if let Some(dest) = program.strip_prefix("ssh:") {
-        ensure!(
-            !dest.is_empty()
-                && dest.len() <= 255
-                && !dest.starts_with('-')
-                && dest
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.@:".contains(&c)),
-            "Expected [user@]host or SSH alias"
-        );
+        ensure!(dest.len() <= 255, "SSH destination is too long");
+        flowmux_core::SshTarget::parse(dest).map_err(anyhow::Error::msg)?;
     } else {
         ensure!(
-            matches!(program, "codex" | "claude" | "gemini" | "opencode" | "tig"),
+            matches!(
+                program,
+                "codex" | "claude" | "gemini" | "opencode" | "agy" | "cline" | "tig"
+            ),
             "Unsupported program"
         );
     }
@@ -105,9 +101,21 @@ impl Layout {
         }
         Ok(child)
     }
-    pub fn surface(&mut self, pane: PaneId, kind: &str, value: String) -> Result<()> {
+    pub fn surface(
+        &mut self,
+        pane: PaneId,
+        kind: &str,
+        value: String,
+        folder: Option<PathBuf>,
+    ) -> Result<()> {
         let i = self.pane(pane)?;
-        let cwd = self.spaces[i].tab_cwd(pane);
+        let cwd = if let Some(path) = folder {
+            ensure!(kind == "chat", "Only a chat can supply a saved project");
+            check_dir(&path)?;
+            path
+        } else {
+            self.spaces[i].tab_cwd(pane)
+        };
         let root = &mut self.spaces[i].root;
         let tab = match kind {
             "browser" => PaneSurface::browser("Browser", value),
@@ -157,8 +165,20 @@ impl Layout {
         let mut ids = HashSet::new();
         let mut launches = vec![];
         let mut ssh_tabs = 0;
+        let mut relays = Vec::new();
         for w in &mut self.spaces {
             ensure!(workspaces.insert(w.id), "Duplicate workspace");
+            // Older profiles kept destinations only in the per-tab map.
+            if w.ssh.is_none() {
+                w.ssh = w
+                    .root
+                    .active_surface_id(w.focus)
+                    .and_then(|id| self.ssh.get(&id))
+                    .cloned();
+            }
+            if let Some(connection) = &w.ssh {
+                connection.target()?;
+            }
             migrate_editors(&mut w.root);
             let mut panes = vec![];
             w.root.for_each_leaf(|p| panes.push(p));
@@ -190,8 +210,14 @@ impl Layout {
                         }
                     }
                     if let SurfaceKind::Terminal { cwd, .. } = tab.kind {
+                        // A clean restart must neither take over a live view elsewhere
+                        // nor silently replace a relay with a local shell.
+                        if tab.agent_binding.is_some() {
+                            relays.push(tab.id);
+                            continue;
+                        }
                         if let Some(dest) = self.ssh.get(&tab.id) {
-                            check_program(&format!("ssh:{dest}"))?;
+                            dest.target()?;
                             ssh_tabs += 1;
                             // Never initiate network access just by loading saved state.
                             continue;
@@ -226,6 +252,9 @@ impl Layout {
             "Invalid workspace"
         );
         ensure!(ssh_tabs == self.ssh.len(), "Invalid SSH tab");
+        for id in relays {
+            self.close(id);
+        }
         Ok(launches)
     }
 }
@@ -260,8 +289,10 @@ impl Host {
         }
         self.out.layout(&self.state)?;
         for (id, child) in children {
-            self.sessions
-                .insert(id, child.attach(id, self.out.clone(), self.events.clone()));
+            self.sessions.insert(
+                id,
+                child.attach(id, self.out.clone(), self.events.clone(), false),
+            );
         }
         Ok(())
     }
@@ -328,6 +359,32 @@ fn branch_keeps_source_agent_and_path_even_after_a_tab_switch() {
 }
 
 #[test]
+fn restart_drops_relays_without_replaying_or_replacing_them() {
+    let mut layout = Layout::default();
+    let t = layout.add(None, None).unwrap();
+    let binding = flowmux_core::AgentViewBinding {
+        instance: flowmux_core::AgentInstanceId::new(),
+        epoch: uuid::Uuid::new_v4(),
+    };
+    for pane in [Some(t.pane), None] {
+        layout
+            .add_bound(pane, None, Some((binding, t.cwd.clone())))
+            .unwrap();
+    }
+    let mut restored: Layout =
+        serde_json::from_value(serde_json::to_value(layout).unwrap()).unwrap();
+    let launches = restored.launches().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].id, t.id);
+    assert_eq!(restored.spaces.len(), 1);
+    assert_eq!(restored.current, Some(t.workspace));
+    assert_eq!(
+        restored.spaces[0].root.active_surface_id(t.pane),
+        Some(t.id)
+    );
+}
+
+#[test]
 fn restore_counts_only_terminals_and_still_rejects_duplicate_tabs() {
     let mut layout = Layout::default();
     let first = layout.add(None, None).unwrap();
@@ -335,7 +392,7 @@ fn restore_counts_only_terminals_and_still_rejects_duplicate_tabs() {
         layout.add(Some(first.pane), None).unwrap();
     }
     layout
-        .surface(first.pane, "browser", "about:blank".into())
+        .surface(first.pane, "browser", "about:blank".into(), None)
         .unwrap();
     assert_eq!(layout.launches().unwrap().len(), MAX_TERMINALS);
     let extra = layout.add(Some(first.pane), None).unwrap();
@@ -355,7 +412,7 @@ fn old_layout_recovers_workspace_directory_before_the_terminal_closes() {
     let project = std::env::temp_dir();
     layout.directory(first.id, project.clone()).unwrap();
     layout
-        .surface(first.pane, "browser", "about:blank".into())
+        .surface(first.pane, "browser", "about:blank".into(), None)
         .unwrap();
     let mut saved = serde_json::to_value(layout).unwrap();
     saved["spaces"][0].as_object_mut().unwrap().remove("cwd");
@@ -369,8 +426,8 @@ fn old_layout_recovers_workspace_directory_before_the_terminal_closes() {
 fn restore_skips_tools_and_ignores_stale_pids() {
     let mut l = Layout::default();
     let first = l.add(None, None).unwrap();
-    l.surface(first.pane, "chat", "codex".into()).unwrap();
-    l.surface(first.pane, "browser", "about:blank".into())
+    l.surface(first.pane, "chat", "codex".into(), None).unwrap();
+    l.surface(first.pane, "browser", "about:blank".into(), None)
         .unwrap();
     l.pids.insert(first.id, 1);
     let mut restored: Layout = serde_json::from_value(serde_json::to_value(l).unwrap()).unwrap();

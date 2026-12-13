@@ -1081,6 +1081,10 @@ while not (root / 'memory-release').exists(): time.sleep(0.05)
         harness.state_path.write_text(json.dumps(state))
         app, gui_socket = harness.window("agent-host-epoch-recovered")
         verify_view(gui_socket)
+        # The preceding GUI restarts and stale-epoch retry can outlast
+        # the management socket's 30-second idle timeout.
+        control_connection.close()
+        control_connection = HostClient(host_socket, "relay")
         hook_connection.close()
         hook_connection = HostClient(host_socket, "hook")
         assert lifecycle(6, "wait_started", reason="approval", item_id="preserved-approval",

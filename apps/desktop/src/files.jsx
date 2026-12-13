@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import React, { useEffect, useRef, useState } from 'react'
+import { Icon } from './icons'
+const { send } = window.flowmux
+
+export function Files({ path, ui, request }) {
+  const list = useRef(null)
+  const running = useRef(null)
+  const pendingFocus = useRef(null)
+  const [focused, focus] = useState(null)
+  const [selection, select] = useState({ paths: new Set(), anchor: null })
+  const [clipboard, setClipboard] = useState(null)
+  const [opened, toggle] = useState(new Set())
+  const [status, setStatus] = useState('')
+  const rows = () => [...list.current.querySelectorAll('.file-row')]
+  function choose(file, toggle = false, extend = false) {
+    focus(file)
+    const order = extend ? rows().map((el) => el.title) : null
+    select((old) => {
+      if (toggle) {
+        const paths = new Set(old.paths)
+        if (!paths.delete(file)) paths.add(file)
+        return { paths, anchor: file }
+      }
+      if (extend && old.anchor) {
+        const a = order.indexOf(old.anchor)
+        const b = order.indexOf(file)
+        if (a >= 0 && b >= 0)
+          return {
+            paths: new Set(order.slice(Math.min(a, b), Math.max(a, b) + 1)),
+            anchor: old.anchor,
+          }
+      }
+      return { paths: new Set([file]), anchor: file }
+    })
+  }
+  function cancel() {
+    if (running.current) request('cancelFiles', { job: running.current }).catch(() => {})
+  }
+  function cancelAndFocus() {
+    cancel()
+    list.current.querySelector('.file-row[data-focused]')?.focus({ preventScroll: true })
+  }
+  useEffect(
+    () => () => {
+      cancel()
+      running.current = null
+    },
+    [path],
+  )
+  function targets(file) {
+    if (!selection.paths.size) return [file]
+    return rows()
+      .map((el) => el.title)
+      .filter((name) => selection.paths.has(name))
+  }
+  function remember(file, action) {
+    if (running.current) return
+    const paths = targets(file)
+    if (paths.length) setClipboard({ action, paths: new Set(paths) })
+    setStatus('')
+  }
+  const separator = window.flowmux.platform === 'win32' ? '\\' : '/'
+  const below = (child, parent) => child === parent || child.startsWith(parent + separator)
+  function covered(file, paths) {
+    while (file) {
+      if (paths.has(file)) return true
+      const index = file.lastIndexOf(separator)
+      if (index < 0) return false
+      file = file.slice(0, index)
+    }
+    return false
+  }
+  function relocate(moves) {
+    if (!moves.length) return
+    toggle((folders) => {
+      const next = new Set()
+      for (const folder of folders) {
+        const move = moves.find(([from]) => below(folder, from))
+        next.add(move ? move[1] + folder.slice(move[0].length) : folder)
+      }
+      return next
+    })
+  }
+  function rename(old, name) {
+    const next = old.slice(0, old.lastIndexOf(separator) + 1) + name
+    pendingFocus.current = next
+    relocate([[old, next]])
+    choose(next)
+    setClipboard(
+      (c) =>
+        c && {
+          ...c,
+          paths: new Set([...c.paths].map((f) => (below(f, old) ? next + f.slice(old.length) : f))),
+        },
+    )
+    ui.reload()
+  }
+  function restore() {
+    if (!pendingFocus.current || !list.current) return
+    const row = rows().find((el) => el.title === pendingFocus.current)
+    if (row) {
+      pendingFocus.current = null
+      row.focus({ preventScroll: true })
+    }
+  }
+  async function run(action, paths, target) {
+    if (!list.current || running.current || !paths.length) return
+    const job = crypto.randomUUID()
+    running.current = job
+    const deleting = action === 'trash' || action === 'delete'
+    const label = deleting ? (action === 'trash' ? 'Moving to Trash' : 'Deleting') : 'Pasting'
+    const progress = (n) => {
+      if (running.current === job && Number.isInteger(n))
+        setStatus(label + '… ' + n + '/' + paths.length)
+    }
+    progress(0)
+    const timer = setInterval(
+      () =>
+        request('fileProgress', { job })
+          .then(progress)
+          .catch(() => {}),
+      100,
+    )
+    try {
+      const result = await request('fileOperation', { job, action, paths, path: target })
+      if (running.current !== job) return
+      const done = new Set(result.done)
+      if (action === 'cut') {
+        relocate(result.moved)
+        const remaining = paths.filter((file) => !done.has(file))
+        setClipboard(remaining.length ? { action, paths: new Set(remaining) } : null)
+      }
+      if (deleting && done.size) {
+        const kept = (file) => !covered(file, done)
+        toggle((old) => new Set([...old].filter(kept)))
+        if (clipboard) {
+          const paths = [...clipboard.paths].filter(kept)
+          setClipboard(paths.length ? { ...clipboard, paths: new Set(paths) } : null)
+        }
+        const order = rows()
+        const index = order.findIndex((el) => done.has(el.title))
+        const next =
+          order.slice(index).find((el) => kept(el.title)) ||
+          order.slice(0, index).findLast((el) => kept(el.title))
+        if (next) {
+          choose(next.title)
+          next.focus()
+        } else {
+          focus(null)
+          select({ paths: new Set(), anchor: null })
+        }
+      }
+      if (done.size) ui.reload()
+      setStatus(result.error || (done.size ? '' : 'Nothing to paste'))
+    } catch (e) {
+      if (running.current === job) setStatus(e.message)
+    } finally {
+      clearInterval(timer)
+      if (running.current === job) running.current = null
+    }
+  }
+  function remove(file, permanent) {
+    const selected = targets(file)
+    const set = new Set(selected)
+    const paths = selected.filter(
+      (name) => !covered(name.slice(0, name.lastIndexOf(separator)), set),
+    )
+    if (!paths.length || running.current) return
+    if (!permanent) return run('trash', paths)
+    const what =
+      paths.length === 1 ? '"' + paths[0].split(separator).at(-1) + '"' : paths.length + ' items'
+    ui.confirm(
+      'Delete permanently?',
+      'Really delete ' + what + ' permanently?',
+      () => run('delete', paths),
+      'Yes',
+    )
+  }
+  const tree = {
+    ...ui,
+    focused,
+    opened,
+    toggle,
+    focus,
+    selection,
+    choose,
+    remember,
+    restore,
+    rename,
+    remove,
+    busy: !!running.current,
+    cut: clipboard?.action === 'cut' ? clipboard.paths : null,
+    paste: (target) => clipboard && run(clipboard.action, [...clipboard.paths], target),
+  }
+  return (
+    <>
+      {status && (
+        <div className="row file-status" role="status">
+          <span className="grow">{status}</span>
+          {running.current && <button onClick={cancelAndFocus}>Cancel</button>}
+        </div>
+      )}
+      <div className="panel-scroll" ref={list}>
+        <Directory path={path} ui={tree} request={request} />
+      </div>
+    </>
+  )
+}
+function Directory({ path, ui, request, depth = 0 }) {
+  const { opened, toggle } = ui
+  const [files, set] = useState([]),
+    [error, fail] = useState('')
+  useEffect(() => {
+    let alive = true
+    request('files', { path })
+      .then((rows) => {
+        if (alive) {
+          fail('')
+          set(rows)
+        }
+      })
+      .catch((e) => {
+        if (alive) fail(e.message)
+      })
+    return () => {
+      alive = false
+    }
+  }, [path, ui.revision])
+  useEffect(ui.restore, [files])
+  function expand(file, open) {
+    toggle((old) => {
+      const next = new Set(old)
+      if (open) next.add(file.path)
+      else next.delete(file.path)
+      return next
+    })
+  }
+  function activate(file) {
+    if (file.folder) return expand(file, !opened.has(file.path))
+    send({ op: 'surface', kind: 'editor', pane: ui.p.id, value: file.path })
+  }
+  function navigate(event, file) {
+    const row = event.currentTarget
+    const { key, ctrlKey, shiftKey, metaKey, altKey } = event
+    if (event.isComposing || altKey || metaKey) return
+    const letter = key.toLowerCase()
+    if (ctrlKey && shiftKey && letter === 'k') {
+      ui.copied('path', file.path)
+    } else if (ctrlKey && ['c', 'x', 'v'].includes(letter)) {
+      if (letter === 'v') {
+        if (!event.repeat) ui.paste(file.path)
+      } else ui.remember(file.path, letter === 'c' ? 'copy' : 'cut')
+    } else if (ctrlKey) return
+    else if (key === 'F2') {
+      if (ui.busy) return
+      ui.renameFile(file.name, async (name) => {
+        if (name === file.name) return
+        await request('rename', { path: file.path, name })
+        ui.rename(file.path, name)
+      })
+    } else if (key === 'Delete') {
+      if (!event.repeat) ui.remove(file.path, shiftKey)
+    } else if (key === 'ArrowLeft' && file.folder && opened.has(file.path)) {
+      expand(file, false)
+    } else if (key === 'ArrowRight' && file.folder && !opened.has(file.path)) {
+      expand(file, true)
+    } else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) {
+      const rows = [...row.closest('.panel-scroll').querySelectorAll('.file-row')]
+      const index = rows.indexOf(row)
+      let target
+      if (key === 'ArrowLeft')
+        target = rows.slice(0, index).findLast((el) => Number(el.dataset.depth) < depth)
+      else if (key === 'ArrowRight') {
+        if (Number(rows[index + 1]?.dataset.depth) > depth) target = rows[index + 1]
+      } else if (key === 'Home') target = rows[0]
+      else if (key === 'End') target = rows.at(-1)
+      else target = rows[index + (key === 'ArrowUp' ? -1 : 1)]
+      if (target) {
+        ui.choose(target.title, false, shiftKey && ['ArrowUp', 'ArrowDown'].includes(key))
+        target.focus()
+      }
+    } else if (key === 'Enter') activate(file)
+    else return
+    event.preventDefault()
+  }
+  return (
+    <>
+      {error && <p className="warning">{error}</p>}
+      {files.map((file) => (
+        <React.Fragment key={file.path}>
+          <button
+            className="file-row"
+            data-focused={ui.focused === file.path || undefined}
+            aria-pressed={ui.selection.paths.has(file.path)}
+            data-cut={ui.cut?.has(file.path) || undefined}
+            onFocus={() => ui.focus(file.path)}
+            title={file.path}
+            data-depth={depth}
+            aria-expanded={file.folder ? opened.has(file.path) : undefined}
+            style={{ paddingLeft: 8 + depth * 14 }}
+            onContextMenu={(e) => {
+              ui.choose(file.path)
+              e.currentTarget.focus()
+              const run = (op) => request(op, { path: file.path }).catch((e) => fail(e.message))
+              ui.menu(e, [
+                ['Open', () => activate(file)],
+                ['Open Externally', () => run('openExternally')],
+                ['Show in folder', () => run('reveal')],
+              ])
+            }}
+            onKeyDown={(e) => navigate(e, file)}
+            onClick={(e) => {
+              ui.choose(file.path, e.ctrlKey, e.shiftKey)
+              e.currentTarget.focus()
+              if (e.detail === 0 && !e.ctrlKey && !e.shiftKey) activate(file)
+            }}
+            onDoubleClick={(e) => !e.ctrlKey && !e.shiftKey && activate(file)}
+          >
+            <Icon name="down" />
+            <Icon name={file.folder ? 'folder' : 'diff'} />
+            <span>{file.name}</span>
+          </button>
+          {opened.has(file.path) && file.folder && (
+            <Directory path={file.path} ui={ui} request={request} depth={depth + 1} />
+          )}
+        </React.Fragment>
+      ))}
+    </>
+  )
+}

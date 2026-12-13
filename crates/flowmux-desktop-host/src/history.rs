@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A panel-scoped reader. Only indices cross stdin, never transcript paths.
+use super::*;
+use flowmux_session_history::{list_sessions, SessionAgent};
+use serde_json::{json, Value};
+
+pub fn resume(provider: &str, id: &str, yolo: bool) -> Result<(String, Vec<String>)> {
+    let agent = SessionAgent::from_name(provider).ok_or_else(|| anyhow!("Unknown agent"))?;
+    let command = agent.resume_command(id)?;
+    let mut parts = command.split_ascii_whitespace().map(str::to_owned);
+    let program = parts.next().unwrap();
+    let mut args: Vec<_> = parts.collect();
+    if yolo {
+        let flags = match agent {
+            SessionAgent::Claude => {
+                "--allow-dangerously-skip-permissions --permission-mode bypassPermissions"
+            }
+            SessionAgent::Codex => "--dangerously-bypass-approvals-and-sandbox",
+            SessionAgent::OpenCode => "--auto",
+            SessionAgent::Antigravity => "--dangerously-skip-permissions",
+            SessionAgent::Cline | SessionAgent::Gemini => "--yolo",
+        };
+        args.extend(flags.split_ascii_whitespace().map(str::to_owned));
+    }
+    Ok((program, args))
+}
+
+fn reply(value: Value) -> Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, &value)?;
+    writeln!(out)?;
+    out.flush()?;
+    Ok(())
+}
+
+pub fn home(agent: SessionAgent, isolated: Option<&std::path::Path>) -> Result<PathBuf> {
+    agent
+        .history_home(|key| {
+            if let Some(root) = isolated {
+                return (key == "HOME").then(|| root.to_owned());
+            }
+            std::env::var_os(key).map(PathBuf::from).or_else(|| {
+                if key == "HOME" {
+                    std::env::home_dir()
+                } else {
+                    None
+                }
+            })
+        })
+        .ok_or_else(|| anyhow!("Missing history home"))
+}
+
+pub fn run(lineage: bool) -> Result<()> {
+    let isolated = std::env::args_os().nth(3).map(PathBuf::from);
+    if lineage {
+        let cwd = std::env::args_os()
+            .nth(2)
+            .ok_or_else(|| anyhow!("Missing project"))?;
+        return reply(lineage::collect(
+            std::path::Path::new(&cwd),
+            isolated.as_deref(),
+        )?);
+    }
+    let agent = std::env::args()
+        .nth(2)
+        .and_then(|s| SessionAgent::from_name(&s))
+        .ok_or_else(|| anyhow!("Unknown agent"))?;
+    let sessions = list_sessions(agent, &home(agent, isolated.as_deref())?)?;
+    let rows:Vec<_> = sessions.iter().enumerate().map(|(index,s)| json!({
+        "index":index,"sessionId":s.id,"title":s.title,"summary":s.summary,"cwd":s.cwd,
+        "updated":s.modified.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+    })).collect();
+    reply(json!({"rows":rows}))?;
+    drop(rows);
+    for line in io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line?)?;
+        let result = (|| -> Result<Value> {
+            let s = request["index"]
+                .as_u64()
+                .and_then(|i| sessions.get(i as usize))
+                .ok_or_else(|| anyhow!("Unknown session"))?;
+            if request["action"] == "preview" {
+                return Ok(json!({"preview":s.preview()?}));
+            }
+            desktop::check_dir(&s.cwd)?;
+            s.resume_command()?;
+            if request["action"] == "chat" {
+                ensure!(
+                    matches!(agent, SessionAgent::Codex | SessionAgent::Claude),
+                    "Unsupported chat provider"
+                );
+                let (messages, _) = s.messages(2 * 1024 * 1024)?;
+                let rows: Vec<_> = messages
+                    .into_iter()
+                    .map(|m| json!({"own":m.user,"body":m.text}))
+                    .collect();
+                return Ok(json!({"messages":rows}));
+            }
+            ensure!(request["action"] == "terminal", "Unknown history action");
+            Ok(json!({}))
+        })();
+        reply(result.unwrap_or_else(|err| json!({"error":err.to_string()})))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn native_resume_uses_only_validated_provider_arguments() {
+    let id = "e5cc1111-67a5-4310-99b9-4731259121ae";
+    assert_eq!(
+        resume("codex", id, false).unwrap(),
+        ("codex".into(), vec!["resume".into(), id.into()])
+    );
+    assert_eq!(resume("claude", id, false).unwrap().1, ["--resume", id]);
+    assert!(resume("opencode", "ses_bad;exit", false).is_err());
+    assert!(resume("cmd", id, false).is_err());
+    assert!(resume("codex", "--help", false).is_err());
+    assert_eq!(
+        resume("gemini", id, true).unwrap().1,
+        ["--resume", id, "--yolo"]
+    );
+}

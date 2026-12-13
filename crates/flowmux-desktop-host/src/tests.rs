@@ -41,6 +41,33 @@ fn stale_drop_keeps_the_original_and_cross_workspace_move_updates_focus() {
 }
 
 #[test]
+fn ssh_moves_stay_in_workspace_and_parked_tabs_can_return() {
+    let mut layout = Layout::default();
+    let local = layout.add(None, None).unwrap();
+    let remote = layout.add(None, None).unwrap();
+    let second = layout.add(Some(remote.pane), None).unwrap();
+    let connection = ssh::Connection::Alias("dev".into());
+    layout.spaces[1].ssh = Some(connection.clone());
+    layout.ssh.insert(remote.id, connection.clone());
+    layout.ssh.insert(second.id, connection);
+    assert!(layout.move_tab(local.id, remote.pane, 0).is_err());
+    assert!(layout.move_tab(remote.id, local.pane, 0).is_err());
+    assert!(layout
+        .split_tab(remote.id, local.pane, SplitDirection::Vertical)
+        .is_err());
+    assert_eq!(layout.locate(local.id).unwrap(), (0, local.pane));
+    layout.background(second.id).unwrap();
+    assert_eq!(layout.spaces.len(), 3);
+    layout.activate(second.id).unwrap();
+    assert_eq!(layout.locate(second.id).unwrap(), (1, remote.pane));
+    layout
+        .split_tab(second.id, remote.pane, SplitDirection::Horizontal)
+        .unwrap();
+    assert_eq!(layout.spaces.len(), 2);
+    assert_ne!(layout.locate(second.id).unwrap().1, remote.pane);
+}
+
+#[test]
 fn split_drop_keeps_the_surface_and_refuses_a_stale_or_empty_target() {
     let mut layout = Layout::default();
     let a = layout.add(None, None).unwrap();

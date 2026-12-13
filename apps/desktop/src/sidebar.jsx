@@ -4,9 +4,68 @@ import { acceptDrop } from './windows'
 import { Agents, AgentLabel, statusText } from './agents'
 import { Icon, Tool } from './icons'
 import { leaves, move } from './panes'
+import { sidebarDetails, shorten } from '../sidebar-details.cjs'
 const { send } = window.flowmux
+// One refresh cycle per window, independent of PTY output and tab activity.
+// A badge belongs to the workspace root even when a shell changes directory.
+function usePullRefresh(document) {
+  const [epoch, tick] = React.useReducer((n) => n + 1, 0)
+  React.useEffect(() => {
+    const view = document.defaultView
+    const refresh = () => {
+      if (!document.hidden) tick()
+    }
+    const timer = view.setInterval(refresh, 300000)
+    view.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      view.clearInterval(timer)
+      view.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [document])
+  return epoch
+}
+function LinkedPull({ id, document, epoch, focused, select }) {
+  const [pr, setPull] = React.useState(null)
+  React.useEffect(() => {
+    if (document.hidden) return
+    let disposed = false
+    window.flowmux
+      .service({ op: 'linkedPull', workspace: id })
+      .catch(() => null)
+      .then((result) => {
+        if (!disposed)
+          setPull((old) =>
+            old?.number === result?.number && old?.state === result?.state ? old : result,
+          )
+      })
+    return () => {
+      disposed = true
+    }
+  }, [document, id, epoch, focused])
+  if (!pr) return null
+  return (
+    <button
+      className="ws-path ws-pr"
+      data-state={pr.state}
+      aria-label={'Pull request #' + pr.number + ' · ' + pr.state}
+      onClick={select}
+    >
+      #{pr.number}
+    </button>
+  )
+}
 export default function Sidebar({ ui }) {
   const document = ui.document
+  const epoch = usePullRefresh(document)
+  const rank = new Map(ui.recentPanes.map((id, index) => [id, index]))
+  if (ui.p) rank.set(ui.p.id, -1)
+  const agents = new Map()
+  for (const entry of ui.agents) {
+    if (!agents.has(entry.w)) agents.set(entry.w, [])
+    agents.get(entry.w).push(entry)
+  }
   const current = useRef(null)
   useLayoutEffect(() => {
     current.current?.scrollIntoView({ block: 'nearest' })
@@ -44,11 +103,12 @@ export default function Sidebar({ ui }) {
       </header>
       <div className="workspaces">
         {ui.spaces.map((w, index) => {
-          const tabs = leaves(w.root).flatMap((p) => p.content.surfaces)
-          const entries = ui.agents.filter((x) => x.w === w)
-          const paths = [
-            ...new Set(tabs.filter((t) => !entries.some((x) => x.t === t)).map((t) => t.kind.cwd)),
-          ]
+          const { entries, overflow, paths } = sidebarDetails(
+            leaves(w.root),
+            agents.get(w) || [],
+            rank,
+            ui.ssh,
+          )
           const focused = ui.w?.id === w.id
           return (
             <div
@@ -110,36 +170,48 @@ export default function Sidebar({ ui }) {
               }}
             >
               <button className="ws-target" aria-current={focused} onClick={() => ui.select(w)}>
+                {w.team && <span className="ws-team">Team</span>}
                 <strong>{w.name}</strong>
                 {ui.notices.some((x) => x.workspace === w.id) && (
                   <i className="notice-dot" aria-label="Unread" />
                 )}
               </button>
-              {entries.map(({ t, agent }) => (
+              {entries.map(({ t, agent }, i) => (
                 <button
                   key={t.id}
                   className="ws-agent"
                   aria-current={focused && ui.p?.content.active === t.id}
                   onClick={() => ui.jump(t.id)}
                 >
-                  <AgentLabel agent={agent} />
+                  <AgentLabel agent={agent} overflow={i === entries.length - 1 ? overflow : 0} />
                   <span className="path">{statusText[agent.status]}</span>
                   <span className="path" title={t.kind.cwd}>
-                    {t.kind.cwd}
+                    {shorten(t.kind.cwd)}
                   </span>
                 </button>
               ))}
-              {paths.map((path) => (
-                <button key={path} className="ws-path" title={path} onClick={() => ui.select(w)}>
-                  {path}
+              {paths.map(({ id, title, text }) => (
+                <button key={id} className="ws-path" title={title} onClick={() => ui.select(w)}>
+                  {text}
                 </button>
               ))}
+              {!w.ssh && (
+                <LinkedPull
+                  key={w.cwd}
+                  id={w.id}
+                  document={document}
+                  epoch={epoch}
+                  focused={focused}
+                  select={() => ui.select(w)}
+                />
+              )}
               <Tool name="x" label={'Close workspace ' + w.name} run={() => ui.closeWorkspace(w)} />
             </div>
           )
         })}
       </div>
-      {!ui.bar && ui.agents.length > 0 && <Agents ui={ui} />}
+      {!ui.bar && ui.agents.length + ui.managed.length > 0 && <Agents ui={ui} />}
+      {ui.release.show && <ReleaseBanner release={ui.release} toast={ui.toast} />}
       <nav aria-label="Workspace actions">
         <Tool label="Options" name="gear" run={() => ui.show('Options')} />
         <div className="nav-items" onWheel={(e) => (e.currentTarget.scrollLeft += e.deltaY)}>
@@ -160,5 +232,25 @@ export default function Sidebar({ ui }) {
       </nav>
       <div className="sidebar-grip" role="separator" onPointerDown={resize} />
     </aside>
+  )
+}
+
+function ReleaseBanner({ release, toast }) {
+  const act = (action) =>
+    window.flowmux
+      .service({ op: 'release', action, target: release.available })
+      .catch((e) => toast(e.message))
+  return (
+    <div className="release-banner">
+      <strong role="status">Flowmux {release.available} is available</strong>
+      <div className="row">
+        <button disabled={release.checking} onClick={() => act('open')}>
+          Open release page
+        </button>
+        <button disabled={release.checking} title="Skip this version" onClick={() => act('ignore')}>
+          Not now
+        </button>
+      </div>
+    </div>
   )
 }
