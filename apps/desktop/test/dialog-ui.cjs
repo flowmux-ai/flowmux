@@ -291,4 +291,27 @@ module.exports = async ({ win, js, count, capture, base, open, cmd, p, releaseSc
   await closed()
   assert.equal(await cmd('wait', p, '--text', 'Accepted'), 'true')
   console.log('A popup could ask for confirmation before the child finished loading')
+  const child = win.contentView.children.find((v) =>
+    v.webContents?.getURL().includes('/during-load'),
+  ).webContents
+  const granted = child.executeJavaScript('Notification.requestPermission()', true)
+  await count('dialog.page-dialog', 1)
+  assert.equal(
+    await js("document.querySelector('.page-dialog h2').innerText"),
+    'Allow notifications?',
+  )
+  assert.match(
+    await js("document.querySelector('.page-dialog p').textContent"),
+    /^Top-level page: http:\/\/127\.0\.0\.1:\d+\nRequesting frame origin: http:\/\/127\.0\.0\.1:\d+\n/,
+  )
+  await assert.rejects(answer('accept', (await status()).id), /in the app/)
+  await submit()
+  assert.equal(await granted, 'granted')
+  await closed()
+  const denied = child.executeJavaScript('Notification.requestPermission()', true)
+  await count('dialog.page-dialog', 1)
+  await cancel()
+  assert.equal(await denied, 'denied')
+  await closed()
+  console.log('Site permission requests waited for the user and refused CLI approval')
 }

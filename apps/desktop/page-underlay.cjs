@@ -64,4 +64,4 @@ function permission(page, kind, reply, details) {
     ),
   )
 }
-module.exports = { start, revoke, permission }
+module.exports = { start, revoke, permission, owns: (page) => pending.has(page) }

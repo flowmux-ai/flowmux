@@ -101,11 +101,27 @@ class PageDialogs {
       reply(text)
     }
   }
-  control(action) {
+  // A site permission waits for the user, as GTK asks. Each request is answered once.
+  ask(heading, message, grant) {
+    if (this.closed || this.current) return grant(false)
+    this.current = {
+      id: randomUUID(),
+      kind: 'confirm',
+      message,
+      default_text: null,
+      permission: true,
+    }
+    this.reply = (value) => grant(value !== null)
+    this.update({ ...this.current, heading })
+    for (const interrupt of this.waiters) interrupt()
+  }
+  control(action, user = false) {
     const dialog = this.current
     if (action?.op === 'status') return { dialog }
     if (!['accept', 'dismiss'].includes(action?.op)) throw Error('Unknown dialog operation')
     if (!dialog || action.id !== dialog.id) throw Error('page dialog not found or its ID is stale')
+    if (dialog.permission && action.op === 'accept' && !user)
+      throw Error('Answer site permission requests in the app')
     if (
       action.text != null &&
       (action.op !== 'accept' || dialog.kind !== 'prompt' || typeof action.text !== 'string')

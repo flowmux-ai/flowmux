@@ -71,6 +71,23 @@ test('Only the initiating main frame can request a dialog and answers are one-sh
   assert.equal(a.changes[1], null)
   assert.equal(a.state.current, null)
 })
+test('A site permission is granted once by the user and never by browser control', () => {
+  const { wc, changes, state, show } = fixture()
+  const answers = []
+  state.ask('Allow camera?', 'Top-level page: https://example.test:8123', (v) => answers.push(v))
+  assert.equal(changes.at(-1).heading, 'Allow camera?')
+  state.ask('Allow location?', 'Busy', (v) => answers.push(v))
+  assert.deepEqual(show(), [null])
+  const id = state.current.id
+  assert.throws(() => state.control({ op: 'accept', id }), /in the app/)
+  state.control({ op: 'accept', id }, true)
+  state.ask('Allow microphone?', 'Second', (v) => answers.push(v))
+  state.control({ op: 'dismiss', id: state.current.id })
+  state.ask('Allow clipboard?', 'Third', (v) => answers.push(v))
+  wc.emit('did-start-navigation', {}, 'url', false, true)
+  assert.deepEqual(answers, [false, true, false, false])
+  assert.equal(state.current, null)
+})
 test('Navigation, crash and closing release pending dialog replies without leaking to a later document', () => {
   const { wc, state, show } = fixture()
   const first = show()
