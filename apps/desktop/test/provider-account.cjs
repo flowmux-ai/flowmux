@@ -20,6 +20,7 @@ const fs = require('fs'),
 async function check(provider) {
   const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-paid-'))
   const marker = 'FM' + randomUUID().slice(0, 8)
+  let usageTotal, owner
   async function turn(text, resume) {
     let session,
       answer,
@@ -30,7 +31,13 @@ async function check(provider) {
       (e) => {
         if (e.sessionId) session = e.sessionId
         if (e.delta) stream = true
-        if (e.turn) answer = e.turn.answer
+        if (e.turn) {
+          answer = e.turn.answer
+          usageTotal = e.stats.usageTotal
+          if (!e.stats.owner || (owner && e.stats.owner !== owner))
+            done.reject(Error('Missing or changed account'))
+          owner = e.stats.owner
+        }
         if (e.usage) usage = e.usage
         if (e.approval) done.reject(Error('unexpected approval'))
         if (e.status === 'done') done.resolve()
@@ -56,8 +63,14 @@ async function check(provider) {
     )
     const timer = setTimeout(() => done.reject(Error('time limit exceeded')), 65000)
     try {
-      worker.start('paid', provider, cwd, text, resume, { plan: true, effort: 'low' })
+      worker.start('paid', provider, cwd, text, resume, {
+        plan: true,
+        effort: 'low',
+        trackUsage: true,
+        usageTotal,
+      })
       await done.promise
+      if (!usage || usage.input_tokens + usage.output_tokens <= 0) throw Error('Missing usage')
       if (!session || (resume && session !== resume) || !answer?.includes(marker) || !stream)
         throw Error('Missing marker, stream or matching session')
       console.log(

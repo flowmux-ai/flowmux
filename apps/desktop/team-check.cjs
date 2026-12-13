@@ -70,6 +70,12 @@ async function read(dir, file) {
 }
 function registration(row, agent, action, timeout) {
   const cmd = row?.command
+  if (
+    win &&
+    typeof cmd === 'string' &&
+    cmd.endsWith('flowmuxctl.exe" hooks ' + agent + ' ' + action)
+  )
+    return row.type === 'command' && row.timeout === timeout && !row.async
   return (
     row?.type === 'command' &&
     row.timeout === timeout &&
@@ -113,7 +119,12 @@ async function hooks(agent, dir) {
   return events[agent].every(({ name, action, matcher, timeout }) => {
     const owned = array(root.hooks?.[name]).flatMap((group) =>
       array(group?.hooks)
-        .filter((h) => typeof h?.command === 'string' && h.command.includes('flowmux-hook'))
+        .filter(
+          (h) =>
+            typeof h?.command === 'string' &&
+            (h.command.includes('flowmux-hook') ||
+              (win && h.command.includes('flowmuxctl.exe" hooks '))),
+        )
         .map((h) => ({ matcher: group.matcher, h })),
     )
     return (

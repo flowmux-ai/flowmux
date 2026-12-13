@@ -820,6 +820,15 @@ dialog.bookmarks > button {
   flex-wrap: wrap;
   padding: 8px;
 }
+.account-usage {
+  width: 100%;
+  line-height: 1.6;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.account-usage small {
+  display: block;
+}
 .people button {
   border: 1px solid var(--line);
 }

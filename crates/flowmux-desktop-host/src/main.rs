@@ -1205,6 +1205,14 @@ fn main() -> Result<()> {
             return Err(e);
         }
     }
+    if let Some(file) = std::env::var_os("FLOWMUX_DESKTOP_AGENT_FILE") {
+        let path = PathBuf::from(file).with_file_name("team-queue.json");
+        if let Err(e) = host.team.load(path, &host.state) {
+            host.out
+                .json(&serde_json::json!({"error":format!("Cannot restore Team queue: {e}")}))?;
+        }
+        host.update_team(true)?;
+    }
     let scan_tx = host.events.clone();
     thread::spawn(move || loop {
         thread::sleep(std::time::Duration::from_secs(3));

@@ -1107,7 +1107,11 @@ function App({
             popup.title === 'Options' ? (
               <Options options={options} close={() => setPopup(null)} />
             ) : (
-              <People ui={ui} usage={popup.title === 'AI usage'} />
+              <People
+                ui={ui}
+                usage={popup.title === 'AI usage'}
+                accounts={popup.title === 'AI usage'}
+              />
             )
           ) : popup.kind === 'output' ? (
             <OutputSearch sources={popup.sources} jump={jump} close={() => setPopup(null)} />

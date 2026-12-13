@@ -7,6 +7,34 @@ module.exports = async ({ js, wait, click, count }) => {
   const file = (name) => path.join(process.env.FLOWMUX_DESKTOP_CWD, name)
   const input = "document.querySelector('.compose textarea')"
   const send = (m) => js('window.flowmux.send(' + JSON.stringify(m) + ')')
+  const draft = async (value) => {
+    await js(
+      '{const f=' +
+        input +
+        ';Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(f,' +
+        JSON.stringify(value) +
+        ');f.dispatchEvent(new Event("input",{bubbles:true}))}',
+    )
+    await wait(input + '.value===' + JSON.stringify(value))
+  }
+  const profile = process.env.FLOWMUX_DESKTOP_PROFILE
+  const journal = path.join(profile, 'team-queue.json')
+  if (process.env.FLOWMUX_TEST_HANDOFF === 'review') {
+    await count('[data-task=recovered]', 1)
+    await count('[data-task=unconfirmed]', 1)
+    await count('[data-task=running]', 0)
+    await wait(input + ".value.endsWith(' stale')")
+    await draft('')
+    await js("document.querySelector('[data-task=recovered] button:not(:disabled)').click()")
+    await wait(input + ".value.endsWith(' second')")
+    await click('Dismiss task')
+    await count('[data-task=recovered]', 0)
+    await click('Dismiss task')
+    await count('[data-task=unconfirmed]', 0)
+    assert.deepEqual(JSON.parse(fs.readFileSync(journal)), [])
+    console.log('Cold host restart kept queued and uncertain work separate without submitting')
+    return
+  }
   await send({ op: 'launch', team: true })
   await count('.workspace', 2)
   async function launch(agent, n) {
@@ -29,16 +57,6 @@ module.exports = async ({ js, wait, click, count }) => {
   await send({ op: 'surface', pane, kind: 'chat', value: 'codex' })
   await wait('!!' + input)
   const address = '@' + agent + '-' + terminal.slice(0, 8)
-  const draft = async (value) => {
-    await js(
-      '{const f=' +
-        input +
-        ';Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(f,' +
-        JSON.stringify(value) +
-        ');f.dispatchEvent(new Event("input",{bubbles:true}))}',
-    )
-    await wait(input + '.value===' + JSON.stringify(value))
-  }
   const assign = async (body) => {
     await draft(address + ' ' + body)
     await click('Send')
@@ -66,6 +84,12 @@ module.exports = async ({ js, wait, click, count }) => {
   fs.writeFileSync(file('block'), '')
   await jobs('waiting')
   await jobs('finished')
+  const saved = JSON.parse(fs.readFileSync(journal))
+  assert.deepEqual(
+    saved.map((j) => j.state),
+    ['waiting', 'queued'],
+  )
+  fs.copyFileSync(journal, file('saved-queue'))
   const independent = fs.readFileSync(file('parallel'), 'utf8')
   assert.ok(independent.includes(parallel + ' independent') && !independent.includes('first'))
   const blocked = parallel + ' do not send\n' + address + ' never approve'

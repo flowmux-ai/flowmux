@@ -60,6 +60,8 @@ module.exports = async (win, paths, post, state, connection) => {
     console.log('GTK layout, native chat ID, visible transcript and resumed reply passed')
     return
   }
+  if (process.env.FLOWMUX_TEST_HANDOFF === 'review')
+    return require('./team-ui.cjs')({ js, wait, click, count })
   await count('.xterm', 1)
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
   if (process.env.FLOWMUX_TEST_SIDE) {

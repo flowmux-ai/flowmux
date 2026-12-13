@@ -262,7 +262,9 @@ app.whenReady().then(async () => {
       collect(p.second, workspaceRoot)
     }
   }
+  const observedHooks = new Set()
   function post(event) {
+    if (event.presence && event.sessionId && event.process) observedHooks.add(event.name)
     if (event.created) return ctl.complete(event)
     if (win.isDestroyed()) return
     if (
@@ -465,6 +467,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('desktop:service', async (e, q) => {
     if (!trusted(e)) throw Error('Unknown frame')
     if (q.op === 'version') return app.getVersion()
+    if (q.op === 'accountUsage') return settings.accountUsage()
     if (q.op === 'projectHome') return shell.openExternal('https://github.com/flowmux-ai/flowmux')
     if (q.op === 'releases')
       return shell.openExternal('https://github.com/flowmux-ai/flowmux/releases')
@@ -481,7 +484,20 @@ app.whenReady().then(async () => {
       return String((await res.json()).tag_name).slice(0, 80)
     }
     if (q.op === 'skills') return skills.scan()
-    if (q.op === 'checkTeam') return skills.checkTeam()
+    if (q.op === 'checkTeam') {
+      const report = await skills.checkTeam()
+      for (const [key, name] of [
+        ['codex', 'Codex'],
+        ['claude', 'Claude Code'],
+      ])
+        if (observedHooks.has(key)) report[name] += ' · Live session hook observed in this window'
+      return report
+    }
+    if (q.op === 'setupHooks') return skills.setupHooks(q.agent)
+    if (q.op === 'verifyCodexHooks') {
+      if (test) throw Error('Live trust checks are not available in automated UI tests')
+      return require('./hook-setup.cjs').verify(process.env, root)
+    }
     if (q.op === 'manageSkill') return skills.change(q)
     if (q.op === 'options') {
       const before = settings.options
@@ -640,6 +656,8 @@ app.whenReady().then(async () => {
         model: q.model,
         effort: q.effort,
         plan: q.plan === true,
+        trackUsage: !test,
+        usageTotal: session?.usageTotal,
         forkFrom: session?.pendingFork ? session.parentId : undefined,
         forkAt: session?.pendingFork ? session.forkAt : undefined,
         ...input,

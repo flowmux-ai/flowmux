@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { profile } = require('../profile.cjs')
+const { owner } = require('../usage.cjs')
+const { codex } = require('../codex.cjs')
+const { manager } = require('../skills.cjs')
+const { windowsHooks, trust } = require('../hook-setup.cjs')
+function dir(t) {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-check-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }))
+  return root
+}
+test('cold Codex usage counts this turn only, even with repeated reports', () => {
+  for (const usageTotal of [undefined, { input: 80, output: 20 }]) {
+    const events = []
+    const rpc = codex({ stdin: { writable: true, write: () => {} } })
+    rpc.start(
+      { resume: 'test', input: 'test', settings: { usageTotal }, cwd: process.cwd() },
+      (e) => events.push(e),
+      (error) => assert.ifError(error),
+    )
+    for (const [i, result] of [
+      {},
+      {},
+      { thread: { id: 'test' } },
+      { turn: { id: 'turn' } },
+    ].entries())
+      rpc.receive({ id: i + 1, result })
+    const event = (method, data) =>
+      rpc.receive({ method, params: { threadId: 'test', turnId: 'turn', ...data } })
+    for (const n of [100, 100, 120])
+      event('thread/tokenUsage/updated', {
+        tokenUsage: {
+          total: { inputTokens: n, outputTokens: 24 },
+          last: { inputTokens: 10, outputTokens: 1 },
+        },
+      })
+    event('turn/completed', { turn: { id: 'turn', status: 'completed' } })
+    assert.deepEqual(
+      events.filter((e) => e.usage).map((e) => e.usage),
+      [{ input_tokens: usageTotal ? 40 : 30, output_tokens: usageTotal ? 4 : 1 }],
+    )
+    assert.deepEqual(events.find((e) => e.usageTotal).usageTotal, { input: 120, output: 24 })
+  }
+})
+test('provider and account totals survive reload without charging forks or duplicate checkpoints', (t) => {
+  const root = dir(t)
+  const settings = profile(root, true, {})
+  const email = 'local@example.invalid'
+  for (const provider of ['codex', 'claude']) {
+    const session = { sessionId: provider, provider, cwd: root }
+    const stats = {
+      owner: owner(provider, { email }),
+      usage: {
+        input_tokens: 11,
+        output_tokens: 3,
+        ...(provider === 'claude' ? { cost: 0.01 } : {}),
+      },
+    }
+    for (let i = 0; i < 2; i++)
+      settings.remember(session, { prompt: 'test', answer: 'OK', stats, checkpoint: 'one' })
+    settings.remember(
+      { ...session, sessionId: provider + 'fork', parentId: provider },
+      null,
+      settings.transcript(provider),
+    )
+  }
+  const rows = profile(root, true, {}).accountUsage()
+  assert.deepEqual(
+    rows.map((r) => [r.input, r.output, r.cost, r.missing]),
+    [
+      [11, 3, 0, 1],
+      [11, 3, 0.01, 0],
+    ],
+  )
+  assert.notEqual(rows[0].account, rows[1].account)
+  assert.notEqual(owner('claude', { email }), owner('claude', { email: 'new@example.invalid' }))
+  assert.ok(!fs.readFileSync(path.join(root, 'account-usage.json'), 'utf8').includes(email))
+})
+test('registration does not imply trust and Windows setup preserves other commands', () => {
+  const hook = { type: 'command', command: 'ordinary' }
+  const doc = { hooks: { Stop: [{ hooks: [hook] }] } }
+  const setup = () => windowsHooks(doc, 'codex', 'C:/Program Files/Flowmux/flowmuxctl.exe')
+  const before = JSON.stringify(setup())
+  assert.equal(JSON.stringify(setup()), before)
+  assert.equal(doc.hooks.Stop[0].hooks[0], hook)
+  const rows = Object.entries(doc.hooks).map(([eventName, groups]) => ({
+    ...groups.at(-1).hooks[0],
+    eventName,
+    enabled: true,
+    trustStatus: 'trusted',
+  }))
+  assert.match(trust(rows), /10\/10/)
+  rows[0].trustStatus = 'modified'
+  assert.match(trust(rows), /Review/)
+  assert.throws(() => windowsHooks({ disableAllHooks: true }, 'claude', 'x'))
+})
+test('setup updates only the selected provider in an isolated home and leaves a backup', async (t) => {
+  const home = dir(t)
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    CODEX_HOME: path.join(home, '.codex'),
+    CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+  }
+  const tool = manager(home, env)
+  const original = JSON.stringify({
+    hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'other' }] }] },
+  })
+  for (const [name, folder, file] of [
+    ['Codex', env.CODEX_HOME, 'hooks.json'],
+    ['Claude Code', env.CLAUDE_CONFIG_DIR, 'settings.json'],
+  ]) {
+    fs.mkdirSync(folder, { recursive: true })
+    const target = path.join(folder, file)
+    fs.writeFileSync(target, original)
+    const backup = await tool.setupHooks(name)
+    assert.equal(fs.readFileSync(backup, 'utf8'), original)
+    const saved = JSON.parse(fs.readFileSync(target, 'utf8'))
+    assert.ok(saved.hooks.Stop.some((group) => group.hooks.some((h) => h.command === 'other')))
+    assert.ok(saved.hooks.SessionStart.length)
+    assert.match((await tool.checkTeam())[name], /lifecycle entries found/)
+  }
+  await assert.rejects(tool.setupHooks('unknown'))
+})

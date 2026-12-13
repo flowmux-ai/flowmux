@@ -104,7 +104,7 @@ function codex(child, automatic) {
   }
   function start(context, emit, finish) {
     if (current || (thread && context.resume !== thread)) throw Error('Unexpected Codex session')
-    if (!thread && !context.resume) total = { input: 0, output: 0 }
+    if (!thread) total = context.resume ? context.settings.usageTotal : { input: 0, output: 0 }
     begin(context, emit, finish)
     if (thread) return submit()
     call('initialize', {
@@ -126,6 +126,10 @@ function codex(child, automatic) {
   }
   function submit() {
     const { settings, input } = current.context
+    if (settings.trackUsage) {
+      current.accountRequest = 'usage-' + serial
+      send({ id: current.accountRequest, method: 'account/read', params: { refreshToken: false } })
+    }
     const action = !settings.files?.length && slashCommand(thread, input)
     if (action) {
       current.action = action[0]
@@ -195,6 +199,10 @@ function codex(child, automatic) {
     queue.add(id, prompt)
   }
   function response({ id, result, error }) {
+    if (current.accountRequest && id === current.accountRequest) {
+      current.emit({ owner: require('./usage.cjs').owner('codex', result?.account) })
+      return
+    }
     if (current.steer && id === current.steer.id) {
       const { reply } = current.steer
       current.steer = null
@@ -361,10 +369,28 @@ function codex(child, automatic) {
         // Thread totals can be repeated for each model call. Emit a single
         // difference at completion, excluding prior activity on cold resume.
         if (count(reported?.inputTokens) && count(reported.outputTokens)) {
-          total = { input: reported.inputTokens, output: reported.outputTokens }
+          total = current.reported = { input: reported.inputTokens, output: reported.outputTokens }
+          // Without a saved baseline, only the last model call can be
+          // attributed to this turn. Do not count the whole resumed thread.
+          if (
+            !current.before &&
+            count(last?.inputTokens) &&
+            count(last.outputTokens) &&
+            last.inputTokens <= total.input &&
+            last.outputTokens <= total.output
+          ) {
+            current.before = {
+              input: total.input - last.inputTokens,
+              output: total.output - last.outputTokens,
+            }
+          }
           const from = current.before
           current.usage =
-            from && total.input >= from.input && total.output >= from.output
+            from &&
+            count(from.input) &&
+            count(from.output) &&
+            total.input >= from.input &&
+            total.output >= from.output
               ? {
                   input_tokens: total.input - from.input,
                   output_tokens: total.output - from.output,
@@ -408,7 +434,8 @@ function codex(child, automatic) {
     if (current.stopping && ['interrupted', 'completed'].includes(turn.status)) return end()
     if (turn.status === 'completed') {
       if (current.action === 'thread/compact/start') return compacted()
-      if (current.usage) current.emit({ usage: current.usage })
+      if (current.usage || current.reported)
+        current.emit({ usage: current.usage, usageTotal: current.reported })
       if (!current.reviewThread || current.reviewThread === thread)
         current.emit({ checkpoint: turn.id })
     }

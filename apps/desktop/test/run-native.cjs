@@ -53,6 +53,10 @@ for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claud
     if (run.status !== 0) process.exit(run.status || 1)
   }
   launch(restore ? 'save' : null)
+  if (env.FLOWMUX_TEST_TEAM && agent === 'codex') {
+    fs.copyFileSync(path.join(root, 'saved-queue'), path.join(profile, 'team-queue.json'))
+    launch('review')
+  }
   if (restore) {
     const saved = path.join(profile, 'terminal-agents.json')
     const data = fs.readFileSync(saved, 'utf8')

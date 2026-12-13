@@ -1074,6 +1074,22 @@ export function Chat({ tab, ui }) {
                   ? 'pending input'
                   : job.state}
               </strong>
+              {['recovered', 'unconfirmed'].includes(job.state) && (
+                <>
+                  <button
+                    disabled={!empty || !!c.editing || c.assigning}
+                    title="Check the previous delivery and recipient before sending again"
+                    onClick={() => replaceDraft(job.prompt, job.prompt.length, false)}
+                  >
+                    Review
+                  </button>
+                  <Tool
+                    name="x"
+                    label="Dismiss task"
+                    run={() => send({ op: 'cancelTask', task: job.id })}
+                  />
+                </>
+              )}
               {job.state === 'queued' && (
                 <Tool
                   name="x"
