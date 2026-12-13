@@ -101,7 +101,7 @@ svg {
   stroke-linejoin: round;
   flex: none;
 }
-svg.more {
+svg.icon-more {
   stroke-width: 4;
 }
 .tool {
@@ -177,7 +177,7 @@ aside header strong {
 aside header .tool:nth-child(2) {
   width: 18px;
 }
-aside header .bell {
+aside header .tool.bell {
   margin-left: auto;
   position: relative;
 }

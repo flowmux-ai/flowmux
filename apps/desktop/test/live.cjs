@@ -940,6 +940,14 @@ module.exports = async (win, paths, post, state, connection) => {
   await pick('Copy session ID')
   await wait('document.querySelector("[role=alert]")?.innerText==="No agent"')
   await count('dialog', 0)
+  // Icons stay centered in their buttons; layout classes must not reach them.
+  assert.deepEqual(
+    await js(`[...document.querySelectorAll('button')].filter(b=>!b.innerText.trim()&&b.querySelector(':scope>svg')&&b.offsetWidth).map(b=>{
+      const r=b.getBoundingClientRect(),q=b.querySelector('svg').getBoundingClientRect()
+      return [b.getAttribute('aria-label'),Math.round(q.x+q.width/2-r.x-r.width/2),Math.round(q.y+q.height/2-r.y-r.height/2)]
+    }).filter(([,x,y])=>Math.abs(x)>1||Math.abs(y)>1)`),
+    [],
+  )
   // The sidebar's empty area offers workspace creation, as in GTK.
   await context('.workspaces')
   assert.deepEqual(await items(), [
