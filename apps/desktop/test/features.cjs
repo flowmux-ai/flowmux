@@ -518,6 +518,14 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await wait(
     "document.querySelector('.review-head button[aria-expanded]')?.innerText==='Comments · 0'",
   )
+  // The remaining comment is saved with its repository, outside the source tree.
+  const reviews = JSON.parse(
+    fs.readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'review-notes.json'), 'utf8'),
+  )
+  assert.deepEqual(
+    Object.values(reviews).flatMap((list) => list.map((n) => n.text)),
+    ['whole file note'],
+  )
   await click('Back to previous tab')
   await click('Worktrees')
   await wait(

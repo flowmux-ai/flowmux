@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { files, note, stale, prompt, fingerprint } = require('../review-notes.cjs')
+const { files, note, stale, prompt, fingerprint, refresh } = require('../review-notes.cjs')
 
 const diff = [
   'diff --git a/src/a.js b/src/a.js',
@@ -50,4 +50,24 @@ test('Review rows carry old and new line numbers and anchor comments like GTK', 
   assert.ok(stale(line, changed))
   assert.throws(() => prompt('/repo', [line], changed), /Reattach/)
   assert.throws(() => prompt('/repo', [], [file]), /unresolved review comment/)
+})
+
+test('A changed diff relocates notes by code and context, or asks for Reattach', () => {
+  const [file] = files(diff)
+  const i = file.rows.findIndex((r) => r.text === '+new')
+  const line = note('1', 'WORKING', file, [i, i], 'check')
+  const whole = note('2', 'WORKING', file, null, 'file')
+  // Two lines added above the hunk move the code without changing it.
+  const moved = files(diff.replace('@@ -10,3 +10,3 @@', '@@ -12,3 +12,3 @@'))
+  const [a, b] = refresh([line, whole], moved)
+  assert.equal(a.location, 'new lines 13–13')
+  assert.equal(a.text, 'check')
+  assert.ok(!stale(a, moved) && !stale(b, moved))
+  assert.equal(refresh([a, b], moved)[0], a)
+  // The same code twice with no distinguishing context stays unattached.
+  const twice = files(diff.replace(' tail', '+new\n tail'))
+  assert.ok(stale(refresh([line], twice)[0], twice))
+  // Removed code cannot be relocated.
+  const gone = files(diff.replace('+new', '+other'))
+  assert.ok(stale(refresh([line], gone)[0], gone))
 })
