@@ -80,6 +80,7 @@ module.exports = async (win, paths, post, state, connection) => {
       )
     return
   }
+  if (process.env.FLOWMUX_TEST_TEAM) return require('./team-ui.cjs')({ js, wait, click, count })
   if (process.env.FLOWMUX_TEST_NATIVE)
     return require('./native-ui.cjs')({ js, wait, count, context, capture, click, connection })
   if (process.env.FLOWMUX_TEST_FEATURES) {

@@ -230,6 +230,12 @@ function Pane({ pane: p, ui }) {
     const compact = root.current.clientWidth <= 245
     ui.menu(e, [
       ...(compact ? tools.map(([, , run], i) => [compactTools[i], run]) : []),
+      ...(ui.w.team
+        ? ['codex', 'claude'].map((program) => [
+            'Add ' + (program === 'codex' ? 'Codex' : 'Claude') + ' Team terminal',
+            () => send({ op: 'launch', pane: p.id, team: true, program, cwd: ui.w.cwd }),
+          ])
+        : []),
       ['Code Review', () => ui.toggleReview(p)],
       ['Close Pane', () => ui.closePane(p)],
     ])

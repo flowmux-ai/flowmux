@@ -58,12 +58,13 @@ function change(c, draft, caret) {
   return replace(c, start, end, draft.slice(start, last))
 }
 
-function peers(chats, self) {
+function peers(chats, self, terminals = {}) {
   return chats
     .filter(({ t }) => t.id !== self)
     .map(({ t, w }) => ({
       id: t.id,
-      name: t.kind.agent + '-' + t.id.slice(0, 8),
+      terminal: terminals[t.id],
+      name: (terminals[t.id]?.agent || t.kind.agent) + '-' + t.id.slice(0, 8),
       label: w.name + ' / ' + t.title,
     }))
 }

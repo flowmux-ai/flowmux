@@ -510,7 +510,8 @@ export function Chat({ tab, ui }) {
   const position = matches.length ? ((match % matches.length) + matches.length) % matches.length : 0
   const redraw = () => viewEvent({ chat: id })
   const draft = (value, folds) => viewEvent({ chat: id, draft: value, folds })
-  const peers = composer.peers(ui.chats, id)
+  const peers = composer.peers(ui.recipients, id, ui.teamTasks.agents)
+  const jobs = ui.teamTasks.jobs.filter((j) => j.source === id)
   let tasks, addressError
   if (!c.editing && c.draft.includes('@')) {
     try {
@@ -706,8 +707,8 @@ export function Chat({ tab, ui }) {
     sendTurn(id, c, entry)
   }
   const empty = !c.draft.trim() && !c.files.length
-  function submit() {
-    if (c.pasting || empty || c.loading || (!busy && c.steering)) return
+  async function submit() {
+    if (c.assigning || c.pasting || empty || c.loading || (!busy && c.steering)) return
     if (forking) return
     c.branchError = ''
     fail('')
@@ -723,9 +724,10 @@ export function Chat({ tab, ui }) {
     try {
       if (addressError) throw Error(addressError)
       if (tasks?.size) {
-        if (c.files.length) throw Error('Remove attachments before sending to other chats.')
+        if (c.files.length) throw Error('Remove attachments before assigning tasks.')
         // Validate the entire batch before mutating the first recipient.
         const deliveries = Array.from(tasks, ([peer, body]) => {
+          if (peer.terminal) return { peer, body }
           const dest = conversation(peer.id)
           if (
             dest.loading ||
@@ -746,7 +748,31 @@ export function Chat({ tab, ui }) {
           }
           return { peer, dest, turn }
         })
+        const terminal = deliveries.filter((d) => d.peer.terminal)
+        if (terminal.length) {
+          // No transaction spans the terminal host and the local chat queue.
+          if (terminal.length !== deliveries.length)
+            throw Error('Send terminal and chat assignments separately.')
+          c.assigning = true
+          redraw()
+          try {
+            await service({
+              op: 'assignTeam',
+              id,
+              tasks: terminal.map(({ peer, body }) => ({
+                id: peer.id,
+                epoch: peer.terminal.epoch,
+                prompt: body,
+              })),
+            })
+          } finally {
+            c.assigning = false
+            redraw()
+          }
+          if (chats.get(id) !== c || composer.expand(c) !== prompt) return
+        }
         for (const { peer, dest, turn } of deliveries) {
+          if (peer.terminal) continue
           if (dest.status === 'working' || dest.queue.length) {
             dest.queue.push(turn)
             viewEvent({ chat: peer.id })
@@ -1021,6 +1047,44 @@ export function Chat({ tab, ui }) {
           {warning}
         </div>
       )}
+      {jobs.length > 0 && (
+        <details className="chat-queue team-jobs" open>
+          <summary>
+            Terminal tasks ·{' '}
+            {
+              jobs.filter((j) =>
+                ['queued', 'pasting', 'sent', 'running', 'waiting'].includes(j.state),
+              ).length
+            }{' '}
+            active
+          </summary>
+          {jobs.map((job) => (
+            <div className="row queued" key={job.id} data-task={job.state}>
+              <button
+                disabled={!ui.teamTasks.agents[job.target]}
+                onClick={() => ui.focusAgent(job.target)}
+              >
+                {job.agent}-{job.target.slice(0, 8)}
+              </button>
+              <span className="grow" title={job.prompt}>
+                {job.prompt}
+              </span>
+              <strong>
+                {job.state === 'queued' && ui.teamTasks.agents[job.target]?.status === 'input'
+                  ? 'pending input'
+                  : job.state}
+              </strong>
+              {job.state === 'queued' && (
+                <Tool
+                  name="x"
+                  label="Cancel queued task"
+                  run={() => send({ op: 'cancelTask', task: job.id })}
+                />
+              )}
+            </div>
+          ))}
+        </details>
+      )}
       {!!c.recovered?.length && (
         <div className="chat-queue">
           <small>Recovered text · Check delivery and reattach any files before sending.</small>
@@ -1143,7 +1207,7 @@ export function Chat({ tab, ui }) {
         {(command || choices.length > 0) && (
           <div className="mention-menu">
             <div className="suggest-header">
-              <strong>{command?.title || (agents.length ? 'Chats and files' : 'Files')}</strong>
+              <strong>{command?.title || (agents.length ? 'Agents and files' : 'Files')}</strong>
               <span title="↑↓ select · Tab complete · Enter send or complete · Esc close">
                 {choices.length ? '↑↓　Tab　Enter　Esc' : command?.keys}
               </span>
@@ -1190,11 +1254,13 @@ export function Chat({ tab, ui }) {
                       <small>
                         {command
                           ? item.owner
-                          : item.id
-                            ? 'Chat'
-                            : name.endsWith('/')
-                              ? 'Folder'
-                              : 'File'}
+                          : item.terminal
+                            ? 'Terminal · ' + item.terminal.status
+                            : item.id
+                              ? 'Chat'
+                              : name.endsWith('/')
+                                ? 'Folder'
+                                : 'File'}
                       </small>
                     </button>
                   )
@@ -1394,7 +1460,7 @@ export function Chat({ tab, ui }) {
               aria-label={c.editing ? 'Save queued message' : 'Send'}
               onMouseDown={(e) => e.preventDefault()}
               onClick={submit}
-              disabled={forking || c.loading || c.pasting || empty}
+              disabled={forking || c.loading || c.pasting || c.assigning || empty}
             >
               {c.editing ? <Icon name="check" /> : tasks?.size ? 'Assign' : 'Send'}
             </button>

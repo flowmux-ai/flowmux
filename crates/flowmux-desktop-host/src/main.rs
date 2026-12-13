@@ -34,6 +34,7 @@ mod offline;
 mod store_key;
 #[derive(Clone)]
 struct Launch {
+    team_agent: bool,
     #[cfg(unix)]
     resume: bool,
     args: Vec<String>,
@@ -95,6 +96,7 @@ impl Output {
     }
 }
 struct InputChunk {
+    team: bool,
     bytes: Vec<u8>,
     // CLI writes have no renderer credit to release.
     receipt: Option<tokio::sync::oneshot::Sender<io::Result<()>>>,
@@ -122,6 +124,7 @@ enum Event {
     Command(String),
     CommandError(&'static str),
     Exited(SurfaceId),
+    CheckTeam,
     Stop,
 }
 type Events = mpsc::SyncSender<Event>;
@@ -175,7 +178,10 @@ impl Spawned {
                 let failed = result.is_err();
                 if let Some(receipt) = chunk.receipt {
                     let _ = receipt.send(result);
-                } else if !failed && written.json(&serde_json::json!({"written":id})).is_err() {
+                } else if !chunk.team
+                    && !failed
+                    && written.json(&serde_json::json!({"written":id})).is_err()
+                {
                     break;
                 }
                 if failed {
@@ -259,6 +265,14 @@ struct OpenSpec {
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
     SaveAgents,
+    AssignTeam {
+        request: String,
+        source: SurfaceId,
+        tasks: Vec<native::team::Assignment>,
+    },
+    CancelTask {
+        task: uuid::Uuid,
+    },
     ReconnectSsh {
         id: SurfaceId,
     },
@@ -618,6 +632,7 @@ impl Layout {
         self.activate(id)?;
         let (i, pane) = self.locate(id)?;
         Ok(Launch {
+            team_agent: false,
             #[cfg(unix)]
             resume: false,
             args: vec![],
@@ -639,6 +654,7 @@ struct Host {
     detected: HashMap<SurfaceId, activity::Provider>,
     bindings: HashMap<SurfaceId, native::Binding>,
     forks: HashMap<SurfaceId, (String, String)>,
+    team: native::team::Team,
 }
 impl Host {
     fn publish(&mut self) -> Result<()> {
@@ -654,7 +670,8 @@ impl Host {
         self.bindings.retain(|id, _| self.sessions.contains_key(id));
         self.forks.retain(|id, _| self.sessions.contains_key(id));
         self.detected.retain(|id, _| self.sessions.contains_key(id));
-        self.out.layout(&self.state)
+        self.out.layout(&self.state)?;
+        self.update_team(false)
     }
     fn open(
         &mut self,
@@ -718,6 +735,14 @@ impl Host {
                     next.spaces[i].name = dest.to_owned();
                 }
             }
+            ctx.team_agent = team && p.is_some() && matches!(name.as_str(), "codex" | "claude");
+            if ctx.team_agent {
+                let (i, pane) = next.locate(ctx.id)?;
+                ensure!(next.spaces[i].team, "Select a Team workspace");
+                next.spaces[i]
+                    .root
+                    .rename_surface(pane, ctx.id, format!("{name} · Team"));
+            }
             ctx.program = Some(name);
             ctx.args = args;
         }
@@ -760,6 +785,9 @@ impl Host {
             tests = Some((cmd.id, process));
         }
         let child = platform::spawn(&ctx)?;
+        if ctx.team_agent {
+            self.team.register(ctx.id, ctx.program.clone().unwrap());
+        }
         next.pids.insert(ctx.id, child.pid);
         self.state = next;
         self.out.layout(&self.state)?;
@@ -786,6 +814,19 @@ impl Host {
         let s = &mut self.state;
         match cmd {
             SaveAgents => return self.save_agents(),
+            AssignTeam {
+                request,
+                source,
+                tasks,
+            } => {
+                let result = self.assign_team(source, tasks);
+                self.cli_reply(request, result)?;
+                return self.update_team(false);
+            }
+            CancelTask { task } => {
+                self.team.cancel(task)?;
+                return self.update_team(false);
+            }
             ReconnectSsh { id } => {
                 ensure!(!self.sessions.contains_key(&id), "SSH is already connected");
                 ensure!(
@@ -798,6 +839,7 @@ impl Host {
                 let (i, pane) = s.locate(id)?;
                 let space = &s.spaces[i];
                 let child = platform::spawn(&crate::Launch {
+                    team_agent: false,
                     #[cfg(unix)]
                     resume: false,
                     id,
@@ -1064,10 +1106,12 @@ impl Host {
                 return Ok(());
             }
             Input { id, data } => {
+                self.team.input(id, &data);
                 if let Some(term) = self.sessions.get(&id) {
                     ensure!(data.len() <= 8192, "Input chunk too large");
                     term.input
                         .try_send(InputChunk {
+                            team: false,
                             bytes: data.into_bytes(),
                             receipt: None,
                         })
@@ -1138,6 +1182,7 @@ fn main() -> Result<()> {
         detected: HashMap::new(),
         bindings: HashMap::new(),
         forks: HashMap::new(),
+        team: Default::default(),
     };
     let saved = native::restore_agents::take();
     if let Some(file) = std::env::var_os("FLOWMUX_DESKTOP_LAYOUT").map(PathBuf::from) {
@@ -1170,6 +1215,10 @@ fn main() -> Result<()> {
     for event in rx {
         match event {
             Event::Stop => break,
+            Event::CheckTeam => {
+                host.team.check_pending = false;
+                host.update_team(false)?;
+            }
             Event::Attach(client) => {
                 host.out.0.lock().unwrap().reconnect(client, &host.state)?;
                 host.refresh_agents()?;
@@ -1182,6 +1231,7 @@ fn main() -> Result<()> {
                         )?;
                     }
                 }
+                host.update_team(true)?;
             }
             Event::Detach => {
                 host.out.0.lock().unwrap().client = None;
@@ -1198,6 +1248,7 @@ fn main() -> Result<()> {
                     continue;
                 }
                 host.refresh_agents()?;
+                host.update_team(false)?;
                 #[cfg(target_os = "linux")]
                 {
                     let mut changed = false;
@@ -1235,6 +1286,7 @@ fn main() -> Result<()> {
                     serde_json::json!({"error":{"code":"invalid_argument","message":error.to_string()}})
                 });
                 let _ = reply.send(answer);
+                host.update_team(false)?;
             }
             Event::CommandError(error) => host.out.json(&serde_json::json!({"error":error}))?,
             Event::Command(line) => {
