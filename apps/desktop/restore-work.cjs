@@ -10,13 +10,16 @@ const { updateWork, finishWork } = require('./transcript-work.cjs')
 const maxBytes = 2 * 1024 * 1024
 
 async function locate(session, env) {
-  const { sessionId: id, provider, cwd } = session
+  const { sessionId: id, provider, dirs } = session
   const home = env.HOME || require('node:os').homedir()
   if (provider === 'claude') {
     const root = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'projects')
-    const project = path.join(root, cwd.replace(/[^a-zA-Z0-9]/g, '-'))
-    if (!(await fs.lstat(project)).isDirectory()) return
-    return path.join(project, id + '.jsonl')
+    for (const dir of dirs) {
+      const project = path.join(root, dir.replace(/[^a-zA-Z0-9]/g, '-'))
+      const stat = await fs.lstat(project).catch(() => null)
+      if (stat?.isDirectory()) return path.join(project, id + '.jsonl')
+    }
+    return
   }
   const root = path.join(env.CODEX_HOME || path.join(home, '.codex'), 'sessions')
   // New Codex rollouts use UUIDv7 timestamps. Try local and UTC dates first.
@@ -62,9 +65,11 @@ function parse(line) {
     return null
   }
 }
-function sameDir(stored, expected) {
+function sameDir(stored, dirs) {
   return (
-    typeof stored === 'string' && path.isAbsolute(stored) && path.relative(stored, expected) === ''
+    typeof stored === 'string' &&
+    path.isAbsolute(stored) &&
+    dirs.some((dir) => path.relative(stored, dir) === '')
   )
 }
 async function readRecords(file, session) {
@@ -87,7 +92,7 @@ async function readRecords(file, session) {
       if (
         meta?.type !== 'session_meta' ||
         p?.id !== session.sessionId ||
-        !sameDir(p.cwd, session.cwd) ||
+        !sameDir(p.cwd, session.dirs) ||
         typeof p.source === 'object' ||
         p.thread_source === 'subagent' ||
         typeof p.thread_source === 'object'
@@ -187,7 +192,7 @@ function restoreClaude(lines, session, allowed) {
       r.isSidechain ||
       r.sessionId !== session.sessionId ||
       !uuid.test(r.uuid) ||
-      !sameDir(r.cwd, session.cwd)
+      !sameDir(r.cwd, session.dirs)
     )
       continue
     const content = r.message?.content
@@ -225,6 +230,9 @@ async function restoreWork(session, rows, env = process.env) {
     rows.filter((r) => r.own && !r.steered && uuid.test(r.checkpoint)).map((r) => r.checkpoint),
   )
   if (!allowed.size) return []
+  // CLIs record the resolved cwd, e.g. /private/var for /var on macOS.
+  const real = await fs.realpath(cwd).catch(() => cwd)
+  session = { ...session, dirs: [...new Set([cwd, real])] }
   const lines = await readRecords(await locate(session, env), session)
   const turns = (provider === 'codex' ? restoreCodex : restoreClaude)(lines, session, allowed)
   const chat = { messages: [] }

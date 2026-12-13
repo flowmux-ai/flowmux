@@ -129,6 +129,40 @@ test('Claude follows parent UUIDs and excludes sidechains, unanswered questions 
     assert.deepEqual(await read(), [])
   }
 })
+test('Claude finds a transcript recorded under the resolved cwd of a linked folder', async (t) => {
+  const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-work-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const real = path.join(fs.realpathSync(home), 'real')
+  const link = path.join(home, 'link')
+  fs.mkdirSync(real)
+  fs.symlinkSync(real, link, 'junction')
+  const sessionId = randomUUID(),
+    checkpoint = randomUUID(),
+    use = randomUUID()
+  const dir = path.join(home, '.claude', 'projects', real.replace(/[^a-zA-Z0-9]/g, '-'))
+  fs.mkdirSync(dir, { recursive: true })
+  const row = (uuid, parentUuid, part) => ({
+    uuid,
+    parentUuid,
+    cwd: real,
+    sessionId,
+    type: 'assistant',
+    message: { content: [part] },
+  })
+  const records = [
+    row(use, null, { type: 'tool_use', id: 'grep', name: 'Grep', input: { pattern: 'x' } }),
+    row(checkpoint, use, { type: 'text', text: 'done' }),
+  ]
+  fs.writeFileSync(
+    path.join(dir, sessionId + '.jsonl'),
+    records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+  )
+  const rows = [{ own: true, checkpoint }]
+  const [{ work }] = await restoreWork({ provider: 'claude', sessionId, cwd: link }, rows, {
+    HOME: home,
+  })
+  assert.equal(work.length, 1)
+})
 test('A late history response preserves the live turn and does not resurrect trimmed rows', () => {
   const chat = {
     messages: [
