@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-test-'))
+const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-test-')))
 const run = (env) =>
   spawnSync(require('electron'), ['.', '--integration-test'], {
     cwd: path.resolve(__dirname, '..'),

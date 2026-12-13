@@ -45,6 +45,21 @@ module.exports = async (win, paths, post, state, connection) => {
     el.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:r.x+r.width*.65,clientY:r.y+r.height*.55}))
   }`)
   await js("window.addEventListener('error',e=>console.error(e.error?.stack||e.message))")
+  if (process.env.FLOWMUX_TEST_IMPORT) {
+    await wait("document.querySelector('.transcript')?.innerText.includes('GTK response')")
+    await count('.question', 1)
+    assert.ok(state().spaces[0].team)
+    assert.equal(Object.keys(state().pids).length, 1)
+    await js(
+      '{const f=document.querySelector(".compose textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(f,"Later message");f.dispatchEvent(new Event("input",{bubbles:true}))}',
+    )
+    await click('Send')
+    await wait("document.querySelector('.transcript')?.innerText.includes('Later response')")
+    await count('.question', 2)
+    await count('.reply', 2)
+    console.log('GTK layout, native chat ID, visible transcript and resumed reply passed')
+    return
+  }
   await count('.xterm', 1)
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
   if (process.env.FLOWMUX_TEST_SIDE) {
