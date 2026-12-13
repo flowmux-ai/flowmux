@@ -455,14 +455,69 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await js(
     "const revisions=document.querySelector('select[aria-label=History]');revisions.selectedIndex=1;revisions.dispatchEvent(new Event('change',{bubbles:true}))",
   )
-  await wait("!!document.querySelector('.review-notes textarea')")
+  await wait("!!document.querySelector('.review .diff .add')?.children[1].textContent")
   await capture('review')
-  await js(`{
-   const comment=document.querySelector('.review-notes textarea')
-   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(comment,'review draft')
-   comment.dispatchEvent(new Event('input',{bubbles:true}))
-  }`)
-  await wait("!!document.querySelector('.review-notes button:enabled')")
+  const comment = async (text) => {
+    await wait("!!document.querySelector('.review-notes textarea')")
+    await js(`{
+     const comment=document.querySelector('.review-notes textarea')
+     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(comment,${JSON.stringify(text)})
+     comment.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await button('Add comment')
+  }
+  // A line comment anchors to the selected rows' old and new line numbers.
+  await js("document.querySelector('.review .diff .add').click()")
+  await js(
+    "document.querySelector('.review .diff').dispatchEvent(new KeyboardEvent('keydown',{key:'c',bubbles:true}))",
+  )
+  await comment('review draft')
+  await button('File comment')
+  await comment('whole file note')
+  await wait(
+    "document.querySelector('.review-head button[aria-expanded]')?.innerText==='Comments · 2'",
+  )
+  await button('Comments · 2')
+  const listed = await js("document.querySelector('.review-list').innerText")
+  assert.match(listed, /· new lines \d+–\d+\s+review draft/)
+  assert.match(listed, /· Whole file\s+whole file note/)
+  // Read the copy without touching the user's clipboard.
+  const { clipboard } = require('electron')
+  const write = clipboard.writeText
+  let feedback
+  clipboard.writeText = (text) => {
+    feedback = text
+  }
+  try {
+    await button('Send · 2')
+    await wait(
+      "document.querySelector('.review-notes [role=status]')?.innerText==='Feedback copied'",
+    )
+  } finally {
+    clipboard.writeText = write
+  }
+  assert.match(
+    feedback,
+    /^Code review feedback\nRepository: .+\nReview target: commit [0-9a-f]{40}/,
+  )
+  assert.match(
+    feedback,
+    /1\. .+ · new lines \d+–\d+\nFeedback:\nreview draft\nQuoted diff context:\n> \+/,
+  )
+  assert.match(feedback, /2\. .+ · Whole file\nFeedback:\nwhole file note\n$/)
+  await js(
+    "[...document.querySelectorAll('.review-list button')].find(b=>b.innerText==='Delete').click()",
+  )
+  await wait(
+    "document.querySelector('.review-head button[aria-expanded]')?.innerText==='Comments · 1'",
+  )
+  // Comments belong to their review scope.
+  await js(
+    "{const revisions=document.querySelector('select[aria-label=History]');revisions.selectedIndex=0;revisions.dispatchEvent(new Event('change',{bubbles:true}))}",
+  )
+  await wait(
+    "document.querySelector('.review-head button[aria-expanded]')?.innerText==='Comments · 0'",
+  )
   await click('Back to previous tab')
   await click('Worktrees')
   await wait(

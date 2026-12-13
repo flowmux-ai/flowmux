@@ -6,7 +6,7 @@ const { pathToFileURL } = require('node:url')
 protocol.registerSchemesAsPrivileged([
   { scheme: 'flowmux-doc', privileges: { standard: true, secure: true } },
 ])
-const { project, imageData } = require('./project.cjs')
+const { project, imageData, git } = require('./project.cjs')
 const { pruneFileJobs } = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
 const { savedBrowserUrl } = require('./profile.cjs')
@@ -555,7 +555,9 @@ app.whenReady().then(async () => {
   ipcMain.handle('desktop:review', async (e, id, commit) => {
     if (!trusted(e) || !tabs.has(id)) throw Error('Unknown surface')
     try {
-      return { diff: await project(paths.get(id), { op: 'review', commit }) }
+      const cwd = paths.get(id)
+      const root = (await git(cwd, 'rev-parse', '--show-toplevel')).trimEnd()
+      return { diff: await project(cwd, { op: 'review', commit }), root }
     } catch (err) {
       return { error: err.message }
     }

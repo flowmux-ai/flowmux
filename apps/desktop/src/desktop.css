@@ -17,6 +17,38 @@ dialog.alert .keep {
 .light .review {
   background: var(--side-bg);
 }
+.review .diff > div {
+  cursor: text;
+}
+.review .diff .selected {
+  outline: 1px solid var(--accent, #4a90d9);
+  outline-offset: -1px;
+}
+.review .diff .ln {
+  display: inline-block;
+  width: 4ch;
+  margin-right: 1ch;
+  text-align: right;
+  opacity: 0.55;
+  user-select: none;
+}
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 40%;
+  overflow: auto;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.review-list > div {
+  display: flex;
+  gap: 6px;
+}
+.review-list small {
+  display: block;
+  opacity: 0.7;
+}
 .work-area {
   display: flex;
   flex: 1;
