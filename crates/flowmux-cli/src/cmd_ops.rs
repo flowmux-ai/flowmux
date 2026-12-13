@@ -487,6 +487,7 @@ pub(crate) fn run_agent_op(op: &AgentOp, json: bool) -> anyhow::Result<()> {
         AgentOp::Open { .. }
         | AgentOp::Run(_)
         | AgentOp::Ls
+        | AgentOp::Handoff { .. }
         | AgentOp::Interrupt { .. }
         | AgentOp::StopHost { .. }
         | AgentOp::Terminate { .. } => {
