@@ -70,7 +70,8 @@ test(
       })
       await until(() => log.get(id)?.includes('FlowGreen'))
       assert.match(log.get(id), /TERM-xterm-256color\|truecolor\|!/)
-      assert.match(log.get(id), /\x1b\[(?:38;5;10|92)mFlowGreen/)
+      // ConPTY can set the next line's color before emitting the preceding CRLF.
+      assert.match(log.get(id), /\x1b\[(?:38;5;10|92)m(?:\r\n)?FlowGreen/)
     }
     host.send({ op: 'resize', id, cols: 97, rows: 25 })
     const echo =
