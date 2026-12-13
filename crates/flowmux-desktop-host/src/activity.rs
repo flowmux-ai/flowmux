@@ -32,6 +32,35 @@ fn processes() -> Vec<(u32, u32, String)> {
     }
     result
 }
+// Native Claude installations point "claude" at a version-number executable.
+// Only accept a numeric process name when the live image is in Claude's store.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn provider_name(pid: u32, name: String) -> String {
+    if !name.starts_with(|c: char| c.is_ascii_digit()) || !name.contains('.') {
+        return name;
+    }
+    #[cfg(target_os = "linux")]
+    let image = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    #[cfg(target_os = "macos")]
+    let image = {
+        use std::os::unix::ffi::OsStrExt;
+        let mut bytes = [0u8; 4096];
+        // SAFETY: proc_pidpath writes at most the supplied buffer length.
+        let n = unsafe {
+            libc::proc_pidpath(pid as i32, bytes.as_mut_ptr().cast(), bytes.len() as u32)
+        };
+        (n > 0).then(|| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[..n as usize])))
+    };
+    if image.as_ref().is_some_and(|p| {
+        p.file_name() == Some(name.as_ref())
+            && p.parent()
+                .is_some_and(|dir| dir.ends_with("claude/versions"))
+    }) {
+        return "claude".into();
+    }
+    name
+}
+
 #[cfg(target_os = "linux")]
 fn processes() -> Vec<(u32, u32, String)> {
     let mut result = vec![];
@@ -52,7 +81,7 @@ fn processes() -> Vec<(u32, u32, String)> {
             result.push((
                 pid,
                 parent,
-                left.split_once('(').map_or("", |x| x.1).to_lowercase(),
+                provider_name(pid, left.split_once('(').map_or("", |x| x.1).to_lowercase()),
             ));
         }
     }
@@ -104,7 +133,11 @@ fn processes() -> Vec<(u32, u32, String)> {
                 .take_while(|&&c| c != 0)
                 .map(|&c| (c as u8 as char).to_ascii_lowercase())
                 .collect();
-            Some((info.pbi_pid, info.pbi_ppid, name))
+            Some((
+                info.pbi_pid,
+                info.pbi_ppid,
+                provider_name(info.pbi_pid, name),
+            ))
         })
         .collect()
 }

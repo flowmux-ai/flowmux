@@ -154,6 +154,36 @@ function manager(home, env = {}) {
         })
     return checking
   }
-  return { scan, change, checkTeam }
+  async function setupHooks(agent) {
+    if (busy || !['Codex', 'Claude Code'].includes(agent)) throw Error('Unavailable hook target')
+    busy = true
+    try {
+      const codex = agent === 'Codex'
+      const dir = codex ? env.CODEX_HOME || path.join(home, '.codex') : roots.get(agent)
+      if (!path.isAbsolute(dir)) throw Error('Expected an absolute provider home')
+      await directories(dir, home)
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+      const target = env.CARGO_TARGET_DIR || path.resolve(__dirname, '../../target')
+      const windows = process.platform === 'win32'
+      const name = windows ? 'flowmuxctl.exe' : 'flowmuxctl'
+      const cli = path.join(__dirname, 'bin', 'cli', name)
+      let executable = cli
+      if (!windows && !(await inspect(cli))) {
+        const release = path.join(target, 'release', name)
+        executable = (await inspect(release)) ? release : path.join(target, 'debug', name)
+      }
+      if (!path.isAbsolute(executable)) throw Error('Expected an absolute CLI path')
+      return await require('./hook-setup.cjs').install(
+        codex ? 'codex' : 'claude',
+        dir,
+        home,
+        env,
+        executable,
+      )
+    } finally {
+      busy = false
+    }
+  }
+  return { scan, change, checkTeam, setupHooks }
 }
 module.exports = { manager, files }

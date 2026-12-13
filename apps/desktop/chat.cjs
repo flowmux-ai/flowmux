@@ -115,6 +115,8 @@ function chat(post, spawnChild = spawn) {
         stats: {
           context: turn.context,
           usage: turn.usage,
+          usageTotal: turn.usageTotal,
+          owner: turn.owner,
           elapsed: Math.floor((performance.now() - turn.start) / 1000),
         },
         turn: {
@@ -233,6 +235,12 @@ function chat(post, spawnChild = spawn) {
       start: performance.now(),
     }
     session.turn = turn
+    if (provider === 'claude' && settings.trackUsage)
+      require('./usage.cjs')
+        .claudeOwner()
+        .then((owner) => {
+          turn.owner = owner
+        })
     function emit(msg) {
       if (!msg || session.turn !== turn) return
       if (msg.steerReady !== undefined) {
@@ -244,6 +252,11 @@ function chat(post, spawnChild = spawn) {
         if (/^[\w-]{1,128}$/.test(msg.checkpoint)) turn.checkpoint = msg.checkpoint
         return
       }
+      if ('owner' in msg) {
+        turn.owner = msg.owner
+        return
+      }
+      if (msg.usageTotal) turn.usageTotal = msg.usageTotal
       if (msg.usage) turn.usage = msg.usage
       if (msg.context) turn.context = msg.context
       if (msg.sessionId) session.thread = msg.sessionId

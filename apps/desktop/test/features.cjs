@@ -280,6 +280,13 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   )
   await js("document.querySelector('[data-skill=flowmux-team]').scrollIntoView({block:'start'})")
   await capture('team-check')
+  await js(
+    "Array.from(document.querySelectorAll('[data-skill=flowmux-team] [data-agent=Codex] button')).find(b=>b.innerText==='Set up hooks').click()",
+  )
+  await wait(
+    "document.querySelector('[data-skill=flowmux-team] [data-agent=Codex] .team-check')?.innerText.includes('lifecycle entries found')",
+  )
+  assert.ok(fs.existsSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, '.codex', 'hooks.json')))
   assert.ok(!fs.existsSync(skillPath))
   await button('Update')
   await wait("document.querySelector('.opt-fields').innerText.includes('Desktop preview ')")
@@ -763,6 +770,10 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
       .readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'), 'utf8')
       .includes('local-only-test'),
   )
+  await click('AI usage')
+  await wait("document.querySelector('.account-usage')?.innerText.includes('claude')")
+  assert.match(await js("document.querySelector('.account-usage').innerText"), /codex/)
+  await cancel()
   await command({ op: 'close', id: await id() })
   await command({ op: 'activate', id: chat })
   await count('.tab', 3)

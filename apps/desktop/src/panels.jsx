@@ -90,9 +90,46 @@ function Directory({ path, ui, request, depth = 0 }) {
     </>
   )
 }
-export function People({ ui, usage = false }) {
+function AccountUsage() {
+  const [rows, setRows] = useState([])
+  useEffect(() => {
+    let live = true
+    const refresh = () =>
+      service({ op: 'accountUsage' })
+        .then((data) => {
+          if (live) setRows(data)
+        })
+        .catch(() => {})
+    refresh()
+    const timer = setInterval(refresh, 5000)
+    return () => {
+      live = false
+      clearInterval(timer)
+    }
+  }, [])
+  return (
+    rows.length > 0 && (
+      <div className="account-usage">
+        <strong>Desktop chat usage by account</strong>
+        {rows.map((row) => (
+          <div key={row.provider + row.account}>
+            {row.provider} · {row.account} · {(row.input + row.output).toLocaleString()} tokens
+            <small>
+              {row.input.toLocaleString()} in · {row.output.toLocaleString()} out ·{' '}
+              {row.missing && !row.cost
+                ? 'Cost unavailable'
+                : '$' + row.cost.toFixed(4) + (row.missing ? ' (partial)' : '')}
+            </small>
+          </div>
+        ))}
+      </div>
+    )
+  )
+}
+export function People({ ui, usage = false, accounts = false }) {
   return (
     <div className="people">
+      {accounts && <AccountUsage />}
       {ui.agents
         .filter((x) => !usage || thread(x.t.id)?.tokens)
         .map(({ agent, w, t }) => (

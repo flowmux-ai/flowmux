@@ -211,6 +211,18 @@ function profile(dir, test, screen) {
       dirtyDrafts()
     },
     sessions: read(file('sessions')),
+    accountUsage() {
+      return Object.values(read(file('account-usage'))).map(
+        ({ provider, account, input, output, cost, missing }) => ({
+          provider,
+          account,
+          input,
+          output,
+          cost,
+          missing,
+        }),
+      )
+    },
     detachChat(id) {
       for (const session of Object.values(this.sessions))
         if (session.surface === id) delete session.surface
@@ -229,6 +241,12 @@ function profile(dir, test, screen) {
     remember(session, turn, forkRows) {
       const previous = this.sessions[session.sessionId]
       session = { ...previous, ...session }
+      if (turn?.stats?.usageTotal) session.usageTotal = turn.stats.usageTotal
+      if (turn?.stats?.usage) {
+        const ledger = read(file('account-usage'))
+        if (require('./usage.cjs').record(ledger, session, turn))
+          save(file('account-usage'), ledger)
+      }
       if (turn || (session.parentId && !previous)) {
         // Keep just the visible exchange, only image IDs, never file paths or tool calls.
         const history = read(file('chat-history'))

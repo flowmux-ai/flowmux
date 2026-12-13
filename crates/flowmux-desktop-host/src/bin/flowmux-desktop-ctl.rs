@@ -35,7 +35,7 @@ enum Action {
         agent: String,
         event: String,
         #[arg(long, env = "FLOWMUX_SURFACE_ID")]
-        surface: String,
+        surface: Option<String>,
         #[arg(long, env = "FLOWMUX_PANE_ID")]
         pane: Option<String>,
     },
@@ -146,7 +146,12 @@ fn request(action: Action) -> Result<Value> {
             event,
             surface,
             pane,
-        } => cli_hooks::request(&agent, &event, surface, pane)?,
+        } => cli_hooks::request(
+            &agent,
+            &event,
+            surface.context("Missing hook surface")?,
+            pane,
+        )?,
         Ping => json!({"verb":"ping"}),
         Tree => json!({"verb":"workspace_tree"}),
         ReadScreen { pane } => json!({"verb":"pane_read_screen","pane":key(&pane)}),

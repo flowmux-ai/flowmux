@@ -257,6 +257,24 @@ function SystemSettings({ section }) {
     }
   }
   const scan = () => query('skills', setSkills)
+  async function setupHooks(agent) {
+    check(true)
+    fail('')
+    setNotice('')
+    try {
+      const backup = await window.flowmux.service({ op: 'setupHooks', agent })
+      setNotice(
+        agent +
+          ' hooks configured. Restart that CLI and review its hook permissions.' +
+          (backup ? ' Backup: ' + backup : ''),
+      )
+      setTeam(await window.flowmux.service({ op: 'checkTeam' }))
+    } catch (e) {
+      fail(e.message)
+    } finally {
+      check(false)
+    }
+  }
   async function manage(name, agent, action) {
     check(true)
     fail('')
@@ -330,6 +348,16 @@ function SystemSettings({ section }) {
                   >
                     {status}
                   </button>
+                  {name === 'flowmux-team' && ['Codex', 'Claude Code'].includes(agent) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setupHooks(agent)}
+                      title="Update this provider’s user hook settings and back up the existing file"
+                    >
+                      Set up hooks
+                    </button>
+                  )}
                   {installed && (
                     <button
                       type="button"
@@ -341,6 +369,16 @@ function SystemSettings({ section }) {
                   )}
                 </div>
               ))}
+              {name === 'flowmux-team' && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  title="Read enabled and trusted events from Codex app-server for the launch folder"
+                  onClick={() => query('verifyCodexHooks', setNotice)}
+                >
+                  Verify Codex hooks
+                </button>
+              )}
               {name === 'flowmux-team' && (
                 <button
                   type="button"

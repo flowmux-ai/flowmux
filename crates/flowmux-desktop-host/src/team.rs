@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Team assignments live with the PTYs, never in a restored layout. A normal
+//! Only live PTYs receive assignments. Restored tasks need review. A normal
 //! shell, including one with an agent running inside it, is not a recipient.
 use super::*;
+use anyhow::Context;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -11,9 +12,10 @@ pub struct Assignment {
     prompt: String,
 }
 
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
 enum State {
+    Recovered,
     Queued,
     Pasting,
     Sent,
@@ -33,17 +35,27 @@ impl State {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 struct Task {
     key: Uuid,
     source: SurfaceId,
     workspace: WorkspaceId,
     target: SurfaceId,
     agent: String,
+    #[serde(skip)]
     epoch: u64,
     prompt: String,
     state: State,
+    #[serde(skip, default = "Instant::now")]
     since: Instant,
+    #[serde(skip)]
     baseline: u64,
+}
+
+impl Task {
+    fn pending(&self) -> bool {
+        self.state.active() || matches!(self.state, State::Recovered | State::Unconfirmed)
+    }
 }
 
 #[derive(Default)]
@@ -52,9 +64,92 @@ pub struct Team {
     editing: HashSet<SurfaceId>,
     jobs: Vec<Task>,
     last: Value,
+    file: Option<PathBuf>,
+    saved: Vec<u8>,
     pub check_pending: bool,
 }
 impl Team {
+    pub fn load(&mut self, path: PathBuf, layout: &Layout) -> Result<()> {
+        use std::fs;
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.file = Some(path);
+                return Ok(());
+            }
+            result => ensure!(result?.is_file(), "Expected a regular Team queue"),
+        }
+        let mut bytes = vec![];
+        File::open(&path)?
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= 1024 * 1024, "Team queue too large");
+        let mut jobs: Vec<Task> = serde_json::from_slice(&bytes)?;
+        ensure!(jobs.len() <= 96, "Too many recovered tasks");
+        for job in &mut jobs {
+            check_prompt(&job.prompt)?;
+            ensure!(
+                matches!(job.agent.as_str(), "codex" | "claude"),
+                "Invalid recipient"
+            );
+            // A fresh host cannot prove ownership of the old PTY. Never
+            // synthesize input from disk, even if surface IDs were restored.
+            job.state = match job.state {
+                State::Queued | State::Recovered => State::Recovered,
+                _ => State::Unconfirmed,
+            };
+        }
+        let status = if jobs.iter().any(|j| layout.locate(j.source).is_err()) {
+            let backup =
+                path.with_file_name(format!("team-queue.unrestored-{}.json", Uuid::new_v4()));
+            fs::copy(&path, &backup)?;
+            Err(anyhow!(
+                "Missing chat. Original queue saved at {}",
+                backup.display()
+            ))
+        } else {
+            Ok(())
+        };
+        self.file = Some(path);
+        self.jobs = jobs;
+        self.saved = bytes;
+        status
+    }
+
+    fn save(&mut self) -> Result<()> {
+        use std::fs;
+
+        let pending: Vec<_> = self.jobs.iter().filter(|j| j.pending()).collect();
+        let bytes = serde_json::to_vec(&pending)?;
+        if bytes == self.saved || (pending.is_empty() && self.saved.is_empty()) {
+            return Ok(());
+        }
+        let path = self
+            .file
+            .as_ref()
+            .context("Team queue unavailable. Check team-queue.json and restart the host")?;
+        let tmp = path.with_extension(Uuid::new_v4().to_string());
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        let result = (|| -> io::Result<()> {
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result?;
+        self.saved = bytes;
+        Ok(())
+    }
+
     pub fn register(&mut self, id: SurfaceId, agent: String) {
         self.agents.insert(id, agent);
     }
@@ -87,8 +182,14 @@ impl Team {
         let job = self
             .jobs
             .iter_mut()
-            .find(|j| j.key == key && j.state == State::Queued)
-            .ok_or_else(|| anyhow!("Only queued assignments can be cancelled"))?;
+            .find(|j| {
+                j.key == key
+                    && matches!(
+                        j.state,
+                        State::Queued | State::Recovered | State::Unconfirmed
+                    )
+            })
+            .ok_or_else(|| anyhow!("This assignment is no longer pending review or queued"))?;
         job.state = State::Cancelled;
         Ok(())
     }
@@ -124,7 +225,7 @@ impl Host {
                     .is_some_and(|t| matches!(t.kind, flowmux_core::SurfaceKind::Chat { .. })),
             "Assign from a Team chat"
         );
-        let active = self.team.jobs.iter().filter(|j| j.state.active()).count();
+        let active = self.team.jobs.iter().filter(|j| j.pending()).count();
         ensure!(
             !tasks.is_empty() && tasks.len() <= 16 && active + tasks.len() <= 64,
             "Team queue is full or batch too large"
@@ -166,14 +267,14 @@ impl Host {
                 baseline: 0,
             });
         }
+        let before = self.team.jobs.len();
         self.team.jobs.extend(batch);
+        if let Err(error) = self.team.save() {
+            self.team.jobs.truncate(before);
+            return Err(anyhow!("Cannot save Team queue: {error}"));
+        }
         while self.team.jobs.len() > 96 {
-            let i = self
-                .team
-                .jobs
-                .iter()
-                .position(|j| !j.state.active())
-                .unwrap();
+            let i = self.team.jobs.iter().position(|j| !j.pending()).unwrap();
             self.team.jobs.remove(i);
         }
         Ok(json!(true))
@@ -190,6 +291,10 @@ impl Host {
         self.team
             .editing
             .retain(|id| self.team.agents.contains_key(id));
+        self.team
+            .jobs
+            .retain(|j| self.state.spaces.iter().any(|w| w.find(j.source).is_some()));
+        let mut writes = vec![];
         let mut occupied = HashSet::new();
         let mut live = None;
         let mut check = false;
@@ -279,19 +384,10 @@ impl Host {
                             continue;
                         }
                     }
-                    // Never release a renderer credit for host-originated input.
-                    if data.is_empty()
-                        || term
-                            .input
-                            .try_send(InputChunk {
-                                bytes: data,
-                                receipt: None,
-                                team: true,
-                            })
-                            .is_err()
-                    {
+                    if data.is_empty() {
                         job.state = if paste { Cancelled } else { Unconfirmed };
                     } else {
+                        writes.push((job.key, id, data));
                         job.since = Instant::now();
                         job.state = if paste { Pasting } else { Sent };
                         check |= paste;
@@ -305,6 +401,28 @@ impl Host {
             if job.state == Unconfirmed {
                 self.team.editing.insert(id);
             }
+        }
+        // Record the dispatch intent before any bytes can reach a PTY.
+        let saved = self.team.save();
+        for (key, id, bytes) in writes {
+            if saved.is_err()
+                || self.sessions[&id]
+                    .input
+                    .try_send(InputChunk {
+                        bytes,
+                        receipt: None,
+                        team: true,
+                    })
+                    .is_err()
+            {
+                let job = self.team.jobs.iter_mut().find(|j| j.key == key).unwrap();
+                job.state = Unconfirmed;
+                self.team.editing.insert(id);
+            }
+        }
+        if let Err(e) = saved {
+            self.out
+                .json(&json!({"error":format!("Cannot save Team queue: {e}")}))?;
         }
         if check && !self.team.check_pending {
             self.team.check_pending = true;
@@ -357,6 +475,17 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_queue_is_never_overwritten() {
+        let path = std::env::temp_dir().join(format!("flowmux-{}.json", Uuid::new_v4()));
+        std::fs::write(&path, b"[").unwrap();
+        let mut team = Team::default();
+        assert!(team.load(path.clone(), &Layout::default()).is_err());
+        assert!(team.file.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"[");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn plain_text_cannot_submit_or_end_a_paste() {
