@@ -5,6 +5,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
 const { once, EventEmitter } = require('node:events')
+const { setTimeout: delay } = require('node:timers/promises')
 const { sshHistory } = require('../ssh-history.cjs')
 const { ports } = require('../ssh-ports.cjs')
 const { savedBrowserUrl } = require('../profile.cjs')
@@ -145,3 +146,117 @@ test('A disconnected launch cannot publish or persist a late response', async (t
   assert.ok(stopped)
   assert.deepEqual(await fs.readdir(dir), [])
 })
+
+test(
+  'A port forward reuses the SSH tab login after new logins stop working',
+  {
+    skip: process.platform === 'win32' || !require('node:fs').existsSync('/usr/sbin/sshd'),
+  },
+  async (t) => {
+    const { execFileSync, spawn } = require('node:child_process')
+    const { randomUUID } = require('node:crypto')
+    const net = require('node:net')
+    const http = require('node:http')
+    const { start } = require('../ssh-ports.cjs')
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-mux-'))
+    const free = async () => {
+      const server = net.createServer().listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const { port } = server.address()
+      server.close()
+      return port
+    }
+    const reachable = (port) =>
+      new Promise((resolve) => {
+        const socket = net.connect(port, '127.0.0.1', () => resolve(!!socket.destroy()))
+        socket.on('error', () => resolve(false))
+      })
+    const file = (name) => path.join(dir, name)
+    for (const name of ['host', 'client'])
+      execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', file(name)])
+    await fs.copyFile(file('client.pub'), file('keys'))
+    // macOS sshd cannot start an audit session in inetd mode without root, and
+    // Linux sshd needs its root-owned runtime directory to listen.
+    const listen = process.platform === 'darwin' ? await free() : null
+    await fs.writeFile(
+      file('server'),
+      [
+        ...(listen ? ['Port ' + listen, 'ListenAddress 127.0.0.1'] : []),
+        'HostKey ' + file('host'),
+        'AuthorizedKeysFile ' + file('keys'),
+        'AuthenticationMethods publickey',
+        'UsePAM no',
+        'StrictModes no',
+        '',
+      ].join('\n'),
+    )
+    const host = (await fs.readFile(file('host.pub'), 'utf8')).split(' ').slice(0, 2).join(' ')
+    await fs.writeFile(
+      file('known'),
+      (listen ? '[127.0.0.1]:' + listen : 'shared') + ' ' + host + '\n',
+    )
+    await fs.writeFile(
+      file('config'),
+      [
+        'Host shared',
+        '  User ' + os.userInfo().username,
+        '  IdentityFile ' + file('client'),
+        '  IdentitiesOnly yes',
+        '  IdentityAgent none',
+        '  UserKnownHostsFile ' + file('known'),
+        '  GlobalKnownHostsFile /dev/null',
+        ...(listen
+          ? ['  HostName 127.0.0.1', '  Port ' + listen]
+          : ["  ProxyCommand /usr/sbin/sshd -i -e -f '" + file('server') + "'"]),
+        '',
+      ].join('\n'),
+    )
+    const sshd =
+      listen && spawn('/usr/sbin/sshd', ['-D', '-e', '-f', file('server')], { stdio: 'ignore' })
+    const page = http.createServer((_, res) => res.end('shared')).listen(0, '127.0.0.1')
+    await once(page, 'listening')
+    t.after(async () => {
+      if (sshd) sshd.kill()
+      page.close()
+      await fs.rm(dir, { recursive: true, force: true })
+    })
+    for (let i = 0; listen && i < 50 && !(await reachable(listen)); i++) await delay(100)
+    // The host creates this private directory for SSH tabs.
+    const control = '/tmp/flowmux-ssh-' + process.getuid()
+    await fs.mkdir(control, { mode: 0o700 }).catch(() => {})
+    const workspace = randomUUID()
+    const socket = path.join(control, workspace.slice(0, 13))
+    // A tab logs in as the master, then its own session ends.
+    const ssh = ['-F', file('config'), '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes']
+    execFileSync('/usr/bin/ssh', [
+      ...ssh,
+      ...['-o', 'ControlMaster=auto', '-o', 'ControlPath=' + socket, '-o', 'ControlPersist=60'],
+      'shared',
+      'true',
+    ])
+    t.after(() =>
+      execFileSync('/usr/bin/ssh', ['-S', socket, '-O', 'exit', 'x'], { stdio: 'ignore' }),
+    )
+    await fs.writeFile(file('keys'), '')
+    assert.throws(() =>
+      execFileSync('/usr/bin/ssh', [...ssh, 'shared', 'true'], { stdio: 'ignore' }),
+    )
+    const target = { host: 'shared', config_file: file('config') }
+    const spec = { remote_port: page.address().port }
+    const local = await free()
+    const job = start(target, spec, local, () => {}, workspace)
+    await job.ready
+    const body = await new Promise((resolve, reject) =>
+      http
+        .get('http://127.0.0.1:' + local, (res) => res.on('data', (d) => resolve(String(d))))
+        .on('error', reject),
+    )
+    assert.equal(body, 'shared')
+    job.stop()
+    for (let i = 0; i < 50 && (await reachable(local)); i++) await delay(100)
+    assert.equal(await reachable(local), false)
+    // Another workspace never borrows this login.
+    const other = start(target, spec, await free(), () => {}, randomUUID())
+    await assert.rejects(other.ready)
+  },
+)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { spawn } = require('node:child_process')
+const fs = require('node:fs')
 const { randomUUID } = require('node:crypto')
 const net = require('node:net')
 const path = require('node:path')
@@ -26,10 +27,25 @@ function available(port) {
   })
 }
 
+// The SSH workspace's tabs share one OpenSSH login through this socket. The
+// host creates its private directory. Windows OpenSSH has no multiplexing.
+function shared(workspace) {
+  if (process.platform === 'win32' || typeof workspace !== 'string') return null
+  const dir = '/tmp/flowmux-ssh-' + process.getuid()
+  try {
+    const stat = fs.lstatSync(dir)
+    if (!stat.isDirectory() || stat.uid !== process.getuid() || stat.mode & 0o077) return null
+  } catch {
+    return null
+  }
+  return path.join(dir, workspace.slice(0, 13))
+}
+
 // Use one client per forward, never one per HTTP request. The remote command
 // acknowledges login only after OpenSSH has acquired the local listener.
 // End of stdin also releases the client when the desktop exits unexpectedly.
-function start(target, spec, port, ended) {
+function start(target, spec, port, ended, workspace) {
+  const control = shared(workspace)
   const exe =
     process.platform === 'win32'
       ? path.join(process.env.SystemRoot, 'System32', 'OpenSSH', 'ssh.exe')
@@ -40,7 +56,8 @@ function start(target, spec, port, ended) {
     'StrictHostKeyChecking=yes',
     'ExitOnForwardFailure=yes',
     'ClearAllForwardings=no',
-    'ControlPath=none',
+    // Without a live master socket OpenSSH falls back to its own login.
+    ...(control ? ['ControlMaster=no', 'ControlPath=' + control] : ['ControlPath=none']),
     'ForwardAgent=no',
     'ForwardX11=no',
     'PermitLocalCommand=no',
@@ -53,9 +70,10 @@ function start(target, spec, port, ended) {
   if (target.port) args.push('-p', String(target.port))
   if (target.identity_file) args.push('-i', target.identity_file)
   if (target.config_file) args.push('-F', target.config_file)
+  const forward = loopback + ':' + port + ':' + loopback + ':' + spec.remote_port
   args.push(
     '-L',
-    loopback + ':' + port + ':' + loopback + ':' + spec.remote_port,
+    forward,
     '--',
     target.host.replace(/\[([^\]]+)\]$/, '$1'),
     "printf 'FlowmuxForwardReady\\n'; exec cat >/dev/null",
@@ -69,6 +87,11 @@ function start(target, spec, port, ended) {
   function stop() {
     child.stdin.end()
     if (child.exitCode == null && !child.killed) child.kill()
+    // A forward requested through the master outlives its client.
+    if (control)
+      spawn(exe, ['-F', '/dev/null', '-S', control, '-O', 'cancel', '-L', forward, '--', 'x'], {
+        stdio: 'ignore',
+      }).on('error', () => {})
   }
   const ready = new Promise((resolve, reject) => {
     let tail = ''
@@ -123,14 +146,20 @@ function ports(dir, retire, alert, resumed = () => {}, launch = start) {
     const local = await available(spec.local_port)
     if (restoring && !list(w).includes(spec)) return false
     if (connected.get(w) !== session || running.has(spec.id)) throw Error('Connection changed')
-    const job = launch(session.target, spec, local, () => {
-      if (running.get(spec.id) !== job) return
-      running.delete(spec.id)
-      if (job.port) {
-        retire(spec.id, w)
-        alert('SSH forwarding stopped for remote port ' + spec.remote_port)
-      }
-    })
+    const job = launch(
+      session.target,
+      spec,
+      local,
+      () => {
+        if (running.get(spec.id) !== job) return
+        running.delete(spec.id)
+        if (job.port) {
+          retire(spec.id, w)
+          alert('SSH forwarding stopped for remote port ' + spec.remote_port)
+        }
+      },
+      w,
+    )
     job.workspace = w
     running.set(spec.id, job)
     try {
@@ -231,4 +260,4 @@ function ports(dir, retire, alert, resumed = () => {}, launch = start) {
   }
   return { update, request, resolve, close }
 }
-module.exports = { ports, contains }
+module.exports = { ports, contains, start }
