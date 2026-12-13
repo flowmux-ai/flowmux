@@ -2,7 +2,7 @@
 import React, { useState } from 'react'
 import { autoFocusColor, focusColor, focusOpacity, palette, themes, zoomSteps } from './themes'
 import { zoomChoices } from '../display.cjs'
-import { parse, parseList, format, label, fromEvent } from '../accelerators.cjs'
+import { parse, parseList, format, label, fromEvent, reservedBy } from '../accelerators.cjs'
 import { Icon } from './icons'
 import { FontPicker } from './font-picker'
 const mac = window.flowmux.platform === 'darwin'
@@ -93,6 +93,13 @@ function EditShortcut({ row, options, save, close }) {
   const [value, setValue] = useState(() => binding(row, options).join(', '))
   const [error, fail] = useState('')
   const [recording, record] = useState(false)
+  const taken = value
+    .split(',')
+    .map((x) => parse(x.trim()))
+    .filter(Boolean)
+    .map((x) => [x, reservedBy(x, window.flowmux.platform)])
+    .filter(([, reason]) => reason)
+    .map(([x, reason]) => label(x, mac) + ' ' + reason)
   function edit(text) {
     setValue(text)
     fail('')
@@ -142,6 +149,11 @@ function EditShortcut({ row, options, save, close }) {
       {error && (
         <p role="alert" className="warning">
           {error}
+        </p>
+      )}
+      {taken.length > 0 && (
+        <p role="status" className="warning">
+          {taken.join('. ') + '. Flowmux may never receive it.'}
         </p>
       )}
       <div className="row option-buttons">
