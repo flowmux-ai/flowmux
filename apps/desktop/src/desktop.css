@@ -116,17 +116,17 @@ dialog.alert .keep {
 .file-row svg {
   flex: none;
 }
-.file-row svg.folder {
+.file-row svg.icon-folder {
   color: #d3ba8f;
 }
-.file-row svg.down {
+.file-row svg.icon-down {
   width: 14px;
   height: 12px;
 }
-.file-row:not([aria-expanded]) svg.down {
+.file-row:not([aria-expanded]) svg.icon-down {
   visibility: hidden;
 }
-.file-row[aria-expanded='false'] svg.down {
+.file-row[aria-expanded='false'] svg.icon-down {
   transform: rotate(-90deg);
 }
 .tree-path,
@@ -652,11 +652,11 @@ dialog.bookmarks > button {
 }
 .chat-message.question > .tool[aria-label='Fork from here'] {
   right: calc(100% + 32px);
-  width: 26px;
+  width: 24px;
+  height: 24px;
   padding: 4px;
   visibility: visible;
   color: var(--dim);
-  top: 3px;
 }
 .chat-message:hover > .tool,
 .chat-message:focus-within > .tool {
@@ -943,7 +943,7 @@ dialog.bookmarks > button {
 .queued.row .tool {
   flex: none;
 }
-.chat-controls svg.stop {
+.chat-controls svg.icon-stop {
   fill: currentColor;
 }
 .chat-controls {

@@ -70,7 +70,8 @@ Object.assign(icons, {
 
 export function Icon({ name }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" className={name}>
+    // Prefixed so layout rules for elements such as .split or .bell never match an icon.
+    <svg aria-hidden="true" viewBox="0 0 24 24" className={'icon-' + name}>
       <path d={icons[name]} />
     </svg>
   )
