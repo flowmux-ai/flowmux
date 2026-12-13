@@ -100,6 +100,15 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     assert.equal(await cmd('wait', p, '--ready-state', 'complete'), 'true')
     assert.equal(await cmd('wait', p, '--selector', '#missing', '--timeout-ms', '120'), 'false')
     assert.equal(await cmd('title', p), 'Project A')
+    // Scripts share the page's own world, as in the original browser.
+    assert.equal(await cmd('eval', p, 'window.probe = document.title + 1'), 'Project A1')
+    assert.equal(await cmd('eval', p, 'window.probe'), 'Project A1')
+    const later = 'await new Promise((r) => setTimeout(r, 20)); return [probe, 2]'
+    assert.equal(await cmd('eval-async', p, later), 'Project A1,2')
+    await assert.rejects(
+      cmd('eval-async', p, 'await new Promise(() => {})', '--timeout-ms', '100'),
+      /timed out/,
+    )
     await count('.tab.is-active [role=tab][title="Project A"]', 1)
     if (windows)
       await assert.rejects(
