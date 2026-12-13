@@ -919,47 +919,102 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
       .readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'), 'utf8')
       .includes('local-only-test'),
   )
-  // Plan limits read only these fixtures: no keychain, login or network.
+  // Provider usage reads only these fixtures: no keychain, login or network.
   const plans = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'plan-limits')
-  fs.mkdirSync(plans, { recursive: true })
-  fs.writeFileSync(
-    path.join(plans, '.credentials.json'),
-    JSON.stringify({ claudeAiOauth: { accessToken: 'fixture' } }),
-  )
+  const put = (name, text, mode) => {
+    fs.mkdirSync(path.dirname(path.join(plans, name)), { recursive: true })
+    fs.writeFileSync(path.join(plans, name), text, mode && { mode })
+  }
+  put('.credentials.json', JSON.stringify({ claudeAiOauth: { accessToken: 'fixture' } }))
   const later = Math.floor(Date.now() / 1000) + 3 * 3600 + 600
-  fs.writeFileSync(
-    path.join(plans, 'claude-usage.json'),
+  const now = new Date().toISOString()
+  const day = new Date().toLocaleDateString('sv')
+  put(
+    'claude-usage.json',
     JSON.stringify({ five_hour: { utilization: 12.4, resets_at: later }, seven_day: null }),
   )
-  fs.writeFileSync(
-    path.join(plans, 'codex.js'),
+  // Repeated message IDs count once; other days and other entries do not count.
+  const assistant = (id, timestamp, input) =>
+    JSON.stringify({
+      type: 'assistant',
+      timestamp,
+      message: {
+        id,
+        usage: { input_tokens: input, output_tokens: 100, cache_read_input_tokens: 50 },
+      },
+    })
+  put(
+    'projects/sample/session.jsonl',
+    [
+      assistant('m1', now, 1000),
+      assistant('m1', now, 1000),
+      assistant('m2', now, 350),
+      assistant('m3', '2000-01-01T00:00:00Z', 9999),
+      JSON.stringify({ type: 'user', timestamp: now }),
+    ].join('\n'),
+  )
+  put(
+    'tmp/project/chats/session-1.jsonl',
+    [
+      JSON.stringify({ $set: { messages: [] } }),
+      JSON.stringify({
+        id: 'g1',
+        type: 'gemini',
+        timestamp: now,
+        model: 'gemini-pro',
+        tokens: { total: 700 },
+      }),
+      // The latest message is appended again as it grows.
+      JSON.stringify({
+        id: 'g1',
+        type: 'gemini',
+        timestamp: now,
+        model: 'gemini-pro',
+        tokens: { total: 900 },
+      }),
+    ].join('\n'),
+  )
+  put(
+    'codex.js',
     'require("readline").createInterface({input:process.stdin}).on("line",l=>{const q=JSON.parse(l);if(q.id===1)console.log(JSON.stringify({id:1,result:{rateLimits:{primary:{usedPercent:40,windowDurationMins:300,resetsAt:' +
       later +
-      '},secondary:{usedPercent:7,windowDurationMins:10080}}}}))})',
+      '},secondary:{usedPercent:7,windowDurationMins:10080}}}}));if(q.id===2)console.log(JSON.stringify({id:2,result:{summary:{lifetimeTokens:2500000},dailyUsageBuckets:[{startDate:"' +
+      day +
+      '",tokens:1250}]}}))})',
   )
+  put(
+    'agy.js',
+    'console.log(process.argv.includes("--version")?"agy 1.2.0":JSON.stringify({status:"SUCCESS",command:{name:"usage",data:{groups:[{name:"Gemini Models",buckets:[{id:"g-weekly",window:"weekly",remaining_fraction:0.25}]}]}}}))',
+  )
+  put('.gemini/antigravity-cli/antigravity-oauth-token', 'fixture')
   // The fixture runs on this Electron binary in Node mode.
-  if (process.platform === 'win32')
-    fs.writeFileSync(
-      path.join(plans, 'codex.cmd'),
-      '@set ELECTRON_RUN_AS_NODE=1\r\n@"' + process.execPath + '" "%~dp0codex.js" %*\r\n',
-    )
-  else
-    fs.writeFileSync(
-      path.join(plans, 'codex'),
-      '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ' +
-        JSON.stringify(process.execPath) +
-        ' "${0%/*}/codex.js"\n',
-      { mode: 0o755 },
-    )
+  for (const name of ['codex', 'agy'])
+    if (process.platform === 'win32')
+      put(
+        name + '.cmd',
+        '@set ELECTRON_RUN_AS_NODE=1\r\n@"' + process.execPath + '" "%~dp0' + name + '.js" %*\r\n',
+      )
+    else
+      put(
+        name,
+        '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ' +
+          JSON.stringify(process.execPath) +
+          ' "${0%/*}/' +
+          name +
+          '.js" "$@"\n',
+        0o755,
+      )
   process.env.FLOWMUX_TEST_PLAN_LIMITS = plans
   await click('AI usage')
   await wait("document.querySelector('.account-usage')?.innerText.includes('claude')")
   assert.match(await js("document.querySelector('.account-usage').innerText"), /codex/)
   await wait("document.querySelector('.plan-limits')?.innerText.includes('Weekly · 7% used')")
-  assert.match(
-    await js("document.querySelector('.plan-limits').innerText"),
-    /Claude\s+5 hours · 12% used · 3h \d\dm[\s\S]*Codex\s+5 hours · 40% used · 3h \d\dm/,
-  )
+  const usage = await js("document.querySelector('.plan-limits').innerText")
+  assert.match(usage, /Claude\s+Today 1\.6K tokens\s+5 hours · 12% used · 3h \d\dm/)
+  assert.match(usage, /Codex\s+Today 1\.3K tokens · Lifetime 2\.5M\s+5 hours · 40% used · 3h \d\dm/)
+  assert.match(usage, /Gemini CLI\s+Today 900 tokens\s+gemini-pro · 900/)
+  if (process.platform !== 'win32')
+    assert.match(usage, /Antigravity\s+Weekly · Gemini Models · 75% used/)
   await cancel()
   await command({ op: 'close', id: await id() })
   await command({ op: 'activate', id: chat })
