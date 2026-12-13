@@ -16,6 +16,8 @@ use clap::{Parser, Subcommand};
 mod cli_batch;
 #[path = "../cli_browser.rs"]
 mod cli_browser;
+#[path = "../cli_record.rs"]
+mod cli_record;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -180,7 +182,7 @@ fn key(input: &str) -> &str {
 }
 fn request(action: Action) -> Result<Value> {
     use Action::*;
-    let mut q = match action {
+    let q = match action {
         Hooks {
             agent,
             event,
@@ -283,6 +285,9 @@ fn request(action: Action) -> Result<Value> {
             receipt,
         } => action.packet(surface.as_deref(), task, receipt)?,
     };
+    packet(q)
+}
+fn packet(mut q: Value) -> Result<Value> {
     #[cfg(windows)]
     if std::env::var_os("FLOWMUX_CLI_TOKEN").is_some()
         || matches!(
@@ -347,9 +352,41 @@ fn main() -> Result<()> {
     }
     let compact = matches!(&args.command,Action::Browser{action,..} if action.compact());
     let agents = matches!(&args.command, Action::Agents);
-    let mut result = match cli_batch::try_run(&args.command)? {
-        Some(batch) => json!({"browser_result":{"value":batch.to_string()}}),
-        None => exchange(request(args.command)?)?,
+    let recorded = match &args.command {
+        Action::Browser {
+            action,
+            surface,
+            task,
+            receipt,
+        } => match action.as_ref() {
+            cli_browser::Op::Record {
+                pane,
+                path,
+                seconds,
+                fps,
+            } => {
+                ensure!(
+                    task.is_none() && !receipt.enabled,
+                    "record does not accept --task or --receipt; it returns its own capture result"
+                );
+                Some(cli_record::record(
+                    key(pane),
+                    surface.as_deref().map(key),
+                    path,
+                    *seconds,
+                    *fps,
+                )?)
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut result = match recorded {
+        Some(value) => json!({"browser_result":{"value":value.to_string()}}),
+        None => match cli_batch::try_run(&args.command)? {
+            Some(batch) => json!({"browser_result":{"value":batch.to_string()}}),
+            None => exchange(request(args.command)?)?,
+        },
     };
     if let Some(error) = result["error"]["message"].as_str() {
         anyhow::bail!("{error}")
