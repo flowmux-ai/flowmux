@@ -844,7 +844,7 @@ dialog.bookmarks > button {
   color: var(--dim);
 }
 .suggest-hint {
-  max-width: min(36ch, 35%);
+  max-width: 36ch;
 }
 .suggest-description {
   flex: 1;
