@@ -52,7 +52,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2
+          sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
           cargo build --locked -p flowmux-desktop-host -p flowmux-cli
           echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
           echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
