@@ -110,12 +110,23 @@ function Desktop() {
   noticesRef.current = notices
   const layoutRef = useRef(layout)
   layoutRef.current = layout
+  // Like the GTK app, showing a tab acknowledges the notifications it raised.
+  const focused = layout?.spaces.find((w) => w.id === layout.current)
+  const shown = focused && leaves(focused.root).find((p) => p.id === focused.focus)?.content.active
+  useEffect(() => {
+    if (shown)
+      setNotices((old) =>
+        old.some((n) => !n.read && n.id === shown)
+          ? old.map((n) => (n.id === shown ? { ...n, read: true } : n))
+          : old,
+      )
+  }, [shown])
   const [error, setError] = useState('')
   useEffect(() => {
     let history = {}
     let sequence = 0
     const sources = new Map()
-    onNotice((id, message) => {
+    onNotice((id, message, detail) => {
       const source = sources.get(id)
       if (!source) return
       send({ op: 'notify', id, message })
@@ -128,6 +139,7 @@ function Desktop() {
         uid: ++sequence,
         nid: crypto.randomUUID(),
         read: false,
+        detail,
       }
       setNotices((old) => [notice, ...old].slice(0, 50))
     })
@@ -146,13 +158,13 @@ function Desktop() {
               .reverse()
               .map((n) => ({
                 id: n.nid,
-                title: n.message,
-                body: '',
-                level: 'info',
+                title: n.detail?.title ?? n.message,
+                body: n.detail?.body ?? '',
+                level: n.detail?.level ?? 'info',
                 created_at: new Date(n.time).toISOString(),
                 read: n.read,
-                pane: null,
-                surface: n.id,
+                pane: n.detail?.pane ?? null,
+                surface: n.detail ? n.detail.surface : n.id,
                 workspace: n.workspace ?? null,
               })),
             unread_count: unread.length,
@@ -170,10 +182,13 @@ function Desktop() {
         return verb === 'notification_jump_to_unread'
           ? state(false)
           : reply({ error: { code: 'not_found', message: 'No such notification' } })
-      setNotices((old) => old.map((x) => (x.nid === target.nid ? { ...x, read: true } : x)))
+      const read = (x) =>
+        verb === 'notification_mark_read' ? x.nid === target.nid : x.id === target.id
+      setNotices((old) => old.map((x) => (read(x) ? { ...x, read: true } : x)))
       if (verb !== 'notification_mark_read' && sources.has(target.id))
         send({ op: 'activate', id: target.id })
-      state(!target.read)
+      // Opening reports whether its tab could be shown, read or not.
+      state(verb === 'notification_open' ? sources.has(target.id) : !target.read)
     }
     window.flowmux.start((event) => {
       if (typeof event.suspended === 'boolean') {
@@ -209,7 +224,7 @@ function Desktop() {
         send({ op: 'activate', id: event.focusSurface })
         return
       }
-      if (event.notice) return notice(event.notice, event.message)
+      if (event.notice) return notice(event.notice, event.message, event.detail)
       if (event.browser && event.pageDialog !== undefined) {
         setPageDialogs((old) => {
           const next = { ...old }
@@ -981,7 +996,7 @@ function App({
   }
   const unread = notices.filter((n) => !n.read)
   const openNotice = (n) => {
-    setNotices((old) => old.map((x) => (x.uid === n.uid ? { ...x, read: true } : x)))
+    setNotices((old) => old.map((x) => (x.id === n.id ? { ...x, read: true } : x)))
     setPopup(null)
     if (
       views.some((v) =>

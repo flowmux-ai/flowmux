@@ -20,7 +20,7 @@ function setBlinkCycle(el) {
   el.style.setProperty('--cursor-cycle', 2 * blinkMs + 'ms')
 }
 let notify = () => {}
-export const notice = (id, message) => notify(id, message)
+export const notice = (id, message, detail) => notify(id, message, detail)
 const style = () => {
   return {
     fontSize: Math.min(96, Math.max(4, Number(options.font_size) || 14)),

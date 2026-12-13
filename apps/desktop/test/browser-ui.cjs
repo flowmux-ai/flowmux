@@ -659,6 +659,9 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     const back = JSON.parse(await cmd('back', p, '--wait'))
     assert.equal(back.loaded, true)
     assert.equal(back.title, 'Project B')
+    // History moves report whether there was an entry, as in the GTK app.
+    assert.equal(await cmd('forward', p), 'true')
+    await cmd('wait', p, '--url', '/a')
     const navigation = await batch([
       ['navigate', base + '/a', '--wait'],
       ['title'],

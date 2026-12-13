@@ -632,9 +632,13 @@ async function dispatch(ctx) {
   if (tab.dialogs?.current) throw new DialogPending()
   if (action === 'eval' || action === 'eval_async') return evaluate(tab, q, valid)
   if (['navigate', 'back', 'forward', 'reload'].includes(action)) {
+    const history = wc.navigationHistory
+    const moved =
+      action === 'back' ? history.canGoBack() : action === 'forward' ? history.canGoForward() : null
     const loading = call(tab.parent, { id, action, url: q.url })
     if (loading) loading.catch(() => {})
-    return 'browser_ok'
+    // Like the GTK app, history moves report whether there was an entry.
+    return moved === null ? 'browser_ok' : bool(moved)
   }
   // A read-only capture can overlap native input. Restore the original
   // throttling only after both have released their use of the compositor.

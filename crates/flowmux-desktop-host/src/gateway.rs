@@ -123,6 +123,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 | "agent_surface_resolve"
                 | "agent_activity_update"
                 | "agent_lifecycle_update"
+                | "agent_explain"
                 | "ping"
                 | "workspace_current"
                 | "workspace_tree"
@@ -189,8 +190,37 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
 // Layout commands use the same live PTYs with or without a frontend. Only
 // operations needing rendered content are forwarded to Electron.
 impl Host {
+    // The desktop keeps no wait or child ledger, so explanations carry only
+    // the identity and status that the tree reports.
+    fn explain_agents(&mut self, peer: u32, q: &Value) -> Result<Value> {
+        use flowmux_core::AgentStatus;
+        let only: Option<SurfaceId> = serde_json::from_value(q["surface"].clone())?;
+        let tree = self.cli_packet(peer, &json!({"verb":"workspace_tree"}))?;
+        let mut agents = vec![];
+        for w in tree["tree"]["workspaces"].as_array().into_iter().flatten() {
+            for p in w["panes"].as_array().into_iter().flatten() {
+                for t in p["tabs"].as_array().into_iter().flatten() {
+                    let a = &t["agent"];
+                    if !a.is_object() || only.is_some_and(|s| t["id"] != json!(s)) {
+                        continue;
+                    }
+                    let status: AgentStatus = serde_json::from_value(a["status"].clone())?;
+                    let seen = status != AgentStatus::Done;
+                    agents.push(json!({"workspace":w["id"],"pane":p["id"],"surface":t["id"],
+                        "agent":a["name"],"status":status,"seen":seen,
+                        "attention":flowmux_core::agent_attention(status, seen, None, &[]),
+                        "identity_source":a["source"],"pending_waits":[],"children":null}));
+                }
+            }
+        }
+        Ok(json!({"agent_explanations":{"agents":agents}}))
+    }
+
     pub fn cli_packet(&mut self, peer: u32, q: &Value) -> Result<Value> {
         let verb = q["verb"].as_str().unwrap_or_default();
+        if verb == "agent_explain" {
+            return self.explain_agents(peer, q);
+        }
         if verb.starts_with("agent_") {
             return self.native_packet(peer, q);
         }
