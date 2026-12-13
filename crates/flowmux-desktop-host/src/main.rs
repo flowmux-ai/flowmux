@@ -873,7 +873,7 @@ impl Host {
                 #[cfg(unix)]
                 let control = ssh::control_path(ctx.workspace);
                 #[cfg(windows)]
-                let control = None;
+                let control: Option<std::path::PathBuf> = None;
                 args = connection.args(ctx.id, control.as_deref())?;
                 let (i, pane) = next.locate(ctx.id)?;
                 next.spaces[i]
