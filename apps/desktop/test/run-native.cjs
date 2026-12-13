@@ -15,6 +15,9 @@ const [
   cli = path.join(target, 'flowmux-desktop-ctl' + suffix),
 ] = process.argv
 const restore = process.argv.includes('--restore')
+const soak = Number(process.env.FLOWMUX_TEST_TEAM_SOAK_SECONDS || 0)
+assert.ok(Number.isInteger(soak) && soak >= 0 && soak <= 86400)
+assert.ok(!soak || (process.env.FLOWMUX_TEST_TEAM && !restore))
 for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claude']) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-hooks-'))
   console.log(agent, profile)
@@ -23,6 +26,7 @@ for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claud
   fs.writeFileSync(path.join(root, 'fixture.ok'), '')
   if (process.env.FLOWMUX_TEST_TEAM) {
     fs.writeFileSync(path.join(root, 'team.ok'), agent)
+    if (soak && agent === 'codex') fs.writeFileSync(path.join(root, 'soak'), String(soak))
     fs.copyFileSync(fixture, path.join(root, (agent === 'codex' ? 'claude' : 'codex') + suffix))
   }
   fs.copyFileSync(fixture, path.join(root, agent + suffix))
@@ -42,7 +46,7 @@ for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claud
     const run = spawnSync(require('electron'), ['.', '--integration-test'], {
       windowsHide: true,
       stdio: 'inherit',
-      timeout: 55000,
+      timeout: 55000 + soak * 1000,
       env,
     })
     if (env.FLOWMUX_TEST_TEAM && run.status !== 0) {

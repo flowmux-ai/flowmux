@@ -7,6 +7,13 @@ const { spawn, execFile } = require('node:child_process')
 const exec = require('node:util').promisify(execFile)
 const { setTimeout: delay } = require('node:timers/promises')
 const assert = require('node:assert/strict')
+const soak = Number(process.env.FLOWMUX_TEST_RECONNECT_SOAK_SECONDS || 0)
+assert.ok(Number.isInteger(soak) && soak >= 0 && soak <= 86400)
+assert.ok(
+  !soak ||
+    (!process.env.FLOWMUX_TEST_CHAT_RECOVERY &&
+      (process.platform === 'win32' || process.env.FLOWMUX_TEST_CLI)),
+)
 const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-reconnect-')))
 const file = (name) => path.join(dir, name)
 function run(stage) {
@@ -93,6 +100,39 @@ async function offlineTerminal(workspace) {
   assert.equal(after.split('\n').length, before.split('\n').length)
   assert.equal(after.split('FlowContinuedFromCLI').length, 2)
   assert.equal(fs.readFileSync(file('received'), 'utf8').trim(), '1')
+  let lastMarker = 'FlowContinuedFromCLI'
+  if (soak) {
+    const started = performance.now()
+    const expected = []
+    const receipts = () => fs.readFileSync(file('receipts'), 'utf8').trim().split(/\r?\n/)
+    do {
+      await delay(Math.min(300000, soak * 1000 - (performance.now() - started)))
+      const nonce = require('node:crypto').randomUUID().slice(0, 8)
+      const command = windows
+        ? "Write-Host ($proof+'" + nonce + "'); Add-Content receipts " + nonce
+        : 'echo "$proof"' + nonce + '; echo ' + nonce + ' >> receipts'
+      await invoke('send-keys', pane, command)
+      await invoke('send-key', 'Enter', '--pane', pane)
+      expected.push(nonce)
+      await wait(() => fs.existsSync(file('receipts')) && receipts().length >= expected.length)
+      assert.deepEqual(receipts(), expected)
+      let screen = ''
+      for (let i = 0; i < 40; i++) {
+        screen = await read()
+        if (screen.includes('FlowContinued' + nonce)) break
+        await delay(80)
+      }
+      lastMarker = 'FlowContinued' + nonce
+      assert.ok(screen.includes(lastMarker))
+      console.log(
+        'Offline CLI receipt',
+        expected.length,
+        Math.round((performance.now() - started) / 1000),
+        's',
+      )
+    } while (performance.now() - started < soak * 1000)
+    assert.deepEqual(receipts(), expected)
+  }
   // A second shell should have its own grid, even after its history wraps.
   const created = JSON.parse(
     await invoke('--json', 'new-tab', '--workspace', workspace.id, '--cwd', dir),
@@ -130,7 +170,7 @@ async function offlineTerminal(workspace) {
     samples,
   )
   await focus(original)
-  assert.match(await read(), /FlowContinuedFromCLI/)
+  assert.ok((await read()).includes(lastMarker))
   await focus(created.id)
   await invoke('close-tab', created.id, '--pane', pane)
   await assert.rejects(invoke('close-tab', created.id, '--pane', pane))
@@ -144,7 +184,7 @@ async function offlineTerminal(workspace) {
       break
     await delay(100)
   }
-  assert.match(await read(), /FlowContinuedFromCLI/)
+  assert.ok((await read()).includes(lastMarker))
   console.log(
     'Offline input and Enter executed once. Visible grid contained the live shell variable without VT escapes.',
   )
