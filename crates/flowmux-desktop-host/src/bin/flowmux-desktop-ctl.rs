@@ -45,6 +45,8 @@ enum Action {
     Ping,
     #[command(alias = "list-panes")]
     Tree,
+    /// List live AI agents, as the original CLI's `agents --json`.
+    Agents,
     #[command(alias = "capture-pane")]
     ReadScreen {
         #[arg(env = "FLOWMUX_PANE_ID")]
@@ -191,7 +193,7 @@ fn request(action: Action) -> Result<Value> {
             pane,
         )?,
         Ping => json!({"verb":"ping"}),
-        Tree => json!({"verb":"workspace_tree"}),
+        Tree | Agents => json!({"verb":"workspace_tree"}),
         ReadScreen { pane } => json!({"verb":"pane_read_screen","pane":key(&pane)}),
         SendKeys { pane, keys } => json!({"verb":"pane_send_keys","pane":key(&pane),"keys":keys}),
         SendKey { pane, key: button } => {
@@ -344,6 +346,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let compact = matches!(&args.command,Action::Browser{action,..} if action.compact());
+    let agents = matches!(&args.command, Action::Agents);
     let mut result = match cli_batch::try_run(&args.command)? {
         Some(batch) => json!({"browser_result":{"value":batch.to_string()}}),
         None => exchange(request(args.command)?)?,
@@ -356,6 +359,25 @@ fn main() -> Result<()> {
     }
     if compact {
         cli_browser::shorten(&mut result)?;
+    }
+    if agents {
+        let mut rows = vec![];
+        for w in result["tree"]["workspaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            for p in w["panes"].as_array().into_iter().flatten() {
+                for t in p["tabs"].as_array().into_iter().flatten() {
+                    let a = &t["agent"];
+                    if a.is_object() {
+                        rows.push(json!({"workspace":w["name"],"workspace_id":w["id"],"root":w["root"],"pane":p["id"],"tab":t["id"],"agent":a["name"],"status":a["status"],"identity_source":a["source"]}));
+                    }
+                }
+            }
+        }
+        println!("{}", Value::from(rows));
+        return Ok(());
     }
     let obj = result.as_object_mut().unwrap();
     obj.remove("id");

@@ -5,6 +5,7 @@ const fs = require('node:fs'),
 const { setTimeout: delay } = require('node:timers/promises')
 module.exports = async ({ js, wait, count, context, capture, click, connection }) => {
   const win = process.platform === 'win32'
+  const exec = require('node:util').promisify(require('node:child_process').execFile)
   const provider = process.env.FLOWMUX_TEST_NATIVE
   const parent = provider === 'opencode' ? 'ses_parent' : '31fb54ca-ac7c-43eb-a449-1cf605d73528',
     child = provider === 'opencode' ? 'ses_child' : '2a2b0266-c3c6-42c7-9c81-fb56b83d92df'
@@ -43,7 +44,6 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
     const endpoint = win
       ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
       : path.join(path.dirname(connection.control), 'origin')
-    const exec = require('node:util').promisify(require('node:child_process').execFile)
     const read = async () => {
       const result = await exec(
         file('flowmuxctl' + (win ? '.exe' : '')),
@@ -173,6 +173,26 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
   signal('settle')
   await ready('parent-ready')
   await state('done')
+  // The original CLI lists the hook-verified agent from the desktop tree.
+  const agents = JSON.parse(
+    (
+      await exec(file('flowmuxctl' + (win ? '.exe' : '')), ['--json', 'agents'], {
+        env: {
+          ...process.env,
+          FLOWMUX_SOCKET_PATH: win
+            ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
+            : path.join(path.dirname(connection.control), 'origin'),
+          FLOWMUX_CLI_TOKEN: connection.token,
+        },
+        windowsHide: true,
+        timeout: 10000,
+      })
+    ).stdout,
+  )
+  const row = agents.find((a) => a.tab === source)
+  assert.equal(row?.agent, provider)
+  assert.equal(row.status, 'done')
+  assert.equal(row.identity_source, 'hook')
   await context('.screen')
   await wait(menu + '?.disabled===false')
   await capture('native-' + provider + '-menu')
