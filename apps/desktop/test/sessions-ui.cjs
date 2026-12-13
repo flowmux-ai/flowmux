@@ -177,6 +177,8 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
   await count('.flow-canvas [data-live=true]', 0)
   const graph = "document.querySelector('.flow-canvas')"
   const position = graph + ".querySelector('[data-live]').style.left"
+  const settled = graph + ".getAttribute('aria-busy')==='false'"
+  await wait(settled)
   const original = await js(position)
   await js(
     graph +
@@ -191,6 +193,7 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
   await count('.flow-strip', 0)
   await click('Session Flow')
   await count('.flow-canvas line', 1)
+  await wait(settled)
   await wait(position + '===' + JSON.stringify(zoomed))
   await js('document.querySelector(\'[title="Fit all families"]\').click()')
   await wait(position + '===' + JSON.stringify(original))

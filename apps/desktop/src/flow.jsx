@@ -106,11 +106,15 @@ function Graph({ ui, tab, view, change }) {
   const live = JSON.stringify(ui.terminals)
   const [native, setNative] = useState([])
   const [historyError, setHistoryError] = useState('')
+  // Rows arrive in two steps. Announce busy until both have been arranged.
+  const [nativeBusy, setNativeBusy] = useState(true)
+  const [nodesBusy, setNodesBusy] = useState(true)
   const folder = tab?.kind.cwd || ui.w?.cwd
   const remote = !!ui.w?.ssh
   useEffect(() => {
     setNative([])
     setHistoryError('')
+    setNativeBusy(!!tab && !remote)
     if (!tab || remote) return
     let alive = true
     window.flowmux
@@ -118,11 +122,16 @@ function Graph({ ui, tab, view, change }) {
       .then(({ rows, warning }) => {
         if (alive) {
           setNative(rows)
+          setNodesBusy(true)
+          setNativeBusy(false)
           setHistoryError(warning || '')
         }
       })
       .catch((e) => {
-        if (alive) setHistoryError(e.message)
+        if (alive) {
+          setNativeBusy(false)
+          setHistoryError(e.message)
+        }
       })
     return () => {
       alive = false
@@ -142,6 +151,7 @@ function Graph({ ui, tab, view, change }) {
   useEffect(() => {
     let alive = true
     fail('')
+    setNodesBusy(!!tab)
     if (!tab) {
       setNodes([])
       return
@@ -149,10 +159,16 @@ function Graph({ ui, tab, view, change }) {
     window.flowmux
       .service({ op: 'sessions', id: tab.id })
       .then((rows) => {
-        if (alive) setNodes(arrange([...rows, ...native, ...JSON.parse(live)]))
+        if (alive) {
+          setNodes(arrange([...rows, ...native, ...JSON.parse(live)]))
+          setNodesBusy(false)
+        }
       })
       .catch((e) => {
-        if (alive) fail(e.message)
+        if (alive) {
+          fail(e.message)
+          setNodesBusy(false)
+        }
       })
     return () => {
       alive = false
@@ -255,6 +271,7 @@ function Graph({ ui, tab, view, change }) {
         ref={surface}
         className="flow-canvas"
         role="group"
+        aria-busy={nativeBusy || nodesBusy}
         tabIndex={0}
         aria-label="Session Flow graph"
         title="Scroll to zoom · drag a node to move it · drag space to pan · Space or middle-drag to pan over nodes · arrows to select · Enter to open"
