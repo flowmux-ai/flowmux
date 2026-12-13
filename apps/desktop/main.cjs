@@ -11,6 +11,7 @@ const { pruneFileJobs } = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
 const { savedBrowserUrl, read, save } = require('./profile.cjs')
 const { planLimits } = require('./plan-limits.cjs')
+const contextMenu = require('./context-menu.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
 const bench = process.argv.includes('--memory-test')
 const test = process.argv.includes('--integration-test') || bench
@@ -148,6 +149,7 @@ app.whenReady().then(async () => {
   // Windows clamps initial bounds to the runner's 1024 x 720 work area.
   if (test) win.setContentSize(1280, 820)
   const wc = win.webContents
+  wc.on('context-menu', (_, params) => contextMenu.show(wc, params, { window: win }))
   if (test)
     wc.on('console-message', (detail) => {
       if (detail.level === 'error') console.error(detail.message)
@@ -212,6 +214,9 @@ app.whenReady().then(async () => {
         if (detail.level === 'error') console.error(detail.message)
       })
     if (process.platform !== 'darwin') child.removeMenu()
+    child.webContents.on('context-menu', (_, params) =>
+      contextMenu.show(child.webContents, params, { window: child }),
+    )
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     child.webContents.on('will-navigate', (e) => e.preventDefault())
     child.on('close', (e) => {

@@ -101,7 +101,13 @@ export default function Sidebar({ ui }) {
           <Icon name="bell" />
         </button>
       </header>
-      <div className="workspaces">
+      <div
+        className="workspaces"
+        onContextMenu={(e) => {
+          // Rows have their own menu; the empty area offers workspace creation as in GTK.
+          if (!e.target.closest('.workspace')) ui.menu(e, ui.creationItems)
+        }}
+      >
         {ui.spaces.map((w, index) => {
           const { entries, overflow, paths } = sidebarDetails(
             leaves(w.root),
