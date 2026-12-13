@@ -533,6 +533,112 @@ async function antigravity(env, { secretExists } = {}) {
     await fs.rm(work, { recursive: true, force: true })
   }
 }
+// Gemini CLI shows account quotas only in its interactive /model picker.
+// Read it once in a pseudo-terminal, as GTK does. Unix only.
+function geminiReset(text, now) {
+  const m = /^(\d{1,2}):(\d{2})\s*(AM|PM) \(((?:\d+[hm]\s*)+)\)$/.exec(text.trim())
+  if (!m) return
+  let minutes = 0
+  for (const [, n, unit] of m[4].matchAll(/(\d+)([hm])/g)) minutes += unit === 'h' ? n * 60 : +n
+  const estimated = now + minutes * 60000
+  const day = new Date(estimated)
+  const hour = (+m[1] % 12) + (m[3] === 'PM' ? 12 : 0)
+  const rounded = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), hour, +m[2])
+  return [rounded, rounded - 86400000].find((t) => Math.abs(t - estimated) <= 60000)
+}
+function geminiQuota(text, now = Date.now()) {
+  const start = text.lastIndexOf('Model usage')
+  const end = text.indexOf('(Press Esc to close)', start)
+  if (start < 0 || end < 0) return
+  const rows = text
+    .slice(start, end)
+    .split('\n')
+    .slice(1)
+    .map((l) => l.trim())
+  while (rows.length && !rows[0]) rows.shift()
+  const windows = []
+  for (const line of rows) {
+    const m = /^(.*?)[\s▬━─█░▒▓]+(\d{1,3})%\s*(?:Resets: (.*))?$/.exec(line)
+    const used = m && Number(m[2])
+    if (!m || used > 100 || !/^[A-Za-z0-9 ._-]{1,64}$/.test(m[1])) break
+    windows.push({
+      id: m[1],
+      label: 'Model quota',
+      scope: m[1],
+      used,
+      resets: m[3] ? geminiReset(m[3], now) : undefined,
+    })
+  }
+  return windows.length ? windows : undefined
+}
+const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'"
+async function geminiLimits(env) {
+  const bin = await executable(env, 'gemini')
+  if (!bin) throw Error('Gemini CLI was not found.')
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-gemini-'))
+  // The model picker renders account quotas. Trust only this empty directory for the probe.
+  const args = [bin, '--skip-trust', '--screen-reader', '--extensions', 'none']
+  args.push('--allowed-mcp-server-names', 'flowmux-usage-probe', '--prompt-interactive', '/model')
+  const command = 'stty cols 150 rows 60 2>/dev/null; exec ' + args.map(quote).join(' ')
+  const child = spawn(
+    '/usr/bin/script',
+    process.platform === 'darwin'
+      ? ['-q', '/dev/null', '/bin/sh', '-c', command]
+      : ['-qfec', command, '/dev/null'],
+    {
+      cwd: work,
+      env: { ...env, NO_BROWSER: 'true', NO_COLOR: '1', TERM: 'xterm-256color', TZ: 'UTC' },
+      // macOS script refuses a socket for stdin; /dev/null still gives the CLI a terminal.
+      stdio: ['ignore', 'pipe', 'ignore'],
+    },
+  )
+  try {
+    return await new Promise((resolve, reject) => {
+      let text = ''
+      const unavailable = () =>
+        reject(
+          Error(
+            'Gemini CLI did not report account quotas. Use /model in Gemini CLI to check availability.',
+          ),
+        )
+      const timer = setTimeout(unavailable, 15000)
+      child.on('error', unavailable)
+      child.on('close', unavailable)
+      child.stdout.on('data', (chunk) => {
+        // eslint-disable-next-line no-control-regex
+        text += chunk
+          .toString()
+          .replace(/\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])/g, '')
+        if (text.length > 256 * 1024) return unavailable()
+        if (text.includes('no longer supported for Gemini Code Assist for individuals'))
+          reject(
+            Error('Gemini Code Assist for individuals no longer supplies quotas to Gemini CLI.'),
+          )
+        else if (/How would you like to authenticate|Paste the authorization code/.test(text))
+          reject(Error('Sign in to an eligible account in Gemini CLI to view quotas.'))
+        else if (text.includes('(Press Esc to close)')) {
+          const windows = geminiQuota(text.replaceAll('\r', ''))
+          if (windows) resolve(windows)
+          else unavailable()
+        } else return
+        clearTimeout(timer)
+      })
+    })
+  } finally {
+    child.kill('SIGKILL')
+    await fs.rm(work, { recursive: true, force: true })
+  }
+}
+// GTK probes again after ten minutes, and not after a failure until it is asked to.
+let geminiProbe
+function geminiWindows(env, now = Date.now()) {
+  if (!geminiProbe || (!geminiProbe.failed && now - geminiProbe.at >= 600000)) {
+    const probe = { at: now, value: geminiLimits(env) }
+    probe.value.catch(() => (probe.failed = true))
+    geminiProbe = probe
+  }
+  return geminiProbe.value
+}
 // Each provider and field reports its own failure; the rest still shows.
 async function planLimits(env = process.env, deps = {}) {
   const field = (p, key, error) =>
@@ -540,18 +646,21 @@ async function planLimits(env = process.env, deps = {}) {
       (value) => (key ? { [key]: value } : value),
       (e) => ({ [error]: e.message }),
     )
-  const [claudeLimits, claudeToday, codexAll, gemini, agy] = await Promise.all([
+  const [claudeLimits, claudeToday, codexAll, gemini, geminiQuotas, agy] = await Promise.all([
     field(claude(env, deps), 'windows', 'error'),
     field(claudeTokens(env), null, 'tokenError'),
     field(codex(env), null, 'error'),
     field(geminiTokens(env), null, 'tokenError'),
+    process.platform === 'win32'
+      ? undefined
+      : field((deps.geminiWindows || geminiWindows)(env), 'windows', 'error'),
     // GTK checks Antigravity on Unix only.
     process.platform === 'win32' ? undefined : field(antigravity(env, deps), 'windows', 'error'),
   ])
   return {
     Claude: { ...claudeLimits, ...claudeToday },
     Codex: codexAll,
-    'Gemini CLI': gemini,
+    'Gemini CLI': { ...geminiQuotas, ...gemini },
     ...(agy && { Antigravity: agy }),
     at: Date.now(),
   }
@@ -563,6 +672,8 @@ module.exports = {
   codexTokens,
   claudeTokens,
   geminiTokens,
+  geminiQuota,
+  geminiLimits,
   antigravityWindows,
   durationLabel,
   today,

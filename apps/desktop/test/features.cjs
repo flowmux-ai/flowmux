@@ -1034,6 +1034,13 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     'console.log(process.argv.includes("--version")?"agy 1.2.0":JSON.stringify({status:"SUCCESS",command:{name:"usage",data:{groups:[{name:"Gemini Models",buckets:[{id:"g-weekly",window:"weekly",remaining_fraction:0.25}]}]}}}))',
   )
   put('.gemini/antigravity-cli/antigravity-oauth-token', 'fixture')
+  // Gemini CLI reports quotas only in its /model picker, read in a terminal.
+  if (process.platform !== 'win32')
+    put(
+      'gemini',
+      '#!/bin/sh\n[ -t 1 ] || exit 3\nprintf "Model usage\\n\\nPro   ▬▬▬  30%%  Resets: 1:00 AM (2h)\\n\\n(Press Esc to close)\\n"\nsleep 20\n',
+      0o755,
+    )
   // The fixture runs on this Electron binary in Node mode.
   for (const name of ['codex', 'agy'])
     if (process.platform === 'win32')
@@ -1060,8 +1067,10 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   assert.match(usage, /Claude\s+Today 1\.6K tokens\s+5 hours · 12% used · 3h \d\dm/)
   assert.match(usage, /Codex\s+Today 1\.3K tokens · Lifetime 2\.5M\s+5 hours · 40% used · 3h \d\dm/)
   assert.match(usage, /Gemini CLI\s+Today 900 tokens\s+gemini-pro · 900/)
-  if (process.platform !== 'win32')
+  if (process.platform !== 'win32') {
     assert.match(usage, /Antigravity\s+Weekly · Gemini Models · 75% used/)
+    assert.match(usage, /Model quota · Pro · 30% used/)
+  }
   await cancel()
   await command({ op: 'close', id: await id() })
   await command({ op: 'activate', id: chat })
