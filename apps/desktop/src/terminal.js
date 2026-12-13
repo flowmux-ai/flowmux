@@ -251,6 +251,32 @@ export function visibleCodexSession(id, document) {
   if (!s?.el.isConnected || s.el.ownerDocument !== document || !s.el.getClientRects().length) return
   return displayedCodexSession(readGrid(s, true) || '')
 }
+// GTK's empty agent prompt: a bare prompt mark, or Codex's placeholder.
+export const emptyAgentPrompt = (agent, line, column) =>
+  ['›', '❯', '>'].includes(line.trim()) ||
+  (/^codex$/i.test(agent) && column === 2 && line.trim() === '› Ask Codex to do anything')
+// Paste a request into an agent's empty prompt and submit it, as GTK does.
+export function pasteToAgent(id, agent, text) {
+  const s = sessions.get(id)
+  if (!s) return Promise.reject(Error('This agent terminal is no longer available.'))
+  return new Promise((resolve, reject) =>
+    s.term.write('', () => {
+      if (sessions.get(id) !== s)
+        return reject(Error('This agent terminal is no longer available.'))
+      const buffer = s.term.buffer.active
+      const line = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) || ''
+      if (!emptyAgentPrompt(agent, line, buffer.cursorX))
+        return reject(
+          Error(
+            'The agent already has input, or its prompt is not ready. Clear or submit that input, then send again. Your feedback is saved.',
+          ),
+        )
+      s.term.paste(text)
+      s.input('\r')
+      resolve()
+    }),
+  )
+}
 export function terminalRequest({ id, keys, request }) {
   const s = sessions.get(id)
   const reply = (text, failure) => send({ op: 'terminalResult', request, text, failure })

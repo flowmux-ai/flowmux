@@ -511,6 +511,52 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await wait(
     "document.querySelector('.review-head button[aria-expanded]')?.innerText==='Comments · 1'",
   )
+  if (process.platform !== 'win32') {
+    // A terminal agent receives feedback only at an empty prompt while idle.
+    const reviewed = await id()
+    const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    const received = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'feedback.txt')
+    const status = "document.querySelector('.review-notes [role=status]')?.innerText"
+    post({ presence: reviewed, name: 'codex', status: 'working' })
+    await wait("!!document.querySelector('.agent-state[data-state=working]')")
+    await wait(
+      `!!document.querySelector('select[aria-label="Send to"] option[value="term:${reviewed}"]')`,
+    )
+    await js(
+      `{const s=document.querySelector('select[aria-label="Send to"]');s.value='term:${reviewed}';s.dispatchEvent(new Event('change',{bubbles:true}))}`,
+    )
+    await button('Send · 1')
+    await wait(
+      status + "==='This agent is busy or waiting for approval. Send again when it is ready.'",
+    )
+    // A command in the terminal retires the synthetic agent; announce it again at the prompt.
+    await command({
+      op: 'input',
+      id: reviewed,
+      data: "printf '\\n› '; cat > " + JSON.stringify(received) + '\r',
+    })
+    for (let i = 0; i < 100 && !fs.existsSync(received); i++) await delay(50)
+    await delay(300)
+    post({ presence: reviewed, name: 'codex', status: 'idle' })
+    await wait("!!document.querySelector('.agent-state[data-state=idle]')")
+    await command({ op: 'input', id: reviewed, data: 'x' })
+    await delay(300)
+    await button('Send · 1')
+    await wait(
+      status + "!=='This agent is busy or waiting for approval. Send again when it is ready.'",
+    )
+    assert.match(await js(status), /^The agent already has input/)
+    await command({ op: 'input', id: reviewed, data: '\x7f' })
+    await delay(300)
+    await button('Send · 1')
+    await wait(status + "==='Feedback sent to agent'")
+    for (let i = 0; i < 100 && !fs.readFileSync(received, 'utf8').includes('whole file note'); i++)
+      await delay(50)
+    assert.match(fs.readFileSync(received, 'utf8'), /^Code review feedback\n[\s\S]*whole file note/)
+    // End cat at its empty line and retire the synthetic agent.
+    await command({ op: 'input', id: reviewed, data: '\x04' })
+    post({ presence: reviewed })
+  }
   // Comments belong to their review scope.
   await js(
     "{const revisions=document.querySelector('select[aria-label=History]');revisions.selectedIndex=0;revisions.dispatchEvent(new Event('change',{bubbles:true}))}",
