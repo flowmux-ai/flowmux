@@ -132,7 +132,7 @@ test('Claude follows parent UUIDs and excludes sidechains, unanswered questions 
 test('Claude finds a transcript recorded under the resolved cwd of a linked folder', async (t) => {
   const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-work-'))
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
-  const real = path.join(fs.realpathSync(home), 'real')
+  const real = path.join(fs.realpathSync.native(home), 'real')
   const link = path.join(home, 'link')
   fs.mkdirSync(real)
   fs.symlinkSync(real, link, 'junction')
