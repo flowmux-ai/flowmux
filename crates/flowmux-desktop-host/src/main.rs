@@ -120,6 +120,7 @@ enum Event {
         reply: tokio::sync::oneshot::Sender<Result<offline::Route>>,
     },
     Command(String),
+    CommandError(&'static str),
     Exited(SurfaceId),
     Stop,
 }
@@ -202,6 +203,8 @@ struct Space {
     background: Option<PaneId>,
     #[serde(default)]
     team: bool,
+    #[serde(default)]
+    cwd: PathBuf,
     id: WorkspaceId,
     name: String,
     color: String,
@@ -209,6 +212,12 @@ struct Space {
     focus: PaneId,
 }
 impl Space {
+    fn tab_cwd(&self, pane: PaneId) -> PathBuf {
+        self.root
+            .terminal_surface_cwd(pane)
+            .unwrap_or_else(|| self.cwd.clone())
+    }
+
     fn remove(&mut self, pane: PaneId) -> bool {
         match self.root.clone().remove_leaf(pane) {
             RemoveOutcome::Replaced(root) => {
@@ -476,6 +485,7 @@ impl Layout {
             background: None,
             team: false,
             id: workspace,
+            cwd: self.spaces[src].cwd.clone(),
             name: tab.title.clone(),
             color: pick_workspace_color(&used, workspace.0.as_u128()),
             focus,
@@ -560,9 +570,10 @@ impl Layout {
     }
     fn add(&mut self, at: Option<PaneId>, direction: Option<SplitDirection>) -> Result<Launch> {
         let parent = at.map(|p| self.pane(p).map(|i| (i, p))).transpose()?;
-        let cwd = parent
-            .and_then(|(i, p)| self.spaces[i].root.terminal_surface_cwd(p))
-            .unwrap_or(std::env::current_dir()?);
+        let cwd = match parent {
+            Some((i, p)) => self.spaces[i].tab_cwd(p),
+            None => std::env::current_dir()?,
+        };
         let title = terminal_tab_title_for_cwd(Some(&cwd));
         let tab = PaneSurface::terminal(title.clone(), Some(cwd.clone()));
         let id = tab.id;
@@ -589,6 +600,7 @@ impl Layout {
                 background: None,
                 team: false,
                 id: workspace,
+                cwd: cwd.clone(),
                 name: title,
                 color: pick_workspace_color(&used, workspace.0.as_u128()),
                 focus,
@@ -652,6 +664,10 @@ impl Host {
             background,
             name,
         } = spec;
+        ensure!(
+            self.sessions.len() + 1 + usize::from(template) <= desktop::MAX_TERMINALS,
+            "Too many desktop terminals"
+        );
         // Commit only once the shell has started, so a failed split leaves no ghost tab.
         let mut next = Layout {
             spaces: self.state.spaces.clone(),
@@ -673,7 +689,9 @@ impl Host {
         }
         if let Some(path) = cwd {
             if p.is_none() {
-                next.spaces.last_mut().unwrap().name = terminal_tab_title_for_cwd(Some(&path));
+                let space = next.spaces.last_mut().unwrap();
+                space.name = terminal_tab_title_for_cwd(Some(&path));
+                space.cwd = path.clone();
             }
             desktop::check_dir(&path)?;
             next.directory(ctx.id, path.clone())?;
@@ -1069,8 +1087,20 @@ fn main() -> Result<()> {
         bindings: HashMap::new(),
         forks: HashMap::new(),
     };
-    if let Err(error) = host.restore() {
-        eprintln!("Cannot restore the desktop layout: {error}");
+    let saved = native::restore_agents::take();
+    if let Some(file) = std::env::var_os("FLOWMUX_DESKTOP_LAYOUT").map(PathBuf::from) {
+        if let Err(error) = host.restore(&file, saved) {
+            // Do not let the default workspace overwrite the only copy of a failed restore.
+            let backup =
+                file.with_file_name(format!("layout.unrestored-{}.json", uuid::Uuid::new_v4()));
+            ensure!(file.is_file(), "Cannot restore the desktop layout: {error}");
+            std::fs::copy(&file, &backup)?;
+            let message = format!(
+                "Could not restore layout: {error}. Original saved at {}",
+                backup.display()
+            );
+            host.out.json(&serde_json::json!({"error":message}))?;
+        }
     }
     if host.state.spaces.is_empty() {
         if let Err(e) = host.open(OpenSpec::default(), None, None) {
@@ -1152,6 +1182,7 @@ fn main() -> Result<()> {
                 });
                 let _ = reply.send(answer);
             }
+            Event::CommandError(error) => host.out.json(&serde_json::json!({"error":error}))?,
             Event::Command(line) => {
                 if let Err(e) = serde_json::from_str(&line)
                     .map_err(anyhow::Error::from)

@@ -332,7 +332,6 @@ impl Layout {
         let mut spaces = vec![];
         for w in &self.spaces {
             let mut panes = vec![];
-            let mut cwd = None;
             w.root.for_each_leaf(|pane| {
                 if let Some(PaneContent::Tabs { active, surfaces }) = w.root.find_leaf_content(pane)
                 {
@@ -340,20 +339,9 @@ impl Layout {
                         .iter()
                         .map(|t| {
                             let kind = match &t.kind {
-                                SurfaceKind::Terminal { cwd: path, .. } => {
-                                    if cwd.is_none() {
-                                        cwd = path.clone()
-                                    }
-                                    "terminal"
-                                }
-                                SurfaceKind::Chat { cwd: path, .. } => {
-                                    cwd.get_or_insert_with(|| path.clone());
-                                    "chat"
-                                }
-                                SurfaceKind::Editor { workspace_root, .. } => {
-                                    cwd.get_or_insert_with(|| workspace_root.clone());
-                                    "editor"
-                                }
+                                SurfaceKind::Terminal { .. } => "terminal",
+                                SurfaceKind::Chat { .. } => "chat",
+                                SurfaceKind::Editor { .. } => "editor",
                                 SurfaceKind::Browser { .. } => "browser",
                                 SurfaceKind::SshTerminal { .. } => "ssh_terminal",
                             };
@@ -363,7 +351,7 @@ impl Layout {
                     panes.push(json!({"id":pane,"tabs":tabs}));
                 }
             });
-            let root = cwd.unwrap_or(std::env::current_dir()?);
+            let root = &w.cwd;
             spaces.push(json!({"id":w.id,"name":w.name,"root":root,"location": {"type":if w.team{"team"}else{"local"},"root_dir":root},"panes":panes}));
         }
         Ok(json!({"tree":{"workspaces":spaces}}))

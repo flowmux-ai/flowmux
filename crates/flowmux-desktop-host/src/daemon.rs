@@ -155,18 +155,35 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let (rx, mut tx) = tokio::io::split(stream);
     let read = async {
         let mut input = tokio::io::BufReader::new(rx);
-        let mut line = String::new();
+        // A desktop editor update contains every open path. Keep the CLI's
+        // smaller request limit separate and drain rejected lines to the next LF.
+        let mut line = Vec::new();
+        let mut discarding = false;
         loop {
             line.clear();
-            let len = (&mut input).take(65536).read_line(&mut line).await?;
-            if len == 0 || !line.ends_with('\n') {
+            let n = (&mut input)
+                .take(desktop::MAX_LAYOUT_BYTES + 1)
+                .read_until(b'\n', &mut line)
+                .await?;
+            if n == 0 {
                 break;
             }
-            if line == "{\"op\":\"shutdown\"}\n" {
+            if discarding || !line.ends_with(b"\n") {
+                if !discarding {
+                    send(events, Event::CommandError("Desktop command exceeds 8 MiB")).await?;
+                }
+                discarding = !line.ends_with(b"\n");
+                continue;
+            }
+            if line == b"{\"op\":\"shutdown\"}\n" {
                 send(events, Event::Stop).await?;
                 break;
             }
-            send(events, Event::Command(std::mem::take(&mut line))).await?;
+            let event = match String::from_utf8(std::mem::take(&mut line)) {
+                Ok(command) => Event::Command(command),
+                Err(_) => Event::CommandError("Invalid desktop command encoding"),
+            };
+            send(events, event).await?;
         }
         Ok::<_, anyhow::Error>(())
     };

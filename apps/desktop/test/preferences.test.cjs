@@ -101,7 +101,7 @@ test('Disabling browser persistence drops page titles while keeping user tab nam
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const instance = profile(root, true, {})
   instance.configure({ persist_browser_session: false })
-  const kind = { type: 'browser', initial_url: 'about:blank' }
+  const kind = { type: 'browser', initial_url: 'https://example.org/private?x=1#secret' }
   const tabs = [
     { kind, title: 'Private page' },
     { kind, title: 'My tab', title_locked: true },
@@ -114,4 +114,14 @@ test('Disabling browser persistence drops page titles while keeping user tab nam
     ['Browser', 'My tab'],
   )
   assert.equal(tabs[0].title, 'Private page')
+  assert.equal(saved.spaces[0].tabs[0].kind.initial_url, 'about:blank')
+  assert.equal(kind.initial_url, 'https://example.org/private?x=1#secret')
+  instance.configure({ persist_browser_session: true })
+  tabs.push({ kind: { type: 'browser', initial_url: 'https://user:pass@example.org/' } })
+  instance.finish({ isDestroyed: () => true })
+  const persisted = JSON.parse(await fs.readFile(path.join(root, 'layout.json'), 'utf8'))
+  assert.deepEqual(
+    persisted.spaces[0].tabs.map((t) => t.kind.initial_url),
+    ['https://example.org/private', 'https://example.org/private', 'about:blank'],
+  )
 })

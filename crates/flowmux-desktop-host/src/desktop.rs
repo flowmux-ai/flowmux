@@ -3,6 +3,10 @@ use super::*;
 use flowmux_core::{EditorFileState, EditorSessionState, SurfaceKind};
 use std::{collections::HashSet, path::Path};
 
+// Bound process and thread creation separately from tool tabs.
+pub const MAX_TERMINALS: usize = 128;
+pub const MAX_LAYOUT_BYTES: u64 = 8 * 1024 * 1024;
+
 pub fn check_dir(path: &Path) -> Result<()> {
     ensure!(
         path.is_absolute() && !path.to_string_lossy().starts_with(r"\\") && path.is_dir(),
@@ -103,10 +107,8 @@ impl Layout {
     }
     pub fn surface(&mut self, pane: PaneId, kind: &str, value: String) -> Result<()> {
         let i = self.pane(pane)?;
+        let cwd = self.spaces[i].tab_cwd(pane);
         let root = &mut self.spaces[i].root;
-        let cwd = root
-            .terminal_surface_cwd(pane)
-            .unwrap_or(std::env::current_dir()?);
         let tab = match kind {
             "browser" => PaneSurface::browser("Browser", value),
             "chat" if matches!(value.as_str(), "codex" | "claude") => PaneSurface::chat(value, cwd),
@@ -161,13 +163,26 @@ impl Layout {
                     "Missing active tab"
                 );
                 for tab in surfaces {
-                    ensure!(
-                        ids.insert(tab.id) && ids.len() <= 128,
-                        "Duplicate or excessive tabs"
-                    );
+                    ensure!(ids.insert(tab.id), "Duplicate tab");
+                    // Older profiles only saved paths on individual surfaces.
+                    if w.cwd.as_os_str().is_empty() {
+                        match &tab.kind {
+                            SurfaceKind::Terminal {
+                                cwd: Some(path), ..
+                            }
+                            | SurfaceKind::Chat { cwd: path, .. }
+                            | SurfaceKind::Editor {
+                                workspace_root: path,
+                                ..
+                            } if check_dir(path).is_ok() => w.cwd = path.clone(),
+                            _ => {}
+                        }
+                    }
                     if let SurfaceKind::Terminal { cwd, .. } = tab.kind {
+                        ensure!(launches.len() < MAX_TERMINALS, "Too many desktop terminals");
                         let cwd = cwd
                             .filter(|c| check_dir(c).is_ok())
+                            .or_else(|| check_dir(&w.cwd).ok().map(|_| w.cwd.clone()))
                             .unwrap_or(std::env::current_dir()?);
                         w.root.set_surface_cwd(pane, tab.id, cwd.clone());
                         launches.push(Launch {
@@ -184,6 +199,9 @@ impl Layout {
                     }
                 }
             }
+            if w.cwd.as_os_str().is_empty() {
+                w.cwd = std::env::current_dir()?;
+            }
         }
         ensure!(
             self.current.is_some_and(|id| workspaces.contains(&id)),
@@ -193,14 +211,14 @@ impl Layout {
     }
 }
 impl Host {
-    pub fn restore(&mut self) -> Result<()> {
-        let mut saved = native::restore_agents::take();
-        let Some(file) = std::env::var_os("FLOWMUX_DESKTOP_LAYOUT") else {
-            return Ok(());
-        };
+    pub fn restore(
+        &mut self,
+        file: &Path,
+        mut saved: HashMap<SurfaceId, native::restore_agents::Saved>,
+    ) -> Result<()> {
         let file = File::open(file)?;
         ensure!(
-            file.metadata()?.len() <= 8 * 1024 * 1024,
+            file.metadata()?.len() <= MAX_LAYOUT_BYTES,
             "Layout too large"
         );
         let mut layout: Layout = serde_json::from_reader(file)?;
@@ -293,6 +311,44 @@ fn branch_keeps_source_agent_and_path_even_after_a_tab_switch() {
     assert!(
         matches!(&surfaces[2].kind, SurfaceKind::Chat { agent, cwd: path, .. } if agent=="claude" && path==&cwd)
     );
+}
+
+#[test]
+fn restore_counts_only_terminals_and_still_rejects_duplicate_tabs() {
+    let mut layout = Layout::default();
+    let first = layout.add(None, None).unwrap();
+    for _ in 1..MAX_TERMINALS {
+        layout.add(Some(first.pane), None).unwrap();
+    }
+    layout
+        .surface(first.pane, "browser", "about:blank".into())
+        .unwrap();
+    assert_eq!(layout.launches().unwrap().len(), MAX_TERMINALS);
+    let extra = layout.add(Some(first.pane), None).unwrap();
+    assert!(layout.launches().is_err());
+    layout.close(extra.id);
+    let mut saved = serde_json::to_value(layout).unwrap();
+    let tabs = &mut saved["spaces"][0]["root"]["content"]["surfaces"];
+    tabs[1]["id"] = tabs[0]["id"].clone();
+    let mut invalid: Layout = serde_json::from_value(saved).unwrap();
+    assert!(invalid.launches().is_err());
+}
+
+#[test]
+fn old_layout_recovers_workspace_directory_before_the_terminal_closes() {
+    let mut layout = Layout::default();
+    let first = layout.add(None, None).unwrap();
+    let project = std::env::temp_dir();
+    layout.directory(first.id, project.clone()).unwrap();
+    layout
+        .surface(first.pane, "browser", "about:blank".into())
+        .unwrap();
+    let mut saved = serde_json::to_value(layout).unwrap();
+    saved["spaces"][0].as_object_mut().unwrap().remove("cwd");
+    let mut restored: Layout = serde_json::from_value(saved).unwrap();
+    restored.launches().unwrap();
+    restored.close(first.id);
+    assert_eq!(restored.add(Some(first.pane), None).unwrap().cwd, project);
 }
 
 #[test]
