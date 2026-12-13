@@ -611,7 +611,7 @@ function Pane({ pane: p, ui }) {
       {review ? (
         <Review ui={ui} key={tab.id} id={tab.id} back={ui.leaveReview} />
       ) : tab.kind.type === 'browser' ? (
-        <Browser key={tab.id} ui={ui} tab={tab} covered={ui.covered || !!preview} />
+        <Browser key={tab.id} ui={ui} tab={tab} pane={p} covered={ui.covered || !!preview} />
       ) : tab.kind.type === 'editor' ? (
         <Editor key={tab.id} tab={tab} ui={ui} />
       ) : tab.kind.type === 'chat' ? (

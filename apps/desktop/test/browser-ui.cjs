@@ -137,7 +137,15 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     assert.equal(picker.selection_requires_scope, true)
     const picked = ['a.txt', 'b.txt'].map((name) => path.join(uploads, name))
     await assert.rejects(
-      cmd('file-chooser', p, 'select', picker.id, ...picked, '--root', path.join(uploads, '..', 'x')),
+      cmd(
+        'file-chooser',
+        p,
+        'select',
+        picker.id,
+        ...picked,
+        '--root',
+        path.join(uploads, '..', 'x'),
+      ),
     )
     await assert.rejects(
       cmd('file-chooser', p, 'select', picker.id, __filename, '--root', uploads),
@@ -180,7 +188,17 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
         /Run inside a Flowmux terminal/,
       )
     if (process.env.FLOWMUX_TEST_RETURN)
-      return await require('./popup-return.cjs')({ win, js, count, capture, context, base, open, cmd, p })
+      return await require('./popup-return.cjs')({
+        win,
+        js,
+        count,
+        capture,
+        context,
+        base,
+        open,
+        cmd,
+        p,
+      })
     if (process.env.FLOWMUX_TEST_COMPOSITE)
       return await require('./composite-ui.cjs')({
         win,
@@ -948,6 +966,67 @@ async function checkBlankPopup({
   await count('.tab', 2)
   assert.equal(await cmd('url', p), base + '/b')
   await change("window.report=window.open('/popup','report-window')")
+  // Right-click menus in the page: link, text field and empty page.
+  const contextMenu = require('../context-menu.cjs')
+  const rightClick = async (selector) => {
+    const before = contextMenu.last()
+    const [x, y] = await parent.executeJavaScript(`(()=>{
+      getSelection().removeAllRanges()
+      if(!${JSON.stringify(selector)})return [innerWidth-12,8]
+      const e=document.querySelector(${JSON.stringify(selector)})
+      e.scrollIntoView({block:'center'})
+      const r=e.getBoundingClientRect()
+      return [Math.round(r.x+Math.min(r.width/2,20)),Math.round(r.y+r.height/2)]
+    })()`)
+    for (const type of ['mouseDown', 'mouseUp'])
+      parent.sendInputEvent({ type, x, y, button: 'right', clickCount: 1 })
+    for (let i = 0; contextMenu.last() === before; i++) {
+      assert.ok(i < 100, 'No context menu for ' + selector)
+      await delay(50)
+    }
+    return contextMenu.last()
+  }
+  // macOS selects the clicked word, which adds Copy.
+  assert.deepEqual((await rightClick('a[href="/help"]')).labels[0], [
+    'Open Link in New Tab',
+    'Copy Link Address',
+  ])
+  const tabs = await js("document.querySelectorAll('.tab').length")
+  contextMenu.last().run('Open Link in New Tab')
+  await count('.tab', tabs + 1)
+  for (
+    let i = 0;
+    !win.contentView.children.some((v) => v.webContents?.getURL() === base + '/help');
+    i++
+  ) {
+    assert.ok(i < 100, 'The link did not open in a new browser tab')
+    await delay(50)
+  }
+  await js(
+    "document.querySelectorAll('.tab')[" +
+      tabs +
+      '].querySelector(\'[aria-label="Close tab"]\').click()',
+  )
+  await count('dialog.alert', 1)
+  await js(
+    "[...document.querySelectorAll('dialog.alert button')].find(b=>b.innerText==='Close').click()",
+  )
+  await count('.tab', tabs)
+  await parent.executeJavaScript("document.querySelector('#field').value='menu text';true")
+  assert.deepEqual((await rightClick('#field')).labels, [
+    ['Undo', 'Redo'],
+    ['Cut', 'Copy', 'Paste', 'Select All'],
+  ])
+  contextMenu.last().run('Select All')
+  await delay(100)
+  assert.equal(
+    await parent.executeJavaScript(
+      "(e=>e.selectionEnd-e.selectionStart)(document.querySelector('#field'))",
+    ),
+    9,
+  )
+  assert.deepEqual((await rightClick('')).labels, [['Back', 'Forward', 'Reload']])
+  console.log('Page right-click menus for links, fields and the page passed')
   console.log(
     'Blank popup, opener, sandbox, document write, menu pixels, one gesture, delayed POST and cleanup passed',
   )

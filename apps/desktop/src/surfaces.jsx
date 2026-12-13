@@ -1997,7 +1997,7 @@ function BrowserTask({ task, run, downloads, children, expanded, setExpanded }) 
   )
 }
 
-export function Browser({ tab, ui, covered }) {
+export function Browser({ tab, ui, pane, covered }) {
   const { id } = tab,
     box = useRef(),
     field = useRef()
@@ -2042,10 +2042,12 @@ export function Browser({ tab, ui, covered }) {
       }
       if (e.detail.command === 'address') field.current.select()
       if (e.detail.command === 'search') openSearch()
+      if (e.detail.command === 'openLink')
+        send({ op: 'surface', pane: pane.id, kind: 'browser', value: e.detail.url })
     }
     window.addEventListener('browser-key', key)
     return () => window.removeEventListener('browser-key', key)
-  }, [id])
+  }, [id, pane.id])
   useEffect(
     () => () => {
       if (search) run('search')

@@ -8,6 +8,7 @@ const dialogPreload = require.resolve('./dialog-preload.cjs')
 const BrowserTask = require('./browser-task.cjs')
 const downloads = require('./downloads.cjs')
 const fileChooser = require('./file-chooser.cjs')
+const contextMenu = require('./context-menu.cjs')
 const { app, WebContentsView, session, shell, screen, webFrameMain, dialog } = require('electron')
 function http(input) {
   const url = new URL(input)
@@ -207,6 +208,14 @@ module.exports = function browsers(post, settings, send, desktop) {
         },
       })
       const wc = view.webContents
+      wc.on('context-menu', (_, params) => {
+        let openLink
+        try {
+          openLink =
+            http(params.linkURL) && ((url) => post({ browser: id, command: 'openLink', url }))
+        } catch {}
+        contextMenu.show(wc, params, { page: true, window: tab.parent, openLink })
+      })
       // Do not retain the createWindow options or a form POST in event listeners.
       const popup = Boolean(child)
       if (popup) view.setVisible(false)

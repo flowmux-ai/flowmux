@@ -908,6 +908,26 @@ module.exports = async (win, paths, post, state, connection) => {
   })`),
   )
   await capture('compact-preferences')
+  {
+    // Text fields in the app get the native edit menu.
+    const contextMenu = require('../context-menu.cjs')
+    const before = contextMenu.last()
+    const [x, y] = await js(
+      "(r=>[Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)])(document.querySelector('input[name=cursor_blink_interval_ms]').getBoundingClientRect())",
+    )
+    for (const type of ['mouseDown', 'mouseUp'])
+      wc.sendInputEvent({ type, x, y, button: 'right', clickCount: 1 })
+    await wait('true')
+    for (let i = 0; contextMenu.last() === before; i++) {
+      assert(i < 100, 'No edit menu for a preference field')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    assert.deepEqual(contextMenu.last().labels, [
+      ['Undo', 'Redo'],
+      ['Cut', 'Copy', 'Paste', 'Select All'],
+    ])
+    await count('.opt-fields', 1)
+  }
   await cancel()
   await count('dialog', 0)
   for (const id of ids.slice(0, 2)) {
@@ -920,6 +940,19 @@ module.exports = async (win, paths, post, state, connection) => {
   await pick('Copy session ID')
   await wait('document.querySelector("[role=alert]")?.innerText==="No agent"')
   await count('dialog', 0)
+  // The sidebar's empty area offers workspace creation, as in GTK.
+  await context('.workspaces')
+  assert.deepEqual(await items(), [
+    'New workspace',
+    'New SSH Workspace',
+    'New Agent…',
+    'New Team Workspace',
+  ])
+  await cancel()
+  await context('.workspace')
+  // Workspace rows add their own actions after the creation items, as in GTK.
+  assert.ok((await items()).includes('Change tab name'))
+  await cancel()
   await require('./windows.cjs')(win, paths, post, capture)
   if (process.env.FLOWMUX_CAPTURE)
     require('node:fs').writeFileSync(

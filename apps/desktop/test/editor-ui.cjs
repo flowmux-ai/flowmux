@@ -33,12 +33,15 @@ module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen
        const row=el.contentDocument.querySelector('.view-line span span').getBoundingClientRect()
        return {x:Math.round(box.left+row.left+3),y:Math.round(box.top+row.top+row.height/2)}
     })()`)
+    const nativeMenu = require('../context-menu.cjs').last()
     for (const type of ['mouseDown', 'mouseUp'])
       win.webContents.sendInputEvent({ type, button: 'right', clickCount: 1, ...point })
     const labels =
       "Array.from(d.querySelector('.shadow-root-host')?.shadowRoot?.querySelectorAll('.action-label')||[])"
     await until(labels + ".some(e=>e.textContent==='Add to Chat')")
     await delay(330)
+    // Monaco's own menu replaces the native edit menu.
+    assert.equal(require('../context-menu.cjs').last(), nativeMenu)
     await capture('editor-menu')
     const item = await inside(
       'const row=' +
