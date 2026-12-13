@@ -94,6 +94,23 @@ pub(super) enum DialogAction {
 
 #[derive(Subcommand, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+pub(super) enum FileChooserAction {
+    Status,
+    Select {
+        id: String,
+        #[arg(required = true, num_args = 1..)]
+        paths: Vec<PathBuf>,
+        /// Explicit directory scope for files provided to the page (symlinks cannot escape it).
+        #[arg(long)]
+        root: PathBuf,
+    },
+    Cancel {
+        id: String,
+    },
+}
+
+#[derive(Subcommand, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
 pub(super) enum DownloadAction {
     List,
     Cancel {
@@ -140,6 +157,12 @@ pub(super) enum Op {
         pane: String,
         #[command(subcommand)]
         action: DialogAction,
+    },
+    /// Inspect or answer the page's pending file chooser.
+    FileChooser {
+        pane: String,
+        #[command(subcommand)]
+        action: FileChooserAction,
     },
     /// Inspect downloads, cancel one, or choose this tab's download directory.
     Download {
@@ -518,6 +541,18 @@ impl Op {
                         .as_str()
                         .context("Expected a local path")?
                 )?);
+            }
+            "file_chooser" if q["action"]["op"] == "select" => {
+                q["verb"] = json!("browser_file_chooser");
+                let action = &mut q["action"];
+                action["root"] = json!(std::path::absolute(
+                    action["root"].as_str().context("Expected a local path")?
+                )?);
+                for path in action["paths"].as_array_mut().into_iter().flatten() {
+                    *path = json!(std::path::absolute(
+                        path.as_str().context("Expected a local path")?
+                    )?);
+                }
             }
             "screenshot" => {
                 q["verb"] = json!("browser_screenshot");

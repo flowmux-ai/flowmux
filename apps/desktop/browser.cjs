@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { randomUUID } = require('node:crypto')
+const path = require('node:path')
 const { PageDialogs, framePath } = require('./page-dialogs.cjs')
 const beforeUnload = require('./before-unload.cjs')
 const underlay = require('./page-underlay.cjs')
 const dialogPreload = require.resolve('./dialog-preload.cjs')
 const BrowserTask = require('./browser-task.cjs')
 const downloads = require('./downloads.cjs')
-const { app, WebContentsView, session, shell, screen, webFrameMain } = require('electron')
+const fileChooser = require('./file-chooser.cjs')
+const { app, WebContentsView, session, shell, screen, webFrameMain, dialog } = require('electron')
 function http(input) {
   const url = new URL(input)
   if (!['http:', 'https:'].includes(url.protocol)) throw Error('Use an HTTP or HTTPS URL')
@@ -294,6 +296,38 @@ module.exports = function browsers(post, settings, send, desktop) {
         if (dialog) tab.control.record('dialog', tab.generation)
         post({ browser: id, pageDialog: dialog })
       })
+      tab.files = fileChooser(
+        wc,
+        async (chooser) => {
+          // Integration runs answer through the CLI and never show OS pickers.
+          if (process.argv.includes('--integration-test')) return null
+          const options = {
+            title: chooser.source,
+            properties: chooser.directories
+              ? ['openDirectory']
+              : ['openFile', ...(chooser.multiple ? ['multiSelections'] : [])],
+          }
+          const picked = await (tab.parent && !tab.parent.isDestroyed()
+            ? dialog.showOpenDialog(tab.parent, options)
+            : dialog.showOpenDialog(options))
+          return picked.canceled ? null : picked.filePaths
+        },
+        (chooser, status, files) => {
+          if (tabs.get(id) !== tab || !tab.control.id) return
+          const names = (files || []).slice(0, 20).map((file) => path.basename(file))
+          tab.control.result({
+            key: 'upload:' + chooser.id,
+            title: {
+              waiting: 'Waiting for file selection',
+              selected: 'Files selected — upload unconfirmed',
+              cancelled: 'File selection cancelled',
+            }[status],
+            detail: [chooser.source, names.join(', ')].filter(Boolean).join('\n'),
+            chooser_id: chooser.id,
+            status,
+          })
+        },
+      )
       popups(tab, id)
       const changed = () => {
         if (tabs.get(id) !== tab || wc.isDestroyed()) return
