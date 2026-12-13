@@ -45,6 +45,10 @@ for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claud
       timeout: 55000,
       env,
     })
+    if (env.FLOWMUX_TEST_TEAM && run.status !== 0) {
+      for (const name of fs.readdirSync(root).filter((f) => f.endsWith('.error')))
+        console.error(name, fs.readFileSync(path.join(root, name), 'utf8'))
+    }
     if (run.error) throw run.error
     if (run.status !== 0) process.exit(run.status || 1)
   }

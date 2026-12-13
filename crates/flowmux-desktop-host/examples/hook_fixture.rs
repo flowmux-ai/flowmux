@@ -65,10 +65,15 @@ fn main() -> Result<()> {
         input["cwd"] = json!(root);
         let mut proc = Command::new(&cli)
             .args(["hooks", agent, event])
+            .stderr(Stdio::piped())
             .stdin(Stdio::piped())
             .spawn()?;
         writeln!(proc.stdin.take().unwrap(), "{input}")?;
-        ensure!(proc.wait()?.success(), "Provider hook failed: {event}");
+        let output = proc.wait_with_output()?;
+        if !output.status.success() && team {
+            fs::write(format!("{agent}.error"), &output.stderr)?;
+        }
+        ensure!(output.status.success(), "Provider hook failed: {event}");
         Ok(())
     };
     emit(

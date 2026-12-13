@@ -235,10 +235,26 @@ fn connect(endpoint: &str) -> Result<std::fs::File> {
         suffix.len() == 36 && suffix.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'),
         "Invalid pipe name"
     );
-    Ok(std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(endpoint)?)
+    // Simultaneous provider hooks can arrive between accept and creation
+    // of the next pipe instance. Only retry open, never a submitted request.
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(endpoint)
+        {
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return Ok(result?),
+        }
+    }
 }
 #[cfg(unix)]
 fn connect(endpoint: &str) -> Result<std::os::unix::net::UnixStream> {
@@ -325,4 +341,26 @@ fn exchange(msg: Value) -> Result<Value> {
         "Unexpected IPC response"
     );
     Ok(result)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn simultaneous_hook_waits_for_the_next_pipe_instance() {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let name = format!(r"\\.\pipe\flowmux-origin-{}", uuid::Uuid::new_v4());
+    let _first = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(&name)
+        .unwrap();
+    let _busy = connect(&name).unwrap();
+    let endpoint = name.clone();
+    let waiting = std::thread::spawn(move || connect(&endpoint));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let _next = ServerOptions::new().create(&name).unwrap();
+    waiting.join().unwrap().unwrap();
 }
