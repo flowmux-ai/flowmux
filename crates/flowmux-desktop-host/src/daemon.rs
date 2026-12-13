@@ -21,7 +21,26 @@ pub struct Sink {
     // In memory only. Each surface owns at most 1 MiB, with a shared
     // ceiling of 8 MiB. Never copy the whole tail for a single keystroke.
     tails: HashMap<SurfaceId, VecDeque<u8>>,
+    // Only for surfaces whose tail has been cut.
+    modes: HashMap<SurfaceId, modes::Modes>,
     limit: usize,
+}
+// Track modes set by the bytes about to leave the front of a tail.
+fn cut(
+    modes: &mut HashMap<SurfaceId, modes::Modes>,
+    id: SurfaceId,
+    tail: &mut VecDeque<u8>,
+    n: usize,
+) {
+    if n == 0 {
+        return;
+    }
+    let m = modes.entry(id).or_default();
+    let (a, b) = tail.as_slices();
+    let first = n.min(a.len());
+    m.feed(&a[..first]);
+    m.feed(&b[..n - first]);
+    tail.drain(..n);
 }
 impl Sink {
     pub fn layout(&mut self, pids: &HashMap<SurfaceId, u32>) {
@@ -30,10 +49,12 @@ impl Sink {
         }
         self.limit = (8 * MIB / pids.len().max(1)).min(MIB);
         self.tails.retain(|id, _| pids.contains_key(id));
+        self.modes.retain(|id, _| pids.contains_key(id));
         for id in pids.keys() {
             let tail = self.tails.entry(*id).or_default();
             if tail.len() > self.limit {
-                tail.drain(..tail.len() - self.limit);
+                let n = tail.len() - self.limit;
+                cut(&mut self.modes, *id, tail, n);
             }
             if tail.capacity() > self.limit {
                 tail.shrink_to_fit()
@@ -66,9 +87,13 @@ impl Sink {
     }
     pub fn data(&mut self, id: SurfaceId, tag: &[u8], bytes: &[u8]) -> io::Result<bool> {
         if let Some(tail) = self.tails.get_mut(&id) {
-            let part = &bytes[bytes.len().saturating_sub(self.limit)..];
+            let skip = bytes.len().saturating_sub(self.limit);
+            let part = &bytes[skip..];
             let overflow = (tail.len() + part.len()).saturating_sub(self.limit);
-            tail.drain(..overflow);
+            cut(&mut self.modes, id, tail, overflow);
+            if skip > 0 {
+                self.modes.entry(id).or_default().feed(&bytes[..skip]);
+            }
             if tail.len() + part.len() > tail.capacity() && tail.capacity() * 2 > self.limit {
                 tail.reserve_exact(self.limit - tail.len());
             }
@@ -85,7 +110,12 @@ impl Sink {
         let mut bytes = Vec::with_capacity(tail.len());
         bytes.extend_from_slice(a);
         bytes.extend_from_slice(b);
-        Ok(bytes)
+        let Some(modes) = self.modes.get(&id) else {
+            return Ok(bytes);
+        };
+        let mut replay = modes.prefix();
+        replay.extend_from_slice(modes::resync(&bytes));
+        Ok(replay)
     }
     pub fn reconnect(&mut self, client: Client, layout: &Layout) -> Result<()> {
         self.client = Some(client);
@@ -93,13 +123,13 @@ impl Sink {
         // Snapshot and live data share the same lock. A byte belongs either
         // to replay or to the live stream and can never be delivered twice.
         for id in layout.pids.keys() {
-            if let Some(tail) = self.tails.get(id).filter(|v| !v.is_empty()) {
-                let (a, b) = tail.as_slices();
+            if self.tails.get(id).is_some_and(|v| !v.is_empty()) {
+                let bytes = self.snapshot(*id)?;
                 if !Self::deliver(
                     self.client.as_ref().unwrap(),
                     format!("R{id}").as_bytes(),
-                    a,
-                    b,
+                    &bytes,
+                    &[],
                 ) {
                     break;
                 }
@@ -288,5 +318,30 @@ mod tests {
         assert!(sink.tails.values().map(VecDeque::capacity).sum::<usize>() <= 8 * MIB);
         sink.layout(&HashMap::new());
         assert!(sink.tails.is_empty());
+        assert!(sink.modes.is_empty());
+    }
+    #[test]
+    fn a_cut_tail_replays_a_full_screen_program_on_its_own_screen() {
+        let id = SurfaceId::new();
+        let mut sink = Sink::default();
+        sink.layout(&HashMap::from([(id, 42)]));
+        sink.data(id, b"D", b"shell$ \x1b[?1049h\x1b[?1h").unwrap();
+        let row = [b'x'; 78]
+            .iter()
+            .chain(b"\r\n")
+            .copied()
+            .collect::<Vec<_>>();
+        for _ in 0..MIB / row.len() + 8 {
+            sink.data(id, b"D", &row[3..]).unwrap();
+            sink.data(id, b"D", &row[..3]).unwrap();
+        }
+        sink.data(id, b"D", b"\x1b[Hvim").unwrap();
+        let bytes = sink.snapshot(id).unwrap();
+        assert!(bytes.starts_with(b"\x1b[?1h\x1b[?1049h"));
+        let size = offline::Size { cols: 8, rows: 2 };
+        assert!(offline::screen(size, &bytes).unwrap().starts_with("vim"));
+        sink.data(id, b"D", b"\x1b[?1049l").unwrap();
+        let back = sink.snapshot(id).unwrap();
+        assert!(offline::screen(size, &back).unwrap().trim().is_empty());
     }
 }

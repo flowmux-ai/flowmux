@@ -35,6 +35,7 @@ mod history;
 #[cfg(windows)]
 mod hook_clock;
 mod lineage;
+mod modes;
 mod native;
 mod offline;
 mod ssh;
