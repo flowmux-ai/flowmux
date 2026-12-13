@@ -746,6 +746,8 @@ struct Host {
     out: Output,
     events: Events,
     detected: HashMap<SurfaceId, activity::Provider>,
+    // Last OSC title per terminal. ConPTY repeats it when it repaints.
+    titles: HashMap<SurfaceId, String>,
     bindings: HashMap<SurfaceId, native::Binding>,
     forks: HashMap<SurfaceId, lineage::Pending>,
     fork_writer: lineage::Writer,
@@ -768,6 +770,7 @@ impl Host {
         self.bindings.retain(|id, _| self.sessions.contains_key(id));
         self.forks.retain(|id, _| self.sessions.contains_key(id));
         self.detected.retain(|id, _| self.sessions.contains_key(id));
+        self.titles.retain(|id, _| self.sessions.contains_key(id));
         self.out.layout(&self.state)?;
         self.update_team(false)
     }
@@ -1337,6 +1340,11 @@ impl Host {
                 }
                 // OSC titles are hints for display only. They never authorize
                 // a command, replace a user title or identify a process.
+                // A repeated title is a repaint, not a new signal.
+                if self.titles.get(&id) == Some(&title) {
+                    return Ok(());
+                }
+                self.titles.insert(id, title.clone());
                 if !self.bindings.get(&id).is_some_and(native::Binding::live) {
                     let name = self.detected.get(&id).map(|p| p.name.as_str()).or_else(|| {
                         flowmux_core::detect_agent_name_from_signals(None, Some(&title))
@@ -1463,6 +1471,7 @@ fn main() -> Result<()> {
         out: Output(Arc::new(Mutex::new(sink))),
         events: tx.clone(),
         detected: HashMap::new(),
+        titles: HashMap::new(),
         bindings: HashMap::new(),
         forks: HashMap::new(),
         fork_writer: lineage::Writer::default(),
@@ -1513,6 +1522,8 @@ fn main() -> Result<()> {
             }
             Event::Attach(client) => {
                 host.out.0.lock().unwrap().reconnect(client, &host.state)?;
+                // A new frontend replays titles from scratch.
+                host.titles.clear();
                 host.refresh_agents()?;
                 for (id, proc) in &host.detected {
                     if let Some(b) = host.bindings.get(id) {

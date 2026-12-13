@@ -59,12 +59,20 @@ module.exports = async ({ js, post, click, count, capture, wait }) => {
     } finally {
       ipcMain.off('desktop:command', ready)
     }
-  } else await delay(800)
+  } else {
+    await delay(800)
+    await send({ op: 'titleSignal', id: signals[4], title: 'flowmux-design-ready' })
+    await delay(200)
+  }
   const statuses = ['done', 'blocked', 'working', 'idle', 'done']
   signals.forEach((presence, i) =>
     post({ presence, name: i === 1 || i === 4 ? 'claude' : 'codex', status: statuses[i] }),
   )
   await count('.agent-entry', 5)
+  // A repainting console repeats its last title. That must not retire an agent.
+  await send({ op: 'titleSignal', id: signals[4], title: 'flowmux-design-ready' })
+  await delay(400)
+  assert.equal(await js("document.querySelectorAll('.agent-entry').length"), 5)
   if (process.env.FLOWMUX_TEST_OFFICE)
     return require('./office-ui.cjs')({ js, post, click, count, capture, wait, signals })
   await count('.workspace.active .ws-agent', 2)
