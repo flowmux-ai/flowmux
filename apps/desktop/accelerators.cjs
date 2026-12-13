@@ -48,9 +48,23 @@ const named = {
     'Tab Escape Delete Insert Home End Pause PrintScreen ScrollLock'.split(' ').map((k) => [k, k]),
   ),
 }
-const keys = new Map()
-const names = new Map()
-for (const [name, key] of Object.entries({ ...named, ...symbols })) {
+// The keypad keeps its own GDK names; DOM reports them through KeyboardEvent.code.
+const keypad = {
+  KP_Add: 'NumpadAdd',
+  KP_Subtract: 'NumpadSubtract',
+  KP_Multiply: 'NumpadMultiply',
+  KP_Divide: 'NumpadDivide',
+  KP_Decimal: 'NumpadDecimal',
+  KP_Enter: 'NumpadEnter',
+  ...Object.fromEntries([...'0123456789'].map((n) => ['KP_' + n, 'Numpad' + n])),
+}
+const keys = new Map([
+  ['iso_left_tab', 'Tab'],
+  ['menu', 'ContextMenu'],
+  ['contextmenu', 'ContextMenu'],
+])
+const names = new Map([['ContextMenu', 'Menu']])
+for (const [name, key] of Object.entries({ ...named, ...symbols, ...keypad })) {
   keys.set(name.toLowerCase(), key)
   keys.set(key.toLowerCase(), key)
   names.set(key, name)
@@ -92,7 +106,9 @@ function parseList(text) {
 function fromEvent(e) {
   if (e.isComposing || e.getModifierState?.('AltGraph')) return
   if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return
-  const key = keyValue(e.key)
+  // With Num Lock off the keypad sends navigation keys, as GTK's KP_End does.
+  const pad = /^Numpad/.test(e.code) && (e.key.length === 1 || e.key === 'Enter')
+  const key = keyValue(pad ? e.code : e.key)
   if (!key) return
   return { mods: modifiers.filter((m) => e[m.toLowerCase() + 'Key']), key }
 }
@@ -101,10 +117,51 @@ function format({ mods, key }) {
 }
 function label({ mods, key }, mac) {
   const display =
-    { PageUp: 'Page Up', PageDown: 'Page Down', ' ': 'Space' }[key] || key.replace(/^Arrow/, '')
+    { PageUp: 'Page Up', PageDown: 'Page Down', ' ': 'Space', ContextMenu: 'Menu' }[key] ||
+    key.replace(/^Arrow/, '').replace(/^Numpad/, 'Keypad ')
   return [
     ...mods.map((m) => (mac && m === 'Meta' ? 'Cmd' : m)),
     display.length === 1 ? display.toUpperCase() : display,
   ].join('+')
 }
-module.exports = { parse, parseList, fromEvent, format, label }
+// Shortcuts the desktop shell takes before any application sees the key.
+const reserved = {
+  darwin: {
+    '<Meta>Tab': 'switches applications',
+    '<Meta>space': 'opens Spotlight',
+    '<Ctrl><Meta>q': 'locks the screen',
+    '<Alt><Meta>Escape': 'opens Force Quit',
+    '<Shift><Meta>3': 'takes a screenshot',
+    '<Shift><Meta>4': 'takes a screenshot',
+    '<Shift><Meta>5': 'opens screenshot options',
+    '<Ctrl>Up': 'opens Mission Control',
+    '<Ctrl>Down': 'shows application windows',
+    '<Ctrl>Left': 'switches spaces',
+    '<Ctrl>Right': 'switches spaces',
+  },
+  win32: {
+    '<Alt>Tab': 'switches windows',
+    '<Alt>Escape': 'cycles windows',
+    '<Ctrl><Alt>Delete': 'opens the security screen',
+    '<Ctrl><Shift>Escape': 'opens Task Manager',
+    '<Ctrl>Escape': 'opens Start',
+    PrintScreen: 'takes a screenshot',
+  },
+  linux: {
+    '<Alt>Tab': 'switches windows',
+    '<Alt>F2': 'opens the run dialog in some desktops',
+    '<Ctrl><Alt>Delete': 'opens the log-out dialog in some desktops',
+    '<Ctrl><Alt>Left': 'switches workspaces in some desktops',
+    '<Ctrl><Alt>Right': 'switches workspaces in some desktops',
+    '<Ctrl><Alt>Up': 'switches workspaces in some desktops',
+    '<Ctrl><Alt>Down': 'switches workspaces in some desktops',
+  },
+}
+// Windows keeps the Windows key; desktop Linux binds most of it too.
+function reservedBy(item, platform) {
+  const table = reserved[platform] || reserved.linux
+  const reason = table[format(item)]
+  if (reason) return reason
+  if (platform !== 'darwin' && item.mods.includes('Meta')) return 'is usually taken by the system'
+}
+module.exports = { parse, parseList, fromEvent, format, label, reservedBy }

@@ -405,6 +405,20 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await count('dialog', 2)
   assert.equal(await js(input + '.value'), previous)
   await button('Capture key…')
+  await press("key:'+',code:'NumpadAdd',ctrlKey:true")
+  await wait(input + ".value==='<Ctrl>KP_Add'")
+  const system = process.platform === 'darwin' ? '<Super>space' : '<Alt>Tab'
+  await js(
+    '(()=>{const el=' +
+      input +
+      ';Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,' +
+      JSON.stringify(system) +
+      ');el.dispatchEvent(new Event("input",{bubbles:true}))})()',
+  )
+  await wait(
+    "document.querySelector('.option-modal [role=status]')?.innerText.includes('may never receive')",
+  )
+  await button('Capture key…')
   await press("key:'Control',ctrlKey:true")
   await count('dialog', 3)
   await capture('key-capture')

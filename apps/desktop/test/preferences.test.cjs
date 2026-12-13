@@ -5,7 +5,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
 const { profile } = require('../profile.cjs')
-const { parse, parseList, fromEvent, format, label } = require('../accelerators.cjs')
+const { parse, parseList, fromEvent, format, label, reservedBy } = require('../accelerators.cjs')
 const { zoomChoices, fontChoices, terminalFont } = require('../display.cjs')
 test('Font choices keep installed variants in GTK order and preserve a custom selection', () => {
   const installed = [
@@ -64,6 +64,28 @@ test('GTK names and captured DOM keys dispatch the same accelerator', () => {
   }
   assert.equal(label(parse('<Meta>Page_Up'), true), 'Cmd+Page Up')
   assert.equal(format(parse('<Primary>a')), '<Ctrl>a')
+})
+test('Keypad, menu and left-tab names follow GDK and system shortcuts are flagged', () => {
+  const keypad = fromEvent({ key: '+', code: 'NumpadAdd', ctrlKey: true })
+  assert.equal(format(keypad), '<Ctrl>KP_Add')
+  assert.deepEqual(parse('<Ctrl>kp_add'), keypad)
+  assert.notEqual(format(fromEvent({ key: '+', code: 'Equal', ctrlKey: true })), '<Ctrl>KP_Add')
+  assert.equal(
+    format(fromEvent({ key: 'Enter', code: 'NumpadEnter', altKey: true })),
+    '<Alt>KP_Enter',
+  )
+  assert.equal(format(fromEvent({ key: 'End', code: 'Numpad1', ctrlKey: true })), '<Ctrl>End')
+  assert.equal(fromEvent({ key: '1', code: 'Numpad1' }), undefined)
+  assert.equal(label(parse('<Ctrl>KP_7'), false), 'Ctrl+Keypad 7')
+  assert.equal(format(parse('<Shift>Menu')), '<Shift>Menu')
+  assert.equal(format(fromEvent({ key: 'ContextMenu', shiftKey: true })), '<Shift>Menu')
+  assert.equal(format(parse('<Ctrl><Shift>ISO_Left_Tab')), '<Ctrl><Shift>Tab')
+  assert.match(reservedBy(parse('<Super>space'), 'darwin'), /Spotlight/)
+  assert.equal(reservedBy(parse('<Ctrl>space'), 'darwin'), undefined)
+  assert.match(reservedBy(parse('<Alt>Tab'), 'win32'), /switches/)
+  assert.match(reservedBy(parse('<Super>e'), 'win32'), /system/)
+  assert.equal(reservedBy(parse('<Super>e'), 'darwin'), undefined)
+  assert.equal(reservedBy(parse('<Ctrl><Shift>t'), 'linux'), undefined)
 })
 test('Shortcut lists validate every binding and leave typing, composition and AltGr alone', () => {
   assert.deepEqual(parseList(' ,  , '), [])
