@@ -624,6 +624,7 @@ async function dispatch(ctx) {
   if (action === 'title') return value(wc.getTitle())
   if (action === 'url') return value(wc.getURL() || 'about:blank')
   if (tab.dialogs?.current) throw new DialogPending()
+  if (action === 'eval' || action === 'eval_async') return evaluate(tab, q, valid)
   if (['navigate', 'back', 'forward', 'reload'].includes(action)) {
     const loading = call(tab.parent, { id, action, url: q.url })
     if (loading) loading.catch(() => {})
@@ -733,6 +734,31 @@ async function dispatch(ctx) {
     if (awake && --tab.holds === 0 && tab.restoreThrottle && !wc.isDestroyed())
       wc.setBackgroundThrottling(true)
   }
+}
+// The CLI escape hatch runs in the page's own world, as GTK's evaluate_js
+// does, and returns the value converted with String().
+async function evaluate(tab, q, valid) {
+  const wc = tab.view.webContents
+  const async = q.verb === 'browser_eval_async'
+  const code = async ? q.body : q.source
+  if (typeof code !== 'string') throw Error('Expected a script')
+  const limit = async ? q.timeout_ms : 30000
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 300000)
+    throw Error('Invalid script timeout')
+  const generation = tab.generation
+  let timer
+  const result = await Promise.race([
+    whileReady(wc, () => wc.executeJavaScript(async ? '(async()=>{' + code + '\n})()' : code)),
+    new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(Error('async script timed out; its page effects may still complete')),
+        limit,
+      )
+    }),
+  ]).finally(() => clearTimeout(timer))
+  if (!valid() || wc.isDestroyed() || generation !== tab.generation)
+    throw Error('Browser target changed')
+  return value(String(result))
 }
 function diagnose(tab, active) {
   const visible = tab.view.getVisible() && !tab.covered

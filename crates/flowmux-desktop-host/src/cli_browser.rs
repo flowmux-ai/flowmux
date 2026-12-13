@@ -236,6 +236,18 @@ pub(super) enum Op {
     Title {
         pane: String,
     },
+    /// Evaluate JavaScript in the page and print its string value.
+    Eval {
+        pane: String,
+        source: String,
+    },
+    /// Run an async JS function body (use return for its result); `-` reads it from stdin.
+    EvalAsync {
+        pane: String,
+        body: String,
+        #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u32).range(1..=300_000))]
+        timeout_ms: u32,
+    },
     Click {
         pane: String,
         target: String,
@@ -523,6 +535,12 @@ impl Op {
                 q = json!({"verb":"browser_read","pane":pane,"query":q});
             }
             "scroll" if !q["pages"].is_null() => q["verb"] = json!("browser_scroll_pages"),
+            "eval_async" if q["body"] == "-" => {
+                let mut body = String::new();
+                std::io::stdin().read_to_string(&mut body)?;
+                q["body"] = json!(body);
+                q["verb"] = json!("browser_eval_async");
+            }
             "wait" => {
                 let condition = if let Some(raw) = q["typed"].as_str() {
                     serde_json::from_str(raw)?
