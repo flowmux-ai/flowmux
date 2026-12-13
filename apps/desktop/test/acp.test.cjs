@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { spawn } = require('node:child_process')
+const { chat } = require('../chat.cjs')
+const fixture = require.resolve('./acp-fixture.cjs')
+
+function harness(options = {}) {
+  const posts = []
+  const waiters = []
+  const post = (m) => {
+    posts.push(m)
+    for (const w of [...waiters])
+      if (w.match(m)) waiters.splice(waiters.indexOf(w), 1) && w.resolve(m)
+  }
+  const programs = []
+  const c = chat(
+    post,
+    (program, args, opts) => {
+      programs.push([program, ...args])
+      return spawn(process.execPath, [fixture, ...args], { cwd: opts.cwd, stdio: 'pipe' })
+    },
+    () => options,
+  )
+  const next = (match) =>
+    new Promise((resolve, reject) => {
+      waiters.push({ match, resolve })
+      setTimeout(
+        () => reject(Error('timeout after ' + JSON.stringify(posts.slice(-4)).slice(0, 800))),
+        5000,
+      ).unref()
+    })
+  const done = (id) => next((m) => m.chat === id && ['done', 'blocked', 'idle'].includes(m.status))
+  return { c, posts, next, done, programs }
+}
+
+test('ACP chats run, keep one agent process, ask permission, stop and resume', async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-'))
+  const { c, posts, next, done, programs } = harness()
+  t.after(() => c.prune(new Set()))
+  c.start('a', 'gemini', cwd, 'hi', undefined, { acpArgs: ['--experimental-acp'] })
+  let end = await done('a')
+  assert.equal(end.status, 'done')
+  const first = posts.find((m) => m.chat === 'a' && m.turn)
+  assert.match(first.turn.answer, /^Hello ACP m1 \d+$/)
+  assert.equal(first.sessionId, 'acp-session-1')
+  assert.deepEqual(programs[0], ['gemini', '--experimental-acp'])
+  assert.ok(posts.some((m) => m.context?.used === 50))
+  // The same process continues the conversation and applies the model.
+  c.start('a', 'gemini', cwd, 'again', 'acp-session-1', { model: 'm2' })
+  await done('a')
+  const second = posts.filter((m) => m.chat === 'a' && m.turn).at(-1)
+  assert.equal(second.turn.answer.split(' ').at(-1), first.turn.answer.split(' ').at(-1))
+  assert.match(second.turn.answer, / m2 /)
+  assert.equal(programs.length, 1)
+  // Permission: only allow_once and reject options are offered.
+  const asked = next((m) => m.chat === 'a' && m.approval)
+  c.start('a', 'gemini', cwd, 'permission', 'acp-session-1')
+  const { approval } = await asked
+  assert.deepEqual(approval.labels, ['Allow once', 'Deny'])
+  assert.match(approval.detail, /a\.txt/)
+  c.answer('a', approval.key, 'Allow once')
+  await done('a')
+  assert.equal(posts.filter((m) => m.chat === 'a' && m.turn).at(-1).turn.answer, 'Allowed')
+  assert.ok(
+    posts.some((m) => m.work?.id === 'c1' && m.work.kind === 'file change' && !m.work.running),
+  )
+  // Stop cancels the running prompt.
+  const working = next((m) => m.chat === 'a' && m.status === 'working')
+  c.start('a', 'gemini', cwd, 'slow', 'acp-session-1')
+  await working
+  // Let the prompt reach the agent so stop cancels it there.
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  c.stop('a')
+  end = await done('a')
+  assert.equal(end.activity, 'Stopped')
+  // A new process loads the saved session without replaying it here.
+  c.start('b', 'agy', cwd, 'hi', 'acp-session-1')
+  await done('b')
+  assert.deepEqual(programs.at(-1), ['agy', 'acp'])
+  assert.ok(!posts.some((m) => m.chat === 'b' && m.delta === 'old'))
+  assert.match(posts.filter((m) => m.chat === 'b' && m.turn).at(-1).turn.answer, /^Hello ACP/)
+})
+
+test('ACP chats refuse a mode that skips permission prompts', async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-yolo'))
+  const { c, done } = harness()
+  t.after(() => c.prune(new Set()))
+  c.start('y', 'opencode', cwd, 'hi')
+  const end = await done('y')
+  assert.equal(end.status, 'blocked')
+  assert.match(end.error, /skip permission prompts/)
+})

@@ -5,6 +5,10 @@ const { randomUUID } = require('node:crypto')
 const { compatible } = require('./steer.cjs')
 const { appendReceipt } = require('./receipts.cjs')
 const { createInterface } = require('node:readline')
+const acpChat = require('./acp.cjs')
+// Agents that keep one process for the whole conversation.
+const persistent = (provider) => provider === 'codex' || Object.hasOwn(acpChat.names, provider)
+const providers = ['codex', 'claude', ...Object.keys(acpChat.names)]
 function claudeUsage(data, cost) {
   const count = (k) => (Number.isSafeInteger(data?.[k]) && data[k] >= 0 ? data[k] : 0)
   const input_tokens =
@@ -35,7 +39,7 @@ function parse(provider, event) {
   }
   return null
 }
-function argumentsFor(provider, resume, { model, effort, plan, forkFrom, forkAt } = {}) {
+function argumentsFor(provider, resume, { model, effort, plan, forkFrom, forkAt, acpArgs } = {}) {
   if (resume && !/^[a-zA-Z0-9_][\w-]{0,127}$/.test(resume)) throw Error('Invalid session')
   const flags = []
   if (plan && provider === 'claude') flags.push('--permission-mode', 'plan')
@@ -71,7 +75,7 @@ function argumentsFor(provider, resume, { model, effort, plan, forkFrom, forkAt 
       ...flags,
       ...(resume && !forkFrom ? ['--resume', resume] : []),
     ]
-  return ['app-server']
+  return Object.hasOwn(acpChat.names, provider) ? acpArgs || ['acp'] : ['app-server']
 }
 function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   const sessions = new Map()
@@ -101,7 +105,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     turn.pending?.('unknown')
     session.turn = null
     const update = (data) => post({ chat: id, ...data })
-    if (reason || provider !== 'codex' || !child.stdin.writable || child.exitCode != null)
+    if (reason || !persistent(provider) || !child.stdin.writable || child.exitCode != null)
       close(id, !!reason)
     if (turn.stopped) {
       update({ name: provider, status: 'idle', activity: 'Stopped' })
@@ -137,10 +141,12 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     update({ name: provider, status: error ? 'blocked' : 'done', error: error || null })
   }
   function connect(id, provider, cwd, args, plan) {
-    const child = spawnChild(provider, args, {
+    const child = spawnChild(acpChat.programs[provider] || provider, args, {
       cwd,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
+      // A headless ACP pipe cannot complete a browser sign-in, as in GTK.
+      ...(provider === 'gemini' ? { env: { ...process.env, NO_BROWSER: 'true' } } : {}),
     })
     const session = { id, provider, cwd, plan, child, turn: null, total: 0 }
     if (provider === 'codex')
@@ -148,6 +154,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         if (sessions.get(id) !== session || session.turn) return
         return begin(session, prompt, { plan }, true)
       })
+    else if (persistent(provider)) session.rpc = acpChat.acp(child, provider)
     sessions.set(id, session)
     // Only the current transport may report results. An old process can exit
     // after a replacement has already been started for the same tab.
@@ -188,7 +195,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   function start(id, provider, cwd, prompt, resume, settings = {}) {
     let session = sessions.get(id)
     if (
-      !['codex', 'claude'].includes(provider) ||
+      !providers.includes(provider) ||
       session?.turn ||
       typeof prompt !== 'string' ||
       (!prompt.trim() && !settings.files?.length) ||
@@ -201,7 +208,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     // a previous thread's permissions. Codex itself retains session grants.
     if (
       session &&
-      (provider !== 'codex' ||
+      (!persistent(provider) ||
         session.provider !== provider ||
         session.cwd !== cwd ||
         session.plan !== plan ||
@@ -218,7 +225,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     session.thread = resume
     const { context, emit, finish } = begin(session, prompt, settings)
     try {
-      if (provider === 'codex') session.rpc.start(context, emit, finish)
+      if (persistent(provider)) session.rpc.start(context, emit, finish)
       else session.rpc = require('./claude.cjs').claude(session.child, context, emit, finish, parse)
     } catch (e) {
       finish(e.message)
@@ -300,7 +307,8 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       )
         return false
       const options = readOptions()
-      const agent = provider === 'codex' ? 'Codex' : provider === 'claude' ? 'Claude' : null
+      const agent =
+        provider === 'codex' ? 'Codex' : provider === 'claude' ? 'Claude' : acpChat.names[provider]
       return (
         agent !== null &&
         options.chat_auto_allow === true &&
@@ -400,4 +408,4 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     },
   }
 }
-module.exports = { chat, parse, argumentsFor }
+module.exports = { chat, parse, argumentsFor, providers }

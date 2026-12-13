@@ -119,7 +119,14 @@ impl Layout {
         let root = &mut self.spaces[i].root;
         let tab = match kind {
             "browser" => PaneSurface::browser("Browser", value),
-            "chat" if matches!(value.as_str(), "codex" | "claude") => PaneSurface::chat(value, cwd),
+            "chat"
+                if matches!(
+                    value.as_str(),
+                    "codex" | "claude" | "gemini" | "opencode" | "agy"
+                ) =>
+            {
+                PaneSurface::chat(value, cwd)
+            }
             "editor" => {
                 let path = PathBuf::from(value);
                 ensure!(
