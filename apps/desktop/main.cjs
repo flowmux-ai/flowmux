@@ -21,8 +21,16 @@ else app.setPath('userData', path.join(app.getPath('appData'), 'flowmux-desktop-
 // One writer per profile. Launching the preview again resumes the original
 // host instead of reading the same saved layout into a second set of shells.
 let stopping
+// An interrupted integration run must not report success.
+let passed = !test
 const primary = app.requestSingleInstanceLock()
-if (!primary) app.quit()
+if (!primary) {
+  passed = true
+  app.quit()
+}
+app.on('will-quit', () => {
+  if (!passed) app.exit(1)
+})
 const actions = new Set([
   'background',
   'backgroundWorkspace',
@@ -865,6 +873,7 @@ app.whenReady().then(async () => {
             : './test/live.cjs',
     )(win, paths, post, () => latest, { control: daemon.control, token: daemon.cliToken })
       .then(() => {
+        passed = true
         quitting = true
         win.close()
       })
