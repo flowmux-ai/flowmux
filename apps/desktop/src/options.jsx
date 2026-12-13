@@ -662,7 +662,7 @@ export function Options({ options: draft, close, release }) {
             <FontPicker family={draft.font_family} field={field} />
             {number('Font size (pt)', 'font_size', 14, 4, 96)}
             <label>
-              Browser web view<span>Chromium</span>
+              Browser web view<span className="static-value">Chromium</span>
             </label>
             <h4>Chat</h4>
             {percent('Text size', 'chat_text_percent', zoomSteps, 100)}
