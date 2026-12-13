@@ -28,6 +28,7 @@ const actions = new Set([
   'surface',
   'directory',
   'launch',
+  'reconnectSsh',
   'input',
   'resize',
   'ack',
@@ -123,6 +124,8 @@ app.whenReady().then(async () => {
     },
   }
   const win = new BrowserWindow(options)
+  // Windows clamps initial bounds to the runner's 1024 x 720 work area.
+  if (test) win.setContentSize(1280, 820)
   const wc = win.webContents
   if (test)
     wc.on('console-message', (detail) => {
@@ -321,6 +324,7 @@ app.whenReady().then(async () => {
       tabs.clear()
       for (const w of event.spaces) collect(w.root, w.cwd)
       for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
+      for (const entry of settings.recover(tabs)) if (restoring) wc.send('desktop:event', entry)
       editors.prune()
       pages.prune(tabs)
       chat.prune(tabs)
@@ -372,6 +376,14 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('desktop:command', (e, m) => {
     if (!trusted(e) || !m) return
+    if (m.op === 'recoverChat' && tabs.get(m.id)?.kind.type === 'chat') {
+      try {
+        settings.saveDraft(m.id, m.value)
+      } catch (err) {
+        post({ error: err.message })
+      }
+      return
+    }
     if (m.op === 'editor') return editors.handle(m)
     if (m.op === 'confirmCliClose') return ctl.confirmClose(m)
     if (m.op === 'terminalResult')
@@ -516,6 +528,7 @@ app.whenReady().then(async () => {
       if (q.op === 'imageThumbnail') return attachments.thumbnail(q.id, q.image)
       if (q.op === 'newConversation') {
         chat.detach(q.id)
+        settings.saveDraft(q.id, { draft: '', pending: [] })
         settings.detachChat(q.id)
         attachments.clear(q.id)
         return

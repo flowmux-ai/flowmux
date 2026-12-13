@@ -259,6 +259,9 @@ struct OpenSpec {
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
     SaveAgents,
+    ReconnectSsh {
+        id: SurfaceId,
+    },
     CheckedClose {
         request: String,
         pane: PaneId,
@@ -406,6 +409,8 @@ enum Command {
 #[derive(Default, Serialize, Deserialize)]
 struct Layout {
     spaces: Vec<Space>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    ssh: HashMap<SurfaceId, String>,
     current: Option<WorkspaceId>,
     #[serde(default, skip_deserializing)]
     pids: HashMap<SurfaceId, u32>,
@@ -638,6 +643,9 @@ struct Host {
 impl Host {
     fn publish(&mut self) -> Result<()> {
         let spaces = &self.state.spaces;
+        self.state
+            .ssh
+            .retain(|id, _| spaces.iter().any(|w| w.find(*id).is_some()));
         self.sessions
             .retain(|id, _| spaces.iter().any(|w| w.find(*id).is_some()));
         self.state
@@ -671,6 +679,7 @@ impl Host {
         // Commit only once the shell has started, so a failed split leaves no ghost tab.
         let mut next = Layout {
             spaces: self.state.spaces.clone(),
+            ssh: self.state.ssh.clone(),
             current: self.state.current,
             pids: self.state.pids.clone(),
         };
@@ -699,6 +708,16 @@ impl Host {
         }
         if let Some(name) = program {
             desktop::check_program(&name)?;
+            if let Some(dest) = name.strip_prefix("ssh:") {
+                next.ssh.insert(ctx.id, dest.to_owned());
+                let (i, pane) = next.locate(ctx.id)?;
+                next.spaces[i]
+                    .root
+                    .rename_surface(pane, ctx.id, dest.to_owned());
+                if p.is_none() {
+                    next.spaces[i].name = dest.to_owned();
+                }
+            }
             ctx.program = Some(name);
             ctx.args = args;
         }
@@ -767,6 +786,32 @@ impl Host {
         let s = &mut self.state;
         match cmd {
             SaveAgents => return self.save_agents(),
+            ReconnectSsh { id } => {
+                ensure!(!self.sessions.contains_key(&id), "SSH is already connected");
+                ensure!(
+                    self.sessions.len() < desktop::MAX_TERMINALS,
+                    "Too many desktop terminals"
+                );
+                let dest = s.ssh.get(&id).ok_or_else(|| anyhow!("Not an SSH tab"))?;
+                let program = format!("ssh:{dest}");
+                desktop::check_program(&program)?;
+                let (i, pane) = s.locate(id)?;
+                let space = &s.spaces[i];
+                let child = platform::spawn(&crate::Launch {
+                    #[cfg(unix)]
+                    resume: false,
+                    id,
+                    pane,
+                    workspace: space.id,
+                    cwd: space.cwd.clone(),
+                    shell: self.shell.clone(),
+                    program: Some(program),
+                    args: vec![],
+                })?;
+                s.pids.insert(id, child.pid);
+                self.sessions
+                    .insert(id, child.attach(id, self.out.clone(), self.events.clone()));
+            }
             ForkTerminal { id, pane, session } => return self.branch(id, pane, session),
             CheckedClose {
                 request,
@@ -1162,8 +1207,10 @@ fn main() -> Result<()> {
                 }
             }
             Event::Exited(id) => {
-                if host.sessions.contains_key(&id) {
-                    host.state.close(id);
+                if host.sessions.remove(&id).is_some() {
+                    if !host.state.ssh.contains_key(&id) {
+                        host.state.close(id);
+                    }
                     host.publish()?
                 }
             }

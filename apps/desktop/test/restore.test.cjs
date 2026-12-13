@@ -96,7 +96,11 @@ async function desktop(t) {
       () => {
         closed = true
       },
-      { ...process.env, FLOWMUX_DESKTOP_LAYOUT: layout },
+      {
+        ...process.env,
+        ...(process.platform === 'win32' ? {} : { PATH: folder + ':' + process.env.PATH }),
+        FLOWMUX_DESKTOP_LAYOUT: layout,
+      },
     )
     await until(() => state, expectError)
     return error
@@ -244,3 +248,39 @@ test('A fork includes every steer in its own exchange and excludes later prompts
   )
   assert.equal(reopened.filter((m) => m.checkpoint).length, 1)
 })
+test(
+  'SSH exits to a disconnected tab and reconnects on request across restarts',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const app = await desktop(t)
+    // Isolated ssh stand-in. Do not contact a network host in CI.
+    await fs.writeFile(
+      path.join(app.folder, 'ssh'),
+      '#!/bin/sh\n[ "$1" = -- ] && [ "$2" = fm-loopback ] || exit 2\necho CONNECTED >> attempts\nread line\n',
+      { mode: 0o700 },
+    )
+    await app.launch()
+    app.send({ op: 'launch', program: 'ssh:fm-loopback' })
+    await app.until(() => app.state.spaces.length === 2)
+    const id = app.state.spaces[1].root.content.active
+    const attempts = () => fs.readFile(path.join(app.folder, 'attempts'), 'utf8')
+    assert.equal(app.state.ssh[id], 'fm-loopback')
+    const first = app.state.pids[id]
+    assert.ok(first)
+    app.send({ op: 'input', id, data: 'exit\r' })
+    await app.until(() => !app.state.pids[id])
+    await app.restart()
+    assert.equal(app.state.ssh[id], 'fm-loopback')
+    assert.ok(!app.state.pids[id])
+    assert.equal(await attempts(), 'CONNECTED\n')
+    app.send({ op: 'reconnectSsh', id })
+    await app.until(() => app.state.pids[id])
+    assert.notEqual(app.state.pids[id], first)
+    app.send({ op: 'input', id, data: 'exit\r' })
+    await app.until(() => !app.state.pids[id])
+    assert.equal(await attempts(), 'CONNECTED\nCONNECTED\n')
+    app.send({ op: 'close', id })
+    await app.until(() => app.state.spaces.length === 1)
+    assert.ok(!app.state.ssh)
+  },
+)

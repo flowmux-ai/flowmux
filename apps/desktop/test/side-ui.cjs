@@ -36,6 +36,32 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   const attach = (mode, count, expected) =>
     require('./chat-image.cjs')(js, wait, mode, count, expected)
   const parent = await open('codex')
+  async function paste(text) {
+    await js(
+      '{' +
+        'const field=' +
+        field +
+        ';const data=new DataTransfer();data.setData("text/plain",' +
+        JSON.stringify(text) +
+        ');field.dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}))}',
+    )
+  }
+  await paste('같은 첫 줄\n원문 1')
+  await wait(field + ".value.includes('같은 첫 줄')")
+  await paste('같은 첫 줄\n원문 2')
+  await wait(field + ".value.split('⟦').length===3")
+  for (const action of ['copy', 'cut']) {
+    const value = await js(
+      '(()=>{const f=' +
+        field +
+        ';f.select(); const data=new DataTransfer();' +
+        'f.dispatchEvent(new ClipboardEvent("' +
+        action +
+        '",{clipboardData:data,bubbles:true,cancelable:true}));return data.getData("text/plain")})()',
+    )
+    assert.equal(value, '같은 첫 줄\n원문 1같은 첫 줄\n원문 2')
+  }
+  await wait(field + ".value===''")
   await draft('/')
   await count('.mention-menu button', 6)
   for (let n = 0; n < 4; n++) await select('ArrowDown')
@@ -193,7 +219,59 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   assert.equal(stored('chat-history')[session.sessionId].length, 4)
   console.log('Claude catalog, argument hints, fork identity and local clear passed')
 
+  await draft('@codex-' + parent.slice(0, 8))
+  await count('.mention-menu button', 1)
+  await select('Tab')
+  await wait(field + ".value.endsWith(' ')")
+  await paste('Task one\nLater message')
+  await wait("document.querySelector('.chat-activity')?.innerText.includes('Assign to')")
+  await click('Send')
+  await wait(field + ".value===''")
+  await count('.question', 0)
   await control({ op: 'activate', id: parent })
+  await wait("document.querySelector('.transcript')?.innerText.includes('Later response')")
+  assert.equal(
+    stored('chat-history')['test-session'].at(-2).body,
+    '@codex-' + parent.slice(0, 8) + ' Task one\nLater message',
+  )
+  await paste('기억할 초안\n두 번째 줄')
+  await wait(field + ".value.startsWith('⟦')")
+  await js(field + '.setSelectionRange(0,0)')
+  await select('ArrowUp')
+  await wait(field + ".value.includes('Later message')")
+  await js(field + '.setSelectionRange(9999,9999)')
+  await select('ArrowDown')
+  await wait(field + ".value.startsWith('⟦')")
+  await js("document.querySelector('.compose .chat-settings').click()")
+  await wait(field + ".value==='기억할 초안\\n두 번째 줄'")
+  await draft('')
+  console.log('Folded pastes, clipboard, draft recall and peer delivery passed')
+  const team = require('node:crypto').randomUUID()
+  await control({ op: 'launch', workspace: team, team: true })
+  await wait(
+    "document.querySelector('.workspace.active').dataset.workspace===" + JSON.stringify(team),
+  )
+  await open('codex')
+  const firstTask = '@codex-' + parent.slice(0, 8) + ' Build · Later message'
+  const secondTask = '@claude-' + claude.slice(0, 8) + ' Review'
+  await draft(firstTask + '\n' + secondTask)
+  await click('Send')
+  await wait(field + ".value===''")
+  await count('.question', 0)
+  for (let i = 0; i < 100; i++) {
+    const saved = stored('chat-history')
+    if (
+      saved['test-session'].at(-2)?.body === firstTask &&
+      saved[source].at(-2)?.body === secondTask
+    )
+      break
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  }
+  assert.equal(stored('chat-history')['test-session'].at(-2).body, firstTask)
+  assert.equal(stored('chat-history')[source].at(-2).body, secondTask)
+  await control({ op: 'closeWorkspace', workspace: team })
+  await control({ op: 'activate', id: parent })
+  console.log('Team assignments reached only their intended chats')
   await wait(active + '===' + JSON.stringify(parent))
   await js(`{
     const tab = document.querySelector('.focused .tab.is-active')
@@ -217,11 +295,13 @@ module.exports = async ({ js, wait, count, capture, click }) => {
     assert.equal(stored('sessions')['test-session'].surface, parent)
     assert.equal(await js("document.querySelectorAll('.tab').length"), 4)
     const followUp = { op: 'chat', id: parent, resume: 'test-session', prompt: 'Later message' }
+    const before = stored('chat-history')['test-session'].length
     await js('window.flowmux.service(' + JSON.stringify(followUp) + ')')
     for (let i = 0; i < 100; i++) {
-      if (stored('chat-history')['test-session'].at(-1).body === 'Later response') break
+      if (stored('chat-history')['test-session'].length > before) break
       await new Promise((resolve) => setTimeout(resolve, 40))
     }
+    assert.equal(stored('chat-history')['test-session'].length, before + 2)
     assert.equal(stored('chat-history')['test-session'].at(-1).body, 'Later response')
   } finally {
     ipcMain.off('desktop:command', record)

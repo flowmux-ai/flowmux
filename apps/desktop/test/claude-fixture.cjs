@@ -52,6 +52,8 @@ require('node:readline')
         session_id !== original
       ) {
         result()
+      } else if (/^@claude-[0-9a-f]{8} Review$/.test(text)) {
+        result()
       } else if (text === '한글 테스트') {
         send({ type: 'stream_event', event: { delta: { type: 'text_delta', text: '한글' } } })
         result()

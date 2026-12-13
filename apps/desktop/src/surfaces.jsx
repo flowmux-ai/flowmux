@@ -4,6 +4,7 @@ import { lightTheme, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
 import { Thumbnail, isImage, encode } from './chat-images'
 import { compatible } from '../steer.cjs'
+import * as composer from '../composer.cjs'
 import MarkdownIt from 'markdown-it'
 import { Icon, Tool } from './icons'
 const { service, send } = window.flowmux
@@ -25,14 +26,15 @@ export function insertSnippet(id, text) {
   const at = Math.min(c.caret ?? c.draft.length, c.draft.length)
   const prefix = c.draft.slice(0, at)
   const insertion = (prefix && !prefix.endsWith('\n') ? '\n' : '') + text
-  c.caret = at + insertion.length
+  const edit = composer.replace(c, at, at, insertion)
+  c.caret = edit.caret
   c.restoreCaret = true
   c.recall = null
-  viewEvent({ chat: id, draft: prefix + insertion + c.draft.slice(at) })
+  viewEvent({ chat: id, ...edit })
 }
 export function prepareReview(id, body) {
   const c = conversation(id)
-  viewEvent({ chat: id, draft: [c.draft, body].filter(Boolean).join('\n\n') })
+  viewEvent({ chat: id, folds: c.folds, draft: [c.draft, body].filter(Boolean).join('\n\n') })
 }
 export const thread = (id) => chats.get(id)
 function conversation(id) {
@@ -125,6 +127,10 @@ export function viewEvent(event) {
       const own = c.messages.findLastIndex((m) => m.own && !m.steered)
       if (own !== -1) c.messages[own].checkpoint = event.checkpoint
     }
+    if (event.recovery) {
+      c.draft = event.recovery.draft
+      c.recovered = event.recovery.pending
+    }
     if (event.preferences) Object.assign(c, event.preferences)
     if (event.commands) c.commands = event.commands
     if (event.automatic) c.messages.push({ body: event.automatic, own: true, automatic: true })
@@ -136,7 +142,10 @@ export function viewEvent(event) {
       if (c.elapsed != null) c.status = 'done'
       if (question) startTurn(event.chat, c, { ...question, ...event.preferences })
     }
-    if (event.draft !== undefined) c.draft = event.draft
+    if (event.draft !== undefined) {
+      c.draft = event.draft
+      c.folds = event.folds
+    }
     if (event.model) c.currentModel = event.model
     if (event.approval !== undefined) c.approval = event.approval
     if (event.delta) c.partial = (c.partial || '') + event.delta
@@ -172,6 +181,26 @@ export function viewEvent(event) {
       if (i < c.messages.length - 200 || size > 2 * 1024 * 1024) {
         c.messages.splice(0, Math.min(i + 1, c.messages.length - 1))
         break
+      }
+    }
+    // Never replay a turn after a crash. It may have reached the provider
+    // even if its acknowledgement did not make it to the renderer.
+    if (event.status && event.status !== 'working') c.inFlight = undefined
+    if (
+      !event.recovery &&
+      (event.draft !== undefined || event.status || Object.keys(event).length === 1)
+    ) {
+      const original = c.editing || c.recall || c
+      const pending = [
+        c.inFlight,
+        ...(c.recovered || []),
+        ...c.queue.map((t) => (t === c.editing?.entry ? composer.expand(c) : t.prompt)),
+      ].filter(Boolean)
+      const value = { draft: composer.expand(original), pending }
+      const key = JSON.stringify(value)
+      if (c.saved !== key) {
+        c.saved = key
+        send({ op: 'recoverChat', id: event.chat, value })
       }
     }
   } else if (event.browser) {
@@ -279,11 +308,19 @@ async function sendTurn(id, c, turn) {
   }
 }
 function startTurn(id, c, turn) {
+  c.inFlight = turn.prompt
   c.activeSettings = { model: turn.model, effort: turn.effort, plan: turn.plan }
   c.steerKey = null
   c.messages.push({ body: turn.prompt, own: true, files: turn.files })
   viewEvent({ chat: id, status: 'working' })
-  service({ op: 'chat', id, ...turn, resume: c.sessionId }).catch((e) => {
+  service({
+    op: 'chat',
+    id,
+    ...c.activeSettings,
+    prompt: turn.prompt,
+    files: turn.files,
+    resume: c.sessionId,
+  }).catch((e) => {
     viewEvent({ chat: id, status: 'blocked', error: e.message })
     if (!c.draft) {
       c.files = turn.files
@@ -472,7 +509,28 @@ export function Chat({ tab, ui }) {
     })
   const position = matches.length ? ((match % matches.length) + matches.length) % matches.length : 0
   const redraw = () => viewEvent({ chat: id })
-  const draft = (value) => viewEvent({ chat: id, draft: value })
+  const draft = (value, folds) => viewEvent({ chat: id, draft: value, folds })
+  const peers = composer.peers(ui.chats, id)
+  let tasks, addressError
+  if (!c.editing && c.draft.includes('@')) {
+    try {
+      tasks = composer.assignments(composer.expand(c), peers, ui.w.team)
+    } catch (e) {
+      addressError = e.message
+    }
+  }
+  function editText({ draft: value, folds, caret }, menu = false) {
+    c.recall = null
+    replaceDraft(value, caret, menu, folds)
+  }
+  function clipboard(e) {
+    if (!c.folds?.length) return
+    const { selectionStart: start, selectionEnd: end } = e.target
+    if (start === end) return
+    e.preventDefault()
+    e.clipboardData.setData('text/plain', composer.expand(c, start, end))
+    if (e.type === 'cut') editText(composer.replace(c, start, end, ''))
+  }
   const size = c.zoom || ui.options.chat_text_percent || 100
   const provider = kind.agent === 'claude' ? 'Claude Code' : 'Codex'
   const command = open && commandMenu(c.draft, c.commands, provider)
@@ -506,10 +564,14 @@ export function Chat({ tab, ui }) {
   }, [mention, id])
   useLayoutEffect(() => choose(0), [mention, id, command?.needle])
   const paths = result?.id === id && result.mention === mention ? result.list : []
-  const choices = command ? command.entries : paths
+  const agents =
+    typeof mention === 'string'
+      ? peers.filter((a) => a.name.includes(mention.toLowerCase())).slice(0, 8)
+      : []
+  const choices = command ? command.entries : [...agents, ...paths]
   function chooseEntry(entry, complete) {
     if (!entry) return
-    if (!command) return insertMention(entry)
+    if (!command) return insertMention(entry.name || entry)
     const prompt = '/' + entry.name
     if (complete || entry.hint) {
       replaceDraft(prompt + ' ', prompt.length + 1, !!entry.hint)
@@ -520,19 +582,20 @@ export function Chat({ tab, ui }) {
       focus()
     }
   }
-  function replaceDraft(value, offset, showMenu) {
+  function replaceDraft(value, offset, showMenu, folds) {
     c.caret = offset
     c.restoreCaret = true
     setCaret(offset)
     setOpen(showMenu)
-    draft(value)
+    draft(value, folds)
   }
   const insertMention = (name) => {
     if (name === undefined) return
     const folder = name.endsWith('/')
-    const prefix = c.draft.slice(0, at - mention.length - 1) + '@' + name + (folder ? '' : ' ')
-    c.recall = null
-    replaceDraft(prefix + c.draft.slice(at), prefix.length, folder)
+    editText(
+      composer.replace(c, at - mention.length - 1, at, '@' + name + (folder ? '' : ' ')),
+      folder,
+    )
   }
   const focus = () => input.current?.focus()
   useLayoutEffect(() => {
@@ -591,10 +654,10 @@ export function Chat({ tab, ui }) {
   function beginEdit(entry) {
     if (c.pasting) return
     if (c.nextSteer === entry) c.nextSteer = null
-    c.editing = { entry, draft: c.draft, files: c.files, recall: c.recall }
+    c.editing = { entry, draft: c.draft, folds: c.folds, files: c.files, recall: c.recall }
     c.files = entry.files.slice()
     c.recall = null
-    draft(entry.prompt)
+    draft(entry.preview ?? entry.prompt, entry.folds)
     setOpen(false)
     focus()
   }
@@ -603,12 +666,17 @@ export function Chat({ tab, ui }) {
     const edit = c.editing
     if (save) {
       if (!edit.entry.uncertain) edit.entry.warning = ''
-      Object.assign(edit.entry, { prompt: c.draft, files: c.files })
+      Object.assign(edit.entry, {
+        prompt: composer.expand(c),
+        preview: c.draft,
+        folds: c.folds,
+        files: c.files,
+      })
     }
     c.files = edit.files
     c.recall = edit.recall
     c.editing = null
-    draft(edit.draft)
+    draft(edit.draft, edit.folds)
     setOpen(false)
     focus()
     sendNext(id, c)
@@ -635,15 +703,58 @@ export function Chat({ tab, ui }) {
     if (forking) return
     c.branchError = ''
     fail('')
-    const question = sideQuestion(c.draft)
+    const prompt = composer.expand(c)
+    if (prompt.length > 100000) return fail('Message exceeds 100,000 characters.')
+    const question = sideQuestion(prompt)
     if (question === '')
       return fail('Add a question after the command to open a side conversation.')
     if (question && !busy && !c.sessionId && kind.agent === 'claude')
       return fail('Send a message in this Claude chat before asking a side question.')
     if (c.editing) return finishEdit(true)
-    if (!c.files.length && c.draft.trimEnd() === '/clear') return fresh()
+    if (!c.files.length && prompt.trimEnd() === '/clear') return fresh()
+    try {
+      if (addressError) throw Error(addressError)
+      if (tasks?.size) {
+        if (c.files.length) throw Error('Remove attachments before sending to other chats.')
+        // Validate the entire batch before mutating the first recipient.
+        const deliveries = Array.from(tasks, ([peer, body]) => {
+          const dest = conversation(peer.id)
+          if (
+            dest.loading ||
+            dest.branching ||
+            dest.editing ||
+            dest.steering ||
+            dest.queue.length >= 32 ||
+            dest.approval ||
+            dest.status === 'blocked'
+          )
+            throw Error('@' + peer.name + ' is unavailable. No tasks sent.')
+          const turn = {
+            prompt: body,
+            files: [],
+            model: dest.model,
+            effort: dest.effort,
+            plan: dest.plan,
+          }
+          return { peer, dest, turn }
+        })
+        for (const { peer, dest, turn } of deliveries) {
+          if (dest.status === 'working' || dest.queue.length) {
+            dest.queue.push(turn)
+            viewEvent({ chat: peer.id })
+          } else startTurn(peer.id, dest, turn)
+        }
+        c.recall = null
+        draft('')
+        setOpen(false)
+        ui.toast('Assigned to ' + deliveries.map(({ peer }) => '@' + peer.name).join(', '))
+        return focus()
+      }
+    } catch (e) {
+      return fail(e.message)
+    }
     if (busy && c.queue.length >= 32) return fail('The message queue is full.')
-    const turn = { prompt: c.draft, files: c.files, ...preferences() }
+    const turn = { prompt, preview: c.draft, folds: c.folds, files: c.files, ...preferences() }
     c.files = []
     c.recall = null
     draft('')
@@ -749,7 +860,7 @@ export function Chat({ tab, ui }) {
         const prefix = c.draft.slice(0, offset)
         const result = prefix + (prefix && !/\s$/.test(prefix) ? ' ' : '') + mentions
         c.recall = null
-        replaceDraft(result + c.draft.slice(text.selectionEnd), result.length, false)
+        editText(composer.replace(c, offset, text.selectionEnd, result.slice(offset)))
         focus()
       } else if (!images.length) return fail('Only local files can be attached.')
     }
@@ -891,9 +1002,42 @@ export function Chat({ tab, ui }) {
           {error || c.branchError}
         </div>
       )}
+      {!!tasks?.size && (
+        <div className="chat-activity" role="status">
+          Assign to{' '}
+          {Array.from(tasks.keys(), (a) => '@' + a.name + ' (' + a.label + ')').join(', ')}
+        </div>
+      )}
       {warning && (
         <div className="warning" role="alert">
           {warning}
+        </div>
+      )}
+      {!!c.recovered?.length && (
+        <div className="chat-queue">
+          <small>Recovered text · Check delivery and reattach any files before sending.</small>
+          {c.recovered.map((body, i) => (
+            <div className="queued" key={i}>
+              <button
+                title={body}
+                onClick={() => {
+                  c.recovered.splice(i, 1)
+                  prepareReview(id, body)
+                  focus()
+                }}
+              >
+                Add to draft · {body.slice(0, 48)}
+              </button>
+              <Tool
+                name="x"
+                label="Dismiss recovered message"
+                run={() => {
+                  c.recovered.splice(i, 1)
+                  redraw()
+                }}
+              />
+            </div>
+          ))}
         </div>
       )}
       {c.queue.length > 0 && (
@@ -988,10 +1132,10 @@ export function Chat({ tab, ui }) {
             attach(files)
           }}
         />
-        {(command || paths.length > 0) && (
+        {(command || choices.length > 0) && (
           <div className="mention-menu">
             <div className="suggest-header">
-              <strong>{command?.title || 'Files'}</strong>
+              <strong>{command?.title || (agents.length ? 'Chats and files' : 'Files')}</strong>
               <span title="↑↓ select · Tab complete · Enter send or complete · Esc close">
                 {choices.length ? '↑↓　Tab　Enter　Esc' : command?.keys}
               </span>
@@ -999,14 +1143,14 @@ export function Chat({ tab, ui }) {
             {!!choices.length && (
               <div role="listbox" aria-label={command?.title || 'Files'}>
                 {choices.map((item, index) => {
-                  const name = command ? item.name : item
+                  const name = item.name || item
                   const n =
                     command && name.toLowerCase().startsWith(command.needle)
                       ? command.needle.length
                       : 0
                   return (
                     <button
-                      key={name}
+                      key={item.id || name}
                       title={
                         command
                           ? ['/' + name, item.hint, item.description].filter(Boolean).join(' ')
@@ -1029,10 +1173,21 @@ export function Chat({ tab, ui }) {
                         </>
                       ) : (
                         <span className="suggest-path">
-                          <bdi>@{name}</bdi>
+                          <bdi>
+                            @{name}
+                            {item.label && ' · ' + item.label}
+                          </bdi>
                         </span>
                       )}
-                      <small>{command ? item.owner : name.endsWith('/') ? 'Folder' : 'File'}</small>
+                      <small>
+                        {command
+                          ? item.owner
+                          : item.id
+                            ? 'Chat'
+                            : name.endsWith('/')
+                              ? 'Folder'
+                              : 'File'}
+                      </small>
                     </button>
                   )
                 })}
@@ -1064,14 +1219,35 @@ export function Chat({ tab, ui }) {
             ))}
           </div>
         )}
+        {!!c.folds?.length && (
+          <button
+            className="chat-settings"
+            onClick={() => {
+              const text = composer.expand(c)
+              editText({ draft: text, caret: text.length })
+            }}
+          >
+            Expand pasted text ({c.folds.length})
+          </button>
+        )}
         <textarea
           ref={input}
-          placeholder="Message…   / for commands"
+          placeholder={
+            ui.w.team ? 'Assign tasks with @chat, one per line' : 'Message…   / for commands'
+          }
           aria-label="Message"
+          onCopy={clipboard}
+          onCut={clipboard}
           onPaste={(e) => {
-            if (!e.clipboardData.files.length) return
+            if (e.clipboardData.files.length) {
+              e.preventDefault()
+              return attach([...e.clipboardData.files], true)
+            }
+            const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n')
+            if (!text.includes('\n')) return
             e.preventDefault()
-            attach([...e.clipboardData.files], true)
+            const { selectionStart, selectionEnd } = e.target
+            editText(composer.replace(c, selectionStart, selectionEnd, text, true))
           }}
           value={c.draft}
           onSelect={(e) => {
@@ -1088,7 +1264,9 @@ export function Chat({ tab, ui }) {
             c.branchError = ''
             c.caret = e.target.selectionStart
             setCaret(c.caret)
-            draft(e.target.value)
+            const edit = composer.change(c, e.target.value, c.caret)
+            if (edit.draft !== e.target.value) return editText(edit)
+            draft(edit.draft, edit.folds)
             setOpen(true)
             c.recall = null
           }}
@@ -1153,9 +1331,9 @@ export function Chat({ tab, ui }) {
               const previous = c.recall
               c.recall = null
               c.files = previous.files
-              replaceDraft(previous.draft, previous.caret, previous.open)
+              replaceDraft(previous.draft, previous.caret, previous.open, previous.folds)
             } else {
-              c.recall ??= { draft: c.draft, files: c.files, caret: start, open }
+              c.recall ??= { draft: c.draft, folds: c.folds, files: c.files, caret: start, open }
               c.recall.index = index
               c.files = prompts[index].files?.slice() || []
               const body = prompts[index].body
@@ -1210,7 +1388,7 @@ export function Chat({ tab, ui }) {
               onClick={submit}
               disabled={forking || c.loading || c.pasting || empty}
             >
-              {c.editing ? <Icon name="check" /> : 'Send'}
+              {c.editing ? <Icon name="check" /> : tasks?.size ? 'Assign' : 'Send'}
             </button>
           )}
         </div>
