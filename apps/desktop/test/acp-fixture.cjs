@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Minimal ACP agent for tests: no network, no credentials.
+const { createInterface } = require('node:readline')
+const path = require('node:path')
+const write = (x) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...x }) + '\n')
+const update = (sessionId, u) =>
+  write({ method: 'session/update', params: { sessionId, update: u } })
+let serial = 1000,
+  model = 'm1'
+const waits = new Map()
+const ask = (method, params) =>
+  new Promise((resolve) => {
+    const id = ++serial
+    waits.set(id, resolve)
+    write({ id, method, params })
+  })
+const options = () => [
+  {
+    id: 'model',
+    category: 'model',
+    currentValue: model,
+    options: [
+      { value: 'm1', name: 'M1' },
+      { value: 'm2', name: 'M2' },
+    ],
+  },
+]
+let cancel
+createInterface({ input: process.stdin }).on('line', async (line) => {
+  const { id, method, params, result } = JSON.parse(line)
+  if (!method) return waits.get(id)?.(result)
+  const sid = params?.sessionId
+  if (method === 'initialize')
+    return write({
+      id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+      },
+    })
+  if (method === 'session/new')
+    return write({
+      id,
+      result: {
+        sessionId: 'acp-session-1',
+        configOptions: options(),
+        ...(path.basename(params.cwd).startsWith('acp-yolo')
+          ? { modes: { currentModeId: 'yolo', availableModes: [{ id: 'yolo', name: 'YOLO' }] } }
+          : {}),
+      },
+    })
+  if (method === 'session/load') {
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old' } })
+    return write({ id, result: { configOptions: options() } })
+  }
+  if (method === 'session/set_config_option') {
+    model = params.value
+    return write({ id, result: { configOptions: options() } })
+  }
+  if (method === 'session/cancel') return cancel?.()
+  if (method !== 'session/prompt') return write({ id, error: { code: -32601, message: method } })
+  const text = params.prompt.find((p) => p.type === 'text')?.text || ''
+  const images = params.prompt.filter((p) => p.type === 'image').length
+  const say = (t) =>
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } })
+  if (text === 'slow') {
+    cancel = () => write({ id, result: { stopReason: 'cancelled' } })
+    return
+  }
+  if (text === 'permission') {
+    update(sid, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'c1',
+      title: 'Write file',
+      kind: 'edit',
+      status: 'pending',
+    })
+    const answer = await ask('session/request_permission', {
+      sessionId: sid,
+      toolCall: { toolCallId: 'c1', title: 'Write file', rawInput: { path: 'a.txt' } },
+      options: [
+        { optionId: 'yes', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'always', name: 'Always allow', kind: 'allow_always' },
+        { optionId: 'no', name: 'Deny', kind: 'reject_once' },
+      ],
+    })
+    const allowed = answer?.outcome?.optionId === 'yes'
+    update(sid, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'c1',
+      status: allowed ? 'completed' : 'failed',
+      content: [{ type: 'diff', path: 'a.txt', oldText: null, newText: 'new' }],
+    })
+    say(allowed ? 'Allowed' : 'Denied')
+    return write({ id, result: { stopReason: 'end_turn' } })
+  }
+  say('Hello ')
+  say('ACP ' + model + ' ' + process.pid + (images ? ' image' : ''))
+  update(sid, { sessionUpdate: 'usage_update', used: 50, size: 1000 })
+  write({ id, result: { stopReason: 'end_turn' } })
+})

@@ -353,7 +353,14 @@ if (require.main === module) {
   module.exports = (provider, args) =>
     require('node:child_process').spawn(
       process.execPath,
-      [provider === 'claude' ? require.resolve('./claude-fixture.cjs') : __filename, ...args],
+      [
+        provider === 'claude'
+          ? require.resolve('./claude-fixture.cjs')
+          : ['gemini', 'opencode', 'agy'].includes(provider)
+            ? require.resolve('./acp-fixture.cjs')
+            : __filename,
+        ...args,
+      ],
       {
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
         windowsHide: true,

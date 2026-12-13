@@ -141,7 +141,8 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     await count('.auto-warning', 1)
     await count('.auto-agents', 0)
     await js(auto + '.click()')
-    await count('.auto-agents input', 2)
+    // Every chat agent, as in GTK.
+    await count('.auto-agents input', 5)
     await js(claudeCheck + '.click()')
     await wait(claudeCheck + '?.checked')
     assert.deepEqual(preferences().chat_auto_allow_agents, ['Claude'])

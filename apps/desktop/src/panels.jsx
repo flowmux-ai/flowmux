@@ -257,13 +257,14 @@ export function AgentPicker({ mode, open, close }) {
       <div className="row picker">
         <label htmlFor="provider">Agent</label>
         <select id="provider" value={name} onChange={(e) => setName(e.target.value)}>
-          {(mode === 'chat' ? ['codex', 'claude'] : ['codex', 'claude', 'gemini', 'opencode']).map(
-            (provider) => (
-              <option key={provider} value={provider}>
-                {provider}
-              </option>
-            ),
-          )}
+          {(mode === 'chat'
+            ? ['codex', 'claude', 'gemini', 'opencode', 'agy']
+            : ['codex', 'claude', 'gemini', 'opencode']
+          ).map((provider) => (
+            <option key={provider} value={provider}>
+              {provider}
+            </option>
+          ))}
         </select>
       </div>
       <div className="actions">

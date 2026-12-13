@@ -690,7 +690,14 @@ export function Chat({ tab, pane, ui }) {
     if (e.type === 'cut') editText(composer.replace(c, start, end, ''))
   }
   const size = c.zoom || ui.options.chat_text_percent || 100
-  const provider = kind.agent === 'claude' ? 'Claude Code' : 'Codex'
+  const provider =
+    {
+      claude: 'Claude Code',
+      codex: 'Codex',
+      gemini: 'Gemini',
+      opencode: 'OpenCode',
+      agy: 'Antigravity',
+    }[kind.agent] || kind.agent
   const command = open && commandMenu(c.draft, c.commands, provider)
   const [caret, setCaret] = useState(null)
   const at = caret ?? c.draft.length

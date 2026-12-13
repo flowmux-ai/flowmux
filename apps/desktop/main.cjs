@@ -660,11 +660,14 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'manageSkill') return skills.change(q)
     if (q.op === 'chatAgents') {
-      const names = ['Codex', 'Claude']
+      const { names: acpNames, programs } = require('./acp.cjs')
+      const names = ['Codex', 'Claude', ...Object.values(acpNames)]
+      const program = (name) =>
+        programs[Object.keys(acpNames).find((k) => acpNames[k] === name)] || name.toLowerCase()
       if (test) return names
       const { executable } = require('./team-check.cjs')
       const available = await Promise.all(
-        names.map((name) => executable(process.env, name.toLowerCase())),
+        names.map((name) => executable(process.env, program(name))),
       )
       return names.filter((_, i) => available[i])
     }
@@ -875,7 +878,12 @@ app.whenReady().then(async () => {
           session.cwd !== tab.kind.cwd)
       )
         throw Error('Resume this conversation from Agent sessions')
+      const acpArgs =
+        !test && !chat.busy(q.id)
+          ? await require('./acp.cjs').acpArguments(tab.kind.agent)
+          : undefined
       chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
+        acpArgs,
         model: q.model,
         effort: q.effort,
         plan: q.plan === true,
