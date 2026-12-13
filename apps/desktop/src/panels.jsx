@@ -6,6 +6,51 @@ import { thread } from './surfaces'
 import { Files } from './files'
 import { SessionPanel } from './session-panel'
 const { service } = window.flowmux
+function resets(at) {
+  const s = Math.floor((at - Date.now()) / 1000)
+  if (s <= 0) return 'Reset due'
+  if (s < 60) return '<1m'
+  if (s < 3600) return Math.floor(s / 60) + 'm'
+  if (s < 86400)
+    return Math.floor(s / 3600) + 'h ' + String(Math.floor((s % 3600) / 60)).padStart(2, '0') + 'm'
+  return Math.floor(s / 86400) + 'd ' + Math.floor((s % 86400) / 3600) + 'h'
+}
+function PlanLimits() {
+  const [plans, setPlans] = useState(null)
+  useEffect(() => {
+    let live = true
+    service({ op: 'planLimits' })
+      .then((data) => live && setPlans(data))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [])
+  return (
+    plans && (
+      <div className="account-usage plan-limits">
+        <strong>Plan limits</strong>
+        {['Claude', 'Codex'].map((name) => (
+          <div key={name}>
+            {name}
+            {plans[name].error ? (
+              <small>{plans[name].error}</small>
+            ) : plans[name].windows.length ? (
+              plans[name].windows.map((w) => (
+                <small key={w.id}>
+                  {[w.label, w.scope].filter(Boolean).join(' · ')} · {Math.round(w.used)}% used
+                  {w.resets ? ' · ' + resets(w.resets) : ''}
+                </small>
+              ))
+            ) : (
+              <small>No limits reported</small>
+            )}
+          </div>
+        ))}
+      </div>
+    )
+  )
+}
 function AccountUsage() {
   const [rows, setRows] = useState([])
   useEffect(() => {
@@ -46,6 +91,7 @@ export function People({ ui, usage = false, accounts = false }) {
   return (
     <div className="people">
       {accounts && <AccountUsage />}
+      {accounts && <PlanLimits />}
       {!usage &&
         ui.hosted.map((row) => (
           <button
