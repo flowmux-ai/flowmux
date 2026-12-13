@@ -325,6 +325,11 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await wait(
     "Array.from(document.querySelectorAll('.team-check')).every(e=>e.innerText.includes('Sign-in not checked') && e.innerText.includes('Lifecycle hooks need setup'))",
   )
+  assert.ok(
+    await js(
+      "document.querySelector('[data-skill=flowmux-team] [data-agent=\"Antigravity CLI (agy)\"] .team-check').innerText.includes('flowmux hooks setup --agent antigravity')",
+    ),
+  )
   await js("document.querySelector('[data-skill=flowmux-team]').scrollIntoView({block:'start'})")
   await capture('team-check')
   await js(

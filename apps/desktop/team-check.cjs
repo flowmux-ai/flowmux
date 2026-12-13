@@ -155,7 +155,10 @@ async function diagnose(home, env, roots) {
           details.push(
             (await hooks(agent, dir))
               ? 'Flowmux lifecycle entries found · Trust and loading not checked'
-              : 'Lifecycle hooks need setup',
+              : agent === 'gemini' || agent === 'agy'
+                ? 'Lifecycle hooks need setup: flowmux hooks setup --agent ' +
+                  (agent === 'agy' ? 'antigravity' : agent)
+                : 'Lifecycle hooks need setup',
           )
         } catch (e) {
           details.push('Check lifecycle hooks: ' + e.message)

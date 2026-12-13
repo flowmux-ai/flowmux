@@ -2,6 +2,23 @@
 const { randomUUID } = require('node:crypto')
 const path = require('node:path')
 const { PageDialogs, framePath } = require('./page-dialogs.cjs')
+// Site permissions the user can grant once, named as GTK names them.
+function permissionName(kind, details) {
+  if (kind === 'media') {
+    const types = details?.mediaTypes || []
+    const devices = [types.includes('audio') && 'microphone', types.includes('video') && 'camera']
+    return devices.filter(Boolean).join(' and ') || 'media devices'
+  }
+  return {
+    'display-capture': 'screen sharing',
+    geolocation: 'location',
+    notifications: 'notifications',
+    pointerLock: 'pointer lock',
+    'clipboard-read': 'clipboard',
+    'clipboard-sanitized-write': 'clipboard',
+    mediaKeySystem: 'protected media',
+  }[kind]
+}
 const beforeUnload = require('./before-unload.cjs')
 const underlay = require('./page-underlay.cjs')
 const dialogPreload = require.resolve('./dialog-preload.cjs')
@@ -177,7 +194,28 @@ module.exports = function browsers(post, settings, send, desktop) {
       const ses = session.fromPartition(partition)
       if (!partitions.has(partition)) {
         partitions.add(partition)
-        ses.setPermissionRequestHandler(underlay.permission)
+        ses.setPermissionRequestHandler((page, kind, grant, details) => {
+          if (underlay.owns(page)) return underlay.permission(page, kind, grant, details)
+          const owner = Array.from(tabs.values()).find((t) => t.view.webContents === page)
+          const name = permissionName(kind, details)
+          if (!owner?.dialogs || !name) return grant(false)
+          const origin = (url) => {
+            try {
+              return new URL(url).origin
+            } catch {
+              return 'Unknown'
+            }
+          }
+          owner.dialogs.ask(
+            'Allow ' + name + '?',
+            'Top-level page: ' +
+              origin(page.getURL()) +
+              '\nRequesting frame origin: ' +
+              origin(details?.requestingUrl) +
+              '\nAllow only if you trust this page and its embedded content.',
+            grant,
+          )
+        })
         ses.setPermissionCheckHandler(() => false)
         ses.on('will-download', (event, item, source) => {
           // Keep Save As unless a directory was set on this tab. Only the initiating tab owns
@@ -407,7 +445,7 @@ module.exports = function browsers(post, settings, send, desktop) {
     if (q.action === 'answerDialog') {
       // A child may ask a question before it ever receives its first bounds.
       if (!win || (tab.parent && win !== tab.parent)) throw Error('Browser target changed')
-      return tab.dialogs.control(q.answer)
+      return tab.dialogs.control(q.answer, true)
     }
     if (q.action === 'download') return tab.downloads.act(q.command, q.download)
     if (q.action === 'bookmarks') return settings.bookmarks()
