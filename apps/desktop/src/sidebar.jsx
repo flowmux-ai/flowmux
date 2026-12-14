@@ -153,8 +153,18 @@ export default function Sidebar({ ui }) {
               }}
             >
               {/* As GTK's ListBoxRow, the whole row is one target; its agent and
-                  path lines are labels covered by this button. */}
-              <button className="ws-target" aria-current={focused} onClick={() => ui.select(w)}>
+                  path lines are labels covered by this button, which shows their
+                  full paths. */}
+              <button
+                className="ws-target"
+                aria-current={focused}
+                title={
+                  [...entries.map(({ t }) => t.kind.cwd), ...paths.map((x) => x.title)]
+                    .filter(Boolean)
+                    .join('\n') || undefined
+                }
+                onClick={() => ui.select(w)}
+              >
                 {w.team && <span className="ws-team">Team</span>}
                 <strong>{w.name}</strong>
                 {ui.notices.some((x) => x.workspace === w.id) && (
@@ -165,13 +175,11 @@ export default function Sidebar({ ui }) {
                 <div key={t.id} className="ws-agent">
                   <AgentLabel agent={agent} overflow={i === entries.length - 1 ? overflow : 0} />
                   <span className="path">{statusText[agent.status]}</span>
-                  <span className="path" title={t.kind.cwd}>
-                    {shorten(t.kind.cwd)}
-                  </span>
+                  <span className="path">{shorten(t.kind.cwd)}</span>
                 </div>
               ))}
-              {paths.map(({ id, title, text }) => (
-                <div key={id} className="ws-path" title={title}>
+              {paths.map(({ id, text }) => (
+                <div key={id} className="ws-path">
                   {text}
                 </div>
               ))}
