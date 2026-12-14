@@ -493,9 +493,10 @@ nav svg {
 .terminal .xterm-viewport {
   scrollbar-width: none;
 }
-/* GTK shows the standard scrollbar when the minimap is off. */
-:root[data-minimap='off'] .terminal .xterm-viewport {
-  scrollbar-width: thin;
+/* GTK shows the standard scrollbar only when the minimap is off. xterm 6
+   draws its own scrollbar instead of the viewport's native one. */
+:root:not([data-minimap='off']) .terminal .xterm-scrollable-element > .scrollbar {
+  display: none;
 }
 .minimap {
   position: absolute;
