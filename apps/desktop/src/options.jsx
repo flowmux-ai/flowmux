@@ -276,11 +276,12 @@ function SystemSettings({ section, release }) {
     fail('')
     setNotice('')
     try {
-      const backup = await window.flowmux.service({ op: 'setupHooks', agent })
+      const { backups, skipped } = await window.flowmux.service({ op: 'setupHooks', agent })
       setNotice(
-        agent +
-          ' hooks configured. Restart that CLI and review its hook permissions.' +
-          (backup ? ' Backup: ' + backup : ''),
+        (skipped
+          ? agent + ' was not found. Install it, then set up hooks again.'
+          : agent + ' hooks configured. Restart that CLI and review its hook permissions.') +
+          (backups.length ? ' Backup: ' + backups.join(', ') : ''),
       )
       setTeam(await window.flowmux.service({ op: 'checkTeam' }))
     } catch (e) {
@@ -307,6 +308,10 @@ function SystemSettings({ section, release }) {
   React.useEffect(() => {
     if (section === 'Skills') scan()
   }, [section])
+  // One hook action per agent, in its Team row when it has one.
+  const teamAgents = skills.find((s) => s.name === 'flowmux-team')?.rows.map((r) => r.agent) || []
+  const hookRow = (name, agent, hooks) =>
+    !!hooks && (name === 'flowmux-team' || !teamAgents.includes(agent))
   return (
     <>
       {section === 'Update' ? (
@@ -366,7 +371,7 @@ function SystemSettings({ section, release }) {
                 <summary>View skill instructions</summary>
                 <pre>{preview}</pre>
               </details>
-              {rows.map(({ agent, status, dir, installed, error }) => (
+              {rows.map(({ agent, status, dir, installed, error, hooks }) => (
                 <div className="row skill-agent" key={agent} data-agent={agent}>
                   <div className="grow" title={dir}>
                     {agent}
@@ -381,6 +386,9 @@ function SystemSettings({ section, release }) {
                     {name === 'flowmux-team' && team[agent] && (
                       <small className="team-check">{team[agent]}</small>
                     )}
+                    {hookRow(name, agent, hooks) && (
+                      <small className="hook-path">Hooks: {hooks}</small>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -391,7 +399,7 @@ function SystemSettings({ section, release }) {
                   >
                     {status}
                   </button>
-                  {name === 'flowmux-team' && ['Codex', 'Claude Code'].includes(agent) && (
+                  {hookRow(name, agent, hooks) && (
                     <button
                       type="button"
                       disabled={busy}

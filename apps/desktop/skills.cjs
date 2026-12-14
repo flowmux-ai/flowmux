@@ -81,11 +81,12 @@ function manager(home, env = {}) {
     return Promise.all(
       [...files.keys()].map(async (name) => {
         const resources = await bundle(name)
+        const hooks = hookTargets()
         const rows = await Promise.all(
           targets(name).map(async (agent) => {
             try {
               const { dir, status, installed } = await check(name, agent, resources)
-              return { agent, dir, status, installed }
+              return { agent, dir, status, installed, hooks: hooks.get(agent)?.shown }
             } catch (e) {
               return { agent, status: 'Unavailable', error: e.message }
             }
@@ -154,15 +155,54 @@ function manager(home, env = {}) {
         })
     return checking
   }
+  // Targets of `flowmuxctl hooks setup`, with the provider homes hook_install.rs
+  // uses. `files` are user settings backed up before setup; `shown` is the
+  // hook location named in Options. Windows writes only the Claude and Codex
+  // JSON tables in hook-setup.cjs.
+  function hookTargets() {
+    const codex = env.CODEX_HOME || path.join(home, '.codex')
+    const cline =
+      env.CLINE_HOOKS_DIR || path.join(env.CLINE_DIR || path.join(home, '.cline'), 'hooks')
+    const all = [
+      ['Claude Code', 'claude', roots.get('Claude Code'), ['settings.json']],
+      ['Codex', 'codex', codex, ['hooks.json', 'config.toml']],
+      [
+        'OpenCode',
+        'opencode',
+        roots.get('OpenCode'),
+        ['tui.json', 'opencode.json'],
+        'plugins/flowmux-session.js',
+      ],
+      ['Gemini CLI', 'gemini', roots.get('Gemini CLI'), ['settings.json']],
+      [
+        'Antigravity CLI (agy)',
+        'antigravity',
+        path.join(home, '.gemini', 'config', 'plugins', 'flowmux'),
+        [],
+      ],
+      ['Cline', 'cline', cline, []],
+    ]
+    return new Map(
+      all
+        .slice(0, process.platform === 'win32' ? 2 : all.length)
+        .map(([agent, slug, dir, files, shown = files[0] || '']) => [
+          agent,
+          { slug, dir, files, shown: path.join(dir, shown) },
+        ]),
+    )
+  }
   async function setupHooks(agent) {
-    if (busy || !['Codex', 'Claude Code'].includes(agent)) throw Error('Unavailable hook target')
+    const hook = hookTargets().get(agent)
+    if (busy || !hook) throw Error('Unavailable hook target')
     busy = true
     try {
-      const codex = agent === 'Codex'
-      const dir = codex ? env.CODEX_HOME || path.join(home, '.codex') : roots.get(agent)
+      const { slug, dir, files } = hook
       if (!path.isAbsolute(dir)) throw Error('Expected an absolute provider home')
       await directories(dir, home)
-      await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+      // Setup from Options creates the Claude and Codex homes. The CLI skips
+      // other providers whose home or command is missing, as in GTK.
+      if (slug === 'claude' || slug === 'codex')
+        await fs.mkdir(dir, { recursive: true, mode: 0o700 })
       const target = env.CARGO_TARGET_DIR || path.resolve(__dirname, '../../target')
       const windows = process.platform === 'win32'
       const name = windows ? 'flowmuxctl.exe' : 'flowmuxctl'
@@ -173,13 +213,7 @@ function manager(home, env = {}) {
         executable = (await inspect(release)) ? release : path.join(target, 'debug', name)
       }
       if (!path.isAbsolute(executable)) throw Error('Expected an absolute CLI path')
-      return await require('./hook-setup.cjs').install(
-        codex ? 'codex' : 'claude',
-        dir,
-        home,
-        env,
-        executable,
-      )
+      return await require('./hook-setup.cjs').install(slug, dir, home, env, executable, files)
     } finally {
       busy = false
     }
