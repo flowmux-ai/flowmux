@@ -385,6 +385,11 @@ nav svg {
 .sidebar-grip:hover {
   background: #eee6af99;
 }
+.divider:focus-visible,
+.sidebar-grip:focus-visible {
+  outline: 0;
+  background: #ec8657;
+}
 .pane {
   position: relative;
   container-type: inline-size;

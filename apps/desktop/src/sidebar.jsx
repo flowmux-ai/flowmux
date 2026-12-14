@@ -31,6 +31,21 @@ export default function Sidebar({ ui }) {
       localStorage.setItem('sidebar', document.documentElement.style.getPropertyValue('--side'))
     }
   }
+  // Report the width to assistive technology, and move a focused grip with the arrow keys.
+  function value(grip, width = grip.parentElement.offsetWidth) {
+    grip.setAttribute('aria-valuemax', document.defaultView.innerWidth - 285)
+    grip.setAttribute('aria-valuenow', width)
+  }
+  function key(e) {
+    const step = { ArrowLeft: -16, ArrowRight: 16, Home: -Infinity, End: Infinity }[e.key]
+    if (!step || e.altKey || e.ctrlKey || e.metaKey) return
+    e.preventDefault()
+    const max = document.defaultView.innerWidth - 285
+    const width = Math.max(160, Math.min(max, e.currentTarget.parentElement.offsetWidth + step))
+    document.documentElement.style.setProperty('--side', width + 'px')
+    localStorage.setItem('sidebar', width + 'px')
+    value(e.currentTarget, width)
+  }
   return (
     <aside>
       <header>
@@ -185,7 +200,17 @@ export default function Sidebar({ ui }) {
           <Tool label="Agent sessions" name="reset" run={() => ui.toggle('Agent sessions')} />
         </div>
       </nav>
-      <div className="sidebar-grip" role="separator" onPointerDown={resize} />
+      <div
+        className="sidebar-grip"
+        role="separator"
+        tabIndex={0}
+        aria-label="Resize side panel"
+        aria-orientation="vertical"
+        aria-valuemin={160}
+        onFocus={(e) => value(e.currentTarget)}
+        onKeyDown={key}
+        onPointerDown={resize}
+      />
     </aside>
   )
 }
