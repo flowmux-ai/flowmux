@@ -1189,7 +1189,27 @@ function App({
     setFind(tab.id)
     requestAnimationFrame(() => document.querySelector('.focused .find-bar input')?.select())
   }
-  const palette = () =>
+  // GTK's project commands: a terminal folder's cmux.json, typed into a terminal.
+  const runProject = (id, c) => {
+    const run = () =>
+      window.flowmux
+        .service({ op: 'runProjectCommand', id, command: c.id })
+        .catch((e) => setToast(e.message))
+    if (!c.confirm) return run()
+    setPopup({
+      kind: 'alert',
+      title: 'Run command?',
+      body: c.label + ': ' + c.run.join(' '),
+      action: 'Run',
+      primary: true,
+      accept: run,
+    })
+  }
+  const palette = async () => {
+    const id = tab?.kind.type === 'terminal' && tab.id
+    const commands = id
+      ? await window.flowmux.service({ op: 'projectCommands', id }).catch(() => [])
+      : []
     setPopup({
       kind: 'palette',
       title: 'Command Palette',
@@ -1243,8 +1263,10 @@ function App({
         ['Search all terminals', search, labels['search-all-terminals']],
         ['Toggle workspace overview', toggleOverview, labels['toggle-workspace-overview']],
         ['Open diff review', () => toggleReview(p), labels['open-diff-review']],
+        ...commands.map((c) => [c.label, () => runProject(id, c)]),
       ],
     })
+  }
   // The relay can exit before the Agent Host publishes its next lease.
   const available = hosted.filter((row) => !row.local || layout.pids[row.local])
   const managed = available.filter((row) => !row.shell)
