@@ -65,8 +65,9 @@ module.exports = function fileChooser(wc, show, report) {
     }
     current = chooser
     report(chooser, 'waiting')
+    // null: the user cancelled the native picker. undefined: leave it for the CLI.
     const files = await show(chooser)
-    if (files) await finish(chooser, files)
+    if (files !== undefined) await finish(chooser, files)
   }
   try {
     driver.attach('1.3')
