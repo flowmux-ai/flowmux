@@ -29,14 +29,18 @@ function catalog(commands) {
   }
   return list
 }
-function menu(draft, commands = [], provider) {
+// Only Claude and Codex conversations can be copied for a side question, as in GTK.
+const sides = (agent) => !agent || agent === 'claude' || agent === 'codex'
+function menu(draft, commands = [], provider, agent) {
   if (!draft.startsWith('/')) return
   const name = draft.slice(1).trimEnd()
   if (name && !valid.test(name)) return
   const all = [
     ...(provider === 'Codex' ? builtins.map((c) => ({ ...c, owner: provider })) : []),
     ...commands.map((c) => ({ ...c, owner: c.skill ? 'Skill' : provider })),
-    ...local.map((c) => ({ ...c, owner: 'Flowmux' })),
+    ...local
+      .filter((c) => c.name === 'clear' || sides(agent))
+      .map((c) => ({ ...c, owner: 'Flowmux' })),
   ]
   if (draft.endsWith(' ') || /\s$/u.test(draft)) {
     const entry = all.find((c) => c.name === name)
@@ -56,7 +60,8 @@ function menu(draft, commands = [], provider) {
     needle,
   }
 }
-function sideQuestion(text) {
+function sideQuestion(text, agent) {
+  if (!sides(agent)) return null
   const match = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/u.exec(text)
   return match ? (match[1] || '').trim() : null
 }
