@@ -359,7 +359,7 @@ impl Host {
         Ok(json!({"ok":null}))
     }
 
-    fn observe(&mut self, id: SurfaceId, h: Hook) -> Result<()> {
+    fn observe(&mut self, id: SurfaceId, mut h: Hook) -> Result<()> {
         resume_args(&h.agent, &h.session)?;
         ensure!(
             [&h.turn, &h.child, &h.item, &h.scope]
@@ -419,6 +419,10 @@ impl Host {
             }
             let cwd = h.cwd.clone().unwrap_or(directory);
             desktop::check_dir(&cwd)?;
+            #[cfg(unix)]
+            if h.store.is_none() {
+                h.store = super::store_key::for_process(&h.agent, proc.pid);
+            }
             let parent = self.forks.remove(&id).and_then(|fork| {
                 fork.observe(
                     &h.agent,
