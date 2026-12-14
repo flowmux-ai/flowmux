@@ -317,7 +317,10 @@ function SystemSettings({ section, release }) {
       {section === 'Update' ? (
         <>
           <h4>Software Update</h4>
-          <p>Check for a new Flowmux release and use the update action for this install.</p>
+          <p>
+            Check for a new Flowmux release. Releases publish the GTK app only, with no package for
+            this desktop preview. Update the preview by rebuilding it from source.
+          </p>
           <div className="update-rows">
             <div>
               Running version<small>v{release.running}</small>
@@ -348,6 +351,7 @@ function SystemSettings({ section, release }) {
                 <button
                   type="button"
                   disabled={busy || release.checking}
+                  title="Release notes and GTK packages. No desktop package is published."
                   onClick={() =>
                     query('release', null, { action: 'open', target: release.available })
                   }
