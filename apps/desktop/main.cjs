@@ -352,6 +352,14 @@ app.whenReady().then(async () => {
     app.getPath(test ? 'userData' : 'home'),
     test ? {} : process.env,
   )
+  // GTK refreshes the installed Flowmux skills once per newer version.
+  if (!test)
+    skills
+      .refreshInstalled(
+        path.join(app.getPath('userData'), 'installed-skill-version'),
+        app.getVersion(),
+      )
+      .catch((e) => console.error('Automatic skill update failed:', e.message))
   const daemon = profileHost(app.getPath('userData'))
   const ctl = require('./control.cjs').control(
     () => latest,
