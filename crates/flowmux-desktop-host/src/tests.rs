@@ -178,3 +178,50 @@ fn cli_close_protects_last_pane_and_revalidates_the_exact_set_of_tabs() {
         .is_err());
     assert!(layout.locate(first.id).is_ok());
 }
+
+#[cfg(unix)]
+fn test_host() -> (Host, mpsc::Receiver<Event>) {
+    let (events, rx) = mpsc::sync_channel(1024);
+    let host = Host {
+        ipc: None,
+        shell: None,
+        state: Layout::default(),
+        sessions: HashMap::new(),
+        out: Output(Arc::new(Mutex::new(daemon::Sink::default()))),
+        events,
+        detected: HashMap::new(),
+        titles: HashMap::new(),
+        bindings: HashMap::new(),
+        forks: HashMap::new(),
+        fork_writer: lineage::Writer::default(),
+        team: Default::default(),
+    };
+    (host, rx)
+}
+
+#[cfg(unix)]
+#[test]
+fn new_tab_runs_a_requested_shell_and_never_replaces_a_remote_login() {
+    use serde_json::json;
+    let (mut host, _events) = test_host();
+    let first = host.open(OpenSpec::default(), None, None).unwrap();
+    let create =
+        |shell: &str| json!({"verb":"surface_create","workspace":first.workspace,"shell":shell});
+    assert!(host
+        .cli_packet(0, &create("/missing/flowmux-shell"))
+        .is_err());
+    let made = host.cli_packet(0, &create("sh")).unwrap();
+    assert_eq!(made["surface_created"]["pane"], json!(first.pane));
+    assert_eq!(host.sessions.len(), 2);
+    let connection = ssh::Connection::Alias("dev".into());
+    host.state.spaces[0].ssh = Some(connection.clone());
+    host.state.ssh.insert(first.id, connection);
+    host.command(Command::SelectTab {
+        pane: first.pane,
+        id: first.id,
+    })
+    .unwrap();
+    let refused = host.cli_packet(0, &create("sh")).unwrap_err();
+    assert!(refused.to_string().contains("remote login shell"));
+    assert_eq!(host.sessions.len(), 2);
+}

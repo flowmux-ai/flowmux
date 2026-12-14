@@ -296,6 +296,9 @@ struct OpenSpec {
     ssh: Option<ssh::Connection>,
     #[serde(skip)]
     args: Vec<String>,
+    // Only `new-tab --shell` through the local CLI gateway.
+    #[serde(skip)]
+    shell: Option<PathBuf>,
     template: bool,
     pane: Option<PaneId>,
     direction: Option<SplitDirection>,
@@ -850,6 +853,7 @@ impl Host {
             relay,
             mut args,
             mut ssh,
+            shell,
             template,
             pane: p,
             direction: d,
@@ -887,6 +891,7 @@ impl Host {
                 program.is_none() && !team && !template,
                 "Invalid SSH launch"
             );
+            ensure!(shell.is_none(), "SSH tabs use the remote login shell");
             if let Some(path) = cwd.take() {
                 connection.set_directory(path)?;
             }
@@ -972,7 +977,7 @@ impl Host {
         if background && self.state.current.is_some() {
             next.current = self.state.current;
         }
-        ctx.shell = self.shell.clone();
+        ctx.shell = shell.or_else(|| self.shell.clone());
         let mut recipient = if ctx.team_agent {
             ctx.program.clone()
         } else {

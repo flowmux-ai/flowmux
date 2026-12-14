@@ -76,6 +76,9 @@ enum Action {
         workspace: String,
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Executable path or a name on PATH, instead of the default shell.
+        #[arg(long)]
+        shell: Option<String>,
     },
     /// Launch a worker in a new split without taking focus from the Team workspace.
     TeamSpawn {
@@ -213,8 +216,12 @@ fn request(action: Action) -> Result<Value> {
                 json!({"verb":"workspace_create","root":std::path::absolute(root)?,"name":name,"background":background,"team":team})
             }
         },
-        NewTab { workspace, cwd } => {
-            json!({"verb":"surface_create","workspace":key(&workspace),"cwd":cwd.map(std::path::absolute).transpose()?})
+        NewTab {
+            workspace,
+            cwd,
+            shell,
+        } => {
+            json!({"verb":"surface_create","workspace":key(&workspace),"cwd":cwd.map(std::path::absolute).transpose()?,"shell":shell})
         }
         TeamSpawn {
             pane,
