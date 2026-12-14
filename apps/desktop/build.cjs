@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const esbuild = require('esbuild')
 const fs = require('node:fs')
+// The update check compares releases with this version, so it must follow the workspace.
+const workspace = fs.readFileSync('../../Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.[1]
+if (workspace !== require('./package.json').version)
+  throw Error('Set package.json version to the workspace version ' + workspace)
 const agentIcons = {}
 const colors = fs
   .readFileSync('../../crates/flowmux-core/src/lib.rs', 'utf8')
