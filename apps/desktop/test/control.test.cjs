@@ -341,6 +341,73 @@ test('Simultaneous SSH connects open one tab until the host reports it', async (
   assert.equal(sent.filter((m) => m.op === 'new').length, 2)
 })
 test(
+  'SSH status replies a failure the host reported until the next login',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const ws = randomUUID(),
+      sshPane = randomUUID(),
+      sshTab = randomUUID()
+    const state = structuredClone(layout)
+    state.spaces.push({
+      id: ws,
+      ssh: { host: 'devbox' },
+      focus: sshPane,
+      root: {
+        kind: 'leaf',
+        id: sshPane,
+        content: { active: sshTab, surfaces: [{ id: sshTab, kind: { type: 'terminal' } }] },
+      },
+    })
+    state.ssh = { [sshTab]: { host: 'devbox' } }
+    const sent = []
+    const ctl = control(
+      () => state,
+      (m) => sent.push(m),
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      async () => [],
+    )
+    t.after(() => ctl.close())
+    const ssh = (op) =>
+      new Promise((resolve, reject) => {
+        const socket = require('node:net').connect(ctl.endpoint)
+        let text = ''
+        socket.on('data', (d) => (text += d)).on('error', reject)
+        socket.on('end', () => resolve(JSON.parse(text)))
+        socket.write(
+          JSON.stringify({ id: 1, kind: 'request', verb: 'ssh', request: { op, workspace: ws } }) +
+            '\n',
+        )
+      }).then((reply) => reply.ssh.value)
+    const error = 'SSH exited (255); see authentication output'
+    ctl.sshState(ws, { state: 'failed', error })
+    assert.deepEqual(await ssh('status'), {
+      workspace: ws,
+      state: 'failed',
+      generation: 0,
+      error,
+      tabs: { [sshTab]: 'exited' },
+      forwards: [],
+    })
+    const connecting = await ssh('connect')
+    assert.deepEqual(
+      [connecting.state, connecting.generation, connecting.error],
+      ['connecting', 1, null],
+    )
+    // A failed attempt may be retried at once.
+    ctl.sshState(ws, { state: 'failed', error })
+    assert.equal((await ssh('status')).state, 'failed')
+    assert.equal((await ssh('connect')).generation, 2)
+    assert.equal(sent.length, 2)
+    ctl.sshState(ws, null)
+    state.pids = { [sshTab]: 1 }
+    const login = await ssh('status')
+    assert.deepEqual([login.state, login.generation, login.error], ['connecting', 3, null])
+  },
+)
+test(
   'Real CLI creates an SSH workspace, once per request ID, and follows its tab',
   { skip: !cli || process.platform === 'win32', timeout: 30000 },
   async (t) => {
