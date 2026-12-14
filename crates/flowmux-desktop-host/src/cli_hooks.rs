@@ -62,6 +62,9 @@ fn transition(agent: &str, action: &str, h: &Input) -> Result<Value> {
         }
         "session-end" if !child && h.parent_agent_id.is_none() => "session_end",
         "prompt-submit" | "turn-start" if !child => "turn_started",
+        // A reused Codex child omits SubagentStart; its prompt is the start.
+        "prompt-submit" | "turn-start" if h.turn_id.is_some() => "codex_subagent_started",
+        "prompt-submit" | "turn-start" => "progress_observed",
         "stop" if child => "codex_subagent_stopped",
         "stop" if codex => "codex_turn_stopped",
         "stop" => "turn_stop_requested",
@@ -109,5 +112,22 @@ mod tests {
         assert_eq!(event["event"], "codex_child_progress_observed");
         assert!(!event.to_string().contains("not forwarded"));
         assert!(transition("codex", "session-start", &h).is_err());
+    }
+    #[test]
+    fn reused_codex_child_prompt_counts_as_child_start() {
+        let h: Input =
+            serde_json::from_value(json!({"session_id":"s","agent_id":"worker","turn_id":"t"}))
+                .unwrap();
+        for action in ["prompt-submit", "turn-start"] {
+            let event = transition("codex", action, &h).unwrap();
+            assert_eq!(event["event"], "codex_subagent_started");
+            assert_eq!(event["agent_id"], "worker");
+        }
+        let h: Input =
+            serde_json::from_value(json!({"session_id":"s","agent_id":"worker"})).unwrap();
+        assert_eq!(
+            transition("codex", "prompt-submit", &h).unwrap()["event"],
+            "progress_observed"
+        );
     }
 }
