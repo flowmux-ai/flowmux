@@ -27,7 +27,37 @@ function scoped(paths, root, multiple) {
   })
 }
 
-module.exports = function fileChooser(wc, show, report) {
+// Native dialogs filter by extension, not by the input's MIME accept list.
+// All Files stays available, so a type missing here never blocks a choice.
+const groups = {
+  image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg', 'ico', 'heic', 'tif', 'tiff'],
+  audio: ['mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'flac', 'weba'],
+  video: ['mp4', 'm4v', 'webm', 'mov', 'mkv', 'avi', 'ogv'],
+  text: ['txt', 'md', 'csv', 'tsv', 'html', 'htm', 'css', 'js', 'json', 'xml'],
+}
+const exact = {
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/svg+xml': ['svg'],
+  'text/plain': ['txt'],
+  'text/markdown': ['md'],
+}
+function filters(accept) {
+  const extensions = new Set()
+  for (const token of String(accept ?? '').split(',')) {
+    const type = token.trim().toLowerCase()
+    const subtype = /^[a-z]+\/([a-z0-9]+)$/.exec(type)?.[1]
+    if (/^\.[a-z0-9_-]+$/.test(type)) extensions.add(type.slice(1))
+    else if (type.endsWith('/*')) groups[type.slice(0, -2)]?.forEach((e) => extensions.add(e))
+    else if (exact[type] || subtype) (exact[type] || [subtype]).forEach((e) => extensions.add(e))
+  }
+  if (!extensions.size) return undefined
+  return [
+    { name: 'Accepted Files', extensions: [...extensions] },
+    { name: 'All Files', extensions: ['*'] },
+  ]
+}
+
+function fileChooser(wc, show, report) {
   const driver = wc.debugger
   let current = null
   const call = (method, params) => driver.sendCommand(method, params)
@@ -48,9 +78,19 @@ module.exports = function fileChooser(wc, show, report) {
     const { object } = await call('DOM.resolveNode', { backendNodeId })
     const { result } = await call('Runtime.callFunctionOn', {
       objectId: object.objectId,
-      functionDeclaration: 'function(){return this.webkitdirectory}',
+      functionDeclaration: 'function(){return [this.webkitdirectory, String(this.accept)]}',
       returnByValue: true,
     })
+    // Start from the input's current file, as GTK passes the selected file.
+    let file
+    try {
+      const selected = await call('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: 'function(){return this.files && this.files[0] || null}',
+      })
+      if (selected.result?.objectId)
+        file = (await call('DOM.getFileInfo', { objectId: selected.result.objectId })).path
+    } catch {}
     let origin = 'Unknown'
     try {
       origin = new URL(wc.getURL()).origin
@@ -59,7 +99,9 @@ module.exports = function fileChooser(wc, show, report) {
     const chooser = {
       id: randomUUID(),
       multiple: mode === 'selectMultiple',
-      directories: result.value === true,
+      directories: result.value?.[0] === true,
+      filters: filters(result.value?.[1]),
+      file: file || undefined,
       source: 'Choose files — top-level page: ' + origin,
       node: backendNodeId,
     }
@@ -105,3 +147,5 @@ module.exports = function fileChooser(wc, show, report) {
     },
   }
 }
+module.exports = fileChooser
+module.exports.filters = filters
