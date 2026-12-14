@@ -938,6 +938,9 @@ app.whenReady().then(async () => {
         !test && !chat.busy(q.id)
           ? await require('./acp.cjs').acpArguments(tab.kind.agent)
           : undefined
+      // Continue in a terminal can take the session over while the flags load.
+      if (q.resume && settings.sessions[q.resume]?.surface !== q.id)
+        throw Error('Resume this conversation from Agent sessions')
       chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
         acpArgs,
         model: q.model,
@@ -971,6 +974,9 @@ app.whenReady().then(async () => {
       if (!saved || saved.surface !== q.id || saved.provider !== tab.kind.agent)
         throw Error('This chat has no agent session yet.')
       if (!host) throw Error('Desktop host unavailable')
+      if (chat.busy(q.id)) throw Error('Wait for the current turn to finish')
+      // The terminal owns the session from now on; this chat can no longer resume it.
+      settings.detachChat(q.id)
       await chat.detach(q.id)
       host.send({
         op: 'resumeSession',
