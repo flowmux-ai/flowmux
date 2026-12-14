@@ -1300,7 +1300,7 @@ async fn request(
             show(&requested.to_string(), &mut detail);
             let mut labels = vec!["Deny".into()];
             let mut responses = vec![json!({"permissions":{},"scope":"turn"})];
-            if requested.is_object() && !read_only && detail.len() <= MAX_DETAIL {
+            if requested.is_object() && !read_only {
                 labels.insert(0, "Allow for this turn".into());
                 responses.insert(0, json!({"permissions": requested, "scope":"turn"}));
             }
@@ -1329,7 +1329,7 @@ async fn request(
         params["availableDecisions"].is_null()
             || values(&params["availableDecisions"]).any(|choice| choice == decision)
     };
-    if allow && !read_only && detail.len() <= MAX_DETAIL && offers("accept") {
+    if allow && !read_only && offers("accept") {
         labels.insert(0, "Allow once".into());
         responses.insert(0, json!({"decision":"accept"}));
         // Codex stops asking about the same command or files for the rest of the session.
@@ -2188,5 +2188,42 @@ mod tests {
         let (policy, approval) = turn_settings(&settings, Path::new("/project"));
         assert_eq!(policy["writableRoots"], json!(["/project"]));
         assert_eq!(approval, "on-request");
+    }
+
+    /// A file-change approval whose diff exceeds `MAX_DETAIL` still offers `Allow once` with a
+    /// clipped preview instead of leaving only `Deny`.
+    #[tokio::test]
+    async fn large_file_change_approval_keeps_allow_once_and_clips_detail() {
+        let mut wire = Wire::start_cat(Provider::Codex);
+        let mut session = Session::new();
+        session.key = "main".into();
+        session.active = Some(Turn {
+            remote_id: Some("t1".into()),
+            ..Turn::default()
+        });
+        let (events, received) = async_channel::unbounded();
+        let diff = format!("+{}", "x".repeat(MAX_DETAIL + 512));
+        for input in [
+            json!({"method":"item/started","params":{"threadId":"main","turnId":"t1","item":{
+                "type":"fileChange","id":"edit","status":"inProgress",
+                "changes":[{"path":"big.dart","diff":diff}]}}}),
+            json!({"id":11,"method":"item/fileChange/requestApproval","params":{
+                "threadId":"main","turnId":"t1","itemId":"edit"}}),
+        ] {
+            frame(&mut wire, &mut session, &events, &input)
+                .await
+                .unwrap();
+        }
+        drop(events);
+        let mut prompt = None;
+        while let Ok(event) = received.recv().await {
+            if let Event::Prompt(asked) = event {
+                prompt = Some(asked);
+            }
+        }
+        let prompt = prompt.expect("the approval card");
+        assert_eq!(prompt.allow_once, Some(0));
+        assert_eq!(prompt.choices[0], "Allow once");
+        assert!(prompt.detail.ends_with("\n… (truncated)"));
     }
 }

@@ -416,7 +416,7 @@ pub(super) async fn frame(
             .filter(|choice| {
                 let kind = str_at(choice, "kind");
                 (matches!(kind, "reject_once" | "reject_always")
-                    || (kind == "allow_once" && !detail.is_empty() && detail.len() <= MAX_DETAIL))
+                    || (kind == "allow_once" && !detail.is_empty()))
                     && choice["optionId"].is_string()
             })
             .collect();
@@ -736,6 +736,104 @@ mod tests {
                 (vec!["Allow".to_owned()], None, true),
             ]
         );
+    }
+
+    /// A permission request whose detail exceeds `MAX_DETAIL` (such as writing a large file)
+    /// still offers `allow_once` with a clipped preview, while an empty detail still omits it.
+    #[tokio::test]
+    async fn large_permission_request_keeps_allow_once_and_clips_detail() {
+        let mut wire = Wire::start_cat(Provider::Antigravity);
+        let mut session = Session::new();
+        session.key = "s".into();
+        let (events, received) = async_channel::unbounded();
+        let big = "x".repeat(MAX_DETAIL + 512);
+        let options = json!([
+            {"optionId":"once","name":"Allow","kind":"allow_once"},
+            {"optionId":"no","name":"Deny","kind":"reject_once"}
+        ]);
+
+        // 1. Oversized rawInput directly on session/request_permission.
+        session.active = Some(Turn::default());
+        let direct = json!({"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{
+            "sessionId":"s",
+            "toolCall":{"toolCallId":"c1","title":"File big.dart","rawInput":{"Content":big}},
+            "options":options
+        }});
+        frame(
+            &mut wire,
+            &mut session,
+            Provider::Antigravity,
+            &events,
+            &direct,
+        )
+        .await
+        .unwrap();
+
+        // 2. Fallback to turn.work detail that was already clipped with the truncation suffix.
+        session.active = Some(Turn::default());
+        let update = json!({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":"s",
+            "update":{"sessionUpdate":"tool_call","toolCallId":"c2","title":"File big.dart",
+                "status":"in_progress","rawInput":{"Content":big}}
+        }});
+        let fallback = json!({"jsonrpc":"2.0","id":2,"method":"session/request_permission","params":{
+            "sessionId":"s",
+            "toolCall":{"toolCallId":"c2","title":"File big.dart"},
+            "options":options
+        }});
+        frame(
+            &mut wire,
+            &mut session,
+            Provider::Antigravity,
+            &events,
+            &update,
+        )
+        .await
+        .unwrap();
+        frame(
+            &mut wire,
+            &mut session,
+            Provider::Antigravity,
+            &events,
+            &fallback,
+        )
+        .await
+        .unwrap();
+
+        // 3. Empty detail still refuses allow_once.
+        session.active = Some(Turn::default());
+        let empty = json!({"jsonrpc":"2.0","id":3,"method":"session/request_permission","params":{
+            "sessionId":"s",
+            "toolCall":{"toolCallId":"c3","title":"Unknown"},
+            "options":options
+        }});
+        frame(
+            &mut wire,
+            &mut session,
+            Provider::Antigravity,
+            &events,
+            &empty,
+        )
+        .await
+        .unwrap();
+
+        drop(events);
+        let mut prompts = Vec::new();
+        while let Ok(event) = received.recv().await {
+            if let Event::Prompt(prompt) = event {
+                prompts.push(prompt);
+            }
+        }
+        assert_eq!(prompts.len(), 3);
+        for prompt in &prompts[..2] {
+            assert_eq!(prompt.choices, ["Allow", "Deny"]);
+            assert_eq!(prompt.allow_once, Some(0));
+            assert!(prompt.allow_marked);
+            assert!(prompt.detail.ends_with("\n… (truncated)"));
+        }
+        assert_eq!(prompts[2].choices, ["Deny"]);
+        assert_eq!(prompts[2].allow_once, None);
+        assert!(prompts[2].allow_marked);
     }
 
     #[tokio::test]

@@ -418,8 +418,7 @@ pub(super) async fn frame(
         }
         let name = str_at(request, "tool_name");
         let input = request["input"].clone();
-        let description = input.to_string();
-        if name.is_empty() || description.len() > MAX_DETAIL {
+        if name.is_empty() {
             return reject(wire, &frame["request_id"]).await;
         }
         let from = asking
@@ -2629,5 +2628,39 @@ for line in sys.stdin:
                 ("agent".into(), "Agent · Find callers".into(), false, None),
             ]
         );
+    }
+
+    /// A tool permission request whose serialized input exceeds `MAX_DETAIL` (such as writing a
+    /// large file) still prompts with `Allow once` and a clipped preview instead of rejecting.
+    #[tokio::test]
+    async fn large_tool_permission_request_is_prompted_instead_of_rejected() {
+        let mut wire = Wire::start_cat(Provider::Claude);
+        let mut session = Session::new();
+        session.active = Some(Turn::default());
+        let (events, received) = async_channel::unbounded();
+        let content = "x".repeat(MAX_DETAIL + 512);
+        let request = json!({
+            "type": "control_request",
+            "request_id": "r-big",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Write",
+                "input": {"file_path": "/tmp/big.dart", "content": content}
+            }
+        });
+        frame(&mut wire, &mut session, &events, &request)
+            .await
+            .unwrap();
+        drop(events);
+        let mut prompt = None;
+        while let Ok(event) = received.recv().await {
+            if let Event::Prompt(asked) = event {
+                prompt = Some(asked);
+            }
+        }
+        let prompt = prompt.expect("the approval card");
+        assert_eq!(prompt.allow_once, Some(0));
+        assert_eq!(prompt.choices, ["Allow once", "Deny"]);
+        assert!(prompt.detail.ends_with("\n… (truncated)"));
     }
 }
