@@ -214,6 +214,7 @@ export function viewEvent(event) {
     }
     if (event.preferences) Object.assign(c, event.preferences)
     if (event.commands) c.commands = event.commands
+    if (event.catalog) c.catalog = event.catalog
     if (event.automatic) c.messages.push({ body: event.automatic, own: true, automatic: true })
     if (event.branch) {
       const { sessionId, rows, question } = event.branch
