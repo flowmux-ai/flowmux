@@ -1424,6 +1424,15 @@ impl Host {
                     return Ok(());
                 }
                 self.titles.insert(id, title.clone());
+                // As GTK's TerminalTitleChanged: the tab's automatic name follows
+                // the title unless the user named it or it echoes the prompt.
+                let (i, pane) = s.locate(id)?;
+                if s.spaces[i]
+                    .root
+                    .set_surface_title_auto(pane, id, title.clone())
+                {
+                    self.out.layout(s)?;
+                }
                 if !self.bindings.get(&id).is_some_and(native::Binding::live) {
                     let name = self.detected.get(&id).map(|p| p.name.as_str()).or_else(|| {
                         flowmux_core::detect_agent_name_from_signals(None, Some(&title))
