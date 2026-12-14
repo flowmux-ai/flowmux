@@ -664,6 +664,8 @@ app.whenReady().then(async () => {
       return require('./hook-setup.cjs').verify(process.env, root)
     }
     if (q.op === 'manageSkill') return skills.change(q)
+    if (q.op === 'chatDirectory')
+      return require('./chat-directory.cjs').chatDirectory(q.path, q.initial)
     if (q.op === 'chatAgents') {
       const { names: acpNames, programs } = require('./acp.cjs')
       const names = ['Codex', 'Claude', ...Object.values(acpNames)]

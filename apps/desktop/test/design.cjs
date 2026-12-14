@@ -131,6 +131,18 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await send({ op: 'close', id: shell })
   await count('.pane', 1)
   await count('.workspace.active .ws-path', 0)
+  // Add Chat lists detected agents in GTK order (new_chat.rs). Path rules are
+  // covered by chat-directory.test.cjs.
+  await click('Add chat')
+  await wait("document.querySelectorAll('dialog select#provider option').length===5")
+  assert.deepEqual(
+    await js("Array.from(document.querySelectorAll('dialog select#provider option'), o=>o.textContent)"),
+    ['Codex', 'Claude', 'OpenCode', 'Gemini', 'Antigravity'],
+  )
+  await wait("document.querySelector('dialog button.ok')?.disabled===false")
+  assert.equal(await js("document.querySelector('dialog button.ok').textContent"), 'Start Chat')
+  await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
+  await count('dialog', 0)
   // GTK gives only terminal tabs folder and session items (workspace_view.rs).
   const tabItems = async (id) => {
     await context('.tab[data-surface="' + id + '"]')

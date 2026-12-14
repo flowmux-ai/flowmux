@@ -729,6 +729,11 @@ pre div {
   background: #422929;
   color: #ffa29b;
 }
+.picker-status {
+  margin: 0 16px 8px;
+  color: var(--dim);
+  font-size: 13px;
+}
 .overview {
   position: fixed;
   inset: 40px 0 0;

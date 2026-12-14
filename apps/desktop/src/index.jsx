@@ -388,11 +388,37 @@ function App({
     setPopup({ kind: 'alert', title, body, accept, action, destructive: true })
   const show = (name) =>
     setPopup({ kind: name === 'AgentOffice' ? 'office' : 'feature', title: name })
+  // GTK's Add Chat starts in the pane's folder, or the workspace's for a browser tab.
+  const chatFolder = (node, workspace) => {
+    const t = node && activeTab(node)
+    return (t?.kind.type !== 'browser' && t?.kind.cwd) || workspace?.cwd || ''
+  }
+  const addChat = (node, workspace, extra = {}) =>
+    setPopup((old) =>
+      old?.kind === 'agent'
+        ? old
+        : {
+            kind: 'agent',
+            title: 'Add Chat',
+            mode: 'chat',
+            cwd: chatFolder(node, workspace),
+            open: (value, cwd) => send({ op: 'surface', pane: node.id, kind: 'chat', value, cwd }),
+            ...extra,
+          },
+    )
   const newAgent = () =>
     setPopup({
       kind: 'agent',
       title: 'New Agent',
+      mode: 'ask',
       open: (program) => launch({ program, cwd: tab?.kind.cwd }),
+      // A chat joins the focused local pane of the visible workspace.
+      ...(p && !w?.ssh
+        ? {
+            cwd: chatFolder(p, w),
+            openChat: (value, cwd) => send({ op: 'surface', pane: p.id, kind: 'chat', value, cwd }),
+          }
+        : {}),
     })
   const ssh = () => setPopup({ kind: 'ssh', title: 'New SSH Workspace', accept: launch })
   const newTeam = () => launch({ team: true, cwd: tab?.kind.cwd })
@@ -963,15 +989,7 @@ function App({
     [
       'Add chat',
       'chat',
-      w.ssh
-        ? null
-        : () =>
-            setPopup({
-              kind: 'agent',
-              title: 'Add Chat',
-              mode: 'chat',
-              open: (value) => send({ op: 'surface', pane: node.id, kind: 'chat', value }),
-            }),
+      w.ssh ? null : () => addChat(node, w),
     ],
     [
       'Add browser tab',
@@ -1343,7 +1361,14 @@ function App({
           ) : popup.kind === 'office' ? (
             <Office ui={ui} close={() => setPopup(null)} />
           ) : popup.kind === 'agent' ? (
-            <AgentPicker mode={popup.mode} open={popup.open} close={() => setPopup(null)} />
+            <AgentPicker
+              mode={popup.mode}
+              open={popup.open}
+              openChat={popup.openChat}
+              cwd={popup.cwd}
+              toast={ui.toast}
+              close={() => setPopup(null)}
+            />
           ) : popup.kind === 'feature' ? (
             popup.title === 'Options' ? (
               <Options options={options} release={release} close={() => setPopup(null)} />

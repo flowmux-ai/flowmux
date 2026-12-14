@@ -29,7 +29,9 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     await js(
       `{const s=document.querySelector('select#provider');s.value=${JSON.stringify(provider)};s.dispatchEvent(new Event('change',{bubbles:true}))}`,
     )
-    await button('Open')
+    // Start Chat waits for the working directory check, as in GTK.
+    await wait("document.querySelector('dialog button.ok')?.disabled===false")
+    await button('Start Chat')
     await wait("document.querySelectorAll('.tab').length===" + (before + 1))
     await wait("!!document.querySelector('.compose textarea')")
     await compose('permission')
