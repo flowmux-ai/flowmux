@@ -420,6 +420,7 @@ export function Transcript({
           ref={scroll}
           className="transcript"
           tabIndex={0}
+          aria-label="Conversation"
           onScroll={scrolled}
           onContextMenu={onContextMenu}
           onKeyDown={onKeyDown}

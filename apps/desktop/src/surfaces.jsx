@@ -1912,6 +1912,7 @@ export function Chat({ tab, pane, ui }) {
         )}
         <textarea
           ref={input}
+          aria-label="Chat message"
           onFocus={loadCatalog}
           placeholder={
             ui.w.team ? 'Assign tasks with @chat, one per line' : 'Message…   / for commands'

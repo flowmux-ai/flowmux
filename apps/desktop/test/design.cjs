@@ -248,6 +248,16 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
         '))',
     )
   const toggle = () => key({ key: 'k', ctrlKey: true, altKey: true })
+  // Every visible control has an accessible name for screen readers.
+  assert.deepEqual(
+    await js(`(()=>{
+    const name=(el)=>(el.getAttribute('aria-label')||(el.labels&&el.labels[0]?.textContent)||el.textContent||el.title||el.placeholder||el.alt||'').trim()
+    return Array.from(document.querySelectorAll('button,a[href],input,select,textarea,[role],[tabindex]:not([tabindex="-1"])'))
+      .filter(el=>el.matches('button,a,input,select,textarea,[tabindex],[role=button],[role=tab],[role=menuitem]'))
+      .filter(el=>el.getClientRects().length && !el.closest('.xterm,[aria-hidden=true]') && !name(el))
+      .map(el=>el.outerHTML.slice(0,160))})()`),
+    [],
+  )
   await click('Workspace overview')
   await wait("document.querySelector('.overview h2')?.innerText==='4 Workspaces'")
   await wait("document.activeElement?.closest('.card')?.classList.contains('active')")
