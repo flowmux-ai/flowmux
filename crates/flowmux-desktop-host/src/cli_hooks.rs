@@ -22,6 +22,7 @@ struct Input {
     tool_use_id: Option<String>,
     tool_name: Option<String>,
     notification_type: Option<String>,
+    error: Option<String>,
     cwd: Option<PathBuf>,
 }
 
@@ -105,9 +106,31 @@ fn transition(agent: &str, action: &str, h: &Input) -> Result<Option<Value>> {
         "subagent-stop" => "codex_subagent_stopped",
         _ => anyhow::bail!("Unsupported hook transition"),
     };
+    // The native CLI's wait scopes. A quota resume must not clear an API
+    // failure or input wait, nor a root permission another turn's.
+    let scope = if agent == "claude" && event.starts_with("session_wait_") {
+        let quota = match action {
+            "stop-failure" => matches!(h.error.as_deref(), Some("rate_limit" | "usage_limit")),
+            _ => h
+                .notification_type
+                .as_deref()
+                .is_some_and(|t| t.starts_with("quota_auto_resume_")),
+        };
+        Some(match (quota, action) {
+            (true, _) => "quota".to_string(),
+            (_, "stop-failure") => "api_failure".into(),
+            _ => "agent_input".into(),
+        })
+    } else if child || (codex && event == "permission_wait_started") {
+        h.turn_id.as_ref().map(|t| match &h.agent_id {
+            Some(a) => format!("child:{a}:{t}"),
+            None => format!("root:{t}"),
+        })
+    } else {
+        None
+    };
     Ok(Some(
-        json!({"event":event,"turn_id":h.turn_id,"agent_id":h.agent_id,
-        "scope":h.turn_id.as_ref().filter(|_|child).map(|t|format!("child:{}:{t}",h.agent_id.as_deref().unwrap_or_default())),"item_id":h.tool_use_id,
+        json!({"event":event,"turn_id":h.turn_id,"agent_id":h.agent_id,"scope":scope,"item_id":h.tool_use_id,
         "resume":h.notification_type.as_deref()==Some("quota_auto_resume_fired")}),
     ))
 }
@@ -183,5 +206,39 @@ mod tests {
         let event = transition("codex", "notification", &h).unwrap().unwrap();
         assert_eq!(event["event"], "permission_wait_started");
         assert_eq!(event["scope"], "child:worker:t");
+    }
+    #[test]
+    fn session_wait_and_root_permission_scopes_match_the_native_cli() {
+        let scope = |agent: &str, action: &str, input: Value| {
+            let h: Input = serde_json::from_value(input).unwrap();
+            transition(agent, action, &h).unwrap().unwrap()["scope"].clone()
+        };
+        for (error, expected) in [
+            ("rate_limit", "quota"),
+            ("usage_limit", "quota"),
+            ("server_error", "api_failure"),
+        ] {
+            assert_eq!(
+                scope("claude", "stop-failure", json!({"error":error})),
+                expected
+            );
+        }
+        for (kind, expected) in [
+            (Some("quota_auto_resume_stale"), "quota"),
+            (Some("quota_auto_resume_fired"), "quota"),
+            (Some("quota_auto_resume_disabled"), "quota"),
+            (None, "agent_input"),
+        ] {
+            assert_eq!(
+                scope("claude", "notification", json!({"notification_type":kind})),
+                expected
+            );
+        }
+        assert_eq!(
+            scope("codex", "notification", json!({"turn_id":"t"})),
+            "root:t"
+        );
+        assert_eq!(scope("codex", "notification", json!({})), Value::Null);
+        assert_eq!(scope("opencode", "notification", json!({})), Value::Null);
     }
 }
