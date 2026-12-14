@@ -363,7 +363,17 @@ function profile(dir, test, screen) {
         ]
         const recent = []
         let size = 0
-        for (const row of rows.reverse()) {
+        // One oversized answer must not push every earlier row out of the budget.
+        const fit = (row) =>
+          typeof row.body === 'string' && Buffer.byteLength(row.body) > 128 * 1024
+            ? {
+                ...row,
+                body:
+                  Buffer.from(row.body).subarray(0, 128 * 1024).toString().replace(/\uFFFD$/, '') +
+                  '\n\n… (truncated in saved history)',
+              }
+            : row
+        for (const row of rows.reverse().map(fit)) {
           size += Buffer.byteLength(JSON.stringify(row)) + 1
           if (size > 512 * 1024 || recent.length === 200) break
           recent.push(row)
