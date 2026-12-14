@@ -113,6 +113,12 @@ fn unsupported(verb: &str) -> Option<&'static str> {
         "agent_session_update" | "agent_session_get" | "agent_session_forget" => {
             "The desktop records agent sessions from verified provider hooks only"
         }
+        // The desktop attaches an Agent Host view only from its Agents list,
+        // which validates the destination pane and the previous view's lease.
+        "agent_view_open" => "Open the agent from the desktop's Agents list",
+        "tmux_compat" => {
+            "The desktop has no tmux compatibility. Use Claude Code's in-process teammate mode"
+        }
         _ => return None,
     })
 }
@@ -170,6 +176,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 | "workspace_focus"
                 | "surface_create"
                 | "team_spawn"
+                | "claude_teams"
                 | "pane_split"
                 | "pane_resize"
                 | "pane_focus"
@@ -344,6 +351,49 @@ impl Host {
                 let ctx = self.open(spec, None, None)?;
                 return Ok(json!({"surface_created":{"id":ctx.id,"pane":ctx.pane}}));
             }
+            "claude_teams" => {
+                // As GTK: a new workspace whose panes each type `claude ARGS`.
+                let count = serde_json::from_value::<u8>(q["count"].clone())?.clamp(1, 8);
+                let args: Vec<String> = serde_json::from_value(q["args"].clone())?;
+                spec.cwd = Some(serde_json::from_value(q["root"].clone())?);
+                spec.name = Some("claude-teams".into());
+                spec.background = false;
+                let first = self.open(spec, None, None)?;
+                let partial = |e| anyhow!("Workspace {} partially created: {e}", first.workspace);
+                let (mut tabs, mut pane) = (vec![first.id], first.pane);
+                for i in 1..count {
+                    let ctx = self
+                        .open(
+                            OpenSpec {
+                                pane: Some(pane),
+                                direction: Some(if i % 2 == 1 {
+                                    SplitDirection::Vertical
+                                } else {
+                                    SplitDirection::Horizontal
+                                }),
+                                background: true,
+                                ..Default::default()
+                            },
+                            None,
+                            None,
+                        )
+                        .map_err(partial)?;
+                    pane = ctx.pane;
+                    tabs.push(ctx.id);
+                }
+                let line = claude_line(&args);
+                for id in tabs {
+                    self.sessions[&id]
+                        .input
+                        .try_send(InputChunk {
+                            team: false,
+                            bytes: line.clone().into_bytes(),
+                            receipt: None,
+                        })
+                        .map_err(|_| partial(anyhow!("terminal input failed")))?;
+                }
+                return Ok(json!({"workspace_created":{"id":first.workspace}}));
+            }
             "pane_split" => {
                 spec.pane = Some(pane()?);
                 spec.direction = Some(serde_json::from_value(q["direction"].clone())?);
@@ -384,6 +434,17 @@ impl Host {
         }
         Ok(json!({"ok":null}))
     }
+}
+
+fn claude_line(args: &[String]) -> String {
+    let words = args
+        .iter()
+        .map(|a| flowmux_core::ssh::shell_quote_if_needed(a));
+    std::iter::once("claude".to_owned())
+        .chain(words)
+        .collect::<Vec<_>>()
+        .join(" ")
+        + "\n"
 }
 
 impl Layout {
@@ -571,9 +632,14 @@ mod tests {
         let task = tokio::spawn(serve(server, 1, events, "/nonexistent/flowmux-control"));
         let (read, mut write) = tokio::io::split(client);
         let mut lines = tokio::io::BufReader::new(read).lines();
-        for (id, verb) in ["agent_session_update", "agent_session_forget"]
-            .into_iter()
-            .enumerate()
+        for (id, verb) in [
+            "agent_session_update",
+            "agent_session_forget",
+            "agent_view_open",
+            "tmux_compat",
+        ]
+        .into_iter()
+        .enumerate()
         {
             let request = json!({"kind":"request","id":id,"verb":verb,"agent":"claude",
                 "surface":SurfaceId::new(),"session_id":"s"});
@@ -589,5 +655,32 @@ mod tests {
         drop(write);
         drop(lines);
         task.await.unwrap().unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn claude_teams_opens_a_workspace_of_alternating_splits_and_quotes_arguments() {
+        let (mut host, _events) = crate::tests::test_host();
+        // A shell that exits at once, so no test terminal runs `claude`.
+        host.shell = Some(worker::shell("true").unwrap());
+        host.open(OpenSpec::default(), None, None).unwrap();
+        let root = std::env::temp_dir();
+        let reply = host
+            .cli_packet(
+                0,
+                &json!({"verb":"claude_teams","count":3,"args":["--model","it's"],"root":root}),
+            )
+            .unwrap();
+        let space = host.state.spaces.last().unwrap();
+        assert_eq!(reply["workspace_created"]["id"], json!(space.id));
+        assert_eq!(host.state.current, Some(space.id));
+        assert_eq!(space.name, "claude-teams");
+        let mut panes = 0;
+        space.root.for_each_leaf(|_| panes += 1);
+        assert_eq!(panes, 3);
+        assert_eq!(host.sessions.len(), 4);
+        assert_eq!(
+            claude_line(&["--model".into(), "it's".into()]),
+            "claude --model 'it'\\''s'\n"
+        );
     }
 }

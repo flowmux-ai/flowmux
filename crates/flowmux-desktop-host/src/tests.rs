@@ -180,7 +180,7 @@ fn cli_close_protects_last_pane_and_revalidates_the_exact_set_of_tabs() {
 }
 
 #[cfg(unix)]
-fn test_host() -> (Host, mpsc::Receiver<Event>) {
+pub(crate) fn test_host() -> (Host, mpsc::Receiver<Event>) {
     let (events, rx) = mpsc::sync_channel(1024);
     let host = Host {
         ipc: None,
