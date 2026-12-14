@@ -218,6 +218,29 @@ function manager(home, env = {}) {
       busy = false
     }
   }
-  return { scan, change, checkTeam, setupHooks }
+  // Refresh installed copies once per app version, as update/skills.rs does.
+  // Only an existing entry point opts in; change() backs up edited files.
+  async function refreshInstalled(record, running) {
+    const { version, newer } = require('./updates.cjs')
+    const current = version(running)
+    const previous = await fs.readFile(record, 'utf8').then(
+      (raw) => version(raw.trim()) || Promise.reject(Error('Invalid installed skill version')),
+      (e) => (e.code === 'ENOENT' ? null : Promise.reject(e)),
+    )
+    if (!current || (previous && !newer(current, previous))) return
+    const failures = []
+    for (const [name, manifest] of files)
+      for (const agent of targets(name))
+        try {
+          const entry = path.join(roots.get(agent), 'skills', name, manifest.at(-1))
+          if (await inspect(entry)) await change({ name, agent, action: 'install' })
+        } catch (e) {
+          failures.push(agent + ' · ' + name + ': ' + e.message)
+        }
+    if (failures.length) throw Error('Skill updates need attention: ' + failures.join('; '))
+    await fs.mkdir(path.dirname(record), { recursive: true })
+    await fs.writeFile(record, current)
+  }
+  return { scan, change, checkTeam, setupHooks, refreshInstalled }
 }
 module.exports = { manager, files }

@@ -95,4 +95,4 @@ function updates({ running, fetch, open, settings, notify }) {
     },
   }
 }
-module.exports = { updates, version }
+module.exports = { updates, version, newer }
