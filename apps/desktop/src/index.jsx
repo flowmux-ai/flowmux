@@ -39,7 +39,7 @@ import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
 import { focusColor, focusOpacity, lightTheme, palette as terminalPalette } from './themes'
 import { Options, shortcut, hints } from './options'
-import { AgentPicker, Panel, People } from './panels'
+import { AgentPicker, Panel, People, chatProviders } from './panels'
 import {
   viewEvent,
   thread,
@@ -525,6 +525,23 @@ function App({
     }
   }, [page, dialogTab, key])
   const popup = overlay || pagePopup
+  // Read the chat agents' settings for the focused folder once at startup, as
+  // GTK's preload_chat_agents does, so the first Add Chat opens with them.
+  const preloaded = React.useRef(false)
+  useEffect(() => {
+    if (preloaded.current || !layout.spaces.length) return
+    preloaded.current = true
+    window.flowmux
+      .service({ op: 'chatAgents' })
+      .then((labels) =>
+        window.flowmux.service({
+          op: 'warmChatCatalogs',
+          cwd: (p && !w?.ssh && chatFolder(p, w)) || '~',
+          providers: chatProviders(labels),
+        }),
+      )
+      .catch(() => {})
+  }, [layout.spaces.length])
   const recentPanes = React.useRef([])
   useLayoutEffect(() => {
     if (!p) return

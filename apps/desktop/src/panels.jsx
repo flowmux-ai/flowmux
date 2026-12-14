@@ -252,6 +252,8 @@ const chatAgents = [
   ['gemini', 'Gemini'],
   ['agy', 'Antigravity'],
 ]
+export const chatProviders = (labels) =>
+  chatAgents.filter(([, label]) => labels.includes(label)).map(([key]) => key)
 // New Agent asks first whether to chat or run the CLI (new_agent.rs).
 function AgentChoice({ chat, cli, close, toast, workspace }) {
   return (
