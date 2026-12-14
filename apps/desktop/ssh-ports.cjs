@@ -218,7 +218,8 @@ function ports(dir, retire, alert, resumed = () => {}, launch = start) {
     const job = running.get(id),
       spec = list(w).find((s) => s.id === id)
     if (!spec || !job?.port || job.workspace !== w) throw Error('Forward is not active')
-    return (spec.https ? 'https' : 'http') + '://' + loopback + ':' + job.port + '/'
+    // GTK's preview reply names the origin without a trailing slash.
+    return (spec.https ? 'https' : 'http') + '://' + loopback + ':' + job.port
   }
   async function request(w, q) {
     if (q.action === 'add') {
