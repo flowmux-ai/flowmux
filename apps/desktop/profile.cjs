@@ -364,8 +364,10 @@ function profile(dir, test, screen) {
         const recent = []
         let size = 0
         // One oversized answer must not push every earlier row out of the budget.
+        // The user's own rows stay whole, since a retry resends them; chat.cjs
+        // caps a prompt at 100000 characters, well inside the total budget.
         const fit = (row) =>
-          typeof row.body === 'string' && Buffer.byteLength(row.body) > 128 * 1024
+          !row.own && typeof row.body === 'string' && Buffer.byteLength(row.body) > 128 * 1024
             ? {
                 ...row,
                 body:
