@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux 공통 데스크톱 구현 기록
 
-2026-12-14 13:51 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · Linux에서 GTK UX 대조 진행 중
+2026-12-14 14:10 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · Linux에서 GTK UX 대조 진행 중
 
 ## 이번 변경 포함 76% · 남은 작업 24%
 
@@ -32,6 +32,20 @@
 확인·부분·미구현 개수는 로컬 변경을 포함한다. 기존 50개 기능군에 같은 비중을 적용했다. 확인 1점, 부분 0.5점, 미구현 0점으로 38점이다. 각 단계별 비중은 20%다. 이 수치는 남은 시간이나 테스트 통과율과 다르다. 여러 줄 붙여넣기와 계정별 집계는 추가됐지만 해당 기능군에 검증과 연동이 남아 부분으로 유지했다.
 
 ## 이번 작업에서 달라진 점
+
+### 2026-12-14 14:10 KST · Linux · 입력창 채팅 설정과 Add Chat 나머지를 GTK에 맞춤
+
+진행률은 76%로 유지한다. 에이전트 제공자는 실계정·장기 작업 검증이 남아 부분 상태다.
+
+- **채팅 설정 메뉴** · 입력창의 설정 메뉴를 GTK `chat_pane.rs` 팝오버 순서로 바꿨다. 에이전트 카탈로그의 Model, Reasoning intensity, Speed, Access 목록과 현재 선택 표시, Plan, New conversation, Fork conversation, Hand off to another agent, Copy session ID, Continue in a terminal, End session이다. 각 항목에 GTK 툴팁을 붙였다. 자유 입력 "Model…"과 고정 Low·Medium·High 목록은 없앴다. 모델을 바꾸면 새 모델에 없는 단계·속도는 그 모델의 기본값으로 돌아간다. 설정 버튼은 GTK `update_settings_summary`처럼 모델·단계·속도·권한(Plan이면 Plan)을 요약한다.
+- **권한 확인** · GTK `authorize`처럼 상승 권한은 메시지를 보낼 때 연결당 한 번 확인한다("Allow full access?", Cancel·"Allow for this chat"). Add Chat 확인란은 첫 메시지를 덮고, 권한을 바꾸거나 New conversation·Fork 후에는 다시 묻는다. Plan이면 묻지 않는다. Cancel하면 초안이 남는다. CLI·@ 배정으로 확인 전의 상승 권한 채팅에 보내면 거부한다.
+- **턴 설정 전달** · 접근 권한과 속도가 턴·대기열·추가 지시·분기와 함께 이동한다. 추가 지시는 권한·속도가 같은 턴에만 합친다.
+- **Continue in a terminal** · 채팅 프로세스가 끝난 뒤 같은 pane에 에이전트 CLI 재개 탭을 연다. 실행 중이거나 세션이 없으면 GTK 문구로 막는다.
+- **카탈로그 보완** · Codex 모델의 service tier를 Standard 다음의 Speed로 읽고 선택한 속도를 `turn/start`의 `serviceTier`로 보낸다(Standard는 null). Codex `config/read`의 모델·reasoning·tier를 현재 값으로 삼는다. Claude는 `get_settings`가 3초 안에 적용 단계를 알려줄 때만 reasoning 단계를 보인다. GTK처럼 Add Chat에는 Speed가 없다. 다른 폴더의 카탈로그를 확인해도 마지막 폴더의 미리 읽은 값이 지워지지 않는다.
+- **재시작 보존** · GTK `save_settings`처럼 계획 모드가 아닌 마지막 턴의 모델·단계·속도·권한을 세션 기록에 저장하고 탭 복원 시 적용한다. 권한 확인은 저장하지 않아 상승 권한 채팅은 다시 묻는다.
+- **CLI `ssh`** · `flowmuxctl ssh connect/status/reconnect/disconnect/forward add·remove·list/preview`를 GTK 응답 형식으로 처리한다(`f824d9d0`). connect는 같은 request ID면 같은 워크스페이스를 돌려주고 `-- command`를 첫 로그인 셸 전에 한 번 실행한다. 데스크톱에는 워크스페이스 단위 연결 상태가 없어 SSH 탭에서 connected·connecting·disconnected를 계산한다. `generation`은 0, `error`는 null로 고정이고 failed·disconnecting 상태가 없다. preview 응답에 surface가 없다. `--config-file`로 명령을 실행할 수 있어 ssh 요청은 터미널 안 CLI 토큰을 요구한다(Windows 외부 CLI는 거부). 실제 sshd로 connect부터 disconnect까지 UI 시험을 통과했다.
+- **시험** · Node 182개 통과·3개 제외, 호스트 단위 시험 통과. Linux 격리 프로필에서 기본(설정 메뉴 순서, 권한 변경, 확인 취소 시 초안 유지), ACP, SESSIONS, WORK(설정 저장), SIDE 통과. FEATURES는 이 호스트에서 채팅 설정 이전 단계(리뷰 노트 클립보드, 편집기)에서 실패해 CI로 확인한다. 메뉴 배치는 GTK 화면과 픽셀 대조하지 못했다.
+- **남은 Linux 작업** · 나머지 대화상자 대조, 전체 화면 출력 복원, 키보드·접근성, 편집기 고급 동작, ssh 상태의 generation·error·failed 대응. 이 호스트의 RAIL·FEATURES 로컬 실패.
 
 ### 2026-12-14 13:51 KST · Linux · Add Chat·New Chat·우클릭·오버뷰·미니맵을 GTK에 맞춤
 
@@ -508,7 +522,7 @@ PowerShell 7의 화면 입력·검색과 파일 바이트 대조에서 한글·�
 | 대기열과 실행 제어 | 확인 | 추가 지시·편집·재정렬·중단 외에 강제 종료 후 초안·중단된 요청·대기 메시지가 자동으로 재전송되지 않는지 확인했다. |
 | 작성·첨부·입력 기록 | 부분 | 여러 줄 접기·원문 복사와 잘라내기·초안 복귀가 CI를 통과했다. 이미지 전송·복원도 확인했다. OS별 실제 클립보드와 대형 이미지의 메모리 측정이 남았다. |
 | 대화 분기와 세션 트리 | 확인 | Windows·WSL에서 Codex·Claude·OpenCode 모의 CLI로 분기 종료 후 그래프 복원, 무관한 세션 제외와 원래 폴더·ID로 재개를 확인했다. 실계정 검증은 에이전트 제공자 항목에 남아 있다. |
-| 에이전트 제공자 | 부분 | Add Chat에서 Codex·Claude·ACP 에이전트의 모델·reasoning·권한을 GTK처럼 읽고 적용한다(Antigravity Full Access 포함). macOS에서 Codex·Claude 실계정의 배정과 2시간 뒤 새 프로세스의 세션 재개를 확인했다. 추가 제공자, 장기 작업 및 재시작 후 권한 유지 검증이 남았다. |
+| 에이전트 제공자 | 부분 | Add Chat과 입력창 설정에서 Codex·Claude·ACP 에이전트의 모델·reasoning·속도·권한을 GTK처럼 읽고 적용하며 재시작 후에도 유지한다(Antigravity Full Access 포함). macOS에서 Codex·Claude 실계정의 배정과 2시간 뒤 새 프로세스의 세션 재개를 확인했다. 실계정의 속도·권한 적용과 장기 작업 검증이 남았다. |
 | 에이전트 알림과 훅 | 부분 | Codex 이벤트 10개의 신뢰·활성 상태와 실제 터미널 동작이 기록됐다. Windows·Linux 및 다른 제공자의 훅 신뢰와 알림 전달을 검증해야 한다. |
 | 사용량과 상태 표시 | 부분 | macOS에서 재개한 두 세션의 토큰 합계가 각 CLI 기록과 일치했다. Claude·Codex 한도와 Claude·Codex·Gemini 오늘 토큰, Codex 누적 토큰, Antigravity 한도를 GTK 방식으로 표시한다. 실제 계정 대조와 Gemini 한도가 남았다. |
 | AgentOffice | 확인 | 원본 48개 디자인과 인원별 배치, 조명·시계, 자유 이동과 공동 이벤트를 확인했다. Windows와 WSL에서 모의 에이전트 6명에 7번째가 합류한 뒤 퇴장했다. macOS와 실계정 대조는 남았다. |
