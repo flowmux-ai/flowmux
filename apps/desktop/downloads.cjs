@@ -163,7 +163,11 @@ module.exports = function downloads(update, shell, observe, defaultDirectory = n
         if (state === 'cancelled' || row.status === 'Cancelling…') row.status = 'Cancelled'
         else if (state === 'completed' && path.isAbsolute(item.getSavePath())) {
           row.status = 'Saving…'
-          row.file = staging ? await destination(dir, filename, staging) : item.getSavePath()
+          // Another handler can still choose the path after this one.
+          row.file =
+            staging && item.getSavePath() === staging
+              ? await destination(dir, filename, staging)
+              : item.getSavePath()
           row.name = path.basename(row.file)
           row.status = 'Complete'
           row.progress = 1
