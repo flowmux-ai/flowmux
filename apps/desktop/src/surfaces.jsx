@@ -1031,8 +1031,9 @@ export function Chat({ tab, pane, ui }) {
       await service({ op: 'newConversation', id })
       const previous = preferences()
       chats.delete(id)
-      // The new connection asks again for an elevated access.
-      Object.assign(conversation(id), previous, { catalog: c.catalog })
+      // The new connection asks again for an elevated access. A catalog still
+      // loading (null) belongs to the old conversation; the new one reads its own.
+      Object.assign(conversation(id), previous, { catalog: c.catalog || undefined })
       ui.freshChat(id)
       setOpen(false)
       fail('')
