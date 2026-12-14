@@ -52,9 +52,21 @@ export default function Sidebar({ ui }) {
       </header>
       <div
         className="workspaces"
+        role="list"
+        aria-label="Workspaces"
         onContextMenu={(e) => {
           // Rows have their own menu; the empty area offers workspace creation as in GTK.
           if (!e.target.closest('.workspace')) ui.menu(e, ui.creationItems)
+        }}
+        onKeyDown={(e) => {
+          // GTK's ListBox moves between rows with the arrow keys; Enter activates.
+          if (!e.target.matches('.ws-target') || e.altKey || e.ctrlKey || e.metaKey) return
+          const rows = [...e.currentTarget.querySelectorAll('.ws-target')]
+          const i = rows.indexOf(e.target)
+          const next = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: rows.length - 1 }[e.key]
+          if (next === undefined) return
+          e.preventDefault()
+          rows[Math.max(0, Math.min(rows.length - 1, next))].focus()
         }}
       >
         {ui.spaces.map((w, index) => {
@@ -68,6 +80,7 @@ export default function Sidebar({ ui }) {
           return (
             <div
               key={w.id}
+              role="listitem"
               data-workspace={w.id}
               className={'workspace' + (focused ? ' active' : '')}
               style={{ '--stripe': w.color }}
