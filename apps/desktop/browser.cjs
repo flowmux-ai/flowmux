@@ -346,8 +346,9 @@ module.exports = function browsers(post, settings, send, desktop) {
       tab.files = fileChooser(
         wc,
         async (chooser) => {
-          // Integration runs answer through the CLI and never show OS pickers.
-          if (process.argv.includes('--integration-test')) return null
+          // Integration runs answer through the CLI and never show OS pickers,
+          // so the chooser stays pending instead of being cancelled.
+          if (process.argv.includes('--integration-test')) return undefined
           const options = {
             title: chooser.source,
             properties: chooser.directories
