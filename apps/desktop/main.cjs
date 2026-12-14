@@ -306,6 +306,31 @@ app.whenReady().then(async () => {
     },
   )
   const layoutWaiters = new Set()
+  // `ssh status` reports what the host saw: a new login clears a failure, and
+  // OpenSSH exiting with 255 while no SSH tab of the workspace runs is GTK's failed.
+  const sshSeen = { ready: new Set(), failed: new Set() }
+  function reportSsh(layout) {
+    const ids = (node) =>
+      node.kind === 'leaf'
+        ? node.content.surfaces.map((t) => t.id)
+        : [...ids(node.first), ...ids(node.second)]
+    const ready = new Set(layout.ssh_ready || [])
+    for (const w of layout.spaces) {
+      const tabs = ids(w.root).filter((id) => layout.ssh?.[id])
+      if (!w.ssh || !tabs.length) continue
+      if (tabs.some((id) => ready.has(id) && !sshSeen.ready.has(id))) ctl.sshState(w.id, null)
+      const lost = tabs.find((id) => layout.exited?.[id]?.code === 255)
+      if (lost && !tabs.some((id) => layout.pids[id]) && !sshSeen.failed.has(lost))
+        ctl.sshState(w.id, {
+          state: 'failed',
+          error: 'SSH connection failed or was lost (exit status 255)',
+        })
+    }
+    sshSeen.ready = ready
+    sshSeen.failed = new Set(
+      Object.keys(layout.exited || {}).filter((id) => layout.exited[id].code === 255),
+    )
+  }
   function sshPorts(q) {
     const w = latest?.spaces.find((w) => w.id === q.workspace && w.ssh)
     if (!w) throw Error('Unknown SSH workspace')
@@ -484,6 +509,7 @@ app.whenReady().then(async () => {
       for (const w of event.spaces) collect(w.root, w.cwd)
       tunnels.update(event)
       for (const waiter of layoutWaiters) waiter()
+      reportSsh(event)
       for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
       pruneFileJobs(paths)
       for (const entry of settings.recover(tabs)) if (restoring) wc.send('desktop:event', entry)
