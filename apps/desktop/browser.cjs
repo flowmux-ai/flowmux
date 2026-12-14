@@ -418,6 +418,8 @@ module.exports = function browsers(post, settings, send, desktop) {
           if (process.argv.includes('--integration-test')) return undefined
           const options = {
             title: chooser.source,
+            filters: chooser.directories ? undefined : chooser.filters,
+            defaultPath: chooser.file,
             properties: chooser.directories
               ? ['openDirectory']
               : ['openFile', ...(chooser.multiple ? ['multiSelections'] : [])],

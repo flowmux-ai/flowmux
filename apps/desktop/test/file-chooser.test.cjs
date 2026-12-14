@@ -41,3 +41,47 @@ test('A chooser left for the CLI stays pending', async () => {
   assert.deepEqual(p.reports, ['waiting'])
   assert.ok((await p.files.control({ op: 'status' })).file_chooser)
 })
+
+test('The native picker gets the accept filter and the input current file', async () => {
+  const { filters } = fileChooser
+  assert.equal(filters(''), undefined)
+  assert.equal(filters('application/x-unknown+thing'), undefined)
+  assert.deepEqual(filters('.PDF, image/jpeg, text/plain, application/json')[0].extensions, [
+    'pdf',
+    'jpg',
+    'jpeg',
+    'txt',
+    'json',
+  ])
+  const [accepted, all] = filters('video/*')
+  assert.ok(accepted.extensions.includes('mp4'))
+  assert.deepEqual(all.extensions, ['*'])
+
+  let shown
+  const driver = {
+    attach() {},
+    isAttached: () => true,
+    on: (_name, fn) => (driver.listener = fn),
+    async sendCommand(method, params) {
+      if (method === 'DOM.resolveNode') return { object: { objectId: 'node' } }
+      if (method === 'DOM.getFileInfo') return { path: '/tmp/previous.png' }
+      if (method === 'Runtime.callFunctionOn')
+        return params.returnByValue
+          ? { result: { value: [false, 'image/*'] } }
+          : { result: { objectId: 'file' } }
+      return {}
+    },
+  }
+  const wc = { debugger: driver, isDestroyed: () => false, getURL: () => 'https://example.test/' }
+  fileChooser(
+    wc,
+    async (chooser) => {
+      shown = chooser
+    },
+    () => {},
+  )
+  driver.listener({}, 'Page.fileChooserOpened', { mode: 'selectSingle', backendNodeId: 7 })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(shown.file, '/tmp/previous.png')
+  assert.ok(shown.filters[0].extensions.includes('png'))
+})
