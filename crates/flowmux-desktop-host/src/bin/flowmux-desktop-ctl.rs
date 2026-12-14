@@ -142,6 +142,263 @@ enum Action {
         #[command(subcommand)]
         action: Box<cli_browser::Op>,
     },
+    /// SSH workspaces, as the original CLI's `ssh`.
+    #[command(subcommand)]
+    Ssh(Ssh),
+    /// Drive chat tabs, as the original CLI's `chat`.
+    #[command(subcommand)]
+    Chat(Chat),
+}
+#[derive(Subcommand)]
+enum Ssh {
+    #[command(external_subcommand)]
+    Host(Vec<String>),
+    /// Create an SSH workspace; authenticate in its connection terminal.
+    Connect {
+        host: String,
+        #[arg(long)]
+        cwd: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        identity_file: Option<PathBuf>,
+        #[arg(long)]
+        config_file: Option<PathBuf>,
+        #[arg(long)]
+        tmux: bool,
+        /// Command to run once in the first remote tab, after `--`.
+        #[arg(last = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    Status {
+        #[arg(long, env = "FLOWMUX_WORKSPACE_ID")]
+        workspace: String,
+    },
+    Reconnect {
+        #[arg(long, env = "FLOWMUX_WORKSPACE_ID")]
+        workspace: String,
+    },
+    Disconnect {
+        #[arg(long, env = "FLOWMUX_WORKSPACE_ID")]
+        workspace: String,
+    },
+    #[command(subcommand)]
+    Forward(Forward),
+    Preview {
+        id: uuid::Uuid,
+        #[arg(long, env = "FLOWMUX_WORKSPACE_ID")]
+        workspace: String,
+    },
+}
+#[derive(Subcommand)]
+enum Forward {
+    Add {
+        #[arg(long, env = "FLOWMUX_WORKSPACE_ID")]
+        workspace: String,
+        #[arg(long)]
+        remote_port: u16,
+        #[arg(long)]
+        local_port: Option<u16>,
+        #[arg(long)]
+        https: bool,
+    },
+    List {
+        #[arg(long, env = "FLOWMUX_WORKSPACE_ID")]
+        workspace: String,
+    },
+    Remove {
+        id: uuid::Uuid,
+        #[arg(long, env = "FLOWMUX_WORKSPACE_ID")]
+        workspace: String,
+    },
+}
+#[derive(clap::Args)]
+struct ChatTarget {
+    #[arg(long)]
+    surface: Option<String>,
+    #[arg(long)]
+    pane: Option<String>,
+}
+impl ChatTarget {
+    fn json(&self) -> Value {
+        json!({"surface":self.surface.as_deref().map(key),"pane":self.pane.as_deref().map(key)})
+    }
+}
+#[derive(Subcommand)]
+enum Chat {
+    List {
+        #[arg(long)]
+        workspace: Option<String>,
+    },
+    New {
+        #[arg(long, env = "FLOWMUX_PANE_ID")]
+        pane: String,
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Send a message (`-` reads stdin). A running turn queues it.
+    Send {
+        #[command(flatten)]
+        target: ChatTarget,
+        text: String,
+    },
+    Status {
+        #[command(flatten)]
+        target: ChatTarget,
+    },
+    Read {
+        #[command(flatten)]
+        target: ChatTarget,
+        #[arg(long, default_value_t = 1)]
+        turns: usize,
+    },
+    /// Exits 2 while the chat waits for the user's input, 124 on timeout.
+    Wait {
+        #[command(flatten)]
+        target: ChatTarget,
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+    },
+    Stop {
+        #[command(flatten)]
+        target: ChatTarget,
+    },
+    End {
+        #[command(flatten)]
+        target: ChatTarget,
+    },
+}
+// GTK's request shapes, so the desktop window answers both CLIs alike.
+fn ssh(op: Ssh) -> Result<Value> {
+    use flowmux_core::{SshForwardSpec, SshTarget, SshWorkspaceConfig};
+    let request = match op {
+        // `ssh HOST …` is `ssh connect HOST …`.
+        Ssh::Host(args) => {
+            #[derive(Parser)]
+            struct Line {
+                #[command(subcommand)]
+                op: Ssh,
+            }
+            let line = ["ssh", "connect"].into_iter().map(String::from).chain(args);
+            return ssh(Line::try_parse_from(line)?.op);
+        }
+        Ssh::Connect {
+            host,
+            cwd,
+            name,
+            port,
+            user,
+            identity_file,
+            config_file,
+            tmux,
+            command,
+        } => {
+            let mut target = SshTarget::parse(&host).map_err(anyhow::Error::msg)?;
+            target.user = user.or(target.user);
+            target.port = port;
+            target.identity_file = identity_file;
+            target.config_file = config_file;
+            target.validate().map_err(anyhow::Error::msg)?;
+            target.identity_file = target.identity_file.map(std::path::absolute).transpose()?;
+            target.config_file = target.config_file.map(std::path::absolute).transpose()?;
+            let config = SshWorkspaceConfig {
+                target,
+                cwd,
+                tmux,
+                forwards: vec![],
+            };
+            config.validate().map_err(anyhow::Error::msg)?;
+            ensure!(
+                !command.iter().any(|arg| arg.contains('\0')),
+                "SSH command contains a NUL byte"
+            );
+            json!({"op":"create","request_id":uuid::Uuid::new_v4(),"name":name,"config":config,"command":command})
+        }
+        Ssh::Status { workspace } | Ssh::Forward(Forward::List { workspace }) => {
+            json!({"op":"status","workspace":key(&workspace)})
+        }
+        Ssh::Reconnect { workspace } => json!({"op":"connect","workspace":key(&workspace)}),
+        Ssh::Disconnect { workspace } => json!({"op":"disconnect","workspace":key(&workspace)}),
+        Ssh::Forward(Forward::Add {
+            workspace,
+            remote_port,
+            local_port,
+            https,
+        }) => {
+            let spec = SshForwardSpec {
+                id: uuid::Uuid::new_v4(),
+                remote_port,
+                local_port,
+                https,
+            };
+            spec.validate().map_err(anyhow::Error::msg)?;
+            json!({"op":"forward_add","workspace":key(&workspace),"spec":spec})
+        }
+        Ssh::Forward(Forward::Remove { id, workspace }) => {
+            json!({"op":"forward_remove","workspace":key(&workspace),"id":id})
+        }
+        Ssh::Preview { id, workspace } => {
+            json!({"op":"preview","workspace":key(&workspace),"id":id})
+        }
+    };
+    Ok(json!({"verb":"ssh","request":request}))
+}
+fn chat(op: Chat) -> Result<Value> {
+    let request = match op {
+        Chat::List { workspace } => json!({"op":"list","workspace":workspace.as_deref().map(key)}),
+        Chat::New { pane, agent, cwd } => {
+            json!({"op":"new","pane":key(&pane),"agent":agent,"cwd":cwd.map(std::path::absolute).transpose()?})
+        }
+        Chat::Send { target, text } => {
+            let text = if text == "-" {
+                std::io::read_to_string(std::io::stdin())?
+            } else {
+                text
+            };
+            json!({"op":"send","target":target.json(),"text":text})
+        }
+        Chat::Status { target } | Chat::Wait { target, .. } => {
+            json!({"op":"status","target":target.json()})
+        }
+        Chat::Read { target, turns } => json!({"op":"read","target":target.json(),"turns":turns}),
+        Chat::Stop { target } => json!({"op":"stop","target":target.json()}),
+        Chat::End { target } => json!({"op":"end","target":target.json()}),
+    };
+    Ok(json!({"verb":"chat","request":request}))
+}
+/// As the original CLI: done once no turn runs and nothing is queued, or the
+/// chat is offline or its queue paused.
+fn chat_wait(status: &Value, timeout: u64) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+    loop {
+        let reply = exchange(status.clone())?;
+        if let Some(error) = reply["error"]["message"].as_str() {
+            anyhow::bail!("{error}")
+        }
+        let value = &reply["chat"]["value"];
+        let state = value["state"].as_str().unwrap_or_default();
+        let done = state == "offline"
+            || (state == "ready"
+                && (value["queued"].as_u64().unwrap_or(0) == 0 || value["queue_paused"] == true));
+        let code = if done {
+            0
+        } else if state == "waiting_input" {
+            2
+        } else if std::time::Instant::now() >= deadline {
+            124
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            continue;
+        };
+        println!("{value}");
+        std::process::exit(code);
+    }
 }
 #[derive(Subcommand)]
 enum Notifications {
@@ -281,6 +538,8 @@ fn request(action: Action) -> Result<Value> {
             task,
             receipt,
         } => action.packet(surface.as_deref(), task, receipt)?,
+        Ssh(op) => ssh(op)?,
+        Chat(op) => chat(op)?,
     };
     packet(q)
 }
@@ -291,6 +550,7 @@ fn packet(mut q: Value) -> Result<Value> {
             q["verb"].as_str(),
             Some(
                 "pane_read_screen"
+                    | "ssh"
                     | "team_spawn"
                     | "pane_send_keys"
                     | "pane_close"
@@ -378,6 +638,10 @@ fn main() -> Result<()> {
         },
         _ => None,
     };
+    if let Action::Chat(Chat::Wait { timeout, .. }) = &args.command {
+        let timeout = *timeout;
+        return chat_wait(&request(args.command)?, timeout);
+    }
     let mut notify = None;
     let mut result = match recorded {
         Some(value) => json!({"browser_result":{"value":value.to_string()}}),
@@ -412,6 +676,10 @@ fn main() -> Result<()> {
         let _ = packet(notify).and_then(exchange);
     }
     if hook && !args.json {
+        return Ok(());
+    }
+    if let Some(reply) = result.get("ssh").or_else(|| result.get("chat")) {
+        println!("{}", reply["value"]);
         return Ok(());
     }
     if compact {
@@ -530,4 +798,49 @@ fn simultaneous_hook_waits_for_the_next_pipe_instance() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     let _next = ServerOptions::new().create(&name).unwrap();
     waiting.join().unwrap().unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn ssh_and_chat_requests_parse_as_the_original_cli_sends_them() {
+    use flowmux_ipc::protocol::{ChatRequest, Payload, Request, SshRequest};
+    let parse = |line: String| {
+        let cli = Cli::try_parse_from(line.split(' ')).unwrap();
+        let q = request(cli.command).unwrap();
+        match serde_json::from_value::<flowmux_ipc::protocol::Envelope>(q)
+            .unwrap()
+            .payload
+        {
+            Payload::Request(request) => request,
+            _ => panic!("expected a request"),
+        }
+    };
+    let id = uuid::Uuid::new_v4();
+    let Request::Ssh {
+        request: SshRequest::Create {
+            config, command, ..
+        },
+    } = parse("flowmux ssh dev@example.com --port 2222 --cwd /srv -- make test".into())
+    else {
+        panic!("expected SSH create")
+    };
+    assert_eq!(config.target.user.as_deref(), Some("dev"));
+    assert_eq!(config.target.port, Some(2222));
+    assert_eq!(config.cwd.as_deref(), Some("/srv"));
+    assert_eq!(command, ["make", "test"]);
+    assert!(matches!(
+        parse(format!("flowmux ssh forward add --workspace {id} --remote-port 3000")),
+        Request::Ssh { request: SshRequest::ForwardAdd { workspace, spec } }
+            if workspace.0 == id && spec.remote_port == 3000
+    ));
+    assert!(matches!(
+        parse(format!("flowmux chat send --pane pane:{id} hello")),
+        Request::Chat { request: ChatRequest::Send { target, text } }
+            if target.pane.map(|p| p.0) == Some(id) && text == "hello"
+    ));
+    assert!(matches!(
+        parse(format!("flowmux chat wait --surface {id}")),
+        Request::Chat { request: ChatRequest::Status { target } }
+            if target.surface.map(|s| s.0) == Some(id)
+    ));
 }
