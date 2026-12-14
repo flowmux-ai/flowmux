@@ -113,6 +113,27 @@ test('Fixed HTTPS binding survives relaunch without starting a disconnected SSH 
   assert.deepEqual(await next.request('one', { action: 'list' }), [])
   next.close()
 })
+test('A CLI forward keeps its ID and a repeated request reuses it', async (t) => {
+  const dir = await fixture(t)
+  let launched = 0
+  const f = ports(
+    dir,
+    () => {},
+    assert.fail,
+    undefined,
+    () => (launched++, { ready: Promise.resolve(), stop() {} }),
+  )
+  f.update(layout)
+  const id = require('node:crypto').randomUUID()
+  const q = { action: 'add', id, remote_port: 3000, https: false }
+  const [spec] = await f.request('one', q)
+  assert.equal(spec.id, id)
+  assert.deepEqual(await f.request('one', q), [spec])
+  assert.equal(launched, 1)
+  await assert.rejects(f.request('one', { ...q, remote_port: 3001 }), /different mapping/)
+  await assert.rejects(f.request('one', { ...q, id: '../x' }), /Invalid forward ID/)
+  f.close()
+})
 test('A disconnected launch cannot publish or persist a late response', async (t) => {
   const dir = await fixture(t)
   let ready,

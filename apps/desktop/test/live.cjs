@@ -328,7 +328,16 @@ module.exports = async (win, paths, post, state, connection) => {
   if (process.env.FLOWMUX_TEST_GITHUB)
     return require('./github-ui.cjs')({ js, state, click, count, wait, capture })
   if (process.env.FLOWMUX_TEST_SSH_PORTS)
-    return require('./ssh-ports-ui.cjs')({ win, js, wait, count, context, state, capture })
+    return require('./ssh-ports-ui.cjs')({
+      win,
+      js,
+      wait,
+      count,
+      context,
+      state,
+      capture,
+      connection,
+    })
   if (process.env.FLOWMUX_TEST_SSH) {
     const local = await require('./ssh-loopback.cjs')(process.env.FLOWMUX_DESKTOP_PROFILE)
     try {

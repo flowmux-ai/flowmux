@@ -14,7 +14,110 @@ function parentOf(node, id) {
   if (node.first.id === id || node.second.id === id) return node
   return parentOf(node.first, id) || parentOf(node.second, id)
 }
-function answer(q, layout, send, post, pages, create, terminal, web, closeTarget, inbox, chat) {
+// GTK keeps one connection state per SSH workspace. Here each SSH tab owns
+// its OpenSSH client, so the state is derived from the workspace's SSH tabs:
+// any tab that printed the login marker is "connected", any other live tab is
+// "connecting", and no live tab is "disconnected". A legacy destination-only
+// tab has no marker and reports "connected" while it runs. "generation" and
+// "error" have no desktop equivalent and stay 0 and null.
+async function sshStatus(w, layout, ports, state) {
+  const tabs = leaves(w.root)
+    .flatMap((p) => p.content.surfaces)
+    .filter((t) => layout.ssh?.[t.id])
+  const ready = (t) => layout.ssh_ready?.includes(t.id) || typeof w.ssh === 'string'
+  const live = tabs.filter((t) => layout.pids?.[t.id])
+  const forwards = await ports({ workspace: w.id, action: 'list' })
+  return {
+    workspace: w.id,
+    state: state ?? (live.some(ready) ? 'connected' : live.length ? 'connecting' : 'disconnected'),
+    generation: 0,
+    error: null,
+    tabs: Object.fromEntries(
+      tabs.map((t) => [t.id, !layout.pids?.[t.id] ? 'exited' : ready(t) ? 'running' : 'starting']),
+    ),
+    forwards: forwards.map((f) => ({
+      id: f.id,
+      remote_port: f.remote_port,
+      local_port: f.local_port,
+      active: f.local_port != null,
+    })),
+  }
+}
+// `flowmuxctl ssh …`, replying in GTK's shapes and error messages.
+async function sshAnswer(r, layout, send, ssh) {
+  if (r.op === 'create') {
+    const { target, cwd, tmux } = r.config ?? {}
+    if (
+      typeof r.request_id !== 'string' ||
+      typeof target?.host !== 'string' ||
+      (target.user != null && typeof target.user !== 'string') ||
+      (r.name != null && typeof r.name !== 'string') ||
+      (r.command != null &&
+        (!Array.isArray(r.command) || r.command.some((a) => typeof a !== 'string')))
+    )
+      throw Error('Invalid SSH workspace request')
+    if (r.command?.some((a) => a.includes('\0'))) throw Error('Command contains a NUL byte')
+    const host = target.host.includes(':') ? '[' + target.host + ']' : target.host
+    return ssh.create(r.request_id, {
+      ssh: {
+        host: target.user ? target.user + '@' + host : host,
+        port: target.port ?? null,
+        identity_file: target.identity_file ?? null,
+        config_file: target.config_file ?? null,
+        cwd: cwd ?? null,
+        tmux: tmux === true,
+      },
+      name: r.name ?? null,
+      command: r.command ?? [],
+    })
+  }
+  const w = layout?.spaces.find((w) => w.id === r.workspace)
+  if (!w) throw Error('Workspace not found')
+  if (!w.ssh) throw Error('Target is not an SSH workspace')
+  const ports = (q) => ssh.ports({ ...q, workspace: w.id })
+  const tabs = leaves(w.root)
+    .flatMap((p) => p.content.surfaces)
+    .filter((t) => layout.ssh?.[t.id])
+  switch (r.op) {
+    case 'status':
+      return sshStatus(w, layout, ports)
+    case 'connect':
+      // The replies below precede the host's next layout, so they state the
+      // outcome of the request just sent, as GTK's reply does.
+      if (tabs.some((t) => layout.pids?.[t.id])) throw Error('Disconnect before reconnecting')
+      if (!tabs.length) send({ op: 'new', pane: w.focus })
+      else for (const t of tabs) send({ op: 'reconnectSsh', id: t.id })
+      return sshStatus(w, layout, ports, 'connecting')
+    case 'disconnect':
+      send({ op: 'disconnectSsh', workspace: w.id })
+      return sshStatus(w, { ...layout, pids: {}, ssh_ready: [] }, ports)
+    case 'forward_add': {
+      const { id, remote_port, local_port, https } = r.spec ?? {}
+      await ports({ action: 'add', id, remote_port, local_port, https })
+      return sshStatus(w, layout, ports)
+    }
+    case 'forward_remove':
+      await ports({ action: 'remove', id: r.id })
+      return sshStatus(w, layout, ports)
+    case 'preview':
+      return ports({ action: 'preview', id: r.id })
+  }
+  throw Error('Unsupported SSH request')
+}
+function answer(
+  q,
+  layout,
+  send,
+  post,
+  pages,
+  create,
+  terminal,
+  web,
+  closeTarget,
+  inbox,
+  chat,
+  ssh,
+) {
   const spaces = layout?.spaces || [],
     panes = spaces.flatMap((w) => leaves(w.root))
   const pane = panes.find((p) => p.id === q.pane)
@@ -200,11 +303,18 @@ function answer(q, layout, send, post, pages, create, terminal, web, closeTarget
       // Chat tabs live in the renderer, which replies in GTK's shapes.
       if (typeof q.request?.op !== 'string') return fail()
       return chat(q.request)
+    case 'ssh':
+      if (typeof q.request?.op !== 'string' || !ssh) return fail()
+      // GTK reports every SSH failure as an internal error.
+      return sshAnswer(q.request, layout, send, ssh).then(
+        (value) => (value?.error ? value : { ssh: { value } }),
+        (e) => ({ error: { code: 'internal', message: e.message } }),
+      )
     default:
       return { error: { code: 'unimplemented', message: 'Unsupported desktop request' } }
   }
 }
-function control(layout, send, post, pages, stableEndpoint, cliToken) {
+function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts) {
   const win = process.platform === 'win32'
   const dir = win || stableEndpoint ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-'))
   const endpoint =
@@ -226,6 +336,28 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
       (id) => post({ chatControl: { id, request } }),
       30000,
     )
+  // A repeated request_id names the same workspace, as GTK's Create is idempotent.
+  const sshCreated = new Map()
+  const ssh = {
+    ports: sshPorts,
+    async create(key, spec) {
+      const first = !sshCreated.has(key)
+      if (first)
+        sshCreated.set(
+          key,
+          wait(
+            (e) => e.workspace,
+            (request) => send({ op: 'createSsh', request, ...spec }),
+          ),
+        )
+      const workspace = await sshCreated.get(key)
+      if (workspace?.error) {
+        sshCreated.delete(key)
+        return workspace
+      }
+      return first ? { workspace, state: 'connecting' } : { workspace }
+    },
+  }
   async function web(query, id, pinned, options) {
     const invoke = (op, q, selector) =>
       wait(
@@ -319,7 +451,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
           if (kind !== 'request' || !Number.isSafeInteger(id)) return socket.destroy()
           if (
             win &&
-            (['pane_read_screen', 'pane_send_keys', 'pane_close', 'surface_close'].includes(
+            (['pane_read_screen', 'pane_send_keys', 'pane_close', 'surface_close', 'ssh'].includes(
               q.verb,
             ) ||
               String(q.verb).startsWith('browser_')) &&
@@ -336,7 +468,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
           }
           if (
             String(q.verb).startsWith('browser_') ||
-            ['pane_close', 'surface_close'].includes(q.verb)
+            ['pane_close', 'surface_close', 'ssh'].includes(q.verb)
           )
             socket.setTimeout(125000)
           const result = await answer(
@@ -351,6 +483,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken) {
             closeTarget,
             inbox,
             chat,
+            ssh,
           )
           const payload = typeof result === 'string' ? { [result]: null } : result
           socket.end(JSON.stringify({ id, kind: 'response', ...payload }) + '\n')

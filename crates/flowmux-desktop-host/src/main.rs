@@ -326,6 +326,14 @@ enum Command {
     ReconnectSsh {
         id: SurfaceId,
     },
+    // `flowmuxctl ssh connect`. Never on the renderer's action list.
+    CreateSsh {
+        request: String,
+        ssh: ssh::Connection,
+        name: Option<String>,
+        #[serde(default)]
+        command: Vec<String>,
+    },
     CheckedClose {
         request: String,
         pane: PaneId,
@@ -915,7 +923,7 @@ impl Host {
                 let control = ssh::control_path(ctx.workspace);
                 #[cfg(windows)]
                 let control: Option<std::path::PathBuf> = None;
-                args = connection.args(ctx.id, control.as_deref())?;
+                args = connection.args(ctx.id, control.as_deref(), &args)?;
                 let (i, pane) = next.locate(ctx.id)?;
                 next.spaces[i]
                     .root
@@ -1090,9 +1098,9 @@ impl Host {
                     shell: self.shell.clone(),
                     program: Some(program),
                     #[cfg(unix)]
-                    args: dest.args(id, ssh::control_path(space.id).as_deref())?,
+                    args: dest.args(id, ssh::control_path(space.id).as_deref(), &[])?,
                     #[cfg(windows)]
-                    args: dest.args(id, None)?,
+                    args: dest.args(id, None, &[])?,
                 })?;
                 s.pids.insert(id, child.pid);
                 self.sessions.insert(
@@ -1138,6 +1146,23 @@ impl Host {
                 query,
                 selector,
             } => return self.cli_reply(request, browser::script(&query, selector.as_deref())),
+            CreateSsh {
+                request,
+                ssh,
+                name,
+                command,
+            } => {
+                let spec = OpenSpec {
+                    ssh: Some(ssh),
+                    name,
+                    args: command,
+                    ..Default::default()
+                };
+                return self.command(Create {
+                    request,
+                    spec: Box::new(spec),
+                });
+            }
             Create { request, spec } => {
                 let result = match self.open(*spec, None, None) {
                     Ok(tab) => {

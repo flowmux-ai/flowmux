@@ -222,8 +222,15 @@ function ports(dir, retire, alert, resumed = () => {}, launch = start) {
   }
   async function request(w, q) {
     if (q.action === 'add') {
+      // The CLI names its forward, and repeating that request is a no-op as in GTK.
+      if (q.id != null && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(q.id))
+        throw Error('Invalid forward ID')
+      const existing = list(w).find((s) => s.id === q.id)
+      if (existing && (existing.remote_port !== q.remote_port || existing.https !== q.https))
+        throw Error('Forward ID already belongs to a different mapping')
+      if (existing) return request(w, { action: 'list' })
       const spec = {
-        id: randomUUID(),
+        id: q.id ?? randomUUID(),
         remote_port: q.remote_port,
         local_port: q.local_port ?? null,
         https: q.https,
