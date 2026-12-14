@@ -5,14 +5,6 @@ const path = require('node:path')
 const { reference } = require('./github-links.cjs')
 const exec = promisify(execFile)
 
-function originRepo(origin) {
-  const match =
-    /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(
-      origin,
-    )
-  if (match && !match[1].split('/').some((x) => x === '.' || x === '..')) return match[1]
-}
-
 async function run(file, args) {
   const env = {
     ...process.env,
@@ -91,39 +83,6 @@ function createGitHub(command = run, now = Date.now) {
     return result
   }
 
-  function linked(root) {
-    if (!root || !path.isAbsolute(root)) return null
-    return lookup('root:' + root, 30000, async () => {
-      const git = (...args) => command('git', ['-C', root, ...args])
-      const branch = await git('symbolic-ref', '--quiet', '--short', 'HEAD')
-      if (!branch || branch.startsWith('-') || /[\s:]/.test(branch)) return null
-      const repo = originRepo(await git('config', '--local', '--get', 'remote.origin.url'))
-      if (!repo) return null
-      const data = JSON.parse(
-        await command('gh', [
-          'pr',
-          'view',
-          branch,
-          '--repo',
-          'github.com/' + repo,
-          '--json',
-          'number,state,url,isDraft,headRefName',
-        ]),
-      )
-      const ref = reference(data.url)
-      if (
-        !ref?.pull ||
-        ref.repo.toLowerCase() !== repo.toLowerCase() ||
-        ref.number !== data.number ||
-        data.headRefName !== branch ||
-        !['OPEN', 'CLOSED', 'MERGED'].includes(data.state)
-      )
-        return null
-      // The user may have checked out another branch while gh was waiting.
-      if ((await git('symbolic-ref', '--quiet', '--short', 'HEAD')) !== branch) return null
-      return { number: data.number, state: data.isDraft ? 'draft' : data.state.toLowerCase() }
-    })
-  }
   function describe(url) {
     const ref = reference(url)
     if (!ref) return null
@@ -142,6 +101,6 @@ function createGitHub(command = run, now = Date.now) {
       return summary(ref, data)
     })
   }
-  return { linked, describe }
+  return { describe }
 }
-module.exports = { createGitHub, originRepo }
+module.exports = { createGitHub }

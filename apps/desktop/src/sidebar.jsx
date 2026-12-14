@@ -6,58 +6,8 @@ import { Icon, Tool } from './icons'
 import { leaves, move } from './panes'
 import { sidebarDetails, shorten } from '../sidebar-details.cjs'
 const { send } = window.flowmux
-// One refresh cycle per window, independent of PTY output and tab activity.
-// A badge belongs to the workspace root even when a shell changes directory.
-function usePullRefresh(document) {
-  const [epoch, tick] = React.useReducer((n) => n + 1, 0)
-  React.useEffect(() => {
-    const view = document.defaultView
-    const refresh = () => {
-      if (!document.hidden) tick()
-    }
-    const timer = view.setInterval(refresh, 300000)
-    view.addEventListener('focus', refresh)
-    document.addEventListener('visibilitychange', refresh)
-    return () => {
-      view.clearInterval(timer)
-      view.removeEventListener('focus', refresh)
-      document.removeEventListener('visibilitychange', refresh)
-    }
-  }, [document])
-  return epoch
-}
-function LinkedPull({ id, document, epoch, focused }) {
-  const [pr, setPull] = React.useState(null)
-  React.useEffect(() => {
-    if (document.hidden) return
-    let disposed = false
-    window.flowmux
-      .service({ op: 'linkedPull', workspace: id })
-      .catch(() => null)
-      .then((result) => {
-        if (!disposed)
-          setPull((old) =>
-            old?.number === result?.number && old?.state === result?.state ? old : result,
-          )
-      })
-    return () => {
-      disposed = true
-    }
-  }, [document, id, epoch, focused])
-  if (!pr) return null
-  return (
-    <div
-      className="ws-path ws-pr"
-      data-state={pr.state}
-      title={'Pull request #' + pr.number + ' · ' + pr.state}
-    >
-      #{pr.number}
-    </div>
-  )
-}
 export default function Sidebar({ ui }) {
   const document = ui.document
-  const epoch = usePullRefresh(document)
   const rank = new Map(ui.recentPanes.map((id, index) => [id, index]))
   if (ui.p) rank.set(ui.p.id, -1)
   const agents = new Map()
@@ -174,8 +124,8 @@ export default function Sidebar({ ui }) {
                   )
               }}
             >
-              {/* As GTK's ListBoxRow, the whole row is one target; its agent, path
-                  and pull request lines are labels covered by this button. */}
+              {/* As GTK's ListBoxRow, the whole row is one target; its agent and
+                  path lines are labels covered by this button. */}
               <button className="ws-target" aria-current={focused} onClick={() => ui.select(w)}>
                 {w.team && <span className="ws-team">Team</span>}
                 <strong>{w.name}</strong>
@@ -197,15 +147,6 @@ export default function Sidebar({ ui }) {
                   {text}
                 </div>
               ))}
-              {!w.ssh && (
-                <LinkedPull
-                  key={w.cwd}
-                  id={w.id}
-                  document={document}
-                  epoch={epoch}
-                  focused={focused}
-                />
-              )}
               <Tool name="x" label={'Close workspace ' + w.name} run={() => ui.closeWorkspace(w)} />
             </div>
           )

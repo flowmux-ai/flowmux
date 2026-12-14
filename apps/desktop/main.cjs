@@ -605,11 +605,6 @@ app.whenReady().then(async () => {
     if (q.op === 'attachHosted' && handoff && host) return handoff.attach(q.key, q.destination)
     if (q.op === 'sshHistory') return history.read()
     if (q.op === 'sshPorts') return sshPorts(q)
-    if (q.op === 'linkedPull') {
-      const workspace = latest?.spaces.find((w) => w.id === q.workspace)
-      if (!workspace || workspace.ssh || workspace.background) return null
-      return github?.linked(workspace.cwd) ?? null
-    }
     if (q.op === 'version') return app.getVersion()
     if (q.op === 'accountUsage') return settings.accountUsage()
     // Review comments per repository, as GTK keeps its review drafts.

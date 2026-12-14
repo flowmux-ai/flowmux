@@ -23,26 +23,6 @@ module.exports = async ({ js, state, click, count, wait, capture }) => {
       'document.querySelector(".workspace.active strong")?.textContent===' + JSON.stringify(name),
     )
   }
-  if (remote) {
-    await count('.ws-pr', 2)
-    assert.deepEqual(
-      await js(
-        'Array.from(document.querySelectorAll(".ws-pr"),b=>[b.textContent,b.dataset.state])',
-      ),
-      [
-        ['#16', 'merged'],
-        ['#13', 'open'],
-      ],
-    )
-    await capture('github-sidebar')
-    // The badge is a label; a click at its position selects the whole row.
-    await js(
-      '(()=>{const b=[...document.querySelectorAll(".ws-pr")].find(b=>b.closest(".workspace").querySelector("strong").textContent==="Sidebar");const r=b.getBoundingClientRect();document.elementFromPoint(r.x+4,r.y+r.height/2).click()})()',
-    )
-    await wait('document.querySelector(".workspace.active strong").textContent==="Sidebar"')
-  } else {
-    await count('.ws-pr', 0)
-  }
   const server = require('node:http').createServer((req, res) =>
     res.end('<title>Local preview</title>'),
   )
