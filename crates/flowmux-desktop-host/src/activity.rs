@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-// Inspect executable names locally. Never infer a provider session ID or
-// permission state from a title or forward process command lines.
+// Inspect executable names, and on Unix interpreter argv, locally. Never infer
+// a provider session ID or permission state from a title or forward process
+// command lines.
 #[cfg(windows)]
 fn processes() -> Vec<(u32, u32, String)> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -201,6 +202,34 @@ fn birth(_: u32) -> Option<u64> {
     None
 }
 
+// Native launcher names first. On Unix, an interpreter's script or module
+// entrypoint can name the agent, as with npm's `node .../bundle/gemini.js`.
+fn agent_name(pid: u32, name: &str) -> Option<&'static str> {
+    let name = name.trim_end_matches(".exe");
+    let name = if name == "agy" { "antigravity" } else { name };
+    let known = [
+        "claude",
+        "codex",
+        "opencode",
+        "gemini",
+        "aider",
+        "goose",
+        "cline",
+        "antigravity",
+    ];
+    if let Some(found) = known.into_iter().find(|k| *k == name) {
+        return Some(found);
+    }
+    // Numeric names stay limited to the Claude store check in provider_name.
+    #[cfg(unix)]
+    if !name.starts_with(|c: char| c.is_ascii_digit()) {
+        return flowmux_procmon::agent_name_for_pid(pid);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+    None
+}
+
 fn owner(
     parents: &HashMap<u32, u32>,
     mut current: u32,
@@ -233,17 +262,23 @@ pub fn snapshot(
     let roots: HashMap<_, _> = pids.iter().map(|(id, pid)| (*pid, *id)).collect();
     let mut providers = std::collections::HashSet::new();
     let mut candidates: HashMap<SurfaceId, (usize, Option<Provider>)> = HashMap::new();
-    for (pid, _, name) in snapshot {
-        let name = name.trim_end_matches(".exe");
-        if !matches!(
-            name,
-            "claude" | "codex" | "opencode" | "gemini" | "aider" | "goose"
-        ) {
+    let agents: HashMap<_, _> = snapshot
+        .iter()
+        .filter_map(|(pid, _, name)| {
+            let (id, depth) = owner(&parents, *pid, &roots)?;
+            Some((*pid, (id, depth, agent_name(*pid, name)?)))
+        })
+        .collect();
+    for (&pid, &(id, depth, name)) in &agents {
+        // A launcher or relaunch that directly starts the same agent (npm
+        // Codex, Gemini) is one provider. A nested agent runs under a shell.
+        if parents
+            .get(&pid)
+            .and_then(|parent| agents.get(parent))
+            .is_some_and(|parent| parent.2 == name)
+        {
             continue;
         }
-        let Some((id, depth)) = owner(&parents, pid, &roots) else {
-            continue;
-        };
         providers.insert(pid);
         let entry = candidates.entry(id).or_insert((usize::MAX, None));
         if depth < entry.0 {
@@ -278,4 +313,93 @@ pub fn snapshot(
             Some((id, p))
         })
         .collect()
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    // A copy of bash named `exe`, so the process name and argv are the
+    // launcher's while scripts only wait. macOS kills unsigned system copies.
+    fn fake(dir: &std::path::Path, exe: &str) -> std::path::PathBuf {
+        let bin = dir.join(exe);
+        std::fs::copy("/bin/bash", &bin).unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(std::process::Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&bin)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        bin
+    }
+
+    fn detected(exe: &str, script: Option<&str>) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake(dir.path(), exe);
+        let mut command = std::process::Command::new(&bin);
+        match script {
+            Some(path) => {
+                let path = dir.path().join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, "sleep 5; :\n").unwrap();
+                command.arg(path)
+            }
+            None => command.args(["-c", "sleep 5; :"]),
+        };
+        let mut child = command.spawn().unwrap();
+        let id = SurfaceId::new();
+        let found = scan(&HashMap::from([(id, child.id())]))
+            .remove(&id)
+            .map(|p| p.name);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        found
+    }
+
+    #[test]
+    fn native_launcher_names_map_to_providers() {
+        assert_eq!(detected("agy", None).as_deref(), Some("antigravity"));
+        assert_eq!(detected("cline", None).as_deref(), Some("cline"));
+    }
+
+    #[test]
+    fn interpreter_scripts_are_identified_by_their_entrypoint() {
+        assert_eq!(
+            detected("node", Some("gemini-cli/bundle/gemini.js")).as_deref(),
+            Some("gemini")
+        );
+        assert_eq!(detected("node", Some("tools/build.js")), None);
+    }
+
+    // npm Codex and Gemini's relaunch start the same agent as a direct child;
+    // hooks from that child belong to the outer provider.
+    #[test]
+    fn direct_same_agent_child_reports_through_its_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake(dir.path(), "codex");
+        let inner = format!("'{}' -c 'sleep 5; :'; :", bin.display());
+        let mut outer = std::process::Command::new(&bin)
+            .args(["-c", &inner])
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        let child = loop {
+            let found = processes().into_iter().find(|p| p.1 == outer.id());
+            if let Some(found) = found.filter(|p| p.2 == "codex") {
+                break found.0;
+            }
+            assert!(start.elapsed().as_secs() < 5, "inner agent did not start");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let id = SurfaceId::new();
+        let found = snapshot(&HashMap::from([(id, outer.id())]), Some(child)).remove(&id);
+        outer.kill().unwrap();
+        outer.wait().unwrap();
+        assert_eq!(
+            found.map(|p| (p.name, p.pid)),
+            Some(("codex".into(), outer.id()))
+        );
+    }
 }
