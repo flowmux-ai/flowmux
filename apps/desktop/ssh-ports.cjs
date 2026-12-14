@@ -222,21 +222,24 @@ function ports(dir, retire, alert, resumed = () => {}, launch = start) {
   }
   async function request(w, q) {
     if (q.action === 'add') {
-      // The CLI names its forward, and repeating that request is a no-op as in GTK.
+      // The CLI names its forward. As in GTK, repeating that request is a
+      // no-op while it runs and restarts it once it has stopped.
       if (q.id != null && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(q.id))
         throw Error('Invalid forward ID')
-      const existing = list(w).find((s) => s.id === q.id)
-      if (existing && (existing.remote_port !== q.remote_port || existing.https !== q.https))
-        throw Error('Forward ID already belongs to a different mapping')
-      if (existing) return request(w, { action: 'list' })
       const spec = {
         id: q.id ?? randomUUID(),
         remote_port: q.remote_port,
         local_port: q.local_port ?? null,
         https: q.https,
       }
-      await activate(w, spec)
+      validate(spec)
+      if (!connected.has(w)) throw Error('SSH is not connected')
+      const existing = list(w).find((s) => s.id === spec.id)
+      if (existing && ['remote_port', 'local_port', 'https'].some((k) => existing[k] !== spec[k]))
+        throw Error('Forward ID already belongs to a different mapping')
+      if (!running.get(spec.id)?.port) await activate(w, existing ?? spec)
       if (!running.get(spec.id)?.port) throw Error('Connection changed')
+      if (existing) return request(w, { action: 'list' })
       const previous = list(w)
       saved[w] = [...previous, spec]
       try {
