@@ -35,7 +35,10 @@ module.exports = async ({ js, state, click, count, wait, capture }) => {
       ],
     )
     await capture('github-sidebar')
-    await js('document.querySelector(".ws-pr").click()')
+    // The badge is a label; a click at its position selects the whole row.
+    await js(
+      '(()=>{const b=[...document.querySelectorAll(".ws-pr")].find(b=>b.closest(".workspace").querySelector("strong").textContent==="Sidebar");const r=b.getBoundingClientRect();document.elementFromPoint(r.x+4,r.y+r.height/2).click()})()',
+    )
     await wait('document.querySelector(".workspace.active strong").textContent==="Sidebar"')
   } else {
     await count('.ws-pr', 0)

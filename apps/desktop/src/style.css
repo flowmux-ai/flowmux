@@ -313,10 +313,9 @@ aside header .tool.bell {
   bottom: 0;
   border-left: 1px solid var(--tree);
 }
-.ws-agent[aria-current='true'] .agent-label,
-.ws-agent:hover,
-.ws-path:hover {
-  color: var(--ink);
+.ws-agent,
+.ws-path {
+  pointer-events: none;
 }
 .ws-pr[data-state='open'] {
   color: #57c785;
