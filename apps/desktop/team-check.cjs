@@ -68,8 +68,61 @@ async function read(dir, file) {
     return {}
   }
 }
+// Codex refuses user hooks when config.toml sets these, as hook_install.rs checks.
+// ponytail: line-based subset of TOML (top-level keys, [features], inline
+// `features = {...}`); use a TOML parser if quoted keys show up in practice.
+function codexHooksDisabled(toml) {
+  let table = ''
+  for (const raw of toml.split('\n')) {
+    const line = raw.trim()
+    if (line.startsWith('[')) {
+      table = line.replace(/\s/g, '')
+      continue
+    }
+    if (table === '' && /^features\s*=\s*\{[^}]*\b(codex_)?hooks\s*=\s*false\b/.test(line))
+      return true
+    const [, key, value] = line.match(/^([\w.-]+)\s*=\s*(true|false)\s*(?:#.*)?$/) || []
+    const name = (table === '[features]' ? 'features.' : table ? table : '') + key
+    if (name === 'allow_managed_hooks_only' && value === 'true') return true
+    if (['features.hooks', 'features.codex_hooks'].includes(name) && value === 'false') return true
+  }
+  return false
+}
+// A direct absolute hook executable must still exist, as in
+// codex_direct_executable_available. Names resolved through PATH and the
+// Flatpak launcher are accepted by shape only.
+function runnable(cmd, agent, action) {
+  const at = cmd.lastIndexOf(' hooks ' + agent + ' ' + action)
+  if (at < 0) return true
+  const prefix = cmd.slice(0, at).trim()
+  if (/^flatpak run --command=flowmuxctl \S+$/.test(prefix)) return true
+  const quoted = prefix.match(/^'(.*)'$/s)?.[1]
+  let file = win ? prefix.match(/^"([^"]+)"$/)?.[1] : undefined
+  if (quoted !== undefined && !quoted.replaceAll("'\\''", '').includes("'"))
+    file = quoted.replaceAll("'\\''", "'")
+  else if (/^[\w/.:=-]+$/.test(prefix)) file = prefix
+  if (file === undefined) return false
+  if (!path.isAbsolute(file)) return !/[\\/]/.test(file)
+  try {
+    const st = require('node:fs').statSync(file)
+    return st.isFile() && (win || !!(st.mode & 0o111))
+  } catch {
+    return false
+  }
+}
+async function config(dir) {
+  const file = path.join(dir, 'config.toml')
+  try {
+    if ((await fs.stat(file)).size > 2 * 1024 * 1024) throw Error('config.toml exceeds 2 MiB')
+    return await fs.readFile(file, 'utf8')
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e
+    return ''
+  }
+}
 function registration(row, agent, action, timeout) {
   const cmd = row?.command
+  if (agent === 'codex' && typeof cmd === 'string' && !runnable(cmd, agent, action)) return false
   if (
     win &&
     typeof cmd === 'string' &&
@@ -113,6 +166,8 @@ async function hooks(agent, dir) {
       )
     })
   }
+  if (agent === 'codex' && codexHooksDisabled(await config(dir)))
+    throw Error('Codex user hooks are explicitly disabled in config.toml')
   const root = await read(dir, agent === 'codex' ? 'hooks.json' : 'settings.json')
   if (root.disableAllHooks === true || root.hooksConfig?.enabled === false)
     throw Error('Hooks are explicitly disabled')
@@ -170,4 +225,4 @@ async function diagnose(home, env, roots) {
     ),
   )
 }
-module.exports = { diagnose, executable }
+module.exports = { diagnose, executable, codexHooksDisabled, config }
