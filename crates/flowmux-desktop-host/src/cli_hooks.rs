@@ -86,6 +86,8 @@ fn transition(agent: &str, action: &str, h: &Input) -> Result<Option<Value>> {
             None | Some("quota_auto_resume_stale") => "session_wait_started",
             _ => return Ok(None),
         },
+        // The native installer routes Codex PermissionRequest here.
+        "notification" if codex => "permission_wait_started",
         "notification" => "session_wait_started",
         "post-tool-batch" => "tool_batch_finished",
         "pre-tool-use" if explicit => "wait_started",
@@ -105,7 +107,7 @@ fn transition(agent: &str, action: &str, h: &Input) -> Result<Option<Value>> {
     };
     Ok(Some(
         json!({"event":event,"turn_id":h.turn_id,"agent_id":h.agent_id,
-        "scope":if child{h.turn_id.as_ref()}else{None},"item_id":h.tool_use_id,
+        "scope":h.turn_id.as_ref().filter(|_|child).map(|t|format!("child:{}:{t}",h.agent_id.as_deref().unwrap_or_default())),"item_id":h.tool_use_id,
         "resume":h.notification_type.as_deref()==Some("quota_auto_resume_fired")}),
     ))
 }
@@ -171,5 +173,15 @@ mod tests {
         ] {
             assert_eq!(note(Some(kind)), None);
         }
+    }
+    #[test]
+    fn codex_child_permission_uses_the_native_child_scope() {
+        let h: Input = serde_json::from_value(
+            json!({"session_id":"s","agent_id":"worker","turn_id":"t","tool_name":"Bash"}),
+        )
+        .unwrap();
+        let event = transition("codex", "notification", &h).unwrap().unwrap();
+        assert_eq!(event["event"], "permission_wait_started");
+        assert_eq!(event["scope"], "child:worker:t");
     }
 }
