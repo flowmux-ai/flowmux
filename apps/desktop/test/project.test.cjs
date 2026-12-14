@@ -132,3 +132,36 @@ test('Chat extracts provider identities and final replies without guessing from 
     'offline',
   )
 })
+
+test('Commit review compares a merge with its first parent despite log.diffMerges', async (t) => {
+  const cwd = await folder(t)
+  const commit = (...args) =>
+    git(
+      cwd,
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=local@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      ...args,
+    )
+  await git(cwd, 'init', '-q', '-b', 'main')
+  await git(cwd, 'config', 'log.diffMerges', 'combined')
+  await fs.writeFile(path.join(cwd, 'base'), 'base\n')
+  await git(cwd, 'add', 'base')
+  await commit('commit', '-qm', 'Base')
+  await git(cwd, 'checkout', '-qb', 'side')
+  await fs.writeFile(path.join(cwd, 'side'), 'side\n')
+  await git(cwd, 'add', 'side')
+  await commit('commit', '-qm', 'Side')
+  await git(cwd, 'checkout', '-q', 'main')
+  await fs.writeFile(path.join(cwd, 'main'), 'main\n')
+  await git(cwd, 'add', 'main')
+  await commit('commit', '-qm', 'Main')
+  await commit('merge', '-q', '--no-ff', 'side', '-m', 'Merge')
+  const [line] = await project(cwd, { op: 'history' })
+  const diff = await project(cwd, { op: 'review', commit: line.split('\t')[0] })
+  assert.match(diff, /^diff --git a\/side b\/side$/m)
+  assert.doesNotMatch(diff, /a\/main/)
+})

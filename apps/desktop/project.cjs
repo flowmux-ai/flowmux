@@ -208,12 +208,16 @@ async function project(cwd, q) {
     case 'review': {
       const opts = ['--no-ext-diff', '--no-textconv', '--no-color']
       // Compare a commit with its first parent, as GTK does, so a merge shows its changes.
+      // `-m --first-parent` predates Git 2.31's --diff-merges; pin what -m means there.
       if (q.commit && /^[0-9a-f]{40,64}$/.test(q.commit))
         return git(
           root,
+          '-c',
+          'log.diffMerges=separate',
           'show',
           '--format=',
-          '--diff-merges=first-parent',
+          '-m',
+          '--first-parent',
           ...opts,
           q.commit,
           '--',
