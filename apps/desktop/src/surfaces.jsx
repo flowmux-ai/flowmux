@@ -1091,7 +1091,8 @@ export function Chat({ tab, pane, ui }) {
   }
   const empty = !c.draft.trim() && !c.files.length
   async function submit() {
-    if (c.assigning || c.pasting || empty || c.loading || (!busy && c.steering)) return
+    if (c.assigning || c.pasting || c.continuing || empty || c.loading || (!busy && c.steering))
+      return
     if (forking) return
     c.branchError = ''
     fail('')
@@ -1340,11 +1341,17 @@ export function Chat({ tab, pane, ui }) {
   const continueInTerminal = async () => {
     if (!c.sessionId) return fail('This chat has no agent session yet.')
     if (busy) return fail('Wait for the turn to end before continuing in a terminal.')
+    if (c.continuing) return
+    // Like GTK's paused queue: a message sent while the session ends would resume
+    // it here as well as in the terminal.
+    c.continuing = true
     try {
       await service({ op: 'continueInTerminal', id, sessionId: c.sessionId, pane: ui.p.id })
       c.allowedAccess = undefined
     } catch (e) {
       fail(e.message)
+    } finally {
+      c.continuing = false
     }
   }
   // GTK's chat settings popover: the agent's own choices, Plan, then actions.
