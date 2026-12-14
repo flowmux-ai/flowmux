@@ -568,7 +568,7 @@ export function AgentPicker({ mode, open, openChat, cwd, close, toast, fail, wor
       <div className="row picker">
         <label htmlFor="provider">Agent</label>
         <select id="provider" value={name} onChange={(e) => setName(e.target.value)}>
-          {['codex', 'claude', 'gemini', 'opencode'].map((provider) => (
+          {['codex', 'claude', 'gemini', 'opencode', 'agy', 'cline'].map((provider) => (
             <option key={provider} value={provider}>
               {provider}
             </option>
