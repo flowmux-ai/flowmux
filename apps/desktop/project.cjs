@@ -207,8 +207,17 @@ async function project(cwd, q) {
       return (await git(root, 'log', '-30', '--format=%H%x09%s')).trim().split('\n')
     case 'review': {
       const opts = ['--no-ext-diff', '--no-textconv', '--no-color']
+      // Compare a commit with its first parent, as GTK does, so a merge shows its changes.
       if (q.commit && /^[0-9a-f]{40,64}$/.test(q.commit))
-        return git(root, 'show', '--format=', ...opts, q.commit, '--')
+        return git(
+          root,
+          'show',
+          '--format=',
+          '--diff-merges=first-parent',
+          ...opts,
+          q.commit,
+          '--',
+        )
       return workingDiff(root, opts)
     }
     default:
