@@ -7,6 +7,23 @@ use flowmux_ipc::agent_host::{
 };
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
+/// Agents and native chats in this window that the user chose to stop when closing it.
+#[derive(Default)]
+pub(super) struct CloseAgentTargets {
+    pub(super) agents: Vec<AttachmentKey>,
+    pub(super) chats: Vec<crate::ui::chat_pane::ChatPane>,
+}
+
+impl CloseAgentTargets {
+    pub(super) fn is_empty(&self) -> bool {
+        self.agents.is_empty() && self.chats.is_empty()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.agents.len() + self.chats.len()
+    }
+}
+
 impl WindowController {
     pub(crate) fn show_stop_other_agent_host_dialog(&self, window: &adw::ApplicationWindow) {
         let controller = self.clone();
@@ -202,10 +219,30 @@ impl WindowController {
         self.bridge.agent_registry.borrow().agents.clone()
     }
 
-    /// Capture the attachments covered by the question. A later close step may be cancelled,
-    /// or an agent may move to another window before its stop reaches the Host.
-    pub(super) async fn confirm_close_with_agents(&self) -> Option<Vec<AttachmentKey>> {
-        let mut targets = Vec::new();
+    /// Running native chat tabs in workspaces owned by this window.
+    fn running_chats_for_close(&self) -> Vec<crate::ui::chat_pane::ChatPane> {
+        let detached = self.detached_workspaces.borrow();
+        let workspaces: Vec<_> = self
+            .surfaces
+            .borrow()
+            .keys()
+            .copied()
+            .filter(|id| !detached.contains_key(id))
+            .collect();
+        let registry = self.pane_registry.borrow();
+        workspaces
+            .into_iter()
+            .flat_map(|id| registry.surface_ids_in_workspace(id))
+            .filter_map(|surface| registry.chats.get(&surface))
+            .filter(|chat| chat.runs())
+            .cloned()
+            .collect()
+    }
+
+    /// Capture the attachments and running chats covered by the question. A later close step may
+    /// be cancelled, or an agent may move to another window before its stop reaches the Host.
+    pub(super) async fn confirm_close_with_agents(&self) -> Option<CloseAgentTargets> {
+        let mut agents = Vec::new();
         for agent in self
             .host_executions_for_close()
             .await
@@ -217,27 +254,29 @@ impl WindowController {
                 .await
                 .is_some_and(|location| self.workspace_window(location.workspace) == self.window)
             {
-                targets.push(agent.attachment.expect("verified attachment").key);
+                agents.push(agent.attachment.expect("verified attachment").key);
             }
         }
-        if targets.is_empty() {
-            return Some(targets);
+        let chats = self.running_chats_for_close();
+        let total = agents.len() + chats.len();
+        if total == 0 {
+            return Some(CloseAgentTargets::default());
         }
         match std::env::var("FLOWMUX_CLOSE_AGENTS").as_deref() {
-            Ok("keep") => return Some(Vec::new()),
-            Ok("stop") => return Some(targets),
+            Ok("keep") => return Some(CloseAgentTargets::default()),
+            Ok("stop") => return Some(CloseAgentTargets { agents, chats }),
             _ => {}
         }
         if crate::ui::is_unattended_close() {
-            return Some(Vec::new());
+            return Some(CloseAgentTargets::default());
         }
-        let dialog = close_with_agents_dialog(targets.len());
+        let dialog = close_with_agents_dialog(total);
         let _native_view_suspend = crate::ui::browser_pane::suspend_native_browser_views_for_window(
             self.window.upcast_ref(),
         );
         match dialog.choose_future(&self.window).await.as_str() {
-            "keep" => Some(Vec::new()),
-            "stop" => Some(targets),
+            "keep" => Some(CloseAgentTargets::default()),
+            "stop" => Some(CloseAgentTargets { agents, chats }),
             _ => None,
         }
     }
@@ -978,6 +1017,92 @@ mod tests {
                 response == "cancel"
             );
         }
+        controller.window.destroy();
+    }
+
+    #[gtk::test]
+    async fn closing_window_with_running_chats_asks_whether_to_keep_or_stop() {
+        use flowmux_daemon::chat_runtime::Input;
+        let (controller, _, pane) = super::super::tests::build_single_workspace_controller(
+            "com.flowmux.App.UiTest.CloseWindowChats",
+        )
+        .await;
+        controller.window.present();
+
+        // Offline chats do not prompt on window close.
+        let _offline = controller
+            .add_chat_surface(pane, "Antigravity".into(), std::env::temp_dir(), None)
+            .await
+            .unwrap();
+        let none = controller.confirm_close_with_agents().await.unwrap();
+        assert!(none.is_empty());
+
+        let chat = controller
+            .add_chat_surface(pane, "Antigravity".into(), std::env::temp_dir(), None)
+            .await
+            .unwrap();
+        let sent = chat.connect_for_test();
+
+        let previous: RefCell<Option<adw::AlertDialog>> = RefCell::default();
+        let ask = |response: &'static str| {
+            let (controller, previous) = (&controller, &previous);
+            async move {
+                let responder = controller.clone();
+                let prev = previous.borrow().clone();
+                let (dialog_tx, dialog_rx) = oneshot::channel();
+                glib::spawn_future_local(async move {
+                    let dialog = glib::future_with_timeout(Duration::from_secs(2), async {
+                        loop {
+                            if let Some(dialog) = responder
+                                .window
+                                .visible_dialog()
+                                .and_downcast::<adw::AlertDialog>()
+                                .filter(|dialog| prev.as_ref() != Some(dialog))
+                            {
+                                break dialog;
+                            }
+                            glib::timeout_future(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(
+                        dialog.heading().as_deref(),
+                        Some("1 agent is still running")
+                    );
+                    dialog.emit_by_name::<()>("response", &[&response]);
+                    dialog.close();
+                    let _ = dialog_tx.send(dialog);
+                });
+                let result = controller.confirm_close_with_agents().await;
+                *previous.borrow_mut() = Some(dialog_rx.await.unwrap());
+                result
+            }
+        };
+
+        assert!(ask("cancel").await.is_none());
+        assert!(sent.try_recv().is_err());
+
+        let keep = ask("keep").await.unwrap();
+        assert!(keep.is_empty());
+        assert!(sent.try_recv().is_err());
+
+        let stop = ask("stop").await.unwrap();
+        assert_eq!(stop.len(), 1);
+        assert_eq!(stop.chats.len(), 1);
+        assert!(sent.try_recv().is_err(), "stop waits until close commits");
+
+        let recv_task = glib::spawn_future_local(async move {
+            let received = sent.recv().await.unwrap();
+            assert!(matches!(received, Input::End));
+            drop(sent);
+        });
+        for chat in stop.chats {
+            chat.stop_for_window_close().await;
+        }
+        recv_task.await.unwrap();
+        assert!(!chat.runs());
+
         controller.window.destroy();
     }
 }

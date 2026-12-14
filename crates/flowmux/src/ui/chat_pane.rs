@@ -1586,6 +1586,21 @@ impl ChatPane {
         }
     }
 
+    /// Stops this chat's running agent when the user chooses to stop agents on window close,
+    /// waiting briefly for the Agent Host relay to deliver `Input::End` before the window exits.
+    pub(crate) async fn stop_for_window_close(&self) {
+        self.flush_draft();
+        let Some(channel) = self.ui.commands.borrow().clone() else {
+            return;
+        };
+        let _ = channel.try_send(Input::End);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while self.runs() && !channel.is_closed() && std::time::Instant::now() < deadline {
+            glib::timeout_future(std::time::Duration::from_millis(25)).await;
+        }
+        self.ui.commands.borrow_mut().take();
+    }
+
     /// A draft typed just before closing is saved now rather than after the tab is gone.
     fn flush_draft(&self) {
         if let Some(save) = self.ui.draft_save.take() {

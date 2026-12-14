@@ -2585,8 +2585,8 @@ impl WindowController {
             }
             self.window.set_sensitive(false);
         }
-        if !agents_to_stop.is_empty() {
-            if let Err(error) = self.stop_viewed_agents(agents_to_stop).await {
+        if !agents_to_stop.agents.is_empty() {
+            if let Err(error) = self.stop_viewed_agents(agents_to_stop.agents).await {
                 self.window.set_sensitive(true);
                 // Retrying could not save either, so the unsaved close goes on.
                 let next = if unsaved {
@@ -2605,6 +2605,9 @@ impl WindowController {
                     return;
                 }
             }
+        }
+        for chat in agents_to_stop.chats {
+            chat.stop_for_window_close().await;
         }
         self.window_close.approved.set(true);
         self.pane_registry.borrow_mut().ssh.clear();
