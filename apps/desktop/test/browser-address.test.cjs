@@ -40,3 +40,18 @@ test('Address bar refuses local files and non-web schemes', () => {
   // Unknown schemes fall back to a search instead of running.
   assert.match(normalize('javascript:alert(1)'), /^https:\/\/www\.google\.com\/search\?q=/)
 })
+
+test('Pages may open their own blob: documents but not data:, file: or credentials', () => {
+  const { popupAddress } = require('../browser.cjs')
+  for (const url of ['', 'about:blank', 'https://example.com/', 'blob:https://example.com/0-1'])
+    assert.equal(popupAddress(url), true, url)
+  for (const url of [
+    'blob:null/0-1',
+    'blob:file:///0-1',
+    'data:text/html,<p>x',
+    'file:///etc/passwd',
+    'https://user:pass@example.com/',
+    'javascript:alert(1)',
+  ])
+    assert.equal(popupAddress(url), false, url)
+})

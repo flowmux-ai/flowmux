@@ -48,10 +48,17 @@ function normalize(input) {
   if (raw.includes('.') && !raw.includes(' ')) return http('https://' + raw)
   return 'https://www.google.com/search?' + new URLSearchParams({ q: raw })
 }
+// A page may show its own blob: document, such as a generated PDF; it keeps its
+// creator's origin. data: and file: stay blocked, as Chrome blocks them.
+function page(input) {
+  const url = new URL(input)
+  if (url.protocol === 'blob:' && /^https?:\/\//.test(url.origin)) return url.href
+  return http(input)
+}
 function popupAddress(url) {
   if (url === 'about:blank' || url === '') return true
   try {
-    const target = new URL(http(url))
+    const target = new URL(page(url))
     return !target.username && !target.password
   } catch {
     return false
@@ -82,8 +89,15 @@ module.exports = function browsers(post, settings, send, desktop) {
   // window.opener, postMessage, redirects and POST bodies attached to the tab.
   function popups(tab, id) {
     const wc = tab.view.webContents
+    // Chromium's transient user activation lasts 5 s and one popup consumes it.
+    // GTK opens every script window; a gesture keeps pages from flooding the pane.
     const activate = () => {
-      tab.gesture = performance.now() + 1000
+      tab.gesture = performance.now() + 5000
+    }
+    const blocked = () => {
+      tab.control.record('popup_blocked', tab.generation)
+      post({ browser: id, popupBlocked: Date.now() })
+      return { action: 'deny' }
     }
     wc.on('before-mouse-event', (_, e) => {
       if (e.type === 'mouseDown') activate()
@@ -93,9 +107,9 @@ module.exports = function browsers(post, settings, send, desktop) {
     })
     wc.setWindowOpenHandler(({ url }) => {
       if (!tab.view.getVisible() || tab.covered || !(tab.gesture > performance.now()))
-        return { action: 'deny' }
+        return blocked()
       tab.gesture = 0
-      if (!popupAddress(url)) return { action: 'deny' }
+      if (!popupAddress(url)) return blocked()
       return {
         action: 'allow',
         outlivesOpener: true,
@@ -282,7 +296,7 @@ module.exports = function browsers(post, settings, send, desktop) {
             return
           }
           try {
-            http(url)
+            page(url)
           } catch {
             ev.preventDefault()
           }
@@ -598,3 +612,4 @@ module.exports = function browsers(post, settings, send, desktop) {
   }
 }
 module.exports.normalize = normalize
+module.exports.popupAddress = popupAddress
