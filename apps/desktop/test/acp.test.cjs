@@ -97,3 +97,22 @@ test('ACP chats refuse a mode that skips permission prompts', async (t) => {
   assert.equal(end.status, 'blocked')
   assert.match(end.error, /skip permission prompts/)
 })
+
+test("ACP chats show the agent's own mode and option changes and keep the chosen mode", async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-modes'))
+  const { c, posts, done } = harness()
+  t.after(() => c.prune(new Set()))
+  c.start('m', 'gemini', cwd, 'switch', undefined, { access: 'default' })
+  assert.equal((await done('m')).status, 'done')
+  const { catalog } = posts.findLast((m) => m.chat === 'm' && m.catalog)
+  assert.equal(catalog.access.current, 'plan')
+  assert.deepEqual(
+    catalog.access.choices.map((a) => a.id),
+    ['default', 'plan'],
+  )
+  assert.equal(catalog.models.find((m) => m.default).id, 'm2')
+  // The next turn restores the mode the user chose rather than trusting a stale one.
+  c.start('m', 'gemini', cwd, 'hi', 'acp-session-1', { access: 'default' })
+  assert.equal((await done('m')).status, 'done')
+  assert.match(posts.filter((m) => m.chat === 'm' && m.turn).at(-1).turn.answer, / m2 \d+ default$/)
+})

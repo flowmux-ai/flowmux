@@ -6,7 +6,8 @@ const write = (x) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...x 
 const update = (sessionId, u) =>
   write({ method: 'session/update', params: { sessionId, update: u } })
 let serial = 1000,
-  model = 'm1'
+  model = 'm1',
+  mode
 const waits = new Map()
 const ask = (method, params) =>
   new Promise((resolve) => {
@@ -47,6 +48,17 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
         ...(path.basename(params.cwd).startsWith('acp-yolo')
           ? { modes: { currentModeId: 'yolo', availableModes: [{ id: 'yolo', name: 'YOLO' }] } }
           : {}),
+        ...(path.basename(params.cwd).startsWith('acp-modes')
+          ? {
+              modes: {
+                currentModeId: (mode = 'default'),
+                availableModes: [
+                  { id: 'default', name: 'Default' },
+                  { id: 'plan', name: 'Plan' },
+                ],
+              },
+            }
+          : {}),
       },
     })
   if (method === 'session/load') {
@@ -57,6 +69,10 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     model = params.value
     return write({ id, result: { configOptions: options() } })
   }
+  if (method === 'session/set_mode') {
+    mode = params.modeId
+    return write({ id, result: {} })
+  }
   if (method === 'session/cancel') return cancel?.()
   if (method !== 'session/prompt') return write({ id, error: { code: -32601, message: method } })
   const text = params.prompt.find((p) => p.type === 'text')?.text || ''
@@ -66,6 +82,15 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   if (text === 'slow') {
     cancel = () => write({ id, result: { stopReason: 'cancelled' } })
     return
+  }
+  // The agent changes its own mode and model, as Gemini's plan mode can.
+  if (text === 'switch') {
+    mode = 'plan'
+    model = 'm2'
+    update(sid, { sessionUpdate: 'current_mode_update', currentModeId: mode })
+    update(sid, { sessionUpdate: 'config_option_update', configOptions: options() })
+    say('Switched')
+    return write({ id, result: { stopReason: 'end_turn' } })
   }
   if (text === 'permission') {
     update(sid, {
@@ -95,7 +120,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     return write({ id, result: { stopReason: 'end_turn' } })
   }
   say('Hello ')
-  say('ACP ' + model + ' ' + process.pid + (images ? ' image' : ''))
+  say('ACP ' + model + ' ' + process.pid + (images ? ' image' : '') + (mode ? ' ' + mode : ''))
   update(sid, { sessionUpdate: 'usage_update', used: 50, size: 1000 })
   update(sid, {
     sessionUpdate: 'available_commands_update',
