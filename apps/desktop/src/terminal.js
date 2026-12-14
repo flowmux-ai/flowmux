@@ -234,9 +234,10 @@ function make(id) {
   sessions.set(id, state)
   return state
 }
-export function syncSessions(pids, history = {}) {
+export function syncSessions(pids, history = {}, exited = {}) {
   for (const [id, s] of sessions)
-    if (!Object.hasOwn(pids, id)) {
+    // A tab whose process a signal killed keeps its output, as GTK's Keep tab does.
+    if (!Object.hasOwn(pids, id) && exited[id]?.signal == null) {
       s.detach?.()
       s.term.dispose()
       sessions.delete(id)

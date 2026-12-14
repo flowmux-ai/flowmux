@@ -63,6 +63,23 @@ if (mac) document.body.className = 'mac'
 const sidebar = localStorage.getItem('sidebar')
 if (sidebar) document.documentElement.style.setProperty('--side', sidebar)
 
+// Terminal tabs whose termination was already reported.
+const terminated = new Set()
+// Numbers that macOS and Linux share; GTK's signal_name.
+const signalNames = {
+  1: 'SIGHUP',
+  2: 'SIGINT',
+  3: 'SIGQUIT',
+  4: 'SIGILL',
+  5: 'SIGTRAP',
+  6: 'SIGABRT',
+  8: 'SIGFPE',
+  9: 'SIGKILL',
+  11: 'SIGSEGV',
+  13: 'SIGPIPE',
+  14: 'SIGALRM',
+  15: 'SIGTERM',
+}
 const closeAll = (count, quit) => ({
   kind: 'alert',
   title: 'Close all tabs?',
@@ -356,8 +373,14 @@ function Desktop() {
           ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
           : old,
       )
-      syncSessions(event.pids, history)
+      syncSessions(event.pids, history, event.exited)
       history = {}
+      for (const id of terminated) if (!ids.has(id)) terminated.delete(id)
+      for (const [id, exit] of Object.entries(event.exited || {}))
+        if (exit.signal != null && sources.has(id) && !terminated.has(id)) {
+          terminated.add(id)
+          setRequest({ terminated: id, signal: exit.signal })
+        }
       setLayout(event)
     })
   }, [])
@@ -750,6 +773,25 @@ function App({
   }
   useEffect(() => {
     if (request && (key ? request.closeWindow === key : request.confirmQuit)) confirmWindow()
+    const found = request?.terminated && all.find((x) => x.t.id === request.terminated)
+    if (!found) return
+    // GTK's termination report: the tab keeps its output until closed.
+    const signal = signalNames[request.signal] || 'signal ' + request.signal
+    setPopup({
+      kind: 'alert',
+      title: "This tab's process was terminated by " + signal,
+      body: [
+        'Workspace: ' + found.w.name,
+        'Tab: ' + found.t.title,
+        'Signal: ' + signal + ' (' + request.signal + ')',
+        'Keep tab preserves its output; it does not restart the terminated process.',
+      ].join('\n'),
+      cancelLabel: 'Keep tab',
+      // GTK's default response is Close tab.
+      primary: true,
+      action: 'Close tab',
+      accept: () => send({ op: 'close', id: found.t.id }),
+    })
   }, [request])
   useLayoutEffect(() => {
     document.title = overview ? 'Workspace overview mode' : windowTitle
