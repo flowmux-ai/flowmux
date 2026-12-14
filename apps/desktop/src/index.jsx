@@ -440,7 +440,7 @@ function App({
   }
   // Settings picked in Add Chat apply to the new tab once it appears (see pendingChat).
   const startChat = (provider, cwd, preferences, request) => {
-    pendingChat.current = { provider, cwd, preferences, known: new Set(all.map((x) => x.t.id)) }
+    expectChat({ provider, cwd, preferences })
     send(request)
   }
   const chatIn = (pane) => (value, cwd, preferences) =>
@@ -777,7 +777,12 @@ function App({
   )
   const running = React.useRef(new Set()).current
   const pendingChat = React.useRef(null)
+  const expectChat = (s) => {
+    pendingChat.current = { ...s, known: new Set(all.map((x) => x.t.id)), at: performance.now() }
+  }
   useLayoutEffect(() => {
+    // A tab that failed to open must not hand its session or settings to a later chat.
+    if (performance.now() - pendingChat.current?.at > 10000) pendingChat.current = null
     const pending = pendingChat.current
     if (
       pending &&
@@ -1261,7 +1266,7 @@ function App({
           (t) => t.kind.agent === s.provider && thread(t.id)?.sessionId === s.sessionId,
         )
       if (existing) return jump(existing.id)
-      pendingChat.current = { ...s, known: new Set(all.map((x) => x.t.id)) }
+      expectChat(s)
       send({ op: 'surface', kind: 'chat', pane: p.id, value: s.provider, cwd: s.cwd })
     },
     freshChat: (id) => setSignals((old) => presence(old, { presence: id })),
