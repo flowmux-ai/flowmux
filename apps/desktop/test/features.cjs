@@ -1185,9 +1185,10 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   try {
     const url = 'http://127.0.0.1:' + server.address().port + '/'
+    // Typed without a scheme, a loopback address opens over HTTP as in GTK.
     await js(
       "document.querySelector('.web-pane input').value=" +
-        JSON.stringify(url) +
+        JSON.stringify('127.0.0.1:' + server.address().port) +
         ";document.querySelector('.web-pane form').requestSubmit()",
     )
     const page = () => win.contentView.children.find((c) => c.webContents?.getURL() === url)

@@ -2466,12 +2466,10 @@ export function Browser({ tab, ui, pane, covered }) {
         className="row"
         onSubmit={(e) => {
           e.preventDefault()
-          const raw = field.current.value.trim()
-          if (!raw) return
-          const url = /^https?:\/\//i.test(raw) ? raw : 'https://' + raw
+          // The main process reads typed text as GTK's normalize_uri does.
           setError('')
           field.current.blur()
-          run('navigate', { url })
+          run('navigate', { input: field.current.value })
         }}
       >
         <Tool label="Back" name="back" run={current.back ? () => run('back') : null} />
