@@ -145,7 +145,8 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             .ok_or_else(|| anyhow!("No request identifier"))?;
         let verb = packet["verb"].as_str().unwrap_or_default();
         let closing = matches!(verb, "surface_close" | "pane_close");
-        let interactive = closing || verb.starts_with("browser_");
+        // The window may wait on a provider or OpenSSH before it answers.
+        let interactive = closing || matches!(verb, "ssh" | "chat") || verb.starts_with("browser_");
         let local = if let Some(reason) = unsupported(verb) {
             Some(json!({"error":{"code":"unimplemented","message":reason}}))
         } else if closing || matches!(verb, "pane_read_screen" | "pane_send_keys") {
