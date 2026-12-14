@@ -327,7 +327,10 @@ module.exports = function browsers(post, settings, send, desktop) {
               complete: !!row.file,
             })
           },
-          app.getPath('downloads'),
+          // Tests never write into the user's Downloads folder.
+          process.argv.includes('--integration-test')
+            ? path.join(app.getPath('userData'), 'Downloads')
+            : app.getPath('downloads'),
         ),
       }
       function forward(input, event) {
