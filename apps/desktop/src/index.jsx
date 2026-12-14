@@ -198,7 +198,8 @@ function Desktop() {
       if (event.history) {
         history = event.history
         for (const s of event.sessions || [])
-          if (s.surface) viewEvent({ chat: s.surface, sessionId: s.sessionId })
+          if (s.surface)
+            viewEvent({ chat: s.surface, sessionId: s.sessionId, preferences: s.settings })
         return
       }
       if (event.release) {
