@@ -439,6 +439,7 @@ function App({
   const [find, setFind] = useState(null)
   const [review, setReview] = useState(null)
   const [overview, setOverview] = useState(false)
+  const toggleOverview = () => setOverview((o) => !o)
   const { spaces, current } = layout
   const w = spaces.find((x) => x.id === current)
   const panes = w ? leaves(w.root) : [],
@@ -638,12 +639,12 @@ function App({
     if (request && (key ? request.closeWindow === key : request.confirmQuit)) confirmWindow()
   }, [request])
   useLayoutEffect(() => {
-    document.title = windowTitle
+    document.title = overview ? 'Workspace overview mode' : windowTitle
     for (const id of running) if (!layout.pids[id]) running.delete(id)
     setZoom((old) => (old === p?.id ? old : null))
     setFind((old) => (old === tab?.id ? old : null))
     setReview((old) => (all.some((x) => x.t.id === old) ? old : null))
-  }, [layout])
+  }, [layout, overview])
   useLayoutEffect(() => {
     const previous = menuFocus.current
     menuFocus.current = null
@@ -693,6 +694,8 @@ function App({
     running.has(t.id) || signals[t.id]?.status === 'working' ? ' A command is running.' : ''
   const select = (space) => {
     setOverview(false)
+    // Picking the current workspace keeps its zoomed pane, as in GTK.
+    if (space.id === layout.current) return
     setZoom(null)
     send({ op: 'select', workspace: space.id })
   }
@@ -1067,7 +1070,7 @@ function App({
         ['Copy pane path', () => copyLocation(tab, w), labels['copy-pane-path']],
         ['Find in terminal', findHere, labels['terminal-search']],
         ['Search all terminals', search, labels['search-all-terminals']],
-        ['Toggle workspace overview', () => setOverview(true), labels['toggle-workspace-overview']],
+        ['Toggle workspace overview', toggleOverview, labels['toggle-workspace-overview']],
         ['Open diff review', () => toggleReview(p), labels['open-diff-review']],
       ],
     })
@@ -1242,7 +1245,7 @@ function App({
     jump,
     quit: confirmWindow,
     leaveReview: () => setReview(null),
-    overview: () => setOverview(true),
+    overview: toggleOverview,
   }
   return (
     <>
@@ -1313,22 +1316,13 @@ function App({
         )}
       </main>
       {overview && (
-        <div className="overview">
-          <h2>Workspaces</h2>
-          <Tool name="x" label="Close" run={() => setOverview(false)} />
-          <div>
-            {spaces.map((x) => (
-              <button key={x.id} style={{ borderColor: x.color }} onClick={() => select(x)}>
-                {x.name}
-                <small>
-                  {leaves(x.root)
-                    .map((n) => activeTab(n).title)
-                    .join(' · ')}
-                </small>
-              </button>
-            ))}
-          </div>
-        </div>
+        <Overview
+          spaces={spaces}
+          current={layout.current}
+          select={select}
+          close={closeWorkspace}
+          exit={() => setOverview(false)}
+        />
       )}
       {popup && (
         <Popup
@@ -1378,6 +1372,83 @@ function App({
     </>
   )
 }
+// GTK workspace_overview.rs: one card per workspace, arrow keys between
+// cards, Enter opens, Escape returns focus to where it was.
+// GTK shows a snapshot of each workspace. Only the visible workspace is
+// mounted, and capturing pages disturbs other windows' rendering, so draw the
+// pane layout instead: split ratios, tab kind and the active tab name.
+function Miniature({ node }) {
+  if (node.kind === 'leaf') {
+    const t = activeTab(node)
+    return (
+      <div className="mini-pane" data-kind={t.kind.type}>
+        <span>{t.title}</span>
+      </div>
+    )
+  }
+  const share = (r) => ({ flex: r + ' 1 0' })
+  return (
+    <div className={'mini-split ' + (node.direction === 'vertical' ? 'row' : 'column')}>
+      <div style={share(node.ratio)}>
+        <Miniature node={node.first} />
+      </div>
+      <div style={share(1 - node.ratio)}>
+        <Miniature node={node.second} />
+      </div>
+    </div>
+  )
+}
+function Overview({ spaces, current, select, close, exit }) {
+  const grid = React.useRef(null)
+  const before = React.useRef(document.activeElement)
+  useLayoutEffect(() => {
+    const cards = [...(grid.current?.querySelectorAll('.card > button:first-child') ?? [])]
+    ;(cards[spaces.findIndex((x) => x.id === current)] ?? cards[0])?.focus()
+    const previous = before.current
+    return () => {
+      if (previous?.isConnected && previous !== document.body) previous.focus({ preventScroll: true })
+    }
+  }, [])
+  useEffect(() => {
+    if (!spaces.length) exit()
+  }, [spaces.length])
+  const move = (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+    const columns = getComputedStyle(grid.current).gridTemplateColumns.split(' ').length
+    const delta = step ?? { ArrowUp: -columns, ArrowDown: columns }[e.key]
+    if (!delta) return
+    const cards = [...grid.current.querySelectorAll('.card > button:first-child')]
+    const i = cards.indexOf(document.activeElement)
+    const next = cards[Math.max(0, Math.min(cards.length - 1, (i < 0 ? 0 : i) + delta))]
+    e.preventDefault()
+    next?.focus()
+  }
+  return (
+    <div className="overview" role="dialog" aria-label="Workspace overview">
+      <h2>
+        {spaces.length} Workspace{spaces.length === 1 ? '' : 's'}
+      </h2>
+      <Tool name="x" label="Close" run={exit} />
+      {spaces.length ? (
+        <div ref={grid} onKeyDown={move}>
+          {spaces.map((x) => (
+            <div key={x.id} className={'card' + (x.id === current ? ' active' : '')}>
+              <button style={{ borderColor: x.color }} onClick={() => select(x)} title={x.name}>
+                <div className="mini" aria-hidden="true">
+                  <Miniature node={x.root} />
+                </div>
+                <span>{x.name.length > 36 ? x.name.slice(0, 17) + '…' + x.name.slice(-18) : x.name}</span>
+              </button>
+              <Tool name="x" label={'Close ' + x.name} run={() => close(x)} />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p>No workspaces</p>
+      )}
+    </div>
+  )
+}
 function Keyboard({ ui, tab, palette, overview, reset, rename }) {
   useLayoutEffect(() => {
     const { p, w, spaces, document } = ui
@@ -1393,14 +1464,23 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
       )
         return
       const id = shortcut(e, ui.options)
+      // Shortcuts keep working in the overview, as in GTK; most leave it first.
       if (overview) {
-        if (e.key === 'Escape') {
+        if (e.key === 'Escape' || id === 'toggle-workspace-overview') {
           e.preventDefault()
+          e.stopImmediatePropagation()
           reset()
+          return
         }
-        return
+        if (!id) return
+        reset()
       }
       if (!id) return
+      if (id === 'toggle-workspace-overview') {
+        e.preventDefault()
+        ui.overview()
+        return
+      }
       if (!p) {
         if (id === 'new-workspace' || id === 'new-window') {
           e.preventDefault()
