@@ -12,9 +12,10 @@ const sandboxes = {
   'full-access': 'danger-full-access',
 }
 // An Access chosen before the chat starts applies to every turn, as GTK's
-// turn_settings in flowmux-daemon/src/chat_runtime/codex.rs.
+// turn_settings in flowmux-daemon/src/chat_runtime/codex.rs. A chat without one
+// (resumed, handed off or saved before Access existed) gets the workspace
+// sandbox, never the user's config.toml default.
 function accessPolicy({ access, plan }, cwd) {
-  if (!access) return {}
   if (plan || access === 'read-only')
     return { sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'never' }
   if (access === 'full-access')
@@ -279,7 +280,7 @@ function codex(child, automatic) {
         model: settings.model || undefined,
         threadId: resume || undefined,
         excludeTurns: resume ? true : undefined,
-        sandbox: settings.plan ? 'read-only' : sandboxes[settings.access],
+        sandbox: settings.plan ? 'read-only' : sandboxes[settings.access] || 'workspace-write',
         approvalPolicy: 'on-request',
         approvalsReviewer: 'user',
       })
