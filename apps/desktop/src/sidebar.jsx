@@ -232,7 +232,11 @@ function ReleaseBanner({ release, toast }) {
     <div className="release-banner">
       <strong role="status">Flowmux {release.available} is available</strong>
       <div className="row">
-        <button disabled={release.checking} onClick={() => act('open')}>
+        <button
+          disabled={release.checking}
+          title="Release notes and GTK packages. No desktop package is published."
+          onClick={() => act('open')}
+        >
           Open release page
         </button>
         <button disabled={release.checking} title="Skip this version" onClick={() => act('ignore')}>
