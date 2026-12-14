@@ -143,19 +143,16 @@ function program(name, win = process.platform === 'win32', env = process.env) {
   }
   return { file: name }
 }
+// A child started through cmd.exe needs its tree killed; killing cmd.exe alone
+// would leave the agent.
+function killChild(child, shell) {
+  if (!shell) return child.kill()
+  execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
+}
 function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   const sessions = new Map()
-  // Children started through cmd.exe; killing cmd.exe alone would leave the agent.
   const shims = new WeakSet()
-  const kill = (child) =>
-    shims.has(child)
-      ? execFile(
-          'taskkill',
-          ['/pid', String(child.pid), '/T', '/F'],
-          { windowsHide: true },
-          () => {},
-        )
-      : child.kill()
+  const kill = (child) => killChild(child, shims.has(child))
   function close(id, force = false) {
     const session = sessions.get(id)
     if (!session) return
@@ -495,4 +492,4 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     },
   }
 }
-module.exports = { chat, parse, argumentsFor, providers, chatEnv, program }
+module.exports = { chat, parse, argumentsFor, providers, chatEnv, program, killChild }
