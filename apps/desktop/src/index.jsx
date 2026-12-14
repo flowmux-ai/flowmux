@@ -25,6 +25,11 @@ import {
 } from './terminal'
 import { OutputSearch } from './search'
 import { Inbox } from './notifications'
+import {
+  kinds as notificationKinds,
+  level as notificationLevel,
+  suppressed,
+} from '../notifications.cjs'
 import { SessionFlow } from './flow'
 import { Office } from './office'
 import { Agents, presence } from './agents'
@@ -113,6 +118,7 @@ function Desktop() {
   noticesRef.current = notices
   const layoutRef = useRef(layout)
   layoutRef.current = layout
+  const viewsRef = useRef([])
   // Like the GTK app, showing a tab acknowledges the notifications it raised.
   const focused = layout?.spaces.find((w) => w.id === layout.current)
   const shown = focused && leaves(focused.root).find((p) => p.id === focused.focus)?.content.active
@@ -124,24 +130,40 @@ function Desktop() {
           : old,
       )
   }, [shown])
+  const unread = notices.filter((n) => !n.read).length
+  useEffect(() => send({ op: 'badge', count: unread }), [unread])
   const [error, setError] = useState('')
   useEffect(() => {
     let history = {}
     let sequence = 0
     const sources = new Map()
-    onNotice((id, message, detail) => {
+    // Like GTK's is_source_focused: the tab is active in the focused pane of a
+    // focused window.
+    const sourceFocused = (id) =>
+      viewsRef.current.some((v) => {
+        const w = v.spaces.find((x) => x.id === v.current)
+        const pane = w && leaves(w.root).find((p) => p.id === w.focus)
+        return pane?.content.active === id && v.target.doc.hasFocus()
+      })
+    onNotice((id, message, detail, given) => {
       const source = sources.get(id)
       if (!source) return
-      send({ op: 'notify', id, message })
+      const level = notificationKinds[detail?.level ?? given]
+        ? (detail?.level ?? given)
+        : notificationLevel(message)
+      // GTK marks a suppressed notification read at once.
+      const quiet = suppressed(level, sourceFocused(id))
+      if (!quiet) send({ op: 'notify', id, message, level })
       const notice = {
         ...source,
         id,
         message,
-        kind: 'Information',
+        level,
+        kind: notificationKinds[level],
         time: Date.now(),
         uid: ++sequence,
         nid: crypto.randomUUID(),
-        read: false,
+        read: quiet,
         detail,
       }
       setNotices((old) => [notice, ...old].slice(0, 50))
@@ -163,7 +185,7 @@ function Desktop() {
                 id: n.nid,
                 title: n.detail?.title ?? n.message,
                 body: n.detail?.body ?? '',
-                level: n.detail?.level ?? 'info',
+                level: n.detail?.level ?? n.level,
                 created_at: new Date(n.time).toISOString(),
                 read: n.read,
                 pane: n.detail?.pane ?? null,
@@ -248,12 +270,17 @@ function Desktop() {
               status: event.approval ? 'blocked' : 'working',
             }),
           )
-          if (event.approval) notice(event.chat, event.approval.title)
+          if (event.approval) notice(event.chat, event.approval.title, undefined, 'needs_input')
         }
         if (event.chat && event.status) {
           setSignals((old) => presence(old, { ...event, presence: event.chat }))
           if (event.status !== 'working' && event.status !== 'idle')
-            notice(event.chat, event.error || event.name + ' · 응답 완료')
+            notice(
+              event.chat,
+              event.error || event.name + ' · Response completed',
+              undefined,
+              event.error ? 'error' : 'turn_completed',
+            )
         }
         return
       }
@@ -327,6 +354,7 @@ function Desktop() {
     return () => clearTimeout(timeout)
   }, [error, Boolean(layout)])
   const views = React.useMemo(() => (layout ? project(layout) : []), [layout])
+  viewsRef.current = views
   useLayoutEffect(() => {
     if (layout) commitWindows(views)
   }, [views])

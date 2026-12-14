@@ -515,11 +515,13 @@ app.whenReady().then(async () => {
       return ctl.complete({ created: m.request, value: m.value, failure: m.failure })
     if (m.op === 'terminalResult')
       return ctl.complete({ created: m.request, text: m.text, failure: m.failure })
-    if (m.op === 'notify') {
+    if (m.op === 'badge') {
+      if (!test && Number.isInteger(m.count) && m.count >= 0) app.setBadgeCount(m.count)
+    } else if (m.op === 'notify') {
+      // The renderer leaves out a notification whose tab the user is viewing.
       if (
         !test &&
         settings.options.system_notifications_enabled !== false &&
-        !BrowserWindow.getFocusedWindow() &&
         Notification.isSupported()
       ) {
         const notification = new Notification({
