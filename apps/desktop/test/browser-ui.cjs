@@ -1030,6 +1030,13 @@ async function checkBlankPopup({
     9,
   )
   assert.deepEqual((await rightClick('')).labels, [['Back', 'Forward', 'Reload']])
+  // Window shortcuts work while the page has focus, as GTK's accelerators do.
+  parent.focus()
+  for (const type of ['keyDown', 'keyUp'])
+    parent.sendInputEvent({ type, keyCode: 'K', modifiers: ['control', 'alt'] })
+  await count('.overview', 1)
+  await js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+  await count('.overview', 0)
   console.log('Page right-click menus for links, fields and the page passed')
   console.log(
     'Blank popup, opener, sandbox, document write, menu pixels, one gesture, delayed POST and cleanup passed',

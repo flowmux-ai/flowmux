@@ -184,5 +184,12 @@ module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen
   await capture('editor-quick')
   await inside("d.querySelector('.search-result').click()")
   await until("d.querySelector('.view-lines')?.textContent.includes('Saved')")
+  // A window shortcut Monaco does not handle still works with the editor focused.
+  await focus()
+  for (const type of ['keyDown', 'keyUp'])
+    win.webContents.sendInputEvent({ type, keyCode: 'K', modifiers: ['control', 'alt'] })
+  await wait("!!document.querySelector('.overview')")
+  await js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+  await wait("!document.querySelector('.overview')")
   console.log('Monaco save, workspace search, disk comparison, Save As and Quick Open passed')
 }

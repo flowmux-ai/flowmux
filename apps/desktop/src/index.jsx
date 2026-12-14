@@ -43,7 +43,7 @@ import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
 import { focusColor, focusOpacity, lightTheme, palette as terminalPalette } from './themes'
-import { Options, shortcut, hints } from './options'
+import { Options, shortcut, hints, appKeys } from './options'
 import { AgentPicker, Panel, People, chatProviders } from './panels'
 import {
   viewEvent,
@@ -130,6 +130,7 @@ function Desktop() {
           : old,
       )
   }, [shown])
+  useEffect(() => send({ op: 'shortcuts', keys: appKeys(options) }), [options])
   const unread = notices.filter((n) => !n.read).length
   useEffect(() => send({ op: 'badge', count: unread }), [unread])
   const [error, setError] = useState('')
@@ -258,6 +259,17 @@ function Desktop() {
           else delete next[event.browser]
           return next
         })
+        return
+      }
+      if (event.shortcutKey) {
+        // Replay a key the browser page took as the window shortcut it is.
+        const doc =
+          viewsRef.current
+            .map((v) => v.target.doc)
+            .find((d) => d.querySelector(`[data-surface="${event.browser}"]`)) || document
+        doc.dispatchEvent(
+          new KeyboardEvent('keydown', { ...event.shortcutKey, bubbles: true, cancelable: true }),
+        )
         return
       }
       if (event.chat || event.browser) {

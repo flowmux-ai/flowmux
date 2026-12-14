@@ -2615,6 +2615,28 @@ export function Editor({ tab, ui }) {
     mount.current?.dispose()
     const epoch = ++editorEpoch
     const child = frame.current.contentWindow
+    // Monaco stops the keys it handles. Others reach the window shortcuts, as
+    // GTK's accelerators work over the editor.
+    if (!child.flowmuxShortcuts) {
+      child.flowmuxShortcuts = true
+      child.addEventListener('keydown', (e) => {
+        if (e.defaultPrevented || e.isComposing) return
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && !/^F\d+$/.test(e.key)) return
+        const { key, code, ctrlKey, altKey, shiftKey, metaKey } = e
+        const replay = new KeyboardEvent('keydown', {
+          key,
+          code,
+          ctrlKey,
+          altKey,
+          shiftKey,
+          metaKey,
+          bubbles: true,
+          cancelable: true,
+        })
+        frame.current?.dispatchEvent(replay)
+        if (replay.defaultPrevented) e.preventDefault()
+      })
+    }
     const emit = (message) =>
       child.flowmuxEditorHost.receive({ protocolVersion: 1, surfaceId: id, ...message })
     const request = (action, raw) => send({ op: 'editor', id, epoch, action, raw })

@@ -515,6 +515,7 @@ app.whenReady().then(async () => {
       return ctl.complete({ created: m.request, value: m.value, failure: m.failure })
     if (m.op === 'terminalResult')
       return ctl.complete({ created: m.request, text: m.text, failure: m.failure })
+    if (m.op === 'shortcuts') return pages.shortcuts(m.keys)
     if (m.op === 'badge') {
       if (!test && Number.isInteger(m.count) && m.count >= 0) app.setBadgeCount(m.count)
     } else if (m.op === 'notify') {

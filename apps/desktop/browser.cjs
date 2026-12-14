@@ -26,6 +26,7 @@ const BrowserTask = require('./browser-task.cjs')
 const downloads = require('./downloads.cjs')
 const fileChooser = require('./file-chooser.cjs')
 const contextMenu = require('./context-menu.cjs')
+const { fromEvent, format } = require('./accelerators.cjs')
 const { app, WebContentsView, session, shell, screen, webFrameMain, dialog } = require('electron')
 function http(input) {
   const url = new URL(input)
@@ -42,6 +43,9 @@ function popupAddress(url) {
   }
 }
 module.exports = function browsers(post, settings, send, desktop) {
+  // App shortcuts reach the renderer, as GTK's window accelerators take keys
+  // before the web view. Page shortcuts below keep their browser actions.
+  let appKeys = new Set()
   const tabs = new Map()
   const partitions = new Set()
   function remove(id) {
@@ -296,16 +300,26 @@ module.exports = function browsers(post, settings, send, desktop) {
           app.getPath('downloads'),
         ),
       }
+      function forward(input, event) {
+        const key = {
+          key: input.key,
+          code: input.code,
+          ctrlKey: input.control,
+          altKey: input.alt,
+          shiftKey: input.shift,
+          metaKey: input.meta,
+        }
+        const parsed = fromEvent(key)
+        if (!parsed || !appKeys.has(format(parsed)) || !tab.parent || !view.getVisible()) return
+        event.preventDefault()
+        post({ browser: id, shortcutKey: key })
+      }
       wc.on('before-input-event', (event, input) => {
-        if (
-          input.type !== 'keyDown' ||
-          input.isComposing ||
-          input.alt ||
-          !(process.platform === 'darwin' ? input.meta : input.control)
-        )
-          return
+        if (input.type !== 'keyDown' || input.isComposing) return
+        if (input.alt || !(process.platform === 'darwin' ? input.meta : input.control))
+          return forward(input, event)
         const key = input.key.toLowerCase()
-        if (input.shift && key !== '+') return
+        if (input.shift && key !== '+') return forward(input, event)
         const action = {
           l: 'address',
           f: 'search',
@@ -315,7 +329,8 @@ module.exports = function browsers(post, settings, send, desktop) {
           '-': 'out',
           0: 'reset',
         }[key]
-        if (!action || !tab.parent || !view.getVisible()) return
+        if (!action) return forward(input, event)
+        if (!tab.parent || !view.getVisible()) return
         event.preventDefault()
         if (action === 'address' || action === 'search') {
           tab.parent.webContents.focus()
@@ -534,6 +549,9 @@ module.exports = function browsers(post, settings, send, desktop) {
   return {
     call,
     remove,
+    shortcuts(keys) {
+      if (Array.isArray(keys)) appKeys = new Set(keys.filter((k) => typeof k === 'string'))
+    },
     checkClose(id, confirmed) {
       return beforeUnload.check(tabs.get(id), confirmed)
     },
