@@ -3,7 +3,7 @@
 // Keep the user's default shell and its output unchanged.
 const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async ({ js, post, click, count, capture, wait }) => {
+module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   const send = (message) => js('window.flowmux.send(' + JSON.stringify(message) + ')')
   const active = () => js("document.querySelector('.tab.is-active').dataset.surface")
   const initial = await active()
@@ -131,6 +131,19 @@ module.exports = async ({ js, post, click, count, capture, wait }) => {
   await send({ op: 'close', id: shell })
   await count('.pane', 1)
   await count('.workspace.active .ws-path', 0)
+  // GTK gives only terminal tabs folder and session items (workspace_view.rs).
+  const tabItems = async (id) => {
+    await context('.tab[data-surface="' + id + '"]')
+    await count('dialog.menu', 1)
+    const labels = await js(
+      "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]'), el=>el.textContent.trim())",
+    )
+    await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
+    await count('dialog', 0)
+    return labels
+  }
+  assert.deepEqual(await tabItems(tabs[1]), ['Copy URL', 'Move›'])
+  assert.deepEqual(await tabItems(tabs[0]), ['Show in folder', 'Copy path', 'Copy session ID', 'Move›'])
   // Workspace overview, as in GTK workspace_overview.rs.
   const key = (init) =>
     js(

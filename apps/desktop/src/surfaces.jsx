@@ -1177,11 +1177,18 @@ export function Chat({ tab, pane, ui }) {
           }),
         'separator',
       ],
-      [
-        'Fork conversation',
-        () =>
-          canFork ? forkConversation() : ui.toast('This chat can fork once it has a conversation.'),
-      ],
+      // GTK offers a fork only for providers that can fork (chat_pane.rs).
+      ...(['claude', 'codex'].includes(kind.agent)
+        ? [
+            [
+              'Fork conversation',
+              () =>
+                canFork
+                  ? forkConversation()
+                  : ui.toast('This chat can fork once it has a conversation.'),
+            ],
+          ]
+        : []),
     ])
   }
   async function forkConversation(checkpoint) {

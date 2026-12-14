@@ -6,9 +6,11 @@ const { Menu, clipboard } = require('electron')
 // Labels for Electron's context-menu params. `page` adds link and navigation items.
 function items(params, page) {
   const groups = []
-  if (page && params.linkURL) groups.push(['Open Link in New Tab', 'Copy Link Address'])
+  // WebKitGTK also offers downloads for links and images.
+  if (page && params.linkURL)
+    groups.push(['Open Link in New Tab', 'Download Linked File', 'Copy Link Address'])
   if (page && params.mediaType === 'image' && params.srcURL)
-    groups.push(['Copy Image', 'Copy Image Address'])
+    groups.push(['Save Image As…', 'Copy Image', 'Copy Image Address'])
   if (params.isEditable) groups.push(['Undo', 'Redo'], ['Cut', 'Copy', 'Paste', 'Select All'])
   else if (params.selectionText?.trim()) groups.push(['Copy'])
   if (page && !groups.length) groups.push(['Back', 'Forward', 'Reload'])
@@ -23,6 +25,9 @@ function show(wc, params, { page, openLink, window } = {}) {
   const run = {
     'Open Link in New Tab': () => openLink(params.linkURL),
     'Copy Link Address': () => clipboard.writeText(params.linkURL),
+    // The tab's download tracking handles both, as for a page download.
+    'Download Linked File': () => wc.downloadURL(params.linkURL),
+    'Save Image As…': () => wc.downloadURL(params.srcURL),
     'Copy Image': () => wc.copyImageAt(params.x, params.y),
     'Copy Image Address': () => clipboard.writeText(params.srcURL),
     Undo: () => wc.undo(),
