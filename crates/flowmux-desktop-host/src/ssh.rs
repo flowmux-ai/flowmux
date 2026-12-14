@@ -163,6 +163,9 @@ impl Connection {
         };
         let mut args = shared;
         for option in [
+            // Detect a dead connection, as GTK's master does, instead of hanging.
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=3",
             "ForwardAgent=no",
             "ForwardX11=no",
             "PermitLocalCommand=no",
@@ -257,6 +260,13 @@ fn saved_connections_validate_arguments_and_preserve_tmux_identity() {
         ]
     );
     assert!(shared.ends_with(&args));
+    assert!(args.windows(4).any(|w| w
+        == [
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3"
+        ]));
     for invalid in [
         r#"{"host":"-bad"}"#,
         r#"{"host":"ok","port":0}"#,

@@ -93,7 +93,13 @@ struct Spawned {
     pid: u32,
     reader: Box<dyn Read + Send>,
     writer: Box<dyn Write + Send>,
-    wait: Box<dyn FnOnce() + Send>,
+    wait: Box<dyn FnOnce() -> Exit + Send>,
+}
+/// How a tab's process ended, kept while its tab stays open.
+#[derive(Clone, Copy, Default, Serialize)]
+struct Exit {
+    code: Option<i32>,
+    signal: Option<i32>,
 }
 #[derive(Clone)]
 struct Output(Arc<Mutex<daemon::Sink>>);
@@ -143,7 +149,7 @@ enum Event {
     Command(String),
     CommandError(&'static str),
     SshReady(SurfaceId, u32),
-    Exited(SurfaceId, u32),
+    Exited(SurfaceId, u32, Exit),
     CheckTeam,
     Stop,
 }
@@ -217,8 +223,8 @@ impl Spawned {
             }
         });
         thread::spawn(move || {
-            wait();
-            let _ = events.send(Event::Exited(id, pid));
+            let exit = wait();
+            let _ = events.send(Event::Exited(id, pid, exit));
         });
         Session {
             size: offline::Size::INITIAL,
@@ -506,6 +512,9 @@ struct Layout {
     ssh: HashMap<SurfaceId, ssh::Connection>,
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     ssh_ready: Vec<SurfaceId>,
+    /// OpenSSH exits with 255 when its connection fails or is lost.
+    #[serde(default, skip_deserializing, skip_serializing_if = "HashMap::is_empty")]
+    exited: HashMap<SurfaceId, Exit>,
     current: Option<WorkspaceId>,
     #[serde(default, skip_deserializing)]
     pids: HashMap<SurfaceId, u32>,
@@ -817,6 +826,10 @@ impl Host {
         self.state
             .ssh_ready
             .retain(|id| self.sessions.contains_key(id));
+        let s = &mut self.state;
+        s.exited.retain(|id, _| {
+            !s.pids.contains_key(id) && s.spaces.iter().any(|w| w.find(*id).is_some())
+        });
         self.bindings.retain(|id, _| self.sessions.contains_key(id));
         self.forks.retain(|id, _| self.sessions.contains_key(id));
         self.detected.retain(|id, _| self.sessions.contains_key(id));
@@ -889,6 +902,7 @@ impl Host {
             spaces: self.state.spaces.clone(),
             ssh: self.state.ssh.clone(),
             ssh_ready: self.state.ssh_ready.clone(),
+            exited: self.state.exited.clone(),
             current: self.state.current,
             pids: self.state.pids.clone(),
         };
@@ -1664,9 +1678,11 @@ fn main() -> Result<()> {
                     host.publish()?
                 }
             }
-            Event::Exited(id, pid) => {
+            Event::Exited(id, pid, exit) => {
                 if host.state.pids.get(&id) == Some(&pid) && host.sessions.remove(&id).is_some() {
-                    if !host.state.ssh.contains_key(&id) {
+                    if host.state.ssh.contains_key(&id) {
+                        host.state.exited.insert(id, exit);
+                    } else {
                         host.state.close(id);
                     }
                     host.publish()?

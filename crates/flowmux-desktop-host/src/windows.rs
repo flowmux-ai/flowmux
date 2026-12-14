@@ -269,6 +269,12 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
             writer: Box::new(writer),
             wait: Box::new(move || {
                 WaitForSingleObject(child.as_raw_handle(), INFINITE);
+                let mut code = 0u32;
+                let read = GetExitCodeProcess(child.as_raw_handle(), &mut code) != 0;
+                Exit {
+                    code: read.then_some(code as i32),
+                    signal: None,
+                }
             }),
         })
     }

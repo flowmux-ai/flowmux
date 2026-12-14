@@ -146,7 +146,11 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
             pid: pid as i32,
         },
         wait: Box::new(move || {
-            let _ = child.wait();
+            use std::os::unix::process::ExitStatusExt;
+            child.wait().map_or(Exit::default(), |s| Exit {
+                code: s.code(),
+                signal: s.signal(),
+            })
         }),
     })
 }
