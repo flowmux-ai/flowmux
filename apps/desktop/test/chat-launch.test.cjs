@@ -54,7 +54,7 @@ test('Access chosen before a chat starts reaches the agent as GTK sets it', () =
   )
   assert.ok(!argumentsFor('claude', null).includes('--permission-mode'))
   assert.throws(() => argumentsFor('claude', null, { access: 'full-access' }), /Invalid access/)
-  assert.throws(() => argumentsFor('gemini', null, { access: 'default' }), /Invalid access/)
+  assert.throws(() => argumentsFor('gemini', null, { access: '-rf; x' }), /Invalid access/)
   assert.deepEqual(accessPolicy({}, '/w'), {})
   assert.deepEqual(accessPolicy({ access: 'full-access' }, '/w'), {
     sandboxPolicy: { type: 'dangerFullAccess' },
