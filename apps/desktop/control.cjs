@@ -18,8 +18,9 @@ function parentOf(node, id) {
 // its OpenSSH client, so the state is derived from the workspace's SSH tabs:
 // any tab that printed the login marker is "connected", any other live tab is
 // "connecting", and no live tab is "disconnected". A legacy destination-only
-// tab has no marker and reports "connected" while it runs. "generation" and
-// "error" have no desktop equivalent and stay 0 and null.
+// tab has no marker and reports "connected" while it runs. A state the host
+// reported through `sshState` replaces the derived one. "generation" counts
+// connect and disconnect requests and reported new logins.
 async function sshStatus(w, layout, ports, s, state) {
   const tabs = leaves(w.root)
     .flatMap((p) => p.content.surfaces)
@@ -31,13 +32,14 @@ async function sshStatus(w, layout, ports, s, state) {
     workspace: w.id,
     state:
       state ??
+      s.reported?.state ??
       (live.some(ready)
         ? 'connected'
         : live.length || Date.now() < s.connecting
           ? 'connecting'
           : 'disconnected'),
-    generation: 0,
-    error: null,
+    generation: s.generation ?? 0,
+    error: s.reported?.error ?? null,
     tabs: Object.fromEntries(
       tabs.map((t) => [t.id, !layout.pids?.[t.id] ? 'exited' : ready(t) ? 'running' : 'starting']),
     ),
@@ -103,11 +105,15 @@ async function sshAnswer(r, layout, send, ssh) {
       if (tabs.some((t) => layout.pids?.[t.id]) || Date.now() < s.connecting)
         throw Error('Disconnect before reconnecting')
       s.connecting = Date.now() + 10000
+      s.generation = (s.generation ?? 0) + 1
+      delete s.reported
       if (!tabs.length) send({ op: 'new', pane: w.focus })
       else for (const t of tabs) send({ op: 'reconnectSsh', id: t.id })
       return sshStatus(w, layout, ports, s, 'connecting')
     case 'disconnect':
       delete s.connecting
+      delete s.reported
+      s.generation = (s.generation ?? 0) + 1
       send({ op: 'disconnectSsh', workspace: w.id })
       return sshStatus(w, { ...layout, pids: {}, ssh_ready: [] }, ports, s)
     case 'forward_add': {
@@ -324,9 +330,10 @@ function answer(
       return chat(q.request)
     case 'ssh':
       if (typeof q.request?.op !== 'string' || !ssh) return fail()
-      // GTK reports every SSH failure as an internal error.
+      // GTK reports every SSH failure as an internal error. A status reply
+      // carries its own "error" text, so only a coded error is a failure.
       return sshAnswer(q.request, layout, send, ssh).then(
-        (value) => (value?.error ? value : { ssh: { value } }),
+        (value) => (value?.error?.code ? value : { ssh: { value } }),
         (e) => ({ error: { code: 'internal', message: e.message } }),
       )
     default:
@@ -538,6 +545,20 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts) 
       ),
     complete,
     confirmClose,
+    // The host's SSH reports: `sshState(workspace, { state: 'failed', error })`
+    // when the workspace's login fails or stops answering, and
+    // `sshState(workspace, null)` when a new login starts, including one the
+    // side panel started. A reported state is replied until then.
+    sshState(workspace, report) {
+      const s = ssh.states.get(workspace) ?? {}
+      ssh.states.set(workspace, s)
+      delete s.connecting
+      if (report) s.reported = { state: report.state, error: report.error ?? null }
+      else {
+        delete s.reported
+        s.generation = (s.generation ?? 0) + 1
+      }
+    },
     close() {
       for (const created of pending.keys()) complete({ created, failure: 'Application closed' })
       server.close(() => {
