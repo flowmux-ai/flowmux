@@ -42,48 +42,70 @@ function windowsHooks(doc, agent, cli) {
   }
   return doc
 }
-async function install(agent, dir, home, env, cli) {
-  const name = agent === 'codex' ? 'hooks.json' : 'settings.json'
-  const file = path.join(dir, name)
-  const stat = await fs.lstat(file).catch((e) => {
-    if (e.code !== 'ENOENT') throw e
-  })
-  if (stat && (!stat.isFile() || stat.size > 2 * 1024 * 1024))
-    throw Error('Invalid or linked hook settings')
-  const original = stat ? await fs.readFile(file, 'utf8') : '{}'
-  const doc = JSON.parse(original.replace(/^\uFEFF/, ''))
-  if (!doc || Array.isArray(doc) || typeof doc !== 'object') throw Error('Invalid hook settings')
-  if (doc.disableAllHooks === true || doc.hooksConfig?.enabled === false)
+// `files` lists user-edited settings below `dir` that setup may rewrite. Each
+// existing one is backed up first; backups of unchanged files are removed.
+// For Claude, Codex and Gemini the first file is the JSON lifecycle table.
+async function install(agent, dir, home, env, cli, files) {
+  const saved = []
+  for (const name of files) {
+    const file = path.join(dir, name)
+    const stat = await fs.lstat(file).catch((e) => {
+      if (e.code !== 'ENOENT') throw e
+    })
+    if (stat && (!stat.isFile() || stat.size > 2 * 1024 * 1024))
+      throw Error('Invalid or linked hook settings')
+    saved.push({ file, original: stat ? await fs.readFile(file, 'utf8') : undefined })
+  }
+  const table = ['claude', 'codex', 'gemini'].includes(agent) ? saved[0] : null
+  const doc = table && JSON.parse((table.original ?? '{}').replace(/^\uFEFF/, ''))
+  if (table && (!doc || Array.isArray(doc) || typeof doc !== 'object'))
+    throw Error('Invalid hook settings')
+  if (doc?.disableAllHooks === true || doc?.hooksConfig?.enabled === false)
     throw Error('Hooks are disabled')
   const { codexHooksDisabled, config } = require('./team-check.cjs')
   if (agent === 'codex' && codexHooksDisabled(await config(dir)))
     throw Error('Codex user hooks are explicitly disabled in config.toml')
   if (!(await fs.stat(cli)).isFile()) throw Error('Build the Flowmux CLI first')
-  const backup = stat ? file + '.flowmux-backup-' + randomUUID() : null
-  if (backup) await fs.writeFile(backup, original, { flag: 'wx', mode: 0o600 })
+  for (const entry of saved)
+    if (entry.original !== undefined) {
+      entry.backup = entry.file + '.flowmux-backup-' + randomUUID()
+      await fs.writeFile(entry.backup, entry.original, { flag: 'wx', mode: 0o600 })
+    }
+  let output = ''
   if (win) {
+    const { file, original } = table
     const updated = windowsHooks(doc, agent, cli)
     const tmp = file + '.' + randomUUID()
     await fs.writeFile(tmp, JSON.stringify(updated, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
     try {
-      if (stat && (await fs.readFile(file, 'utf8')) !== original)
+      if (original !== undefined && (await fs.readFile(file, 'utf8')) !== original)
         throw Error('Hook settings changed')
-      if (stat) await fs.rename(tmp, file)
+      if (original !== undefined) await fs.rename(tmp, file)
       else await fs.copyFile(tmp, file, fs.constants.COPYFILE_EXCL)
     } finally {
       await fs.rm(tmp, { force: true })
     }
   } else {
     // Use the same trust-preserving updater as GTK.
-    await require('node:util').promisify(execFile)(cli, ['hooks', 'setup', '--agent', agent], {
-      cwd: home,
-      env: { ...env, HOME: home },
-      windowsHide: true,
-      timeout: 10000,
-      maxBuffer: 65536,
-    })
+    const run = require('node:util').promisify(execFile)
+    output = (
+      await run(cli, ['hooks', 'setup', '--agent', agent], {
+        cwd: home,
+        env: { ...env, HOME: home },
+        windowsHide: true,
+        timeout: 10000,
+        maxBuffer: 65536,
+      })
+    ).stdout
   }
-  return backup
+  const backups = []
+  for (const { file, original, backup } of saved) {
+    if (!backup) continue
+    if ((await fs.readFile(file, 'utf8').catch(() => null)) === original) await fs.rm(backup)
+    else backups.push(backup)
+  }
+  // The CLI skips a provider whose home or command is missing, as in GTK.
+  return { backups, skipped: /^\S+\s+skipped\b/m.test(output) }
 }
 function trust(hooks) {
   if (!Array.isArray(hooks)) throw Error('Codex did not report hooks')
