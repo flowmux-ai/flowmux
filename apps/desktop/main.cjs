@@ -3,6 +3,7 @@ const {
   app,
   BrowserWindow,
   Menu,
+  dialog,
   ipcMain,
   clipboard,
   shell,
@@ -1001,8 +1002,26 @@ app.whenReady().then(async () => {
     try {
       settings.finish(win)
       if (settings.options.auto_resume_agent_sessions !== false) host?.send({ op: 'saveAgents' })
-    } catch (e) {
-      console.error('Could not save profile', e.message)
+    } catch (err) {
+      console.error('Could not save profile', err.message)
+      // GTK keeps the window open when its session cannot be saved.
+      if (
+        !test &&
+        dialog.showMessageBoxSync(win, {
+          type: 'error',
+          message: 'Could not save session',
+          detail:
+            'Workspace and layout changes since the last successful save will be lost if this window closes now. Resolve the save error and close it again to retry.\n\n' +
+            err.message,
+          buttons: ['Keep open', 'Close without saving'],
+          defaultId: 0,
+          cancelId: 0,
+        }) === 0
+      ) {
+        e.preventDefault()
+        quitting = false
+        return
+      }
     }
     if (host) stopping = host.close()
   })
