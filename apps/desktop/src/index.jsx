@@ -877,7 +877,9 @@ function App({
   }
   const closeTab = (node, t) => {
     const last = node.content.surfaces.length === 1
-    const chat = t.kind.type === 'chat'
+    // GTK asks about a chat's agent only while one runs it (ChatPane::runs).
+    const c = t.kind.type === 'chat' && thread(t.id)
+    const chat = !!c && (c.status === 'working' || !!c.sessionId)
     const canKeep = chat || t.kind.type === 'terminal'
     if (last && panes.length === 1) return closeWorkspace(w)
     if (t.kind.type === 'editor') return protectTabs([t], () => send({ op: 'close', id: t.id }))()
