@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Tool } from './icons'
 import { AgentLabel, statusText } from './agents'
 import { thread } from './surfaces'
@@ -280,45 +280,39 @@ function AgentChoice({ chat, cli, close, toast, workspace }) {
     </div>
   )
 }
-// Add Chat, as new_chat.rs: detected agents and a checked working directory.
-function ChatPicker({ open, close, cwd }) {
+// The fields a catalog offers, keeping earlier choices where they still apply,
+// as GTK's ChatSetupOptions::new does with the previous fields.
+function setupFields(catalog, prior) {
+  const models = catalog.models || []
+  const keep = (list, id) => (list.some((c) => (c.id ?? c) === id) ? id : null)
+  const model = keep(models, prior?.model) ?? (models.find((m) => m.default) || models[0])?.id ?? ''
+  const own = models.find((m) => m.id === model)?.efforts
+  const efforts = own?.length ? own : catalog.efforts || []
+  const choices = catalog.access?.choices || []
+  const access = keep(choices, prior?.access) ?? catalog.access?.current ?? choices[0]?.id ?? ''
+  return {
+    catalog,
+    model,
+    effort: (prior?.model === model && keep(efforts, prior?.effort)) || '',
+    access,
+    allowed: !!prior?.allowed && prior.access === access,
+  }
+}
+const sameChoices = (a, b) =>
+  JSON.stringify([a.models, a.efforts, a.access]) ===
+  JSON.stringify([b.models, b.efforts, b.access])
+// Add Chat, as new_chat.rs: detected agents, a checked working directory and
+// the agent's own models, reasoning levels and access modes.
+function ChatPicker({ open, close, cwd, fail }) {
   const [agents, setAgents] = useState(null)
   const [name, setName] = useState('')
   const [path, setPath] = useState(cwd || '')
   const [directory, setDirectory] = useState(undefined)
-  // undefined while the agent reports its models, as GTK's read_catalog.
-  const [catalog, setCatalog] = useState(undefined)
-  const [model, setModel] = useState('')
-  const [effort, setEffort] = useState('')
-  const [access, setAccess] = useState('')
-  const [allowed, setAllowed] = useState(false)
-  const accesses = catalog?.access?.choices || []
-  const chosen = accesses.find((c) => c.id === access)
-  const confirm = !!chosen?.elevated
-  const models = catalog?.models || []
-  const own = models.find((m) => m.id === model)?.efforts
-  const efforts = own?.length ? own : catalog?.efforts || []
-  useEffect(() => setAllowed(false), [access])
-  // A model with its own levels needs an explicit choice, as in GTK.
-  useEffect(() => setEffort(''), [model])
-  useEffect(() => {
-    if (!name || !directory) return
-    let live = true
-    setCatalog(undefined)
-    window.flowmux
-      .service({ op: 'chatCatalog', provider: name, cwd: directory })
-      .then((result) => {
-        if (!live) return
-        setCatalog(result)
-        const list = result.models || []
-        setModel((list.find((m) => m.default) || list[0])?.id || '')
-        setAccess(result.access?.current || result.access?.choices[0]?.id || '')
-      })
-      .catch((e) => live && setCatalog({ models: [], error: e.message }))
-    return () => {
-      live = false
-    }
-  }, [name, directory])
+  const [fields, setFields] = useState(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const opened = useRef(Date.now()).current
   useEffect(() => {
     let live = true
     window.flowmux
@@ -326,8 +320,16 @@ function ChatPicker({ open, close, cwd }) {
       .then((labels) => {
         if (!live) return
         const found = chatAgents.filter(([, label]) => labels.includes(label))
+        // GTK closes the dialog and explains when no agent can chat.
+        if (!found.length) {
+          close()
+          return fail(
+            'No chat agents available',
+            'Install or update a supported agent CLI on this machine to start a chat.',
+          )
+        }
         setAgents(found)
-        setName((old) => old || found[0]?.[0] || '')
+        setName((old) => old || found[0][0])
       })
       .catch(() => live && setAgents([]))
     return () => {
@@ -350,6 +352,48 @@ function ChatPicker({ open, close, cwd }) {
       clearTimeout(timer)
     }
   }, [path])
+  useEffect(() => {
+    setFields(null)
+    setError('')
+    if (!name || !directory) return
+    let live = true
+    const request = { op: 'chatCatalog', provider: name, cwd: directory }
+    setLoading(true)
+    // A catalog read earlier for this folder shows at once; the agent is asked again.
+    window.flowmux.service({ ...request, cached: true }).then((cached) => {
+      if (live && cached) {
+        setFields((old) => old || setupFields(cached))
+        setLoading(false)
+      }
+    })
+    window.flowmux
+      .service(request)
+      .then((catalog) => {
+        if (!live) return
+        setFields((old) =>
+          old && sameChoices(old.catalog, catalog) ? old : setupFields(catalog, old),
+        )
+        // Then read the other agents for this folder, as GTK warms them.
+        window.flowmux.service({
+          op: 'warmChatCatalogs',
+          cwd: directory,
+          providers: (agents || []).map(([key]) => key).filter((key) => key !== name),
+          since: opened,
+        })
+      })
+      .catch((e) => live && setError(e.message || 'The agent connection ended during setup.'))
+      .finally(() => live && setLoading(false))
+    return () => {
+      live = false
+    }
+  }, [name, directory, attempt])
+  const set = (change) => setFields((old) => ({ ...old, ...change }))
+  const catalog = fields?.catalog
+  const models = catalog?.models || []
+  const own = models.find((m) => m.id === fields?.model)?.efforts
+  const efforts = own?.length ? own : catalog?.efforts || []
+  const accesses = catalog?.access?.choices || []
+  const chosen = accesses.find((c) => c.id === fields?.access)
   const status =
     agents === null
       ? 'Finding chat agents…'
@@ -359,68 +403,80 @@ function ChatPicker({ open, close, cwd }) {
           ? 'Checking working directory…'
           : directory === null
             ? 'Choose an existing working directory.'
-            : catalog === undefined
-              ? 'Loading agent settings…'
-              : catalog.error ||
-                (!models.length && !accesses.length
-                  ? 'This agent uses its configured defaults.'
-                  : '')
+            : fields
+              ? !models.length && !efforts.length && !accesses.length
+                ? 'This agent uses its configured defaults.'
+                : ''
+              : error || 'Loading agent settings…'
+  const spinning = agents === null || directory === undefined || (!!directory && !fields && !error)
   const ready =
     !!name &&
     !!directory &&
-    catalog !== undefined &&
-    (!efforts.length || !!effort) &&
-    (!confirm || allowed)
+    !!fields &&
+    (!efforts.length || !!fields.effort) &&
+    (!chosen?.elevated || fields.allowed)
   // The agent's own default model is its configured one; leave it unset.
-  const picked = models.find((m) => m.id === model)?.default ? '' : model
+  const model = models.find((m) => m.id === fields?.model)?.default ? '' : fields?.model
   return (
     <form
+      className="chat-setup"
       onSubmit={(e) => {
         e.preventDefault()
         if (!ready) return
         close()
-        open(name, directory, { model: picked, effort, access })
+        open(name, directory, { model, effort: fields.effort, access: fields.access })
       }}
     >
-      <div className="row picker">
-        <label htmlFor="provider">Agent</label>
+      {status && (
+        <div className="chat-feedback" role="status">
+          {spinning && <span className="chat-spinner" aria-hidden="true" />}
+          <span>{status}</span>
+        </div>
+      )}
+      {!!agents?.length && (
         <select
           id="provider"
+          aria-label="AI agent"
           value={name}
-          disabled={!agents?.length}
           onChange={(e) => setName(e.target.value)}
         >
-          {(agents || []).map(([key, label]) => (
+          {agents.map(([key, label]) => (
             <option key={key} value={key}>
               {label}
             </option>
           ))}
         </select>
-      </div>
-      <div className="row picker">
-        <input
-          aria-label="Working directory"
-          placeholder="Working directory"
-          value={path}
-          onChange={(e) => setPath(e.target.value)}
-        />
-      </div>
-      {models.length > 0 && (
-        <div className="row picker">
+      )}
+      <input
+        aria-label="Working directory"
+        placeholder="Working directory"
+        value={path}
+        onChange={(e) => setPath(e.target.value)}
+      />
+      {fields && models.length > 0 && (
+        <>
           <label htmlFor="chat-model">Model</label>
-          <select id="chat-model" value={model} onChange={(e) => setModel(e.target.value)}>
+          <select
+            id="chat-model"
+            value={fields.model}
+            onChange={(e) => set({ model: e.target.value, effort: '' })}
+          >
             {models.map((m) => (
               <option key={m.id} value={m.id} title={m.description}>
                 {m.label}
               </option>
             ))}
           </select>
-        </div>
+        </>
       )}
-      {efforts.length > 0 && (
-        <div className="row picker">
+      {fields && efforts.length > 0 && (
+        <>
           <label htmlFor="chat-effort">Reasoning effort</label>
-          <select id="chat-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
+          <select
+            id="chat-effort"
+            value={fields.effort}
+            onChange={(e) => set({ effort: e.target.value })}
+          >
             <option value="" disabled>
               Choose reasoning effort
             </option>
@@ -430,28 +486,40 @@ function ChatPicker({ open, close, cwd }) {
               </option>
             ))}
           </select>
-        </div>
+        </>
       )}
-      {accesses.length > 0 && catalog !== undefined && (
-        <div className="row picker">
+      {fields && accesses.length > 0 && (
+        <>
           <label htmlFor="chat-access">Access</label>
-          <select id="chat-access" value={access} onChange={(e) => setAccess(e.target.value)}>
+          <select
+            id="chat-access"
+            value={fields.access}
+            onChange={(e) => set({ access: e.target.value, allowed: false })}
+          >
             {accesses.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.label}
               </option>
             ))}
           </select>
-        </div>
+          {chosen?.description && <p className="chat-access-detail">{chosen.description}</p>}
+          {chosen?.elevated && (
+            <label className="chat-confirm">
+              <input
+                type="checkbox"
+                checked={fields.allowed}
+                onChange={(e) => set({ allowed: e.target.checked })}
+              />
+              Allow this access for this chat
+            </label>
+          )}
+        </>
       )}
-      {chosen?.description && <p className="picker-status">{chosen.description}</p>}
-      {confirm && (
-        <label className="row picker">
-          <input type="checkbox" checked={allowed} onChange={(e) => setAllowed(e.target.checked)} />
-          Allow this access for this chat
-        </label>
+      {error && !loading && (
+        <button type="button" className="chat-retry" onClick={() => setAttempt((n) => n + 1)}>
+          Retry loading settings
+        </button>
       )}
-      {status && <p className="picker-status">{status}</p>}
       <div className="actions">
         <button type="button" onClick={close}>
           Cancel
@@ -463,7 +531,7 @@ function ChatPicker({ open, close, cwd }) {
     </form>
   )
 }
-export function AgentPicker({ mode, open, openChat, cwd, close, toast, workspace, retitle }) {
+export function AgentPicker({ mode, open, openChat, cwd, close, toast, fail, workspace, retitle }) {
   const [step, setStep] = useState(mode)
   const [name, setName] = useState('codex')
   if (step === 'ask')
@@ -476,7 +544,8 @@ export function AgentPicker({ mode, open, openChat, cwd, close, toast, workspace
         workspace={workspace}
       />
     )
-  if (step === 'chat') return <ChatPicker open={openChat || open} close={close} cwd={cwd} />
+  if (step === 'chat')
+    return <ChatPicker open={openChat || open} close={close} cwd={cwd} fail={fail} />
   return (
     <form
       onSubmit={(e) => {

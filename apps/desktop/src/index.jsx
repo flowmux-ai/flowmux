@@ -1389,6 +1389,9 @@ function App({
                 popup.chatTitle && (() => setPopup((o) => o && { ...o, title: o.chatTitle }))
               }
               toast={ui.toast}
+              fail={(title, body) =>
+                setPopup({ kind: 'alert', title, body, alert: true, accept: () => {} })
+              }
               close={() => setPopup(null)}
             />
           ) : popup.kind === 'feature' ? (

@@ -144,7 +144,7 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   assert.equal(await js("document.querySelector('dialog button.ok').textContent"), 'Start Chat')
   assert.deepEqual(
     await js("Array.from(document.querySelectorAll('dialog label[for]'), l=>l.textContent)"),
-    ['Agent', 'Model', 'Reasoning effort', 'Access'],
+    ['Model', 'Reasoning effort', 'Access'],
   )
   assert.deepEqual(
     await js("Array.from(document.querySelectorAll('dialog #chat-model option'), o=>o.textContent)"),
