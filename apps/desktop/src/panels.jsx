@@ -244,8 +244,143 @@ export function Panel({ name, ui, tab }) {
     </section>
   )
 }
-export function AgentPicker({ mode, open, close }) {
+// GTK lists detected chat agents in this order (chat_runtime.rs).
+const chatAgents = [
+  ['codex', 'Codex'],
+  ['claude', 'Claude'],
+  ['opencode', 'OpenCode'],
+  ['gemini', 'Gemini'],
+  ['agy', 'Antigravity'],
+]
+// New Agent asks first whether to chat or run the CLI (new_agent.rs).
+function AgentChoice({ chat, cli, close, toast }) {
+  return (
+    <div>
+      <p>Work with the agent in a chat, or run its CLI in a terminal tab.</p>
+      <div className="actions">
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        <button type="button" onClick={cli}>
+          Terminal (CLI)
+        </button>
+        <button
+          className="ok"
+          type="button"
+          autoFocus
+          onClick={() => (chat ? chat() : (close(), toast('Select a local pane to add a chat.')))}
+        >
+          Chat
+        </button>
+      </div>
+    </div>
+  )
+}
+// Add Chat, as new_chat.rs: detected agents and a checked working directory.
+function ChatPicker({ open, close, cwd }) {
+  const [agents, setAgents] = useState(null)
+  const [name, setName] = useState('')
+  const [path, setPath] = useState(cwd || '')
+  const [directory, setDirectory] = useState(undefined)
+  useEffect(() => {
+    let live = true
+    window.flowmux
+      .service({ op: 'chatAgents' })
+      .then((labels) => {
+        if (!live) return
+        const found = chatAgents.filter(([, label]) => labels.includes(label))
+        setAgents(found)
+        setName((old) => old || found[0]?.[0] || '')
+      })
+      .catch(() => live && setAgents([]))
+    return () => {
+      live = false
+    }
+  }, [])
+  useEffect(() => {
+    let live = true
+    setDirectory(undefined)
+    const timer = setTimeout(
+      () =>
+        window.flowmux
+          .service({ op: 'chatDirectory', path, initial: cwd })
+          .then((dir) => live && setDirectory(dir))
+          .catch(() => live && setDirectory(null)),
+      300,
+    )
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [path])
+  const status =
+    agents === null
+      ? 'Finding chat agents…'
+      : !agents.length
+        ? 'No chat agents available'
+        : directory === undefined
+          ? 'Checking working directory…'
+          : directory === null
+            ? 'Choose an existing working directory.'
+            : ''
+  const ready = !!name && !!directory
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!ready) return
+        close()
+        open(name, directory)
+      }}
+    >
+      <div className="row picker">
+        <label htmlFor="provider">Agent</label>
+        <select
+          id="provider"
+          value={name}
+          disabled={!agents?.length}
+          onChange={(e) => setName(e.target.value)}
+        >
+          {(agents || []).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="row picker">
+        <input
+          aria-label="Working directory"
+          placeholder="Working directory"
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+        />
+      </div>
+      {status && <p className="picker-status">{status}</p>}
+      <div className="actions">
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        <button className="ok" type="submit" disabled={!ready}>
+          Start Chat
+        </button>
+      </div>
+    </form>
+  )
+}
+export function AgentPicker({ mode, open, openChat, cwd, close, toast }) {
+  const [step, setStep] = useState(mode)
   const [name, setName] = useState('codex')
+  if (step === 'ask')
+    return (
+      <AgentChoice
+        chat={openChat && (() => setStep('chat'))}
+        cli={() => setStep('cli')}
+        close={close}
+        toast={toast}
+      />
+    )
+  if (step === 'chat') return <ChatPicker open={openChat || open} close={close} cwd={cwd} />
   return (
     <form
       onSubmit={(e) => {
@@ -257,10 +392,7 @@ export function AgentPicker({ mode, open, close }) {
       <div className="row picker">
         <label htmlFor="provider">Agent</label>
         <select id="provider" value={name} onChange={(e) => setName(e.target.value)}>
-          {(mode === 'chat'
-            ? ['codex', 'claude', 'gemini', 'opencode', 'agy']
-            : ['codex', 'claude', 'gemini', 'opencode']
-          ).map((provider) => (
+          {['codex', 'claude', 'gemini', 'opencode'].map((provider) => (
             <option key={provider} value={provider}>
               {provider}
             </option>
