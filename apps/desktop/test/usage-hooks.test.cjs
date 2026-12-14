@@ -98,6 +98,37 @@ test('registration does not imply trust and Windows setup preserves other comman
   assert.match(trust(rows), /Review/)
   assert.throws(() => windowsHooks({ disableAllHooks: true }, 'claude', 'x'))
 })
+test('Windows setup refreshes a moved CLI path in place and keeps neighbouring handlers', () => {
+  const old = '"C:/Old/flowmuxctl.exe" hooks codex stop'
+  const user = { type: 'command', command: 'ordinary' }
+  const doc = {
+    hooks: {
+      Stop: [
+        { matcher: '', hooks: [user, { type: 'command', command: old, timeout: 1 }] },
+        { matcher: '', hooks: [{ type: 'command', command: old, timeout: 5 }] },
+      ],
+      SessionEnd: [{ hooks: [{ type: 'command', command: old.replace('stop', 'session-end') }] }],
+    },
+  }
+  windowsHooks(doc, 'codex', 'C:\\New\\flowmuxctl.exe')
+  const fresh = '"C:/New/flowmuxctl.exe" hooks codex '
+  assert.deepEqual(doc.hooks.Stop, [
+    { matcher: '', hooks: [user, { type: 'command', command: fresh + 'stop', timeout: 5 }] },
+  ])
+  assert.deepEqual(doc.hooks.SessionEnd, [
+    { matcher: '', hooks: [{ type: 'command', command: fresh + 'session-end', timeout: 3 }] },
+  ])
+})
+test('setup refuses Codex hooks disabled in config.toml before writing a backup', async (t) => {
+  const home = dir(t)
+  const codexHome = path.join(home, '.codex')
+  fs.mkdirSync(codexHome)
+  fs.writeFileSync(path.join(codexHome, 'hooks.json'), '{}')
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'allow_managed_hooks_only = true\n')
+  const tool = manager(home, { HOME: home, CODEX_HOME: codexHome })
+  await assert.rejects(tool.setupHooks('Codex'), /disabled in config\.toml/)
+  assert.deepEqual(fs.readdirSync(codexHome).sort(), ['config.toml', 'hooks.json'])
+})
 test('setup updates only the selected provider in an isolated home and leaves a backup', async (t) => {
   const home = dir(t)
   const env = {
