@@ -296,6 +296,20 @@ test('SSH requests reply in GTK shapes from the SSH tabs of the workspace', asyn
       .error.message,
     'Command contains a NUL byte',
   )
+  // A mistyped field is refused here, never forwarded to the host.
+  for (const config of [
+    { target: { host: 'x', port: '22' } },
+    { target: { host: 'x', port: 0 } },
+    { target: { host: 'x', port: 65536 } },
+    { target: { host: 'x', port: 22.5 } },
+    { target: { host: 'x', identity_file: 1 } },
+    { target: { host: 'x', config_file: {} } },
+    { target: { host: 'x' }, cwd: ['/srv'] },
+  ])
+    assert.deepEqual(await call({ op: 'create', request_id, config }), {
+      error: { code: 'invalid_argument', message: 'Invalid SSH workspace request' },
+    })
+  assert.equal(created.length, 1)
 })
 test(
   'Real CLI creates an SSH workspace, once per request ID, and follows its tab',
