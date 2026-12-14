@@ -263,6 +263,25 @@ function acp(child, provider) {
       once,
     })
   }
+  // The agent's own mode and option changes, as GTK's frame. Keep them for
+  // choose() and the permission check, and report the menus they change.
+  function track(u) {
+    if (u?.sessionUpdate === 'config_option_update' && Array.isArray(u.configOptions))
+      options = u.configOptions
+    else if (u?.sessionUpdate === 'current_mode_update' && str(u.currentModeId)) {
+      const mode = options.find((o) => o?.category === 'mode')
+      if (mode) mode.currentValue = u.currentModeId
+      if (legacy.modes) legacy.modes.currentModeId = u.currentModeId
+    } else return
+    const catalog = require('./chat-catalog.cjs').acpCatalog(
+      { configOptions: options, ...legacy },
+      provider,
+    )
+    // Antigravity's Full Access is its launch flag, which a mode change keeps.
+    if (provider === 'agy' && current?.context.settings.access === 'full-access')
+      catalog.access.current = 'full-access'
+    return catalog
+  }
   function update(u) {
     const { emit } = current
     switch (u?.sessionUpdate) {
@@ -337,8 +356,10 @@ function acp(child, provider) {
     )
       return permission(id, params)
     if (id != null) return send({ id, error: { code: -32601, message: 'Unsupported request' } })
-    if (method === 'session/update' && current && ours && !current.loading && !current.stopping)
-      update(params.update)
+    if (method !== 'session/update' || !ours) return
+    const catalog = track(params.update)
+    if (current && !current.loading && !current.stopping)
+      catalog ? current.emit({ catalog }) : update(params.update)
   }
   return {
     start,
