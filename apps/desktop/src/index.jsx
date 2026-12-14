@@ -1431,6 +1431,7 @@ function App({
       </main>
       {overview && (
         <Overview
+          document={document}
           spaces={spaces}
           current={layout.current}
           select={select}
@@ -1526,7 +1527,8 @@ function Miniature({ node }) {
     </div>
   )
 }
-function Overview({ spaces, current, select, close, exit }) {
+// A detached window renders the overview into its own document.
+function Overview({ document, spaces, current, select, close, exit }) {
   const grid = React.useRef(null)
   const before = React.useRef(document.activeElement)
   useLayoutEffect(() => {
@@ -1542,7 +1544,9 @@ function Overview({ spaces, current, select, close, exit }) {
   }, [spaces.length])
   const move = (e) => {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
-    const columns = getComputedStyle(grid.current).gridTemplateColumns.split(' ').length
+    const columns = document.defaultView
+      .getComputedStyle(grid.current)
+      .gridTemplateColumns.split(' ').length
     const delta = step ?? { ArrowUp: -columns, ArrowDown: columns }[e.key]
     if (!delta) return
     const cards = [...grid.current.querySelectorAll('.card > button:first-child')]
