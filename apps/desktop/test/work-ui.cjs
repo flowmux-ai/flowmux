@@ -112,6 +112,15 @@ module.exports = async ({ js, wait, click, count, capture }) => {
   assert.match(history, /README.md updated/)
   assert.doesNotMatch(history, /PowerShell|Getting started|Flowmux project|<script>|npm run watch/)
   const sessions = JSON.parse(fs.readFileSync(path.join(root, 'sessions.json'), 'utf8'))
+  // Each chat keeps its last turn's settings for the next launch, as GTK's
+  // save_settings does, and never the access confirmation.
+  for (const sessionId of Object.keys(JSON.parse(history)))
+    assert.deepEqual(Object.keys(sessions[sessionId].settings).sort(), [
+      'access',
+      'effort',
+      'model',
+      'speed',
+    ])
   const write = (dir, name, records) => {
     fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(

@@ -349,6 +349,9 @@ app.whenReady().then(async () => {
     }
   }
   const observedHooks = new Set()
+  // Each chat's last non-plan turn settings, saved with its session for the
+  // next launch as GTK's save_settings does. A confirmation is never saved.
+  const turnSettings = new Map()
   function post(event) {
     if (event.presence && event.sessionId && event.process) observedHooks.add(event.name)
     if (event.created) return ctl.complete(event)
@@ -370,6 +373,7 @@ app.whenReady().then(async () => {
               sessionId: event.sessionId,
               pendingFork: false,
               updated: Date.now(),
+              ...(turnSettings.has(t.id) ? { settings: turnSettings.get(t.id) } : {}),
             },
             event.turn && { ...event.turn, stats: event.stats },
           )
@@ -924,6 +928,15 @@ app.whenReady().then(async () => {
         forkAt: session?.pendingFork ? session.forkAt : undefined,
         ...input,
       })
+      if (q.plan !== true) {
+        const text = (v) => (typeof v === 'string' ? v : '')
+        turnSettings.set(q.id, {
+          model: text(q.model),
+          effort: text(q.effort),
+          speed: text(q.speed),
+          access: text(q.access),
+        })
+      }
       return
     }
     if (q.op === 'stopChat') return chat.stop(q.id)
