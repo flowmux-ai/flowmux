@@ -183,17 +183,7 @@ fn key(input: &str) -> &str {
 fn request(action: Action) -> Result<Value> {
     use Action::*;
     let q = match action {
-        Hooks {
-            agent,
-            event,
-            surface,
-            pane,
-        } => cli_hooks::request(
-            &agent,
-            &event,
-            surface.context("Missing hook surface")?,
-            pane,
-        )?,
+        Hooks { .. } => unreachable!("hooks send their own requests"),
         Ping => json!({"verb":"ping"}),
         Tree | Agents => json!({"verb":"workspace_tree"}),
         ReadScreen { pane } => json!({"verb":"pane_read_screen","pane":key(&pane)}),
@@ -381,15 +371,38 @@ fn main() -> Result<()> {
         },
         _ => None,
     };
+    let mut notify = None;
     let mut result = match recorded {
         Some(value) => json!({"browser_result":{"value":value.to_string()}}),
-        None => match cli_batch::try_run(&args.command)? {
-            Some(batch) => json!({"browser_result":{"value":batch.to_string()}}),
-            None => exchange(request(args.command)?)?,
+        None => match (cli_batch::try_run(&args.command)?, args.command) {
+            (Some(batch), _) => json!({"browser_result":{"value":batch.to_string()}}),
+            (
+                None,
+                Action::Hooks {
+                    agent,
+                    event,
+                    surface,
+                    pane,
+                },
+            ) => {
+                let requests = cli_hooks::request(
+                    &agent,
+                    &event,
+                    surface.context("Missing hook surface")?,
+                    pane,
+                )?;
+                notify = requests.notify;
+                exchange(packet(requests.hook)?)?
+            }
+            (None, command) => exchange(request(command)?)?,
         },
     };
     if let Some(error) = result["error"]["message"].as_str() {
         anyhow::bail!("{error}")
+    }
+    // As the native CLI, notify best-effort once the desktop accepted the hook.
+    if let Some(notify) = notify {
+        let _ = packet(notify).and_then(exchange);
     }
     if hook && !args.json {
         return Ok(());

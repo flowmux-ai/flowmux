@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Accept the hook syntax used by the native CLI. Discard notification bodies,
-//! prompt text, tool output and unrecognized metadata while streaming stdin.
+//! Accept the hook syntax used by the native CLI. Keep only a shortened agent
+//! message for the native CLI's notifications. Discard prompt text, tool
+//! output and unrecognized metadata while streaming stdin.
 use super::*;
 use serde::Deserialize;
 
@@ -23,10 +24,24 @@ struct Input {
     tool_name: Option<String>,
     notification_type: Option<String>,
     error: Option<String>,
+    message: Option<String>,
+    last_assistant_message: Option<String>,
+    permission_mode: Option<String>,
     cwd: Option<PathBuf>,
 }
 
-pub fn request(agent: &str, action: &str, surface: String, pane: Option<String>) -> Result<Value> {
+/// The lifecycle or ping packet, then the native CLI's notification for it.
+pub struct Requests {
+    pub hook: Value,
+    pub notify: Option<Value>,
+}
+
+pub fn request(
+    agent: &str,
+    action: &str,
+    surface: String,
+    pane: Option<String>,
+) -> Result<Requests> {
     #[cfg(unix)]
     use flowmux_ipc::agent_host::hook_sequence_ns;
     #[cfg(windows)]
@@ -40,15 +55,101 @@ pub fn request(agent: &str, action: &str, surface: String, pane: Option<String>)
             .to_string(),
     };
     let input: Input = serde_json::from_reader(std::io::stdin().lock())?;
+    let notify = notice(agent, action, &input).map(|(title, body, level)| {
+        json!({"verb":"notify","pane":pane,"surface":surface,"title":title,"body":body,"level":level})
+    });
     let Some(lifecycle) = transition(agent, action, &input)? else {
         // Nothing to record. Keep the hook successful without touching state.
-        return Ok(json!({"verb":"ping"}));
+        return Ok(Requests {
+            hook: json!({"verb":"ping"}),
+            notify,
+        });
     };
-    Ok(
-        json!({"verb":"agent_lifecycle_update","surface":surface,"pane":pane,
+    Ok(Requests {
+        hook: json!({"verb":"agent_lifecycle_update","surface":surface,"pane":pane,
        "agent":agent,"session_id":input.session_id,"caller":std::process::id(),
        "seq":seq,"lifecycle":lifecycle,"cwd":input.cwd,"store":store_key::for_agent(agent)}),
-    )
+        notify,
+    })
+}
+
+// The native CLI's `shorten_body`: one line, at most 160 characters.
+fn text(value: Option<&str>) -> Option<String> {
+    let line = value?.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(160) {
+        Some((end, _)) => Some(format!("{}…", &line[..end])),
+        None => Some(line).filter(|l| !l.is_empty()),
+    }
+}
+
+/// Title, body and level of the notification the native CLI sends with this
+/// hook. Turn completion is announced by the app, not the hook.
+fn notice(agent: &str, action: &str, h: &Input) -> Option<(String, String, &'static str)> {
+    let name = match agent {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        _ => agent,
+    };
+    let input = |body: Option<String>| {
+        Some((
+            format!("{name} needs your input"),
+            body.unwrap_or_else(|| "needs your attention".into()),
+            "needs_input",
+        ))
+    };
+    let info = |title: &str| {
+        Some((
+            format!("{name} {title}"),
+            text(h.message.as_deref()).unwrap_or_else(|| "status changed".into()),
+            "info",
+        ))
+    };
+    let claude = agent == "claude";
+    match action {
+        "stop-failure" if claude => Some((
+            format!("{name} stopped"),
+            text(h.last_assistant_message.as_deref())
+                .or_else(|| {
+                    text(
+                        h.error
+                            .as_deref()
+                            .map(|e| format!("API error: {e}"))
+                            .as_deref(),
+                    )
+                })
+                .unwrap_or_else(|| "API request failed".into()),
+            "error",
+        )),
+        "notification" if claude => match h.notification_type.as_deref() {
+            Some("quota_auto_resume_fired") => info("resumed"),
+            Some("quota_auto_resume_disabled") => info("auto-resume stopped"),
+            Some("agent_completed") => info("background agent finished"),
+            None
+            | Some(
+                "permission_prompt"
+                | "elicitation_dialog"
+                | "elicitation_url_dialog"
+                | "agent_needs_input"
+                | "quota_auto_resume_stale",
+            ) => input(text(h.message.as_deref())),
+            _ => None,
+        },
+        "permission-request" if claude => input(text(h.message.as_deref())),
+        // Bypass mode skips PermissionRequest, so the question itself notifies.
+        "pre-tool-use"
+            if claude
+                && h.permission_mode.as_deref() == Some("bypassPermissions")
+                && h.tool_name.as_deref().is_some_and(|t| {
+                    t.eq_ignore_ascii_case("AskUserQuestion")
+                        || t.eq_ignore_ascii_case("ExitPlanMode")
+                }) =>
+        {
+            input(None)
+        }
+        "notification" => input(text(h.message.as_deref().or(h.error.as_deref()))),
+        _ => None,
+    }
 }
 
 fn transition(agent: &str, action: &str, h: &Input) -> Result<Option<Value>> {
@@ -240,5 +341,68 @@ mod tests {
         );
         assert_eq!(scope("codex", "notification", json!({})), Value::Null);
         assert_eq!(scope("opencode", "notification", json!({})), Value::Null);
+    }
+    #[test]
+    fn notifications_match_the_native_cli_shapes() {
+        let note = |agent: &str, action: &str, input: Value| {
+            let h: Input = serde_json::from_value(input).unwrap();
+            notice(agent, action, &h)
+        };
+        let long = "word ".repeat(100);
+        let (title, body, level) = note(
+            "claude",
+            "stop-failure",
+            json!({"error":"rate_limit","last_assistant_message":long}),
+        )
+        .unwrap();
+        assert_eq!((title.as_str(), level), ("Claude stopped", "error"));
+        assert_eq!(body.chars().count(), 161);
+        assert!(body.ends_with('…') && !body.contains("  "));
+        assert_eq!(
+            note("claude", "stop-failure", json!({"error":"server_error"}))
+                .unwrap()
+                .1,
+            "API error: server_error"
+        );
+        assert_eq!(
+            note("claude", "notification", json!({"message":"Allow\nBash?"})),
+            Some((
+                "Claude needs your input".into(),
+                "Allow Bash?".into(),
+                "needs_input"
+            ))
+        );
+        assert_eq!(
+            note(
+                "claude",
+                "notification",
+                json!({"notification_type":"quota_auto_resume_fired"})
+            ),
+            Some(("Claude resumed".into(), "status changed".into(), "info"))
+        );
+        assert!(note(
+            "claude",
+            "notification",
+            json!({"notification_type":"idle_prompt"})
+        )
+        .is_none());
+        assert!(note("claude", "stop", json!({"last_assistant_message":"done"})).is_none());
+        let ask = json!({"tool_name":"AskUserQuestion","permission_mode":"bypassPermissions"});
+        assert_eq!(
+            note("claude", "pre-tool-use", ask).unwrap().1,
+            "needs your attention"
+        );
+        assert!(note(
+            "claude",
+            "pre-tool-use",
+            json!({"tool_name":"AskUserQuestion"})
+        )
+        .is_none());
+        assert_eq!(
+            note("codex", "notification", json!({"error":"denied"}))
+                .unwrap()
+                .0,
+            "Codex needs your input"
+        );
     }
 }
