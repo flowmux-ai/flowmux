@@ -192,24 +192,35 @@ function make(id) {
     }
     return true
   })
+  let redraw = false
   const state = {
     term,
     fit,
     el,
     opened: false,
+    fitted: false,
     input,
+    // A full-screen program's earlier drawing may be cut from the replay.
+    // A size change makes it redraw, as tmux does on attach. Wait for the
+    // first fit so the program sees its real size, and restore it later:
+    // a program reading the size on SIGWINCH misses an instant round trip.
+    redraw() {
+      if (!redraw || !state.fitted) return
+      redraw = false
+      if (term.rows < 2) return
+      send({ op: 'resize', id, cols: term.cols, rows: term.rows - 1 })
+      setTimeout(() => {
+        if (sessions.get(id) === state) send({ op: 'resize', id, cols: term.cols, rows: term.rows })
+      }, 100)
+    },
     replay(bytes) {
       // xterm may respond to terminal queries while parsing. Historical
       // output must never write back to a shell or trigger notifications.
       replaying = true
       term.write(bytes, () => {
         replaying = false
-        // A full-screen program's earlier drawing may be cut from the replay.
-        // A size change makes it redraw, as tmux does on attach.
-        if (term.buffer.active.type === 'alternate' && term.rows > 1) {
-          send({ op: 'resize', id, cols: term.cols, rows: term.rows - 1 })
-          send({ op: 'resize', id, cols: term.cols, rows: term.rows })
-        }
+        redraw = term.buffer.active.type === 'alternate'
+        state.redraw()
       })
     },
     written() {
@@ -374,6 +385,8 @@ export function mount(id, host, canvas) {
     frame = view.requestAnimationFrame(() => {
       if (s.detach !== detach || !host.clientWidth || !host.clientHeight) return
       fit.fit()
+      s.fitted = true
+      s.redraw()
       if (changingWindows) term.refresh(0, term.rows - 1)
       map.refresh()
     })
