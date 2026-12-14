@@ -1091,6 +1091,8 @@ export function Chat({ tab, pane, ui }) {
     sendTurn(id, c, entry)
   }
   const empty = !c.draft.trim() && !c.files.length
+  const latestSubmit = useRef()
+  latestSubmit.current = submit
   async function submit() {
     if (c.assigning || c.pasting || c.continuing || empty || c.loading || (!busy && c.steering))
       return
@@ -1170,7 +1172,8 @@ export function Chat({ tab, pane, ui }) {
     }
     if (busy && c.queue.length >= 32) return fail('The message queue is full.')
     // Access is confirmed only for a message this chat's agent receives, after mentions.
-    if (needsConfirmation(c, preferences())) return authorize(submit)
+    // The confirmation can outlast this render; its busy state may be stale by then.
+    if (needsConfirmation(c, preferences())) return authorize(() => latestSubmit.current())
     const turn = { prompt, preview: c.draft, folds: c.folds, files: c.files, ...preferences() }
     c.files = []
     c.recall = null
