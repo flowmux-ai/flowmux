@@ -74,6 +74,8 @@ function acp(child, provider) {
     key,
     images = false,
     options = [],
+    // Older agents report models and modes outside configOptions.
+    legacy = {},
     current
   const waits = new Map()
   function send(packet) {
@@ -98,10 +100,12 @@ function acp(child, provider) {
     if (current.partial) current.emit({ text: current.partial })
     current.partial = ''
   }
-  // Apply a choice through the agent's own option, as GTK does.
-  async function choose(category, legacy, field, value) {
+  // Apply a choice through the agent's own option, as GTK does. A value that
+  // is already current is left alone.
+  async function choose(categories, method, field, value) {
     if (!value) return
-    const option = options.find((o) => o?.category === category)
+    const option = options.find((o) => categories.includes(o?.category))
+    if (option?.currentValue === value) return
     if (option) {
       const result = await rpc('session/set_config_option', {
         sessionId: key,
@@ -111,7 +115,14 @@ function acp(child, provider) {
       if (Array.isArray(result?.configOptions)) options = result.configOptions
       if (options.find((o) => o?.id === option.id)?.currentValue !== value)
         throw Error('The agent did not apply ' + option.id)
-    } else if (legacy) await rpc(legacy, { sessionId: key, [field]: value })
+    } else if (method) {
+      const [data, currentField] =
+        field === 'modelId' ? [legacy.models, 'currentModelId'] : [legacy.modes, 'currentModeId']
+      // Without the agent's own menu there is nothing to change.
+      if (!data || data[currentField] === value) return
+      await rpc(method, { sessionId: key, [field]: value })
+      data[currentField] = value
+    }
   }
   async function run(context) {
     const { cwd, resume, settings, input } = context
@@ -146,19 +157,23 @@ function acp(child, provider) {
           throw Error('Missing ACP session ID')
       }
       if (Array.isArray(result?.configOptions)) options = result.configOptions
-      current.modes = result?.modes
+      legacy = { models: result?.models, modes: result?.modes }
     } else if (resume !== key) throw Error('Unexpected ' + name + ' session')
     current.emit({ sessionId: key })
-    await choose('model', 'session/set_model', 'modelId', settings.model)
-    await choose('thought_level', null, null, settings.effort)
+    await choose(['model'], 'session/set_model', 'modelId', settings.model)
+    await choose(['thought_level', 'model_config'], null, null, settings.effort)
+    // Antigravity's Full Access is its launch flag, not a mode (see chat.cjs).
+    if (!(provider === 'agy' && settings.access === 'full-access'))
+      await choose(['mode'], 'session/set_mode', 'modeId', settings.access)
     const mode = options.find((o) => o?.category === 'mode')
     const modes = mode
       ? (mode.options || [])
           .flatMap((o) => o?.options || [o])
           .map((o) => ({ id: o?.value, name: o?.name }))
-      : (current.modes?.availableModes || []).map((o) => ({ id: o?.id, name: o?.name }))
-    const active = mode ? mode.currentValue : current.modes?.currentModeId
-    if (elevated(modes.find((m) => m.id === active)))
+      : (legacy.modes?.availableModes || []).map((o) => ({ id: o?.id, name: o?.name }))
+    const active = mode ? mode.currentValue : legacy.modes?.currentModeId
+    // A mode the user confirmed in Add Chat may skip prompts; any other may not.
+    if (active !== settings.access && elevated(modes.find((m) => m.id === active)))
       throw Error(
         name + ' is set to skip permission prompts. Choose a less permissive mode for this chat.',
       )

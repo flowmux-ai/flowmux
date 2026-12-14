@@ -252,25 +252,6 @@ const chatAgents = [
   ['gemini', 'Gemini'],
   ['agy', 'Antigravity'],
 ]
-// GTK's Access menus (chat_runtime codex.rs, claude.rs). Full Access needs a confirmation.
-const accessChoices = {
-  codex: [
-    ['read-only', 'Read-only', 'Read files. Write and elevation requests are disabled.'],
-    [
-      'workspace',
-      'Workspace',
-      'Write in the working directory. Other actions can request approval.',
-    ],
-    ['full-access', 'Full Access', 'Run with full filesystem and network access for this chat.'],
-  ],
-  claude: [
-    ['default', 'Ask', "Use Claude's permission rules and ask for tools that require approval."],
-    ['plan', 'Plan', 'Explore files and prepare a plan.'],
-    ['acceptEdits', 'Accept edits', "Allow file edits under Claude's rules. Other tools may ask."],
-    ['bypassPermissions', 'Full Access', 'Bypass Claude permission prompts for this session.'],
-  ],
-}
-const elevated = ['full-access', 'bypassPermissions']
 // New Agent asks first whether to chat or run the CLI (new_agent.rs).
 function AgentChoice({ chat, cli, close, toast, workspace }) {
   return (
@@ -311,12 +292,12 @@ function ChatPicker({ open, close, cwd }) {
   const [effort, setEffort] = useState('')
   const [access, setAccess] = useState('')
   const [allowed, setAllowed] = useState(false)
-  const accesses = accessChoices[name] || []
-  const chosen = accesses.find(([key]) => key === access)
-  const confirm = elevated.includes(access)
+  const accesses = catalog?.access?.choices || []
+  const chosen = accesses.find((c) => c.id === access)
+  const confirm = !!chosen?.elevated
   const models = catalog?.models || []
-  const efforts = models.find((m) => m.id === model)?.efforts || []
-  useEffect(() => setAccess(''), [name])
+  const own = models.find((m) => m.id === model)?.efforts
+  const efforts = own?.length ? own : catalog?.efforts || []
   useEffect(() => setAllowed(false), [access])
   // A model with its own levels needs an explicit choice, as in GTK.
   useEffect(() => setEffort(''), [model])
@@ -331,6 +312,7 @@ function ChatPicker({ open, close, cwd }) {
         setCatalog(result)
         const list = result.models || []
         setModel((list.find((m) => m.default) || list[0])?.id || '')
+        setAccess(result.access?.current || result.access?.choices[0]?.id || '')
       })
       .catch((e) => live && setCatalog({ models: [], error: e.message }))
     return () => {
@@ -454,16 +436,15 @@ function ChatPicker({ open, close, cwd }) {
         <div className="row picker">
           <label htmlFor="chat-access">Access</label>
           <select id="chat-access" value={access} onChange={(e) => setAccess(e.target.value)}>
-            <option value="">Agent default</option>
-            {accesses.map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
+            {accesses.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
               </option>
             ))}
           </select>
         </div>
       )}
-      {chosen && <p className="picker-status">{chosen[2]}</p>}
+      {chosen?.description && <p className="picker-status">{chosen.description}</p>}
       {confirm && (
         <label className="row picker">
           <input type="checkbox" checked={allowed} onChange={(e) => setAllowed(e.target.checked)} />

@@ -4,6 +4,7 @@
 const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
 const { chatEnv, program } = require('./chat.cjs')
+const acpChat = require('./acp.cjs')
 
 const text = (v) => (typeof v === 'string' ? v : '')
 const entry = (id, label, description, efforts, effort) => ({
@@ -45,15 +46,102 @@ function claudeModels(models) {
       default: m.value === 'default',
     }))
 }
-// Resolves to { models: [...] }; agents without a catalog resolve to { models: [] }.
+// GTK's static Access menus for Codex and Claude (chat_runtime codex.rs, claude.rs).
+const fixedAccess = {
+  codex: [
+    'workspace',
+    ['read-only', 'Read-only', 'Read files. Write and elevation requests are disabled.'],
+    [
+      'workspace',
+      'Workspace',
+      'Write in the working directory. Other actions can request approval.',
+    ],
+    ['full-access', 'Full Access', 'Run with full filesystem and network access for this chat.'],
+  ],
+  claude: [
+    'default',
+    ['default', 'Ask', "Use Claude's permission rules and ask for tools that require approval."],
+    ['plan', 'Plan', 'Explore files and prepare a plan.'],
+    ['acceptEdits', 'Accept edits', "Allow file edits under Claude's rules. Other tools may ask."],
+    ['bypassPermissions', 'Full Access', 'Bypass Claude permission prompts for this session.'],
+  ],
+}
+const choice = (id, label, description) => ({
+  id,
+  label: text(label) || id,
+  description: text(description),
+  elevated: acpChat.elevated({ id, name: label }),
+})
+const menu = (current, choices) => ({ current: text(current) || null, choices })
+// ACP agents report their menus in session/new, as GTK's acp.rs reads them:
+// configOptions first, then the older models and modes fields.
+function acpCatalog(result, provider) {
+  let models, access, efforts
+  for (const config of Array.isArray(result?.configOptions) ? result.configOptions : []) {
+    const choices = (Array.isArray(config?.options) ? config.options : [])
+      .flatMap((o) => (Array.isArray(o?.options) ? o.options : [o]))
+      .filter((o) => text(o?.value))
+      .map((o) => choice(o.value, o.name, o.description))
+    if (!text(config?.id) || !choices.length) continue
+    const found = menu(config.currentValue, choices)
+    if (config.category === 'model') models = found
+    else if (config.category === 'mode') access = found
+    else if (['thought_level', 'model_config'].includes(config.category) && !efforts)
+      efforts = found
+  }
+  const legacy = (data, list, current, id) =>
+    menu(
+      data?.[current],
+      (Array.isArray(data?.[list]) ? data[list] : [])
+        .filter((v) => text(v?.[id]))
+        .map((v) => choice(v[id], v.name, v.description)),
+    )
+  models ??= legacy(result?.models, 'availableModels', 'currentModelId', 'modelId')
+  access ??= legacy(result?.modes, 'availableModes', 'currentModeId', 'id')
+  // Antigravity's Full Access restarts it with --dangerously-skip-permissions.
+  if (provider === 'agy') {
+    if (!access.choices.length) {
+      access.choices.push(
+        choice(
+          'default',
+          'Default',
+          'Ask before edits and commands, per your permission settings.',
+        ),
+      )
+      access.current = 'default'
+    }
+    if (!access.choices.some((c) => c.id === 'full-access'))
+      access.choices.push(
+        choice(
+          'full-access',
+          'Full Access',
+          'Bypass Antigravity permission prompts for this chat.',
+        ),
+      )
+  }
+  return {
+    models: models.choices.map((m) => ({ ...m, efforts: [], default: m.id === models.current })),
+    efforts: efforts?.choices.map((e) => e.id) || [],
+    access,
+  }
+}
+// Resolves to { models, efforts, access }. Each model lists its own efforts;
+// `efforts` is the agent-wide list an ACP agent reports.
 function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
-  if (provider !== 'codex' && provider !== 'claude') return Promise.resolve({ models: [] })
+  const acp = Object.hasOwn(acpChat.names, provider)
+  if (!acp && !fixedAccess[provider]) return Promise.reject(Error('Unknown chat agent'))
+  const args = acp
+    ? acpChat.acpArguments(provider)
+    : Promise.resolve(
+        provider === 'codex'
+          ? ['app-server']
+          : ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+      )
+  return args.then((args) => read(provider, acp, args, cwd, spawnChild, timeout))
+}
+function read(provider, acp, args, cwd, spawnChild, timeout) {
   return new Promise((resolve, reject) => {
-    const bin = program(provider)
-    const args =
-      provider === 'codex'
-        ? ['app-server']
-        : ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose']
+    const bin = program(acpChat.programs[provider] || provider)
     const child = spawnChild(bin.shell ? `"${bin.file}"` : bin.file, args, {
       cwd,
       windowsHide: true,
@@ -62,17 +150,29 @@ function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
       ...(bin.shell ? { shell: true } : {}),
     })
     let done = false
-    const finish = (error, models) => {
+    const finish = (error, catalog) => {
       if (done) return
       done = true
       clearTimeout(timer)
       child.stdin.end()
       child.kill()
-      if (error) reject(Error(error))
-      else resolve({ models })
+      if (error) return reject(Error(error))
+      if (fixedAccess[provider]) {
+        const [current, ...rows] = fixedAccess[provider]
+        catalog = {
+          efforts: [],
+          ...catalog,
+          access: menu(
+            current,
+            rows.map((r) => choice(...r)),
+          ),
+        }
+      }
+      resolve(catalog)
     }
     const timer = setTimeout(() => finish('The agent did not report its settings.'), timeout)
-    const send = (packet) => child.stdin.write(JSON.stringify(packet) + '\n')
+    const send = (packet) =>
+      child.stdin.write(JSON.stringify(acp ? { jsonrpc: '2.0', ...packet } : packet) + '\n')
     child.on('error', (e) => finish(e.message))
     child.stdin.on('error', (e) => finish(e.message))
     child.on('close', () => finish('The agent connection ended during setup.'))
@@ -88,14 +188,20 @@ function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
         const r = event?.type === 'control_response' && event.response
         if (!r || r.request_id !== 'catalog') return
         if (r.subtype !== 'success') return finish(text(r.error) || 'Claude initialization failed')
-        return finish(null, claudeModels(r.response?.models))
+        return finish(null, { models: claudeModels(r.response?.models) })
       }
-      if (event?.id === 1) {
-        if (event.error) return finish(text(event.error.message) || 'Codex initialization failed')
+      if (event?.method || event?.id == null) return
+      if (event.error) return finish(text(event.error.message) || 'The agent refused setup')
+      if (acp) {
+        if (event.id === 1) {
+          if (event.result?.protocolVersion !== 1)
+            return finish('This agent requires an unsupported ACP protocol version.')
+          send({ id: 2, method: 'session/new', params: { cwd, mcpServers: [] } })
+        } else if (event.id === 2) finish(null, acpCatalog(event.result, provider))
+      } else if (event.id === 1) {
         send({ method: 'initialized', params: {} })
         send({ id: 2, method: 'model/list', params: { limit: 100, includeHidden: false } })
-      } else if (event?.id >= 2) {
-        if (event.error) return finish(text(event.error.message) || 'Codex has no model list')
+      } else {
         pages.push(event.result)
         const next = event.result?.nextCursor
         // Read at most 8 pages, as GTK does.
@@ -105,28 +211,35 @@ function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
             method: 'model/list',
             params: { cursor: next, limit: 100, includeHidden: false },
           })
-        else finish(null, codexModels(pages))
+        else finish(null, { models: codexModels(pages) })
       }
     })
+    const version = require('./package.json').version
     if (provider === 'claude')
       send({
         type: 'control_request',
         request_id: 'catalog',
         request: { subtype: 'initialize', hooks: {} },
       })
+    else if (acp)
+      send({
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: 1,
+          clientCapabilities: {},
+          clientInfo: { name: 'flowmux', title: 'Flowmux', version },
+        },
+      })
     else
       send({
         id: 1,
         method: 'initialize',
         params: {
-          clientInfo: {
-            name: 'flowmux',
-            title: 'Flowmux',
-            version: require('./package.json').version,
-          },
+          clientInfo: { name: 'flowmux', title: 'Flowmux', version },
           capabilities: { experimentalApi: true },
         },
       })
   })
 }
-module.exports = { chatCatalog, codexModels, claudeModels }
+module.exports = { chatCatalog, codexModels, claudeModels, acpCatalog }

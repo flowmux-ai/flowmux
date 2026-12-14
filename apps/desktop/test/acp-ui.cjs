@@ -31,6 +31,13 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     )
     // Start Chat waits for the working directory check, as in GTK.
     await wait("document.querySelector('dialog button.ok')?.disabled===false")
+    // Antigravity reports its models in session/new; Full Access is its own flag (acp.rs).
+    if (provider === 'agy') {
+      const labels = (select) =>
+        js(`Array.from(document.querySelectorAll('dialog ${select} option'), o=>o.textContent)`)
+      assert.deepEqual(await labels('#chat-model'), ['M1', 'M2'])
+      assert.deepEqual(await labels('#chat-access'), ['Default', 'Full Access'])
+    }
     await button('Start Chat')
     await wait("document.querySelectorAll('.tab').length===" + (before + 1))
     await wait("!!document.querySelector('.compose textarea')")

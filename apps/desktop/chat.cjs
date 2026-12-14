@@ -47,7 +47,11 @@ const accessModes = {
   claude: ['default', 'plan', 'acceptEdits', 'bypassPermissions'],
 }
 function checkAccess(provider, access) {
-  if (access && !accessModes[provider]?.includes(access)) throw Error('Invalid access')
+  // ACP agents name their own modes, read from session/new as in GTK.
+  const valid = Object.hasOwn(acpChat.names, provider)
+    ? /^[\w.:-]{1,64}$/.test(access)
+    : accessModes[provider]?.includes(access)
+  if (access && !valid) throw Error('Invalid access')
   return access || ''
 }
 function argumentsFor(
@@ -94,7 +98,11 @@ function argumentsFor(
       ...flags,
       ...(resume && !forkFrom ? ['--resume', resume] : []),
     ]
-  return Object.hasOwn(acpChat.names, provider) ? acpArgs || ['acp'] : ['app-server']
+  if (!Object.hasOwn(acpChat.names, provider)) return ['app-server']
+  // GTK starts Antigravity's Full Access with its own flag; it has no such mode.
+  if (provider === 'agy' && mode === 'full-access')
+    return [...(acpArgs || ['acp']), '--dangerously-skip-permissions']
+  return acpArgs || ['acp']
 }
 // A chat acts for its own tab, never for the terminal that started the desktop,
 // as the native launcher in flowmux-daemon/src/chat_runtime.rs does.
@@ -138,7 +146,12 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   const shims = new WeakSet()
   const kill = (child) =>
     shims.has(child)
-      ? execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
+      ? execFile(
+          'taskkill',
+          ['/pid', String(child.pid), '/T', '/F'],
+          { windowsHide: true },
+          () => {},
+        )
       : child.kill()
   function close(id, force = false) {
     const session = sessions.get(id)
