@@ -2621,8 +2621,19 @@ export function Editor({ tab, ui }) {
   const [image, setImage] = useState()
   const [name, setName] = useState('')
   const [error, fail] = useState('')
+  const [stopped, stop] = useState(false)
   const picture = /\.(png|jpe?g|gif|webp|bmp)$/i.test(tab.kind.session?.active_file || '')
   const mount = useRef()
+  // Reloading the frame mounts the editor again and starts a new worker.
+  const reload = () => {
+    if (frame.current) frame.current.src = frame.current.src
+  }
+  const retry = () => {
+    send({ op: 'editor', id, epoch: docs.get(id)?.epoch ?? 0, action: 'retry' })
+    stop(false)
+    fail('')
+    reload()
+  }
   useEffect(() => {
     if (!picture) return
     service({ op: 'image', id })
@@ -2710,6 +2721,9 @@ export function Editor({ tab, ui }) {
     }
     view.deliver = (event) => {
       if (event.warning) fail(event.warning)
+      // GTK reloads a crashed editor a few times, then offers Retry Editor.
+      if (event.restart) reload()
+      if (event.stopped) stop(true)
       if (event.snippet) current.current.addSnippet(id, event.snippet)
       for (const m of event.messages || []) {
         if (m.type === 'initialize_editor') {
@@ -2770,6 +2784,13 @@ export function Editor({ tab, ui }) {
         <button className="warning" onClick={() => fail('')}>
           {error}
         </button>
+      )}
+      {stopped && (
+        <div className="row md-actions">
+          <button type="button" onClick={retry}>
+            Retry Editor
+          </button>
+        </div>
       )}
       {picture ? (
         <div className="image-view">{image && <img src={image} alt={tab.title} />}</div>
