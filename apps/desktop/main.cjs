@@ -306,6 +306,65 @@ app.whenReady().then(async () => {
     },
   )
   const layoutWaiters = new Set()
+  // The host does not answer the requests that add a tab; wait for the layout
+  // to show what `find` returns.
+  const untilLayout = (find, error) =>
+    new Promise((resolve, reject) => {
+      const check = () => {
+        const found = find()
+        if (!found) return
+        layoutWaiters.delete(check)
+        clearTimeout(timer)
+        resolve(found)
+      }
+      const timer = setTimeout(() => {
+        layoutWaiters.delete(check)
+        reject(Error(error))
+      }, 10000)
+      layoutWaiters.add(check)
+    })
+  const paneOf = (id) => {
+    const find = (node) =>
+      node.kind === 'leaf'
+        ? node.content.surfaces.some((t) => t.id === id) && node
+        : find(node.first) || find(node.second)
+    for (const w of latest?.spaces || []) {
+      const pane = find(w.root)
+      if (pane) return pane
+    }
+  }
+  // GTK's project commands: listed from the focused terminal's folder, then typed
+  // into that terminal, a new tab or a new split. SSH tabs have no local folder.
+  const projectFolder = (id) =>
+    process.platform !== 'win32' &&
+    tabs.get(id)?.kind.type === 'terminal' &&
+    !latest?.ssh?.[id] &&
+    paths.get(id)
+  async function runProjectCommand(q) {
+    const dir = projectFolder(q.id)
+    const commands = dir && require('./project-commands.cjs').load(dir)
+    const command = commands?.find((c) => c.id === q.command)
+    if (!command) throw Error('Project command not found')
+    const pane = paneOf(q.id)
+    let id = q.id
+    if (command.target !== 'focused_pane') {
+      const known = new Set(Object.keys(latest.pids))
+      host.send(
+        command.target === 'new_surface'
+          ? { op: 'new', pane: pane.id }
+          : {
+              op: 'split',
+              pane: pane.id,
+              direction: command.target === 'split_down' ? 'horizontal' : 'vertical',
+            },
+      )
+      id = await untilLayout(
+        () => Object.keys(latest.pids).find((x) => !known.has(x)),
+        'The command terminal did not open',
+      )
+    }
+    host.send({ op: 'input', id, data: command.line + '\r' })
+  }
   // `ssh status` reports what the host saw: a new login clears a failure, and
   // OpenSSH exiting with 255 while no SSH tab of the workspace runs is GTK's failed.
   const sshSeen = { ready: new Set(), failed: new Set() }
@@ -338,23 +397,12 @@ app.whenReady().then(async () => {
       const url = tunnels.resolve(w.id, q.id)
       const known = new Set(tabs.keys())
       host.send({ op: 'surface', pane: w.focus, kind: 'browser', value: binding(q.id) })
-      // The host does not answer a new tab; GTK's reply names it, so wait for it to appear.
-      return new Promise((resolve, reject) => {
-        const opened = () => {
-          const t = [...tabs.values()].find(
-            (t) => !known.has(t.id) && t.kind.initial_url === binding(q.id),
-          )
-          if (!t) return
-          layoutWaiters.delete(opened)
-          clearTimeout(timer)
-          resolve({ pane: w.focus, surface: t.id, url })
-        }
-        const timer = setTimeout(() => {
-          layoutWaiters.delete(opened)
-          reject(Error('The preview tab did not open'))
-        }, 10000)
-        layoutWaiters.add(opened)
-      })
+      // GTK's reply names the new tab.
+      return untilLayout(
+        () =>
+          [...tabs.values()].find((t) => !known.has(t.id) && t.kind.initial_url === binding(q.id)),
+        'The preview tab did not open',
+      ).then((t) => ({ pane: w.focus, surface: t.id, url }))
     }
     return tunnels.request(w.id, q)
   }
@@ -688,6 +736,16 @@ app.whenReady().then(async () => {
     if (q.op === 'attachHosted' && handoff && host) return handoff.attach(q.key, q.destination)
     if (q.op === 'sshHistory') return history.read()
     if (q.op === 'sshPorts') return sshPorts(q)
+    if (q.op === 'projectCommands') {
+      const dir = projectFolder(q.id)
+      try {
+        return (dir && require('./project-commands.cjs').load(dir)) || []
+      } catch (e) {
+        console.warn('Invalid cmux.json in', dir, e.message)
+        return []
+      }
+    }
+    if (q.op === 'runProjectCommand') return runProjectCommand(q)
     if (q.op === 'version') return app.getVersion()
     if (q.op === 'accountUsage') return settings.accountUsage()
     // Review comments per repository, as GTK keeps its review drafts.
