@@ -934,6 +934,10 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await count('.chat-settings', 1)
   await click('Chat settings')
   await button('Hand off to another agent')
+  await wait(
+    "Array.from(document.querySelectorAll('button')).some(b=>b.innerText.trim()==='Antigravity')",
+  )
+  await button('Claude Code')
   await count('.tab', 4)
   await wait(
     "document.querySelector('.compose textarea')?.value.includes('Continue this conversation')",
