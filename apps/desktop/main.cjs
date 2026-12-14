@@ -489,11 +489,17 @@ app.whenReady().then(async () => {
     notify: (release) => post({ release }),
   })
   win.once('closed', () => updates.stop())
+  // Terminals expose their text to a screen reader only while one runs; the
+  // value is not a saved option.
+  const shown = (options) => ({ ...options, screen_reader: app.isAccessibilitySupportEnabled() })
+  const accessibility = () => post({ settings: shown(settings.options) })
+  app.on('accessibility-support-changed', accessibility)
+  win.once('closed', () => app.off('accessibility-support-changed', accessibility))
   ipcMain.on('desktop:start', (e) => {
     if (!trusted(e) || host) return
     try {
       applyZoom(win)
-      post({ settings: settings.options })
+      post({ settings: shown(settings.options) })
       updates.start()
       host = daemon.connect(
         root,
@@ -749,7 +755,7 @@ app.whenReady().then(async () => {
           if (tab.kind.type === 'browser') urls.set(tab.id, 'about:blank')
         if (latest) settings.update(latest)
       }
-      post({ settings: next })
+      post({ settings: shown(next) })
       if (
         reload ||
         next.chat_auto_allow !== before.chat_auto_allow ||
