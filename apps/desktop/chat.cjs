@@ -155,7 +155,9 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   const kill = (child) => killChild(child, shims.has(child))
   // A detached session whose process is still exiting, as GTK pauses its queue.
   const ending = new Map()
-  function close(id, force = false) {
+  // `lost` marks a connection that ended without the user ending it; the tab
+  // then forgets its confirmed access, as GTK does when a chat goes offline.
+  function close(id, force = false, lost = false) {
     const session = sessions.get(id)
     if (!session) return
     sessions.delete(id)
@@ -164,6 +166,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     session.turn?.pending?.('unknown')
     session.turn = null
     shutdown(child, force)
+    if (lost) post({ chat: id, disconnected: true })
   }
   function shutdown(child, force = false) {
     if (force) kill(child)
@@ -181,8 +184,9 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     turn.pending?.('unknown')
     session.turn = null
     const update = (data) => post({ chat: id, ...data })
-    if (reason || !persistent(provider) || !child.stdin.writable || child.exitCode != null)
-      close(id, !!reason)
+    const dead = !child.stdin.writable || child.exitCode != null
+    if (reason || !persistent(provider) || dead)
+      close(id, !!reason, (!!reason && !turn.stopped) || (persistent(provider) && dead))
     if (turn.stopped) {
       update({ name: provider, status: 'idle', activity: 'Stopped' })
       return
@@ -240,7 +244,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     function fail(reason) {
       if (sessions.get(id) !== session) return
       if (session.turn) complete(session, reason)
-      else close(id, true)
+      else close(id, true, true)
     }
     child.on('error', (e) => fail(e.message))
     child.stdin.on('error', (e) => fail(e.message))
