@@ -1156,6 +1156,7 @@ dependencies = [
  "flowmux-core",
  "flowmux-editor",
  "flowmux-ipc",
+ "flowmux-procmon",
  "flowmux-session-history",
  "hmac",
  "keyring",

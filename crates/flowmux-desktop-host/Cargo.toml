@@ -32,6 +32,7 @@ windows-sys = { version = "0.61.2", features = [
 [target.'cfg(unix)'.dependencies]
 flowmux-config.workspace = true
 flowmux-ipc.workspace = true
+flowmux-procmon.workspace = true
 nix.workspace = true
 libc.workspace = true
 
