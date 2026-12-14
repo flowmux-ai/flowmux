@@ -126,8 +126,9 @@ impl Turn {
                 self.children
                     .insert(h.child.clone(), (h.turn.clone(), seq, active));
                 if !active {
-                    self.permissions.remove(&h.turn);
-                    self.session_waits.remove(&h.turn);
+                    // The native CLI scopes a child's permission wait this way.
+                    self.permissions
+                        .remove(&format!("child:{}:{}", h.child, h.turn));
                 }
                 return true;
             }
@@ -599,6 +600,23 @@ mod tests {
         t.reduce(&codex("turn_started", "new", ""), 6);
         assert!(!t.reduce(&root("codex_turn_stopped"), 7));
         assert!(!t.done);
+    }
+    #[test]
+    fn child_stop_clears_only_its_own_permission_scope() {
+        let mut t = Turn::default();
+        let permission = |scope: &str| Hook {
+            scope: scope.into(),
+            ..codex("permission_wait_started", "", "")
+        };
+        t.reduce(&codex("turn_started", "r", ""), 1);
+        t.reduce(&codex("codex_subagent_started", "one", "a"), 2);
+        t.reduce(&codex("codex_subagent_started", "two", "b"), 3);
+        t.reduce(&permission("child:a:one"), 4);
+        t.reduce(&permission("child:b:two"), 5);
+        t.reduce(&codex("codex_subagent_stopped", "one", "a"), 6);
+        assert_eq!(t.permissions, HashSet::from(["child:b:two".into()]));
+        t.reduce(&codex("codex_subagent_stopped", "two", "b"), 7);
+        assert!(!t.waiting());
     }
     #[test]
     fn progress_cancels_pending_stop_and_parallel_events_leave_permissions_intact() {
