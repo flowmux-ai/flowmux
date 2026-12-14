@@ -123,7 +123,7 @@ export function Popup({ model, close, onCancel, children }) {
     d.showModal()
     const first = model.primary
       ? d.querySelector('button[type=submit]')
-      : d.querySelector('input:not([popover] input),.handoff select') ||
+      : d.querySelector('input:not([popover] input),.handoff select,[data-default]') ||
         d.querySelector('button:not(:disabled)')
     first?.focus()
     if (first?.type === 'text') first.select()
@@ -356,7 +356,7 @@ export function Popup({ model, close, onCancel, children }) {
             <div className="actions">
               {!model.alert && (
                 <button type="button" disabled={saving} onClick={dismiss}>
-                  Cancel
+                  {model.cancelLabel || 'Cancel'}
                 </button>
               )}
               {model.discard && (

@@ -739,6 +739,10 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     const rejected = assert.rejects(cliClose(), /cancel/i)
     await wait("document.querySelector('dialog.alert')?.innerText.includes('Close chat tab?')")
     assert.equal(await js('document.activeElement.innerText'), 'Cancel')
+    assert.equal(
+      await js("document.querySelector('dialog.alert button.danger').innerText"),
+      'Terminate agent',
+    )
     await capture('chat-close')
     await cancel()
     await rejected

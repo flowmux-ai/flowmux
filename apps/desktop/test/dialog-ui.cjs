@@ -304,6 +304,12 @@ module.exports = async ({ win, js, count, capture, base, open, cmd, p, releaseSc
     await js("document.querySelector('.page-dialog p').textContent"),
     /^Top-level page: http:\/\/127\.0\.0\.1:\d+\nRequesting frame origin: http:\/\/127\.0\.0\.1:\d+\n/,
   )
+  // GTK offers Deny and Allow, with Deny focused.
+  assert.deepEqual(
+    await js("Array.from(document.querySelectorAll('.page-dialog button'), b=>b.innerText)"),
+    ['Deny', 'Allow'],
+  )
+  assert.equal(await js('document.activeElement.innerText'), 'Deny')
   await assert.rejects(answer('accept', (await status()).id), /in the app/)
   await submit()
   assert.equal(await granted, 'granted')
