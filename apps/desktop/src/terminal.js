@@ -3,6 +3,7 @@ import { palette } from './themes'
 import { lineText, restore, displayedCodexSession } from '../scrollback.cjs'
 import { minimap } from '../minimap.cjs'
 import { terminalFont } from '../display.cjs'
+import { osc99 } from '../notifications.cjs'
 import { shortcut } from './options'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -20,7 +21,7 @@ function setBlinkCycle(el) {
   el.style.setProperty('--cursor-cycle', 2 * blinkMs + 'ms')
 }
 let notify = () => {}
-export const notice = (id, message, detail) => notify(id, message, detail)
+export const notice = (id, message, detail, level) => notify(id, message, detail, level)
 const style = () => {
   return {
     fontSize: Math.min(96, Math.max(4, Number(options.font_size) || 14)),
@@ -163,6 +164,10 @@ function make(id) {
       return true
     }
     if (!replaying) notify(id, message.slice(0, 300))
+    return true
+  })
+  term.parser.registerOscHandler(99, (message) => {
+    if (!replaying) notify(id, osc99(message).slice(0, 300))
     return true
   })
   term.parser.registerOscHandler(777, (message) => {
