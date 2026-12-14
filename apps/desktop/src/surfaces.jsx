@@ -1391,7 +1391,17 @@ export function Chat({ tab, pane, ui }) {
       ],
       [
         'New conversation',
-        !busy && !forking && !c.loading && !c.queue.length && fresh,
+        !busy &&
+          !forking &&
+          !c.loading &&
+          !c.queue.length &&
+          (() =>
+            ui.confirm(
+              'Start a new conversation?',
+              'This ends the current conversation and clears this chat. It stays in Agent sessions.',
+              fresh,
+              'Clear',
+            )),
         '',
         'Start over in this pane with the same agent and settings',
       ],

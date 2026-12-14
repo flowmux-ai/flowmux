@@ -218,6 +218,15 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await count('dialog', 0)
   assert.equal(await js("document.querySelector('.compose textarea').value"), 'Check access')
   assert.equal(await js("document.querySelectorAll('.chat-message').length"), 0)
+  // New conversation asks first, as GTK does; Cancel keeps the chat.
+  await click('Chat settings')
+  await item('New conversation')
+  await wait("document.querySelector('dialog h2')?.textContent==='Start a new conversation?'")
+  assert.equal(await js("document.querySelector('dialog button.danger').textContent"), 'Clear')
+  assert.equal(await js('document.activeElement.innerText'), 'Cancel')
+  await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
+  await count('dialog', 0)
+  assert.equal(await js("document.querySelector('.compose textarea').value"), 'Check access')
   await send({ op: 'close', id: chatTab })
   await wait('document.querySelector(\'.tab[data-surface="' + chatTab + '"]\')===null')
   // GTK gives only terminal tabs folder and session items (workspace_view.rs).

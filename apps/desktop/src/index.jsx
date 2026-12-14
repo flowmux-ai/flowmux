@@ -62,14 +62,17 @@ const closeAll = (count) => ({
   kind: 'alert',
   title: 'Close all tabs?',
   body:
-    'Close all stops all tabs in ' +
+    'This will close all ' +
     count +
-    ' workspaces. Keep running leaves the sessions in Background. Open Flowmux again to return.',
+    ' workspaces and stop their tabs. Keep running leaves the sessions in Background. Open Flowmux again to return.',
   keep: () => send({ op: 'keepRunning' }),
   action: 'Close all',
   destructive: true,
   accept: () => send({ op: 'quit', history: snapshot() }),
 })
+// GTK's close_chat_tab_dialog body after the tab's name.
+const chatRunning =
+  ' is still running. Keep it running in Background and reopen it from Agents, or terminate it. Terminating stops a running turn and may lose work in progress.'
 const statusHint = 'Run /status in this Codex tab, then copy the session ID again.'
 function focusDirection(document, w, p, direction) {
   const rect = (id) => document.querySelector('[data-pane="' + id + '"]')?.getBoundingClientRect()
@@ -519,8 +522,10 @@ function App({
       title: page.heading,
       body: page.message,
       value: page.kind === 'prompt' ? page.default_text : undefined,
-      primary: page.kind !== 'prompt',
+      // A site permission offers Deny and Allow, with Deny as the default (GTK).
+      primary: page.kind !== 'prompt' && !page.permission,
       alert: page.kind === 'alert',
+      ...(page.permission && { action: 'Allow', cancelLabel: 'Deny' }),
       accept: (text) => respond('accept', text),
       cancel: () => respond('dismiss'),
     }
@@ -662,7 +667,7 @@ function App({
             : 'This will close all tabs in this pane, including “' +
               busy.title +
               '”, and stop their running processes.',
-          action: 'Close',
+          action: e.detail.surface ? 'Terminate agent' : 'Close',
           destructive: true,
           accept: proceed,
         })
@@ -829,16 +834,17 @@ function App({
       kind: 'alert',
       title: chat ? 'Close chat tab?' : 'Close tab?',
       keep: canKeep ? () => send({ op: 'background', id: t.id }) : null,
-      body:
-        'This will close “' +
-        t.title +
-        '”' +
-        (last
-          ? ', stop its running process, and remove this pane.'
-          : ' and stop its running process.') +
-        warning(t) +
-        (canKeep ? ' Choose Keep running to reopen it from Agents.' : ''),
-      action: 'Close',
+      body: chat
+        ? '“' + t.title + '”' + chatRunning
+        : 'This will close “' +
+          t.title +
+          '”' +
+          (last
+            ? ', stop its running process, and remove this pane.'
+            : ' and stop its running process.') +
+          warning(t) +
+          (canKeep ? ' Choose Keep running to reopen it from Agents.' : ''),
+      action: chat ? 'Terminate agent' : 'Close',
       destructive: true,
       accept: protectTabs([t], () => send({ op: 'close', id: t.id })),
     })

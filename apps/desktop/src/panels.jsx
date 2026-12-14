@@ -231,8 +231,10 @@ export function Panel({ name, ui, tab }) {
                   label="Remove worktree"
                   name="x"
                   run={() =>
-                    ui.confirm('Remove worktree?', t.path, () =>
-                      change('removeTree', { path: t.path }),
+                    ui.confirm(
+                      'Remove worktree?',
+                      'The checkout directory will be removed. Its Git branch will be kept.',
+                      () => change('removeTree', { path: t.path }),
                     )
                   }
                 />
@@ -273,7 +275,7 @@ function AgentChoice({ chat, cli, close, toast, workspace }) {
         <button
           className="ok"
           type="button"
-          autoFocus
+          data-default
           onClick={() => (chat ? chat() : (close(), toast('Select a local pane to add a chat.')))}
         >
           Chat

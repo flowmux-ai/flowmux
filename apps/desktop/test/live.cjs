@@ -985,6 +985,8 @@ module.exports = async (win, paths, post, state, connection) => {
     "[...document.querySelectorAll('[role=menuitem]')].find(x=>x.innerText.trim()==='New Agent…').click()",
   )
   await wait("document.querySelector('dialog p')?.innerText.includes('in a new workspace')")
+  // Chat is the default response, as in GTK's new_agent.rs.
+  assert.equal(await js('document.activeElement.innerText'), 'Chat')
   await js("[...document.querySelectorAll('dialog button')].find(b=>b.innerText==='Chat').click()")
   await wait("document.querySelector('dialog h2')?.innerText==='New Chat'")
   await wait("document.querySelectorAll('dialog #chat-effort option').length===3")
