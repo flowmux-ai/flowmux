@@ -89,3 +89,13 @@ test('An oversized answer is truncated without dropping the saved conversation',
   assert.match(rows[3].body, /\(truncated in saved history\)$/)
   assert.ok(Buffer.byteLength(rows[3].body) < 129 * 1024)
 })
+test("A long prompt is saved whole so a retry after restart resends the user's own text", (t) => {
+  const dir = folder(t)
+  const p = profile(dir, true, {})
+  const session = { surface: 'tab', sessionId: 'long', provider: 'codex' }
+  const prompt = '가'.repeat(100000)
+  p.remember(session, { prompt, answer: 'done', checkpoint: 'one', steers: [] })
+  const rows = profile(dir, true, {}).transcript('long')
+  assert.equal(rows[0].body, prompt)
+  assert.equal(require('../composer.cjs').retryMessage(rows, 1).prompt, prompt)
+})
