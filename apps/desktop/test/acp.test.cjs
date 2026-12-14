@@ -17,11 +17,14 @@ function harness(options = {}) {
       if (w.match(m)) waiters.splice(waiters.indexOf(w), 1) && w.resolve(m)
   }
   const programs = []
+  const children = []
   const c = chat(
     post,
     (program, args, opts) => {
       programs.push([program, ...args])
-      return spawn(process.execPath, [fixture, ...args], { cwd: opts.cwd, stdio: 'pipe' })
+      const child = spawn(process.execPath, [fixture, ...args], { cwd: opts.cwd, stdio: 'pipe' })
+      children.push(child)
+      return child
     },
     () => options,
   )
@@ -34,7 +37,7 @@ function harness(options = {}) {
       ).unref()
     })
   const done = (id) => next((m) => m.chat === id && ['done', 'blocked', 'idle'].includes(m.status))
-  return { c, posts, next, done, programs }
+  return { c, posts, next, done, programs, children }
 }
 
 test('ACP chats run, keep one agent process, ask permission, stop and resume', async (t) => {
@@ -128,4 +131,32 @@ test('A chat cannot resume its session while the detached process is still exiti
   await ended
   c.start('d', 'gemini', cwd, 'hi', 'acp-session-1')
   assert.equal((await done('d')).status, 'done')
+})
+
+test('Only an agent connection the user did not end reports disconnected', async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-'))
+  const { c, posts, next, done, children } = harness()
+  t.after(() => c.prune(new Set()))
+  const lost = (id) => posts.filter((m) => m.chat === id && m.disconnected)
+  // Ending, stopping, replacing and pruning are the user's own actions.
+  c.start('u', 'gemini', cwd, 'hi')
+  await done('u')
+  await c.detach('u')
+  const working = next((m) => m.chat === 'u' && m.status === 'working')
+  c.start('u', 'gemini', cwd, 'slow', 'acp-session-1')
+  await working
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  c.stop('u')
+  await done('u')
+  c.start('u', 'gemini', cwd, 'hi', 'acp-session-1', { access: 'other' })
+  await done('u')
+  c.prune(new Set())
+  assert.deepEqual(lost('u'), [])
+  // An idle agent process that exits on its own is lost.
+  c.start('x', 'gemini', cwd, 'hi')
+  await done('x')
+  const gone = next((m) => m.chat === 'x' && m.disconnected)
+  children.at(-1).kill()
+  assert.deepEqual(await gone, { chat: 'x', disconnected: true })
+  assert.equal(lost('x').length, 1)
 })
