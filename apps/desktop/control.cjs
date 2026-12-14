@@ -20,7 +20,7 @@ function parentOf(node, id) {
 // "connecting", and no live tab is "disconnected". A legacy destination-only
 // tab has no marker and reports "connected" while it runs. "generation" and
 // "error" have no desktop equivalent and stay 0 and null.
-async function sshStatus(w, layout, ports, state) {
+async function sshStatus(w, layout, ports, s, state) {
   const tabs = leaves(w.root)
     .flatMap((p) => p.content.surfaces)
     .filter((t) => layout.ssh?.[t.id])
@@ -29,7 +29,13 @@ async function sshStatus(w, layout, ports, state) {
   const forwards = await ports({ workspace: w.id, action: 'list' })
   return {
     workspace: w.id,
-    state: state ?? (live.some(ready) ? 'connected' : live.length ? 'connecting' : 'disconnected'),
+    state:
+      state ??
+      (live.some(ready)
+        ? 'connected'
+        : live.length || Date.now() < s.connecting
+          ? 'connecting'
+          : 'disconnected'),
     generation: 0,
     error: null,
     tabs: Object.fromEntries(
@@ -83,27 +89,35 @@ async function sshAnswer(r, layout, send, ssh) {
   const tabs = leaves(w.root)
     .flatMap((p) => p.content.surfaces)
     .filter((t) => layout.ssh?.[t.id])
+  const s = ssh.states.get(w.id) ?? {}
+  ssh.states.set(w.id, s)
   switch (r.op) {
     case 'status':
-      return sshStatus(w, layout, ports)
+      return sshStatus(w, layout, ports, s)
     case 'connect':
       // The replies below precede the host's next layout, so they state the
-      // outcome of the request just sent, as GTK's reply does.
-      if (tabs.some((t) => layout.pids?.[t.id])) throw Error('Disconnect before reconnecting')
+      // outcome of the request just sent, as GTK's reply does. Until that
+      // layout arrives a second connect would open another tab, so it is
+      // refused while the first is connecting, as in GTK.
+      // ponytail: the guard lapses after 10 s, as host requests do, or on disconnect.
+      if (tabs.some((t) => layout.pids?.[t.id]) || Date.now() < s.connecting)
+        throw Error('Disconnect before reconnecting')
+      s.connecting = Date.now() + 10000
       if (!tabs.length) send({ op: 'new', pane: w.focus })
       else for (const t of tabs) send({ op: 'reconnectSsh', id: t.id })
-      return sshStatus(w, layout, ports, 'connecting')
+      return sshStatus(w, layout, ports, s, 'connecting')
     case 'disconnect':
+      delete s.connecting
       send({ op: 'disconnectSsh', workspace: w.id })
-      return sshStatus(w, { ...layout, pids: {}, ssh_ready: [] }, ports)
+      return sshStatus(w, { ...layout, pids: {}, ssh_ready: [] }, ports, s)
     case 'forward_add': {
       const { id, remote_port, local_port, https } = r.spec ?? {}
       await ports({ action: 'add', id, remote_port, local_port, https })
-      return sshStatus(w, layout, ports)
+      return sshStatus(w, layout, ports, s)
     }
     case 'forward_remove':
       await ports({ action: 'remove', id: r.id })
-      return sshStatus(w, layout, ports)
+      return sshStatus(w, layout, ports, s)
     case 'preview':
       return ports({ action: 'preview', id: r.id })
   }
@@ -345,6 +359,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts) 
   const sshCreated = new Map()
   const ssh = {
     ports: sshPorts,
+    states: new Map(),
     async create(key, spec) {
       const first = !sshCreated.has(key)
       if (first)

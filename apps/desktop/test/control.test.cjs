@@ -222,6 +222,7 @@ test('SSH requests reply in GTK shapes from the SSH tabs of the workspace', asyn
     created = []
   const forward = { id: randomUUID(), remote_port: 3000, local_port: 4000, https: false }
   const ssh = {
+    states: new Map(),
     create: async (key, spec) => (created.push([key, spec]), { workspace: ws }),
     ports: async (q) => {
       assert.equal(q.workspace, ws)
@@ -310,6 +311,34 @@ test('SSH requests reply in GTK shapes from the SSH tabs of the workspace', asyn
       error: { code: 'invalid_argument', message: 'Invalid SSH workspace request' },
     })
   assert.equal(created.length, 1)
+})
+test('Simultaneous SSH connects open one tab until the host reports it', async () => {
+  const ws = randomUUID(),
+    sshPane = randomUUID()
+  const state = structuredClone(layout)
+  state.spaces.push({
+    id: ws,
+    ssh: { host: 'devbox' },
+    focus: sshPane,
+    root: { kind: 'leaf', id: sshPane, content: { active: null, surfaces: [] } },
+  })
+  const sent = []
+  const ssh = { states: new Map(), ports: async () => [] }
+  const call = (request) =>
+    answer({ verb: 'ssh', request }, state, (m) => sent.push(m), ...Array(8), ssh)
+  const [first, second] = await Promise.all([
+    call({ op: 'connect', workspace: ws }),
+    call({ op: 'connect', workspace: ws }),
+  ])
+  assert.equal(first.ssh.value.state, 'connecting')
+  assert.deepEqual(second, {
+    error: { code: 'internal', message: 'Disconnect before reconnecting' },
+  })
+  assert.deepEqual(sent, [{ op: 'new', pane: sshPane }])
+  assert.equal((await call({ op: 'status', workspace: ws })).ssh.value.state, 'connecting')
+  assert.equal((await call({ op: 'disconnect', workspace: ws })).ssh.value.state, 'disconnected')
+  assert.equal((await call({ op: 'connect', workspace: ws })).ssh.value.state, 'connecting')
+  assert.equal(sent.filter((m) => m.op === 'new').length, 2)
 })
 test(
   'Real CLI creates an SSH workspace, once per request ID, and follows its tab',
