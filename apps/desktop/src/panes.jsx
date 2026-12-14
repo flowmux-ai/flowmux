@@ -386,6 +386,10 @@ function Split({ node, ui }) {
   const ref = useRef(null)
   const prop = horizontal ? 'width' : 'height'
   const [drag, setDrag] = useState(null)
+  const clamp = (box, ratio) => {
+    const min = Math.min(0.45, (horizontal ? 130 : 85) / box[prop])
+    return Math.max(min, Math.min(1 - min, ratio))
+  }
   function start(e) {
     const handle = e.currentTarget
     handle.setPointerCapture(e.pointerId)
@@ -393,8 +397,7 @@ function Split({ node, ui }) {
     let ratio = node.ratio
     handle.onpointermove = (event) => {
       const offset = horizontal ? event.clientX - box.x : event.clientY - box.y
-      const min = Math.min(0.45, (horizontal ? 130 : 85) / box[prop])
-      ratio = Math.max(min, Math.min(1 - min, offset / box[prop]))
+      ratio = clamp(box, offset / box[prop])
       setDrag(ratio)
     }
     handle.onlostpointercapture = () => {
@@ -403,12 +406,32 @@ function Split({ node, ui }) {
       setDrag(null)
     }
   }
+  // As gtk::Paned, the arrow keys move a focused handle.
+  function key(e) {
+    const [back, forward] = horizontal ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown']
+    const step = { [back]: -0.05, [forward]: 0.05, Home: -1, End: 1 }[e.key]
+    if (!step || e.altKey || e.ctrlKey || e.metaKey) return
+    e.preventDefault()
+    const ratio = clamp(ref.current.getBoundingClientRect(), node.ratio + step)
+    if (ratio !== node.ratio) send({ op: 'ratio', pane: node.id, ratio })
+  }
   return (
     <div ref={ref} className={'split ' + node.direction}>
       <div className="split-first" style={{ flexBasis: (drag ?? node.ratio) * 100 + '%' }}>
         <Tree node={node.first} ui={ui} />
       </div>
-      <div role="separator" className="divider" onPointerDown={start} />
+      <div
+        role="separator"
+        className="divider"
+        tabIndex={0}
+        aria-label="Resize panes"
+        aria-orientation={node.direction}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round((drag ?? node.ratio) * 100)}
+        onPointerDown={start}
+        onKeyDown={key}
+      />
       <Tree node={node.second} ui={ui} />
     </div>
   )
