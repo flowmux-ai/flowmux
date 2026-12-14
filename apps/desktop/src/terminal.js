@@ -199,6 +199,12 @@ function make(id) {
       replaying = true
       term.write(bytes, () => {
         replaying = false
+        // A full-screen program's earlier drawing may be cut from the replay.
+        // A size change makes it redraw, as tmux does on attach.
+        if (term.buffer.active.type === 'alternate' && term.rows > 1) {
+          send({ op: 'resize', id, cols: term.cols, rows: term.rows - 1 })
+          send({ op: 'resize', id, cols: term.cols, rows: term.rows })
+        }
       })
     },
     written() {
