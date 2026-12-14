@@ -153,6 +153,8 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   const sessions = new Map()
   const shims = new WeakSet()
   const kill = (child) => killChild(child, shims.has(child))
+  // A detached session whose process is still exiting, as GTK pauses its queue.
+  const ending = new Map()
   function close(id, force = false) {
     const session = sessions.get(id)
     if (!session) return
@@ -271,6 +273,9 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   }
   function start(id, provider, cwd, prompt, resume, settings = {}) {
     let session = sessions.get(id)
+    // One process at a time writes a session; the ending one may still be.
+    if (resume && ending.get(id)?.thread === resume)
+      throw Error('This chat is still ending its session.')
     if (
       !providers.includes(provider) ||
       session?.turn ||
@@ -485,7 +490,13 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       close(id)
       const child = session?.child
       if (!child || child.exitCode != null || child.signalCode != null) return Promise.resolve()
-      return new Promise((resolve) => child.once('close', resolve))
+      ending.set(id, session)
+      return new Promise((resolve) =>
+        child.once('close', () => {
+          if (ending.get(id) === session) ending.delete(id)
+          resolve()
+        }),
+      )
     },
     prune(ids) {
       for (const [id, session] of sessions) if (!ids.has(id)) close(id, !!session.turn)

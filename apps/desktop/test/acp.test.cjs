@@ -116,3 +116,16 @@ test("ACP chats show the agent's own mode and option changes and keep the chosen
   assert.equal((await done('m')).status, 'done')
   assert.match(posts.filter((m) => m.chat === 'm' && m.turn).at(-1).turn.answer, / m2 \d+ default$/)
 })
+
+test('A chat cannot resume its session while the detached process is still exiting', async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-'))
+  const { c, done } = harness()
+  t.after(() => c.prune(new Set()))
+  c.start('d', 'gemini', cwd, 'hi')
+  assert.equal((await done('d')).status, 'done')
+  const ended = c.detach('d')
+  assert.throws(() => c.start('d', 'gemini', cwd, 'hi', 'acp-session-1'), /still ending/)
+  await ended
+  c.start('d', 'gemini', cwd, 'hi', 'acp-session-1')
+  assert.equal((await done('d')).status, 'done')
+})
