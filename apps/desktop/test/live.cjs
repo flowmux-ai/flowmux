@@ -1017,6 +1017,31 @@ module.exports = async (win, paths, post, state, connection) => {
   await wait(
     `document.querySelector('.workspace.active')?.dataset.workspace===${JSON.stringify(origin)}`,
   )
+  if (process.platform !== 'win32') {
+    // A shell killed by a signal keeps its tab and output and says why, as in GTK.
+    const known = new Set(Object.keys(state().pids))
+    await click('New workspace')
+    await count('.workspace', before + 1)
+    let id
+    for (let n = 0; n < 100 && !id; n++) {
+      id = Object.keys(state().pids).find((x) => !known.has(x))
+      if (!id) await new Promise((r) => setTimeout(r, 50))
+    }
+    process.kill(state().pids[id], 'SIGKILL')
+    await wait('document.querySelector("dialog")?.innerText.includes("terminated by SIGKILL")')
+    await js(
+      '[...document.querySelectorAll("dialog button")].find(b=>b.innerText==="Keep tab").click()',
+    )
+    await count('dialog', 0)
+    await count('.workspace', before + 1)
+    await count('.focused .xterm', 1)
+    await send({
+      op: 'closeWorkspace',
+      workspace: await js("document.querySelector('.workspace.active').dataset.workspace"),
+    })
+    await count('.workspace', before)
+    await send({ op: 'select', workspace: origin })
+  }
   if (process.env.FLOWMUX_CAPTURE)
     require('node:fs').writeFileSync(
       require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'bounds.json'),
