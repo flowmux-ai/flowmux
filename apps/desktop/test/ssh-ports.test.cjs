@@ -113,15 +113,20 @@ test('Fixed HTTPS binding survives relaunch without starting a disconnected SSH 
   assert.deepEqual(await next.request('one', { action: 'list' }), [])
   next.close()
 })
-test('A CLI forward keeps its ID and a repeated request reuses it', async (t) => {
+test('A CLI forward keeps its ID, a repeated request reuses it and restarts it once stopped', async (t) => {
   const dir = await fixture(t)
-  let launched = 0
+  const jobs = [],
+    alerts = []
   const f = ports(
     dir,
     () => {},
-    assert.fail,
+    (message) => alerts.push(message),
     undefined,
-    () => (launched++, { ready: Promise.resolve(), stop() {} }),
+    (target, spec, port, ended) => {
+      const job = { ready: Promise.resolve(), stop() {}, ended }
+      jobs.push(job)
+      return job
+    },
   )
   f.update(layout)
   const id = require('node:crypto').randomUUID()
@@ -129,9 +134,19 @@ test('A CLI forward keeps its ID and a repeated request reuses it', async (t) =>
   const [spec] = await f.request('one', q)
   assert.equal(spec.id, id)
   assert.deepEqual(await f.request('one', q), [spec])
-  assert.equal(launched, 1)
+  assert.equal(jobs.length, 1)
   await assert.rejects(f.request('one', { ...q, remote_port: 3001 }), /different mapping/)
+  await assert.rejects(f.request('one', { ...q, local_port: 4000 }), /different mapping/)
   await assert.rejects(f.request('one', { ...q, id: '../x' }), /Invalid forward ID/)
+  jobs[0].ended()
+  assert.match(alerts[0], /stopped/)
+  assert.equal((await f.request('one', { action: 'list' }))[0].local_port, null)
+  const [again] = await f.request('one', q)
+  assert.equal(jobs.length, 2)
+  assert.equal(again.id, id)
+  assert.notEqual(again.local_port, null)
+  f.update(offline)
+  await assert.rejects(f.request('one', q), /SSH is not connected/)
   f.close()
 })
 test('A disconnected launch cannot publish or persist a late response', async (t) => {
