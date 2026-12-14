@@ -7,8 +7,11 @@ const { binary } = require('./transport.cjs')
 // iframe does not destroy unsaved documents or their recovery snapshots.
 module.exports = function editors(profile, tabs, post, update) {
   const mounted = new Map()
-  let worker
+  let worker,
+    startedAt,
+    failures = 0
   function start() {
+    startedAt = Date.now()
     const child = spawn(binary(), ['--editor', profile], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'inherit'],
@@ -17,12 +20,24 @@ module.exports = function editors(profile, tabs, post, update) {
       if (worker !== child) return
       worker = null
       child.stdin.end()
+      // Like GTK's MAX_WEB_PROCESS_RELOADS: reload a crashed editor up to three
+      // times in a row, then wait for Retry so a crashing document cannot loop.
+      failures = Date.now() - startedAt >= 60000 ? 1 : failures + 1
+      const restart = failures <= 3
+      console.warn('editor worker stopped' + (restart ? '; reloading' : ''), e?.message || '')
       for (const [editor, epoch] of mounted)
-        post({
-          editor,
-          epoch,
-          warning: e?.message || 'Editor stopped. Reopen this tab to recover your work.',
-        })
+        post(
+          restart
+            ? { editor, epoch, restart: true }
+            : {
+                editor,
+                epoch,
+                stopped: true,
+                warning:
+                  e?.message ||
+                  'Editor stopped responding. Retry or close this tab. Changes received by Flowmux are kept, but recent keystrokes may be missing.',
+              },
+        )
       mounted.clear()
     }
     child.once('error', failed)
@@ -50,7 +65,8 @@ module.exports = function editors(profile, tabs, post, update) {
     handle({ id, epoch, action, raw, request, choice }) {
       const kind = tabs.get(id)?.kind
       if (kind?.type !== 'editor' || !Number.isSafeInteger(epoch)) return
-      if (action === 'mount') {
+      if (action === 'retry') failures = 0
+      else if (action === 'mount') {
         if (!worker) worker = start()
         mounted.set(id, epoch)
         write({ action, id, epoch, root: kind.workspace_root, session: kind.session })
