@@ -1127,8 +1127,23 @@ function App({
   }
   const notifications = (e) => menu(e, null, 'notifications')
   const search = () => setPopup({ kind: 'output', title: 'Search all terminals', sources: all })
+  // GTK's terminal-search opens the focused tab's own search: a terminal's,
+  // a page's find bar, or the editor's search across files.
   const findHere = () => {
-    if (review === tab.id || !layout.pids[tab.id]) return
+    if (!tab || review === tab.id) return
+    if (tab.kind.type === 'browser')
+      return window.dispatchEvent(
+        new CustomEvent('browser-key', { detail: { browser: tab.id, command: 'search' } }),
+      )
+    if (tab.kind.type === 'editor')
+      return document
+        .querySelector(`[data-surface="${tab.id}"] iframe.editor:not(.markdown)`)
+        ?.contentWindow?.flowmuxEditorHost?.receive({
+          protocolVersion: 1,
+          surfaceId: tab.id,
+          type: 'show_workspace_search',
+        })
+    if (!layout.pids[tab.id]) return
     setFind(tab.id)
     requestAnimationFrame(() => document.querySelector('.focused .find-bar input')?.select())
   }
@@ -1182,7 +1197,7 @@ function App({
         ['Split pane down', tools(p)[2][2], labels['split-down']],
         ['Toggle pane zoom', tools(p)[0][2], labels['toggle-pane-zoom']],
         ['Copy pane path', () => copyLocation(tab, w), labels['copy-pane-path']],
-        ['Find in terminal', findHere, labels['terminal-search']],
+        ['Find in terminal or page', findHere, labels['terminal-search']],
         ['Search all terminals', search, labels['search-all-terminals']],
         ['Toggle workspace overview', toggleOverview, labels['toggle-workspace-overview']],
         ['Open diff review', () => toggleReview(p), labels['open-diff-review']],
