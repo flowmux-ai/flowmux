@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Prompts use stdin. Only an explicit submission starts a provider.
-const { spawn } = require('node:child_process')
+const { spawn, execFile } = require('node:child_process')
+const fs = require('node:fs')
+const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { compatible } = require('./steer.cjs')
 const { appendReceipt } = require('./receipts.cjs')
@@ -77,8 +79,50 @@ function argumentsFor(provider, resume, { model, effort, plan, forkFrom, forkAt,
     ]
   return Object.hasOwn(acpChat.names, provider) ? acpArgs || ['acp'] : ['app-server']
 }
+// A chat acts for its own tab, never for the terminal that started the desktop,
+// as the native launcher in flowmux-daemon/src/chat_runtime.rs does.
+const inherited = [
+  'CLAUDECODE',
+  'CODEX_THREAD_ID',
+  'CODEX_SESSION_ID',
+  'FLOWMUX_PANE_ID',
+  'FLOWMUX_SURFACE_ID',
+  'FLOWMUX_WORKSPACE_ID',
+  'FLOWMUX_TAB_ID',
+  'FLOWMUX_SOCKET_PATH',
+  'FLOWMUX_TEAM_JOB',
+  'FLOWMUX_AGENT_INSTANCE_ID',
+  'FLOWMUX_AGENT_HOST_EPOCH',
+]
+function chatEnv(provider, env = process.env) {
+  const out = { ...env, FLOWMUX_CHAT_SESSION: '1' }
+  for (const key of inherited) delete out[key]
+  // A headless ACP pipe cannot complete a browser sign-in, as in GTK.
+  if (provider === 'gemini') out.NO_BROWSER = 'true'
+  return out
+}
+// npm installs Windows commands as .cmd shims, which only cmd.exe can run.
+// Search PATH as cmd.exe does, skipping relative entries.
+function program(name, win = process.platform === 'win32', env = process.env) {
+  if (!win) return { file: name }
+  for (let dir of (env.PATH || env.Path || '').split(path.delimiter)) {
+    dir = dir.replace(/^"(.*)"$/, '$1')
+    if (!path.isAbsolute(dir)) continue
+    for (const ext of ['.exe', '.cmd', '.bat']) {
+      const file = path.join(dir, name + ext)
+      if (fs.existsSync(file)) return { file, shell: ext !== '.exe' }
+    }
+  }
+  return { file: name }
+}
 function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   const sessions = new Map()
+  // Children started through cmd.exe; killing cmd.exe alone would leave the agent.
+  const shims = new WeakSet()
+  const kill = (child) =>
+    shims.has(child)
+      ? execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
+      : child.kill()
   function close(id, force = false) {
     const session = sessions.get(id)
     if (!session) return
@@ -90,11 +134,11 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     shutdown(child, force)
   }
   function shutdown(child, force = false) {
-    if (force) child.kill()
+    if (force) kill(child)
     if (child.stdin.writableEnded) return
     child.stdin.end()
     if (child.exitCode == null && child.signalCode == null) {
-      const timer = setTimeout(() => child.kill(), 2000)
+      const timer = setTimeout(() => kill(child), 2000)
       timer.unref()
       child.once('close', () => clearTimeout(timer))
     }
@@ -141,13 +185,16 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     update({ name: provider, status: error ? 'blocked' : 'done', error: error || null })
   }
   function connect(id, provider, cwd, args, plan) {
-    const child = spawnChild(acpChat.programs[provider] || provider, args, {
+    const bin = program(acpChat.programs[provider] || provider)
+    // Arguments are validated to [\w./:-], so cmd.exe has nothing to expand in them.
+    const child = spawnChild(bin.shell ? `"${bin.file}"` : bin.file, args, {
       cwd,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
-      // A headless ACP pipe cannot complete a browser sign-in, as in GTK.
-      ...(provider === 'gemini' ? { env: { ...process.env, NO_BROWSER: 'true' } } : {}),
+      env: chatEnv(provider),
+      ...(bin.shell ? { shell: true } : {}),
     })
+    if (bin.shell) shims.add(child)
     const session = { id, provider, cwd, plan, child, turn: null, total: 0 }
     if (provider === 'codex')
       session.rpc = require('./codex.cjs').codex(child, (prompt) => {
@@ -408,4 +455,4 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     },
   }
 }
-module.exports = { chat, parse, argumentsFor, providers }
+module.exports = { chat, parse, argumentsFor, providers, chatEnv, program }
