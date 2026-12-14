@@ -104,6 +104,19 @@ pub async fn listen(control: String, events: Events) -> Result<()> {
     }
 }
 
+/// GTK requests that the desktop cannot serve. Reply at once, even without a
+/// window, instead of dropping the connection.
+fn unsupported(verb: &str) -> Option<&'static str> {
+    Some(match verb {
+        // Sessions are bound only from hook events checked against the tab's
+        // live provider process, and a session end already clears the binding.
+        "agent_session_update" | "agent_session_get" | "agent_session_forget" => {
+            "The desktop records agent sessions from verified provider hooks only"
+        }
+        _ => return None,
+    })
+}
+
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     peer: u32,
@@ -127,7 +140,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         let verb = packet["verb"].as_str().unwrap_or_default();
         let closing = matches!(verb, "surface_close" | "pane_close");
         let interactive = closing || verb.starts_with("browser_");
-        let local = if closing || matches!(verb, "pane_read_screen" | "pane_send_keys") {
+        let local = if let Some(reason) = unsupported(verb) {
+            Some(json!({"error":{"code":"unimplemented","message":reason}}))
+        } else if closing || matches!(verb, "pane_read_screen" | "pane_send_keys") {
             #[cfg(windows)]
             if packet["token"].as_str()
                 != Some(std::env::var("FLOWMUX_DESKTOP_CLI_TOKEN")?.as_str())
@@ -548,5 +563,31 @@ mod tests {
             assert_eq!(config.target.host, "example.com");
             assert_eq!(config.cwd.as_deref(), Some("/srv/app"));
         }
+    }
+    #[tokio::test]
+    async fn unsupported_requests_reply_without_a_desktop_window() {
+        let (client, server) = tokio::io::duplex(4096);
+        let (events, _rx) = std::sync::mpsc::sync_channel(1);
+        let task = tokio::spawn(serve(server, 1, events, "/nonexistent/flowmux-control"));
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = tokio::io::BufReader::new(read).lines();
+        for (id, verb) in ["agent_session_update", "agent_session_forget"]
+            .into_iter()
+            .enumerate()
+        {
+            let request = json!({"kind":"request","id":id,"verb":verb,"agent":"claude",
+                "surface":SurfaceId::new(),"session_id":"s"});
+            write
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let reply: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["error"]["code"], "unimplemented");
+        }
+        drop(write);
+        drop(lines);
+        task.await.unwrap().unwrap();
     }
 }
