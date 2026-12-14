@@ -495,7 +495,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts) 
           }
           if (
             String(q.verb).startsWith('browser_') ||
-            ['pane_close', 'surface_close', 'ssh'].includes(q.verb)
+            ['pane_close', 'surface_close', 'ssh', 'chat'].includes(q.verb)
           )
             socket.setTimeout(125000)
           const result = await answer(
