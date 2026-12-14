@@ -230,6 +230,8 @@ module.exports = function browsers(post, settings, send, desktop) {
         ses.setPermissionRequestHandler((page, kind, grant, details) => {
           if (underlay.owns(page)) return underlay.permission(page, kind, grant, details)
           const owner = Array.from(tabs.values()).find((t) => t.view.webContents === page)
+          // GTK enables HTML fullscreen; the visible tab then fills its window.
+          if (kind === 'fullscreen') return grant(!!owner?.view.getVisible() && !owner.covered)
           const name = permissionName(kind, details)
           if (!owner?.dialogs || !name) return grant(false)
           const origin = (url) => {
@@ -249,7 +251,7 @@ module.exports = function browsers(post, settings, send, desktop) {
             grant,
           )
         })
-        ses.setPermissionCheckHandler(() => false)
+        ses.setPermissionCheckHandler((_page, kind) => kind === 'fullscreen')
         ses.on('will-download', (event, item, source) => {
           // Only the initiating tab owns the item, even if other browser views share this session.
           for (const t of tabs.values()) {
@@ -342,8 +344,30 @@ module.exports = function browsers(post, settings, send, desktop) {
         event.preventDefault()
         post({ browser: id, shortcutKey: key })
       }
+      wc.on('enter-html-full-screen', () => {
+        tab.fullscreen = true
+        if (tab.parent && !tab.parent.isDestroyed()) {
+          const [width, height] = tab.parent.getContentSize()
+          tab.parent.contentView.addChildView(view) // topmost
+          view.setBounds({ x: 0, y: 0, width, height })
+        }
+        post({ browser: id, fullscreen: true })
+      })
+      wc.on('leave-html-full-screen', () => {
+        tab.fullscreen = false
+        if (tab.bounds) view.setBounds(tab.bounds)
+        post({ browser: id, fullscreen: false })
+      })
       wc.on('before-input-event', (event, input) => {
         if (input.type !== 'keyDown' || input.isComposing) return
+        if (tab.fullscreen && input.key === 'Escape') {
+          event.preventDefault()
+          return wc
+            .executeJavaScriptInIsolatedWorld(1102, [
+              { code: 'document.exitFullscreen().catch(() => {})' },
+            ])
+            .catch(() => {})
+        }
         if (input.alt || !(process.platform === 'darwin' ? input.meta : input.control))
           return forward(input, event)
         const key = input.key.toLowerCase()
@@ -514,6 +538,12 @@ module.exports = function browsers(post, settings, send, desktop) {
         win.contentView.addChildView(view)
         tab.parent = win
       }
+      // The window resizes into fullscreen after the page asks; keep filling it.
+      if (tab.fullscreen) {
+        const [width, height] = win.getContentSize()
+        view.setBounds({ x: 0, y: 0, width, height })
+        return view.setVisible(true)
+      }
       const scale = win.webContents.getZoomFactor()
       const rect = q.bounds
       const x = Math.round(rect.x * scale),
@@ -531,7 +561,8 @@ module.exports = function browsers(post, settings, send, desktop) {
         height < 1
       )
         return view.setVisible(false)
-      view.setBounds({ x, y, width, height })
+      tab.bounds = { x, y, width, height }
+      view.setBounds(tab.bounds)
       view.setVisible(!q.blank)
       if (!tab.started) {
         tab.started = true
