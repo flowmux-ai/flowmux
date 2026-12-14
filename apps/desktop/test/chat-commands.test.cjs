@@ -29,3 +29,10 @@ test('Commands rank exact, prefix and contains matches, preserving built-in owne
   assert.equal(menu('/btw test', list), undefined)
   assert.equal(menu('/btw', list).entries[0].owner, 'Flowmux')
 })
+test('Side questions belong to Claude and Codex chats only, as in GTK', () => {
+  const names = (agent) => menu('/', [], 'Gemini', agent).entries.map((c) => c.name)
+  assert.deepEqual(names('gemini'), ['clear'])
+  assert.deepEqual(names('codex'), ['clear', 'side', 'btw'])
+  assert.equal(sideQuestion('/side why', 'opencode'), null)
+  assert.equal(sideQuestion('/side why', 'claude'), 'why')
+})

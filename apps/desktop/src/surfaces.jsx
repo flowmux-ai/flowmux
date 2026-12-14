@@ -334,7 +334,7 @@ function sendNext(id, c) {
 }
 function canSteer(c, entry) {
   return (
-    sideQuestion(entry.prompt) === null &&
+    sideQuestion(entry.prompt, c.agent) === null &&
     c.status === 'working' &&
     !!c.steerKey &&
     !c.steering &&
@@ -378,7 +378,7 @@ async function steer(id, c, entry) {
   else sendNext(id, c)
 }
 async function sendTurn(id, c, turn) {
-  const question = sideQuestion(turn.prompt)
+  const question = sideQuestion(turn.prompt, c.agent)
   if (question === null) return startTurn(id, c, turn)
   c.branching = true
   c.branchError = ''
@@ -918,6 +918,8 @@ export function Chat({ tab, pane, ui }) {
     e.clipboardData.setData('text/plain', composer.expand(c, start, end))
     if (e.type === 'cut') editText(composer.replace(c, start, end, ''))
   }
+  // Queued turns read the provider when they start.
+  c.agent = kind.agent
   const size = c.zoom || ui.options.chat_text_percent || 100
   const provider =
     {
@@ -927,7 +929,7 @@ export function Chat({ tab, pane, ui }) {
       opencode: 'OpenCode',
       agy: 'Antigravity',
     }[kind.agent] || kind.agent
-  const command = open && commandMenu(c.draft, c.commands, provider)
+  const command = open && commandMenu(c.draft, c.commands, provider, kind.agent)
   const [caret, setCaret] = useState(null)
   const at = caret ?? c.draft.length
   const mention =
@@ -1095,7 +1097,7 @@ export function Chat({ tab, pane, ui }) {
     fail('')
     const prompt = composer.expand(c)
     if (prompt.length > 100000) return fail('Message exceeds 100,000 characters.')
-    const question = sideQuestion(prompt)
+    const question = sideQuestion(prompt, kind.agent)
     if (question === '')
       return fail('Add a question after the command to open a side conversation.')
     if (question && !busy && !c.sessionId && kind.agent === 'claude')
