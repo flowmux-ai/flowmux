@@ -7,17 +7,22 @@ const os = require('node:os')
 const path = require('node:path')
 const downloads = require('../downloads.cjs')
 
-function fixture() {
+function fixture(directory) {
   const latest = { rows: [], opened: [], revealed: [] }
-  const manager = downloads((rows) => (latest.rows = rows), {
-    openPath: async (file) => {
-      latest.opened.push(file)
-      return ''
+  const manager = downloads(
+    (rows) => (latest.rows = rows),
+    {
+      openPath: async (file) => {
+        latest.opened.push(file)
+        return ''
+      },
+      showItemInFolder: (file) => {
+        latest.revealed.push(file)
+      },
     },
-    showItemInFolder: (file) => {
-      latest.revealed.push(file)
-    },
-  })
+    null,
+    directory,
+  )
   function add(file = __filename) {
     const item = Object.assign(new EventEmitter(), {
       getFilename: () => path.basename(file),
@@ -156,4 +161,22 @@ test('The suggested name cannot escape the selected directory or use Windows dev
     assert.equal(tab.latest.rows.at(-1).name, expected)
   }
   tab.close()
+})
+
+test('Without a chosen directory, downloads save to Downloads as name (1) without asking', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-download-')))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const dir = path.join(root, 'Downloads')
+  const tab = fixture(dir)
+  assert.equal((await tab.control({ op: 'list' })).directory, dir)
+  for (const body of ['one', 'two']) {
+    const item = tab.add('report.txt')
+    assert.equal(path.dirname(item.getSavePath()), dir)
+    await fs.writeFile(item.getSavePath(), body)
+    item.done()
+  }
+  for (let n = 0; n < 100 && (!tab.complete(1) || !tab.complete(2)); n++)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual((await fs.readdir(dir)).sort(), ['report (1).txt', 'report.txt'])
+  assert.equal(await fs.readFile(path.join(dir, 'report (1).txt'), 'utf8'), 'two')
 })

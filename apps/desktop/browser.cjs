@@ -222,8 +222,7 @@ module.exports = function browsers(post, settings, send, desktop) {
         })
         ses.setPermissionCheckHandler(() => false)
         ses.on('will-download', (event, item, source) => {
-          // Keep Save As unless a directory was set on this tab. Only the initiating tab owns
-          // the item, even if other browser views share this session.
+          // Only the initiating tab owns the item, even if other browser views share this session.
           for (const t of tabs.values()) {
             if (t.view.webContents === source) {
               try {

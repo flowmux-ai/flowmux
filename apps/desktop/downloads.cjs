@@ -127,10 +127,13 @@ module.exports = function downloads(update, shell, observe, defaultDirectory = n
       status: '',
       progress: null,
     }
-    const dir = directory
+    // Like GTK, save to the Downloads folder without asking, so an agent's
+    // download never waits on a native Save dialog.
+    const dir = directory ?? defaultDirectory
     const filename = safeName(item.getFilename())
     let staging
     if (dir) {
+      if (!directory) fs.mkdirSync(dir, { recursive: true })
       row.name = filename
       staging = path.join(dir, '.flowmux-' + randomUUID() + path.extname(filename))
       item.setSavePath(staging)
