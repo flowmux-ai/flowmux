@@ -48,6 +48,15 @@ impl Worker {
     }
 }
 
+/// `new-tab --shell`, resolved as GTK does: an executable path or a name on PATH.
+pub fn shell(shell: &str) -> Result<PathBuf> {
+    match Command::resolve(shell.trim())? {
+        Command::Direct(path) => Ok(path),
+        #[cfg(windows)]
+        Command::Provider(_) => anyhow::bail!("shell is not executable: {shell}"),
+    }
+}
+
 impl Command {
     fn resolve(shell: &str) -> Result<Self> {
         let path = Path::new(shell);

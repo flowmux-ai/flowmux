@@ -305,7 +305,8 @@ impl Host {
                     .iter()
                     .find(|w| w.id == workspace && w.background.is_none())
                     .ok_or_else(|| anyhow!(Rpc::NotFound("Unknown workspace")))?;
-                ensure!(q["shell"].is_null(), "Use the default shell");
+                let shell: Option<String> = serde_json::from_value(q["shell"].clone())?;
+                spec.shell = shell.as_deref().map(worker::shell).transpose()?;
                 spec.pane = Some(space.focus);
                 spec.cwd = serde_json::from_value(q["cwd"].clone())?;
                 let ctx = self.open(spec, None, None)?;
