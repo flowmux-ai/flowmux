@@ -744,22 +744,97 @@ pre div {
 }
 .overview > div {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 24px;
   margin: 20px;
 }
-.overview > div button {
-  background: #30333a;
-  height: 135px;
-  display: block;
-  border-left: 4px solid;
-  overflow: hidden;
-  padding: 20px;
-  font-size: 16px;
+@media (min-width: 1400px) {
+  .overview > div {
+    grid-template-columns: repeat(5, 1fr);
+  }
 }
-.overview small {
+.overview .card {
+  position: relative;
+}
+.overview .card > button:first-child {
+  background: #30333a;
+  width: 100%;
+  height: 200px;
+  display: flex;
+  flex-direction: column;
+  border: 2px solid transparent;
+  border-left: 4px solid;
+  border-radius: 8px;
+  overflow: hidden;
+  padding: 10px;
+  font-size: 15px;
+  gap: 8px;
+}
+.overview .mini {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--term-bg, #1e1e1e);
+  border-radius: 4px;
+  padding: 2px;
+}
+.overview .mini-split {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  min-height: 0;
+}
+.overview .mini-split.row {
+  flex-direction: row;
+}
+.overview .mini-split.column {
+  flex-direction: column;
+}
+.overview .mini-split > div {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.overview .mini-pane {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #ffffff1f;
+  border-radius: 3px;
+  padding: 4px;
+  font-size: 11px;
+  color: var(--dim);
+  text-align: left;
+  overflow: hidden;
+}
+.overview .mini-pane span {
   display: block;
-  margin-top: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.overview .mini-pane[data-kind='browser'] {
+  background: #ffffff0d;
+}
+.overview .mini-pane[data-kind='chat'] {
+  background: #ec86570f;
+}
+.overview .card.active > button:first-child,
+.overview .card > button:first-child:focus-visible {
+  border-top-color: var(--accent, #ec8657);
+  border-right-color: var(--accent, #ec8657);
+  border-bottom-color: var(--accent, #ec8657);
+}
+.overview .card > button:first-child:hover {
+  background: #383b43;
+}
+.overview .card > .tool {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+.overview > p {
+  margin: 40px;
   color: var(--dim);
 }
 [role='alert'] {

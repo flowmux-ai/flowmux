@@ -131,6 +131,32 @@ module.exports = async ({ js, post, click, count, capture, wait }) => {
   await send({ op: 'close', id: shell })
   await count('.pane', 1)
   await count('.workspace.active .ws-path', 0)
+  // Workspace overview, as in GTK workspace_overview.rs.
+  const key = (init) =>
+    js(
+      'document.activeElement.dispatchEvent(new KeyboardEvent("keydown",' +
+        JSON.stringify({ bubbles: true, ...init }) +
+        '))',
+    )
+  const toggle = () => key({ key: 'k', ctrlKey: true, altKey: true })
+  await click('Workspace overview')
+  await wait("document.querySelector('.overview h2')?.innerText==='4 Workspaces'")
+  await wait("document.activeElement?.closest('.card')?.classList.contains('active')")
+  assert.equal(await js("document.querySelectorAll('.overview .card').length"), 4)
+  assert.equal(await js("document.querySelectorAll('.overview .card .mini-pane').length>=4"), true)
+  assert.equal(await js('document.title'), 'Workspace overview mode')
+  await key({ key: 'ArrowRight' })
+  await wait(
+    "document.activeElement===document.querySelectorAll('.overview .card > button:first-child')[1]",
+  )
+  await capture('overview')
+  await toggle()
+  await count('.overview', 0)
+  assert.notEqual(await js('document.title'), 'Workspace overview mode')
+  await toggle()
+  await count('.overview', 1)
+  await key({ key: 'Escape' })
+  await count('.overview', 0)
   await send({ op: 'rename', id: initial, title: '' })
   for (const workspace of created) await send({ op: 'closeWorkspace', workspace })
   for (const id of tabs) await send({ op: 'close', id })
