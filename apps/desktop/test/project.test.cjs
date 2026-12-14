@@ -111,8 +111,8 @@ test('Git history, diff, worktree create, dirty refusal and clean removal', asyn
   const created = trees.find((x) => x.branch === 'work')
   await fs.writeFile(path.join(tree, 'unsaved'), 'test')
   await assert.rejects(project(cwd, { op: 'removeTree', path: created.path }))
-  await fs.unlink(path.join(tree, 'unsaved'))
-  await project(cwd, { op: 'removeTree', path: created.path })
+  // The confirmed "Force remove dirty worktree?" removes it with its changes.
+  await project(cwd, { op: 'removeTree', path: created.path, force: true })
   assert.equal((await project(cwd, { op: 'worktrees' })).length, 1)
 })
 test('File menu checks the resolved workspace boundary before opening a path', async (t) => {

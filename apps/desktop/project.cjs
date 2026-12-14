@@ -183,7 +183,15 @@ async function project(cwd, q) {
       const found = (await worktrees(root)).find((x) => x.path === q.path && !x.locked)
       if (!found || path.resolve(found.path) === root)
         throw Error('Cannot remove active or locked worktree')
-      return git(root, 'worktree', 'remove', '--', found.path)
+      // Force only after the user confirmed GTK's "Force remove dirty worktree?".
+      return git(
+        root,
+        'worktree',
+        'remove',
+        ...(q.force === true ? ['--force'] : []),
+        '--',
+        found.path,
+      )
     }
     case 'status': {
       const status = await git(root, 'status', '--short', '--branch')
