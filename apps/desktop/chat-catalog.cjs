@@ -3,7 +3,7 @@
 // chat_runtime read_catalog (codex.rs) and boot (claude.rs) do.
 const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
-const { chatEnv, program } = require('./chat.cjs')
+const { chatEnv, program, killChild } = require('./chat.cjs')
 const acpChat = require('./acp.cjs')
 
 const text = (v) => (typeof v === 'string' ? v : '')
@@ -185,7 +185,7 @@ function read(provider, acp, args, cwd, spawnChild, timeout) {
       done = true
       clearTimeout(timer)
       child.stdin.end()
-      child.kill()
+      killChild(child, bin.shell)
       if (error) return reject(Error(error))
       if (fixedAccess[provider]) {
         const [current, ...rows] = fixedAccess[provider]
