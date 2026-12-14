@@ -72,7 +72,7 @@ impl Host {
             .root
             .active_surface_id(pane)
             .and_then(|id| self.sessions.get_key_value(&id))
-            .ok_or_else(|| anyhow!("No active terminal"))?;
+            .ok_or_else(|| anyhow!(gateway::Rpc::NotFound("No active terminal")))?;
         match q["verb"].as_str() {
             Some("pane_send_keys") => {
                 let keys = q["keys"].as_str().ok_or_else(|| anyhow!("Expected keys"))?;
@@ -125,9 +125,9 @@ pub async fn dispatch(events: &Events, packet: Value, idle: Duration) -> Option<
     };
     match timeout(idle, run).await {
         Ok(Ok(local)) => local,
-        Ok(Err(e)) => Some(json!({"error":{"code":"invalid_argument","message":e.to_string()}})),
+        Ok(Err(e)) => Some(gateway::error(&e)),
         Err(_) => Some(
-            json!({"error":{"code":"timeout","message":"Terminal request timed out. Check the terminal before retrying."}}),
+            json!({"error":{"code":"internal","message":"Terminal request timed out. Check the terminal before retrying."}}),
         ),
     }
 }
