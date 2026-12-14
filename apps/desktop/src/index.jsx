@@ -63,13 +63,14 @@ if (mac) document.body.className = 'mac'
 const sidebar = localStorage.getItem('sidebar')
 if (sidebar) document.documentElement.style.setProperty('--side', sidebar)
 
-const closeAll = (count) => ({
+const closeAll = (count, quit) => ({
   kind: 'alert',
   title: 'Close all tabs?',
   body:
     'This will close all ' +
     count +
-    ' workspaces and stop their tabs. Keep running leaves the sessions in Background. Open Flowmux again to return.',
+    ' workspaces and stop their tabs. Keep running leaves the sessions in Background. ' +
+    (quit ? 'Open Flowmux again to return.' : 'Reopen them from Agents.'),
   keep: () => send({ op: 'keepRunning' }),
   action: 'Close all',
   destructive: true,
@@ -728,12 +729,17 @@ function App({
   useLayoutEffect(() => () => externalClose.current?.finish('Window closed'), [])
   const confirmWindow = () => {
     if (!key) {
-      const model = closeAll(total)
+      const model = closeAll(total, true)
       const tabs = workspaceTabs([...new Set(views.flatMap((v) => [...v.spaces, ...v.background]))])
       model.accept = protectTabs(tabs, model.accept)
       return setPopup(model)
     }
     if (spaces.length === 1) return closeWorkspace(w)
+    closeSpaces()
+  }
+  // GTK's sidebar "Close all tabs" removes this window's workspaces; it never quits.
+  const closeSpaces = () => {
+    if (!spaces.length) return
     setPopup({
       ...closeAll(spaces.length),
       keep: () => spaces.forEach((x) => send({ op: 'backgroundWorkspace', workspace: x.id })),
@@ -941,7 +947,7 @@ function App({
           }),
       ],
       ['Close tab', () => closeWorkspace(x), 'separator'],
-      ['Close all tabs', confirmWindow],
+      ['Close all tabs', closeSpaces],
       [...files[0], 'separator'],
       files[1],
     ])

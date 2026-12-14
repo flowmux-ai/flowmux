@@ -593,6 +593,15 @@ module.exports = async (win, paths, post, state, connection) => {
   await js('document.querySelector(".actions button").click()')
   await count('dialog', 0)
   await count('.workspace', 2)
+  // The side panel item closes this window's workspaces; it never quits.
+  await context('.workspace.active')
+  await js(
+    "Array.from(document.querySelectorAll('[role=menuitem]')).find(x=>x.innerText.trim()==='Close all tabs').click()",
+  )
+  await wait('document.querySelector("dialog")?.innerText.includes("Reopen them from Agents")')
+  await js('document.querySelector("dialog").dispatchEvent(new Event("cancel"))')
+  await count('dialog', 0)
+  await count('.workspace', 2)
   await js(`{
     const transfer=new DataTransfer()
     const [target,source]=document.querySelectorAll('.workspace')
