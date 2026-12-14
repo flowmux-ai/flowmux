@@ -113,8 +113,27 @@ impl Connection {
         Ok(target)
     }
 
-    pub fn args(&self, id: SurfaceId, control: Option<&std::path::Path>) -> Result<Vec<String>> {
+    /// `start` runs once before the login shell, as GTK's `ssh connect -- …`.
+    pub fn args(
+        &self,
+        id: SurfaceId,
+        control: Option<&std::path::Path>,
+        start: &[String],
+    ) -> Result<Vec<String>> {
         let target = self.target()?;
+        ensure!(
+            !start.iter().any(|arg| arg.contains('\0')),
+            "SSH command contains a NUL byte"
+        );
+        let mut shell = start
+            .iter()
+            .map(|arg| shell_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !shell.is_empty() {
+            shell.push_str("; ");
+        }
+        shell.push_str(r#"exec "${SHELL:-/bin/sh}" -l"#);
         let mut shared = Vec::new();
         if let Some(path) = control {
             let path = path
@@ -183,8 +202,11 @@ impl Connection {
                 if let Some(dir) = cwd {
                     command.push_str(&format!(" -c {}", shell_quote(dir)));
                 }
+                if !start.is_empty() {
+                    command.push_str(&format!(" {}", shell_quote(&shell)));
+                }
             } else {
-                command.push_str(r#"exec "${SHELL:-/bin/sh}" -l"#);
+                command.push_str(&shell);
             }
             args.push(command);
         }
@@ -205,7 +227,7 @@ fn split_ssh_login_signal_only_matches_its_own_terminal() {
 fn saved_connections_validate_arguments_and_preserve_tmux_identity() {
     let id = SurfaceId::new();
     let config: Connection = serde_json::from_str(r#"{"host":"me@[::1]","port":2222,"identity_file":"a b","config_file":"cfg","cwd":"/a'b","tmux":true}"#).unwrap();
-    let args = config.args(id, None).unwrap();
+    let args = config.args(id, None, &[]).unwrap();
     let last = args.last().unwrap();
     assert!(last.contains(&format!("flowmux-{id}")));
     assert!(last.starts_with(&format!("cd {} || exit; ", shell_quote("/a'b"))));
@@ -214,10 +236,14 @@ fn saved_connections_validate_arguments_and_preserve_tmux_identity() {
     ));
     let restored: Connection =
         serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
-    assert_eq!(restored.args(id, None).unwrap(), args);
-    assert_ne!(restored.args(SurfaceId::new(), None).unwrap(), args);
+    assert_eq!(restored.args(id, None, &[]).unwrap(), args);
+    assert_ne!(restored.args(SurfaceId::new(), None, &[]).unwrap(), args);
     let shared = restored
-        .args(id, Some(std::path::Path::new("/tmp/flowmux-ssh-1/abc")))
+        .args(
+            id,
+            Some(std::path::Path::new("/tmp/flowmux-ssh-1/abc")),
+            &[],
+        )
         .unwrap();
     assert_eq!(
         &shared[..6],
@@ -239,7 +265,26 @@ fn saved_connections_validate_arguments_and_preserve_tmux_identity() {
     ] {
         assert!(serde_json::from_str::<Connection>(invalid)
             .unwrap()
-            .args(id, None)
+            .args(id, None, &[])
             .is_err());
     }
+}
+
+#[test]
+fn initial_command_runs_quoted_before_the_login_shell() {
+    let id = SurfaceId::new();
+    let command = ["echo".to_owned(), "it's here".to_owned()];
+    let plain: Connection = serde_json::from_str(r#"{"host":"ok"}"#).unwrap();
+    let last = plain.args(id, None, &command).unwrap().pop().unwrap();
+    assert!(last.ends_with(r#"'echo' 'it'\''s here'; exec "${SHELL:-/bin/sh}" -l"#));
+    let tmux: Connection = serde_json::from_str(r#"{"host":"ok","tmux":true}"#).unwrap();
+    let last = tmux.args(id, None, &command).unwrap().pop().unwrap();
+    assert!(last.ends_with(&format!(
+        "new-session -A -s flowmux-{id} {}",
+        shell_quote(r#"'echo' 'it'\''s here'; exec "${SHELL:-/bin/sh}" -l"#)
+    )));
+    assert!(plain.args(id, None, &["a\0b".to_owned()]).is_err());
+    // Without a start command tmux keeps its default shell.
+    let last = tmux.args(id, None, &[]).unwrap().pop().unwrap();
+    assert!(last.ends_with(&format!("new-session -A -s flowmux-{id}")));
 }

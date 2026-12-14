@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const fs = require('node:fs/promises')
 const folder = process.env.FLOWMUX_DESKTOP_PROFILE
-module.exports = async ({ win, js, wait, count, context, state, capture }) => {
+module.exports = async ({ win, js, wait, count, context, state, capture, connection }) => {
   const click = async (label, scope = '.ssh-bar') => {
     const q =
       '[...document.querySelectorAll(' +
@@ -26,6 +26,80 @@ module.exports = async ({ win, js, wait, count, context, state, capture }) => {
         JSON.stringify(fields) +
         '))f.elements.namedItem(k)[typeof v==="boolean"?"checked":"value"]=v;f.requestSubmit()})()',
     )
+  // `flowmuxctl ssh …` against the same server, as GTK's CLI drives it.
+  async function verifyCli(ssh, remote) {
+    const cli = process.env.FLOWMUX_TEST_CLI
+    if (!cli || process.platform === 'win32') return
+    const endpoint = path.join(path.dirname(connection.control), 'origin')
+    const call = async (...args) =>
+      JSON.parse(
+        (
+          await require('node:util').promisify(require('node:child_process').execFile)(
+            cli,
+            ['--json', 'ssh', ...args],
+            {
+              env: { ...process.env, FLOWMUX_SOCKET_PATH: endpoint },
+              timeout: 30000,
+            },
+          )
+        ).stdout,
+      ).ssh.value
+    const marker = path.join(ssh.cwd, 'cli-marker')
+    const { workspace } = await call(
+      'connect',
+      ssh.host,
+      '--config-file',
+      ssh.config_file,
+      '--identity-file',
+      ssh.identity_file,
+      '--cwd',
+      ssh.cwd,
+      ...(ssh.tmux ? ['--tmux'] : []),
+      '--name',
+      'From CLI',
+      '--',
+      'sh',
+      '-c',
+      'pwd > cli-marker',
+    )
+    let status
+    for (let i = 0; i < 200; i++) {
+      status = await call('status', '--workspace', workspace)
+      if (status.state === 'connected') break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    assert.equal(status.state, 'connected')
+    assert.equal(state().spaces.find((w) => w.id === workspace).name, 'From CLI')
+    await wait('document.querySelector(".workspace.active")?.innerText.includes("From CLI")')
+    // The start command ran once in the remote directory before the login shell.
+    assert.equal((await fs.readFile(marker, 'utf8')).trim(), ssh.cwd)
+    await assert.rejects(call('reconnect', '--workspace', workspace), /Disconnect before/)
+    const added = await call(
+      'forward',
+      'add',
+      '--workspace',
+      workspace,
+      '--remote-port',
+      String(remote),
+    )
+    const [forward] = added.forwards
+    assert.equal(forward.remote_port, remote)
+    assert.ok(forward.active && forward.local_port > 0)
+    const preview = await call('preview', forward.id, '--workspace', workspace)
+    assert.equal(preview.url, 'http://127.0.0.1:' + forward.local_port + '/')
+    assert.match(await (await fetch(preview.url)).text(), /Flowmux SSH preview/)
+    await wait('document.querySelector(".tab.is-active [role=tab]")?.title==="Flowmux SSH preview"')
+    const removed = await call('forward', 'remove', forward.id, '--workspace', workspace)
+    assert.deepEqual(removed.forwards, [])
+    await assert.rejects(
+      call('forward', 'remove', forward.id, '--workspace', workspace),
+      /Forward not found/,
+    )
+    assert.equal((await call('disconnect', '--workspace', workspace)).state, 'disconnected')
+    await count('.ssh-bar[data-state=disconnected]', 1)
+    await fs.unlink(marker)
+    console.log('flowmuxctl ssh connect, status, forward, preview and disconnect passed')
+  }
   await require('./ssh-session.cjs')({
     folder,
     verifyPorts: async (ssh, remote) => {
@@ -142,6 +216,7 @@ module.exports = async ({ win, js, wait, count, context, state, capture }) => {
       await count('dialog', 0)
       await click('Disconnect')
       await count('.ssh-bar[data-state=disconnected]', 1)
+      await verifyCli(ssh, remote)
       console.log(
         'SSH login, form history, forwarding, preview binding, disconnect, restoration and removal passed',
       )

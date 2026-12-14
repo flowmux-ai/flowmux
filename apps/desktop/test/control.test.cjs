@@ -194,3 +194,208 @@ test('Closing a tool must confirm the exact target and never tear down the final
   assert.ok(invoke({ verb: 'surface_close', pane, surface: null }).error)
   assert.ok(invoke({ verb: 'pane_close', pane }).error)
 })
+test('SSH requests reply in GTK shapes from the SSH tabs of the workspace', async () => {
+  const ws = randomUUID(),
+    sshPane = randomUUID(),
+    a = randomUUID(),
+    b = randomUUID()
+  const state = structuredClone(layout)
+  state.spaces.push({
+    id: ws,
+    ssh: { host: 'devbox' },
+    focus: sshPane,
+    root: {
+      kind: 'leaf',
+      id: sshPane,
+      content: {
+        active: a,
+        surfaces: [
+          { id: a, kind: { type: 'terminal' } },
+          { id: b, kind: { type: 'terminal' } },
+          { id: randomUUID(), kind: { type: 'browser' } },
+        ],
+      },
+    },
+  })
+  state.ssh = { [a]: { host: 'devbox' }, [b]: { host: 'devbox' } }
+  const sent = [],
+    created = []
+  const forward = { id: randomUUID(), remote_port: 3000, local_port: 4000, https: false }
+  const ssh = {
+    create: async (key, spec) => (created.push([key, spec]), { workspace: ws }),
+    ports: async (q) => {
+      assert.equal(q.workspace, ws)
+      if (q.action === 'remove') throw Error('Forward not found')
+      return [forward]
+    },
+  }
+  const call = (request) =>
+    answer({ verb: 'ssh', request }, state, (m) => sent.push(m), ...Array(8), ssh)
+  const status = async (request) => (await call(request)).ssh.value
+  assert.deepEqual(await status({ op: 'status', workspace: ws }), {
+    workspace: ws,
+    state: 'disconnected',
+    generation: 0,
+    error: null,
+    tabs: { [a]: 'exited', [b]: 'exited' },
+    forwards: [{ id: forward.id, remote_port: 3000, local_port: 4000, active: true }],
+  })
+  state.pids = { [a]: 1 }
+  assert.equal((await status({ op: 'status', workspace: ws })).state, 'connecting')
+  state.ssh_ready = [a]
+  const live = await status({ op: 'status', workspace: ws })
+  assert.equal(live.state, 'connected')
+  assert.deepEqual(live.tabs, { [a]: 'running', [b]: 'exited' })
+  for (const [request, message] of [
+    [{ op: 'status', workspace: randomUUID() }, 'Workspace not found'],
+    [{ op: 'status', workspace: id }, 'Target is not an SSH workspace'],
+    [{ op: 'connect', workspace: ws }, 'Disconnect before reconnecting'],
+    [{ op: 'forward_remove', workspace: ws, id: randomUUID() }, 'Forward not found'],
+  ])
+    assert.deepEqual(await call(request), { error: { code: 'internal', message } })
+  const off = await status({ op: 'disconnect', workspace: ws })
+  assert.equal(off.state, 'disconnected')
+  assert.deepEqual(sent, [{ op: 'disconnectSsh', workspace: ws }])
+  state.pids = {}
+  sent.length = 0
+  assert.equal((await status({ op: 'connect', workspace: ws })).state, 'connecting')
+  assert.deepEqual(sent, [
+    { op: 'reconnectSsh', id: a },
+    { op: 'reconnectSsh', id: b },
+  ])
+  const request_id = randomUUID()
+  assert.deepEqual(
+    await status({
+      op: 'create',
+      request_id,
+      name: 'Dev',
+      config: { target: { host: '::1', user: 'me', port: 2222 }, cwd: '/srv', tmux: true },
+      command: ['make', 'test'],
+    }),
+    { workspace: ws },
+  )
+  assert.deepEqual(created, [
+    [
+      request_id,
+      {
+        ssh: {
+          host: 'me@[::1]',
+          port: 2222,
+          identity_file: null,
+          config_file: null,
+          cwd: '/srv',
+          tmux: true,
+        },
+        name: 'Dev',
+        command: ['make', 'test'],
+      },
+    ],
+  ])
+  assert.equal(
+    (await call({ op: 'create', request_id, config: { target: { host: 'x' } }, command: ['\0'] }))
+      .error.message,
+    'Command contains a NUL byte',
+  )
+})
+test(
+  'Real CLI creates an SSH workspace, once per request ID, and follows its tab',
+  { skip: !cli || process.platform === 'win32', timeout: 30000 },
+  async (t) => {
+    let host, state
+    const ctl = control(
+      () => state,
+      (m) => host.send(m),
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      async (q) => (q.action === 'list' ? [] : Promise.reject(Error('SSH is not connected'))),
+    )
+    const folder = require('node:fs').mkdtempSync(
+      require('node:path').join(require('node:os').tmpdir(), 'fm-ssh-cli-'),
+    )
+    t.after(() => {
+      host?.close()
+      ctl.close()
+      require('node:fs').rmSync(folder, { recursive: true, force: true })
+    })
+    // The client waits for a server that never answers, so no network is used.
+    const config = require('node:path').join(folder, 'config')
+    require('node:fs').writeFileSync(config, 'Host fixture\n  ProxyCommand sleep 60\n')
+    const env = { ...process.env, FLOWMUX_SOCKET_PATH: ctl.endpoint }
+    delete env.FLOWMUX_DESKTOP_LAYOUT
+    host = require('../transport.cjs').connect(
+      process.cwd(),
+      (event) => {
+        if (event.created) ctl.complete(event)
+        if (event.spaces) state = event
+        if (event.bytes) host.send({ op: 'ack', id: event.id })
+      },
+      () => {},
+      env,
+    )
+    async function until(fn) {
+      for (let i = 0; i < 250 && !fn(); i++) await new Promise((r) => setTimeout(r, 40))
+      assert.ok(fn(), String(fn))
+    }
+    await until(() => state)
+    const call = async (args) =>
+      JSON.parse(
+        (await promisify(execFile)(cli, ['--json', 'ssh', ...args], { env, timeout: 12000 }))
+          .stdout,
+      ).ssh.value
+    const made = await call([
+      'connect',
+      'fixture',
+      '--config-file',
+      config,
+      '--name',
+      'Dev',
+      '--',
+      'echo',
+      'hi',
+    ])
+    assert.equal(made.state, 'connecting')
+    const ws = made.workspace
+    await until(() => state.spaces.some((w) => w.id === ws))
+    const space = state.spaces.find((w) => w.id === ws)
+    assert.equal(space.name, 'Dev')
+    assert.equal(space.ssh.config_file, config)
+    const tab = space.root.content.active
+    await until(() => state.pids[tab])
+    const status = await call(['status', '--workspace', ws])
+    assert.equal(status.state, 'connecting')
+    assert.deepEqual(status.tabs, { [tab]: 'starting' })
+    await assert.rejects(call(['reconnect', '--workspace', ws]), /Disconnect before reconnecting/)
+    await assert.rejects(
+      call(['status', '--workspace', state.spaces[0].id]),
+      /not an SSH workspace/,
+    )
+    assert.equal((await call(['disconnect', '--workspace', ws])).state, 'disconnected')
+    await until(() => !state.pids[tab])
+    assert.equal((await call(['reconnect', '--workspace', ws])).state, 'connecting')
+    await until(() => state.pids[tab])
+    await call(['disconnect', '--workspace', ws])
+    await until(() => !state.pids[tab])
+    assert.equal(state.spaces.length, 2)
+    // A retried request ID names the first workspace and never opens another.
+    const raw = (request) =>
+      new Promise((resolve, reject) => {
+        const socket = require('node:net').connect(ctl.endpoint)
+        let text = ''
+        socket.on('data', (d) => (text += d)).on('error', reject)
+        socket.on('end', () => resolve(JSON.parse(text)))
+        socket.write(JSON.stringify({ id: 1, kind: 'request', verb: 'ssh', request }) + '\n')
+      })
+    const request = {
+      op: 'create',
+      request_id: randomUUID(),
+      config: { target: { host: 'fixture', config_file: config } },
+    }
+    const first = (await raw(request)).ssh.value
+    assert.equal(first.state, 'connecting')
+    assert.deepEqual((await raw(request)).ssh.value, { workspace: first.workspace })
+    assert.equal(state.spaces.length, 3)
+    await call(['disconnect', '--workspace', first.workspace])
+  },
+)

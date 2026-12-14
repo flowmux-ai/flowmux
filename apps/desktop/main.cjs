@@ -284,6 +284,16 @@ app.whenReady().then(async () => {
             pages.resumePreview(t.id, url)
     },
   )
+  function sshPorts(q) {
+    const w = latest?.spaces.find((w) => w.id === q.workspace && w.ssh)
+    if (!w) throw Error('Unknown SSH workspace')
+    if (q.action === 'preview') {
+      const url = tunnels.resolve(w.id, q.id)
+      host.send({ op: 'surface', pane: w.focus, kind: 'browser', value: binding(q.id) })
+      return { pane: w.focus, url }
+    }
+    return tunnels.request(w.id, q)
+  }
   const editors = require('./editor.cjs')(app.getPath('userData'), tabs, post, (m) => host?.send(m))
   const catalogs = require('./chat-catalog.cjs').catalogCache((provider, cwd) =>
     require('./chat-catalog.cjs').chatCatalog(
@@ -311,6 +321,7 @@ app.whenReady().then(async () => {
     pages,
     daemon.control,
     daemon.cliToken,
+    async (q) => sshPorts(q),
   )
   process.env.FLOWMUX_DESKTOP_SOCKET = ctl.endpoint
   const handoff =
@@ -593,16 +604,7 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'attachHosted' && handoff && host) return handoff.attach(q.key, q.destination)
     if (q.op === 'sshHistory') return history.read()
-    if (q.op === 'sshPorts') {
-      const w = latest?.spaces.find((w) => w.id === q.workspace && w.ssh)
-      if (!w) throw Error('Unknown SSH workspace')
-      if (q.action === 'preview') {
-        tunnels.resolve(w.id, q.id)
-        host.send({ op: 'surface', pane: w.focus, kind: 'browser', value: binding(q.id) })
-        return
-      }
-      return tunnels.request(w.id, q)
-    }
+    if (q.op === 'sshPorts') return sshPorts(q)
     if (q.op === 'linkedPull') {
       const workspace = latest?.spaces.find((w) => w.id === q.workspace)
       if (!workspace || workspace.ssh || workspace.background) return null
