@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux 공통 데스크톱 구현 기록
 
-2026-12-14 20:30 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · macOS에서 부분 구현 점검과 보완
+2026-12-14 21:57 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · macOS에서 P1·P2 차이 보완
 
 ## 이번 변경 포함 72% · 남은 작업 28%
 
@@ -32,6 +32,19 @@
 확인·부분·미구현 개수는 로컬 변경을 포함한다. 기존 50개 기능군에 같은 비중을 적용했다. 확인 1점, 부분 0.5점, 미구현 0점으로 36점이다. 각 단계별 비중은 20%다. 이 수치는 남은 시간이나 테스트 통과율과 다르다. 여러 줄 붙여넣기와 계정별 집계는 추가됐지만 해당 기능군에 검증과 연동이 남아 부분으로 유지했다.
 
 ## 이번 작업에서 달라진 점
+
+### 2026-12-14 21:57 KST · macOS · P1·P2 차이 보완
+
+P1 9개와 P2 항목을 GTK 소스와 하나씩 대조해 유효한 것을 고쳤다. 커밋 80여 개다. Windows·Linux 실행과 세 OS 동등성은 확인하지 않아 확인·부분 집계(72%)는 그대로 둔다.
+
+- **창·종료** · 사이드 패널 Close all tabs가 앱을 종료하지 않고 GTK처럼 그 창의 워크스페이스만 닫는다(`b85c3a45`). 종료 시 세션 저장이 실패하면 창을 유지하고 저장 없이 닫기를 묻는다(`c67faf1c`). macOS 기본 메뉴의 Cmd+R 새로고침과 개발자 도구를 없앴다(`7402efc7`). 스크롤백은 정상 종료 다음 실행에서만 재생한다(`aca12bb0`). 신호로 종료된 터미널은 출력을 남기고 GTK의 종료 보고를 띄운다(`e4db5747`, `36cc11e5`).
+- **채팅** · 접근 설정이 없는 Codex 채팅도 workspaceWrite·on-request로 실행한다(`10d4c053`). 사용자 프롬프트는 기록 축소에서 자르지 않는다(`958b1406`). 연결이 끊기면 전체 접근 확인을 다시 받고(`e2fd46fe`, `9aeacfb2`), 확인 대화상자 뒤 전송은 현재 상태를 쓴다(`f8df9239`). 터미널로 이어 가기 중 전송을 막고 세션 연결을 먼저 끊는다(`5a489b96`, `da095557`, `e65b7128`). ACP 모드·옵션 변경을 반영한다(`99ed4c4f`, `128d8672`). Hand off는 다른 채팅 에이전트를 고른다(`ce5c564c`). 실행 중이 아닌 채팅은 일반 닫기 질문을 쓴다(`76e80aaf`). Windows probe 종료와 Gemini .cmd 실행을 고쳤다(`94439b5c`, `11620f86`).
+- **터미널·SSH·CLI** · 재연결 redraw를 fit 뒤에 지연해 보낸다(`ab2e33bd`). 잘린 재생에서 스크롤 영역·자동 줄바꿈·선 문자 집합을 복원한다(`eee85684`). SSH keepalive와 255 종료의 failed 상태, `ssh status`의 generation·error, forward 재시작, 입력 검증, 동시 connect 차단, preview의 surface 응답을 맞췄다. GTK 오류 코드, tree의 SSH 종류, `new-tab --shell`, `claude_teams`, Windows ctl의 `ssh`·`chat`을 추가했다. `agent_session_*`, `agent_view_open`, `tmux_compat`은 즉시 unimplemented로 응답한다. Unix 터미널 에이전트도 자동 재개 대상으로 저장한다(`cd162746`). Windows 훅은 GTK의 대기 범위와 알림을 보낸다(`b06bfca9`, `dfcde8da`).
+- **브라우저·편집기** · 주소창은 GTK `normalize_uri`처럼 해석한다. file:은 Electron 권한 문제로 거부한다(`08cf6165`, `2fbc3c4a`). 다운로드는 Downloads에 묻지 않고 저장한다(`1ca3e947`, `6daea7c8`). 같은 출처 blob 팝업, HTML 전체 화면, 미디어 메뉴와 Inspect Element, 파일 선택기 accept, 차단된 팝업 안내를 추가했다. Git 2.31 미만에서도 merge 리뷰가 된다(`88c9a247`). 편집기는 테마 색, 마지막 줌, 크래시 재시작과 Retry Editor를 따른다. Find in terminal or page가 브라우저와 편집기 검색도 연다(`d0b65822`). cmux.json 프로젝트 명령을 팔레트에 표시한다(`aa145c06`).
+- **UI·설정** · 오버뷰 방향키가 분리 창에서도 동작한다(`8311d2b1`). 사이드 패널 방향키, 분할선 키보드 조절, 스크린 리더 모드, 미니맵 꺼짐 스크롤바, 경로 툴팁, worktree 사용 중·강제 제거를 보완했다. 훅 설치는 Unix에서 6개 제공자를 지원한다(`de15a37e`). Team 진단은 Codex 훅 비활성화를 보고한다(`8ce73da7`). 기본 테마를 GTK 기본 팔레트로 맞췄고(`2ed7e42c`), 업데이트 후 skill을 갱신한다(`517a1a71`, `7516f855`).
+- **제외** · cross-origin iframe 대화상자는 서드파티 프레임 preload 금지 원칙 때문에 하지 않았다. SSH 탭 제목은 GTK도 OSC 제목을 쓰지 않아 그대로 둔다. OSC 7501, usage_bar_pins, Welcome(GTK 화면 캡처 기반)도 제외했다. 데스크톱 채팅은 Agent Host를 쓰지 않아 detached_chats는 해당 없다. 종료 확인은 데스크톱이 항상 묻는 쪽이라 유지한다.
+- **시험** · 단위 206개 통과, 5개 건너뜀. 호스트 ctl 15개·host 56개 통과, Clippy·fmt 통과. macOS 기본 live, BROWSER, SSH_PORTS(sshd), FEATURES(재실행 포함) UI 시험을 통과했다. FEATURES는 `features.cjs:547` 리뷰 피드백 단계를 건너뛰었다. 이 단계는 원격에서도 Review 렌더 중 `filter` TypeError 뒤 idle 대기 시간 초과로 실패한다.
+- **남은 것** · 요소 변경 요청과 쿠키 가져오기(호스트 모드 필요), Windows 스크립트 에이전트 감지, user theme 파일 읽기, 전체 화면 중 cover 처리, agent_view_open·tmux_compat, Windows 빌드와 실제 훅·ctl 확인, Linux `test-ci.sh linux extended`.
 
 ### 2026-12-14 20:30 KST · macOS · 부분 구현 점검과 보완
 
