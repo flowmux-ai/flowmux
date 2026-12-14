@@ -39,12 +39,16 @@ if (require.main === module) {
                       { reasoningEffort: 'high' },
                     ],
                     defaultReasoningEffort: 'high',
+                    serviceTiers: [{ id: 'priority', name: 'Fast', description: 'Faster replies' }],
                   },
                   { model: 'gpt-mini', displayName: 'GPT Mini', supportedReasoningEfforts: [] },
                 ],
                 nextCursor: 'page-2',
               },
         })
+      } else if (method === 'config/read') {
+        // The configured effort and tier, as Codex's CLI starts with them.
+        send({ id, result: { config: { model_reasoning_effort: 'low', service_tier: 'fast' } } })
       } else if (method === 'skills/list') {
         send({
           id,

@@ -164,8 +164,62 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await wait("document.querySelector('dialog button.ok').disabled===true")
   await js("document.querySelector('dialog input[type=checkbox]').click()")
   await wait("document.querySelector('dialog button.ok').disabled===false")
+  await js("document.querySelector('dialog button.ok').click()")
+  await count('dialog', 0)
+  // The composer's settings follow GTK's popover: the agent's own choices,
+  // Plan, then the conversation actions.
+  const summary = "document.querySelector('.chat-settings')?.innerText"
+  await wait(summary + ".includes('GPT Mini · Full Access')")
+  const chatTab = await active()
+  const item = (label) =>
+    js(
+      "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]')).find(b=>b.textContent.trim()===" +
+        JSON.stringify(label) +
+        ').click()',
+    )
+  await click('Chat settings')
+  await count('dialog.menu', 1)
+  assert.deepEqual(
+    await js(
+      "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]'), el=>el.textContent.trim())",
+    ),
+    [
+      'Model',
+      'Access',
+      'Plan',
+      'New conversation',
+      'Fork conversation',
+      'Hand off to another agent',
+      'Copy session ID',
+      'Continue in a terminal',
+      'End session',
+    ],
+  )
+  await item('Access')
+  await item('Workspace')
+  await wait(summary + ".includes('GPT Mini · Workspace')")
+  await click('Chat settings')
+  await item('Access')
+  await item('Full Access')
+  await wait(summary + ".includes('GPT Mini · Full Access')")
+  // A changed access is confirmed again when a message is sent; Cancel keeps the draft.
+  await js(`{
+    const field=document.querySelector('.compose textarea')
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Check access')
+    field.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await js("document.querySelector('.compose button[aria-label=Send]').click()")
+  await wait("document.querySelector('dialog h2')?.textContent==='Allow full access?'")
+  assert.equal(
+    await js("document.querySelector('dialog button.danger').textContent"),
+    'Allow for this chat',
+  )
   await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
   await count('dialog', 0)
+  assert.equal(await js("document.querySelector('.compose textarea').value"), 'Check access')
+  assert.equal(await js("document.querySelectorAll('.chat-message').length"), 0)
+  await send({ op: 'close', id: chatTab })
+  await wait('document.querySelector(\'.tab[data-surface="' + chatTab + '"]\')===null')
   // GTK gives only terminal tabs folder and session items (workspace_view.rs).
   const tabItems = async (id) => {
     await context('.tab[data-surface="' + id + '"]')
@@ -173,12 +227,19 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
     const labels = await js(
       "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]'), el=>el.textContent.trim())",
     )
-    await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
+    await js(
+      'document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))',
+    )
     await count('dialog', 0)
     return labels
   }
   assert.deepEqual(await tabItems(tabs[1]), ['Copy URL', 'Move›'])
-  assert.deepEqual(await tabItems(tabs[0]), ['Show in folder', 'Copy path', 'Copy session ID', 'Move›'])
+  assert.deepEqual(await tabItems(tabs[0]), [
+    'Show in folder',
+    'Copy path',
+    'Copy session ID',
+    'Move›',
+  ])
   // Workspace overview, as in GTK workspace_overview.rs.
   const key = (init) =>
     js(

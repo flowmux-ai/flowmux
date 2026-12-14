@@ -42,6 +42,15 @@ require('node:readline')
           },
         },
       })
+    } else if (event.request?.subtype === 'get_settings') {
+      send({
+        type: 'control_response',
+        response: {
+          request_id: event.request_id,
+          subtype: 'success',
+          response: { applied: { effort: 'max' } },
+        },
+      })
     } else if (event.type === 'user' && event.message.content[0].text === 'Linux도 확인해 주세요') {
       if (event.session_id !== session_id) process.exit(4)
     } else if (event.type === 'user') {

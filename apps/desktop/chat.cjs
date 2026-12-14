@@ -57,9 +57,12 @@ function checkAccess(provider, access) {
 function argumentsFor(
   provider,
   resume,
-  { model, effort, plan, access, forkFrom, forkAt, acpArgs } = {},
+  { model, effort, speed, plan, access, forkFrom, forkAt, acpArgs } = {},
 ) {
   if (resume && !/^[a-zA-Z0-9_][\w-]{0,127}$/.test(resume)) throw Error('Invalid session')
+  // A Codex service tier, sent with each turn.
+  if (speed != null && (provider !== 'codex' || !/^[\w-]{1,32}$/.test(speed)))
+    throw Error('Invalid speed')
   const flags = []
   const mode = plan ? 'plan' : checkAccess(provider, access)
   if (mode && provider === 'claude') flags.push('--permission-mode', mode)
@@ -478,9 +481,14 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         }
       } else complete(session, 'Stopped')
     },
+    // Resolves once the agent process has exited.
     detach(id) {
-      if (sessions.get(id)?.turn) throw Error('Wait for the current turn to finish')
+      const session = sessions.get(id)
+      if (session?.turn) throw Error('Wait for the current turn to finish')
       close(id)
+      const child = session?.child
+      if (!child || child.exitCode != null || child.signalCode != null) return Promise.resolve()
+      return new Promise((resolve) => child.once('close', resolve))
     },
     prune(ids) {
       for (const [id, session] of sessions) if (!ids.has(id)) close(id, !!session.turn)

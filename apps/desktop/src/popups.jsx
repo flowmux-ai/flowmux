@@ -203,9 +203,10 @@ export function Popup({ model, close, onCancel, children }) {
     setIndex(next)
     if (menu) focusItem(next)
   }
-  const item = ([name, fn, key], i) => (
+  const item = ([name, fn, key, title], i) => (
     <button
       key={i}
+      title={title || undefined}
       role={menu ? 'menuitem' : undefined}
       aria-haspopup={Array.isArray(fn) ? 'menu' : undefined}
       data-separator={key === 'separator' || undefined}

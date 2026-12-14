@@ -29,7 +29,36 @@ function codexModels(pages) {
         m.defaultReasoningEffort,
       ),
       default: m.isDefault === true,
+      ...codexSpeeds(m),
     }))
+}
+// Codex's service tiers are a model's speeds, after a Standard without a tier (codex.rs).
+function codexSpeeds(m) {
+  const tiers = (Array.isArray(m.serviceTiers) ? m.serviceTiers : [])
+    .filter((t) => text(t?.id))
+    .map((t) => ({ id: t.id, label: text(t.name) || t.id, description: text(t.description) }))
+  if (!tiers.length) return { speeds: [], speed: null }
+  return {
+    speeds: [
+      { id: 'default', label: 'Standard', description: "Codex's standard service tier." },
+      ...tiers,
+    ],
+    speed: text(m.defaultServiceTier) || 'default',
+  }
+}
+// Codex's own CLI starts with the configured model, effort and speed (apply_config).
+function codexConfig(models, config) {
+  const model = text(config?.model)
+  if (models.some((m) => m.id === model)) for (const m of models) m.default = m.id === model
+  const effort = text(config?.model_reasoning_effort)
+  const tier = text(config?.service_tier).toLowerCase()
+  for (const m of models) {
+    if (m.efforts.includes(effort)) m.effort = effort
+    // The config can name a tier as its label does, such as `fast` for `priority`.
+    const speed = m.speeds.find((s) => s.id === tier || s.label.toLowerCase() === tier)
+    if (tier && speed) m.speed = speed.id
+  }
+  return models
 }
 function claudeModels(models) {
   return (Array.isArray(models) ? models : [])
@@ -139,6 +168,7 @@ function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
       )
   return args.then((args) => read(provider, acp, args, cwd, spawnChild, timeout))
 }
+const CONFIG = 100
 function read(provider, acp, args, cwd, spawnChild, timeout) {
   return new Promise((resolve, reject) => {
     const bin = program(acpChat.programs[provider] || provider)
@@ -177,6 +207,12 @@ function read(provider, acp, args, cwd, spawnChild, timeout) {
     child.stdin.on('error', (e) => finish(e.message))
     child.on('close', () => finish('The agent connection ended during setup.'))
     const pages = []
+    let claude
+    const settled = (r) => {
+      const ok = r?.subtype === 'success'
+      const effort = ok ? text(r.response?.applied?.effort) || null : null
+      finish(null, { models: claude.map((m) => ({ ...m, efforts: ok ? m.efforts : [], effort })) })
+    }
     createInterface({ input: child.stdout }).on('line', (line) => {
       let event
       try {
@@ -186,11 +222,23 @@ function read(provider, acp, args, cwd, spawnChild, timeout) {
       }
       if (provider === 'claude') {
         const r = event?.type === 'control_response' && event.response
+        if (r?.request_id === 'settings') return settled(r)
         if (!r || r.request_id !== 'catalog') return
         if (r.subtype !== 'success') return finish(text(r.error) || 'Claude initialization failed')
-        return finish(null, { models: claudeModels(r.response?.models) })
+        claude = claudeModels(r.response?.models)
+        if (!claude.some((m) => m.efforts.length)) return finish(null, { models: claude })
+        // Effort is the session's; without Claude's settings no level is confirmed.
+        setTimeout(settled, 3000).unref()
+        return send({
+          type: 'control_request',
+          request_id: 'settings',
+          request: { subtype: 'get_settings' },
+        })
       }
       if (event?.method || event?.id == null) return
+      // A failed config/read leaves the models' own defaults, as in GTK.
+      if (event.id === CONFIG)
+        return finish(null, { models: codexConfig(codexModels(pages), event.result?.config) })
       if (event.error) return finish(text(event.error.message) || 'The agent refused setup')
       if (acp) {
         if (event.id === 1) {
@@ -211,7 +259,7 @@ function read(provider, acp, args, cwd, spawnChild, timeout) {
             method: 'model/list',
             params: { cursor: next, limit: 100, includeHidden: false },
           })
-        else finish(null, { models: codexModels(pages) })
+        else send({ id: CONFIG, method: 'config/read', params: { cwd } })
       }
     })
     const version = require('./package.json').version
@@ -270,7 +318,8 @@ function catalogCache(read = chatCatalog) {
     return entry.pending
   }
   return {
-    peek: (provider, dir) => slot(provider, dir).catalog ?? null,
+    // Looking does not make the directory current, so other folders' warm reads stay.
+    peek: (provider, dir) => (dir === cwd && slots.get(provider)?.catalog) || null,
     probe,
     // Read the other agents one at a time unless read since `since`.
     async warm(dir, providers, since = 0) {
@@ -284,4 +333,4 @@ function catalogCache(read = chatCatalog) {
     },
   }
 }
-module.exports = { chatCatalog, catalogCache, codexModels, claudeModels, acpCatalog }
+module.exports = { chatCatalog, catalogCache, codexModels, codexConfig, claudeModels, acpCatalog }

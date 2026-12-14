@@ -33,7 +33,7 @@ test('Codex resume binds model, effort, image, thread, turn and one-shot respons
   rpc.start(
     {
       resume: 'test',
-      settings: { model: 'gpt-5', effort: 'high', files: ['a b.png'] },
+      settings: { model: 'gpt-5', effort: 'high', speed: 'priority', files: ['a b.png'] },
       input: 'test prompt',
       cwd: process.cwd(),
     },
@@ -50,6 +50,8 @@ test('Codex resume binds model, effort, image, thread, turn and one-shot respons
   const opts = calls.at(-1).params
   assert.equal(opts.effort, 'high')
   assert.equal(opts.model, 'gpt-5')
+  // The chosen speed goes with the turn as Codex's service tier.
+  assert.equal(opts.serviceTier, 'priority')
   assert.deepEqual(opts.input[1], { type: 'localImage', path: 'a b.png' })
   rpc.receive({ id: 4, result: { turn: { id: 'turn' } } })
   const params = { threadId: 'test', turnId: 'turn', command: 'git status' }
