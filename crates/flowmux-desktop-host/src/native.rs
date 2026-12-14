@@ -260,7 +260,7 @@ impl Binding {
     }
     pub fn event(&self, id: SurfaceId) -> Value {
         json!({"presence":id,"name":self.provider.name,"status":self.status(),"process":true,
-            "sessionId":self.live().then_some(&self.session),"parentId":self.parent,"forkable":self.live()&&matches!(self.status(),"idle"|"done")})
+            "sessionId":self.live().then_some(&self.session),"parentId":self.parent,"forkable":self.live()&&matches!(self.status(),"idle"|"done")&&fork_args(&self.provider.name,&self.session).is_ok()})
     }
 }
 
@@ -270,32 +270,21 @@ fn fork_args(name: &str, key: &str) -> Result<Vec<String>> {
         "codex" => args[0] = "fork".into(),
         "claude" => args.push("--fork-session".into()),
         "opencode" => args.push("--fork".into()),
-        _ => unreachable!(),
+        _ => return Err(anyhow!("Fork is unsupported for this provider")),
     }
     Ok(args)
 }
 
 fn resume_args(name: &str, key: &str) -> Result<Vec<String>> {
-    let args = match name {
-        "codex" | "claude" => {
-            let id = uuid::Uuid::parse_str(key)?;
-            ensure!(!id.is_nil() && id.to_string() == key, "Invalid session ID");
-            if name == "codex" {
-                vec!["resume".into(), key.into()]
-            } else {
-                vec!["--resume".into(), key.into()]
-            }
-        }
-        "opencode"
-            if key.starts_with("ses_")
-                && (5..=128).contains(&key.len())
-                && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
-        {
-            vec!["--session".into(), key.into()]
-        }
-        _ => return Err(anyhow!("Unsupported provider or invalid session ID")),
-    };
-    Ok(args)
+    let agent = flowmux_session_history::SessionAgent::from_name(name)
+        .ok_or_else(|| anyhow!("Unsupported provider"))?;
+    let command = agent.resume_command(key)?;
+    // Only the recorded ID may reach argv, never a normalized or nil form.
+    ensure!(
+        command.split(' ').nth(2) == Some(key) && key != uuid::Uuid::nil().to_string(),
+        "Invalid session ID"
+    );
+    Ok(command.split(' ').skip(1).map(str::to_owned).collect())
 }
 
 #[path = "restore_agents.rs"]
@@ -371,7 +360,7 @@ impl Host {
     }
 
     fn observe(&mut self, id: SurfaceId, h: Hook) -> Result<()> {
-        fork_args(&h.agent, &h.session)?;
+        resume_args(&h.agent, &h.session)?;
         ensure!(
             [&h.turn, &h.child, &h.item, &h.scope]
                 .iter()
@@ -650,6 +639,26 @@ mod tests {
             }
         }
         assert!(fork_args("gemini", id).is_err());
+    }
+    #[test]
+    fn native_resumable_providers_pass_observation_with_validated_ids() {
+        let id = "31fb54ca-ac7c-43eb-a449-1cf605d73528";
+        assert_eq!(resume_args("gemini", id).unwrap(), ["--resume", id]);
+        assert_eq!(
+            resume_args("antigravity", id).unwrap(),
+            ["--conversation", id]
+        );
+        assert_eq!(
+            resume_args("cline", "1700000000000_ab-c").unwrap(),
+            ["--id", "1700000000000_ab-c", "--tui"]
+        );
+        for bad in ["--last", "", "a;b", "x y", "conv_1"] {
+            for name in ["gemini", "antigravity", "cline"] {
+                assert!(resume_args(name, bad).is_err(), "{name} {bad}");
+            }
+        }
+        assert!(resume_args("gemini", &id.to_uppercase()).is_err());
+        assert!(resume_args("aider", id).is_err());
     }
     #[test]
     fn unowned_hook_cannot_claim_a_surface() {
