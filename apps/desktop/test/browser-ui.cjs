@@ -992,6 +992,7 @@ async function checkBlankPopup({
   // macOS selects the clicked word, which adds Copy.
   assert.deepEqual((await rightClick('a[href="/help"]')).labels[0], [
     'Open Link in New Tab',
+    'Download Linked File',
     'Copy Link Address',
   ])
   const tabs = await js("document.querySelectorAll('.tab').length")

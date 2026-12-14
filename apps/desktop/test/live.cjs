@@ -233,7 +233,7 @@ module.exports = async (win, paths, post, state, connection) => {
         process.env.FLOWMUX_TEST_OFFICE === 'events'
       )
         return await require('./office-motion.cjs')({ js, post, wait, count, click, capture, wc })
-      return await require('./design.cjs')({ js, post, click, count, capture, wait })
+      return await require('./design.cjs')({ js, post, click, count, capture, wait, context })
     } finally {
       wc.debugger.detach()
     }
@@ -462,7 +462,7 @@ module.exports = async (win, paths, post, state, connection) => {
   }
   await capture('startup')
   await require('./windows.cjs')(win, paths, post, capture, true)
-  await require('./design.cjs')({ js, post, click, count, capture, wait })
+  await require('./design.cjs')({ js, post, click, count, capture, wait, context })
   // Hold the previous context so a garbage collection cannot mask a leak.
   const accelerated = await js(`(() => {
     const canvas = document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')

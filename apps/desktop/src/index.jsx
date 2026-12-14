@@ -938,9 +938,10 @@ function App({
           ],
     )
     menu(e, [
-      ...(t.kind.type === 'browser'
-        ? [['Copy URL', () => copyLocation(t)]]
-        : [...fileItems(t), ['Copy session ID', () => copySession(t)]]),
+      // GTK gives only terminal tabs the folder and session items (workspace_view.rs).
+      ...(t.kind.type === 'terminal'
+        ? [...fileItems(t), ['Copy session ID', () => copySession(t)]]
+        : [['Copy URL', () => copyLocation(t)]]),
       ...(key ? [['Move to main window', () => returnToMain(t.id, views, w.ssh)]] : []),
       ['Move', targets.length ? targets : null, targets.length ? '›' : ''],
     ])
