@@ -2349,6 +2349,10 @@ export function Browser({ tab, ui, pane, covered }) {
     field = useRef()
   useView(id)
   const current = browserState.get(id) || {}
+  // Pop-ups need a recent click or key press in the page; say when one was refused.
+  useEffect(() => {
+    if (current.popupBlocked) ui.toast('Pop-up blocked. Click the link again to open it.')
+  }, [current.popupBlocked])
   const [expanded, setExpanded] = useState(null)
   const taskId = current.task?.task_id
   const blank = !current.url || current.url === 'about:blank'
