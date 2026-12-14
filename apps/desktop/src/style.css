@@ -510,6 +510,10 @@ nav svg {
 .terminal .xterm-viewport {
   scrollbar-width: none;
 }
+/* GTK shows the standard scrollbar when the minimap is off. */
+:root[data-minimap='off'] .terminal .xterm-viewport {
+  scrollbar-width: thin;
+}
 .minimap {
   position: absolute;
   right: 0;
@@ -519,17 +523,6 @@ nav svg {
   cursor: pointer;
   z-index: 2;
   touch-action: none;
-}
-@container (max-width:350px) {
-  .minimap {
-    display: none;
-  }
-  .terminal {
-    right: 0;
-  }
-}
-.minimap:hover {
-  opacity: 0.85;
 }
 dialog {
   padding: 0;

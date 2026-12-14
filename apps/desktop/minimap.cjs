@@ -65,7 +65,9 @@ function minimap(term, host, canvas, enabled) {
   function paint() {
     timer = 0
     const b = term.buffer.active
-    canvas.hidden = !enabled()
+    // GTK hides the preview over a full-screen program but keeps its gutter,
+    // so the program is not resized (terminal_minimap.rs).
+    canvas.hidden = !enabled() || b.type === 'alternate'
     if (canvas.hidden || !canvas.clientWidth || !host.clientHeight) {
       image = null
       return
@@ -89,6 +91,8 @@ function minimap(term, host, canvas, enabled) {
       changed = false
     }
     ctx.putImageData(image, 0, 0)
+    // Without scrollback there is nothing to locate (terminal_minimap.rs).
+    if (b.length <= term.rows) return
     const page = Math.min(term.rows, height)
     const pos = b.viewportY - top
     ctx.fillStyle = term.options.theme.foreground
@@ -104,6 +108,7 @@ function minimap(term, host, canvas, enabled) {
     schedule()
   }
   const writes = term.onWriteParsed(refresh)
+  const buffers = term.buffer.onBufferChange(refresh)
   const scrolls = term.onScroll(() => {
     follow = true
     schedule()
@@ -122,9 +127,11 @@ function minimap(term, host, canvas, enabled) {
     canvas.setPointerCapture(e.pointerId)
     const scroll = (ev) => {
       const row = ev.clientY - canvas.getBoundingClientRect().top
-      term.scrollToLine(Math.max(0, Math.round(top + row - term.rows / 2)))
+      const last = Math.max(0, term.buffer.active.length - term.rows)
+      term.scrollToLine(Math.min(last, Math.max(0, Math.round(top + row - term.rows / 2))))
     }
     scroll(e)
+    term.focus()
     canvas.onpointermove = scroll
     canvas.onlostpointercapture = () => {
       canvas.onpointermove = null
@@ -135,6 +142,7 @@ function minimap(term, host, canvas, enabled) {
     dispose() {
       clearTimeout(timer)
       writes.dispose()
+      buffers.dispose()
       scrolls.dispose()
       canvas.onpointerdown =
         canvas.onpointermove =
