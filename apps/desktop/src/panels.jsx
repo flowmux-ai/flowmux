@@ -305,6 +305,8 @@ function ChatPicker({ open, close, cwd }) {
   const [name, setName] = useState('')
   const [path, setPath] = useState(cwd || '')
   const [directory, setDirectory] = useState(undefined)
+  // undefined while the agent reports its models, as GTK's read_catalog.
+  const [catalog, setCatalog] = useState(undefined)
   const [model, setModel] = useState('')
   const [effort, setEffort] = useState('')
   const [access, setAccess] = useState('')
@@ -312,12 +314,29 @@ function ChatPicker({ open, close, cwd }) {
   const accesses = accessChoices[name] || []
   const chosen = accesses.find(([key]) => key === access)
   const confirm = elevated.includes(access)
-  const badModel = !!model && !/^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,99}$/.test(model)
-  useEffect(() => {
-    setAccess('')
-    setEffort((old) => (old === 'xhigh' && name !== 'codex' ? '' : old))
-  }, [name])
+  const models = catalog?.models || []
+  const efforts = models.find((m) => m.id === model)?.efforts || []
+  useEffect(() => setAccess(''), [name])
   useEffect(() => setAllowed(false), [access])
+  // A model with its own levels needs an explicit choice, as in GTK.
+  useEffect(() => setEffort(''), [model])
+  useEffect(() => {
+    if (!name || !directory) return
+    let live = true
+    setCatalog(undefined)
+    window.flowmux
+      .service({ op: 'chatCatalog', provider: name, cwd: directory })
+      .then((result) => {
+        if (!live) return
+        setCatalog(result)
+        const list = result.models || []
+        setModel((list.find((m) => m.default) || list[0])?.id || '')
+      })
+      .catch((e) => live && setCatalog({ models: [], error: e.message }))
+    return () => {
+      live = false
+    }
+  }, [name, directory])
   useEffect(() => {
     let live = true
     window.flowmux
@@ -358,17 +377,27 @@ function ChatPicker({ open, close, cwd }) {
           ? 'Checking working directory…'
           : directory === null
             ? 'Choose an existing working directory.'
-            : badModel
-              ? 'Enter a valid model name.'
-              : ''
-  const ready = !!name && !!directory && !badModel && (!confirm || allowed)
+            : catalog === undefined
+              ? 'Loading agent settings…'
+              : catalog.error ||
+                (!models.length && !accesses.length
+                  ? 'This agent uses its configured defaults.'
+                  : '')
+  const ready =
+    !!name &&
+    !!directory &&
+    catalog !== undefined &&
+    (!efforts.length || !!effort) &&
+    (!confirm || allowed)
+  // The agent's own default model is its configured one; leave it unset.
+  const picked = models.find((m) => m.id === model)?.default ? '' : model
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
         if (!ready) return
         close()
-        open(name, directory, { model, effort, access })
+        open(name, directory, { model: picked, effort, access })
       }}
     >
       <div className="row picker">
@@ -394,27 +423,34 @@ function ChatPicker({ open, close, cwd }) {
           onChange={(e) => setPath(e.target.value)}
         />
       </div>
-      <div className="row picker">
-        <label htmlFor="chat-model">Model</label>
-        <input
-          id="chat-model"
-          placeholder="Agent default"
-          value={model}
-          onChange={(e) => setModel(e.target.value.trim())}
-        />
-      </div>
-      <div className="row picker">
-        <label htmlFor="chat-effort">Reasoning effort</label>
-        <select id="chat-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
-          <option value="">Agent default</option>
-          {['low', 'medium', 'high', ...(name === 'codex' ? ['xhigh'] : [])].map((level) => (
-            <option key={level} value={level}>
-              {level[0].toUpperCase() + level.slice(1)}
+      {models.length > 0 && (
+        <div className="row picker">
+          <label htmlFor="chat-model">Model</label>
+          <select id="chat-model" value={model} onChange={(e) => setModel(e.target.value)}>
+            {models.map((m) => (
+              <option key={m.id} value={m.id} title={m.description}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {efforts.length > 0 && (
+        <div className="row picker">
+          <label htmlFor="chat-effort">Reasoning effort</label>
+          <select id="chat-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
+            <option value="" disabled>
+              Choose reasoning effort
             </option>
-          ))}
-        </select>
-      </div>
-      {accesses.length > 0 && (
+            {efforts.map((level) => (
+              <option key={level} value={level}>
+                {level}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {accesses.length > 0 && catalog !== undefined && (
         <div className="row picker">
           <label htmlFor="chat-access">Access</label>
           <select id="chat-access" value={access} onChange={(e) => setAccess(e.target.value)}>

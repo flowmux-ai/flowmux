@@ -7,7 +7,7 @@ const path = require('node:path')
 const { chatDirectory } = require('../chat-directory.cjs')
 
 test('Add Chat resolves paths from the source pane, as GTK does', async (t) => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-chat-dir-')))
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-chat-dir-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const sub = path.join(root, '한글 folder')
   fs.mkdirSync(sub)

@@ -667,6 +667,15 @@ app.whenReady().then(async () => {
     if (q.op === 'manageSkill') return skills.change(q)
     if (q.op === 'chatDirectory')
       return require('./chat-directory.cjs').chatDirectory(q.path, q.initial)
+    if (q.op === 'chatCatalog') {
+      if (typeof q.provider !== 'string' || typeof q.cwd !== 'string' || !path.isAbsolute(q.cwd))
+        throw Error('Invalid chat settings request')
+      return require('./chat-catalog.cjs').chatCatalog(
+        q.provider,
+        q.cwd,
+        test ? require('./test/chat-fixture.cjs') : undefined,
+      )
+    }
     if (q.op === 'chatAgents') {
       const { names: acpNames, programs } = require('./acp.cjs')
       const names = ['Codex', 'Claude', ...Object.values(acpNames)]

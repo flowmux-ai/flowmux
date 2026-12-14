@@ -22,6 +22,29 @@ if (require.main === module) {
         if (initialized) process.exit(4)
         initialized = true
         send({ id, result: {} })
+      } else if (method === 'model/list') {
+        // Add Chat reads the catalog from a separate, short-lived process.
+        send({
+          id,
+          result: params.cursor
+            ? { data: [{ model: 'gpt-hidden', hidden: true }], nextCursor: null }
+            : {
+                data: [
+                  {
+                    model: 'gpt-test',
+                    displayName: 'GPT Test',
+                    isDefault: true,
+                    supportedReasoningEfforts: [
+                      { reasoningEffort: 'low' },
+                      { reasoningEffort: 'high' },
+                    ],
+                    defaultReasoningEffort: 'high',
+                  },
+                  { model: 'gpt-mini', displayName: 'GPT Mini', supportedReasoningEfforts: [] },
+                ],
+                nextCursor: 'page-2',
+              },
+        })
       } else if (method === 'skills/list') {
         send({
           id,

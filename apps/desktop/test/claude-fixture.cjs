@@ -30,6 +30,10 @@ require('node:readline')
           request_id: event.request_id,
           subtype: 'success',
           response: {
+            models: [
+              { value: 'default', displayName: 'Default', supportedEffortLevels: ['low', 'max'] },
+              { value: 'haiku', displayName: 'Haiku' },
+            ],
             commands: [
               { name: 'help', description: 'Show available commands', builtin: true },
               { name: 'team:notes', description: 'Summarize project notes', argumentHint: 'topic' },
