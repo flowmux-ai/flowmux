@@ -15,12 +15,22 @@ test('Add Chat lists the models each agent reports, as GTK read_catalog does', a
       ['gpt-mini', 'GPT Mini', false, []],
     ],
   )
+  // Codex's service tiers follow Standard; config/read makes its effort and tier current.
+  assert.deepEqual(
+    codex.models[0].speeds.map((s) => [s.id, s.label]),
+    [
+      ['default', 'Standard'],
+      ['priority', 'Fast'],
+    ],
+  )
+  assert.deepEqual([codex.models[0].effort, codex.models[0].speed], ['low', 'priority'])
+  assert.deepEqual(codex.models[1].speeds, [])
   const claude = await chatCatalog('claude', os.tmpdir(), fixture)
   assert.deepEqual(
-    claude.models.map((m) => [m.id, m.default, m.efforts]),
+    claude.models.map((m) => [m.id, m.default, m.efforts, m.effort]),
     [
-      ['default', true, ['low', 'max']],
-      ['haiku', false, []],
+      ['default', true, ['low', 'max'], 'max'],
+      ['haiku', false, [], 'max'],
     ],
   )
   await assert.rejects(chatCatalog('sh', os.tmpdir(), fixture), /Unknown chat agent/)
@@ -129,10 +139,66 @@ test('Add Chat keeps the last folder warm and shares a running read, as GTK does
   assert.deepEqual(reads, ['codex /a', 'codex /a', 'claude /a'])
   await cache.warm('/a', ['codex', 'claude'], since)
   assert.equal(reads.length, 3)
-  // A failed read keeps nothing; another folder starts empty.
+  // A failed read keeps nothing; looking at another folder keeps this one's.
   fail = true
   await assert.rejects(cache.probe('claude', '/a'), /offline/)
   assert.equal(cache.peek('claude', '/a'), null)
   assert.equal(cache.peek('codex', '/b'), null)
+  assert.deepEqual(cache.peek('codex', '/a'), { models: [{ id: 'codex' }] })
+  // Reading another folder starts it empty.
+  await assert.rejects(cache.probe('codex', '/b'), /offline/)
   assert.equal(cache.peek('codex', '/a'), null)
+})
+
+test('Codex config names its model and tier as GTK apply_config reads them', () => {
+  const { codexModels, codexConfig } = require('../chat-catalog.cjs')
+  const models = codexModels([
+    {
+      data: [
+        { model: 'a', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+        {
+          model: 'b',
+          serviceTiers: [{ id: 'priority', name: 'Fast' }],
+          defaultServiceTier: 'priority',
+        },
+      ],
+    },
+  ])
+  assert.equal(models[1].speed, 'priority')
+  codexConfig(models, { model: 'b', model_reasoning_effort: 'xhigh', service_tier: 'default' })
+  assert.deepEqual(
+    models.map((m) => [m.id, m.default, m.effort, m.speed]),
+    [
+      ['a', false, null, null],
+      ['b', true, null, 'default'],
+    ],
+  )
+  // A model the config names but the list lacks leaves the default alone.
+  codexConfig(models, { model: 'gone' })
+  assert.equal(models[1].default, true)
+})
+test('Claude without its settings offers no reasoning levels, as GTK boot does', async () => {
+  const { spawn } = require('node:child_process')
+  // Answers initialize with levels but never answers get_settings.
+  const script = `require('node:readline').createInterface({input:process.stdin}).on('line',l=>{
+    const e=JSON.parse(l); if(e.request?.subtype==='initialize') console.log(JSON.stringify({type:'control_response',
+    response:{request_id:e.request_id,subtype:'success',response:{models:[{value:'default',supportedEffortLevels:['low']}]}}}))})`
+  const quiet = () => spawn(process.execPath, ['-e', script])
+  const claude = await chatCatalog('claude', os.tmpdir(), quiet)
+  assert.deepEqual(claude.models[0].efforts, [])
+})
+test('A queued message steers only a turn with the same access and speed', () => {
+  const { compatible } = require('../steer.cjs')
+  const active = { model: 'm', effort: 'low', access: 'workspace', speed: '' }
+  assert.ok(compatible(active, { prompt: 'x', model: 'm', effort: 'low', access: 'workspace' }))
+  assert.ok(!compatible(active, { prompt: 'x', model: 'm', effort: 'low', access: 'full-access' }))
+  assert.ok(
+    !compatible(active, {
+      prompt: 'x',
+      model: 'm',
+      effort: 'low',
+      access: 'workspace',
+      speed: 'priority',
+    }),
+  )
 })

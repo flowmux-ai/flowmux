@@ -426,7 +426,14 @@ function ChatPicker({ open, close, cwd, fail }) {
         e.preventDefault()
         if (!ready) return
         close()
-        open(name, directory, { model, effort: fields.effort, access: fields.access })
+        open(name, directory, {
+          model,
+          effort: fields.effort,
+          access: fields.access,
+          // Add Chat's confirmation covers the first message, as in GTK.
+          allowedAccess: chosen?.elevated && fields.allowed ? fields.access : undefined,
+          catalog,
+        })
       }}
     >
       {status && (

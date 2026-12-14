@@ -7,6 +7,8 @@ function compatible(active, message) {
   return (
     (active.model || '') === (message.model || '') &&
     (active.effort || '') === (message.effort || '') &&
+    (active.speed || '') === (message.speed || '') &&
+    (active.access || '') === (message.access || '') &&
     !!active.plan === !!message.plan
   )
 }

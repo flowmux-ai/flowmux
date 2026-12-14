@@ -890,12 +890,14 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     /41k of 200k tokens\nThis chat · 41k in · 43 out/,
   )
   await capture('fork-prompt')
+  // The summary names the agent's own model, level, speed and access, as GTK's does.
+  await wait("document.querySelector('.chat-settings').innerText.includes('GPT Test · high · Fast')")
   await click('Chat settings')
-  await wait("document.querySelector('dialog')?.innerText.includes('Copy session ID')")
+  await wait("document.querySelector('dialog')?.innerText.includes('Continue in a terminal')")
   await capture('chat-settings')
-  await button('Effort')
-  await button('High')
-  await wait("document.querySelector('.chat-settings').innerText.includes('high')")
+  await button('Reasoning intensity')
+  await button('low')
+  await wait("document.querySelector('.chat-settings').innerText.includes('GPT Test · low')")
   await click('Chat settings')
   await button('Plan')
   await wait("document.querySelector('.chat-settings').innerText.includes('Plan')")

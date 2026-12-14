@@ -44,6 +44,67 @@ export function prepareReview(id, body) {
   viewEvent({ chat: id, folds: c.folds, draft: [c.draft, body].filter(Boolean).join('\n\n') })
 }
 export const thread = (id) => chats.get(id)
+// The settings a turn goes with. A confirmed elevated access is not one of
+// them: a fork or a new conversation asks again, as in GTK.
+const settingsOf = (c) => ({
+  model: c.model,
+  effort: c.effort,
+  speed: c.speed,
+  access: c.access,
+  plan: c.plan,
+})
+const elevatedNames = [
+  'fullaccess',
+  'bypasspermissions',
+  'yolo',
+  'approveall',
+  'allowall',
+  'unrestricted',
+]
+// GTK's needs_confirmation; the catalog's own mark wins over the name.
+function needsConfirmation(c, turn) {
+  if (turn.plan || !turn.access || turn.access === c.allowedAccess) return false
+  const choice = c.catalog?.access?.choices.find((a) => a.id === turn.access)
+  return choice
+    ? choice.elevated
+    : elevatedNames.includes(turn.access.toLowerCase().replace(/[-_ ]/g, ''))
+}
+// The choices a chat's catalog offers, with the ones in effect (GTK's Choices).
+function chatOptions(c) {
+  const catalog = c.catalog || {}
+  const models = catalog.models || []
+  const model = models.find((m) => (c.model ? m.id === c.model : m.default)) || null
+  const levels = model?.efforts?.length ? model.efforts : catalog.efforts || []
+  const efforts = levels.map((x) => ({ id: x, label: x, description: '' }))
+  const speeds = model?.speeds || []
+  const accesses = catalog.access?.choices || []
+  const known = (list, id) => (list.some((x) => x.id === id) ? id : null)
+  return {
+    models,
+    model,
+    efforts,
+    effort: known(efforts, c.effort) ?? known(efforts, model?.effort),
+    speeds,
+    speed: known(speeds, c.speed) ?? known(speeds, model?.speed),
+    accesses,
+    access: known(accesses, c.access) ?? known(accesses, catalog.access?.current),
+  }
+}
+// GTK's update_settings_summary: model · effort · speed · access, or Plan.
+function settingsSummary(provider, c, options) {
+  const label = (list, id) => list.find((x) => x.id === id)?.label
+  if (!c.catalog)
+    return [provider, c.model || c.currentModel || 'Default', c.effort, c.plan && 'Plan']
+      .filter(Boolean)
+      .join(' · ')
+  const parts = [
+    options.model?.label,
+    label(options.efforts, options.effort),
+    label(options.speeds, options.speed),
+    c.plan ? 'Plan' : label(options.accesses, options.access),
+  ].filter(Boolean)
+  return provider + ' · ' + (parts.join(' · ') || 'Settings')
+}
 function conversation(id) {
   if (!chats.has(id)) chats.set(id, { messages: [], draft: '', tokens: 0, files: [], queue: [] })
   return chats.get(id)
@@ -324,13 +385,13 @@ async function sendTurn(id, c, turn) {
   viewEvent({ chat: id })
   try {
     if (!question) throw Error('Add a question after the command to open a side conversation.')
-    const { model, effort, plan } = turn
+    const { model, effort, speed, access, plan } = turn
     await service({
       op: 'forkChat',
       id,
       sessionId: c.sessionId,
       question: { prompt: question, files: turn.files },
-      preferences: { model, effort, plan },
+      preferences: { model, effort, speed, access, plan },
     })
   } catch (e) {
     c.branchError = e.message
@@ -348,7 +409,8 @@ async function sendTurn(id, c, turn) {
 }
 function startTurn(id, c, turn) {
   c.inFlight = turn.prompt
-  c.activeSettings = { model: turn.model, effort: turn.effort, plan: turn.plan }
+  const { model, effort, speed, access, plan } = turn
+  c.activeSettings = { model, effort, speed, access, plan }
   c.steerKey = null
   c.messages.push({ body: turn.prompt, own: true, files: turn.files })
   viewEvent({ chat: id, status: 'working' })
@@ -356,7 +418,6 @@ function startTurn(id, c, turn) {
     op: 'chat',
     id,
     ...c.activeSettings,
-    access: c.access || undefined,
     prompt: turn.prompt,
     files: turn.files,
     resume: c.sessionId,
@@ -468,7 +529,9 @@ export async function controlChat(q, layout) {
       if (c.loading || c.branching || c.editing || c.steering)
         throw Error('The chat is ' + (c.loading ? 'loading' : 'busy') + ', not ready.')
       if (c.queue.length >= 32) throw Error('The message queue is full.')
-      const turn = { prompt: text, files: [], model: c.model, effort: c.effort, plan: c.plan }
+      const turn = { prompt: text, files: [], ...settingsOf(c) }
+      if (needsConfirmation(c, turn))
+        throw Error("Allow this chat's access in its tab before sending to it.")
       if (c.status === 'working' || c.queue.length) {
         c.queue.push(turn)
         viewEvent({ chat: t.id })
@@ -791,7 +854,21 @@ export function Chat({ tab, pane, ui }) {
   const [open, setOpen] = useState(false),
     [error, fail] = useState('')
   const forking = c.branching
-  const preferences = () => ({ model: c.model, effort: c.effort, plan: c.plan })
+  const preferences = () => settingsOf(c)
+  // GTK's authorize: an elevated access is allowed once per connection.
+  const authorize = (run) => {
+    const access = c.access
+    ui.confirm(
+      'Allow full access?',
+      'This agent can run with broader permissions in this chat. The choice resets when the connection ends.',
+      () => {
+        if (chats.get(id) !== c || c.access !== access) return
+        c.allowedAccess = access
+        run()
+      },
+      'Allow for this chat',
+    )
+  }
   const navigation = useRef()
   const turns = React.useMemo(
     () => turnsOf(c.messages, c.status, c.approval),
@@ -952,7 +1029,8 @@ export function Chat({ tab, pane, ui }) {
       await service({ op: 'newConversation', id })
       const previous = preferences()
       chats.delete(id)
-      Object.assign(conversation(id), previous)
+      // The new connection asks again for an elevated access.
+      Object.assign(conversation(id), previous, { catalog: c.catalog })
       ui.freshChat(id)
       setOpen(false)
       fail('')
@@ -1042,13 +1120,9 @@ export function Chat({ tab, pane, ui }) {
             dest.status === 'blocked'
           )
             throw Error('@' + peer.name + ' is unavailable. No tasks sent.')
-          const turn = {
-            prompt: body,
-            files: [],
-            model: dest.model,
-            effort: dest.effort,
-            plan: dest.plan,
-          }
+          const turn = { prompt: body, files: [], ...settingsOf(dest) }
+          if (needsConfirmation(dest, turn))
+            throw Error('@' + peer.name + ' is unavailable. No tasks sent.')
           return { peer, dest, turn }
         })
         const terminal = deliveries.filter((d) => d.peer.terminal)
@@ -1091,6 +1165,8 @@ export function Chat({ tab, pane, ui }) {
       return fail(e.message)
     }
     if (busy && c.queue.length >= 32) return fail('The message queue is full.')
+    // Access is confirmed only for a message this chat's agent receives, after mentions.
+    if (needsConfirmation(c, preferences())) return authorize(submit)
     const turn = { prompt, preview: c.draft, folds: c.folds, files: c.files, ...preferences() }
     c.files = []
     c.recall = null
@@ -1115,6 +1191,7 @@ export function Chat({ tab, pane, ui }) {
       if (entry.prompt.length > 100000) return fail('Message exceeds 100,000 characters.')
       if (entry.files.length > 4) return fail('This turn has more than four images.')
       fail('')
+      if (needsConfirmation(c, preferences())) return authorize(() => resume(entry))
       navigation.current?.toLatest()
       startTurn(id, c, { ...entry, ...preferences() })
       focus()
@@ -1229,41 +1306,122 @@ export function Chat({ tab, pane, ui }) {
         '\n\nContinue from where it stopped.',
     })
   }
-  const chooseModel = () =>
-    ui.ask('Model', c.model || '', (value) => {
-      if (value && !/^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,99}$/.test(value))
-        return fail('Invalid model name')
-      c.model = value
-      redraw()
-    })
-  const settings = (e) =>
+  // The chat's catalog: Add Chat's, else read once for this tab.
+  const loadCatalog = () => {
+    if (c.catalog !== undefined) return
+    c.catalog = null
+    const request = { op: 'chatCatalog', provider: kind.agent, cwd: kind.cwd }
+    service({ ...request, cached: true })
+      .then((cached) => cached || service(request))
+      .then((catalog) => {
+        c.catalog = catalog
+        if (chats.get(id) === c) redraw()
+      })
+      .catch(() => {
+        // Without settings the menu offers the rest; opening it again retries.
+        c.catalog = undefined
+      })
+  }
+  const options = chatOptions(c)
+  const pick = (change) => () => {
+    Object.assign(c, change)
+    redraw()
+    focus()
+  }
+  const list = (choices, current, choose) =>
+    choices.map((x) => [
+      (x.id === current ? '✓ ' : '') + x.label,
+      pick(choose(x)),
+      '',
+      x.description,
+    ])
+  const continueInTerminal = async () => {
+    if (!c.sessionId) return fail('This chat has no agent session yet.')
+    if (busy) return fail('Wait for the turn to end before continuing in a terminal.')
+    try {
+      await service({ op: 'continueInTerminal', id, sessionId: c.sessionId, pane: ui.p.id })
+      c.allowedAccess = undefined
+    } catch (e) {
+      fail(e.message)
+    }
+  }
+  // GTK's chat settings popover: the agent's own choices, Plan, then actions.
+  const settings = (e) => {
+    loadCatalog()
+    const { models, model, efforts, effort, speeds, speed, accesses, access } = options
     ui.menu(e, [
-      ['Model…', chooseModel],
-      [
-        'Effort',
-        ['Default', 'Low', 'Medium', 'High', ...(kind.agent === 'codex' ? ['Xhigh'] : [])].map(
-          (name) => [
-            name,
-            () => {
-              c.effort = name === 'Default' ? '' : name.toLowerCase()
-              redraw()
-            },
-          ],
-        ),
-      ],
+      ...(c.catalog === null ? [['Loading agent settings…', null]] : []),
+      ...(models.length
+        ? [
+            [
+              'Model',
+              list(models, model?.id, (m) => {
+                const next = chatOptions({ ...c, model: m.default ? '' : m.id })
+                return {
+                  model: m.default ? '' : m.id,
+                  // A level or speed the new model lacks falls back to its own.
+                  effort: next.efforts.some((x) => x.id === c.effort) ? c.effort : '',
+                  speed: next.speeds.some((x) => x.id === c.speed) ? c.speed : '',
+                }
+              }),
+            ],
+          ]
+        : []),
+      ...(efforts.length
+        ? [['Reasoning intensity', list(efforts, effort, (x) => ({ effort: x.id }))]]
+        : []),
+      ...(speeds.length ? [['Speed', list(speeds, speed, (x) => ({ speed: x.id }))]] : []),
+      ...(accesses.length
+        ? [
+            [
+              'Access',
+              list(accesses, access, (x) => ({
+                access: x.id,
+                // A changed access is confirmed again.
+                allowedAccess: x.id === c.allowedAccess ? c.allowedAccess : undefined,
+              })),
+            ],
+          ]
+        : []),
       [
         c.plan ? '✓ Plan' : 'Plan',
-        () => {
-          c.plan = !c.plan
-          redraw()
-        },
+        pick({ plan: !c.plan }),
+        '',
+        'Prepare plans with read-only access until turned off',
       ],
-      ['New conversation', !busy && !forking && !c.loading && !c.queue.length && fresh],
-      ['Fork conversation', canFork && (() => forkConversation())],
-      ['Hand off to another agent', !!c.messages.length && !busy && handoff],
-      ['Copy session ID', c.sessionId && (() => window.flowmux.copy(c.sessionId))],
+      [
+        'New conversation',
+        !busy && !forking && !c.loading && !c.queue.length && fresh,
+        '',
+        'Start over in this pane with the same agent and settings',
+      ],
+      [
+        'Fork conversation',
+        canFork && (() => forkConversation()),
+        '',
+        'Continue this conversation in a new tab; this one stays as it is',
+      ],
+      [
+        'Hand off to another agent',
+        !!c.messages.length && !busy && handoff,
+        '',
+        "Open another agent's chat with this conversation in its message",
+      ],
+      [
+        'Copy session ID',
+        c.sessionId && (() => window.flowmux.copy(c.sessionId)),
+        '',
+        "Copy the agent's ID for this conversation",
+      ],
+      [
+        'Continue in a terminal',
+        c.sessionId && !busy && continueInTerminal,
+        '',
+        "End this chat's connection and resume the conversation in a terminal tab",
+      ],
       ['End session', busy ? () => service({ op: 'stopChat', id }) : () => ui.closeTab(ui.p, tab)],
     ])
+  }
   const picker = useRef()
   async function attach(files, clipboard = false) {
     if (c.pasting || !files.length) return
@@ -1754,6 +1912,7 @@ export function Chat({ tab, pane, ui }) {
         )}
         <textarea
           ref={input}
+          onFocus={loadCatalog}
           placeholder={
             ui.w.team ? 'Assign tasks with @chat, one per line' : 'Message…   / for commands'
           }
@@ -1871,10 +2030,7 @@ export function Chat({ tab, pane, ui }) {
             disabled={!!c.editing}
             onClick={settings}
           >
-            {[provider, c.model || c.currentModel || 'Default', c.effort, c.plan && 'Plan']
-              .filter(Boolean)
-              .join(' · ')}{' '}
-            ▾
+            {settingsSummary(provider, c, options)} ▾
           </button>
           {c.context && <ContextGauge chat={c} />}
           <div className="grow" />

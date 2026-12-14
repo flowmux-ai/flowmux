@@ -188,6 +188,10 @@ function codex(child, automatic) {
       input: items,
       effort: settings.effort || undefined,
       model: settings.model || undefined,
+      // Standard clears a tier an earlier turn chose.
+      ...(settings.speed
+        ? { serviceTier: settings.speed === 'default' ? null : settings.speed }
+        : {}),
       approvalPolicy: 'on-request',
       approvalsReviewer: 'user',
       ...accessPolicy(settings, cwd),

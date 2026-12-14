@@ -825,7 +825,7 @@ app.whenReady().then(async () => {
           attachments.restore(child, rows, files)
           // Publish only after the host has identified this exact child.
           // Neither side questions nor permissions enter the parent's history.
-          const { model, effort, plan } = q.preferences || {}
+          const { model, effort, speed, access, plan } = q.preferences || {}
           post({
             chat: child,
             branch: {
@@ -833,7 +833,7 @@ app.whenReady().then(async () => {
               sessionId: next?.sessionId,
               question: question && { prompt: question.prompt, files },
             },
-            preferences: { model, effort, plan },
+            preferences: { model, effort, speed, access, plan },
           })
           return child
         } finally {
@@ -892,6 +892,8 @@ app.whenReady().then(async () => {
           ...input,
           model: q.model,
           effort: q.effort,
+          speed: q.speed,
+          access: q.access,
           plan: q.plan === true,
         })
         return result
@@ -913,6 +915,7 @@ app.whenReady().then(async () => {
         acpArgs,
         model: q.model,
         effort: q.effort,
+        speed: typeof q.speed === 'string' && q.speed ? q.speed : undefined,
         plan: q.plan === true,
         access: typeof q.access === 'string' ? q.access : undefined,
         trackUsage: !test,
@@ -925,6 +928,24 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'stopChat') return chat.stop(q.id)
     if (q.op === 'endChat') return chat.detach(q.id)
+    // GTK's continue_in_terminal: one process at a time writes the session, so
+    // the terminal tab opens once the chat's own process has ended.
+    if (q.op === 'continueInTerminal' && tab.kind.type === 'chat') {
+      const saved = settings.sessions[q.sessionId]
+      if (!saved || saved.surface !== q.id || saved.provider !== tab.kind.agent)
+        throw Error('This chat has no agent session yet.')
+      if (!host) throw Error('Desktop host unavailable')
+      await chat.detach(q.id)
+      host.send({
+        op: 'resumeSession',
+        pane: q.pane,
+        provider: tab.kind.agent,
+        session: q.sessionId,
+        cwd: tab.kind.cwd,
+        yolo: false,
+      })
+      return
+    }
     if (q.op === 'image' && tab.kind.type === 'editor')
       return imageData(tab.kind.session.active_file)
     return project(paths.get(q.id), q)
