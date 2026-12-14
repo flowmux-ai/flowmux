@@ -62,7 +62,13 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   } else {
     await delay(800)
     await send({ op: 'titleSignal', id: signals[4], title: 'flowmux-design-ready' })
-    await delay(200)
+    // An OSC title names the tab, as GTK's TerminalTitleChanged does.
+    await send({ op: 'activate', id: signals[4] })
+    await wait(
+      "[...document.querySelectorAll('.tab')].some(t => t.innerText.includes('flowmux-design-ready'))",
+    )
+    await send({ op: 'activate', id: initial })
+    await count('.tab', 3)
   }
   const statuses = ['done', 'blocked', 'working', 'idle', 'done']
   signals.forEach((presence, i) =>
