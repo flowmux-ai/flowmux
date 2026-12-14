@@ -317,27 +317,6 @@ aside header .tool.bell {
 .ws-path {
   pointer-events: none;
 }
-.ws-pr[data-state='open'] {
-  color: #57c785;
-}
-.ws-pr[data-state='merged'] {
-  color: var(--accent, #ec8657);
-}
-.ws-pr[data-state='closed'] {
-  color: #f6c158;
-}
-.ws-pr[data-state='draft'] {
-  color: var(--dim);
-}
-.light .ws-pr[data-state='open'] {
-  color: #167744;
-}
-.light .ws-pr[data-state='merged'] {
-  color: #b04815;
-}
-.light .ws-pr[data-state='closed'] {
-  color: #8d5900;
-}
 .workspace .tool {
   position: absolute;
   top: 5px;
