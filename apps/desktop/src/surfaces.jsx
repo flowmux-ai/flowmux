@@ -244,6 +244,8 @@ export function viewEvent(event) {
     }
     if (event.text || event.error) c.partial = ''
     if (event.steerKey !== undefined) c.steerKey = event.steerKey
+    // GTK confirms an elevated access for one connection, which has ended.
+    if (event.disconnected) c.allowedAccess = undefined
     const wasRunning = c.started != null
     if (event.status) {
       if (event.status === 'working') c.started ??= performance.now()
