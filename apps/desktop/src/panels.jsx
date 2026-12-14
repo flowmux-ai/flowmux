@@ -5,6 +5,7 @@ import { AgentLabel, statusText } from './agents'
 import { thread } from './surfaces'
 import { Files } from './files'
 import { SessionPanel } from './session-panel'
+import { leaves } from './panes'
 const { service } = window.flowmux
 function resets(at) {
   const s = Math.floor((at - Date.now()) / 1000)
@@ -172,6 +173,42 @@ export function Panel({ name, ui, tab }) {
       fail(e.message)
     }
   }
+  // GTK refuses to remove a worktree that tabs still use, and asks again
+  // before forcing the removal of a dirty one (window/worktrees.rs).
+  // ponytail: plain prefix match, no case folding or symlink resolution.
+  const slash = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
+  const removeTree = (t) => {
+    const tree = slash(t.path)
+    const inUse = ui.spaces.some((w) =>
+      leaves(w.root).some((p) =>
+        p.content.surfaces.some((x) => x.kind.cwd && slash(x.kind.cwd).startsWith(tree)),
+      ),
+    )
+    if (inUse)
+      return fail(
+        'Cannot remove worktree. Close tabs and workspaces using this worktree before removal.',
+      )
+    ui.confirm(
+      'Remove worktree?',
+      'The checkout directory will be removed. Its Git branch will be kept.',
+      async () => {
+        try {
+          await request('removeTree', { path: t.path })
+          reload()
+        } catch (e) {
+          if (!/--force/.test(e.message)) return fail(e.message)
+          const reason = e.message.match(/fatal: (.*)/)?.[1]
+          ui.confirm(
+            'Force remove dirty worktree?',
+            (reason ? reason + '. ' : '') +
+              'Tracked and untracked changes in this checkout will be lost. The branch will be kept.',
+            () => change('removeTree', { path: t.path, force: true }),
+            'Force Remove',
+          )
+        }
+      },
+    )
+  }
   useEffect(() => {
     let live = true
     fail('')
@@ -237,19 +274,7 @@ export function Panel({ name, ui, tab }) {
                 <strong>{t.branch}</strong>
                 <small>{t.path}</small>
               </button>
-              {!t.locked && (
-                <Tool
-                  label="Remove worktree"
-                  name="x"
-                  run={() =>
-                    ui.confirm(
-                      'Remove worktree?',
-                      'The checkout directory will be removed. Its Git branch will be kept.',
-                      () => change('removeTree', { path: t.path }),
-                    )
-                  }
-                />
-              )}
+              {!t.locked && <Tool label="Remove worktree" name="x" run={() => removeTree(t)} />}
             </div>
           ))}
         </div>
