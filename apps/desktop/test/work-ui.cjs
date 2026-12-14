@@ -94,10 +94,21 @@ module.exports = async ({ js, wait, click, count, capture }) => {
   await wait(transcript + ".innerText.includes('한글 응답')")
   assert.doesNotMatch(await js(transcript + '.textContent'), /binary-data|nested message|Running ·/)
   await capture('chat-work-agent')
-  const history = fs.readFileSync(
-    path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'),
-    'utf8',
-  )
+  // The answer can show before its turn is saved; the reopen below needs both
+  // conversations in the saved history.
+  const savedProviders = () => {
+    try {
+      const sessions = JSON.parse(fs.readFileSync(path.join(root, 'sessions.json'), 'utf8'))
+      return Object.keys(JSON.parse(saved())).map((id) => sessions[id]?.provider)
+    } catch {
+      return []
+    }
+  }
+  for (let i = 0; !savedProviders().includes('claude'); i++) {
+    if (i === 200) throw Error('The Claude turn was not saved: ' + savedProviders())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  const history = saved()
   assert.match(history, /README.md updated/)
   assert.doesNotMatch(history, /PowerShell|Getting started|Flowmux project|<script>|npm run watch/)
   const sessions = JSON.parse(fs.readFileSync(path.join(root, 'sessions.json'), 'utf8'))
