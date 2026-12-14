@@ -97,5 +97,12 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   say('Hello ')
   say('ACP ' + model + ' ' + process.pid + (images ? ' image' : ''))
   update(sid, { sessionUpdate: 'usage_update', used: 50, size: 1000 })
+  update(sid, {
+    sessionUpdate: 'available_commands_update',
+    availableCommands: [
+      { name: 'review', description: 'review changes\nmore detail', input: { hint: '[commit]' } },
+      { description: 'missing name' },
+    ],
+  })
   write({ id, result: { stopReason: 'end_turn' } })
 })

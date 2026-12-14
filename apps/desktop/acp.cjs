@@ -289,6 +289,20 @@ function acp(child, provider) {
           },
         })
         break
+      // The agent's own commands join the / menu, as GTK's update_commands.
+      case 'available_commands_update':
+        if (Array.isArray(u.availableCommands))
+          emit({
+            commands: require('./chat-commands.cjs').catalog(
+              u.availableCommands.map((c) => ({
+                name: c?.name,
+                description: str(c?.description).split('\n')[0],
+                argumentHint: str(c?.input?.hint),
+                builtin: true,
+              })),
+            ),
+          })
+        break
       case 'usage_update':
         if (Number.isSafeInteger(u.used) && Number.isSafeInteger(u.size) && u.size > 0)
           emit({ context: { used: u.used, window: u.size } })
