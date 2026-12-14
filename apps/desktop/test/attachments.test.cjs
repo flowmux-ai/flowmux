@@ -75,3 +75,17 @@ test('Image store checks type, dimensions, batch and byte limits, and refuses sy
   a.prune(new Map())
   await assert.rejects(a.resolve(1, [id]))
 })
+test('An oversized answer is truncated without dropping the saved conversation', (t) => {
+  const dir = folder(t)
+  const p = profile(dir, true, {})
+  const session = { surface: 'tab', sessionId: 'big', provider: 'codex' }
+  p.remember(session, { prompt: 'first', answer: 'kept', checkpoint: 'one', steers: [] })
+  p.remember(session, { prompt: 'second', answer: 'x'.repeat(513 * 1024), checkpoint: 'two', steers: [] })
+  const rows = profile(dir, true, {}).transcript('big')
+  assert.deepEqual(
+    rows.map((row) => row.body.slice(0, 6)),
+    ['first', 'kept', 'second', 'xxxxxx'],
+  )
+  assert.match(rows[3].body, /\(truncated in saved history\)$/)
+  assert.ok(Buffer.byteLength(rows[3].body) < 129 * 1024)
+})
