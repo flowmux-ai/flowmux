@@ -69,6 +69,13 @@ function needsConfirmation(c, turn) {
     ? choice.elevated
     : elevatedNames.includes(turn.access.toLowerCase().replace(/[-_ ]/g, ''))
 }
+const chatAgents = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  gemini: 'Gemini',
+  opencode: 'OpenCode',
+  agy: 'Antigravity',
+}
 // The choices a chat's catalog offers, with the ones in effect (GTK's Choices).
 function chatOptions(c) {
   const catalog = c.catalog || {}
@@ -924,14 +931,7 @@ export function Chat({ tab, pane, ui }) {
   // Queued turns read the provider when they start.
   c.agent = kind.agent
   const size = c.zoom || ui.options.chat_text_percent || 100
-  const provider =
-    {
-      claude: 'Claude Code',
-      codex: 'Codex',
-      gemini: 'Gemini',
-      opencode: 'OpenCode',
-      agy: 'Antigravity',
-    }[kind.agent] || kind.agent
+  const provider = chatAgents[kind.agent] || kind.agent
   const command = open && commandMenu(c.draft, c.commands, provider, kind.agent)
   const [caret, setCaret] = useState(null)
   const at = caret ?? c.draft.length
@@ -1300,14 +1300,14 @@ export function Chat({ tab, pane, ui }) {
       if (chats.get(id) === c) redraw()
     }
   }
-  const handoff = () => {
+  const handoff = (agent) => {
     const history = c.messages
       .filter((m) => !m.error)
       .map((m) => (m.own ? '**You:** ' : '**' + provider + ':** ') + m.body)
       .join('\n\n')
       .slice(-49152)
     ui.resume({
-      provider: kind.agent === 'codex' ? 'claude' : 'codex',
+      provider: agent,
       draft:
         'Continue this conversation, which I had with ' +
         provider +
@@ -1429,7 +1429,12 @@ export function Chat({ tab, pane, ui }) {
       ],
       [
         'Hand off to another agent',
-        !!c.messages.length && !busy && handoff,
+        // GTK asks which agent; every other chat agent is offered.
+        !!c.messages.length &&
+          !busy &&
+          Object.entries(chatAgents)
+            .filter(([agent]) => agent !== kind.agent)
+            .map(([agent, name]) => [name, () => handoff(agent)]),
         '',
         "Open another agent's chat with this conversation in its message",
       ],
