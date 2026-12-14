@@ -13,26 +13,32 @@ function windowsHooks(doc, agent, cli) {
   const hooks = (doc.hooks ||= {})
   if (typeof hooks !== 'object' || Array.isArray(hooks)) throw Error('Invalid hook settings')
   if (/["%$\x60!\r\n]/.test(cli)) throw Error('Unsupported CLI path')
+  const owned = (h) => /flowmux-hook|flowmuxctl\.exe" hooks /i.test(h?.command)
   for (const { name, matcher, timeout, action } of events[agent]) {
     const groups = (hooks[name] ??= [])
     if (!Array.isArray(groups) || groups.some((g) => !Array.isArray(g?.hooks)))
       throw Error('Invalid hook group')
     const command = '"' + cli.replaceAll('\\', '/') + '" hooks ' + agent + ' ' + action
-    const entries = groups.flatMap((g) => g.hooks).filter((h) => h?.command === command)
-    if (
-      entries.length === 1 &&
-      entries[0].type === 'command' &&
-      entries[0].timeout === timeout &&
-      groups.some((g) => g.matcher === matcher && g.hooks.includes(entries[0]))
-    )
-      continue
-    if (
-      groups.some((g) =>
-        g.hooks.some((h) => /flowmux-hook|flowmuxctl\.exe" hooks /i.test(h?.command)),
+    const handler = { type: 'command', command, timeout }
+    // Refresh the first owned handler in place and drop the rest, as
+    // upsert_flowmux_hook_entry does: a moved CLI path replaces the old
+    // entry, and Codex keys hook trust by array position.
+    // ponytail: unknown handler fields are not carried over as GTK does.
+    let placed = false
+    hooks[name] = groups.filter((g) => {
+      const mine = g.hooks.filter(owned).length
+      if (!mine) return true
+      if (!placed && g.matcher !== matcher && mine === g.hooks.length) {
+        g.matcher = matcher
+        g.hooks = [handler]
+        return (placed = true)
+      }
+      g.hooks = g.hooks.flatMap((h) =>
+        !owned(h) ? [h] : !placed && g.matcher === matcher ? ((placed = true), [handler]) : [],
       )
-    )
-      throw Error('Review existing Flowmux hooks before replacing them')
-    groups.push({ matcher, hooks: [{ type: 'command', command, timeout }] })
+      return g.hooks.length > 0
+    })
+    if (!placed) hooks[name].push({ matcher, hooks: [handler] })
   }
   return doc
 }
@@ -49,6 +55,9 @@ async function install(agent, dir, home, env, cli) {
   if (!doc || Array.isArray(doc) || typeof doc !== 'object') throw Error('Invalid hook settings')
   if (doc.disableAllHooks === true || doc.hooksConfig?.enabled === false)
     throw Error('Hooks are disabled')
+  const { codexHooksDisabled, config } = require('./team-check.cjs')
+  if (agent === 'codex' && codexHooksDisabled(await config(dir)))
+    throw Error('Codex user hooks are explicitly disabled in config.toml')
   if (!(await fs.stat(cli)).isFile()) throw Error('Build the Flowmux CLI first')
   const backup = stat ? file + '.flowmux-backup-' + randomUUID() : null
   if (backup) await fs.writeFile(backup, original, { flag: 'wx', mode: 0o600 })
