@@ -242,4 +242,46 @@ function read(provider, acp, args, cwd, spawnChild, timeout) {
       })
   })
 }
-module.exports = { chatCatalog, codexModels, claudeModels, acpCatalog }
+// Models and access can depend on the project. Like GTK's DirectoryCatalogs,
+// keep the last directory's catalogs warm and share a read already running.
+function catalogCache(read = chatCatalog) {
+  let cwd = null
+  let slots = new Map()
+  const slot = (provider, dir) => {
+    if (dir !== cwd) {
+      cwd = dir
+      slots = new Map()
+    }
+    if (!slots.has(provider)) slots.set(provider, {})
+    return slots.get(provider)
+  }
+  function probe(provider, dir) {
+    const entry = slot(provider, dir)
+    entry.pending ??= read(provider, dir)
+      .then(
+        (catalog) => Object.assign(entry, { catalog, probed: Date.now() }).catalog,
+        (error) => {
+          // A failed read is not reused, but the attempt counts as recent.
+          Object.assign(entry, { catalog: undefined, probed: Date.now() })
+          throw error
+        },
+      )
+      .finally(() => (entry.pending = null))
+    return entry.pending
+  }
+  return {
+    peek: (provider, dir) => slot(provider, dir).catalog ?? null,
+    probe,
+    // Read the other agents one at a time unless read since `since`.
+    async warm(dir, providers, since = 0) {
+      for (const [i, provider] of providers.entries()) {
+        // Another directory became current; stop warming this one.
+        if (i && cwd !== dir) return
+        const entry = slot(provider, dir)
+        if (entry.probed >= since) continue
+        await probe(provider, dir).catch(() => {})
+      }
+    },
+  }
+}
+module.exports = { chatCatalog, catalogCache, codexModels, claudeModels, acpCatalog }

@@ -285,6 +285,13 @@ app.whenReady().then(async () => {
     },
   )
   const editors = require('./editor.cjs')(app.getPath('userData'), tabs, post, (m) => host?.send(m))
+  const catalogs = require('./chat-catalog.cjs').catalogCache((provider, cwd) =>
+    require('./chat-catalog.cjs').chatCatalog(
+      provider,
+      cwd,
+      test ? require('./test/chat-fixture.cjs') : undefined,
+    ),
+  )
   const chat = require('./chat.cjs').chat(
     post,
     test ? require('./test/chat-fixture.cjs') : undefined,
@@ -670,11 +677,14 @@ app.whenReady().then(async () => {
     if (q.op === 'chatCatalog') {
       if (typeof q.provider !== 'string' || typeof q.cwd !== 'string' || !path.isAbsolute(q.cwd))
         throw Error('Invalid chat settings request')
-      return require('./chat-catalog.cjs').chatCatalog(
-        q.provider,
-        q.cwd,
-        test ? require('./test/chat-fixture.cjs') : undefined,
-      )
+      // A cached catalog shows at once while the agent is asked again.
+      return q.cached ? catalogs.peek(q.provider, q.cwd) : catalogs.probe(q.provider, q.cwd)
+    }
+    if (q.op === 'warmChatCatalogs') {
+      if (test || !Array.isArray(q.providers) || typeof q.cwd !== 'string') return
+      const dir = await require('./chat-directory.cjs').chatDirectory(q.cwd, null)
+      if (dir) catalogs.warm(dir, q.providers.filter((p) => typeof p === 'string'), q.since)
+      return
     }
     if (q.op === 'chatAgents') {
       const { names: acpNames, programs } = require('./acp.cjs')

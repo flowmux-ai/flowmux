@@ -729,6 +729,49 @@ pre div {
   background: #422929;
   color: #ffa29b;
 }
+/* Add Chat and New Chat follow new_chat.rs: status, agent, folder, then the
+   agent's own fields with their labels above, at most 440 px wide. */
+dialog.agent:has(.chat-setup) {
+  width: min(400px, 95vw);
+}
+.chat-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 16px 0;
+}
+.chat-setup > :is(select, input:not([type='checkbox'])) {
+  width: 100%;
+  margin: 0;
+  box-sizing: border-box;
+}
+.chat-setup > label:not(.chat-confirm) {
+  margin-top: 2px;
+}
+.chat-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--dim);
+  font-size: 13px;
+  text-align: center;
+}
+.chat-access-detail {
+  margin: 0;
+  padding: 0;
+  text-align: left;
+  color: var(--dim);
+  font-size: 13px;
+}
+.chat-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chat-setup .actions {
+  margin: 10px -16px 0;
+}
 .picker-status {
   margin: 0 16px 8px;
   color: var(--dim);

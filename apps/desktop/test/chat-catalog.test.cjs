@@ -104,3 +104,35 @@ test("Antigravity's Full Access starts it with its skip-permissions flag", () =>
   assert.deepEqual(argumentsFor('gemini', null, { access: 'yolo', acpArgs: ['--acp'] }), ['--acp'])
   assert.throws(() => argumentsFor('agy', null, { access: 'bad mode' }), /Invalid access/)
 })
+
+test('Add Chat keeps the last folder warm and shares a running read, as GTK does', async () => {
+  const { catalogCache } = require('../chat-catalog.cjs')
+  const reads = []
+  let fail = false
+  const cache = catalogCache(async (provider, cwd) => {
+    reads.push(provider + ' ' + cwd)
+    if (fail) throw Error('offline')
+    return { models: [{ id: provider }] }
+  })
+  assert.equal(cache.peek('codex', '/a'), null)
+  const [first, second] = await Promise.all([
+    cache.probe('codex', '/a'),
+    cache.probe('codex', '/a'),
+  ])
+  assert.equal(first, second)
+  assert.deepEqual(reads, ['codex /a'])
+  assert.deepEqual(cache.peek('codex', '/a'), { models: [{ id: 'codex' }] })
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const since = Date.now()
+  await cache.warm('/a', ['codex', 'claude'], since)
+  // Codex was read before `since`, so it is read again; Claude is new.
+  assert.deepEqual(reads, ['codex /a', 'codex /a', 'claude /a'])
+  await cache.warm('/a', ['codex', 'claude'], since)
+  assert.equal(reads.length, 3)
+  // A failed read keeps nothing; another folder starts empty.
+  fail = true
+  await assert.rejects(cache.probe('claude', '/a'), /offline/)
+  assert.equal(cache.peek('claude', '/a'), null)
+  assert.equal(cache.peek('codex', '/b'), null)
+  assert.equal(cache.peek('codex', '/a'), null)
+})
