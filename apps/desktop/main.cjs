@@ -627,8 +627,8 @@ app.whenReady().then(async () => {
       // Tests never read the user's keychain, logins or network.
       const fixture = test && process.env.FLOWMUX_TEST_PLAN_LIMITS
       if (test && !fixture) return null
-      // GTK refreshes at most once a minute.
-      if (!limits || Date.now() - limits.started > 60000) {
+      // GTK refreshes at most once a minute unless the user asks.
+      if (!limits || q.refresh === true || Date.now() - limits.started > 60000) {
         const started = Date.now()
         limits = {
           started,
@@ -642,15 +642,18 @@ app.whenReady().then(async () => {
                   GEMINI_CLI_HOME: fixture,
                 }
               : process.env,
-            fixture && {
-              secret: () => undefined,
-              secretExists: async () => false,
-              request: async () =>
-                new Response(
-                  await require('node:fs/promises').readFile(
-                    path.join(fixture, 'claude-usage.json'),
+            {
+              refresh: q.refresh === true,
+              ...(fixture && {
+                secret: () => undefined,
+                secretExists: async () => false,
+                request: async () =>
+                  new Response(
+                    await require('node:fs/promises').readFile(
+                      path.join(fixture, 'claude-usage.json'),
+                    ),
                   ),
-                ),
+              }),
             },
           ),
         }

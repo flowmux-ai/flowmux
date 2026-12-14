@@ -10,6 +10,7 @@ const {
   codexTokens,
   antigravityWindows,
   durationLabel,
+  geminiWindows,
 } = require('../plan-limits.cjs')
 
 test('Claude limits keep scoped and enterprise windows without duplicates', () => {
@@ -207,3 +208,13 @@ test(
     await assert.rejects(geminiLimits(env), /did not report account quotas/)
   },
 )
+
+test('A failed Gemini quota probe runs again only when the user asks', async () => {
+  const env = { PATH: path.join(os.tmpdir(), 'flowmux-no-gemini'), HOME: os.tmpdir() }
+  const failed = geminiWindows(env, 0)
+  await assert.rejects(failed, /not found/)
+  assert.equal(geminiWindows(env, 3600000), failed)
+  const asked = geminiWindows(env, 3600000, true)
+  assert.notEqual(asked, failed)
+  await assert.rejects(asked, /not found/)
+})
