@@ -21,11 +21,18 @@ const elevated = (choice) =>
 let geminiFlag
 function acpArguments(provider, env = process.env) {
   if (provider !== 'gemini') return Promise.resolve(['acp'])
+  // On Windows `gemini` is an npm .cmd shim, which only cmd.exe can run, as in chat.cjs.
+  const bin = require('./chat.cjs').program(programs.gemini, undefined, env)
   geminiFlag ??= new Promise((resolve) =>
     execFile(
-      programs.gemini,
+      bin.shell ? `"${bin.file}"` : bin.file,
       ['--help'],
-      { env: { ...env, NO_BROWSER: 'true' }, timeout: 5000, windowsHide: true },
+      {
+        env: { ...env, NO_BROWSER: 'true' },
+        timeout: 5000,
+        windowsHide: true,
+        ...(bin.shell ? { shell: true } : {}),
+      },
       (error, stdout = '', stderr = '') => {
         const words = (stdout + ' ' + stderr).split(/\s+/).map((w) => w.replace(/,$/, ''))
         resolve(words.includes('--acp') || error ? '--acp' : '--experimental-acp')
