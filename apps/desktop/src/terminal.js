@@ -315,7 +315,13 @@ export function mount(id, host, canvas) {
   const changingWindows = el.ownerDocument !== host.ownerDocument
   host.prepend(el)
   if (!s.opened || changingWindows) {
+    // xterm reserves its next paint with the old window's animation frame.
+    // A window covered by the new one gets no frames, so the moved terminal
+    // would never repaint. Drop that frame before open() switches windows.
+    const moved = s.opened && changingWindows
+    if (moved) term._core?._renderService?._renderDebouncer?.dispose()
     term.open(el)
+    if (moved) term.refresh(0, term.rows - 1)
     s.opened = true
   }
   let gpu
