@@ -31,6 +31,9 @@ function resolve(opt) {
   return accelerators
 }
 export const hints = (opt) => resolve(opt).hints
+// Copy and paste stay with the page or editor that has focus.
+export const appKeys = (opt) =>
+  [...resolve(opt).actions].filter(([, id]) => editable(id)).map(([key]) => key)
 export function shortcut(e, opt) {
   const key = fromEvent(e)
   if (key) return resolve(opt).actions.get(format(key))
