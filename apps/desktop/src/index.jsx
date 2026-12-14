@@ -393,6 +393,13 @@ function App({
     const t = node && activeTab(node)
     return (t?.kind.type !== 'browser' && t?.kind.cwd) || workspace?.cwd || ''
   }
+  // Settings picked in Add Chat apply to the new tab once it appears (see pendingChat).
+  const startChat = (provider, cwd, preferences, request) => {
+    pendingChat.current = { provider, cwd, preferences, known: new Set(all.map((x) => x.t.id)) }
+    send(request)
+  }
+  const chatIn = (pane) => (value, cwd, preferences) =>
+    startChat(value, cwd, preferences, { op: 'surface', pane, kind: 'chat', value, cwd })
   const addChat = (node, workspace, extra = {}) =>
     setPopup((old) =>
       old?.kind === 'agent'
@@ -402,30 +409,41 @@ function App({
             title: 'Add Chat',
             mode: 'chat',
             cwd: chatFolder(node, workspace),
-            open: (value, cwd) => send({ op: 'surface', pane: node.id, kind: 'chat', value, cwd }),
+            open: chatIn(node.id),
             ...extra,
           },
     )
-  const newAgent = () =>
+  // From a workspace creation menu, Chat opens a workspace with only the chat
+  // (GTK's New Chat); from Agents it joins the focused local pane.
+  const newAgent = (creation) =>
     setPopup({
       kind: 'agent',
       title: 'New Agent',
       mode: 'ask',
       open: (program) => launch({ program, cwd: tab?.kind.cwd }),
-      // A chat joins the focused local pane of the visible workspace.
-      ...(p && !w?.ssh
+      ...(creation === true
         ? {
-            cwd: chatFolder(p, w),
-            openChat: (value, cwd) => send({ op: 'surface', pane: p.id, kind: 'chat', value, cwd }),
+            workspace: true,
+            chatTitle: 'New Chat',
+            cwd: (w?.ssh ? '' : chatFolder(p, w)) || '~',
+            openChat: (agent, cwd, preferences) =>
+              startChat(agent, cwd, preferences, {
+                op: 'chatWorkspace',
+                workspace: crypto.randomUUID(),
+                agent,
+                cwd,
+              }),
           }
-        : {}),
+        : p && !w?.ssh
+          ? { cwd: chatFolder(p, w), openChat: chatIn(p.id) }
+          : {}),
     })
   const ssh = () => setPopup({ kind: 'ssh', title: 'New SSH Workspace', accept: launch })
   const newTeam = () => launch({ team: true, cwd: tab?.kind.cwd })
   const creationItems = [
     ['New workspace', newWorkspace],
     ['New SSH Workspace', ssh],
-    ['New Agent…', newAgent],
+    ['New Agent…', () => newAgent(true)],
     ['New Team Workspace', newTeam],
   ]
   useLayoutEffect(() => {
@@ -1366,6 +1384,10 @@ function App({
               open={popup.open}
               openChat={popup.openChat}
               cwd={popup.cwd}
+              workspace={popup.workspace}
+              retitle={
+                popup.chatTitle && (() => setPopup((o) => o && { ...o, title: o.chatTitle }))
+              }
               toast={ui.toast}
               close={() => setPopup(null)}
             />

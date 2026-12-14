@@ -39,3 +39,33 @@ test('Windows chats find .cmd shims on PATH and run them through cmd.exe', (t) =
   assert.deepEqual(program('gemini', false, env), { file: 'gemini' })
   assert.deepEqual(program('missing', true, env), { file: 'missing' })
 })
+
+test('Access chosen before a chat starts reaches the agent as GTK sets it', () => {
+  const { argumentsFor } = require('../chat.cjs')
+  const { accessPolicy } = require('../codex.cjs')
+  const mode = (args) => args[args.indexOf('--permission-mode') + 1]
+  assert.equal(mode(argumentsFor('claude', null, { access: 'acceptEdits' })), 'acceptEdits')
+  const full = argumentsFor('claude', null, { access: 'bypassPermissions' })
+  assert.equal(mode(full), 'bypassPermissions')
+  assert.ok(full.includes('--allow-dangerously-skip-permissions'))
+  assert.equal(
+    mode(argumentsFor('claude', null, { plan: true, access: 'bypassPermissions' })),
+    'plan',
+  )
+  assert.ok(!argumentsFor('claude', null).includes('--permission-mode'))
+  assert.throws(() => argumentsFor('claude', null, { access: 'full-access' }), /Invalid access/)
+  assert.throws(() => argumentsFor('gemini', null, { access: 'default' }), /Invalid access/)
+  assert.deepEqual(accessPolicy({}, '/w'), {})
+  assert.deepEqual(accessPolicy({ access: 'full-access' }, '/w'), {
+    sandboxPolicy: { type: 'dangerFullAccess' },
+    approvalPolicy: 'never',
+  })
+  assert.equal(accessPolicy({ access: 'read-only' }, '/w').sandboxPolicy.type, 'readOnly')
+  assert.equal(
+    accessPolicy({ access: 'full-access', plan: true }, '/w').sandboxPolicy.type,
+    'readOnly',
+  )
+  const workspace = accessPolicy({ access: 'workspace' }, '/w')
+  assert.deepEqual(workspace.sandboxPolicy.writableRoots, ['/w'])
+  assert.equal(workspace.approvalPolicy, 'on-request')
+})

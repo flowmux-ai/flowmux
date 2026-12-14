@@ -356,6 +356,7 @@ function startTurn(id, c, turn) {
     op: 'chat',
     id,
     ...c.activeSettings,
+    access: c.access || undefined,
     prompt: turn.prompt,
     files: turn.files,
     resume: c.sessionId,

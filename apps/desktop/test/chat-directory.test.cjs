@@ -21,4 +21,6 @@ test('Add Chat resolves paths from the source pane, as GTK does', async (t) => {
   // A leading tilde is the home folder, not a folder of that name in the pane's.
   assert.equal(await chatDirectory('~', root, sub), sub)
   assert.equal(await chatDirectory('~/', root, root), root)
+  // New Chat from the creation menu starts at the home folder.
+  assert.equal(await chatDirectory('~', '~', sub), sub)
 })

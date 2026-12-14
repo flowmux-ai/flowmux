@@ -252,11 +252,34 @@ const chatAgents = [
   ['gemini', 'Gemini'],
   ['agy', 'Antigravity'],
 ]
+// GTK's Access menus (chat_runtime codex.rs, claude.rs). Full Access needs a confirmation.
+const accessChoices = {
+  codex: [
+    ['read-only', 'Read-only', 'Read files. Write and elevation requests are disabled.'],
+    [
+      'workspace',
+      'Workspace',
+      'Write in the working directory. Other actions can request approval.',
+    ],
+    ['full-access', 'Full Access', 'Run with full filesystem and network access for this chat.'],
+  ],
+  claude: [
+    ['default', 'Ask', "Use Claude's permission rules and ask for tools that require approval."],
+    ['plan', 'Plan', 'Explore files and prepare a plan.'],
+    ['acceptEdits', 'Accept edits', "Allow file edits under Claude's rules. Other tools may ask."],
+    ['bypassPermissions', 'Full Access', 'Bypass Claude permission prompts for this session.'],
+  ],
+}
+const elevated = ['full-access', 'bypassPermissions']
 // New Agent asks first whether to chat or run the CLI (new_agent.rs).
-function AgentChoice({ chat, cli, close, toast }) {
+function AgentChoice({ chat, cli, close, toast, workspace }) {
   return (
     <div>
-      <p>Work with the agent in a chat, or run its CLI in a terminal tab.</p>
+      <p>
+        {workspace
+          ? 'Chat with the agent in a new workspace, or run its CLI in a terminal tab.'
+          : 'Work with the agent in a chat, or run its CLI in a terminal tab.'}
+      </p>
       <div className="actions">
         <button type="button" onClick={close}>
           Cancel
@@ -282,6 +305,19 @@ function ChatPicker({ open, close, cwd }) {
   const [name, setName] = useState('')
   const [path, setPath] = useState(cwd || '')
   const [directory, setDirectory] = useState(undefined)
+  const [model, setModel] = useState('')
+  const [effort, setEffort] = useState('')
+  const [access, setAccess] = useState('')
+  const [allowed, setAllowed] = useState(false)
+  const accesses = accessChoices[name] || []
+  const chosen = accesses.find(([key]) => key === access)
+  const confirm = elevated.includes(access)
+  const badModel = !!model && !/^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,99}$/.test(model)
+  useEffect(() => {
+    setAccess('')
+    setEffort((old) => (old === 'xhigh' && name !== 'codex' ? '' : old))
+  }, [name])
+  useEffect(() => setAllowed(false), [access])
   useEffect(() => {
     let live = true
     window.flowmux
@@ -322,15 +358,17 @@ function ChatPicker({ open, close, cwd }) {
           ? 'Checking working directory…'
           : directory === null
             ? 'Choose an existing working directory.'
-            : ''
-  const ready = !!name && !!directory
+            : badModel
+              ? 'Enter a valid model name.'
+              : ''
+  const ready = !!name && !!directory && !badModel && (!confirm || allowed)
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
         if (!ready) return
         close()
-        open(name, directory)
+        open(name, directory, { model, effort, access })
       }}
     >
       <div className="row picker">
@@ -356,6 +394,46 @@ function ChatPicker({ open, close, cwd }) {
           onChange={(e) => setPath(e.target.value)}
         />
       </div>
+      <div className="row picker">
+        <label htmlFor="chat-model">Model</label>
+        <input
+          id="chat-model"
+          placeholder="Agent default"
+          value={model}
+          onChange={(e) => setModel(e.target.value.trim())}
+        />
+      </div>
+      <div className="row picker">
+        <label htmlFor="chat-effort">Reasoning effort</label>
+        <select id="chat-effort" value={effort} onChange={(e) => setEffort(e.target.value)}>
+          <option value="">Agent default</option>
+          {['low', 'medium', 'high', ...(name === 'codex' ? ['xhigh'] : [])].map((level) => (
+            <option key={level} value={level}>
+              {level[0].toUpperCase() + level.slice(1)}
+            </option>
+          ))}
+        </select>
+      </div>
+      {accesses.length > 0 && (
+        <div className="row picker">
+          <label htmlFor="chat-access">Access</label>
+          <select id="chat-access" value={access} onChange={(e) => setAccess(e.target.value)}>
+            <option value="">Agent default</option>
+            {accesses.map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {chosen && <p className="picker-status">{chosen[2]}</p>}
+      {confirm && (
+        <label className="row picker">
+          <input type="checkbox" checked={allowed} onChange={(e) => setAllowed(e.target.checked)} />
+          Allow this access for this chat
+        </label>
+      )}
       {status && <p className="picker-status">{status}</p>}
       <div className="actions">
         <button type="button" onClick={close}>
@@ -368,16 +446,17 @@ function ChatPicker({ open, close, cwd }) {
     </form>
   )
 }
-export function AgentPicker({ mode, open, openChat, cwd, close, toast }) {
+export function AgentPicker({ mode, open, openChat, cwd, close, toast, workspace, retitle }) {
   const [step, setStep] = useState(mode)
   const [name, setName] = useState('codex')
   if (step === 'ask')
     return (
       <AgentChoice
-        chat={openChat && (() => setStep('chat'))}
+        chat={openChat && (() => (setStep('chat'), retitle?.()))}
         cli={() => setStep('cli')}
         close={close}
         toast={toast}
+        workspace={workspace}
       />
     )
   if (step === 'chat') return <ChatPicker open={openChat || open} close={close} cwd={cwd} />

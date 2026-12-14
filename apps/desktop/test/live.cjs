@@ -962,6 +962,37 @@ module.exports = async (win, paths, post, state, connection) => {
   assert.ok((await items()).includes('Change tab name'))
   await cancel()
   await require('./windows.cjs')(win, paths, post, capture)
+  // New Agent > Chat from the workspace creation menu opens a workspace with
+  // only the chat (GTK's New Chat).
+  const send = (message) => js('window.flowmux.send(' + JSON.stringify(message) + ')')
+  const before = await js("document.querySelectorAll('.workspace').length")
+  const origin = await js("document.querySelector('.workspace.active').dataset.workspace")
+  await js(`{const el=document.querySelector('.workspaces'),r=el.getBoundingClientRect()
+    el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:r.x+r.width/2,clientY:r.bottom-4}))}`)
+  await wait(
+    "[...document.querySelectorAll('[role=menuitem]')].some(x=>x.innerText.trim()==='New Agent…')",
+  )
+  await js(
+    "[...document.querySelectorAll('[role=menuitem]')].find(x=>x.innerText.trim()==='New Agent…').click()",
+  )
+  await wait("document.querySelector('dialog p')?.innerText.includes('in a new workspace')")
+  await js("[...document.querySelectorAll('dialog button')].find(b=>b.innerText==='Chat').click()")
+  await wait("document.querySelector('dialog h2')?.innerText==='New Chat'")
+  await wait("document.querySelector('dialog button.ok')?.disabled===false")
+  await js("document.querySelector('dialog button.ok').click()")
+  await count('.workspace', before + 1)
+  await count('.pane', 1)
+  await count('.focused .tab', 1)
+  await wait("document.querySelector('.focused .compose textarea')!=null")
+  await send({
+    op: 'closeWorkspace',
+    workspace: await js("document.querySelector('.workspace.active').dataset.workspace"),
+  })
+  await count('.workspace', before)
+  await send({ op: 'select', workspace: origin })
+  await wait(
+    `document.querySelector('.workspace.active')?.dataset.workspace===${JSON.stringify(origin)}`,
+  )
   if (process.env.FLOWMUX_CAPTURE)
     require('node:fs').writeFileSync(
       require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'bounds.json'),

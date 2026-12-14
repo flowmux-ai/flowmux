@@ -141,6 +141,18 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   )
   await wait("document.querySelector('dialog button.ok')?.disabled===false")
   assert.equal(await js("document.querySelector('dialog button.ok').textContent"), 'Start Chat')
+  // Model, effort and access are chosen before the chat starts; Full Access
+  // needs its confirmation, as in GTK.
+  assert.deepEqual(
+    await js("Array.from(document.querySelectorAll('dialog label[for]'), l=>l.textContent)"),
+    ['Agent', 'Model', 'Reasoning effort', 'Access'],
+  )
+  await js(`{const s=document.querySelector('#chat-access')
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,'full-access')
+    s.dispatchEvent(new Event('change',{bubbles:true}))}`)
+  await wait("document.querySelector('dialog button.ok').disabled===true")
+  await js("document.querySelector('dialog input[type=checkbox]').click()")
+  await wait("document.querySelector('dialog button.ok').disabled===false")
   await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
   await count('dialog', 0)
   // GTK gives only terminal tabs folder and session items (workspace_view.rs).

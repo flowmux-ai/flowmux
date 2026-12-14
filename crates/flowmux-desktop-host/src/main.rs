@@ -415,6 +415,12 @@ enum Command {
         id: SurfaceId,
         workspace: WorkspaceId,
     },
+    // GTK's New Agent > Chat from the creation menu opens a workspace with only the chat.
+    ChatWorkspace {
+        workspace: WorkspaceId,
+        agent: String,
+        cwd: PathBuf,
+    },
     Reorder {
         workspace: WorkspaceId,
         index: usize,
@@ -564,15 +570,54 @@ impl Layout {
     // Detaching creates a new workspace around the existing surface. No
     // placeholder PTY is started, including when this is the last tab.
     fn extract(&mut self, id: SurfaceId, workspace: WorkspaceId) -> Result<()> {
-        ensure!(
-            !self.spaces.iter().any(|w| w.id == workspace),
-            "Duplicate workspace"
-        );
+        self.check_new(workspace)?;
         let (src, pane) = self.locate(id)?;
         let (tab, empty) = self.spaces[src]
             .root
             .take_surface_from_leaf(pane, id)
             .ok_or_else(|| anyhow!("Tab no longer available"))?;
+        let ssh = self.ssh.get(&id).or(self.spaces[src].ssh.as_ref()).cloned();
+        let cwd = self.spaces[src].cwd.clone();
+        if empty {
+            self.remove_pane(src, pane);
+        }
+        self.adopt(workspace, tab, cwd, ssh);
+        Ok(())
+    }
+    fn chat_workspace(
+        &mut self,
+        workspace: WorkspaceId,
+        agent: String,
+        cwd: PathBuf,
+    ) -> Result<()> {
+        self.check_new(workspace)?;
+        ensure!(
+            matches!(
+                agent.as_str(),
+                "codex" | "claude" | "gemini" | "opencode" | "agy"
+            ),
+            "Unsupported chat agent"
+        );
+        desktop::check_dir(&cwd)?;
+        let tab = PaneSurface::chat(agent, cwd.clone());
+        self.adopt(workspace, tab, cwd, None);
+        Ok(())
+    }
+    fn check_new(&self, workspace: WorkspaceId) -> Result<()> {
+        ensure!(
+            !self.spaces.iter().any(|w| w.id == workspace),
+            "Duplicate workspace"
+        );
+        Ok(())
+    }
+    // Make a focused workspace whose single pane holds one existing tab.
+    fn adopt(
+        &mut self,
+        workspace: WorkspaceId,
+        tab: PaneSurface,
+        cwd: PathBuf,
+        ssh: Option<ssh::Connection>,
+    ) {
         let used = self
             .spaces
             .iter()
@@ -580,27 +625,23 @@ impl Layout {
             .collect::<Vec<_>>();
         let focus = PaneId::new();
         self.spaces.push(Space {
-            ssh: self.ssh.get(&id).or(self.spaces[src].ssh.as_ref()).cloned(),
+            ssh,
             background: None,
             team: false,
             id: workspace,
-            cwd: self.spaces[src].cwd.clone(),
+            cwd,
             name: tab.title.clone(),
             color: pick_workspace_color(&used, workspace.0.as_u128()),
             focus,
             root: Pane::Leaf {
                 id: focus,
                 content: PaneContent::Tabs {
-                    active: id,
+                    active: tab.id,
                     surfaces: vec![tab],
                 },
             },
         });
-        if empty {
-            self.remove_pane(src, pane);
-        }
         self.current = Some(workspace);
-        Ok(())
     }
     fn split_tab(&mut self, id: SurfaceId, pane: PaneId, direction: SplitDirection) -> Result<()> {
         let (src, from) = self.locate(id)?;
@@ -1237,6 +1278,11 @@ impl Host {
                 return Ok(());
             }
             Extract { id, workspace } => s.extract(id, workspace)?,
+            ChatWorkspace {
+                workspace,
+                agent,
+                cwd,
+            } => s.chat_workspace(workspace, agent, cwd)?,
             Reorder { workspace, index } => {
                 if let Some(from) = s.spaces.iter().position(|w| w.id == workspace) {
                     let item = s.spaces.remove(from);

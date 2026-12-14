@@ -6,6 +6,30 @@ const { createsPull, createdPulls } = require('./github-links.cjs')
 const { randomUUID } = require('node:crypto')
 const { codexWork, commandStream } = require('./work.cjs')
 const maxDetail = 32768
+const sandboxes = {
+  'read-only': 'read-only',
+  workspace: 'workspace-write',
+  'full-access': 'danger-full-access',
+}
+// An Access chosen before the chat starts applies to every turn, as GTK's
+// turn_settings in flowmux-daemon/src/chat_runtime/codex.rs.
+function accessPolicy({ access, plan }, cwd) {
+  if (!access) return {}
+  if (plan || access === 'read-only')
+    return { sandboxPolicy: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'never' }
+  if (access === 'full-access')
+    return { sandboxPolicy: { type: 'dangerFullAccess' }, approvalPolicy: 'never' }
+  return {
+    sandboxPolicy: {
+      type: 'workspaceWrite',
+      writableRoots: [cwd],
+      networkAccess: false,
+      excludeTmpdirEnvVar: true,
+      excludeSlashTmp: true,
+    },
+    approvalPolicy: 'on-request',
+  }
+}
 function approval(method, params, item, plan) {
   if (method === 'item/tool/requestUserInput') return questions('codex', params.questions)
   const choices = []
@@ -142,7 +166,7 @@ function codex(child, automatic) {
     }
   }
   function submit() {
-    const { settings, input } = current.context
+    const { settings, input, cwd } = current.context
     if (settings.trackUsage) {
       current.accountRequest = 'usage-' + serial
       send({ id: current.accountRequest, method: 'account/read', params: { refreshToken: false } })
@@ -166,6 +190,7 @@ function codex(child, automatic) {
       model: settings.model || undefined,
       approvalPolicy: 'on-request',
       approvalsReviewer: 'user',
+      ...accessPolicy(settings, cwd),
     })
   }
   function steer(text, files, reply) {
@@ -250,7 +275,7 @@ function codex(child, automatic) {
         model: settings.model || undefined,
         threadId: resume || undefined,
         excludeTurns: resume ? true : undefined,
-        sandbox: settings.plan ? 'read-only' : undefined,
+        sandbox: settings.plan ? 'read-only' : sandboxes[settings.access],
         approvalPolicy: 'on-request',
         approvalsReviewer: 'user',
       })
@@ -488,4 +513,4 @@ function codex(child, automatic) {
     },
   }
 }
-module.exports = { codex, approval }
+module.exports = { codex, approval, accessPolicy }

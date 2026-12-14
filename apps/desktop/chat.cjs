@@ -41,10 +41,25 @@ function parse(provider, event) {
   }
   return null
 }
-function argumentsFor(provider, resume, { model, effort, plan, forkFrom, forkAt, acpArgs } = {}) {
+// The Access choices GTK offers before a chat starts (chat_runtime codex.rs, claude.rs).
+const accessModes = {
+  codex: ['read-only', 'workspace', 'full-access'],
+  claude: ['default', 'plan', 'acceptEdits', 'bypassPermissions'],
+}
+function checkAccess(provider, access) {
+  if (access && !accessModes[provider]?.includes(access)) throw Error('Invalid access')
+  return access || ''
+}
+function argumentsFor(
+  provider,
+  resume,
+  { model, effort, plan, access, forkFrom, forkAt, acpArgs } = {},
+) {
   if (resume && !/^[a-zA-Z0-9_][\w-]{0,127}$/.test(resume)) throw Error('Invalid session')
   const flags = []
-  if (plan && provider === 'claude') flags.push('--permission-mode', 'plan')
+  const mode = plan ? 'plan' : checkAccess(provider, access)
+  if (mode && provider === 'claude') flags.push('--permission-mode', mode)
+  if (mode === 'bypassPermissions') flags.push('--allow-dangerously-skip-permissions')
   if (forkFrom) {
     const { uuid } = require('./fork.cjs')
     if (provider !== 'claude' || !uuid.test(forkFrom) || !uuid.test(resume) || resume === forkFrom)
@@ -184,7 +199,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       reason || (!turn.transcript.length && (turn.error || 'No response from ' + provider))
     update({ name: provider, status: error ? 'blocked' : 'done', error: error || null })
   }
-  function connect(id, provider, cwd, args, plan) {
+  function connect(id, provider, cwd, args, plan, access) {
     const bin = program(acpChat.programs[provider] || provider)
     // Arguments are validated to [\w./:-], so cmd.exe has nothing to expand in them.
     const child = spawnChild(bin.shell ? `"${bin.file}"` : bin.file, args, {
@@ -195,11 +210,11 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       ...(bin.shell ? { shell: true } : {}),
     })
     if (bin.shell) shims.add(child)
-    const session = { id, provider, cwd, plan, child, turn: null, total: 0 }
+    const session = { id, provider, cwd, plan, access, child, turn: null, total: 0 }
     if (provider === 'codex')
       session.rpc = require('./codex.cjs').codex(child, (prompt) => {
         if (sessions.get(id) !== session || session.turn) return
-        return begin(session, prompt, { plan }, true)
+        return begin(session, prompt, { plan, access }, true)
       })
     else if (persistent(provider)) session.rpc = acpChat.acp(child, provider)
     sessions.set(id, session)
@@ -251,6 +266,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       throw Error('Invalid chat turn')
     const args = argumentsFor(provider, resume, settings)
     const plan = !!settings.plan
+    const access = checkAccess(provider, settings.access)
     // A fork, a new conversation and a change of sandbox must never inherit
     // a previous thread's permissions. Codex itself retains session grants.
     if (
@@ -259,6 +275,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         session.provider !== provider ||
         session.cwd !== cwd ||
         session.plan !== plan ||
+        session.access !== access ||
         !resume ||
         session.thread !== resume ||
         !session.child.stdin.writable ||
@@ -268,7 +285,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       close(id)
       session = null
     }
-    session ??= connect(id, provider, cwd, args, plan)
+    session ??= connect(id, provider, cwd, args, plan, access)
     session.thread = resume
     const { context, emit, finish } = begin(session, prompt, settings)
     try {

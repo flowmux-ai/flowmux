@@ -119,6 +119,39 @@ fn extracting_a_tab_keeps_identity_and_collapses_only_the_empty_source() {
     );
 }
 #[test]
+fn chat_workspace_holds_only_the_chat_in_an_existing_folder() {
+    let mut layout = Layout::default();
+    let a = layout.add(None, None).unwrap();
+    let dir = std::env::temp_dir();
+    assert!(layout
+        .chat_workspace(a.workspace, "codex".into(), dir.clone())
+        .is_err());
+    let chat = WorkspaceId::new();
+    assert!(layout
+        .chat_workspace(chat, "sh".into(), dir.clone())
+        .is_err());
+    assert!(layout
+        .chat_workspace(chat, "codex".into(), dir.join("missing-flowmux-dir"))
+        .is_err());
+    assert_eq!(layout.spaces.len(), 1);
+    layout
+        .chat_workspace(chat, "claude".into(), dir.clone())
+        .unwrap();
+    assert_eq!(layout.current, Some(chat));
+    let space = &layout.spaces[1];
+    assert_eq!(space.cwd, dir);
+    let mut tabs = vec![];
+    space.root.for_each_leaf(|p| tabs.push(p));
+    assert_eq!(tabs, [space.focus]);
+    let Some(PaneContent::Tabs { surfaces, .. }) = space.root.find_leaf_content(space.focus) else {
+        panic!("chat pane");
+    };
+    assert!(matches!(
+        &surfaces[..],
+        [t] if matches!(&t.kind, flowmux_core::SurfaceKind::Chat { agent, .. } if agent == "claude")
+    ));
+}
+#[test]
 fn cli_close_protects_last_pane_and_revalidates_the_exact_set_of_tabs() {
     let mut layout = Layout::default();
     let first = layout.add(None, None).unwrap();
