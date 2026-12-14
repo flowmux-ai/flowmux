@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux 공통 데스크톱 구현 기록
 
-2026-12-14 00:30 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · 작업 중단 및 인계
+2026-12-14 13:51 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · Linux에서 GTK UX 대조 진행 중
 
 ## 이번 변경 포함 76% · 남은 작업 24%
 
@@ -32,6 +32,22 @@
 확인·부분·미구현 개수는 로컬 변경을 포함한다. 기존 50개 기능군에 같은 비중을 적용했다. 확인 1점, 부분 0.5점, 미구현 0점으로 38점이다. 각 단계별 비중은 20%다. 이 수치는 남은 시간이나 테스트 통과율과 다르다. 여러 줄 붙여넣기와 계정별 집계는 추가됐지만 해당 기능군에 검증과 연동이 남아 부분으로 유지했다.
 
 ## 이번 작업에서 달라진 점
+
+### 2026-12-14 13:51 KST · Linux · Add Chat·New Chat·우클릭·오버뷰·미니맵을 GTK에 맞춤
+
+진행률은 76%로 유지한다. 아래 변경은 이미 부분 또는 확인 상태인 기능군의 세부 동작을 GTK에 맞춘 것이며 판정이 바뀐 기능군은 없다. 판정 기준과 집계 방식은 아래 표와 같다.
+
+- **Add Chat·New Chat** · `new_chat.rs`와 같은 배치로 다시 만들었다. 제목 아래 스피너·상태, 라벨 없는 AI agent 목록과 Working directory, 위에 라벨이 붙은 Model·Reasoning effort·Access, 권한 설명과 "Allow this access for this chat", 실패 시 "Retry loading settings", 같은 너비의 Cancel·Start Chat이다. 에이전트가 없으면 대화상자를 닫고 "No chat agents available"을 띄운다.
+- **에이전트 카탈로그** · GTK처럼 시작 전에 에이전트에게 설정을 묻는다. Codex `model/list`, Claude `initialize`, ACP(Gemini·OpenCode·Antigravity) `session/new`의 configOptions 또는 이전 models·modes다. 모델별 reasoning 단계만 보이고 단계가 있는 모델은 선택해야 시작된다. Antigravity는 Default·Full Access를 두고 Full Access는 `--dangerously-skip-permissions`로 실행한다. 마지막 폴더의 카탈로그를 보존해 다시 열면 바로 보이고, 실행 중인 조회를 공유하며, 나머지 에이전트를 차례로 미리 읽는다. 앱 시작 시에도 포커스 폴더로 미리 읽는다(`preload_chat_agents`).
+- **권한 적용** · Claude는 `--permission-mode`, Codex는 GTK `turn_settings`의 sandbox·approval, ACP는 `session/set_config_option` 또는 `session/set_mode`로 적용한다. 현재 값과 같으면 보내지 않는다. 사용자가 확인한 상승 모드만 허용하고 다른 상승 모드는 계속 거부한다. Access가 바뀌면 에이전트 프로세스를 새로 띄운다.
+- **New Agent** · 워크스페이스 생성 메뉴의 New Agent → Chat은 "New Chat"을 열고 채팅만 있는 새 워크스페이스를 만든다(호스트 `chatWorkspace`). Agents의 New Agent는 포커스한 로컬 pane에 연다.
+- **우클릭 메뉴** · 탭 메뉴는 터미널에만 파일·세션 항목, 그 밖에는 Copy URL을 둔다. 대화 분기는 Claude·Codex에서만 보인다. 페이지 링크에 Download Linked File, 이미지에 Save Image As…를 추가했다.
+- **오버뷰** · 캡처 대신 pane 배치 축소판 카드로 GTK 워크스페이스 오버뷰를 따른다. Escape·전환 단축키로 닫고, 다른 단축키는 닫은 뒤 실행한다.
+- **미니맵** · GTK처럼 대체 화면(alt-screen)에서 숨기고 스크롤백이 없으면 뷰포트 상자를 그리지 않는다.
+- **분리 창 다시 그리기 결함** · 터미널을 분리한 창이 원래 창을 덮으면 원래 창의 requestAnimationFrame이 멈춰 분리된 터미널이 다시 그려지지 않았다(버퍼는 갱신). 창을 옮길 때 이전 창에 예약된 그리기를 취소하고 새 창에서 다시 그린다. 로컬 UI 시험의 간헐적 `windows.cjs` 실패 원인이었다.
+- **CI 수정** · features 시험의 이전 "Open" 버튼, Windows 8.3 임시 경로 비교, work 재열기 시험이 Claude 턴 저장 전에 기록을 읽던 경쟁을 고쳤다.
+- **시험** · Node 176개 통과, 호스트 단위 시험 통과, Linux 격리 프로필에서 기본·ACP·SIDE·SESSIONS·WORK 통과. 이 Linux 호스트에서 RAIL(폭 1px)과 FEATURES는 기존 코드에서도 실패한다. GTK 화면과의 픽셀 대조는 Xvfb 캡처 오류로 하지 못했다.
+- **남은 Linux 작업** · 입력창 설정 메뉴(모델·effort 카탈로그, 채팅 중 Access), Codex `config/read` 기본값과 속도 선택, Claude `get_settings` 확인, Access 재시작 보존, 나머지 대화상자 대조, CLI `ssh` 하위 명령과 GTK 1:1 대조, 전체 화면 출력 복원, 키보드·접근성, 편집기 고급 동작.
 
 ### 2026-12-14 01:10 KST · GTK 1:1 CLI 비교 · 알림·에이전트 설명·기록 이동
 
@@ -461,9 +477,9 @@ PowerShell 7의 화면 입력·검색과 파일 바이트 대조에서 한글·�
 | 워크스페이스와 사이드바 | 확인 | 전환·정렬·이름·색상 변경과 접기, 너비 저장을 확인했다. 패널별 활성 탭과 에이전트 우선순위, 경로 3개·에이전트 4개 한도를 적용했다. |
 | 패널 분할과 배치 | 확인 | 가로·세로 분할, 확대·복귀, 이동과 드롭 영역을 확인했다. |
 | 탭 조작 | 확인 | 생성, 이름 변경, 순서 변경과 다른 패널 이동을 확인했다. |
-| 창 분리·복귀 | 확인 | 마지막 탭 분리와 빈 창에 재결합, 창별 닫기 범위를 확인했다. |
+| 창 분리·복귀 | 확인 | 마지막 탭 분리와 빈 창에 재결합, 창별 닫기 범위를 확인했다. 분리 창이 원래 창을 덮을 때 터미널이 다시 그려지지 않던 결함을 고쳤다. |
 | 닫기와 취소 | 확인 | 활성 탭과 작업공간 닫기 경고, 취소 후 포커스 복귀와 백그라운드 보관을 확인했다. |
-| 팝업과 상황별 메뉴 | 부분 | 탭 이동, 채팅 본문과 파일 메뉴, SSH의 Add Chat 비활성화, 세션 ID 확인 창을 시험했다. GTK와 동일하게 일반 너비의 Team 패널 메뉴를 두 항목으로 맞췄다. 기타 대화상자 대조가 남았다. |
+| 팝업과 상황별 메뉴 | 부분 | 탭 이동, 채팅 본문과 파일 메뉴, SSH의 Add Chat 비활성화, 세션 ID 확인 창을 시험했다. GTK와 동일하게 일반 너비의 Team 패널 메뉴를 두 항목으로 맞췄다. Add Chat·New Chat·New Agent, 워크스페이스 오버뷰, 탭·대화·링크 우클릭을 GTK에 맞췄다. 기타 대화상자 대조가 남았다. |
 | 브라우저 위 앱 메뉴 | 확인 | Windows·WSL에서 두 패널의 실시간 갱신과 닫을 때 해제를 확인했다. 스트림 불가 또는 페이지 응답 대기 중에는 정지 화면을 사용한다. |
 | 좁은 창과 배율 | 부분 | 좁은 창과 설정 배율을 시험했다. 다중 모니터와 운영체제별 화면 배율을 더 확인해야 한다. |
 | 키보드·접근성 | 부분 | 메뉴 방향키·취소와 포커스 복귀, 인용, 파일 트리 방향키·다중 선택·복사·이동과 F2를 확인했다. 전체 탐색 순서와 스크린 리더 검증이 남았다. |
@@ -492,7 +508,7 @@ PowerShell 7의 화면 입력·검색과 파일 바이트 대조에서 한글·�
 | 대기열과 실행 제어 | 확인 | 추가 지시·편집·재정렬·중단 외에 강제 종료 후 초안·중단된 요청·대기 메시지가 자동으로 재전송되지 않는지 확인했다. |
 | 작성·첨부·입력 기록 | 부분 | 여러 줄 접기·원문 복사와 잘라내기·초안 복귀가 CI를 통과했다. 이미지 전송·복원도 확인했다. OS별 실제 클립보드와 대형 이미지의 메모리 측정이 남았다. |
 | 대화 분기와 세션 트리 | 확인 | Windows·WSL에서 Codex·Claude·OpenCode 모의 CLI로 분기 종료 후 그래프 복원, 무관한 세션 제외와 원래 폴더·ID로 재개를 확인했다. 실계정 검증은 에이전트 제공자 항목에 남아 있다. |
-| 에이전트 제공자 | 부분 | macOS에서 Codex·Claude 실계정의 배정과 2시간 뒤 새 프로세스의 세션 재개를 확인했다. 추가 제공자, 장기 작업 및 재시작 후 권한 유지 검증이 남았다. |
+| 에이전트 제공자 | 부분 | Add Chat에서 Codex·Claude·ACP 에이전트의 모델·reasoning·권한을 GTK처럼 읽고 적용한다(Antigravity Full Access 포함). macOS에서 Codex·Claude 실계정의 배정과 2시간 뒤 새 프로세스의 세션 재개를 확인했다. 추가 제공자, 장기 작업 및 재시작 후 권한 유지 검증이 남았다. |
 | 에이전트 알림과 훅 | 부분 | Codex 이벤트 10개의 신뢰·활성 상태와 실제 터미널 동작이 기록됐다. Windows·Linux 및 다른 제공자의 훅 신뢰와 알림 전달을 검증해야 한다. |
 | 사용량과 상태 표시 | 부분 | macOS에서 재개한 두 세션의 토큰 합계가 각 CLI 기록과 일치했다. Claude·Codex 한도와 Claude·Codex·Gemini 오늘 토큰, Codex 누적 토큰, Antigravity 한도를 GTK 방식으로 표시한다. 실제 계정 대조와 Gemini 한도가 남았다. |
 | AgentOffice | 확인 | 원본 48개 디자인과 인원별 배치, 조명·시계, 자유 이동과 공동 이벤트를 확인했다. Windows와 WSL에서 모의 에이전트 6명에 7번째가 합류한 뒤 퇴장했다. macOS와 실계정 대조는 남았다. |
