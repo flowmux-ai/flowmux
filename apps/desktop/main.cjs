@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-const { app, BrowserWindow, ipcMain, clipboard, shell, screen, Notification } = require('electron')
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  ipcMain,
+  clipboard,
+  shell,
+  screen,
+  Notification,
+} = require('electron')
 const path = require('node:path')
 const { protocol, net } = require('electron')
 const { pathToFileURL } = require('node:url')
@@ -250,6 +259,17 @@ app.whenReady().then(async () => {
     )
   })
   if (process.platform !== 'darwin') win.removeMenu()
+  // Electron's default macOS menu reloads the UI on Cmd+R and opens developer
+  // tools. Keep only the standard app, edit, fullscreen and window items.
+  else
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        { role: 'appMenu' },
+        { role: 'editMenu' },
+        { label: 'View', submenu: [{ role: 'togglefullscreen' }] },
+        { role: 'windowMenu' },
+      ]),
+    )
   let host,
     quitting = false
   const paths = new Map(),
