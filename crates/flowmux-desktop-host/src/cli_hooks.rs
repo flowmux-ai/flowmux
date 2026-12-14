@@ -39,7 +39,10 @@ pub fn request(agent: &str, action: &str, surface: String, pane: Option<String>)
             .to_string(),
     };
     let input: Input = serde_json::from_reader(std::io::stdin().lock())?;
-    let lifecycle = transition(agent, action, &input)?;
+    let Some(lifecycle) = transition(agent, action, &input)? else {
+        // Nothing to record. Keep the hook successful without touching state.
+        return Ok(json!({"verb":"ping"}));
+    };
     Ok(
         json!({"verb":"agent_lifecycle_update","surface":surface,"pane":pane,
        "agent":agent,"session_id":input.session_id,"caller":std::process::id(),
@@ -47,7 +50,7 @@ pub fn request(agent: &str, action: &str, surface: String, pane: Option<String>)
     )
 }
 
-fn transition(agent: &str, action: &str, h: &Input) -> Result<Value> {
+fn transition(agent: &str, action: &str, h: &Input) -> Result<Option<Value>> {
     let codex = agent == "codex";
     let child = codex && h.agent_id.is_some();
     let explicit = matches!(
@@ -71,14 +74,19 @@ fn transition(agent: &str, action: &str, h: &Input) -> Result<Value> {
         "stop-failure" => "session_wait_started",
         "interrupt" => "codex_turn_interrupted",
         "permission-request" => "permission_wait_started",
-        "notification" => match h.notification_type.as_deref() {
-            Some("permission_prompt") => "permission_wait_started",
+        // Background agent notifications are unattributed, and the remaining
+        // types need no input, so they leave the turn alone.
+        "notification" if agent == "claude" => match h.notification_type.as_deref() {
+            Some("permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog") => {
+                "permission_wait_started"
+            }
             Some("quota_auto_resume_fired" | "quota_auto_resume_disabled") => {
                 "session_wait_resolved"
             }
-            Some("agent_completed") => "turn_stop_requested",
-            _ => "session_wait_started",
+            None | Some("quota_auto_resume_stale") => "session_wait_started",
+            _ => return Ok(None),
         },
+        "notification" => "session_wait_started",
         "post-tool-batch" => "tool_batch_finished",
         "pre-tool-use" if explicit => "wait_started",
         "post-tool-use" | "post-tool-use-failure" | "permission-denied" if explicit => {
@@ -95,11 +103,11 @@ fn transition(agent: &str, action: &str, h: &Input) -> Result<Value> {
         "subagent-stop" => "codex_subagent_stopped",
         _ => anyhow::bail!("Unsupported hook transition"),
     };
-    Ok(
+    Ok(Some(
         json!({"event":event,"turn_id":h.turn_id,"agent_id":h.agent_id,
         "scope":if child{h.turn_id.as_ref()}else{None},"item_id":h.tool_use_id,
         "resume":h.notification_type.as_deref()==Some("quota_auto_resume_fired")}),
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -108,7 +116,7 @@ mod tests {
     #[test]
     fn hook_omits_tool_responses_and_distinguishes_subagents() {
         let h:Input=serde_json::from_value(json!({"thread-id":"test","agent_id":"worker","turn_id":"t","tool_response":"not forwarded"})).unwrap();
-        let event = transition("codex", "running", &h).unwrap();
+        let event = transition("codex", "running", &h).unwrap().unwrap();
         assert_eq!(event["event"], "codex_child_progress_observed");
         assert!(!event.to_string().contains("not forwarded"));
         assert!(transition("codex", "session-start", &h).is_err());
@@ -119,15 +127,49 @@ mod tests {
             serde_json::from_value(json!({"session_id":"s","agent_id":"worker","turn_id":"t"}))
                 .unwrap();
         for action in ["prompt-submit", "turn-start"] {
-            let event = transition("codex", action, &h).unwrap();
+            let event = transition("codex", action, &h).unwrap().unwrap();
             assert_eq!(event["event"], "codex_subagent_started");
             assert_eq!(event["agent_id"], "worker");
         }
         let h: Input =
             serde_json::from_value(json!({"session_id":"s","agent_id":"worker"})).unwrap();
         assert_eq!(
-            transition("codex", "prompt-submit", &h).unwrap()["event"],
+            transition("codex", "prompt-submit", &h).unwrap().unwrap()["event"],
             "progress_observed"
         );
+    }
+    #[test]
+    fn claude_notifications_match_the_native_mapping() {
+        let note = |kind: Option<&str>| {
+            let h: Input =
+                serde_json::from_value(json!({"session_id":"s","notification_type":kind})).unwrap();
+            transition("claude", "notification", &h)
+                .unwrap()
+                .map(|v| v["event"].as_str().unwrap().to_string())
+        };
+        for kind in [
+            "permission_prompt",
+            "elicitation_dialog",
+            "elicitation_url_dialog",
+        ] {
+            assert_eq!(note(Some(kind)).unwrap(), "permission_wait_started");
+        }
+        assert_eq!(note(None).unwrap(), "session_wait_started");
+        assert_eq!(
+            note(Some("quota_auto_resume_stale")).unwrap(),
+            "session_wait_started"
+        );
+        assert_eq!(
+            note(Some("quota_auto_resume_fired")).unwrap(),
+            "session_wait_resolved"
+        );
+        for kind in [
+            "agent_completed",
+            "agent_needs_input",
+            "idle_prompt",
+            "auth_success",
+        ] {
+            assert_eq!(note(Some(kind)), None);
+        }
     }
 }
