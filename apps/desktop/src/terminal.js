@@ -33,6 +33,9 @@ const style = () => {
     ),
     scrollback: Math.max(1000, Math.min(1000000, Number(options.scrollback_lines) || 5000)),
     minimumContrastRatio: 4.5,
+    // Expose rows to assistive technology, as VTE does, only while one is
+    // active: this mode lets keys bubble and announces every printed character.
+    screenReaderMode: options.screen_reader === true,
     theme: palette(options),
   }
 }
