@@ -47,15 +47,20 @@ async function sshStatus(w, layout, ports, state) {
 async function sshAnswer(r, layout, send, ssh) {
   if (r.op === 'create') {
     const { target, cwd, tmux } = r.config ?? {}
+    // The host rejects a mistyped line without replying, so check every field
+    // here and fail as GTK does when a request does not deserialize.
     if (
       typeof r.request_id !== 'string' ||
       typeof target?.host !== 'string' ||
-      (target.user != null && typeof target.user !== 'string') ||
-      (r.name != null && typeof r.name !== 'string') ||
+      [target.user, target.identity_file, target.config_file, cwd, r.name].some(
+        (v) => v != null && typeof v !== 'string',
+      ) ||
+      (target.port != null &&
+        (!Number.isInteger(target.port) || target.port < 1 || target.port > 65535)) ||
       (r.command != null &&
         (!Array.isArray(r.command) || r.command.some((a) => typeof a !== 'string')))
     )
-      throw Error('Invalid SSH workspace request')
+      return { error: { code: 'invalid_argument', message: 'Invalid SSH workspace request' } }
     if (r.command?.some((a) => a.includes('\0'))) throw Error('Command contains a NUL byte')
     const host = target.host.includes(':') ? '[' + target.host + ']' : target.host
     return ssh.create(r.request_id, {
