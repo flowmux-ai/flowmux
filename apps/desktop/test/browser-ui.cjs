@@ -1020,6 +1020,7 @@ async function checkBlankPopup({
   assert.deepEqual((await rightClick('#field')).labels, [
     ['Undo', 'Redo'],
     ['Cut', 'Copy', 'Paste', 'Select All'],
+    ['Inspect Element'],
   ])
   contextMenu.last().run('Select All')
   await delay(100)
@@ -1029,7 +1030,10 @@ async function checkBlankPopup({
     ),
     9,
   )
-  assert.deepEqual((await rightClick('')).labels, [['Back', 'Forward', 'Reload']])
+  assert.deepEqual((await rightClick('')).labels, [
+    ['Back', 'Forward', 'Reload'],
+    ['Inspect Element'],
+  ])
   // Window shortcuts work while the page has focus, as GTK's accelerators do.
   parent.focus()
   for (const type of ['keyDown', 'keyUp'])
