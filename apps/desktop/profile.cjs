@@ -209,8 +209,12 @@ function profile(dir, test, screen) {
       )
     else fs.rmSync(layoutFile, { force: true })
   }
+  // Scrollback is saved on a clean quit only. Read it once so that a later crash
+  // does not replay this older output into the tabs of a newer layout.
+  const history = options.restore_terminal_scrollback === false ? {} : read(file('history'))
+  fs.rmSync(file('history'), { force: true })
   return {
-    history: options.restore_terminal_scrollback === false ? {} : read(file('history')),
+    history,
     ignoredRelease(version) {
       const target = file('ignored-update')
       if (version === undefined) return read(target)?.version
