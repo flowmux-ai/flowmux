@@ -432,6 +432,10 @@ impl Layout {
                         .iter()
                         .map(|t| {
                             let kind = match &t.kind {
+                                // An SSH tab is a terminal running OpenSSH here.
+                                SurfaceKind::Terminal { .. } if self.ssh.contains_key(&t.id) => {
+                                    "ssh_terminal"
+                                }
                                 SurfaceKind::Terminal { .. } => "terminal",
                                 SurfaceKind::Chat { .. } => "chat",
                                 SurfaceKind::Editor { .. } => "editor",
@@ -444,8 +448,36 @@ impl Layout {
                     panes.push(json!({"id":pane,"tabs":tabs}));
                 }
             });
-            let root = &w.cwd;
-            spaces.push(json!({"id":w.id,"name":w.name,"root":root,"location": {"type":if w.team{"team"}else{"local"},"root_dir":root},"panes":panes}));
+            // As GTK, an SSH workspace reports its target and no local root.
+            let (root, location) = match &w.ssh {
+                Some(c) => {
+                    let (cwd, tmux) = match c {
+                        ssh::Connection::Options { cwd, tmux, .. } => (cwd.clone(), *tmux),
+                        ssh::Connection::Alias(_) => (None, false),
+                    };
+                    let target = c.target().unwrap_or_else(|_| flowmux_core::SshTarget {
+                        host: c.host().into(),
+                        user: None,
+                        port: None,
+                        identity_file: None,
+                        config_file: None,
+                    });
+                    let config = flowmux_core::SshWorkspaceConfig {
+                        target,
+                        cwd,
+                        tmux,
+                        forwards: vec![],
+                    };
+                    (None, json!(flowmux_core::WorkspaceLocation::Ssh { config }))
+                }
+                None => (
+                    Some(&w.cwd),
+                    json!({"type":if w.team{"team"}else{"local"},"root_dir":w.cwd}),
+                ),
+            };
+            spaces.push(
+                json!({"id":w.id,"name":w.name,"root":root,"location":location,"panes":panes}),
+            );
         }
         Ok(json!({"tree":{"workspaces":spaces}}))
     }
@@ -483,6 +515,37 @@ mod tests {
                 reply["id"] = json!(1);
                 serde_json::from_value::<flowmux_ipc::protocol::Envelope>(reply).unwrap();
             }
+        }
+    }
+    #[test]
+    fn tree_marks_ssh_tabs_and_workspaces_as_gtk_does() {
+        let mut layout = Layout::default();
+        layout.add(None, None).unwrap();
+        let remote = layout.add(None, None).unwrap();
+        let plain = layout.add(Some(remote.pane), None).unwrap();
+        let mut connection = ssh::Connection::Alias("dev@example.com".into());
+        connection.set_directory("/srv/app".into()).unwrap();
+        layout.spaces[1].ssh = Some(connection.clone());
+        layout.ssh.insert(remote.id, connection);
+        let tree = layout.tree().unwrap();
+        let spaces = &tree["tree"]["workspaces"];
+        assert_eq!(spaces[0]["location"]["type"], "local");
+        assert_eq!(spaces[0]["panes"][0]["tabs"][0]["kind"], "terminal");
+        assert_eq!(spaces[1]["root"], Value::Null);
+        assert_eq!(spaces[1]["location"]["type"], "ssh");
+        let tabs = &spaces[1]["panes"][0]["tabs"];
+        assert_eq!(tabs[0]["id"], json!(remote.id));
+        assert_eq!(tabs[0]["kind"], "ssh_terminal");
+        assert_eq!(tabs[1]["id"], json!(plain.id));
+        assert_eq!(tabs[1]["kind"], "terminal");
+        #[cfg(unix)]
+        {
+            let parsed: Vec<flowmux_ipc::protocol::TreeWorkspace> =
+                serde_json::from_value(spaces.clone()).unwrap();
+            let config = parsed[1].location.ssh().unwrap();
+            assert_eq!(config.target.user.as_deref(), Some("dev"));
+            assert_eq!(config.target.host, "example.com");
+            assert_eq!(config.cwd.as_deref(), Some("/srv/app"));
         }
     }
 }
