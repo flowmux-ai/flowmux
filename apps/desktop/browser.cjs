@@ -33,6 +33,21 @@ function http(input) {
   if (!['http:', 'https:'].includes(url.protocol)) throw Error('Use an HTTP or HTTPS URL')
   return url.href
 }
+// Address bar text, read as GTK's normalize_uri reads it. Local paths are refused:
+// Electron's default fuses let a file:// page fetch any other local file, which
+// WebKitGTK does not allow.
+function normalize(input) {
+  const raw = String(input).trim()
+  if (!raw) return 'about:blank'
+  const scheme = raw.includes(':') && raw.slice(0, raw.indexOf(':')).toLowerCase()
+  if (scheme === 'about' && raw.toLowerCase() === 'about:blank') return 'about:blank'
+  if (scheme === 'file' || /^(~|\.\.?)\//.test(raw) || path.isAbsolute(raw))
+    throw Error('Local files cannot open in a browser tab')
+  if (['http', 'https', 'about'].includes(scheme)) return http(raw)
+  if (/^(localhost|127\.|\[::1\])/.test(raw)) return http('http://' + raw)
+  if (raw.includes('.') && !raw.includes(' ')) return http('https://' + raw)
+  return 'https://www.google.com/search?' + new URLSearchParams({ q: raw })
+}
 function popupAddress(url) {
   if (url === 'about:blank' || url === '') return true
   try {
@@ -535,8 +550,9 @@ module.exports = function browsers(post, settings, send, desktop) {
       }
       return
     }
+    // `input` is address bar text; `url` comes from bookmarks and the CLI.
     if (q.action === 'navigate')
-      return wc.loadURL(http(q.url)).catch((error) => {
+      return wc.loadURL(q.input != null ? normalize(q.input) : http(q.url)).catch((error) => {
         // A cancelled or superseded navigation keeps the current view.
         if (error.code !== 'ERR_ABORTED') throw error
       })
@@ -581,3 +597,4 @@ module.exports = function browsers(post, settings, send, desktop) {
     },
   }
 }
+module.exports.normalize = normalize
