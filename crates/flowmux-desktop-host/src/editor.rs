@@ -6,6 +6,7 @@ use flowmux_core::{EditorFileState, EditorSessionState, SurfaceId};
 use flowmux_editor::{
     index_workspace_files, parse_editor_message, search_workspace, EditorMessage, EditorSession,
     EditorViewState, HostMessage, RecoveryStore, SearchCancellation, EDITOR_ZOOM_DEFAULT,
+    EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -49,7 +50,19 @@ enum Choice {
     Discard,
 }
 
+// As GTK, the last zoom a user chose is the default for the next editor.
+const LAST_ZOOM: &str = "last-editor-zoom";
+
+fn last_zoom(profile: &Path) -> u16 {
+    std::fs::read_to_string(profile.join(LAST_ZOOM))
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|z| (EDITOR_ZOOM_MIN..=EDITOR_ZOOM_MAX).contains(z))
+        .unwrap_or(EDITOR_ZOOM_DEFAULT)
+}
+
 struct Editor {
+    profile: PathBuf,
     root: PathBuf,
     state: EditorSessionState,
     session: EditorSession,
@@ -72,8 +85,9 @@ impl Editor {
         profile: &Path,
         id: SurfaceId,
         root: PathBuf,
-        state: EditorSessionState,
+        mut state: EditorSessionState,
     ) -> Result<Self> {
+        state.zoom_percent.get_or_insert_with(|| last_zoom(profile));
         let recovery = RecoveryStore::new_scoped(profile, &root, &id.to_string())?;
         let mut session = EditorSession::with_recovery_store(&root, recovery.clone())?;
         let mut first_error = None;
@@ -98,6 +112,7 @@ impl Editor {
             session.activate_path(path)
         }
         Ok(Self {
+            profile: profile.to_owned(),
             root,
             state,
             session,
@@ -270,6 +285,9 @@ impl Editor {
                     }
                     EditorMessage::ZoomChanged { zoom_percent } => {
                         self.state.zoom_percent = Some(zoom_percent);
+                        // A lost default only affects the next new editor.
+                        let _ =
+                            std::fs::write(self.profile.join(LAST_ZOOM), zoom_percent.to_string());
                         return reply(id, epoch, json!({"session":self.state}));
                     }
                     other => self.session.handle_editor_message(other)?,
@@ -387,4 +405,31 @@ pub fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_new_editor_starts_at_the_last_chosen_zoom() {
+    let profile = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let open = |zoom| {
+        let session = EditorSessionState {
+            zoom_percent: zoom,
+            ..Default::default()
+        };
+        Editor::open(
+            profile.path(),
+            SurfaceId::new(),
+            root.path().into(),
+            session,
+        )
+        .unwrap()
+        .state
+        .zoom_percent
+    };
+    assert_eq!(open(None), Some(EDITOR_ZOOM_DEFAULT));
+    std::fs::write(profile.path().join(LAST_ZOOM), "130").unwrap();
+    assert_eq!(open(None), Some(130));
+    assert_eq!(open(Some(90)), Some(90));
+    std::fs::write(profile.path().join(LAST_ZOOM), "900").unwrap();
+    assert_eq!(open(None), Some(EDITOR_ZOOM_DEFAULT));
 }
