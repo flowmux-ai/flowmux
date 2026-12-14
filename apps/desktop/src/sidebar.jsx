@@ -26,7 +26,7 @@ function usePullRefresh(document) {
   }, [document])
   return epoch
 }
-function LinkedPull({ id, document, epoch, focused, select }) {
+function LinkedPull({ id, document, epoch, focused }) {
   const [pr, setPull] = React.useState(null)
   React.useEffect(() => {
     if (document.hidden) return
@@ -46,14 +46,13 @@ function LinkedPull({ id, document, epoch, focused, select }) {
   }, [document, id, epoch, focused])
   if (!pr) return null
   return (
-    <button
+    <div
       className="ws-path ws-pr"
       data-state={pr.state}
-      aria-label={'Pull request #' + pr.number + ' · ' + pr.state}
-      onClick={select}
+      title={'Pull request #' + pr.number + ' · ' + pr.state}
     >
       #{pr.number}
-    </button>
+    </div>
   )
 }
 export default function Sidebar({ ui }) {
@@ -175,6 +174,8 @@ export default function Sidebar({ ui }) {
                   )
               }}
             >
+              {/* As GTK's ListBoxRow, the whole row is one target; its agent, path
+                  and pull request lines are labels covered by this button. */}
               <button className="ws-target" aria-current={focused} onClick={() => ui.select(w)}>
                 {w.team && <span className="ws-team">Team</span>}
                 <strong>{w.name}</strong>
@@ -183,23 +184,18 @@ export default function Sidebar({ ui }) {
                 )}
               </button>
               {entries.map(({ t, agent }, i) => (
-                <button
-                  key={t.id}
-                  className="ws-agent"
-                  aria-current={focused && ui.p?.content.active === t.id}
-                  onClick={() => ui.jump(t.id)}
-                >
+                <div key={t.id} className="ws-agent">
                   <AgentLabel agent={agent} overflow={i === entries.length - 1 ? overflow : 0} />
                   <span className="path">{statusText[agent.status]}</span>
                   <span className="path" title={t.kind.cwd}>
                     {shorten(t.kind.cwd)}
                   </span>
-                </button>
+                </div>
               ))}
               {paths.map(({ id, title, text }) => (
-                <button key={id} className="ws-path" title={title} onClick={() => ui.select(w)}>
+                <div key={id} className="ws-path" title={title}>
                   {text}
-                </button>
+                </div>
               ))}
               {!w.ssh && (
                 <LinkedPull
@@ -208,7 +204,6 @@ export default function Sidebar({ ui }) {
                   document={document}
                   epoch={epoch}
                   focused={focused}
-                  select={() => ui.select(w)}
                 />
               )}
               <Tool name="x" label={'Close workspace ' + w.name} run={() => ui.closeWorkspace(w)} />
