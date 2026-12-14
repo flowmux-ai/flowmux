@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
-import { lightTheme, zoomSteps, validColor } from './themes'
+import { lightTheme, palette, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
 import { Thumbnail, isImage, encode } from './chat-images'
 import { showUnderlay } from './underlay'
@@ -2831,19 +2831,21 @@ export function Editor({ tab, ui }) {
     </>
   )
 }
+// GTK's editor_appearance: the terminal theme's colors.
 function appearance(child, opt, id) {
-  const dark = !lightTheme(opt)
+  const colors = palette(opt)
   child.flowmuxEditorHost.receive({
     surfaceId: id,
     protocolVersion: 1,
     type: 'set_appearance',
     appearance: {
-      dark,
-      background: dark ? '#282c34' : '#ffffff',
-      foreground: dark ? '#e7e9ee' : '#202334',
-      cursor: dark ? '#fff4b3' : '#333333',
-      selectionBackground: '#535b6d',
-      selectionForeground: '#ffffff',
+      dark: !lightTheme(opt),
+      background: colors.background,
+      foreground: colors.foreground,
+      cursor: colors.cursor,
+      // Without a theme selection color, GTK uses the text color at 28%.
+      selectionBackground: colors.selectionBackground || colors.foreground + '47',
+      selectionForeground: colors.selectionForeground || colors.foreground,
       minimapEnabled: opt.editor_minimap_enabled !== false,
       fontFamily: opt.font_family || 'monospace',
       fontSize: opt.font_size || 14,
