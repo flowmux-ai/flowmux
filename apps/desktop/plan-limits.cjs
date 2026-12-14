@@ -631,8 +631,8 @@ async function geminiLimits(env) {
 }
 // GTK probes again after ten minutes, and not after a failure until it is asked to.
 let geminiProbe
-function geminiWindows(env, now = Date.now()) {
-  if (!geminiProbe || (!geminiProbe.failed && now - geminiProbe.at >= 600000)) {
+function geminiWindows(env, now = Date.now(), asked = false) {
+  if (asked || !geminiProbe || (!geminiProbe.failed && now - geminiProbe.at >= 600000)) {
     const probe = { at: now, value: geminiLimits(env) }
     probe.value.catch(() => (probe.failed = true))
     geminiProbe = probe
@@ -653,7 +653,11 @@ async function planLimits(env = process.env, deps = {}) {
     field(geminiTokens(env), null, 'tokenError'),
     process.platform === 'win32'
       ? undefined
-      : field((deps.geminiWindows || geminiWindows)(env), 'windows', 'error'),
+      : field(
+          (deps.geminiWindows || geminiWindows)(env, Date.now(), deps.refresh === true),
+          'windows',
+          'error',
+        ),
     // GTK checks Antigravity on Unix only.
     process.platform === 'win32' ? undefined : field(antigravity(env, deps), 'windows', 'error'),
   ])
@@ -674,6 +678,7 @@ module.exports = {
   geminiTokens,
   geminiQuota,
   geminiLimits,
+  geminiWindows,
   antigravityWindows,
   durationLabel,
   today,

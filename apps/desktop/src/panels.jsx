@@ -20,19 +20,30 @@ const compact = (n) =>
   n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n)
 function PlanLimits() {
   const [plans, setPlans] = useState(null)
-  useEffect(() => {
-    let live = true
-    service({ op: 'planLimits' })
-      .then((data) => live && setPlans(data))
+  const [busy, setBusy] = useState(false)
+  const live = useRef(true)
+  // As in GTK, a failed provider is read again only when the user asks.
+  const load = (refresh) => {
+    setBusy(true)
+    service({ op: 'planLimits', refresh })
+      .then((data) => live.current && setPlans(data))
       .catch(() => {})
+      .finally(() => live.current && setBusy(false))
+  }
+  useEffect(() => {
+    live.current = true
+    load(false)
     return () => {
-      live = false
+      live.current = false
     }
   }, [])
   return (
     plans && (
       <div className="account-usage plan-limits">
-        <strong>Provider usage</strong>
+        <div className="row">
+          <strong className="grow">Provider usage</strong>
+          <Tool name="refresh" label="Refresh usage" run={busy ? null : () => load(true)} />
+        </div>
         {Object.entries(plans)
           .filter(([, p]) => p && typeof p === 'object')
           .map(([name, p]) => (
