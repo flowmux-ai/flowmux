@@ -2,7 +2,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Terminal } = require('@xterm/xterm')
-const { raster, windowTop } = require('../minimap.cjs')
+const { minimap, raster, windowTop } = require('../minimap.cjs')
 const { restore, lineText } = require('../scrollback.cjs')
 const theme = new Proxy(
   { foreground: '#dddddd', red: '#ee1100' },
@@ -65,4 +65,36 @@ test('VTE decorations survive desktop snapshots without restoring arbitrary cont
       cell.isBlink() &&
       cell.isOverline(),
   )
+})
+
+test('The preview hides over full-screen programs and returns with the main screen', async (t) => {
+  const term = new Terminal({ cols: 16, rows: 5, allowProposedApi: true, theme })
+  const write = (data) => new Promise((resolve) => term.write(data, resolve))
+  const ctx = {
+    createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+    putImageData() {},
+    fillRect() {},
+  }
+  const canvas = { clientWidth: 40, style: {}, getContext: () => ctx }
+  const host = { clientHeight: 100, ownerDocument: { defaultView: { devicePixelRatio: 1 } } }
+  let enabled = true
+  const map = minimap(term, host, canvas, () => enabled)
+  t.after(() => {
+    map.dispose()
+    term.dispose()
+  })
+  const painted = () => new Promise((resolve) => setTimeout(resolve, 260))
+  await write('shell\r\n')
+  await painted()
+  assert.equal(canvas.hidden, false)
+  await write('\x1b[?1049h')
+  await painted()
+  assert.equal(canvas.hidden, true)
+  await write('\x1b[?1049l')
+  await painted()
+  assert.equal(canvas.hidden, false)
+  enabled = false
+  map.refresh()
+  await painted()
+  assert.equal(canvas.hidden, true)
 })

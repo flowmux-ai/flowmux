@@ -422,6 +422,7 @@ function App({
         'px',
     )
     root.style.setProperty('--map-alpha', (options.terminal_minimap_opacity ?? 50) / 100)
+    root.dataset.minimap = options.terminal_minimap_enabled === false ? 'off' : 'on'
   }, [options, document])
   const [overlay, setPopup] = useState(null)
   const menuFocus = React.useRef(null)
