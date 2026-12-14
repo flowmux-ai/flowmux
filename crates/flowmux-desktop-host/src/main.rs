@@ -512,6 +512,7 @@ struct Layout {
     ssh: HashMap<SurfaceId, ssh::Connection>,
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     ssh_ready: Vec<SurfaceId>,
+    /// SSH tabs and tabs whose process a signal ended stay open, as in GTK.
     /// OpenSSH exits with 255 when its connection fails or is lost.
     #[serde(default, skip_deserializing, skip_serializing_if = "HashMap::is_empty")]
     exited: HashMap<SurfaceId, Exit>,
@@ -1680,7 +1681,8 @@ fn main() -> Result<()> {
             }
             Event::Exited(id, pid, exit) => {
                 if host.state.pids.get(&id) == Some(&pid) && host.sessions.remove(&id).is_some() {
-                    if host.state.ssh.contains_key(&id) {
+                    // A closed tab was removed first, so a signal here came from elsewhere.
+                    if host.state.ssh.contains_key(&id) || exit.signal.is_some() {
                         host.state.exited.insert(id, exit);
                     } else {
                         host.state.close(id);
