@@ -71,11 +71,13 @@ function argumentsFor(
     }
   }
   if (model) {
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,99}$/.test(model)) throw Error('Invalid model name')
+    // Catalog ids can carry a context suffix, such as Claude's opus[1m].
+    if (!/^[a-zA-Z0-9][\w./:[\]-]{0,99}$/.test(model)) throw Error('Invalid model name')
     flags.push('--model', model)
   }
   if (effort) {
-    if (!['low', 'medium', 'high', 'xhigh'].includes(effort)) throw Error('Invalid effort')
+    // Agents report their own levels, such as Codex's minimal or Claude's max.
+    if (!/^[a-z]{1,16}$/.test(effort)) throw Error('Invalid effort')
     flags.push('--effort', effort)
   }
   if (provider === 'claude')

@@ -634,7 +634,13 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     "document.dispatchEvent(new KeyboardEvent('keydown',{key:'j',ctrlKey:true,shiftKey:true,bubbles:true}))",
   )
   await count('dialog.agent', 1)
-  await button('Open')
+  // Add Chat reads the agent's models first; the default fixture model needs an effort.
+  await wait("document.querySelectorAll('dialog #chat-effort option').length===3")
+  await js(`{const s=document.querySelector('dialog #chat-effort')
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,'high')
+    s.dispatchEvent(new Event('change',{bubbles:true}))}`)
+  await wait("document.querySelector('dialog button.ok')?.disabled===false")
+  await button('Start Chat')
   await count('.compose', 1)
   if (!process.env.FLOWMUX_MIXED_BENCH) {
     await js(`{
