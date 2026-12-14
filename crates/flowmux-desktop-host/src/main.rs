@@ -525,14 +525,14 @@ impl Layout {
         self.spaces
             .iter()
             .position(|w| w.root.active_surface_id(id).is_some())
-            .ok_or_else(|| anyhow!("Unknown pane"))
+            .ok_or_else(|| anyhow!(gateway::Rpc::NotFound("Unknown pane")))
     }
     fn locate(&self, id: SurfaceId) -> Result<(usize, PaneId)> {
         self.spaces
             .iter()
             .enumerate()
             .find_map(|(i, w)| w.find(id).map(|p| (i, p)))
-            .ok_or_else(|| anyhow!("Unknown tab"))
+            .ok_or_else(|| anyhow!(gateway::Rpc::NotFound("Unknown tab")))
     }
     fn remove_space(&mut self, i: usize) {
         if self.current == Some(self.spaces.remove(i).id) {
@@ -1192,7 +1192,7 @@ impl Host {
             }
             SelectTab { pane, id } => {
                 let (i, p) = s.locate(id)?;
-                ensure!(p == pane, "No such target");
+                ensure!(p == pane, gateway::Rpc::NotFound("No such target"));
                 s.spaces[i].focus = p;
                 s.spaces[i].root.set_active_surface(p, id);
             }
@@ -1357,7 +1357,7 @@ impl Host {
             Select { workspace } => {
                 ensure!(
                     s.spaces.iter().any(|w| w.id == workspace),
-                    "Unknown workspace"
+                    gateway::Rpc::NotFound("Unknown workspace")
                 );
                 s.spaces
                     .iter_mut()
@@ -1700,9 +1700,9 @@ fn main() -> Result<()> {
                 packet,
                 reply,
             } => {
-                let answer = host.cli_packet(peer,&packet).unwrap_or_else(|error| {
-                    serde_json::json!({"error":{"code":"invalid_argument","message":error.to_string()}})
-                });
+                let answer = host
+                    .cli_packet(peer, &packet)
+                    .unwrap_or_else(|error| gateway::error(&error));
                 let _ = reply.send(answer);
                 host.update_team(false)?;
             }

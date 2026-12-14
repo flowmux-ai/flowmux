@@ -301,10 +301,9 @@ impl Host {
         if matches!(verb, "agent_surface_current" | "agent_surface_resolve") {
             let mut sources = activity::snapshot(&self.state.pids, Some(peer));
             sources.retain(|_, p| p.name == agent && p.birth.is_some());
-            let id = *sources
-                .keys()
-                .next()
-                .ok_or_else(|| anyhow!("No direct provider ancestor"))?;
+            let id = *sources.keys().next().ok_or_else(|| {
+                anyhow!(super::gateway::Rpc::NotFound("No direct provider ancestor"))
+            })?;
             let (_, pane) = self.state.locate(id)?;
             let session = self
                 .bindings
@@ -314,7 +313,7 @@ impl Host {
             if verb == "agent_surface_resolve" {
                 ensure!(
                     session.is_some_and(|key| q["session_id"] == *key),
-                    "No matching session"
+                    super::gateway::Rpc::NotFound("No matching session")
                 )
             }
             return Ok(json!({"agent_surface":{"surface":id,"pane":pane,"session_id":session}}));

@@ -10,6 +10,29 @@ use tokio::{
     time::{timeout, Duration},
 };
 
+/// Failures that GTK reports with their own error code. Anything else is
+/// `invalid_argument`, so CLI scripts can tell a missing target apart.
+#[derive(Debug)]
+pub enum Rpc {
+    NotFound(&'static str),
+    Unimplemented(&'static str),
+}
+impl std::fmt::Display for Rpc {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (Self::NotFound(m) | Self::Unimplemented(m)) = self;
+        f.write_str(m)
+    }
+}
+impl std::error::Error for Rpc {}
+pub fn error(e: &anyhow::Error) -> Value {
+    let code = match e.downcast_ref::<Rpc>() {
+        Some(Rpc::NotFound(_)) => "not_found",
+        Some(Rpc::Unimplemented(_)) => "unimplemented",
+        None => "invalid_argument",
+    };
+    json!({"error":{"code":code,"message":e.to_string()}})
+}
+
 pub fn path(control: &str) -> String {
     #[cfg(windows)]
     return control.replacen(r"\pipe\flowmux-", r"\pipe\flowmux-origin-", 1);
@@ -281,7 +304,7 @@ impl Host {
                     .spaces
                     .iter()
                     .find(|w| w.id == workspace && w.background.is_none())
-                    .ok_or_else(|| anyhow!("Unknown workspace"))?;
+                    .ok_or_else(|| anyhow!(Rpc::NotFound("Unknown workspace")))?;
                 ensure!(q["shell"].is_null(), "Use the default shell");
                 spec.pane = Some(space.focus);
                 spec.cwd = serde_json::from_value(q["cwd"].clone())?;
@@ -323,7 +346,7 @@ impl Host {
                     self.state.spaces[i]
                         .root
                         .active_surface_id(pane)
-                        .ok_or_else(|| anyhow!("No active tab"))?
+                        .ok_or_else(|| anyhow!(Rpc::NotFound("No active tab")))?
                 };
                 self.command(Command::SelectTab { pane, id })?
             }
@@ -333,7 +356,7 @@ impl Host {
                 let parent = self.state.spaces[i]
                     .root
                     .parent_split_id(pane)
-                    .ok_or_else(|| anyhow!("No parent split"))?;
+                    .ok_or_else(|| anyhow!(Rpc::NotFound("No parent split")))?;
                 let ratio = serde_json::from_value(q["ratio"].clone())?;
                 ensure!(ratio > 0.0 && ratio < 1.0, "Invalid split ratio");
                 self.command(Command::Ratio {
@@ -341,7 +364,7 @@ impl Host {
                     ratio,
                 })?
             }
-            _ => anyhow::bail!("Unsupported CLI operation"),
+            _ => anyhow::bail!(Rpc::Unimplemented("Unsupported CLI operation")),
         }
         Ok(json!({"ok":null}))
     }
@@ -359,13 +382,16 @@ impl Layout {
         let i = self.pane(pane)?;
         let root = &self.spaces[i].root;
         let Some(PaneContent::Tabs { surfaces, .. }) = root.find_leaf_content(pane) else {
-            anyhow::bail!("Unknown pane");
+            anyhow::bail!(Rpc::NotFound("Unknown pane"));
         };
         let targets = surfaces
             .iter()
             .filter(|tab| surface.is_none_or(|id| id == tab.id))
             .collect::<Vec<_>>();
-        ensure!(!targets.is_empty(), "No such tab in this pane");
+        ensure!(
+            !targets.is_empty(),
+            Rpc::NotFound("No such tab in this pane")
+        );
         ensure!(
             root.parent_split_id(pane).is_some() || targets.len() < surfaces.len(),
             "Refusing to close the workspace's last pane"
@@ -422,5 +448,41 @@ impl Layout {
             spaces.push(json!({"id":w.id,"name":w.name,"root":root,"location": {"type":if w.team{"team"}else{"local"},"root_dir":root},"panes":panes}));
         }
         Ok(json!({"tree":{"workspaces":spaces}}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_targets_and_unsupported_requests_use_gtk_error_codes() {
+        let mut layout = Layout::default();
+        let t = layout.add(None, None).unwrap();
+        let replies = [
+            (layout.pane(PaneId::new()).unwrap_err(), "not_found"),
+            (layout.locate(SurfaceId::new()).unwrap_err(), "not_found"),
+            (
+                layout
+                    .cli_close(t.pane, Some(SurfaceId::new()), None)
+                    .unwrap_err(),
+                "not_found",
+            ),
+            (
+                layout.cli_close(t.pane, None, None).unwrap_err(),
+                "invalid_argument",
+            ),
+            (anyhow!(Rpc::Unimplemented("Unsupported")), "unimplemented"),
+        ];
+        for (e, code) in replies {
+            let mut reply = error(&e);
+            assert_eq!(reply["error"]["code"], code);
+            // The original flowmuxctl rejects a reply whose code it does not know.
+            #[cfg(unix)]
+            {
+                reply["kind"] = json!("response");
+                reply["id"] = json!(1);
+                serde_json::from_value::<flowmux_ipc::protocol::Envelope>(reply).unwrap();
+            }
+        }
     }
 }
