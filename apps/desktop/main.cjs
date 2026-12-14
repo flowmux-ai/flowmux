@@ -305,13 +305,31 @@ app.whenReady().then(async () => {
             pages.resumePreview(t.id, url)
     },
   )
+  const layoutWaiters = new Set()
   function sshPorts(q) {
     const w = latest?.spaces.find((w) => w.id === q.workspace && w.ssh)
     if (!w) throw Error('Unknown SSH workspace')
     if (q.action === 'preview') {
       const url = tunnels.resolve(w.id, q.id)
+      const known = new Set(tabs.keys())
       host.send({ op: 'surface', pane: w.focus, kind: 'browser', value: binding(q.id) })
-      return { pane: w.focus, url }
+      // The host does not answer a new tab; GTK's reply names it, so wait for it to appear.
+      return new Promise((resolve, reject) => {
+        const opened = () => {
+          const t = [...tabs.values()].find(
+            (t) => !known.has(t.id) && t.kind.initial_url === binding(q.id),
+          )
+          if (!t) return
+          layoutWaiters.delete(opened)
+          clearTimeout(timer)
+          resolve({ pane: w.focus, surface: t.id, url })
+        }
+        const timer = setTimeout(() => {
+          layoutWaiters.delete(opened)
+          reject(Error('The preview tab did not open'))
+        }, 10000)
+        layoutWaiters.add(opened)
+      })
     }
     return tunnels.request(w.id, q)
   }
@@ -457,6 +475,7 @@ app.whenReady().then(async () => {
       tabs.clear()
       for (const w of event.spaces) collect(w.root, w.cwd)
       tunnels.update(event)
+      for (const waiter of layoutWaiters) waiter()
       for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
       pruneFileJobs(paths)
       for (const entry of settings.recover(tabs)) if (restoring) wc.send('desktop:event', entry)
