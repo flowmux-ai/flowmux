@@ -1927,7 +1927,6 @@ export function Chat({ tab, pane, ui }) {
           placeholder={
             ui.w.team ? 'Assign tasks with @chat, one per line' : 'Message…   / for commands'
           }
-          aria-label="Message"
           onCopy={clipboard}
           onCut={clipboard}
           onPaste={(e) => {
