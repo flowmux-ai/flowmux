@@ -109,7 +109,8 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
           g = pixels[p + 1],
           r = pixels[p + 2]
         if (g > 145 && g - r > 55 && b - r > 60 && Math.abs(g - b) < 40) cyan++
-        else if (g > 155 && g - r > 22 && g - b > 46) green++
+        // GTK's default bright green (#b9ca4a) is close to yellow.
+        else if (g > 155 && g >= r && g - b > 46) green++
       }
       if (cyan > 700 && green > 700) break
     }
