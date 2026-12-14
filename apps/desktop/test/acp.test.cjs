@@ -49,6 +49,9 @@ test('ACP chats run, keep one agent process, ask permission, stop and resume', a
   assert.equal(first.sessionId, 'acp-session-1')
   assert.deepEqual(programs[0], ['gemini', '--experimental-acp'])
   assert.ok(posts.some((m) => m.context?.used === 50))
+  assert.deepEqual(posts.findLast((m) => m.chat === 'a' && m.commands).commands, [
+    { name: 'review', description: 'review changes', hint: '[commit]', skill: false },
+  ])
   // The same process continues the conversation and applies the model.
   c.start('a', 'gemini', cwd, 'again', 'acp-session-1', { model: 'm2' })
   await done('a')
