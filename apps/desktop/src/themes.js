@@ -17,20 +17,36 @@ export function focusOpacity(opt) {
   if (autoFocusColor(opt)) return lightTheme(opt) ? 100 : 30
   return Math.min(100, Math.max(0, opt.focus_border_opacity ?? 30))
 }
+// GTK's built-in look: the "default" preset and an unset theme without a user
+// theme file (DEFAULT_BG, DEFAULT_FG and DEFAULT_PALETTE).
+const names =
+  'black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite'.split(
+    ' ',
+  )
+const ansi =
+  '#5c6370 #cc6666 #b5bd68 #f0c674 #81a2be #b294bb #8abeb7 #c5c8c6 #7f848e #d54e53 #b9ca4a #e7c547 #7aa6da #c397d8 #70c0b1 #eaeaea'.split(
+    ' ',
+  )
+const gtkDefault = {
+  background: '#282c34',
+  foreground: '#ffffff',
+  ...Object.fromEntries(names.map((key, i) => [key, ansi[i]])),
+}
 export function palette(options) {
-  const preset = themes[options.theme]?.colors
+  // `dark` and `light` are earlier desktop-only choices, kept for saved profiles.
   const colors = {
-    ...(preset ||
+    ...(themes[options.theme]?.colors ||
       (options.theme === 'light'
         ? themes['flowmux-contrast-light'].colors
-        : themes['one-dark'].colors)),
+        : options.theme === 'dark'
+          ? {
+              ...themes['one-dark'].colors,
+              foreground: '#e7e9ee',
+              cursor: '#f1efde',
+              selectionBackground: '#535b6d',
+            }
+          : gtkDefault)),
   }
-  if (!preset && options.theme !== 'light')
-    Object.assign(colors, {
-      foreground: '#e7e9ee',
-      cursor: '#f1efde',
-      selectionBackground: '#535b6d',
-    })
   for (const [key, field] of Object.entries({
     foreground: 'foreground',
     background: 'background',
@@ -41,6 +57,8 @@ export function palette(options) {
     const value = options.theme_overrides?.[key]
     if (validColor(value)) colors[field] = value
   }
+  // As in GTK, a theme without a cursor color uses the resolved text color.
+  colors.cursor ||= colors.foreground
   return colors
 }
 export function lightTheme(options) {

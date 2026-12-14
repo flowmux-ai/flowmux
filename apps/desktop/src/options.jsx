@@ -758,17 +758,18 @@ export function Options({ options: draft, close, release }) {
             <label>
               Theme
               <select
-                value={draft.theme || 'dark'}
-                onChange={(e) => field('theme', e.target.value)}
+                value={draft.theme || ''}
+                onChange={(e) => field('theme', e.target.value || null)}
               >
-                <option value="dark">Dark</option>
-                <option value="light">Light</option>
+                <option value="">User theme file (not read by this preview; using Default)</option>
                 <option value="default">Default</option>
                 {Object.entries(themes).map(([key, t]) => (
                   <option key={key} value={key}>
                     {t.name}
                   </option>
                 ))}
+                <option value="dark">Desktop Dark</option>
+                <option value="light">Desktop Light</option>
               </select>
             </label>
             <div
