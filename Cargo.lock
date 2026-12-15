@@ -1146,7 +1146,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-desktop-host"
-version = "0.16.2"
+version = "0.16.3"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-session-history"
-version = "0.16.2"
+version = "0.16.3"
 dependencies = [
  "chrono",
  "rusqlite",
