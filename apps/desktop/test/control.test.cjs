@@ -509,3 +509,63 @@ test(
     await call(['disconnect', '--workspace', first.workspace])
   },
 )
+
+test(
+  'CLI completion and streamed OSC notices keep their source and stdout',
+  { skip: !cli },
+  async (t) => {
+    const notices = []
+    const ctl = control(
+      () => layout,
+      () => {},
+      (m) => notices.push(m),
+    )
+    t.after(() => ctl.close())
+    const options = {
+      env: {
+        ...process.env,
+        FLOWMUX_SOCKET_PATH: ctl.endpoint,
+        FLOWMUX_SURFACE_ID: tab,
+        FLOWMUX_PANE_ID: pane,
+      },
+      timeout: 8000,
+      windowsHide: true,
+    }
+    await promisify(execFile)(
+      cli,
+      ['notify-complete', '--agent', 'Claude', '--pane', pane],
+      options,
+    )
+    const bytes = 'before\x1b]777;notify;Ready;한글\x07after\n'
+    const stream = promisify(execFile)(cli, ['notify-stream', '--pane', pane], options)
+    stream.child.stdin.end(bytes)
+    assert.equal((await stream).stdout, bytes)
+    assert.deepEqual(
+      notices.map(({ notice, detail }) => [notice, detail.title, detail.body, detail.level]),
+      [
+        [tab, 'Claude ready', 'task complete', 'turn_completed'],
+        [tab, 'Ready', '한글', 'info'],
+      ],
+    )
+  },
+)
+
+test('CLI theme import stays in the selected config directory', { skip: !cli }, async (t) => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fm-theme-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const file = path.join(root, 'example.theme')
+  const theme = 'background = #223355\n'
+  fs.writeFileSync(file, theme)
+  const call = (...args) =>
+    promisify(execFile)(cli, ['theme', ...args], {
+      env: { ...process.env, XDG_CONFIG_HOME: root },
+      timeout: 8000,
+      windowsHide: true,
+    })
+  assert.match((await call('path')).stdout, /exists=false/)
+  await call('import', file)
+  assert.match((await call('path')).stdout, /exists=true/)
+  assert.equal(fs.readFileSync(path.join(root, 'flowmux', 'theme'), 'utf8'), theme)
+})

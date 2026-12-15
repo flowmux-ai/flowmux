@@ -7,6 +7,8 @@ mod chat_output;
 mod cli_context;
 #[path = "../cli_hooks.rs"]
 mod cli_hooks;
+#[path = "../cli_local.rs"]
+mod cli_local;
 #[cfg(windows)]
 #[path = "../hook_clock.rs"]
 mod hook_clock;
@@ -154,6 +156,31 @@ enum Action {
         #[arg(long)]
         pane: Option<String>,
     },
+    /// Report a completed turn without changing agent activity.
+    NotifyComplete {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        message: Option<String>,
+        #[arg(long)]
+        pane: Option<String>,
+    },
+    /// Copy stdin to stdout and forward OSC 9, 99 and 777 notifications.
+    NotifyStream {
+        #[arg(long)]
+        pane: Option<String>,
+    },
+    /// Show detected browser sources without reading cookies.
+    ListBrowsers,
+    /// Reserved. Choose Import cookies in the browser tab to approve a site.
+    ImportCookies {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        domain: Option<String>,
+    },
+    #[command(subcommand)]
+    Theme(cli_local::Theme),
     #[command(subcommand)]
     Notifications(Notifications),
     Browser {
@@ -467,7 +494,14 @@ fn key(input: &str) -> &str {
 fn request(action: Action) -> Result<Value> {
     use Action::*;
     let q = match action {
-        Hooks { .. } | Identify { .. } | Capabilities | SessionName => {
+        Hooks { .. }
+        | Identify { .. }
+        | Capabilities
+        | SessionName
+        | NotifyStream { .. }
+        | ListBrowsers
+        | ImportCookies { .. }
+        | Theme(_) => {
             unreachable!("handled before request construction")
         }
         Ping => json!({"verb":"ping"}),
@@ -528,6 +562,19 @@ fn request(action: Action) -> Result<Value> {
         }
         Split { pane, down, .. } => {
             json!({"verb":"pane_split","pane":key(&pane),"direction":if down{"horizontal"}else{"vertical"}})
+        }
+        NotifyComplete {
+            agent,
+            message,
+            pane,
+        } => {
+            return request(Notify {
+                title: format!("{agent} ready"),
+                level: "turn_completed".into(),
+                text: None,
+                body: Some(message.unwrap_or_else(|| "task complete".into())),
+                pane,
+            })
         }
         Notify {
             pane,
@@ -635,6 +682,13 @@ fn connect(endpoint: &str) -> Result<std::os::unix::net::UnixStream> {
 fn main() -> Result<()> {
     let args = Cli::parse();
     match &args.command {
+        Action::NotifyStream { pane } => return cli_local::notify_stream(pane.as_deref()),
+        Action::ListBrowsers => {
+            cli_local::list_browsers();
+            return Ok(());
+        }
+        Action::ImportCookies { .. } => anyhow::bail!("Use the browser tab's Import cookies button to select a source and approve access. No cookies were read or imported."),
+        Action::Theme(op) => return cli_local::theme(op),
         Action::Capabilities => {
             cli_context::print_capabilities(args.json);
             return Ok(());
