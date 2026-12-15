@@ -11,6 +11,7 @@ const providers = {
   cline: 'Cline',
   gemini: 'Gemini',
 }
+const providerKey = (name) => (name === 'agy' ? 'antigravity' : name)
 const request = (id, action, params) =>
   window.flowmux.service({ op: 'sessionHistory', id, action, ...params })
 function icon(name) {
@@ -40,7 +41,7 @@ function describe(rows) {
     if (!colors.has(s.cwd))
       colors.set(s.cwd, FLOWMUX_PROJECT_COLORS[colors.size % FLOWMUX_PROJECT_COLORS.length])
     const tooltip = [
-      providers[s.provider] + ' · ' + s.title,
+      providers[providerKey(s.provider)] + ' · ' + s.title,
       s.saved ? 'Chat' : s.summary,
       s.cwd,
       s.sessionId,
@@ -103,7 +104,7 @@ function SessionList({ rows, current, select, hosted }) {
           onClick={() => select(s)}
         >
           <i style={{ backgroundColor: s.color }} />
-          {icon(s.provider)}
+          {icon(providerKey(s.provider))}
           <span>
             <strong>{s.title}</strong>
             <small>
@@ -131,8 +132,9 @@ export function SessionPanel({ ui, tab, hosted }) {
   const [yolo, allow] = useState(false),
     [busy, setBusy] = useState(false),
     [error, fail] = useState('')
-  const focused =
-    tab.kind.agent || ui.agents.find((x) => x.t.id === tab.id)?.agent.name?.toLowerCase()
+  const focused = providerKey(
+    tab.kind.agent || ui.agents.find((x) => x.t.id === tab.id)?.agent.name?.toLowerCase(),
+  )
   const provider = pinned || (!ui.w.ssh && Object.hasOwn(providers, focused) ? focused : '')
   const first = useRef(null),
     divider = useRef(null)

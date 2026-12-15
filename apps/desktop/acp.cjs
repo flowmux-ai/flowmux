@@ -133,6 +133,7 @@ function acp(child, provider) {
   }
   async function run(context) {
     const { cwd, resume, settings, input } = context
+    if (settings.plan) throw Error('This agent does not support read-only Plan.')
     if (!key) {
       const init = await rpc('initialize', {
         protocolVersion: 1,
@@ -185,11 +186,7 @@ function acp(child, provider) {
         name + ' is set to skip permission prompts. Choose a less permissive mode for this chat.',
       )
     const prompt = []
-    const text =
-      (settings.plan
-        ? 'Plan only. Investigate the request and present a concrete plan. Do not change files.\n\n'
-        : '') + input
-    if (text.trim() || !settings.files?.length) prompt.push({ type: 'text', text })
+    if (input.trim() || !settings.files?.length) prompt.push({ type: 'text', text: input })
     if (settings.files?.length && !images) throw Error(name + ' does not accept images.')
     for (const file of settings.files || [])
       prompt.push({

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Opt-in desktop host. One process per desktop. Only structural changes send
 //! a layout; PTY bytes use separate frames and never enter the layout model.
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use flowmux_core::{
     pick_workspace_color, terminal_tab_title_for_cwd, Pane, PaneContent, PaneId, PaneSurface,
     RemoveOutcome, SplitDirection, SurfaceId, WorkspaceId,
@@ -1532,6 +1532,18 @@ fn local_osc_host(host: &str) -> bool {
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--process-identity")) {
+        let pid = std::env::args().nth(2).context("Missing PID")?.parse()?;
+        let birth = activity::birth(pid).context("Cannot identify process")?;
+        // Linux start ticks are relative to boot. macOS and Windows use absolute times.
+        #[cfg(target_os = "linux")]
+        {
+            let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+            print!("{}-", boot.trim());
+        }
+        println!("{birth}");
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--session-history")) {
         return history::run(false);
     }

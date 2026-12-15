@@ -7,7 +7,7 @@ const fs = require('node:fs'),
   os = require('node:os')
 const { createHmac, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto')
 const net = require('node:net')
-const { decode, launch } = require('./transport.cjs')
+const { binary, decode, launch } = require('./transport.cjs')
 const windows = process.platform === 'win32'
 function alive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false
@@ -16,6 +16,24 @@ function alive(pid) {
     return true
   } catch (e) {
     return e.code !== 'ESRCH'
+  }
+}
+// The PID can be reused across restarts. A failed probe is inconclusive:
+// preserve a possible live session and let the authenticated handshake decide.
+function identity(pid) {
+  try {
+    return (
+      require('node:child_process')
+        .execFileSync(binary(), ['--process-identity', String(pid)], {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 2000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        })
+        .trim() || undefined
+    )
+  } catch {
+    return undefined
   }
 }
 function addresses(id) {
@@ -52,7 +70,15 @@ function profileHost(profile) {
   let record, lostHost = false
   if (fs.existsSync(marker)) {
     record = JSON.parse(fs.readFileSync(marker, 'utf8'))
-    if (!alive(record.pid)) {
+    const running = alive(record.pid)
+    const current = record.identity && running && identity(record.pid)
+    // Legacy markers have no birth timestamp. A reboot can remove their
+    // entire private socket directory while the PID is already in use again.
+    const missing =
+      !windows &&
+      !record.identity &&
+      !fs.lstatSync(addresses(record.id).dir, { throwIfNoEntry: false })
+    if (!running || missing || (current && current !== record.identity)) {
       cleanup(record)
       lostHost = true
       record = null
@@ -123,6 +149,7 @@ function profileHost(profile) {
       child.unref()
       if (!child.pid) throw Error('Failed to start terminal daemon')
       record.pid = child.pid
+      record.identity = identity(child.pid)
       const tmp = marker + '.' + record.id
       fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600, flag: 'wx' })
       fs.renameSync(tmp, marker)

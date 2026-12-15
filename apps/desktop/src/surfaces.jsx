@@ -65,6 +65,7 @@ const elevatedNames = [
   'allowall',
   'unrestricted',
 ]
+const supportsPlan = (agent) => agent === 'codex' || agent === 'claude'
 // GTK's needs_confirmation; the catalog's own mark wins over the name.
 function needsConfirmation(c, turn) {
   if (turn.plan || !turn.access || turn.access === c.allowedAccess) return false
@@ -565,6 +566,8 @@ export async function controlChat(q, layout) {
         throw Error('The chat is ' + (c.loading ? 'loading' : 'busy') + ', not ready.')
       if (c.queue.length >= 32) throw Error('The message queue is full.')
       const turn = { prompt: text, files: [], ...settingsOf(c) }
+      if (turn.plan && !supportsPlan(t.kind.agent))
+        throw Error('Turn off Plan in the chat tab and review Access before sending.')
       if (needsConfirmation(c, turn))
         throw Error("Allow this chat's access in its tab before sending to it.")
       if (c.status === 'working' || c.queue.length) {
@@ -1567,7 +1570,7 @@ export function Chat({ tab, pane, ui }) {
             ],
           ]
         : []),
-      ...(kind.agent === 'cline'
+      ...(!supportsPlan(kind.agent) && !c.plan
         ? []
         : [
             [

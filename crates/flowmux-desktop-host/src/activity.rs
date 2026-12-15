@@ -143,7 +143,7 @@ fn processes() -> Vec<(u32, u32, String)> {
         .collect()
 }
 #[cfg(target_os = "macos")]
-fn birth(pid: u32) -> Option<u64> {
+pub(crate) fn birth(pid: u32) -> Option<u64> {
     let info = bsd_process(pid)?;
     Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
@@ -160,7 +160,7 @@ pub struct Provider {
 }
 
 #[cfg(target_os = "linux")]
-fn birth(pid: u32) -> Option<u64> {
+pub(crate) fn birth(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat.rsplit_once(')')?
         .1
@@ -170,7 +170,7 @@ fn birth(pid: u32) -> Option<u64> {
         .ok()
 }
 #[cfg(windows)]
-fn birth(pid: u32) -> Option<u64> {
+pub(crate) fn birth(pid: u32) -> Option<u64> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{Foundation::FILETIME, System::Threading::*};
     // SAFETY: the handle is checked, owned during the query and closed on drop.
@@ -198,7 +198,7 @@ fn birth(pid: u32) -> Option<u64> {
     }
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn birth(_: u32) -> Option<u64> {
+pub(crate) fn birth(_: u32) -> Option<u64> {
     None
 }
 

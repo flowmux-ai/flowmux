@@ -133,7 +133,7 @@ exports.historyPanels = function (settings, isolated) {
         throw Error('Unknown agent')
       const panel = { rows: [] }
       panels.set(sender, panel)
-      const saved = settings.chatSummaries(provider)
+      const saved = settings.chatSummaries(provider === 'antigravity' ? 'agy' : provider)
       const ids = new Set(saved.map((s) => s.sessionId))
       let error
       if (provider) {

@@ -61,6 +61,17 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     await button('Start Chat')
     await wait("document.querySelectorAll('.tab').length===" + (before + 1))
     await wait("!!document.querySelector('.compose textarea')")
+    await click('Chat settings')
+    await count('dialog.menu', 1)
+    assert.ok(
+      !(await js(
+        "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]'), el=>el.textContent.trim()).includes('Plan')",
+      )),
+    )
+    await js(
+      "document.querySelector('dialog.menu').dispatchEvent(new Event('cancel',{cancelable:true}))",
+    )
+    await count('dialog.menu', 0)
     await compose('oversized permission')
     await button('Send')
     await count('.chat-approval', 1)
@@ -76,6 +87,15 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
       await js("document.querySelector('.transcript').innerText"),
       new RegExp(label + '|Hello'),
     )
+    if (provider === 'agy' && process.env.FLOWMUX_TEST_ORCHESTRATOR) {
+      await click('Agent sessions')
+      await click('Antigravity sessions')
+      await count('[data-session-id="acp-session-1"]', 1)
+      await js(`document.querySelector('[data-session-id="acp-session-1"]').click()`)
+      await wait("document.querySelector('.session-preview')?.innerText.includes('Hello ACP')")
+      await click('Close Agent sessions')
+      console.log('Saved Antigravity chat found through its own filter')
+    }
     if (provider === 'gemini') {
       await capture('acp-chat')
       await compose('revised plan')

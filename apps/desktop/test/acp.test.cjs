@@ -198,3 +198,19 @@ test('Only an agent connection the user did not end reports disconnected', async
   assert.deepEqual(await gone, { chat: 'x', disconnected: true })
   assert.equal(lost('x').length, 1)
 })
+
+test('read-only Plan cannot start an ACP turn with inherited elevated access', (t) => {
+  const { c, programs } = harness()
+  t.after(() => c.prune(new Set()))
+  for (const provider of ['gemini', 'opencode', 'agy']) {
+    assert.throws(
+      () =>
+        c.start(provider, provider, process.cwd(), 'inspect', undefined, {
+          plan: true,
+          access: provider === 'agy' ? 'full-access' : 'yolo',
+        }),
+      /read-only Plan/,
+    )
+  }
+  assert.deepEqual(programs, [])
+})

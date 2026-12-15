@@ -71,6 +71,10 @@ function argumentsFor(
     // Upstream Cline enables unattended tool execution for positional prompts.
     return ['--json', '--auto-approve', 'false', ...(resume ? ['--id', resume] : [])]
   }
+  // ACP modes are agent-defined. A textual instruction cannot enforce Plan's
+  // read-only guarantee, including for old queued or restored turns.
+  if (plan && Object.hasOwn(acpChat.names, provider))
+    throw Error('This agent does not support read-only Plan. Turn off Plan and review Access.')
   // A Codex service tier, sent with each turn.
   if (speed != null && (provider !== 'codex' || !/^[\w-]{1,32}$/.test(speed)))
     throw Error('Invalid speed')

@@ -180,3 +180,22 @@ test(
     assert.equal(host.pid, child.pid)
   },
 )
+
+test('a reused live PID cannot retain a stale profile after reboot', (t) => {
+  const { randomUUID, randomBytes } = require('node:crypto')
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fm-reboot-'))
+  const marker = path.join(dir, 'desktop-host.json')
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  for (const identity of windows ? ['previous-boot'] : [undefined, 'previous-boot']) {
+    const id = randomUUID()
+    fs.writeFileSync(
+      marker,
+      JSON.stringify({ id, key: randomBytes(32).toString('hex'), pid: process.pid, identity }),
+    )
+    const restored = profileHost(dir)
+    assert.equal(restored.resume, false)
+    assert.equal(restored.lostHost, true)
+    assert.ok(!restored.control.includes(id))
+    if (!windows) fs.rmdirSync(path.dirname(restored.control))
+  }
+})
