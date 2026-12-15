@@ -74,7 +74,7 @@ module.exports = function browsers(post, settings, send, desktop) {
   // A second grant then lets Escape close the window's fullscreen state but
   // strand the document in fullscreen. Serialize grants for that window only.
   const leaving = new WeakMap()
-  function leavingSpace(win) {
+  function leavingSpace(win, wc) {
     if (leaving.has(win) || win.isDestroyed()) return
     const transition = new Promise((resolve) => {
       const finish = (exited) => {
@@ -84,7 +84,18 @@ module.exports = function browsers(post, settings, send, desktop) {
         leaving.delete(win)
         resolve(exited)
       }
-      const left = () => finish(true)
+      const frame = wc.mainFrame
+      const left = async () => {
+        // AppKit can consume Escape during entry. Electron then emits both
+        // leave events even though Chromium still has a fullscreen element.
+        if (!wc.isDestroyed() && wc.mainFrame === frame)
+          await wc
+            .executeJavaScriptInIsolatedWorld(1102, [
+              { code: 'document.fullscreenElement ? document.exitFullscreen() : undefined' },
+            ])
+            .catch(() => {})
+        if (leaving.get(win) === transition) finish(true)
+      }
       const cancelled = () => finish(false)
       const timer = setTimeout(cancelled, 3000)
       win.once('leave-full-screen', left)
@@ -410,7 +421,7 @@ module.exports = function browsers(post, settings, send, desktop) {
         post({ browser: id, fullscreen: true })
       })
       wc.on('leave-html-full-screen', () => {
-        if (tab.enteredSpace && tab.parent) leavingSpace(tab.parent)
+        if (tab.enteredSpace && tab.parent) leavingSpace(tab.parent, wc)
         tab.enteredSpace = false
         tab.fullscreen = false
         if (tab.bounds) view.setBounds(tab.bounds)
