@@ -1574,15 +1574,24 @@ fn main() -> Result<()> {
     if let Ok(endpoint) = std::env::var("FLOWMUX_DESKTOP_ENDPOINT") {
         #[cfg(windows)]
         windows::clear_handles()?;
-        let _handle = daemon::start(endpoint, tx.clone())?;
-        #[cfg(unix)]
-        {
-            ipc = Some(_handle);
-        }
+        let handle = daemon::start(endpoint, tx.clone())?;
         let Event::Attach(client) = rx.recv_timeout(std::time::Duration::from_secs(20))? else {
             anyhow::bail!("Desktop client unavailable")
         };
         sink.client = Some(client);
+        // A CLI request must never be the first event on the startup channel.
+        if let Ok(control) = std::env::var("FLOWMUX_DESKTOP_SOCKET") {
+            let tx = tx.clone();
+            handle.spawn(async move {
+                if let Err(error) = gateway::listen(control, tx).await {
+                    eprintln!("CLI endpoint unavailable: {error}");
+                }
+            });
+        }
+        #[cfg(unix)]
+        {
+            ipc = Some(handle);
+        }
     } else {
         let (input, output) = platform::transport()?;
         sink.stdio = Some(Box::new(output));

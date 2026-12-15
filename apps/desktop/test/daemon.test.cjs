@@ -127,3 +127,56 @@ test(
     await until(() => ended(pid) && ended(shell))
   },
 )
+
+test(
+  'The CLI cannot displace the first authenticated desktop attachment',
+  { skip: windows },
+  async (t) => {
+    const tmp = require('node:os').tmpdir()
+    const { randomUUID, randomBytes } = require('node:crypto')
+    const dir = fs.mkdtempSync(path.join(tmp, 'fm-early-'))
+    const id = randomUUID()
+    const key = randomBytes(32).toString('hex')
+    const sockets = path.join(tmp, 'flowmux-' + id)
+    fs.mkdirSync(sockets, { mode: 0o700 })
+    const hostSocket = path.join(sockets, 'host')
+    const origin = path.join(sockets, 'origin')
+    const child = require('../transport.cjs').launch(
+      dir,
+      {
+        ...process.env,
+        FLOWMUX_DESKTOP_SECRET: key,
+        FLOWMUX_DESKTOP_ENDPOINT: hostSocket,
+        FLOWMUX_DESKTOP_SOCKET: path.join(sockets, 'cli'),
+      },
+      true,
+    )
+    let host
+    t.after(async () => {
+      await host?.close()
+      if (child.exitCode === null) child.kill()
+      fs.rmSync(dir, { recursive: true, force: true })
+      fs.rmSync(sockets, { recursive: true, force: true })
+    })
+    fs.writeFileSync(
+      path.join(dir, 'desktop-host.json'),
+      JSON.stringify({ id, key, pid: child.pid }),
+    )
+    for (let i = 0; i < 200 && !fs.existsSync(hostSocket); i++) await delay(20)
+    assert.ok(fs.existsSync(hostSocket))
+    await delay(100)
+    assert.ok(!fs.existsSync(origin), 'CLI advertised before the desktop attached')
+    let layout
+    host = profileHost(dir).connect(
+      dir,
+      (e) => {
+        if (e.spaces) layout = e
+      },
+      () => {},
+      process.env,
+    )
+    for (let i = 0; i < 300 && (!layout || !fs.existsSync(origin)); i++) await delay(20)
+    assert.ok(layout && fs.existsSync(origin))
+    assert.equal(host.pid, child.pid)
+  },
+)
