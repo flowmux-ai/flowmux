@@ -176,9 +176,10 @@ function Graph({ ui, tab, view, change }) {
   }, [tab?.id, tab?.kind.cwd, active, live, native, revision, ui.chats.length, ui.agents.length])
   useLayoutEffect(() => {
     const el = surface.current
-    const observer = new el.ownerDocument.defaultView.ResizeObserver(() =>
-      setSize({ w: el.clientWidth, h: el.clientHeight }),
-    )
+    // A fast history response can finish before the first resize notification.
+    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight })
+    measure()
+    const observer = new el.ownerDocument.defaultView.ResizeObserver(measure)
     observer.observe(el)
     const wheel = (e) => {
       e.preventDefault()
@@ -271,7 +272,7 @@ function Graph({ ui, tab, view, change }) {
         ref={surface}
         className="flow-canvas"
         role="group"
-        aria-busy={nativeBusy || nodesBusy}
+        aria-busy={nativeBusy || nodesBusy || !size.w || !size.h}
         tabIndex={0}
         aria-label="Session Flow graph"
         title="Scroll to zoom · drag a node to move it · drag space to pan · Space or middle-drag to pan over nodes · arrows to select · Enter to open"

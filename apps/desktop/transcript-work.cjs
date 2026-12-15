@@ -30,7 +30,8 @@ function updateWork(chat, change) {
   const at = rows.findIndex((row) => row.id === change.id)
   if (at < 0 && !change.title) return
   const old = rows[at]
-  if (old && !old.running) return
+  // ACP sends a replacement plan snapshot each time a step changes.
+  if (old && !old.running && !(old.kind === 'plan' && change.kind === 'plan')) return
   const row = { ...old, ...change }
   if (change.detail !== undefined) delete row.omitted
   if (change.output !== undefined) {

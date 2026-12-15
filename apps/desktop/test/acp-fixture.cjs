@@ -120,6 +120,12 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   const images = params.prompt.filter((p) => p.type === 'image').length
   const say = (t) =>
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } })
+  if (text === 'revised plan') {
+    for (const status of ['pending', 'completed'])
+      update(sid, { sessionUpdate: 'plan', entries: [{ content: 'Read files', status }] })
+    say('Plan updated')
+    return write({ id, result: { stopReason: 'end_turn' } })
+  }
   if (text === 'slow') {
     cancel = () => write({ id, result: { stopReason: 'cancelled' } })
     return

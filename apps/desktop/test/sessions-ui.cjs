@@ -180,6 +180,7 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
   const settled = graph + ".getAttribute('aria-busy')==='false'"
   await wait(settled)
   const original = await js(position)
+  assert.ok(parseFloat(original) > 0, 'Ready graph should be laid out inside the canvas')
   await js(
     graph +
       ".dispatchEvent(new WheelEvent('wheel',{deltaY:-140,clientX:410,clientY:134,bubbles:true,cancelable:true}))",

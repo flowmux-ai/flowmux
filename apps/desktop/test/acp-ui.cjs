@@ -76,7 +76,20 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
       await js("document.querySelector('.transcript').innerText"),
       new RegExp(label + '|Hello'),
     )
-    if (provider === 'gemini') await capture('acp-chat')
+    if (provider === 'gemini') {
+      await capture('acp-chat')
+      await compose('revised plan')
+      await button('Send')
+      await wait("document.querySelector('.transcript')?.innerText.includes('Plan updated')")
+      await js(
+        "[...document.querySelectorAll('.chat-work summary')].find(s=>s.innerText==='Plan').click()",
+      )
+      await wait("document.querySelector('.transcript')?.innerText.includes('✓ Read files')")
+      assert.ok(
+        !(await js("document.querySelector('.transcript').innerText.includes('· Read files')")),
+      )
+      console.log('Updated ACP plan replaced the first snapshot')
+    }
   }
   if (process.env.FLOWMUX_TEST_ORCHESTRATOR)
     return console.log(
