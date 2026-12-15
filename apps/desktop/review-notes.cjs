@@ -111,9 +111,10 @@ function locate(n, file) {
 }
 // Bring notes up to date with the current diff. Returns the same array when
 // nothing changed.
-function refresh(notes, list) {
+function refresh(notes, list, scope) {
   let changed = false
   const next = notes.map((n) => {
+    if (n.scope !== scope) return n
     const file = list.find((f) => f.name === n.path)
     if (!file || fingerprint(file.text) === n.fingerprint) return n
     const range = n.excerpt ? locate(n, file) : null

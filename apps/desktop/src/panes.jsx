@@ -116,7 +116,8 @@ function Review({ id, back, ui }) {
         if (!live) return
         // Follow code that moved since the comments were written.
         const current = cache.list || list
-        const next = cache.saving || reviewDrafts.has(id) ? current : refresh(current, result.files)
+        const next =
+          cache.saving || reviewDrafts.has(id) ? current : refresh(current, result.files, scope)
         cache.list = next
         if (next !== current)
           window.flowmux
@@ -220,6 +221,7 @@ function Review({ id, back, ui }) {
           onChange={(e) => {
             setFile(0)
             select(null)
+            setResult(null)
             setCommit(e.target.value)
           }}
         >

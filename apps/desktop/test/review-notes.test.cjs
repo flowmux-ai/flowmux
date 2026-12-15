@@ -59,15 +59,20 @@ test('A changed diff relocates notes by code and context, or asks for Reattach',
   const whole = note('2', 'WORKING', file, null, 'file')
   // Two lines added above the hunk move the code without changing it.
   const moved = files(diff.replace('@@ -10,3 +10,3 @@', '@@ -12,3 +12,3 @@'))
-  const [a, b] = refresh([line, whole], moved)
+  const other = { ...line, id: '3', scope: 'a'.repeat(40) }
+  const [a, b, untouched] = refresh([line, whole, other], moved, 'WORKING')
+  assert.equal(untouched, other)
+  assert.ok(!stale(untouched, [file]))
+  const saved = [line, whole]
+  assert.equal(refresh(saved, moved, other.scope), saved)
   assert.equal(a.location, 'new lines 13–13')
   assert.equal(a.text, 'check')
   assert.ok(!stale(a, moved) && !stale(b, moved))
-  assert.equal(refresh([a, b], moved)[0], a)
+  assert.equal(refresh([a, b], moved, 'WORKING')[0], a)
   // The same code twice with no distinguishing context stays unattached.
   const twice = files(diff.replace(' tail', '+new\n tail'))
-  assert.ok(stale(refresh([line], twice)[0], twice))
+  assert.ok(stale(refresh([line], twice, 'WORKING')[0], twice))
   // Removed code cannot be relocated.
   const gone = files(diff.replace('+new', '+other'))
-  assert.ok(stale(refresh([line], gone)[0], gone))
+  assert.ok(stale(refresh([line], gone, 'WORKING')[0], gone))
 })

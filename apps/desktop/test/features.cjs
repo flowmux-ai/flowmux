@@ -476,6 +476,42 @@ module.exports = async ({
   await capture('custom-keys')
   await cancel()
   await count('dialog', 0)
+  if (!windows && !process.env.FLOWMUX_MIXED_BENCH) {
+    const dir = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'review')
+    assert.equal(paths.get(initial), dir)
+    const targets = ['new_surface', 'split_down']
+    const commands = targets.map((target) => ({
+      id: target,
+      label: target,
+      target,
+      run: ['sh', '-c', 'printf %s "$FLOWMUX_SURFACE_ID" > ' + target],
+    }))
+    fs.writeFileSync(path.join(dir, 'cmux.json'), JSON.stringify({ commands }), { flag: 'wx' })
+    await js(
+      'Promise.all(' +
+        JSON.stringify(targets) +
+        '.map(command=>window.flowmux.service({op:"runProjectCommand",id:' +
+        JSON.stringify(initial) +
+        ',command})))',
+    )
+    const output = targets.map((target) => path.join(dir, target))
+    for (
+      let i = 0;
+      i < 100 && !output.every((p) => fs.statSync(p, { throwIfNoEntry: false })?.size);
+      i++
+    )
+      await delay(50)
+    const split = state().spaces[0].root
+    assert.deepEqual(
+      output.map((p) => fs.readFileSync(p, 'utf8')),
+      [split.first.content.active, split.second.content.active],
+    )
+    for (const file of [...output, path.join(dir, 'cmux.json')]) fs.unlinkSync(file)
+    for (const id of [split.second.content.active, split.first.content.active])
+      await command({ op: 'close', id })
+    await count('.tab', 1)
+    console.log('Concurrent project commands reached their own new tab and split')
+  }
   await click('Toggle Code Review')
   await wait("document.querySelectorAll('select[aria-label=History] option').length>1")
   await js(
@@ -607,22 +643,30 @@ module.exports = async ({
     await command({ op: 'input', id: reviewed, data: '\x04' })
     post({ presence: reviewed })
   }
-  // Comments belong to their review scope.
+  // Switching to a different diff of the same file must preserve the commit anchor.
+  const reviewFile = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'review-notes.json')
+  const originalNotes = fs.readFileSync(reviewFile, 'utf8')
+  const sampleFile = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'review', 'sample.md')
+  const originalText = fs.readFileSync(sampleFile)
+  fs.appendFileSync(sampleFile, 'Working tree change only\n')
   await js(
     "{const revisions=document.querySelector('select[aria-label=History]');revisions.selectedIndex=0;revisions.dispatchEvent(new Event('change',{bubbles:true}))}",
   )
   await wait(
     "document.querySelector('.review-head button[aria-expanded]')?.innerText==='Comments · 0'",
   )
-  // The remaining comment is saved with its repository, outside the source tree.
-  const reviews = JSON.parse(
-    fs.readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'review-notes.json'), 'utf8'),
+  await wait(
+    "document.querySelector('.review .diff')?.innerText.includes('Working tree change only')",
   )
+  await click('Back to previous tab')
+  await count('.review', 0)
+  assert.equal(fs.readFileSync(reviewFile, 'utf8'), originalNotes)
+  fs.writeFileSync(sampleFile, originalText)
+  const reviews = JSON.parse(originalNotes)
   assert.deepEqual(
     Object.values(reviews).flatMap((list) => list.map((n) => n.text)),
     ['whole file note'],
   )
-  await click('Back to previous tab')
   await click('Worktrees')
   await wait(
     '!!document.querySelector(".tree-path")||!!document.querySelector(".project-panel .warning")',

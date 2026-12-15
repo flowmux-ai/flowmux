@@ -6,7 +6,6 @@ import { AgentLabel, statusText } from './agents'
 import { thread } from './surfaces'
 import { Files } from './files'
 import { SessionPanel } from './session-panel'
-import { leaves } from './panes'
 const { service } = window.flowmux
 function resets(at) {
   const s = Math.floor((at - Date.now()) / 1000)
@@ -181,19 +180,12 @@ export function Panel({ name, ui, tab }) {
   }
   // GTK refuses to remove a worktree that tabs still use, and asks again
   // before forcing the removal of a dirty one (window/worktrees.rs).
-  // ponytail: plain prefix match, no case folding or symlink resolution.
-  const slash = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
-  const removeTree = (t) => {
-    const tree = slash(t.path)
-    const inUse = ui.spaces.some((w) =>
-      leaves(w.root).some((p) =>
-        p.content.surfaces.some((x) => x.kind.cwd && slash(x.kind.cwd).startsWith(tree)),
-      ),
-    )
-    if (inUse)
-      return fail(
-        'Cannot remove worktree. Close tabs and workspaces using this worktree before removal.',
-      )
+  const removeTree = async (t) => {
+    try {
+      await request('checkTree', { path: t.path })
+    } catch (e) {
+      return fail(e.message)
+    }
     ui.confirm(
       'Remove worktree?',
       'The checkout directory will be removed. Its Git branch will be kept.',

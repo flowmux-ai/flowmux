@@ -393,20 +393,13 @@ app.whenReady().then(async () => {
     const pane = paneOf(q.id)
     let id = q.id
     if (command.target !== 'focused_pane') {
-      const known = new Set(Object.keys(latest.pids))
-      host.send(
-        command.target === 'new_surface'
-          ? { op: 'new', pane: pane.id }
-          : {
-              op: 'split',
-              pane: pane.id,
-              direction: command.target === 'split_down' ? 'horizontal' : 'vertical',
-            },
-      )
-      id = await untilLayout(
-        () => Object.keys(latest.pids).find((x) => !known.has(x)),
-        'The command terminal did not open',
-      )
+      const spec = { pane: pane.id }
+      if (command.target !== 'new_surface')
+        spec.direction = command.target === 'split_down' ? 'horizontal' : 'vertical'
+      // A concurrent tab can appear in the layout before our own creation reply.
+      id = await ctl.createTerminal(spec)
+      if (id?.error) throw Error(id.error.message)
+      if (!projectFolder(id) || !latest.pids[id]) throw Error('The command terminal did not open')
     }
     host.send({ op: 'input', id, data: command.line + '\r' })
   }
@@ -1215,7 +1208,7 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'image' && tab.kind.type === 'editor')
       return imageData(tab.kind.session.active_file)
-    return project(paths.get(q.id), q)
+    return project(paths.get(q.id), q, () => latest.spaces)
   })
   win.on('close', (e) => {
     if (!quitting && host && paths.size && (!test || process.env.FLOWMUX_TEST_BACKGROUND)) {

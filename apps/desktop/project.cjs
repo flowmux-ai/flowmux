@@ -106,7 +106,19 @@ async function worktrees(cwd) {
       }
     })
 }
-async function project(cwd, q) {
+function worktreeInUse(tree, spaces) {
+  const inside = (dir) => {
+    if (!dir) return false
+    const rel = path.relative(tree, dir)
+    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)
+  }
+  const used = (node) =>
+    node.kind === 'leaf'
+      ? node.content.surfaces.some(({ kind }) => inside(kind.cwd) || inside(kind.workspace_root))
+      : used(node.first) || used(node.second)
+  return spaces.some((w) => inside(w.cwd) || used(w.root))
+}
+async function project(cwd, q, spaces) {
   if (q.op === 'cancelFiles' || q.op === 'fileProgress')
     return require('./file-operations.cjs').fileControl(q)
   if (!cwd) throw Error('Select a local workspace')
@@ -179,10 +191,17 @@ async function project(cwd, q) {
       await git(root, 'worktree', 'add', '-b', q.branch, '--', dir, 'HEAD')
       return dir
     }
+    case 'checkTree':
     case 'removeTree': {
       const found = (await worktrees(root)).find((x) => x.path === q.path && !x.locked)
       if (!found || path.resolve(found.path) === root)
         throw Error('Cannot remove active or locked worktree')
+      // Recheck the live layout after confirmation, including forced removal.
+      if (worktreeInUse(found.path, spaces()))
+        throw Error(
+          'Cannot remove worktree. Close tabs and workspaces using this worktree before removal.',
+        )
+      if (q.op === 'checkTree') return
       // Force only after the user confirmed GTK's "Force remove dirty worktree?".
       return git(
         root,

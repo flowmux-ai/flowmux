@@ -109,10 +109,25 @@ test('Git history, diff, worktree create, dirty refusal and clean removal', asyn
   const trees = await project(cwd, { op: 'worktrees' })
   assert.equal(trees.length, 2)
   const created = trees.find((x) => x.branch === 'work')
+  const remove = { op: 'removeTree', path: created.path }
+  const leaf = (kind) => ({ kind: 'leaf', content: { surfaces: [{ kind }] } })
+  const editor = leaf({ type: 'editor', workspace_root: path.join(tree, 'src') })
+  const shell = leaf({ type: 'terminal', cwd })
+  const split = { kind: 'split', first: shell, second: editor }
+  await assert.rejects(
+    project(cwd, remove, () => [{ cwd: tree, root: shell }]),
+    /Close tabs/,
+  )
+  await assert.rejects(
+    project(cwd, { ...remove, force: true }, () => [{ cwd, root: split }]),
+    /Close tabs/,
+  )
   await fs.writeFile(path.join(tree, 'unsaved'), 'test')
-  await assert.rejects(project(cwd, { op: 'removeTree', path: created.path }))
+  const unused = () => [{ cwd: tree + '-other', root: shell }]
+  await project(cwd, { ...remove, op: 'checkTree' }, unused)
+  await assert.rejects(project(cwd, remove, unused), /--force/)
   // The confirmed "Force remove dirty worktree?" removes it with its changes.
-  await project(cwd, { op: 'removeTree', path: created.path, force: true })
+  await project(cwd, { ...remove, force: true }, unused)
   assert.equal((await project(cwd, { op: 'worktrees' })).length, 1)
 })
 test('File menu checks the resolved workspace boundary before opening a path', async (t) => {

@@ -534,6 +534,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, 
   server.listen(endpoint)
   return {
     endpoint,
+    createTerminal: (spec) => create(spec, (event) => event.surface),
     listHosted: () =>
       wait(
         (e) => e.value,
