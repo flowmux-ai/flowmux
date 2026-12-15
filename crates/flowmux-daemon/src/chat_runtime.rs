@@ -142,6 +142,8 @@ pub struct Menu {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Catalog {
+    #[serde(default)]
+    pub orchestrator: Box<OrchestratorCatalog>,
     pub models: Menu,
     pub access: Menu,
     pub efforts: Menu,
@@ -210,8 +212,23 @@ impl Catalog {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrchestratorCatalog {
+    pub planners: Menu,
+    pub executors: Menu,
+    pub efforts: HashMap<String, Menu>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Orchestrator {
+    pub planner: String,
+    pub executor: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<Box<Orchestrator>>,
     pub model: Option<String>,
     pub access: Option<String>,
     pub effort: Option<String>,
@@ -379,8 +396,9 @@ fn rpc_timeout(method: &str) -> Duration {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct LaunchOptions {
+    orchestrator: Option<Box<Orchestrator>>,
     legacy_gemini_acp: bool,
     summaries: bool,
     skip_permissions: bool,
@@ -452,6 +470,11 @@ impl Wire {
         stderr: StderrTail,
     ) -> Result<Self> {
         let mut command = Command::new(program);
+        if let Some(roles) = options.orchestrator {
+            command
+                .arg("--settings")
+                .arg(json!({"orchestrator": roles}).to_string());
+        }
         if options.legacy_gemini_acp {
             command.arg("--experimental-acp");
         } else {
@@ -828,6 +851,7 @@ struct Session {
     goal: Option<String>,
     /// Whether the running Antigravity ACP process was launched with `--dangerously-skip-permissions`.
     antigravity_full_access: bool,
+    orchestrator: Option<Box<Orchestrator>>,
     /// Whether Flowmux added the Full Access choice because Antigravity ACP did not report one.
     synthetic_full_access: bool,
 }
@@ -843,6 +867,11 @@ impl Session {
         let efforts = self.catalog.efforts_for(settings.model.as_deref());
         model
             && access
+            && settings.orchestrator.as_ref().is_none_or(|roles| {
+                self.catalog
+                    .orchestrator
+                    .accepts(settings.model.as_deref(), roles)
+            })
             && valid_choice(efforts, settings.effort.as_deref())
             && valid_choice(
                 &self.catalog.speeds_for(settings.model.as_deref()),
@@ -1081,8 +1110,8 @@ async fn run(
                                 continue;
                             }
                         };
-                        if provider == Provider::Antigravity && session.synthetic_full_access {
-                            let want_full_access = settings.access.as_deref()
+                        if provider == Provider::Antigravity {
+                            let want_full_access = session.synthetic_full_access && settings.access.as_deref()
                                 == Some(acp::ANTIGRAVITY_FULL_ACCESS_ID);
                             if want_full_access && !settings.confirmed_access {
                                 emit(
@@ -1095,7 +1124,9 @@ async fn run(
                                 .await?;
                                 continue;
                             }
-                            if want_full_access != session.antigravity_full_access {
+                            if want_full_access != session.antigravity_full_access
+                                || settings.orchestrator != session.orchestrator
+                            {
                                 let resume_id = (has_sent || native_id.is_some())
                                     .then(|| session.key.clone())
                                     .filter(|id| !id.is_empty());
@@ -1104,10 +1135,12 @@ async fn run(
                                 let mut next_wire = launch(LaunchOptions {
                                     summaries: true,
                                     skip_permissions: want_full_access,
+                                    orchestrator: settings.orchestrator.clone(),
                                     ..LaunchOptions::default()
                                 })?;
                                 let mut next_session = Session::new();
                                 next_session.antigravity_full_access = want_full_access;
+                                next_session.orchestrator = settings.orchestrator.clone();
                                 acp::boot(
                                     &mut next_wire,
                                     &mut next_session,
@@ -3032,6 +3065,9 @@ def config_options():
             "options": [
                 {{"value": "m1", "name": "Model 1"}},
                 {{"value": "m2", "name": "Model 2"}},
+                {{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}},
+                {{"value": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"}},
+                {{"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"}},
             ],
         }},
         {{
@@ -3092,6 +3128,11 @@ for line in sys.stdin:
         result = {{"stopReason": "end_turn"}}
     else:
         result = {{}}
+    if method in ("session/new", "session/load"):
+        result["models"] = {{"availableModels": [
+            {{"name":"Gemini 4 Neon (High)"}}, {{"name":"Gemini 4 Neon (XHigh)"}},
+            {{"name":"Gemini 4 Hydrogen (Low)"}}
+        ]}}
     print(json.dumps({{"jsonrpc": "2.0", "id": message["id"], "result": result}}), flush=True)
 "#,
                 args_log = args_log.to_str().unwrap(),
@@ -3161,6 +3202,67 @@ for line in sys.stdin:
                 _ => {}
             }
         }
+    }
+
+    #[tokio::test]
+    async fn antigravity_applies_role_efforts_per_chat_and_resumes_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = dir.path().join("args");
+        let rpc = dir.path().join("rpc");
+        let (input, events, task) = start(
+            &tokio::runtime::Handle::current(),
+            Provider::Antigravity,
+            mock_antigravity_acp(dir.path(), &args, &rpc),
+            dir.path().into(),
+            Vec::new(),
+            None,
+            Fork::default(),
+        );
+        let catalog = wait_for_ready(&events).await;
+        let model = "gemini-pro-orchestrator-neon";
+        let mut roles = Orchestrator {
+            planner: "Gemini 4 Neon (XHigh)".into(),
+            executor: "Gemini 4 Hydrogen (Low)".into(),
+        };
+        assert!(!catalog.orchestrator.accepts(Some("m1"), &roles));
+        assert!(!catalog.orchestrator.accepts(
+            Some(model),
+            &Orchestrator {
+                executor: "Gemini 4 Hydrogen (XHigh)".into(),
+                ..roles.clone()
+            }
+        ));
+        for level in ["XHigh", "XHigh", "High"] {
+            roles.planner = format!("Gemini 4 Neon ({level})");
+            let (reply, _) = run_mock_turn(
+                &input,
+                &events,
+                "hello",
+                Settings {
+                    model: Some(model.into()),
+                    orchestrator: Some(Box::new(roles.clone())),
+                    ..Settings::default()
+                },
+            )
+            .await;
+            assert!(reply.ends_with(model));
+        }
+        input.send(Input::End).await.unwrap();
+        task.await.unwrap();
+        let launches = std::fs::read_to_string(args).unwrap();
+        assert_eq!(launches.lines().count(), 3);
+        assert!(launches
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains("Gemini 4 Neon (XHigh)"));
+        assert_eq!(
+            launches.lines().last().unwrap(),
+            format!("--settings {} acp", json!({"orchestrator":roles}))
+        );
+        let calls = std::fs::read_to_string(rpc).unwrap();
+        assert_eq!(calls.matches("session/load").count(), 1);
+        assert!(!calls.contains("thought_level"));
     }
 
     #[tokio::test]

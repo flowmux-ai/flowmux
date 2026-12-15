@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use crate::ui::chat_pane::{fill, picker, take_id, Picker};
+use crate::ui::chat_pane::{fill, picker, take_id, OrchestratorPickers, Picker};
 use crate::ui::chat_runtime::{self, Catalog, Event, Provider, Settings};
 use std::time::Instant;
 use tokio::sync::watch;
@@ -561,6 +561,7 @@ struct ChatSetupOptions {
     start: gtk::Button,
     catalog: Rc<Catalog>,
     model: Picker,
+    orchestrator: OrchestratorPickers,
     effort: Picker,
     effort_label: gtk::Label,
     access: Picker,
@@ -581,18 +582,19 @@ impl ChatSetupOptions {
         let access = picker("Access");
         let prior = previous.map(Self::settings).unwrap_or_default();
         fill(
-            &model,
-            &catalog.models,
-            "Agent default",
-            prior.model.as_deref(),
-        );
-        fill(
             &access,
             &catalog.access,
             "Agent default",
             prior.access.as_deref(),
         );
         let model_label = chat_field(fields, &model.widget, "Model");
+        let orchestrator = OrchestratorPickers::new(fields);
+        let models = orchestrator.setup(
+            &catalog,
+            prior.model.as_deref(),
+            prior.orchestrator.as_deref(),
+        );
+        fill(&model, &models, "Agent default", prior.model.as_deref());
         let effort_label = chat_field(fields, &effort.widget, "Reasoning effort");
         let access_label = chat_field(fields, &access.widget, "Access");
         model_label.set_visible(!catalog.models.choices.is_empty());
@@ -631,6 +633,7 @@ impl ChatSetupOptions {
             start: start.clone(),
             catalog,
             model,
+            orchestrator,
             effort,
             effort_label,
             access,
@@ -683,13 +686,16 @@ impl ChatSetupOptions {
 
     fn same_choices(&self, catalog: &Catalog) -> bool {
         self.catalog.models == catalog.models
+            && self.catalog.orchestrator == catalog.orchestrator
             && self.catalog.access == catalog.access
             && self.catalog.efforts == catalog.efforts
             && self.catalog.model_efforts == catalog.model_efforts
     }
 
     fn update_effort(&self) {
-        let menu = self.catalog.efforts_for(take_id(&self.model).as_deref());
+        let model = take_id(&self.model);
+        self.orchestrator.show_for(model.as_deref());
+        let menu = self.catalog.efforts_for(model.as_deref());
         let required = !menu.choices.is_empty();
         fill(&self.effort, menu, "Agent default", None);
         if required {
@@ -737,7 +743,8 @@ impl ChatSetupOptions {
 
     fn settings(&self) -> Settings {
         Settings {
-            model: take_id(&self.model),
+            model: self.orchestrator.model(take_id(&self.model)),
+            orchestrator: self.orchestrator.selected(),
             effort: take_id(&self.effort),
             access: take_id(&self.access),
             confirmed_access: self.confirm.get_visible() && self.confirm.is_active(),

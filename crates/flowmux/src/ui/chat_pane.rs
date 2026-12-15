@@ -6,6 +6,7 @@ mod control;
 mod decorate;
 mod drafts;
 mod mentions;
+mod orchestrator;
 mod pastes;
 mod rewind;
 mod transcript;
@@ -24,6 +25,7 @@ use super::chat_runtime::{
     self as runtime, Catalog, Event, Input, Menu, Message, Provider, Settings,
 };
 use super::pane_terminal::PaneCallbacks;
+pub(super) use orchestrator::OrchestratorPickers;
 use transcript::{label, Transcript};
 
 const MAX_QUEUED: usize = 32;
@@ -366,6 +368,7 @@ struct ChatUi {
     status: gtk::Label,
     notice: gtk::Label,
     model: Choices,
+    orchestrator: OrchestratorPickers,
     access: Choices,
     effort: Choices,
     speed: Choices,
@@ -536,6 +539,7 @@ impl ChatPane {
         options.set_margin_top(6);
         options.set_margin_bottom(6);
         options.append(&model.section);
+        let orchestrator = OrchestratorPickers::new(&options);
         options.append(&effort.section);
         options.append(&speed.section);
         options.append(&access.section);
@@ -718,6 +722,7 @@ impl ChatPane {
             status,
             notice,
             model,
+            orchestrator,
             access,
             effort,
             speed,
@@ -2216,14 +2221,15 @@ impl ChatUi {
     }
 
     fn set_catalog(&self, catalog: Catalog, settings: &Settings) {
-        let old_model = self.model.selected();
+        let old_model = self.orchestrator.model(self.model.selected());
         let old_access = self.access.selected();
         let old_effort = self.effort.selected();
         self.updating_options.set(true);
-        self.model.fill(
-            &catalog.models,
-            settings.model.as_deref().or(old_model.as_deref()),
-        );
+        let model = settings.model.as_deref().or(old_model.as_deref());
+        let models = self
+            .orchestrator
+            .setup(&catalog, model, settings.orchestrator.as_deref());
+        self.model.fill(&models, model);
         self.access.fill(
             &catalog.access,
             settings.access.as_deref().or(old_access.as_deref()),
@@ -2248,6 +2254,7 @@ impl ChatUi {
     fn update_effort(&self, retain: Option<&str>) {
         let catalog = self.catalog.borrow();
         let model = self.model.selected();
+        self.orchestrator.show_for(model.as_deref());
         let menu = catalog.efforts_for(model.as_deref());
         self.effort.fill(menu, retain);
         // A level the agent did not report stays unchosen, so sending keeps the agent's own.
@@ -3192,6 +3199,7 @@ impl ChatUi {
         }
         for section in [
             &self.model.section,
+            &self.orchestrator.section,
             &self.effort.section,
             &self.speed.section,
             &self.access.section,
@@ -3647,7 +3655,8 @@ impl ChatUi {
             self.access.selected()
         };
         Settings {
-            model: self.model.selected(),
+            model: self.orchestrator.model(self.model.selected()),
+            orchestrator: self.orchestrator.selected(),
             effort: self.effort.selected(),
             speed: self.speed.selected(),
             confirmed_access: access.is_some()
@@ -3811,12 +3820,14 @@ impl ChatUi {
                 &turn.access,
                 &turn.effort,
                 &turn.speed,
+                &turn.orchestrator,
                 turn.plan,
             ) == (
                 &settings.model,
                 &settings.access,
                 &settings.effort,
                 &settings.speed,
+                &settings.orchestrator,
                 settings.plan,
             )
         });

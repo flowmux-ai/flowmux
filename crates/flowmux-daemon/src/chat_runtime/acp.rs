@@ -65,6 +65,12 @@ pub(super) async fn boot(
             legacy_menu(&result["modes"], "availableModes", "currentModeId", "id");
         session.synthetic_full_access = false;
     }
+    if provider == Provider::Antigravity {
+        *session.catalog.orchestrator = OrchestratorCatalog::from_agy(
+            &session.catalog.models,
+            &result["models"]["availableModels"],
+        );
+    }
     ensure_antigravity_full_access(provider, session);
     Ok(())
 }
@@ -133,6 +139,88 @@ fn update_commands(session: &mut Session, update: &Value) {
         .collect();
 }
 
+impl OrchestratorCatalog {
+    fn from_agy(models: &Menu, available: &Value) -> Self {
+        let mut roles = Self::default();
+        // ACP lists effort variants separately and uses Argon for the Opus planner.
+        for (family, planner, executor) in [
+            ("gemini-4-hydrogen", "", true),
+            ("gemini-4-neon", "gemini-pro-orchestrator-neon", true),
+            ("gemini-4-carbon", "gemini-pro-orchestrator", false),
+            ("claude-opus-", "gemini-pro-orchestrator-argon", false),
+            ("claude-sonnet-", "", true),
+        ] {
+            for model in models.choices.iter().filter(|m| m.id.starts_with(family)) {
+                let mut menu = Menu::default();
+                for variant in values(available) {
+                    let name = str_at(variant, "name");
+                    let Some(effort) = name
+                        .strip_prefix(&model.label)
+                        .and_then(|s| s.strip_prefix(" ("))
+                        .and_then(|s| s.strip_suffix(')'))
+                    else {
+                        continue;
+                    };
+                    if effort.eq_ignore_ascii_case("high") {
+                        menu.current = Some(name.into());
+                    }
+                    menu.choices.push(Choice::new(name, effort, ""));
+                }
+                if menu.choices.is_empty() {
+                    continue;
+                }
+                menu.choices
+                    .sort_by_key(|c| match c.label.to_ascii_lowercase().as_str() {
+                        "none" => 0,
+                        "low" => 1,
+                        "medium" => 2,
+                        "high" => 3,
+                        "xhigh" => 4,
+                        _ => 5,
+                    });
+                if menu.current.is_none() {
+                    menu.current = menu.choices.last().map(|c| c.id.clone());
+                }
+                if models.choices.iter().any(|m| m.id == planner) {
+                    roles
+                        .planners
+                        .choices
+                        .push(Choice::new(planner, &model.label, ""));
+                    roles.efforts.insert(planner.into(), menu.clone());
+                }
+                if executor {
+                    roles.executors.choices.push(model.clone());
+                    roles.efforts.insert(model.id.clone(), menu);
+                }
+            }
+        }
+        if roles.planners.choices.is_empty() || roles.executors.choices.is_empty() {
+            return Self::default();
+        }
+        roles.planners.current = models.current.clone().filter(|id| {
+            roles.efforts.contains_key(id) && id.starts_with("gemini-pro-orchestrator")
+        });
+        roles
+    }
+
+    pub(super) fn accepts(&self, model: Option<&str>, roles: &Orchestrator) -> bool {
+        let matches = |choice: &Choice, value: &str| {
+            self.efforts
+                .get(&choice.id)
+                .is_some_and(|menu| valid_choice(menu, Some(value)))
+        };
+        self.planners
+            .choices
+            .iter()
+            .any(|c| Some(c.id.as_str()) == model && matches(c, &roles.planner))
+            && self
+                .executors
+                .choices
+                .iter()
+                .any(|c| matches(c, &roles.executor))
+    }
+}
+
 // agy ACP can start on a different model from the one saved by the CLI.
 pub(super) async fn antigravity_default(catalog: &mut Catalog, environment: &[(String, String)]) {
     let Some((_, home)) = environment.iter().find(|(key, _)| key == "HOME") else {
@@ -145,11 +233,34 @@ pub(super) async fn antigravity_default(catalog: &mut Catalog, environment: &[(S
     let Ok(settings) = serde_json::from_slice::<Value>(&bytes) else {
         return;
     };
-    if let Some(choice) = catalog.models.choices.iter().find(|choice| {
+    let saved_model = catalog.models.choices.iter().find(|choice| {
         catalog.model_efforts.contains_key(&choice.id)
             && (settings["model"] == choice.label || settings["model"] == choice.id)
-    }) {
-        catalog.models.current = Some(choice.id.clone());
+    });
+    let roles = &mut catalog.orchestrator;
+    if let Some(choice) = saved_model {
+        roles.planners.current = Some(choice.id.clone());
+    }
+    for (key, menu) in [
+        ("planner", &mut roles.planners),
+        ("executor", &mut roles.executors),
+    ] {
+        let Some(saved) = settings["orchestrator"][key].as_str() else {
+            continue;
+        };
+        for choice in &menu.choices {
+            let Some(efforts) = roles.efforts.get_mut(&choice.id) else {
+                continue;
+            };
+            if valid_choice(efforts, Some(saved)) {
+                menu.current = Some(choice.id.clone());
+                efforts.current = Some(saved.to_owned());
+                break;
+            }
+        }
+    }
+    if saved_model.is_some() {
+        catalog.models.current.clone_from(&roles.planners.current);
     }
 }
 
@@ -915,6 +1026,7 @@ mod tests {
             &json!([
                 {"id":"model","category":"model","currentValue":"gemini-4-neon","options":[
                     {"value":"gemini-4-neon","name":"Gemini 4 Neon"},
+                    {"value":"gemini-4-carbon","name":"Gemini 4 Carbon"},
                     {"value":"gemini-pro-orchestrator","name":"Orchestrator (Carbon)"},
                     {"value":"gemini-pro-orchestrator-neon","name":"Orchestrator (Neon)"}
                 ]},
@@ -941,6 +1053,32 @@ mod tests {
             );
         }
         assert_eq!(catalog.efforts_for(Some("gemini-4-neon")).choices.len(), 1);
+        *catalog.orchestrator = OrchestratorCatalog::from_agy(
+            &catalog.models,
+            &json!([
+                {"name":"Gemini 4 Carbon (High)"},{"name":"Gemini 4 Carbon (Low)"},
+                {"name":"Gemini 4 Neon (XHigh)"},{"name":"Gemini 4 Neon (High)"}
+            ]),
+        );
+        std::fs::write(dir.join("settings.json"),json!({
+            "model":"Orchestrator (Neon)",
+            "orchestrator":{"planner":"Gemini 4 Carbon (Low)","executor":"Gemini 4 Neon (XHigh)"}
+        }).to_string()).unwrap();
+        antigravity_default(catalog, &environment).await;
+        assert_eq!(
+            catalog.models.current.as_deref(),
+            Some("gemini-pro-orchestrator")
+        );
+        for (id, expected) in [
+            ("gemini-pro-orchestrator", "Gemini 4 Carbon (Low)"),
+            ("gemini-4-neon", "Gemini 4 Neon (XHigh)"),
+            ("gemini-pro-orchestrator-neon", "Gemini 4 Neon (High)"),
+        ] {
+            assert_eq!(
+                catalog.orchestrator.efforts[id].current.as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]
