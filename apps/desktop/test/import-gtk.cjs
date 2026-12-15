@@ -180,6 +180,13 @@ function originals() {
 // A transaction committed to the WAL must appear, and the importer must
 // never claim the writer's lock, create a shared-memory file or checkpoint it.
 const wal = originals()
+const checked = spawnSync(process.execPath, [
+  require.resolve('../tools/import-gtk.cjs'), '--check', snapshot, profile, source,
+])
+assert.equal(checked.status, 0, String(checked.stderr))
+assert.match(String(checked.stdout), /recoveries: 1/)
+assert.ok(!fs.existsSync(profile))
+assert.deepEqual(originals(), wal)
 assert.ok(wal['chat-history.sqlite3-wal'])
 const copied = path.join(source, 'uncheckpointed')
 assert.equal(migrate(snapshot, copied, source).images, 1)
@@ -201,6 +208,20 @@ fs.writeFileSync(path.join(imageDir, image + '.png'), Buffer.concat([png, Buffer
 assert.throws(() => migrate(snapshot, profile, source), /digest mismatch/)
 assert.ok(!fs.existsSync(profile))
 fs.writeFileSync(path.join(imageDir, image + '.png'), png)
+// Terminate after the private layout was written, before publishing.
+const interrupted = spawnSync(process.execPath, ['-e', `
+  const fs = require('node:fs')
+  const rename = fs.renameSync
+  fs.renameSync = (from, to) => {
+    rename(from, to)
+    if (to.endsWith('layout.json')) process.exit(77)
+  }
+  require(process.argv[1]).migrate(...process.argv.slice(2))
+`, require.resolve('../tools/import-gtk.cjs'), snapshot, profile, source])
+assert.equal(interrupted.status, 77, String(interrupted.stderr))
+assert.ok(!fs.existsSync(profile))
+const leftovers = fs.readdirSync(source).filter((name) => name.startsWith('.flowmux-import-'))
+assert.equal(leftovers.length, 1)
 assert.deepEqual(migrate(snapshot, profile, source), {
   workspaces: 1,
   sessions: 2,
@@ -208,6 +229,7 @@ assert.deepEqual(migrate(snapshot, profile, source), {
   recoveries: 1,
   warnings: [],
 })
+fs.rmSync(path.join(source, leftovers[0]), { recursive: true })
 assert.deepEqual(fs.readdirSync(path.join(profile, 'chat-images')), [image + '.png'])
 assert.deepEqual(fs.readdirSync(path.join(profile, 'editor-recovery', workspaceId)), [snapshotName])
 assert.throws(() => migrate(snapshot, profile), /new profile/)

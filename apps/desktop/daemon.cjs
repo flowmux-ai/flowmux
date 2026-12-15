@@ -49,11 +49,12 @@ function cleanup(record) {
 }
 function profileHost(profile) {
   const marker = path.join(profile, 'desktop-host.json')
-  let record
+  let record, lostHost = false
   if (fs.existsSync(marker)) {
     record = JSON.parse(fs.readFileSync(marker, 'utf8'))
     if (!alive(record.pid)) {
       cleanup(record)
+      lostHost = true
       record = null
     }
   }
@@ -205,6 +206,6 @@ function profileHost(profile) {
       },
     }
   }
-  return { control, connect, resume, cliToken }
+  return { control, connect, resume, lostHost, cliToken }
 }
 module.exports = { profileHost }

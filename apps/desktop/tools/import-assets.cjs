@@ -35,8 +35,7 @@ function identity(file) {
 }
 
 function importAssets(source, destination, warnings) {
-  const files = [],
-    dirs = [],
+  const dirs = [],
     stored = new Map()
   const recovery = new Map()
   let recovered = 0
@@ -51,7 +50,6 @@ function importAssets(source, destination, warnings) {
     }
     const target = path.join(folder, parts.at(-1))
     const fd = fs.openSync(target, 'wx', 0o600)
-    files.push(target)
     try {
       fs.writeFileSync(fd, bytes)
     } finally {
@@ -136,10 +134,6 @@ function importAssets(source, destination, warnings) {
       for (const rows of Object.values(messages)) for (const row of rows) copyImages(row)
       for (const item of recovery.values()) copyRecovery(item)
       return { images: stored.size, recoveries: recovered }
-    },
-    rollback() {
-      for (const file of files) fs.rmSync(file, { force: true })
-      for (const dir of dirs.reverse()) fs.rmdirSync(dir)
     },
   }
 }

@@ -186,9 +186,12 @@ To test CLI handoff on Linux, build the desktop assets, put the Linux host in `a
 To copy an offline GTK v5 snapshot, build the desktop host first. Run the following from `apps/desktop` with Node 24. Use paths on the same machine and a new destination directory. Keep `chat-history.sqlite3`, any matching `chat-history.sqlite3-wal`, `editor-recovery/` and `chat-images/` beside `state.json`. Stop GTK writers before copying these files together. Build the matching host and CLI from this checkout before importing. The final argument is optional.
 
 ```sh
+node tools/import-gtk.cjs --check /path/to/state.json /path/to/new-profile /path/to/agent-sessions
 node tools/import-gtk.cjs /path/to/state.json /path/to/new-profile /path/to/agent-sessions
 FLOWMUX_DESKTOP_PROFILE=/path/to/new-profile npm start
 ```
+
+Review the counts and warnings from `--check` before importing. It builds and verifies a temporary copy and removes it. The actual import publishes the verified directory in one rename. An abrupt termination can leave a private `.flowmux-import-*` directory beside the destination. Retry with the original source and a new or still unused destination. Remove only the interrupted copy once identified. Keep your original GTK backup for rollback. The profiles do not synchronize later edits.
 
 The importer validates the layout without launching shells. It copies local and Team workspaces, splits, tabs, plain and VTE-styled scrollback, open-document recovery snapshots and recent Codex or Claude chat text and pasted PNGs with matching native session IDs. Terminal agent IDs appear in **Agent sessions** for manual resume. The original files remain in place. Use the same provider homes and avoid concurrent writes to the same conversation from GTK. Additional top-level surfaces become separate workspaces. Shells start fresh. Running daemon processes, provider permissions, arbitrary tool output files, closed editor tabs and advanced SSH configurations are outside the import. Unsupported layouts fail before use. A chat with no native ID opens empty with an import warning.
 

@@ -438,3 +438,41 @@ test(
     assert.ok(!app.state.ssh)
   },
 )
+
+test('Retry a failed draft save at quit and discard partial writes', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-draft-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const p = profile(dir, true, {})
+  const recovery = path.join(dir, 'chat-recovery.json')
+  const draft = { draft: '미전송', pending: ['uncertain'] }
+  p.saveDraft('a', draft)
+  await fs.mkdir(recovery)
+  const win = { isDestroyed: () => true }
+  assert.throws(() => p.finish(win))
+  await fs.rmdir(recovery)
+  p.finish(win)
+  assert.deepEqual(JSON.parse(await fs.readFile(recovery)), { a: draft })
+  const disk = require('node:fs')
+  const write = disk.writeFileSync
+  const fail = t.mock.method(disk, 'writeFileSync', (file, data, opts) => {
+    write(file, data.slice(0, 4), opts)
+    throw Error('disk full')
+  })
+  assert.throws(() => require('../profile.cjs').save(recovery, { a: 'changed' }), /disk full/)
+  fail.mock.restore()
+  assert.deepEqual(await fs.readdir(dir), ['chat-recovery.json'])
+  assert.deepEqual(JSON.parse(await fs.readFile(recovery)), { a: draft })
+})
+
+test('Invalid chat history survives the next saved turn', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-invalid-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const history = path.join(dir, 'chat-history.json')
+  await fs.writeFile(history, '{"interrupted":')
+  const p = profile(dir, true, {})
+  p.remember({ sessionId: 'next', provider: 'codex' }, { prompt: 'hello', answer: 'world' })
+  const backup = (await fs.readdir(dir)).find((f) => f.startsWith('chat-history.json.invalid-'))
+  assert.ok(backup)
+  assert.equal(await fs.readFile(path.join(dir, backup), 'utf8'), '{"interrupted":')
+  assert.equal(p.transcript('next')[1].body, 'world')
+})

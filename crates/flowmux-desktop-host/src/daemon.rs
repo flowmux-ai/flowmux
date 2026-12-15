@@ -120,6 +120,12 @@ impl Sink {
     pub fn reconnect(&mut self, client: Client, layout: &Layout) -> Result<()> {
         self.client = Some(client);
         self.frame(b"J", &serde_json::to_vec(layout)?)?;
+        if !self.modes.is_empty() {
+            let message = serde_json::json!({
+                "error": format!("Earlier terminal output was trimmed in {} tab(s). The shells are still running.", self.modes.len())
+            });
+            self.frame(b"J", &serde_json::to_vec(&message)?)?;
+        }
         // Snapshot and live data share the same lock. A byte belongs either
         // to replay or to the live stream and can never be delivered twice.
         for id in layout.pids.keys() {

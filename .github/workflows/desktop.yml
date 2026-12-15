@@ -127,5 +127,9 @@ jobs:
           FLOWMUX_TEST_TEAM=1 "${run[@]}" node test/run-native.cjs
           FLOWMUX_TEST_FEATURES=1 "${run[@]}" node test/run-ui.cjs
           "${run[@]}" node test/reconnect.cjs
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            FLOWMUX_TEST_CUT_TAIL=1 "${run[@]}" node test/reconnect.cjs
+            FLOWMUX_TEST_HOST_LOSS=1 "${run[@]}" node test/reconnect.cjs
+          fi
           FLOWMUX_TEST_CHAT_RECOVERY=1 "${run[@]}" node test/reconnect.cjs
           "${run[@]}" node test/import-gtk.cjs

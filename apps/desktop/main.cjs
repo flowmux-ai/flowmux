@@ -595,6 +595,10 @@ app.whenReady().then(async () => {
           sessions: Object.values(settings.sessions),
         })
         settings.history = {}
+        if (daemon.lostHost)
+          wc.send('desktop:event', {
+            error: 'Previous terminal host stopped. Restored terminals started new processes.',
+          })
       }
       history.update(latest, event)
       latest = event

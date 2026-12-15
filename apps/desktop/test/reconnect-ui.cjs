@@ -76,6 +76,11 @@ module.exports = async (win, paths, post, state) => {
     js('window.flowmux.send(' + JSON.stringify({ op: 'input', data: data + '\r', id }) + ')')
   await delay(600)
   if (process.env.FLOWMUX_TEST_RECONNECT === 'start') {
+    if (process.env.FLOWMUX_TEST_HOST_LOSS) {
+      await wait(() => fs.existsSync(path.join(profile, 'layout.json')))
+      fs.writeFileSync(proof, JSON.stringify({ id, pid }))
+      return new Promise(() => {})
+    }
     const cli =
       process.env.FLOWMUX_TEST_CLI || (windows && path.resolve(__dirname, '../bin/cli/flowmux.exe'))
     const tree = cli
@@ -92,13 +97,28 @@ module.exports = async (win, paths, post, state) => {
             "Write-Host ($proof+'After') -ForegroundColor Green;New-Item done -ItemType File | Out-Null"
         : "proof=Flow'Continued';touch ready;while [ ! -f go ];do sleep .05;done;" +
             tree +
+            (process.env.FLOWMUX_TEST_CUT_TAIL
+              ? "yes 'older terminal output' | head -n 54000;printf '\\033]9;NoReplayNotice\\007';"
+              : '') +
             'printf \'\\033[32m%sAfter\\033[0m\\n\' "$proof";touch done',
     )
     await wait(() => fs.existsSync(path.join(profile, 'ready')))
     fs.writeFileSync(proof, JSON.stringify({ id, pid }))
     return new Promise(() => {})
   }
-  assert.deepEqual({ id, pid }, JSON.parse(fs.readFileSync(proof)))
+  const previous = JSON.parse(fs.readFileSync(proof))
+  if (process.env.FLOWMUX_TEST_HOST_LOSS) {
+    assert.equal(id, previous.id)
+    assert.ok(pid && pid !== previous.pid)
+    await wait(() => js("document.body.innerText.includes('Previous terminal host stopped')"))
+    console.log('Restored layout with a fresh shell and host loss warning')
+    return
+  }
+  assert.deepEqual({ id, pid }, previous)
+  if (process.env.FLOWMUX_TEST_CUT_TAIL) {
+    await wait(() => js("document.body.innerText.includes('Earlier terminal output was trimmed')"))
+    assert.ok(await js("!document.body.innerText.includes('NoReplayNotice')"))
+  }
   await send(
     windows
       ? "Write-Host ($proof+'Live') -ForegroundColor Cyan"

@@ -246,7 +246,10 @@ async function main() {
     assert.ok(app.child.kill('SIGKILL'))
     await app.exited
     assert.ok(!dead(host) && !dead(shell))
-    if (!process.env.FLOWMUX_TEST_CHAT_RECOVERY) {
+    if (process.env.FLOWMUX_TEST_HOST_LOSS) {
+      process.kill(host, 'SIGKILL')
+      await wait(() => dead(host) && dead(shell))
+    } else if (!process.env.FLOWMUX_TEST_CHAT_RECOVERY) {
       fs.writeFileSync(file('go'), '')
       await wait(() => fs.existsSync(file('done')))
       if (process.platform === 'win32' || process.env.FLOWMUX_TEST_CLI) {

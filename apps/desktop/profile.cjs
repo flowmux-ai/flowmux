@@ -3,13 +3,21 @@ const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 const crypto = require('node:crypto')
-function read(file, fallback = {}) {
+function read(file, fallback = {}, preserve = false) {
   try {
-    if (fs.statSync(file).size > 8 * 1024 * 1024) return fallback
+    if (fs.statSync(file).size > 8 * 1024 * 1024) throw Error('Profile file exceeds 8 MiB')
     const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
     if (value && typeof value === 'object' && !Array.isArray(value)) return value
+    throw Error('Expected a JSON object')
   } catch (error) {
-    if (error.code !== 'ENOENT') console.warn('Invalid desktop state', error.message)
+    if (error.code === 'ENOENT') return fallback
+    if (preserve) {
+      if (error.code) throw error
+      // Only quarantine private profile data, never a GTK source file.
+      const backup = file + '.invalid-' + crypto.randomUUID()
+      fs.renameSync(file, backup)
+      console.warn('Preserved invalid desktop state at', backup)
+    } else console.warn('Invalid desktop state', error.message)
   }
   return fallback
 }
@@ -18,8 +26,8 @@ function save(file, data, replacer) {
   const json = JSON.stringify(data, replacer)
   if (path.basename(file) === 'layout.json' && Buffer.byteLength(json) > 8 * 1024 * 1024)
     throw Error('Layout exceeds 8 MiB. The previous layout was kept.')
-  fs.writeFileSync(tmp, json, { mode: 0o600 })
   try {
+    fs.writeFileSync(tmp, json, { mode: 0o600, flag: 'wx' })
     fs.renameSync(tmp, file)
   } finally {
     fs.rmSync(tmp, { force: true })
@@ -132,6 +140,7 @@ function cleanFlowView(value) {
 function profile(dir, test, screen) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = (name) => path.join(dir, name + '.json')
+  const load = (name) => read(file(name), {}, true)
   let flowViews
   const optionsFile = file('options'),
     layoutFile = file('layout')
@@ -148,7 +157,7 @@ function profile(dir, test, screen) {
   if (!test && !fs.existsSync(optionsFile) && fs.existsSync(original))
     save(optionsFile, read(original))
   function readOptions() {
-    const value = read(optionsFile)
+    const value = load('options')
     // Earlier versions copied GTK preferences verbatim before desktop chat
     // supported this feature. Require an explicit opt-in on this desktop.
     if (
@@ -171,16 +180,18 @@ function profile(dir, test, screen) {
           bounds.y >= a.y &&
           bounds.y < a.y + a.height - 40,
       )
-  const drafts = new Map(Object.entries(read(file('chat-recovery'))))
-  let draftTimer
+  const drafts = new Map(Object.entries(load('chat-recovery')))
+  let draftTimer, draftsDirty
   function writeDrafts() {
-    if (!draftTimer) return
+    if (!draftsDirty) return
     clearTimeout(draftTimer)
     draftTimer = undefined
-    if (!drafts.size) return fs.rmSync(file('chat-recovery'), { force: true })
-    save(file('chat-recovery'), Object.fromEntries(drafts))
+    if (!drafts.size) fs.rmSync(file('chat-recovery'), { force: true })
+    else save(file('chat-recovery'), Object.fromEntries(drafts))
+    draftsDirty = false
   }
   function dirtyDrafts() {
+    draftsDirty = true
     draftTimer ??= setTimeout(() => {
       try {
         writeDrafts()
@@ -211,7 +222,7 @@ function profile(dir, test, screen) {
   }
   // Scrollback is saved on a clean quit only. Read it once so that a later crash
   // does not replay this older output into the tabs of a newer layout.
-  const history = options.restore_terminal_scrollback === false ? {} : read(file('history'))
+  const history = options.restore_terminal_scrollback === false ? {} : load('history')
   fs.rmSync(file('history'), { force: true })
   return {
     history,
@@ -279,9 +290,9 @@ function profile(dir, test, screen) {
       drafts.set(id, value)
       dirtyDrafts()
     },
-    sessions: read(file('sessions')),
+    sessions: load('sessions'),
     accountUsage() {
-      return Object.values(read(file('account-usage'))).map(
+      return Object.values(load('account-usage')).map(
         ({ provider, account, input, output, cost, missing }) => ({
           provider,
           account,
@@ -298,7 +309,7 @@ function profile(dir, test, screen) {
       save(file('sessions'), this.sessions)
     },
     chatSummaries(provider) {
-      const history = read(file('chat-history'))
+      const history = load('chat-history')
       return Object.values(this.sessions)
         .filter((s) => !provider || s.provider === provider)
         .map(({ provider, sessionId, cwd, updated, title, surface }) => {
@@ -315,7 +326,7 @@ function profile(dir, test, screen) {
         })
     },
     transcript(sessionId, through) {
-      const rows = read(file('chat-history'))[sessionId] || []
+      const rows = load('chat-history')[sessionId] || []
       if (through === undefined) return rows
       const i = rows.findIndex((row) => row.own && row.checkpoint === through)
       let end = i + 1
@@ -343,13 +354,13 @@ function profile(dir, test, screen) {
       session = { ...previous, ...session }
       if (turn?.stats?.usageTotal) session.usageTotal = turn.stats.usageTotal
       if (turn?.stats?.usage) {
-        const ledger = read(file('account-usage'))
+        const ledger = load('account-usage')
         if (require('./usage.cjs').record(ledger, session, turn))
           save(file('account-usage'), ledger)
       }
       if (turn || ((session.parentId || forkRows) && !previous)) {
         // Keep just the visible exchange, only image IDs, never file paths or tool calls.
-        const history = read(file('chat-history'))
+        const history = load('chat-history')
         const exchange = []
         if (turn) {
           exchange.push({

@@ -184,11 +184,32 @@ function budget(history) {
   }
   return trimmed
 }
-function migrate(stateFile, destination, agentDir) {
+function migrate(stateFile, destination, agentDir, checkOnly = false) {
+  const ensureNew = () => {
+    if (fs.lstatSync(destination, { throwIfNoEntry: false }))
+      throw Error('Choose a new profile directory')
+  }
+  ensureNew()
+  // Publish only a complete, host-validated profile. An interrupted copy
+  // leaves a private sibling and never blocks a retry at the chosen path.
+  const staging = fs.mkdtempSync(path.join(path.dirname(destination), '.flowmux-import-'))
+  try {
+    const report = buildProfile(stateFile, staging, agentDir)
+    if (checkOnly) fs.rmSync(staging, { recursive: true })
+    else {
+      ensureNew()
+      fs.renameSync(staging, destination)
+    }
+    return report
+  } catch (error) {
+    fs.rmSync(staging, { recursive: true, force: true })
+    throw error
+  }
+}
+function buildProfile(stateFile, destination, agentDir) {
   const state = json(stateFile)
   if (state.schema_version !== 5 || !state.workspaces?.length)
     throw Error('Expected a saved GTK v5 workspace')
-  if (fs.existsSync(destination)) throw Error('Choose a new profile directory')
   const spaces = [],
     ssh = {},
     sessions = {},
@@ -327,38 +348,32 @@ function migrate(stateFile, destination, agentDir) {
   convertScrollback(binary, styled, history)
   const trimmed = budget(history)
   if (trimmed) warnings.push('Kept only the newest output of ' + trimmed + ' terminals')
-  fs.mkdirSync(destination, { mode: 0o700 })
+  const copied = assets.copy(messages)
+  for (const [key, value] of Object.entries(data)) {
+    if (Buffer.byteLength(JSON.stringify(value)) > limit) throw Error('Too large: ' + key)
+    save(path.join(destination, key + '.json'), value)
+  }
   try {
-    const copied = assets.copy(messages)
-    for (const [key, value] of Object.entries(data)) {
-      if (Buffer.byteLength(JSON.stringify(value)) > limit) throw Error('Too large: ' + key)
-      save(path.join(destination, key + '.json'), value)
-    }
-    try {
-      execFileSync(binary, ['--check-layout', path.join(destination, 'layout.json')], {
-        timeout: 10000,
-        stdio: ['ignore', 'ignore', 'pipe'],
-      })
-    } catch (e) {
-      throw Error(String(e.stderr || e.message).trim())
-    }
-    return {
-      workspaces: spaces.length,
-      sessions: Object.keys(sessions).length,
-      ...copied,
-      warnings,
-    }
-  } catch (error) {
-    assets.rollback()
-    for (const key of Object.keys(data))
-      fs.rmSync(path.join(destination, key + '.json'), { force: true })
-    fs.rmdirSync(destination)
-    throw error
+    execFileSync(binary, ['--check-layout', path.join(destination, 'layout.json')], {
+      timeout: 10000,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    })
+  } catch (e) {
+    throw Error(String(e.stderr || e.message).trim())
+  }
+  return {
+    workspaces: spaces.length,
+    sessions: Object.keys(sessions).length,
+    ...copied,
+    warnings,
   }
 }
 module.exports = { migrate }
 if (require.main === module) {
-  if (![4, 5].includes(process.argv.length))
-    throw Error('Usage: node tools/import-gtk.cjs STATE_JSON NEW_PROFILE [AGENT_SESSIONS_DIR]')
-  console.log(migrate(...process.argv.slice(2)))
+  const args = process.argv.slice(2)
+  const checkOnly = args[0] === '--check'
+  if (checkOnly) args.shift()
+  if (![2, 3].includes(args.length))
+    throw Error('Usage: node tools/import-gtk.cjs [--check] STATE_JSON NEW_PROFILE [AGENT_SESSIONS_DIR]')
+  console.log(migrate(args[0], args[1], args[2], checkOnly))
 }
