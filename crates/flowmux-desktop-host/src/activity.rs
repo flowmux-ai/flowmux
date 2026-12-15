@@ -316,54 +316,76 @@ pub fn snapshot(
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+    use std::io::BufRead;
+    use std::process::{Child, Command, Stdio};
 
-    // Name bash after the launcher. A symlink on Linux avoids ETXTBSY when
-    // another test forks while a copy is open for writing. macOS needs a
-    // signed copy for the process name to match.
-    fn fake(dir: &std::path::Path, exe: &str) -> std::path::PathBuf {
+    // Reuse the test executable under the launcher's name, without modifying
+    // a system binary's signature on macOS. Wait for the leaf before scanning.
+    fn fake(dir: &std::path::Path, exe: &str, script: Option<&str>, role: &str) -> (Child, u32) {
         let bin = dir.join(exe);
+        let test = std::env::current_exe().unwrap();
         #[cfg(target_os = "linux")]
-        std::os::unix::fs::symlink("/bin/bash", &bin).unwrap();
+        std::os::unix::fs::symlink(test, &bin).unwrap();
         #[cfg(target_os = "macos")]
-        std::fs::copy("/bin/bash", &bin).unwrap();
-        #[cfg(target_os = "macos")]
-        assert!(std::process::Command::new("codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(&bin)
-            .output()
-            .unwrap()
-            .status
-            .success());
-        bin
-    }
-
-    fn detected(exe: &str, script: Option<&str>) -> Option<String> {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = fake(dir.path(), exe);
-        let mut command = std::process::Command::new(&bin);
-        match script {
-            Some(path) => {
-                let path = dir.path().join(path);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, "sleep 5; :\n").unwrap();
-                command.arg(path)
-            }
-            None => command.args(["-c", "sleep 5; :"]),
-        };
-        let mut child = command.spawn().unwrap();
-        let id = SurfaceId::new();
-        let found = scan(&HashMap::from([(id, child.id())]))
-            .remove(&id)
-            .map(|p| p.name);
-        child.kill().unwrap();
-        child.wait().unwrap();
-        found
+        std::fs::copy(test, &bin).unwrap();
+        let mut command = Command::new(bin);
+        // libtest accepts multiple filters. Keep the script as the first argument
+        // so the process scanner sees the same argv as a real Node launcher.
+        if let Some(path) = script {
+            command.arg(dir.join(path));
+        }
+        let mut child = command
+            .args([
+                "--exact",
+                "activity::tests::native_launcher_names_map_to_providers",
+                "--nocapture",
+            ])
+            .env("FLOWMUX_TEST_PROVIDER_PROCESS", role)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = std::io::BufReader::new(child.stdout.as_mut().unwrap())
+            .lines()
+            .map_while(std::io::Result::ok)
+            .find_map(|line| line.split_once("ready:")?.1.parse().ok())
+            .expect("provider fixture exited before reporting its PID");
+        (child, pid)
     }
 
     #[test]
     fn native_launcher_names_map_to_providers() {
-        assert_eq!(detected("agy", None).as_deref(), Some("antigravity"));
-        assert_eq!(detected("cline", None).as_deref(), Some("cline"));
+        match std::env::var("FLOWMUX_TEST_PROVIDER_PROCESS").as_deref() {
+            Ok("launcher") => {
+                let mut args = std::env::args_os();
+                let status = Command::new(args.next().unwrap())
+                    .args(args)
+                    .env("FLOWMUX_TEST_PROVIDER_PROCESS", "leaf")
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+            Ok("leaf") => {
+                println!("ready:{}", std::process::id());
+                std::io::stdin().read_line(&mut String::new()).unwrap();
+            }
+            _ => {
+                assert_eq!(detected("agy", None).as_deref(), Some("antigravity"));
+                assert_eq!(detected("cline", None).as_deref(), Some("cline"));
+            }
+        }
+    }
+
+    fn detected(exe: &str, script: Option<&str>) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut child, pid) = fake(dir.path(), exe, script, "leaf");
+        assert_eq!(pid, child.id());
+        let id = SurfaceId::new();
+        let found = scan(&HashMap::from([(id, child.id())]))
+            .remove(&id)
+            .map(|p| p.name);
+        assert!(child.wait().unwrap().success());
+        found
     }
 
     #[test]
@@ -380,25 +402,11 @@ mod tests {
     #[test]
     fn direct_same_agent_child_reports_through_its_launcher() {
         let dir = tempfile::tempdir().unwrap();
-        let bin = fake(dir.path(), "codex");
-        let inner = format!("'{}' -c 'sleep 5; :'; :", bin.display());
-        let mut outer = std::process::Command::new(&bin)
-            .args(["-c", &inner])
-            .spawn()
-            .unwrap();
-        let start = std::time::Instant::now();
-        let child = loop {
-            let found = processes().into_iter().find(|p| p.1 == outer.id());
-            if let Some(found) = found.filter(|p| p.2 == "codex") {
-                break found.0;
-            }
-            assert!(start.elapsed().as_secs() < 5, "inner agent did not start");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
+        let (mut outer, child) = fake(dir.path(), "codex", None, "launcher");
+        assert!(processes().contains(&(child, outer.id(), "codex".into())));
         let id = SurfaceId::new();
         let found = snapshot(&HashMap::from([(id, outer.id())]), Some(child)).remove(&id);
-        outer.kill().unwrap();
-        outer.wait().unwrap();
+        assert!(outer.wait().unwrap().success());
         assert_eq!(
             found.map(|p| (p.name, p.pid)),
             Some(("codex".into(), outer.id()))
