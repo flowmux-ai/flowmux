@@ -812,12 +812,13 @@ app.whenReady().then(async () => {
     if (q.op === 'reviewNotes' || q.op === 'saveReviewNotes') {
       if (typeof q.root !== 'string' || !path.isAbsolute(q.root)) throw Error('Invalid repository')
       const file = path.join(app.getPath('userData'), 'review-notes.json')
-      const all = read(file)
+      const all = read(file, {}, true)
       if (q.op === 'reviewNotes') return Object.hasOwn(all, q.root) ? all[q.root] : []
       if (!Array.isArray(q.notes) || q.notes.length > 1000) throw Error('Too many review comments')
       if (q.notes.length) all[q.root] = q.notes
       else delete all[q.root]
-      if (JSON.stringify(all).length > 8 * 1024 * 1024) throw Error('Review comments are too large')
+      if (Buffer.byteLength(JSON.stringify(all)) > 8 * 1024 * 1024)
+        throw Error('Review comments are too large')
       save(file, all)
       return true
     }

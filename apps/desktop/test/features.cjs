@@ -663,6 +663,20 @@ module.exports = async ({
   assert.equal(fs.readFileSync(reviewFile, 'utf8'), originalNotes)
   fs.writeFileSync(sampleFile, originalText)
   const reviews = JSON.parse(originalNotes)
+  if (!process.env.FLOWMUX_MIXED_BENCH) {
+    // Three million Korean characters exceed the reader's 8 MiB byte limit.
+    const repo = JSON.stringify(Object.keys(reviews)[0])
+    await assert.rejects(
+      js(`window.flowmux.service({op:'saveReviewNotes',root:${repo},
+        notes:Array.from({length:100},(_,id)=>({id,text:'한'.repeat(30000)}))})`),
+      /Review comments are too large/,
+    )
+    assert.equal(fs.readFileSync(reviewFile, 'utf8'), originalNotes)
+    assert.deepEqual(
+      await js(`window.flowmux.service({op:'reviewNotes',root:${repo}})`),
+      Object.values(reviews)[0],
+    )
+  }
   assert.deepEqual(
     Object.values(reviews).flatMap((list) => list.map((n) => n.text)),
     ['whole file note'],
