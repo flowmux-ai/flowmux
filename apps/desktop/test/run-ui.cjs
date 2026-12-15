@@ -2,8 +2,29 @@
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { spawnSync } = require('node:child_process')
+const { execFileSync, spawnSync } = require('node:child_process')
 const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-test-')))
+if (process.env.FLOWMUX_TEST_FEATURES) {
+  // Code Review needs an added text line even when HEAD only changes binary files.
+  const cwd = path.join(profile, 'review')
+  fs.mkdirSync(cwd)
+  const git = (...args) => execFileSync('git', args, { cwd, windowsHide: true })
+  git('init', '-q')
+  fs.writeFileSync(path.join(cwd, 'sample.md'), 'Review this line\n')
+  git('add', 'sample.md')
+  git(
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=local@example.invalid',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '-qm',
+    'Add sample text',
+  )
+  process.env.FLOWMUX_DESKTOP_CWD = cwd
+}
 if (process.env.FLOWMUX_TEST_ORCHESTRATOR) {
   process.env.HOME = profile
   process.env.USERPROFILE = profile
