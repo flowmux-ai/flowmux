@@ -165,6 +165,33 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
   await send({ op: 'titleSignal', id: source, title: 'Gemini • Done' })
   await delay(3400)
   await state(waiting)
+  const inspect = async (...extra) =>
+    JSON.parse(
+      (
+        await exec(file('flowmuxctl' + (win ? '.exe' : '')), ['--json', 'agents', ...extra], {
+          env: {
+            ...process.env,
+            FLOWMUX_SOCKET_PATH: win
+              ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
+              : path.join(path.dirname(connection.control), 'origin'),
+            FLOWMUX_CLI_TOKEN: connection.token,
+          },
+          windowsHide: true,
+          timeout: 10000,
+        })
+      ).stdout,
+    )
+  const [evidence] = await inspect('--explain', '--surface', source)
+  assert.equal(evidence.status, waiting)
+  if (provider === 'codex') {
+    assert.equal(evidence.children.parent_completion_pending, true)
+    assert.deepEqual(evidence.children.active, [
+      { id: 'worker', turn_id: 'child', pending_waits: [] },
+    ])
+  } else {
+    assert.equal(evidence.pending_waits.length, 1)
+    assert.equal(evidence.pending_waits[0].scope, provider === 'opencode' ? 'tool' : 'permission')
+  }
   await context('.screen')
   await wait(menu + '?.disabled===true')
   await capture('native-' + provider + '-wait')
@@ -174,21 +201,8 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
   await ready('parent-ready')
   await state('done')
   // The original CLI lists the hook-verified agent from the desktop tree.
-  const agents = JSON.parse(
-    (
-      await exec(file('flowmuxctl' + (win ? '.exe' : '')), ['--json', 'agents'], {
-        env: {
-          ...process.env,
-          FLOWMUX_SOCKET_PATH: win
-            ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
-            : path.join(path.dirname(connection.control), 'origin'),
-          FLOWMUX_CLI_TOKEN: connection.token,
-        },
-        windowsHide: true,
-        timeout: 10000,
-      })
-    ).stdout,
-  )
+  const agents = await inspect()
+  assert.deepEqual(agents.find((a) => a.tab === source)?.pending_waits, [])
   const row = agents.find((a) => a.tab === source)
   assert.equal(row?.agent, provider)
   assert.equal(row.status, 'done')

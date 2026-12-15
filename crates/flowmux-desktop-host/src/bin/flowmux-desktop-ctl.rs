@@ -732,7 +732,15 @@ fn main() -> Result<()> {
                 for t in p["tabs"].as_array().into_iter().flatten() {
                     let a = &t["agent"];
                     if a.is_object() {
-                        rows.push(json!({"workspace":w["name"],"workspace_id":w["id"],"root":w["root"],"pane":p["id"],"tab":t["id"],"agent":a["name"],"status":a["status"],"identity_source":a["source"]}));
+                        let status: flowmux_core::AgentStatus =
+                            serde_json::from_value(a["status"].clone())?;
+                        let waits: Vec<flowmux_core::AgentWaitSummary> =
+                            serde_json::from_value(a["pending_waits"].clone()).unwrap_or_default();
+                        rows.push(json!({"workspace":w["name"],"workspace_id":w["id"],"root":w["root"],"pane":p["id"],"tab":t["id"],
+                        "agent":a["name"],"status":status,"identity_source":a["source"],"status_evidence":a["status_evidence"],
+                        "turn_outcome":a["turn_outcome"],"pending_waits":waits,"status_text":a["status_text"],
+                        "attention":flowmux_core::agent_attention(status,status != flowmux_core::AgentStatus::Done,None,&waits),
+                        "session_name":a["session_name"],"messaging":false}));
                     }
                 }
             }

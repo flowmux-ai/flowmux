@@ -102,6 +102,49 @@ const choice = (id, label, description) => ({
   elevated: acpChat.elevated({ id, name: label }),
 })
 const menu = (current, choices) => ({ current: text(current) || null, choices })
+// Match OrchestratorCatalog::from_agy. ACP advertises the model IDs in
+// configOptions and the role-specific effort names in availableModels.
+function roleCatalog(models, available) {
+  if (!Array.isArray(available)) return
+  const planner = [],
+    executor = []
+  const order = ['none', 'low', 'medium', 'high', 'xhigh']
+  for (const [family, target, canExecute] of [
+    ['gemini-4-hydrogen', '', true],
+    ['gemini-4-neon', 'gemini-pro-orchestrator-neon', true],
+    ['gemini-4-carbon', 'gemini-pro-orchestrator', false],
+    ['claude-opus-', 'gemini-pro-orchestrator-argon', false],
+    ['claude-sonnet-', '', true],
+  ]) {
+    for (const { id, label } of models.filter((m) => m.id.startsWith(family))) {
+      const levels = available.flatMap((v) => {
+        const name = text(v?.name)
+        if (!name.startsWith(label + ' (') || !name.endsWith(')')) return []
+        const effort = name.slice(label.length + 2, -1)
+        return [{ id: name, label: effort }]
+      })
+      if (!levels.length) continue
+      const rank = (v) => order.indexOf(v.label.toLowerCase()) + 1 || 99
+      levels.sort((a, b) => rank(a) - rank(b))
+      const current = (levels.find((v) => v.label.toLowerCase() === 'high') || levels.at(-1)).id
+      if (target && models.some((m) => m.id === target))
+        planner.push({ id: target, label, levels, current })
+      if (canExecute) executor.push({ id, label, levels, current })
+    }
+  }
+  if (planner.length && executor.length) return { planner, executor }
+}
+
+function checkedRoles(catalog, model, { planner, executor }) {
+  const roles = catalog.orchestrator
+  if (
+    !roles?.planner.some((p) => p.id === model && p.levels.some((v) => v.id === planner)) ||
+    !roles.executor.some((e) => e.levels.some((v) => v.id === executor))
+  )
+    throw Error('Choose available Antigravity planner and executor settings.')
+  return { planner, executor }
+}
+
 // ACP agents report their menus in session/new, as GTK's acp.rs reads them:
 // configOptions first, then the older models and modes fields.
 function acpCatalog(result, provider) {
@@ -149,6 +192,8 @@ function acpCatalog(result, provider) {
       )
   }
   return {
+    orchestrator:
+      provider === 'agy' ? roleCatalog(models.choices, result?.models?.availableModels) : undefined,
     models: models.choices.map((m) => ({
       ...m,
       efforts: [],
@@ -186,11 +231,20 @@ function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
             'antigravity-cli',
             'settings.json',
           )
-          const saved = JSON.parse(await require('node:fs/promises').readFile(file, 'utf8')).model
+          const prefs = JSON.parse(await require('node:fs/promises').readFile(file, 'utf8'))
+          const saved = prefs.model
           const match = catalog.models.find(
             (m) => m.managesEffort && (saved === m.id || saved === m.label),
           )
           if (match) catalog.preferredModel = match.id
+          for (const [role, choices] of Object.entries(catalog.orchestrator || {})) {
+            const value = prefs.orchestrator?.[role]
+            const choice = choices.find((m) => m.levels.some((v) => v.id === value))
+            if (!choice) continue
+            choice.current = value
+            choice.preferred = true
+            if (match && role === 'planner') catalog.preferredModel = choice.id
+          }
         } catch {
           // Missing, unreadable or outdated CLI preferences leave the ACP choice intact.
         }
@@ -411,4 +465,12 @@ function catalogCache(read = chatCatalog) {
     },
   }
 }
-module.exports = { chatCatalog, catalogCache, codexModels, codexConfig, claudeModels, acpCatalog }
+module.exports = {
+  checkedRoles,
+  chatCatalog,
+  catalogCache,
+  codexModels,
+  codexConfig,
+  claudeModels,
+  acpCatalog,
+}

@@ -3,9 +3,10 @@
 //! runtime ledger stays in the PTY host across an Electron reconnect.
 use super::*;
 use activity::Provider;
+use flowmux_core::{AgentWaitContext, AgentWaitReason, AgentWaitScope, AgentWaitSummary};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -20,11 +21,38 @@ pub struct Hook {
     child: String,
     item: String,
     scope: String,
+    reason: AgentWaitReason,
+    context: Option<AgentWaitContext>,
     resume: bool,
     caller: Option<u32>,
     cwd: Option<PathBuf>,
     store: Option<String>,
 }
+
+impl Hook {
+    fn wait(&self, scope: AgentWaitScope) -> AgentWaitSummary {
+        let reason = match (self.reason, scope, self.scope.as_str()) {
+            (AgentWaitReason::Unknown, AgentWaitScope::Permission, _) => AgentWaitReason::Approval,
+            (AgentWaitReason::Unknown, AgentWaitScope::Tool, _) => AgentWaitReason::Question,
+            (AgentWaitReason::Unknown, AgentWaitScope::Session, "quota") => AgentWaitReason::Quota,
+            (AgentWaitReason::Unknown, AgentWaitScope::Session, "api_failure") => {
+                AgentWaitReason::ApiFailure
+            }
+            _ => self.reason,
+        };
+        AgentWaitSummary {
+            scope,
+            reason,
+            actor: self.context.map_or_else(|| reason.actor(), |c| c.actor),
+            retry: self.context.unwrap_or_default().retry,
+            context_evidence: None,
+            count: 1,
+            since: std::time::SystemTime::now().into(),
+        }
+    }
+}
+
+type Waits = BTreeMap<String, AgentWaitSummary>;
 
 #[derive(Default)]
 struct Turn {
@@ -35,16 +63,61 @@ struct Turn {
     ready: bool,
     done: bool,
     interrupted: bool,
-    children: HashMap<String, (String, u64, bool)>,
-    waits: HashSet<String>,
+    children: BTreeMap<String, (String, u64, bool)>,
+    waits: Waits,
     resolved: HashSet<String>,
-    permissions: HashSet<String>,
-    session_waits: HashSet<String>,
+    permissions: Waits,
+    session_waits: Waits,
     batch: u64,
     overflow: bool,
 }
 
 impl Turn {
+    fn pending_waits(&self) -> Vec<AgentWaitSummary> {
+        let mut totals = Vec::<AgentWaitSummary>::new();
+        for wait in self
+            .waits
+            .values()
+            .chain(self.permissions.values())
+            .chain(self.session_waits.values())
+        {
+            if let Some(previous) = totals.iter_mut().find(|w| {
+                w.scope == wait.scope
+                    && w.reason == wait.reason
+                    && w.actor == wait.actor
+                    && w.retry == wait.retry
+            }) {
+                previous.count += 1;
+                previous.since = previous.since.min(wait.since);
+            } else {
+                totals.push(*wait);
+            }
+        }
+        totals
+    }
+    fn child_evidence(&self) -> Value {
+        let mut pending: BTreeMap<_, _> = self
+            .permissions
+            .iter()
+            .filter(|(k, _)| k.starts_with("child:"))
+            .map(|(k, v)| (k.as_str(), json!({"scope_id": k, "wait": v})))
+            .collect();
+        if self.children.is_empty() && pending.is_empty() {
+            return Value::Null;
+        }
+        let mut active = Vec::new();
+        for (id, (turn, _, alive)) in &self.children {
+            if *alive {
+                let waits: Vec<_> = pending
+                    .remove(format!("child:{id}:{turn}").as_str())
+                    .into_iter()
+                    .collect();
+                active.push(json!({"id":id, "turn_id":turn, "pending_waits":waits}));
+            }
+        }
+        json!({"active":active, "parent_completion_pending": self.stop.is_some(),
+            "unattributed_waits":pending.into_values().collect::<Vec<_>>()})
+    }
     fn waiting(&self) -> bool {
         self.overflow
             || !self.waits.is_empty()
@@ -119,6 +192,10 @@ impl Turn {
                     {
                         return false;
                     }
+                    if active && *turn != h.turn {
+                        self.permissions
+                            .remove(&format!("child:{}:{turn}", h.child));
+                    }
                 } else if self.children.len() >= 128 {
                     self.overflow = true;
                     return true;
@@ -154,13 +231,30 @@ impl Turn {
                 return true;
             }
             "permission_wait_started" => {
+                if let Some(child) = h
+                    .scope
+                    .strip_prefix("child:")
+                    .and_then(|s| s.split_once(':'))
+                {
+                    if self
+                        .children
+                        .get(child.0)
+                        .is_some_and(|(turn, last, active)| {
+                            (turn == child.1 && !active) || (turn != child.1 && seq <= *last)
+                        })
+                    {
+                        return false;
+                    }
+                }
                 if seq <= self.batch {
                     return false;
                 }
                 if self.permissions.len() >= 128 {
                     self.overflow = true;
                 } else {
-                    self.permissions.insert(h.scope.clone());
+                    self.permissions
+                        .entry(h.scope.clone())
+                        .or_insert_with(|| h.wait(AgentWaitScope::Permission));
                 }
             }
             "tool_batch_finished" => {
@@ -181,18 +275,22 @@ impl Turn {
                     self.waits.remove(&h.item);
                     self.resolved.insert(h.item.clone());
                 } else {
-                    self.waits.insert(h.item.clone());
+                    self.waits
+                        .entry(h.item.clone())
+                        .or_insert_with(|| h.wait(AgentWaitScope::Tool));
                 }
             }
             "session_wait_started" => {
                 if self.session_waits.len() >= 128 {
                     self.overflow = true
                 } else {
-                    self.session_waits.insert(h.scope.clone());
+                    self.session_waits
+                        .entry(h.scope.clone())
+                        .or_insert_with(|| h.wait(AgentWaitScope::Session));
                 }
             }
             "session_wait_resolved" => {
-                if !self.session_waits.remove(&h.scope) {
+                if self.session_waits.remove(&h.scope).is_none() {
                     return false;
                 }
                 if !h.resume && !self.waiting() && !self.working() {
@@ -227,6 +325,9 @@ pub struct Binding {
 }
 
 impl Binding {
+    pub(super) fn child_evidence(&self) -> Value {
+        self.turn.child_evidence()
+    }
     fn status(&self) -> &'static str {
         if self.turn.waiting() {
             "blocked"
@@ -255,7 +356,9 @@ impl Binding {
             "blocked" => "needs_input",
             _ => "idle",
         };
+        let waits = self.turn.pending_waits();
         json!({"name":self.provider.name,"status":status,"activity":activity,"source":"hook",
+            "seq":self.latest,"status_text":waits.iter().find_map(AgentWaitSummary::status_text),"pending_waits":waits,
             "session_id":self.live().then_some(&self.session)})
     }
     pub fn event(&self, id: SurfaceId) -> Value {
@@ -351,6 +454,8 @@ impl Host {
             child: text(&l["agent_id"]),
             item: text(&l["item_id"]),
             scope: text(&l["scope"]),
+            reason: serde_json::from_value(l["reason"].clone()).unwrap_or_default(),
+            context: serde_json::from_value(l["context"].clone()).unwrap_or_default(),
             cwd: q["cwd"].as_str().map(PathBuf::from),
             resume: l["resume"] == true,
         };
@@ -604,9 +709,22 @@ mod tests {
         t.reduce(&codex("codex_subagent_started", "two", "b"), 3);
         t.reduce(&permission("child:a:one"), 4);
         t.reduce(&permission("child:b:two"), 5);
+        let (waits, children) = (t.pending_waits(), t.child_evidence());
+        assert_eq!(waits[0].count, 2);
+        assert_eq!(children["active"][0]["id"], "a");
+        assert_eq!(children["active"][1]["id"], "b");
         t.reduce(&codex("codex_subagent_stopped", "one", "a"), 6);
-        assert_eq!(t.permissions, HashSet::from(["child:b:two".into()]));
+        let (waits, children) = (t.pending_waits(), t.child_evidence());
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0].reason, AgentWaitReason::Approval);
+        assert_eq!(
+            children["active"][0]["pending_waits"][0]["scope_id"],
+            "child:b:two"
+        );
+        assert_eq!(children["active"].as_array().unwrap().len(), 1);
         t.reduce(&codex("codex_subagent_stopped", "two", "b"), 7);
+        assert!(!t.waiting());
+        assert!(!t.reduce(&permission("child:a:one"), 4));
         assert!(!t.waiting());
     }
     #[test]

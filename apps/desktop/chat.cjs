@@ -58,7 +58,7 @@ function checkAccess(provider, access) {
 function argumentsFor(
   provider,
   resume,
-  { model, effort, speed, plan, access, forkFrom, forkAt, acpArgs, clineAcp } = {},
+  { model, effort, speed, plan, access, forkFrom, forkAt, acpArgs, clineAcp, orchestrator } = {},
 ) {
   if (resume && !/^[a-zA-Z0-9_][\w-]{0,127}$/.test(resume)) throw Error('Invalid session')
   if (provider === 'cline') {
@@ -115,9 +115,20 @@ function argumentsFor(
     ]
   if (!Object.hasOwn(acpChat.names, provider)) return ['app-server']
   // GTK starts Antigravity's Full Access with its own flag; it has no such mode.
-  if (provider === 'agy' && mode === 'full-access')
-    return [...(acpArgs || ['acp']), '--dangerously-skip-permissions']
-  return acpArgs || ['acp']
+  const args = acpArgs || ['acp']
+  if (provider !== 'agy') return args
+  const prefix = []
+  if (orchestrator) {
+    const { planner, executor } = orchestrator
+    if (
+      ![planner, executor].every(
+        (v) => typeof v === 'string' && /^[a-zA-Z0-9 ._-]{1,100}\([a-zA-Z0-9 _-]{1,24}\)$/.test(v),
+      )
+    )
+      throw Error('Invalid Antigravity role')
+    prefix.push('--settings', JSON.stringify({ orchestrator: { planner, executor } }))
+  }
+  return [...prefix, ...args, ...(mode === 'full-access' ? ['--dangerously-skip-permissions'] : [])]
 }
 // A chat acts for its own tab, never for the terminal that started the desktop,
 // as the native launcher in flowmux-daemon/src/chat_runtime.rs does.
@@ -250,7 +261,10 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   function connect(id, provider, cwd, args, plan, access) {
     let bin = program(acpChat.programs[provider] || provider)
     if (provider === 'cline') bin = clineChat.directProgram(bin, program('node'))
-    // Arguments are validated to [\w./:-], so cmd.exe has nothing to expand in them.
+    // Preserve JSON as one argument through a Windows command shim. The role
+    // labels above exclude shell expansion characters and embedded quotes.
+    if (bin.shell && provider === 'agy' && args[0] === '--settings')
+      args[1] = '"' + args[1].replaceAll('"', '\\"') + '"'
     const options = {
       cwd,
       windowsHide: true,
@@ -361,6 +375,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         session.cwd !== cwd ||
         session.plan !== plan ||
         session.access !== access ||
+        session.roles !== JSON.stringify(settings.orchestrator) ||
         !resume ||
         session.thread !== resume ||
         !session.child.stdin.writable ||
@@ -371,6 +386,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       session = null
     }
     session ??= connect(id, provider, cwd, args, plan, access)
+    session.roles = JSON.stringify(settings.orchestrator)
     session.thread = resume
     const { context, emit, finish } = begin(session, prompt, settings)
     try {

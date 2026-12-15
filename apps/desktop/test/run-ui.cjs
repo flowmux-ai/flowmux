@@ -32,7 +32,10 @@ if (process.env.FLOWMUX_TEST_ORCHESTRATOR) {
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(
     path.join(dir, 'settings.json'),
-    JSON.stringify({ model: 'Orchestrator (Neon)' }),
+    JSON.stringify({
+      model: 'Orchestrator (Neon)',
+      orchestrator: { planner: 'Gemini 4 Neon (Low)', executor: 'Gemini 4 Hydrogen (Low)' },
+    }),
   )
 }
 if (process.env.FLOWMUX_TEST_SITE_TOOLS) {

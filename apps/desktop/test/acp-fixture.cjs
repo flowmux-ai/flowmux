@@ -24,7 +24,13 @@ const options = () => [
       { value: 'm1', name: 'M1' },
       { value: 'm2', name: 'M2' },
       ...(process.env.FLOWMUX_TEST_ORCHESTRATOR
-        ? [{ value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' }]
+        ? [
+            { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+            { value: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+            { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+          ]
         : []),
     ],
   },
@@ -57,6 +63,17 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       id,
       result: {
         sessionId: 'acp-session-1',
+        ...(process.env.FLOWMUX_TEST_ORCHESTRATOR
+          ? {
+              models: {
+                availableModels: ['Neon', 'Carbon', 'Hydrogen'].flatMap((name) =>
+                  ['High', 'Low'].map((level) => ({
+                    name: 'Gemini 4 ' + name + ' (' + level + ')',
+                  })),
+                ),
+              },
+            }
+          : {}),
         configOptions: options(),
         ...(path.basename(params.cwd).startsWith('acp-yolo')
           ? { modes: { currentModeId: 'yolo', availableModes: [{ id: 'yolo', name: 'YOLO' }] } }
@@ -88,8 +105,17 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   }
   if (method === 'session/cancel') return cancel?.()
   if (method !== 'session/prompt') return write({ id, error: { code: -32601, message: method } })
-  if (process.env.FLOWMUX_TEST_ORCHESTRATOR && model !== 'gemini-pro-orchestrator-neon')
-    process.exit(9)
+  if (process.env.FLOWMUX_TEST_ORCHESTRATOR) {
+    const roles = JSON.parse(process.argv[3]).orchestrator
+    if (
+      process.argv[2] !== '--settings' ||
+      process.argv[4] !== 'acp' ||
+      model !== 'gemini-pro-orchestrator' ||
+      roles.planner !== 'Gemini 4 Carbon (Low)' ||
+      roles.executor !== 'Gemini 4 Neon (High)'
+    )
+      process.exit(9)
+  }
   const text = params.prompt.find((p) => p.type === 'text')?.text || ''
   const images = params.prompt.filter((p) => p.type === 'image').length
   const say = (t) =>

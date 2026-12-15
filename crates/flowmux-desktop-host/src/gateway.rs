@@ -237,8 +237,6 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
 // Layout commands use the same live PTYs with or without a frontend. Only
 // operations needing rendered content are forwarded to Electron.
 impl Host {
-    // The desktop keeps no wait or child ledger, so explanations carry only
-    // the identity and status that the tree reports.
     fn explain_agents(&mut self, peer: u32, q: &Value) -> Result<Value> {
         use flowmux_core::AgentStatus;
         let only: Option<SurfaceId> = serde_json::from_value(q["surface"].clone())?;
@@ -253,10 +251,14 @@ impl Host {
                     }
                     let status: AgentStatus = serde_json::from_value(a["status"].clone())?;
                     let seen = status != AgentStatus::Done;
+                    let id: SurfaceId = serde_json::from_value(t["id"].clone())?;
+                    let waits: Vec<flowmux_core::AgentWaitSummary> =
+                        serde_json::from_value(a["pending_waits"].clone()).unwrap_or_default();
+                    let children = self.bindings.get(&id).map(native::Binding::child_evidence);
                     agents.push(json!({"workspace":w["id"],"pane":p["id"],"surface":t["id"],
                         "agent":a["name"],"status":status,"seen":seen,
-                        "attention":flowmux_core::agent_attention(status, seen, None, &[]),
-                        "identity_source":a["source"],"pending_waits":[],"children":null}));
+                        "attention":flowmux_core::agent_attention(status, seen, None, &waits),
+                        "identity_source":a["source"],"sequence":a["seq"],"pending_waits":waits,"children":children}));
                 }
             }
         }

@@ -6,6 +6,8 @@ function compatible(active, message) {
   if (!message.files?.length && /^\/[\p{L}\p{N}_.:-]+(?:\s|$)/u.test(message.prompt)) return false
   return (
     (active.model || '') === (message.model || '') &&
+    active.orchestrator?.planner === message.orchestrator?.planner &&
+    active.orchestrator?.executor === message.orchestrator?.executor &&
     (active.effort || '') === (message.effort || '') &&
     (active.speed || '') === (message.speed || '') &&
     (active.access || '') === (message.access || '') &&

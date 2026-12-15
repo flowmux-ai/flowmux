@@ -42,6 +42,19 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
           'gemini-pro-orchestrator-neon',
         )
         await count('#chat-effort', 0)
+        const value = (id) => js("document.querySelector('#chat-" + id + "').value")
+        const choose = async (id, option) => {
+          await js(`{const s=document.querySelector('#chat-${id}');s.value=${JSON.stringify(option)};
+            s.dispatchEvent(new Event('change',{bubbles:true}))}`)
+          assert.equal(await value(id), option)
+        }
+        assert.equal(await value('planner-effort'), 'Gemini 4 Neon (Low)')
+        assert.equal(await value('executor-effort'), 'Gemini 4 Hydrogen (Low)')
+        await choose('planner', 'gemini-pro-orchestrator')
+        await choose('planner-effort', 'Gemini 4 Carbon (Low)')
+        await choose('executor', 'gemini-4-neon')
+        await choose('executor-effort', 'Gemini 4 Neon (High)')
+        assert.equal(await value('planner-effort'), 'Gemini 4 Carbon (Low)')
       } else assert.deepEqual(await labels('#chat-model'), ['M1', 'M2'])
       assert.deepEqual(await labels('#chat-access'), ['Default', 'Full Access'])
     }
@@ -66,7 +79,9 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     if (provider === 'gemini') await capture('acp-chat')
   }
   if (process.env.FLOWMUX_TEST_ORCHESTRATOR)
-    return console.log('Antigravity selected the saved Orchestrator without an effort')
+    return console.log(
+      'Antigravity restored both roles and sent independent model and effort settings',
+    )
   console.log('Gemini, Antigravity and OpenCode chats answered, asked permission and continued')
   const windows = process.platform === 'win32'
   const cli =

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { roleSettings } from './orchestrator'
 import { defaultPoints } from '../display.cjs'
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, palette, zoomSteps, validColor } from './themes'
@@ -50,6 +51,7 @@ export const thread = (id) => chats.get(id)
 const settingsOf = (c) => ({
   model: c.model,
   effort: c.effort,
+  orchestrator: c.orchestrator,
   speed: c.speed,
   access: c.access,
   plan: c.plan,
@@ -111,7 +113,9 @@ function settingsSummary(provider, c, options) {
       .filter(Boolean)
       .join(' · ')
   const parts = [
-    options.model?.label,
+    c.orchestrator
+      ? c.orchestrator.planner + ' → ' + c.orchestrator.executor
+      : options.model?.label,
     label(options.efforts, options.effort),
     label(options.speeds, options.speed),
     c.plan ? 'Plan' : label(options.accesses, options.access),
@@ -414,13 +418,13 @@ async function sendTurn(id, c, turn) {
   viewEvent({ chat: id })
   try {
     if (!question) throw Error('Add a question after the command to open a side conversation.')
-    const { model, effort, speed, access, plan } = turn
+    const { model, effort, speed, access, plan, orchestrator } = turn
     await service({
       op: 'forkChat',
       id,
       sessionId: c.sessionId,
       question: { prompt: question, files: turn.files },
-      preferences: { model, effort, speed, access, plan },
+      preferences: { model, effort, speed, access, plan, orchestrator },
     })
   } catch (e) {
     c.branchError = e.message
@@ -438,8 +442,8 @@ async function sendTurn(id, c, turn) {
 }
 function startTurn(id, c, turn) {
   c.inFlight = turn.prompt
-  const { model, effort, speed, access, plan } = turn
-  c.activeSettings = { model, effort, speed, access, plan }
+  const { model, effort, speed, access, plan, orchestrator } = turn
+  c.activeSettings = { model, effort, speed, access, plan, orchestrator }
   c.steerKey = null
   c.messages.push({ body: turn.prompt, own: true, files: turn.files })
   viewEvent({ chat: id, status: 'working' })
@@ -1511,6 +1515,7 @@ export function Chat({ tab, pane, ui }) {
   const settings = (e) => {
     loadCatalog()
     const { models, model, efforts, effort, speeds, speed, accesses, access } = options
+    const roles = roleSettings(c.catalog, model?.id, c.orchestrator)
     ui.menu(e, [
       ...(c.catalog === null ? [['Loading agent settings…', null]] : []),
       ...(models.length
@@ -1520,7 +1525,8 @@ export function Chat({ tab, pane, ui }) {
               list(models, model?.id, (m) => {
                 const next = chatOptions({ ...c, model: m.default ? '' : m.id })
                 return {
-                  model: m.default ? '' : m.id,
+                  model: m.default && !m.managesEffort ? '' : m.id,
+                  orchestrator: roleSettings(c.catalog, m.id, c.orchestrator),
                   // A level or speed the new model lacks falls back to its own.
                   effort: next.efforts.some((x) => x.id === c.effort) ? c.effort : '',
                   speed: next.speeds.some((x) => x.id === c.speed) ? c.speed : '',
@@ -1528,6 +1534,21 @@ export function Chat({ tab, pane, ui }) {
               }),
             ],
           ]
+        : []),
+      ...(roles
+        ? ['planner', 'executor'].map((role) => [
+            role === 'planner' ? 'Planner' : 'Executor',
+            c.catalog.orchestrator[role].flatMap((m) =>
+              list(
+                m.levels.map((v) => ({ id: v.id, label: v.id })),
+                roles[role],
+                (v) => ({
+                  model: role === 'planner' ? m.id : model.id,
+                  orchestrator: { ...roles, [role]: v.id },
+                }),
+              ),
+            ),
+          ])
         : []),
       ...(efforts.length
         ? [['Reasoning intensity', list(efforts, effort, (x) => ({ effort: x.id }))]]

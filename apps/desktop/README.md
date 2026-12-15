@@ -301,7 +301,7 @@ Run `node --test test/office.test.cjs test/office-engine.test.cjs` to exercise b
 
 ## Parity still required
 
-- The desktop reads a saved Antigravity orchestrator. GTK also exposes separate model and effort controls for Planner and Executor. Cline chat currently accepts text only.
+- Antigravity reads the CLI's saved Orchestrator preferences. When ACP advertises role variants, choose Planner and Executor models and efforts in Add Chat or in the chat settings menu. A role change applies on the next turn. It does not edit global CLI settings. Cline chat currently accepts text only.
 - Agent Host handoff and the swarm wrapper require Unix. Some tmux layout and option requests only validate the target. Agent session bindings come from verified hooks. The desktop rejects manual session update, lookup and removal requests.
 - Windows cookie import currently supports Firefox. Check real sign-in popups, session recovery, Chromium profile support on Windows and browser wait behavior across platforms.
 - SSH port forwards still authenticate separately. Project indexing, advanced editor and review actions, provider-wide usage reconciliation, migration of remaining GTK session data and packaged update installation and recovery need more work.

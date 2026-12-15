@@ -738,6 +738,16 @@ dialog.agent:has(.chat-setup) {
   gap: 8px;
   padding: 8px 16px 0;
 }
+.chat-role {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr) minmax(0, 6em);
+  align-items: center;
+  gap: 6px;
+}
+.chat-role select {
+  min-width: 0;
+  margin: 0;
+}
 .chat-setup > :is(select, input:not([type='checkbox'])) {
   width: 100%;
   margin: 0;

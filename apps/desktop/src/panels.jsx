@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useRef, useState } from 'react'
+import { roleSettings } from './orchestrator'
 import { Tool } from './icons'
 import { AgentLabel, statusText } from './agents'
 import { thread } from './surfaces'
@@ -347,14 +348,15 @@ function setupFields(catalog, prior) {
   return {
     catalog,
     model,
+    orchestrator: roleSettings(catalog, model, prior?.orchestrator),
     effort: (prior?.model === model && keep(efforts, prior?.effort)) || '',
     access,
     allowed: !!prior?.allowed && prior.access === access,
   }
 }
 const sameChoices = (a, b) =>
-  JSON.stringify([a.models, a.efforts, a.access, a.preferredModel]) ===
-  JSON.stringify([b.models, b.efforts, b.access, b.preferredModel])
+  JSON.stringify([a.models, a.efforts, a.access, a.preferredModel, a.orchestrator]) ===
+  JSON.stringify([b.models, b.efforts, b.access, b.preferredModel, b.orchestrator])
 // Add Chat, as new_chat.rs: detected agents, a checked working directory and
 // the agent's own models, reasoning levels and access modes.
 function ChatPicker({ open, close, cwd, fail }) {
@@ -474,7 +476,10 @@ function ChatPicker({ open, close, cwd, fail }) {
     (!efforts.length || !!fields.effort) &&
     (!chosen?.elevated || fields.allowed)
   // The agent's own default model is its configured one; leave it unset.
-  const model = models.find((m) => m.id === fields?.model)?.default ? '' : fields?.model
+  const roles = fields?.orchestrator
+  const model = selected?.default && !roles ? '' : fields?.model
+  const planners = catalog?.orchestrator?.planner
+  const mainPlanner = planners?.find((p) => p.preferred) || planners?.[0]
   return (
     <form
       className="chat-setup"
@@ -485,6 +490,7 @@ function ChatPicker({ open, close, cwd, fail }) {
         open(name, directory, {
           model,
           effort: fields.effort,
+          orchestrator: roles,
           access: fields.access,
           // Add Chat's confirmation covers the first message, as in GTK.
           allowedAccess: chosen?.elevated && fields.allowed ? fields.access : undefined,
@@ -523,17 +529,65 @@ function ChatPicker({ open, close, cwd, fail }) {
           <label htmlFor="chat-model">Model</label>
           <select
             id="chat-model"
-            value={fields.model}
-            onChange={(e) => set({ model: e.target.value, effort: '' })}
+            value={roles ? mainPlanner.id : fields.model}
+            onChange={(e) =>
+              set({
+                model: e.target.value,
+                effort: '',
+                orchestrator: roleSettings(catalog, e.target.value),
+              })
+            }
           >
-            {models.map((m) => (
-              <option key={m.id} value={m.id} title={m.description}>
-                {m.label}
-              </option>
-            ))}
+            {mainPlanner && <option value={mainPlanner.id}>Orchestrator</option>}
+            {models
+              .filter((m) => !planners?.some((p) => p.id === m.id))
+              .map((m) => (
+                <option key={m.id} value={m.id} title={m.description}>
+                  {m.label}
+                </option>
+              ))}
           </select>
         </>
       )}
+      {roles &&
+        ['planner', 'executor'].map((role) => {
+          const label = role === 'planner' ? 'Planner' : 'Executor'
+          const choices = catalog.orchestrator[role]
+          const active = choices.find((m) => m.levels.some((v) => v.id === roles[role]))
+          const change = (value, model = fields.model) =>
+            set({ model, orchestrator: { ...roles, [role]: value } })
+          return (
+            <div className="chat-role" key={role}>
+              <label htmlFor={'chat-' + role}>{label}</label>
+              <select
+                id={'chat-' + role}
+                value={active.id}
+                onChange={(e) => {
+                  const next = choices.find((m) => m.id === e.target.value)
+                  change(next.current, role === 'planner' ? next.id : fields.model)
+                }}
+              >
+                {choices.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label={label + ' effort'}
+                id={'chat-' + role + '-effort'}
+                value={roles[role]}
+                onChange={(e) => change(e.target.value)}
+              >
+                {active.levels.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )
+        })}
       {fields && efforts.length > 0 && (
         <>
           <label htmlFor="chat-effort">Reasoning effort</label>

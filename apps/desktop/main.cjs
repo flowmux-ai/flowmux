@@ -1058,7 +1058,7 @@ app.whenReady().then(async () => {
           attachments.restore(child, rows, files)
           // Publish only after the host has identified this exact child.
           // Neither side questions nor permissions enter the parent's history.
-          const { model, effort, speed, access, plan } = q.preferences || {}
+          const { model, effort, speed, access, plan, orchestrator } = q.preferences || {}
           post({
             chat: child,
             branch: {
@@ -1066,7 +1066,7 @@ app.whenReady().then(async () => {
               sessionId: next?.sessionId,
               question: question && { prompt: question.prompt, files },
             },
-            preferences: { model, effort, speed, access, plan },
+            preferences: { model, effort, speed, access, plan, orchestrator },
           })
           return child
         } finally {
@@ -1127,6 +1127,7 @@ app.whenReady().then(async () => {
           ...input,
           model: q.model,
           effort: q.effort,
+          orchestrator: q.orchestrator,
           speed: q.speed,
           access: q.access,
           plan: q.plan === true,
@@ -1152,11 +1153,19 @@ app.whenReady().then(async () => {
         tab.kind.agent === 'cline' &&
         (catalogs.peek('cline', tab.kind.cwd) || (await catalogs.probe('cline', tab.kind.cwd)))
           .clineAcp === true
+      let orchestrator
+      if (tab.kind.agent === 'agy' && q.orchestrator) {
+        const catalog =
+          catalogs.peek('agy', tab.kind.cwd) || (await catalogs.probe('agy', tab.kind.cwd))
+        orchestrator = require('./chat-catalog.cjs').checkedRoles(catalog, q.model, q.orchestrator)
+        if (!tabs.has(q.id)) throw Error('Chat closed')
+      }
       // Continue in a terminal can take the session over while the flags load.
       if (q.resume && settings.sessions[q.resume]?.surface !== q.id)
         throw Error('Resume this conversation from Agent sessions')
       chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
         acpArgs,
+        orchestrator,
         clineAcp,
         model: q.model,
         effort: q.effort,
@@ -1173,6 +1182,7 @@ app.whenReady().then(async () => {
         const text = (v) => (typeof v === 'string' ? v : '')
         turnSettings.set(q.id, {
           model: text(q.model),
+          orchestrator,
           effort: text(q.effort),
           speed: text(q.speed),
           access: text(q.access),

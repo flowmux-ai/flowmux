@@ -202,3 +202,36 @@ test('A queued message steers only a turn with the same access and speed', () =>
     }),
   )
 })
+
+test('Antigravity roles use only advertised models and matching effort variants', () => {
+  const { acpCatalog, checkedRoles } = require('../chat-catalog.cjs')
+  const choices = [
+    ['gemini-4-neon', 'Gemini 4 Neon'],
+    ['gemini-4-carbon', 'Gemini 4 Carbon'],
+    ['gemini-pro-orchestrator', 'Orchestrator (Carbon)'],
+    ['gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'],
+  ].map(([value, name]) => ({ value, name }))
+  const result = {
+    configOptions: [{ id: 'model', category: 'model', options: choices }],
+    models: {
+      availableModels: [
+        'Gemini 4 Neon (High)',
+        'Gemini 4 Neon (Low)',
+        'Gemini 4 Carbon (High)',
+      ].map((name) => ({ name })),
+    },
+  }
+  const catalog = acpCatalog(result, 'agy')
+  const roles = { planner: 'Gemini 4 Carbon (High)', executor: 'Gemini 4 Neon (Low)' }
+  const id = 'gemini-pro-orchestrator'
+  assert.deepEqual(checkedRoles(catalog, id, roles), roles)
+  assert.throws(() => checkedRoles(catalog, id + '-neon', roles))
+  assert.throws(() => checkedRoles(catalog, id, { ...roles, executor: roles.planner }))
+  assert.throws(() => checkedRoles(catalog, id, { ...roles, executor: 'Gemini 4 Neon (Extreme)' }))
+  assert.equal(acpCatalog(result, 'gemini').orchestrator, undefined)
+  assert.equal(acpCatalog({ configOptions: result.configOptions }, 'agy').orchestrator, undefined)
+  assert.deepEqual(
+    require('../chat.cjs').argumentsFor('agy', null, { model: id, orchestrator: roles }),
+    ['--settings', JSON.stringify({ orchestrator: roles }), 'acp'],
+  )
+})
