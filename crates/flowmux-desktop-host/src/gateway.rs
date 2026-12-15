@@ -113,12 +113,10 @@ fn unsupported(verb: &str) -> Option<&'static str> {
         "agent_session_update" | "agent_session_get" | "agent_session_forget" => {
             "The desktop records agent sessions from verified provider hooks only"
         }
-        // The desktop attaches an Agent Host view only from its Agents list,
-        // which validates the destination pane and the previous view's lease.
-        "agent_view_open" => "Open the agent from the desktop's Agents list",
-        "tmux_compat" => {
-            "The desktop has no tmux compatibility. Use Claude Code's in-process teammate mode"
-        }
+        #[cfg(windows)]
+        "agent_view_open" => "Agent Host requires a Unix desktop",
+        #[cfg(windows)]
+        "tmux_compat" => "tmux compatibility requires a Unix desktop",
         _ => return None,
     })
 }
@@ -146,7 +144,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         let verb = packet["verb"].as_str().unwrap_or_default();
         let closing = matches!(verb, "surface_close" | "pane_close");
         // The window may wait on a provider or OpenSSH before it answers.
-        let interactive = closing || matches!(verb, "ssh" | "chat") || verb.starts_with("browser_");
+        let interactive = closing
+            || matches!(verb, "ssh" | "chat" | "agent_view_open")
+            || verb.starts_with("browser_");
         let local = if let Some(reason) = unsupported(verb) {
             Some(json!({"error":{"code":"unimplemented","message":reason}}))
         } else if closing || matches!(verb, "pane_read_screen" | "pane_send_keys") {
@@ -182,6 +182,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 | "pane_resize"
                 | "pane_focus"
                 | "surface_focus"
+                | "tmux_compat"
         ) {
             ensure!(peer > 0, "Missing peer identity");
             #[cfg(windows)]
@@ -264,6 +265,10 @@ impl Host {
 
     pub fn cli_packet(&mut self, peer: u32, q: &Value) -> Result<Value> {
         let verb = q["verb"].as_str().unwrap_or_default();
+        #[cfg(unix)]
+        if verb == "tmux_compat" {
+            return Ok(self.tmux_packet(q));
+        }
         if verb == "agent_explain" {
             return self.explain_agents(peer, q);
         }
@@ -584,11 +589,12 @@ mod tests {
             (anyhow!(Rpc::Unimplemented("Unsupported")), "unimplemented"),
         ];
         for (e, code) in replies {
-            let mut reply = error(&e);
+            let reply = error(&e);
             assert_eq!(reply["error"]["code"], code);
             // The original flowmuxctl rejects a reply whose code it does not know.
             #[cfg(unix)]
             {
+                let mut reply = reply;
                 reply["kind"] = json!("response");
                 reply["id"] = json!(1);
                 serde_json::from_value::<flowmux_ipc::protocol::Envelope>(reply).unwrap();
@@ -636,7 +642,9 @@ mod tests {
         for (id, verb) in [
             "agent_session_update",
             "agent_session_forget",
+            #[cfg(windows)]
             "agent_view_open",
+            #[cfg(windows)]
             "tmux_compat",
         ]
         .into_iter()

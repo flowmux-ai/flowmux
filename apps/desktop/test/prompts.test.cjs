@@ -5,6 +5,96 @@ const { claude, permission } = require('../claude.cjs')
 const { parse } = require('../chat.cjs')
 const { questions } = require('../prompts.cjs')
 const tool = (tool_name, input) => ({ subtype: 'can_use_tool', tool_name, input })
+test('Oversized approvals clip only the preview and keep existing permission restrictions', () => {
+  const { approval } = require('../codex.cjs')
+  const { promptQueue } = require('../prompts.cjs')
+  const big = 'x'.repeat(34000)
+  const input = { file_path: 'big.txt', content: big }
+  const command = { command: big }
+  const changes = { changes: [{ path: 'big.txt', diff: '+' + big }] }
+  const permissions = { network: { hosts: [big] } }
+  const prompts = [
+    permission(tool('Write', input)),
+    approval('item/commandExecution/requestApproval', command),
+    approval('item/fileChange/requestApproval', {}, changes),
+    approval('item/permissions/requestApproval', { permissions }),
+  ]
+  for (const [i, prompt] of prompts.entries()) {
+    const events = [],
+      sent = []
+    const q = promptQueue(
+      'test',
+      (e) => events.push(e),
+      (...args) => sent.push(args),
+    )
+    q.add(i, prompt)
+    const view = events.at(-1).approval
+    assert.ok(view.detail.endsWith('\n… (truncated)'))
+    assert.equal(view.detail.length, 32768 + '\n… (truncated)'.length)
+    assert.ok(view.labels[0].startsWith('Allow'))
+    q.answer(view.key, view.labels[0])
+    assert.deepEqual(sent, [[i, prompt.choices[0][1]]])
+    if (i === 0) assert.equal(sent[0][1].updatedInput, input)
+    if (i === 3) assert.equal(sent[0][1].permissions, permissions)
+    assert.throws(() => q.answer(view.key, view.labels[0]))
+  }
+  for (const prompt of [
+    approval('item/fileChange/requestApproval', {}, changes, true),
+    approval('item/commandExecution/requestApproval', {
+      ...command,
+      availableDecisions: ['decline'],
+    }),
+  ])
+    assert.deepEqual(
+      prompt.choices.map(([label]) => label),
+      ['Deny'],
+    )
+  for (const prompt of [
+    permission({ ...tool('Write', input), blocked_path: '/tmp' }),
+    permission(tool('Bash', { command: big, dangerouslyDisableSandbox: true })),
+    prompts[3],
+  ])
+    assert.equal(prompt.once, undefined)
+  assert.equal(permission(tool('', input)), undefined)
+  assert.equal(permission(tool('Write', [])), undefined)
+})
+
+for (const provider of ['codex', 'claude']) {
+  for (const automatic of [false, true]) {
+    test(
+      `${provider} live fixture allows an oversized file, auto-allow ${automatic}`,
+      { timeout: 10000 },
+      async (t) => {
+        const events = [],
+          done = Promise.withResolvers()
+        const worker = require('../chat.cjs').chat(
+          (e) => {
+            events.push(e)
+            if (e.approval) {
+              assert.equal(automatic, false)
+              assert.ok(e.approval.detail.endsWith('\n… (truncated)'))
+              worker.answer('large', e.approval.key, 'Allow once')
+            }
+            if (['done', 'blocked'].includes(e.status)) done.resolve(e)
+          },
+          require('./chat-fixture.cjs'),
+          () => ({ chat_auto_allow: automatic, chat_auto_allow_agents: ['Codex', 'Claude'] }),
+        )
+        t.after(() => worker.prune(new Set()))
+        worker.start('large', provider, process.cwd(), 'Oversized file')
+        const end = await done.promise
+        assert.equal(end.status, 'done', end.error)
+        assert.equal(events.filter((e) => e.approval).length, automatic ? 0 : 1)
+        assert.equal(
+          events.filter((e) => e.activity?.includes('Automatically allowed once')).length,
+          automatic ? 1 : 0,
+        )
+        assert.equal(events.filter((e) => e.turn).length, 1)
+      },
+    )
+  }
+}
+
 test('Auto-allow excludes plans, expanded access, unknown tools and session-only decisions', () => {
   const { approval } = require('../codex.cjs')
   const command = (params, plan = false) =>
@@ -18,7 +108,6 @@ test('Auto-allow excludes plans, expanded access, unknown tools and session-only
   for (const prompt of [
     command({}, true),
     command({ availableDecisions: ['acceptForSession', 'decline'] }),
-    command({ command: 'x'.repeat(33000) }),
     command({ networkApprovalContext: {} }),
     command({ additionalPermissions: {} }),
     command({ permissions: {} }),
@@ -129,7 +218,6 @@ test('Claude plan, suggestions and questions retain the exact provider payload o
   const plan = permission(tool('ExitPlanMode', { plan: '## Plan' }))
   assert.equal(plan.markdown, true)
   assert.equal(plan.choices[1][1].behavior, 'deny')
-  assert.equal(permission(tool('Write', { content: 'x'.repeat(34000) })), undefined)
   assert.equal(permission(tool('AskUserQuestion', {})), undefined)
   assert.equal(
     questions('codex', [

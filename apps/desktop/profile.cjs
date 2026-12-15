@@ -324,6 +324,20 @@ function profile(dir, test, screen) {
         throw Error('This turn is no longer available.')
       return rows.slice(0, end)
     },
+    rewind(sessionId, checkpoint) {
+      if (!checkpoint) throw Error('A saved turn is required to rewind.')
+      const rows = this.transcript(sessionId, checkpoint)
+      const index = rows.findIndex((m) => m.own && !m.steered && m.checkpoint === checkpoint)
+      if (index < 0) throw Error('This turn is no longer available.')
+      const prompt = rows[index]
+      const before = rows.slice(0, index)
+      const at = before.findLast((m) => m.own && !m.steered)?.checkpoint
+      if (before.length && !at) throw Error('The preceding turn has no saved checkpoint.')
+      const plan = { rows: before, at, draft: prompt.body, files: prompt.files || [] }
+      // A branch copies visible messages, not the original session's backups.
+      if (prompt.fileSession === sessionId && prompt.filesFrom) plan.filesFrom = prompt.filesFrom
+      return plan
+    },
     remember(session, turn, forkRows) {
       const previous = this.sessions[session.sessionId]
       session = { ...previous, ...session }
@@ -341,6 +355,9 @@ function profile(dir, test, screen) {
           exchange.push({
             ...question(turn),
             checkpoint: turn.checkpoint,
+            ...(session.provider === 'claude' && turn.filesFrom
+              ? { fileSession: session.sessionId, filesFrom: turn.filesFrom }
+              : {}),
             ...(turn.receipts?.length ? { receipts: turn.receipts } : {}),
           })
           // Steers belong to the initial checkpoint, even when the provider

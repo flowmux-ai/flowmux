@@ -40,6 +40,44 @@ function harness(options = {}) {
   return { c, posts, next, done, programs, children }
 }
 
+for (const input of ['oversized permission', 'fallback permission', 'empty permission']) {
+  for (const automatic of [false, true]) {
+    test(`ACP live fixture ${input}, auto-allow ${automatic}`, { timeout: 10000 }, async (t) => {
+      const { c, posts, next, done } = harness({
+        chat_auto_allow: automatic,
+        chat_auto_allow_agents: ['Gemini'],
+      })
+      t.after(() => c.prune(new Set()))
+      const end = done('large')
+      const manual = !automatic || input === 'empty permission'
+      const asked = manual && next((m) => m.approval)
+      c.start('large', 'gemini', process.cwd(), input)
+      if (manual) {
+        const { approval } = await asked
+        if (input === 'empty permission') {
+          assert.deepEqual(approval.labels, ['Deny'])
+          c.answer('large', approval.key, 'Deny')
+        } else {
+          assert.deepEqual(approval.labels, ['Allow once', 'Deny'])
+          assert.ok(approval.detail.endsWith('\n… (truncated)'))
+          assert.equal(approval.detail.length, 32768 + '\n… (truncated)'.length)
+          c.answer('large', approval.key, 'Allow once')
+          assert.throws(() => c.answer('large', approval.key, 'Allow once'))
+        }
+      }
+      assert.equal((await end).status, 'done')
+      assert.equal(
+        posts.findLast((m) => m.turn).turn.answer,
+        input === 'empty permission' ? 'Denied' : 'Allowed',
+      )
+      assert.equal(
+        posts.filter((m) => m.activity?.includes('Automatically allowed once')).length,
+        manual ? 0 : 1,
+      )
+    })
+  }
+}
+
 test('ACP chats run, keep one agent process, ask permission, stop and resume', async (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-'))
   const { c, posts, next, done, programs } = harness()

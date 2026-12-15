@@ -6,7 +6,7 @@ const path = require('node:path')
 const os = require('node:os')
 const { profile } = require('../profile.cjs')
 const { parse, parseList, fromEvent, format, label, reservedBy } = require('../accelerators.cjs')
-const { zoomChoices, fontChoices, terminalFont } = require('../display.cjs')
+const { zoomChoices, fontChoices, terminalFont, terminalPixels } = require('../display.cjs')
 test('Font choices keep installed variants in GTK order and preserve a custom selection', () => {
   const installed = [
     'D2Coding',
@@ -32,6 +32,15 @@ test('Font choices keep installed variants in GTK order and preserve a custom se
   assert.deepEqual(fontChoices(installed, curated, 'Handwritten'), [...choices, 'Handwritten'])
   assert.equal(terminalFont('0xProto'), '"0xProto",' + terminalFont(null))
   assert.match(terminalFont('D2Coding'), /Noto Sans KR Variable/)
+  assert.match(terminalFont(null, 'linux'), /^"DejaVu Sans Mono"/)
+  assert.equal(terminalFont('0xProto', 'linux'), terminalFont('0xProto'))
+})
+test('Terminal uses GTK point sizes with the page zoom applied once', () => {
+  assert.equal(terminalPixels(), 16)
+  assert.equal(terminalPixels(10.5, 100), 14)
+  assert.equal(terminalPixels(12, 150) * 1.5, 24)
+  assert.ok(Math.abs(terminalPixels(12, 108) * 1.08 - (13 * 96) / 72) < 1e-6)
+  assert.deepEqual(zoomChoices(), zoomChoices(12))
 })
 test('Zoom matches the GTK reference at 12 pt and keeps a saved zoom after a font change', () => {
   assert.deepEqual(

@@ -42,6 +42,7 @@ pub enum ProcError {
 /// Used by the
 /// daemon's agent-liveness sweep to clear a presence whose agent process
 /// vanished (hard kill / closed terminal) without firing `SessionEnd`.
+#[cfg(unix)]
 pub fn pid_alive(pid: u32) -> bool {
     if pid == 0 || pid > i32::MAX as u32 {
         return false;
@@ -314,8 +315,7 @@ fn match_agent_comm(comm: &str) -> Option<&'static str> {
 
 /// Script interpreters whose argv may identify an agent when the executable
 /// name identifies only the interpreter. Lowercase for comparison.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-const AGENT_SCRIPT_INTERPRETERS: &[&str] = &["node", "bun", "deno", "python", "python3"];
+pub const AGENT_SCRIPT_INTERPRETERS: &[&str] = &["node", "bun", "deno", "python", "python3"];
 
 /// For a known interpreter, identify only its script or module entrypoint.
 /// Arguments to that program cannot establish agent identity. Native launchers can
@@ -331,12 +331,28 @@ fn agent_from_argv(argv: &[String]) -> Option<&'static str> {
     if let Some(name) = match_agent_comm(&interpreter) {
         return Some(name);
     }
-    if !AGENT_SCRIPT_INTERPRETERS.contains(&interpreter.as_str()) {
+    script_agent(&interpreter, argv, false)
+}
+
+/// Windows PTYs verify the process image before querying its arguments.
+/// Only an interpreter's entrypoint can establish identity here, never a
+/// provider name supplied in argv[0] by an unrelated executable.
+pub fn windows_script_agent(argv: &[String]) -> Option<&'static str> {
+    let exe = argv
+        .first()?
+        .rsplit(['/', '\\'])
+        .next()?
+        .to_ascii_lowercase();
+    script_agent(exe.strip_suffix(".exe").unwrap_or(&exe), argv, true)
+}
+
+fn script_agent(interpreter: &str, argv: &[String], windows: bool) -> Option<&'static str> {
+    if !AGENT_SCRIPT_INTERPRETERS.contains(&interpreter) {
         return None;
     }
-    let python = matches!(interpreter.as_str(), "python" | "python3");
+    let python = matches!(interpreter, "python" | "python3");
     let mut args = argv.iter().skip(1).map(String::as_str).peekable();
-    if matches!(interpreter.as_str(), "bun" | "deno") && args.peek() == Some(&"run") {
+    if matches!(interpreter, "bun" | "deno") && args.peek() == Some(&"run") {
         args.next();
     }
     let script = loop {
@@ -403,7 +419,13 @@ fn agent_from_argv(argv: &[String]) -> Option<&'static str> {
             }
         }
     };
-    let stem = std::path::Path::new(script).file_name()?.to_str()?;
+    let filename;
+    let stem = if windows {
+        filename = script.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+        filename.as_str()
+    } else {
+        std::path::Path::new(script).file_name()?.to_str()?
+    };
     let stem = stem
         .strip_suffix(".js")
         .or_else(|| stem.strip_suffix(".mjs"))
@@ -576,6 +598,7 @@ pub struct AgentProcessTree {
     pub screen_fallback: bool,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn is_agent_transport(comm: &str) -> bool {
     matches!(
         comm,

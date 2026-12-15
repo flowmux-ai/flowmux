@@ -45,6 +45,93 @@ module.exports = async (win, paths, post, state, connection) => {
     el.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:r.x+r.width*.65,clientY:r.y+r.height*.55}))
   }`)
   await js("window.addEventListener('error',e=>console.error(e.error?.stack||e.message))")
+  if (process.env.FLOWMUX_TEST_GPU) {
+    await count('.terminal .xterm', 1)
+    const status = require('electron').app.getGPUFeatureStatus()
+    const surface =
+      "document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')?.getContext('webgl2')"
+    const renderer = await js(`(() => {
+      const gl=window.oldContext=${surface}
+      if(!gl) return null
+      const ext=gl.getExtension('WEBGL_debug_renderer_info')
+      return gl.getParameter(ext?.UNMASKED_RENDERER_WEBGL || gl.RENDERER)
+    })()`)
+    console.log(
+      'Terminal GPU',
+      JSON.stringify({ renderer, webgl: status.webgl, compositing: status.gpu_compositing }),
+    )
+    assert.ok(renderer, 'Expected accelerated xterm WebGL2')
+    assert.doesNotMatch(renderer, /swiftshader|llvmpipe|softpipe|software/i)
+    assert.equal(status.gpu_compositing, 'enabled')
+    await click('Add tab')
+    await count('.tab', 2)
+    await wait('window.oldContext.isContextLost()')
+    await wait(surface + '?.isContextLost()===false')
+    console.log('Hardware WebGL2 released the hidden tab and rendered its replacement')
+    return
+  }
+  if (process.env.FLOWMUX_TEST_IME) {
+    // scripts/test-terminal-ime-gui.py drives a private X11 display and IBus.
+    await count('.terminal .xterm', 1)
+    win.show()
+    win.focus()
+    if (process.env.FLOWMUX_TEST_READER) {
+      await wait("!!document.querySelector('.xterm-accessibility [role=listitem]')")
+      assert.equal(require('electron').app.isAccessibilitySupportEnabled(), true)
+      console.log('Terminal accessibility enabled and rows visible to screen readers')
+    }
+    const done = require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'ime.done')
+    for (let i = 0; i < 400; i++) {
+      if (require('node:fs').existsSync(done)) return
+      await delay(100)
+    }
+    throw Error('Timed out waiting for the isolated input driver')
+  }
+  if (process.env.FLOWMUX_TEST_CWD) {
+    await count('.terminal .xterm', 1)
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const cwd = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, '# ? % %23 작업')
+    fs.mkdirSync(cwd)
+    const foreign = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'foreign')
+    fs.mkdirSync(foreign)
+    const id = Object.keys(state().pids)[0]
+    const current = () => state().spaces[0].root.content.surfaces.find((t) => t.id === id).kind.cwd
+    const starting = current()
+    const until = async (check) => {
+      for (let i = 0; i < 100; i++) {
+        if (check()) return
+        await delay(50)
+      }
+      throw Error('OSC directory did not reach host: ' + JSON.stringify(state()))
+    }
+    const osc = (host, dir) =>
+      post({
+        id,
+        bytes: Buffer.from(
+          '\x1b]7;file://' + host + dir.split('/').map(encodeURIComponent).join('/') + '\x07',
+        ),
+        fixture: 'rows',
+      })
+    await delay(500)
+    osc(require('node:os').hostname(), cwd)
+    await until(() => current() === cwd)
+    await wait('document.querySelector(".tab.is-active").innerText.includes("작업")')
+    osc('foreign.invalid', foreign)
+    await delay(150)
+    assert.notEqual(current(), foreign)
+    osc('', starting)
+    await until(() => current() === starting)
+    await js(
+      'window.flowmux.send(' +
+        JSON.stringify({ op: 'input', id, data: "cd '" + cwd.replaceAll("'", "'\\''") + "'\r" }) +
+        ')',
+    )
+    await until(() => current() === cwd)
+    await wait('document.querySelector(".tab.is-active").innerText.includes("작업")')
+    console.log('Local hostname, foreign hostname rejection and Bash special-character cwd passed')
+    return
+  }
   if (process.env.FLOWMUX_TEST_IMPORT === 'large') {
     const started = Date.now()
     await count('.workspace', Number(process.env.FLOWMUX_TEST_LARGE_SPACES))
@@ -53,7 +140,11 @@ module.exports = async (win, paths, post, state, connection) => {
     )
     await wait("document.querySelector('.transcript')?.innerText.includes('answer 399')")
     console.log('Opened the large import and a chat transcript in', Date.now() - started, 'ms')
-    return
+    // Exercise the real renderer's normal quit and bounded scrollback export.
+    post({ confirmQuit: true })
+    await wait("document.querySelector('dialog h2')?.textContent==='Close all tabs?'")
+    await wait("document.querySelector('dialog .danger')?.innerText==='Close all'")
+    return { quit: () => js("document.querySelector('dialog .danger').click()") }
   }
   if (process.env.FLOWMUX_TEST_IMPORT) {
     const reopen = process.env.FLOWMUX_TEST_IMPORT === 'reopen'
@@ -413,6 +504,88 @@ module.exports = async (win, paths, post, state, connection) => {
     return require('./sessions-ui.cjs')({ js, wait, click, count, capture, state, wc })
   if (process.env.FLOWMUX_TEST_FILES)
     return require('./file-menu.cjs')({ js, wait, click, count, context, capture })
+  if (process.env.FLOWMUX_TEST_REWIND || process.env.FLOWMUX_TEST_CLINE)
+    return require('./provider-ui.cjs')({ js, wait, click, count, capture })
+  if (process.env.FLOWMUX_TEST_LIMITS) {
+    await click('Add chat')
+    await wait("document.querySelectorAll('dialog #chat-effort option').length===3")
+    await js(
+      "{const s=document.querySelector('dialog #chat-effort');s.value='high';s.dispatchEvent(new Event('change',{bubbles:true}))}",
+    )
+    await wait("document.querySelector('dialog button.ok')?.disabled===false")
+    await js("document.querySelector('dialog button.ok').click()")
+    await count('.compose textarea', 1)
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Reach limit')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await wait(
+      "[...document.querySelectorAll('button')].some(b=>b.innerText==='Send'&&!b.disabled)",
+    )
+    await js("[...document.querySelectorAll('button')].find(b=>b.innerText==='Send').click()")
+    await wait("document.querySelector('.chat-limit')?.innerText.includes('limit is reached')")
+    const schedule =
+      "[...document.querySelectorAll('.chat-recovery button')].find(b=>b.innerText.startsWith('Continue at '))"
+    await wait('!!' + schedule)
+    await js(schedule + '.click()')
+    const cancel =
+      "[...document.querySelectorAll('.chat-recovery button')].find(b=>b.innerText==='Cancel scheduled continuation')"
+    await wait('!!' + cancel)
+    await js(cancel + '.click()')
+    await wait('!!' + schedule)
+    await js(schedule + '.click()')
+    await wait("document.querySelector('.transcript')?.innerText.includes('Resumed after reset')")
+    await count('.question', 2)
+    await count('.chat-limit', 0)
+    console.log('Codex quota warning, cancellation and one scheduled continuation passed')
+    await wait("document.querySelector('.chat-time')?.innerText.startsWith('Took')")
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Rewind example')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await click('Send')
+    const rewind = '[aria-label="Rewind to this message"]'
+    await count(rewind, 2)
+    const history = () =>
+      JSON.parse(
+        require('node:fs').readFileSync(
+          require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'),
+          'utf8',
+        ),
+      )
+    const original = history()['test-session']
+    assert.equal(original.at(-1).body, 'Second response')
+    await js(`document.querySelectorAll('${rewind}')[1].click()`)
+    await count('dialog', 1)
+    await js("document.querySelector('dialog .danger').click()")
+    await wait("document.querySelector('.compose textarea')?.value==='Rewind example'")
+    await count('.question', 1)
+    await count('.reply', 1)
+    assert.deepEqual(history()['test-session'], original)
+    assert.equal(history()['cccccccc-aaaa-4444-8888-dddddddddddd'].length, 2)
+    console.log(
+      'Rewind restored the prompt and prior turn without changing or resubmitting the original',
+    )
+    await js(`document.querySelector('${rewind}').click()`)
+    await wait("document.body.innerText.includes('Save or clear your draft')")
+    await count('dialog', 0)
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await js(`document.querySelector('${rewind}').click()`)
+    await count('dialog', 1)
+    await js("document.querySelector('dialog .danger').click()")
+    await wait(
+      "document.querySelector('.compose textarea')?.value==='Continue from where you stopped.'",
+    )
+    await count('.question', 0)
+    assert.deepEqual(history()['test-session'], original)
+    return
+  }
   if (process.env.FLOWMUX_TEST_ACP)
     return require('./acp-ui.cjs')({ js, wait, click, count, capture, connection })
   if (process.env.FLOWMUX_TEST_WORK)
@@ -429,7 +602,17 @@ module.exports = async (win, paths, post, state, connection) => {
   if (process.env.FLOWMUX_TEST_UNLOAD)
     return require('./unload-ui.cjs')({ win, state, connection, js, wait, count, capture })
   if (process.env.FLOWMUX_TEST_BROWSER) {
-    await require('./browser-ui.cjs')({ win, state, connection, js, count, capture, context })
+    await require('./browser-ui.cjs')({
+      win,
+      state,
+      connection,
+      js,
+      count,
+      capture,
+      context,
+      wait,
+      click,
+    })
     if (process.env.FLOWMUX_CAPTURE)
       require('node:fs').writeFileSync(
         require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'browser-scenes.json'),
@@ -469,6 +652,24 @@ module.exports = async (win, paths, post, state, connection) => {
       )
     return
   }
+  await count('.workspace.active .ws-path', 1)
+  assert.deepEqual(
+    await js(`['aside','.workspace.active'].map((sel, i) => {
+      const rect=document.querySelector(sel).getBoundingClientRect()
+      return Math.round(i ? rect.height : rect.width)
+    })`),
+    [260, 64],
+    'GTK sidebar and ungrouped workspace row',
+  )
+  assert.deepEqual(
+    await js(`(() => {
+      const screen = document.querySelector('.screen').getBoundingClientRect()
+      const term = document.querySelector('.screen .xterm').getBoundingClientRect()
+      return [term.left - screen.left, screen.right - term.right].map(Math.round)
+    })()`),
+    [6, 40],
+    'Terminal gutters and minimap width must be applied once',
+  )
   await capture('startup')
   await require('./windows.cjs')(win, paths, post, capture, true)
   await require('./design.cjs')({ js, post, click, count, capture, wait, context })

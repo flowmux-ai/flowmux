@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const { codex, approval } = require('../codex.cjs')
 const { chat } = require('../chat.cjs')
 const method = 'item/commandExecution/requestApproval'
-test('Codex approvals restrict plan, incomplete, oversized and provider-restricted requests', () => {
+test('Codex approvals restrict plan, incomplete and provider-restricted requests', () => {
   const labels = (...args) => approval(...args).choices.map((c) => c[0])
   const command = 'git status'
   assert.deepEqual(labels(method, { command, availableDecisions: ['accept', 'decline'] }), [
@@ -13,7 +13,6 @@ test('Codex approvals restrict plan, incomplete, oversized and provider-restrict
   ])
   assert.deepEqual(labels(method, { command, availableDecisions: ['decline'] }), ['Deny'])
   assert.deepEqual(labels(method, { command }, null, true), ['Deny'])
-  assert.deepEqual(labels(method, { command: 'x'.repeat(32769) }), ['Deny'])
   assert.deepEqual(labels(method, {}), ['Deny'])
   assert.deepEqual(labels('item/fileChange/requestApproval', {}), ['Deny'])
   const permissions = { network: { enabled: true } }

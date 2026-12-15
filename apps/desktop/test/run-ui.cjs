@@ -4,7 +4,34 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-test-')))
+if (process.env.FLOWMUX_TEST_ORCHESTRATOR) {
+  process.env.HOME = profile
+  process.env.USERPROFILE = profile
+  const dir = path.join(profile, '.gemini', 'antigravity-cli')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'settings.json'),
+    JSON.stringify({ model: 'Orchestrator (Neon)' }),
+  )
+}
+if (process.env.FLOWMUX_TEST_SITE_TOOLS) {
+  // Linux's profile discovery honors HOME and XDG_CONFIG_HOME. Keep both
+  // under the disposable profile. Never enumerate a user's real profiles.
+  if (process.platform !== 'linux')
+    throw Error('This fixture requires Linux home directory overrides')
+  process.env.HOME = profile
+  process.env.XDG_CONFIG_HOME = path.join(profile, '.config')
+  const dir = path.join(profile, '.mozilla', 'firefox', 'fixture.default')
+  fs.mkdirSync(dir, { recursive: true })
+  const db = new (require('node:sqlite').DatabaseSync)(path.join(dir, 'cookies.sqlite'))
+  db.exec(
+    "CREATE TABLE moz_cookies(host TEXT,name TEXT,value TEXT,path TEXT,expiry INTEGER,isSecure INTEGER,isHttpOnly INTEGER,sameSite INTEGER,originAttributes TEXT); INSERT INTO moz_cookies VALUES('127.0.0.1','sid','session-example','/',0,0,1,2,'')",
+  )
+  db.close()
+}
 if (process.env.FLOWMUX_TEST_SESSIONS) {
+  // The user's agent wrappers may probe --help before invoking the real CLI.
+  process.env.XDG_DATA_HOME = path.join(profile, 'data')
   // Exercise the real PTY launch without any provider installation or credentials.
   const win = process.platform === 'win32'
   const bin = path.join(profile, 'fixture-bin')

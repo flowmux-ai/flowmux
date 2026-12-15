@@ -225,3 +225,88 @@ fn new_tab_runs_a_requested_shell_and_never_replaces_a_remote_login() {
     assert!(refused.to_string().contains("remote login shell"));
     assert_eq!(host.sessions.len(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn osc_directory_accepts_the_local_hostname_but_never_a_foreign_host() {
+    let (mut host, _events) = test_host();
+    let root = tempfile::tempdir().unwrap();
+    let child = root.path().join("# ? % 작업");
+    std::fs::create_dir(&child).unwrap();
+    let first = host
+        .open(
+            OpenSpec {
+                cwd: Some(root.path().into()),
+                shell: Some("/bin/sh".into()),
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let hostname = std::process::Command::new("hostname").output().unwrap();
+    assert!(hostname.status.success());
+    let hostname = String::from_utf8(hostname.stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(local_osc_host(&hostname));
+    for name in ["", "localhost", &hostname] {
+        host.command(Command::Directory {
+            id: first.id,
+            cwd: child.clone(),
+            remote_only: false,
+            host: Some(name.into()),
+        })
+        .unwrap();
+        assert_eq!(host.state.spaces[0].tab_cwd(first.pane), child);
+        host.state.directory(first.id, root.path().into()).unwrap();
+    }
+    for (name, remote_only) in [("remote.invalid", false), (&*hostname, true)] {
+        host.command(Command::Directory {
+            id: first.id,
+            cwd: child.clone(),
+            remote_only,
+            host: Some(name.into()),
+        })
+        .unwrap();
+        assert_eq!(host.state.spaces[0].tab_cwd(first.pane), root.path());
+    }
+    host.state
+        .ssh
+        .insert(first.id, ssh::Connection::Alias("remote.invalid".into()));
+    host.command(Command::Directory {
+        id: first.id,
+        cwd: child.clone(),
+        remote_only: false,
+        host: Some(hostname),
+    })
+    .unwrap();
+    assert_eq!(host.state.spaces[0].tab_cwd(first.pane), root.path());
+    assert!(
+        matches!(&host.state.ssh[&first.id], ssh::Connection::Options { cwd: Some(cwd), .. } if cwd == child.to_str().unwrap())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bash_prompt_encodes_url_delimiters_and_utf8_without_external_tools() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join("# ? % %23 작업");
+    std::fs::create_dir(&cwd).unwrap();
+    let output = std::process::Command::new("/bin/bash")
+        .args(["--noprofile", "--norc", "-c", unix::BASH_PROMPT])
+        .env("PATH", "/missing-flowmux-test-path")
+        .current_dir(&cwd)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let encoded = format!(
+        "{}/%23%20%3F%20%25%20%2523%20%EC%9E%91%EC%97%85",
+        root.path().display()
+    );
+    assert_eq!(
+        output.stdout,
+        format!("\x1b]7;file://{encoded}\x07\x1b]133;A\x07").as_bytes()
+    );
+}

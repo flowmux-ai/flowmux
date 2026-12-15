@@ -112,10 +112,13 @@ for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claud
     const original = fs.readFileSync(path.join(root, 'source'), 'utf8')
     assert.notEqual(original, id)
     env.FLOWMUX_TEST_SAVED_SURFACE = id
-    fs.writeFileSync(
-      path.join(profile, 'history.json'),
-      JSON.stringify({ [original]: 'PreviousShellHistory', [id]: 'PreviousAgentHistory' }),
-    )
+    // Each startup consumes the previous clean exit's scrollback once.
+    const saveHistory = () =>
+      fs.writeFileSync(
+        path.join(profile, 'history.json'),
+        JSON.stringify({ [original]: 'PreviousShellHistory', [id]: 'PreviousAgentHistory' }),
+      )
+    saveHistory()
     launch('restore')
     assert(!fs.existsSync(saved))
     history(profile, root, agent)
@@ -127,6 +130,7 @@ for (const agent of restore ? ['codex', 'claude', 'opencode'] : ['codex', 'claud
       path.join(profile, 'options.json'),
       JSON.stringify({ auto_resume_agent_sessions: false }),
     )
+    saveHistory()
     launch('disabled')
     assert(!fs.existsSync(saved))
     console.log(

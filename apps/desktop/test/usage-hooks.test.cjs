@@ -158,30 +158,24 @@ test('setup updates only the selected provider in an isolated home and leaves a 
   }
   await assert.rejects(tool.setupHooks('unknown'))
 })
-test(
-  'setup reaches every GTK hook provider, skips missing ones and keeps only changed backups',
-  {
-    skip: process.platform === 'win32' && 'Windows offers Claude Code and Codex only',
-  },
-  async (t) => {
-    const home = dir(t)
-    // Isolate every provider path the CLI resolves from the environment.
-    const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), PATH: '' }
-    const tool = manager(home, env)
-    const rows = (await tool.scan())[0].rows
-    assert.equal(rows.find((r) => r.agent === 'Cline').hooks, path.join(home, '.cline', 'hooks'))
-    const gemini = path.join(home, '.gemini', 'settings.json')
-    fs.mkdirSync(path.dirname(gemini))
-    fs.writeFileSync(gemini, JSON.stringify({ theme: 'user' }))
-    const first = await tool.setupHooks('Gemini CLI')
-    assert.equal(first.skipped, false)
-    assert.equal(JSON.parse(fs.readFileSync(first.backups[0], 'utf8')).theme, 'user')
-    assert.ok(JSON.parse(fs.readFileSync(gemini, 'utf8')).hooks.AfterAgent.length)
-    assert.deepEqual((await tool.setupHooks('Gemini CLI')).backups, [])
-    fs.mkdirSync(path.join(env.XDG_CONFIG_HOME, 'opencode'), { recursive: true })
-    await tool.setupHooks('OpenCode')
-    assert.ok(fs.existsSync(rows.find((r) => r.agent === 'OpenCode').hooks))
-    assert.deepEqual(await tool.setupHooks('Cline'), { backups: [], skipped: true })
-    assert.ok(!fs.existsSync(path.join(home, '.cline')))
-  },
-)
+test('setup reaches every GTK hook provider, skips missing ones and keeps only changed backups', async (t) => {
+  const home = dir(t)
+  // Isolate every provider path the CLI resolves from the environment.
+  const env = { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), PATH: '' }
+  const tool = manager(home, env)
+  const rows = (await tool.scan())[0].rows
+  assert.equal(rows.find((r) => r.agent === 'Cline').hooks, path.join(home, '.cline', 'hooks'))
+  const gemini = path.join(home, '.gemini', 'settings.json')
+  fs.mkdirSync(path.dirname(gemini))
+  fs.writeFileSync(gemini, JSON.stringify({ theme: 'user' }))
+  const first = await tool.setupHooks('Gemini CLI')
+  assert.equal(first.skipped, false)
+  assert.equal(JSON.parse(fs.readFileSync(first.backups[0], 'utf8')).theme, 'user')
+  assert.ok(JSON.parse(fs.readFileSync(gemini, 'utf8')).hooks.AfterAgent.length)
+  assert.deepEqual((await tool.setupHooks('Gemini CLI')).backups, [])
+  fs.mkdirSync(path.join(env.XDG_CONFIG_HOME, 'opencode'), { recursive: true })
+  await tool.setupHooks('OpenCode')
+  assert.ok(fs.existsSync(rows.find((r) => r.agent === 'OpenCode').hooks))
+  assert.deepEqual(await tool.setupHooks('Cline'), { backups: [], skipped: true })
+  assert.ok(!fs.existsSync(path.join(home, '.cline')))
+})

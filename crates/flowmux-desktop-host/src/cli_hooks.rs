@@ -15,6 +15,12 @@ struct Input {
         alias = "sessionId"
     )]
     session_id: String,
+    #[serde(rename = "taskId")]
+    task_id: Option<String>,
+    #[serde(rename = "sessionContext")]
+    cline_context: Option<ClineContext>,
+    #[serde(alias = "fullyIdle")]
+    fully_idle: Option<bool>,
     #[serde(alias = "turn-id")]
     turn_id: Option<String>,
     agent_id: Option<String>,
@@ -30,6 +36,45 @@ struct Input {
     cwd: Option<PathBuf>,
 }
 
+#[derive(Deserialize)]
+struct ClineContext {
+    #[serde(rename = "rootSessionId")]
+    root: Option<String>,
+}
+
+impl Input {
+    // A Cline task ID (conv_…) cannot be resumed with --id. Child agents
+    // inherit the terminal's environment but must not take over the binding.
+    fn cline_root(&mut self) -> bool {
+        if self
+            .parent_agent_id
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+        {
+            return false;
+        }
+        if let Some(root) = self
+            .cline_context
+            .as_ref()
+            .and_then(|c| c.root.as_deref())
+            .filter(|s| !s.is_empty())
+        {
+            let task = self.task_id.as_deref().unwrap_or(&self.session_id);
+            if self.agent_id.is_none()
+                && !task.is_empty()
+                && task != root
+                && !task.starts_with("conv_")
+            {
+                return false;
+            }
+            self.session_id = root.to_owned();
+        } else if self.session_id.is_empty() {
+            self.session_id = self.task_id.take().unwrap_or_default();
+        }
+        !self.session_id.is_empty() && !self.session_id.starts_with("conv_")
+    }
+}
+
 /// The lifecycle or ping packet, then the native CLI's notification for it.
 pub struct Requests {
     pub hook: Value,
@@ -39,6 +84,7 @@ pub struct Requests {
 pub fn request(
     agent: &str,
     action: &str,
+    payload: Option<&str>,
     surface: String,
     pane: Option<String>,
 ) -> Result<Requests> {
@@ -54,7 +100,17 @@ pub fn request(
             .as_nanos()
             .to_string(),
     };
-    let input: Input = serde_json::from_reader(std::io::stdin().lock())?;
+    let mut input: Input = match (agent, payload) {
+        ("opencode", Some(raw)) => serde_json::from_str(raw)?,
+        (_, None) => serde_json::from_reader(std::io::stdin().lock())?,
+        _ => anyhow::bail!("Unexpected hook payload"),
+    };
+    if agent == "cline" && !input.cline_root() {
+        return Ok(Requests {
+            hook: json!({"verb":"ping"}),
+            notify: None,
+        });
+    }
     let notify = notice(agent, action, &input).map(|(title, body, level)| {
         json!({"verb":"notify","pane":pane,"surface":surface,"title":title,"body":body,"level":level})
     });
@@ -89,6 +145,9 @@ fn notice(agent: &str, action: &str, h: &Input) -> Option<(String, String, &'sta
         "claude" => "Claude",
         "codex" => "Codex",
         "opencode" => "OpenCode",
+        "cline" => "Cline",
+        "gemini" => "Gemini",
+        "antigravity" => "Antigravity",
         _ => agent,
     };
     let input = |body: Option<String>| {
@@ -170,6 +229,7 @@ fn transition(agent: &str, action: &str, h: &Input) -> Result<Option<Value>> {
         // A reused Codex child omits SubagentStart; its prompt is the start.
         "prompt-submit" | "turn-start" if h.turn_id.is_some() => "codex_subagent_started",
         "prompt-submit" | "turn-start" => "progress_observed",
+        "stop" if agent == "antigravity" && h.fully_idle == Some(false) => "progress_observed",
         "stop" if child => "codex_subagent_stopped",
         "stop" if codex => "codex_turn_stopped",
         "stop" => "turn_stop_requested",
@@ -239,6 +299,38 @@ fn transition(agent: &str, action: &str, h: &Input) -> Result<Option<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn other_provider_hooks_preserve_resume_identity() {
+        let mut root: Input = serde_json::from_value(
+            json!({"taskId":"conv_123","sessionContext":{"rootSessionId":"1700000000000_ab"}}),
+        )
+        .unwrap();
+        assert!(root.cline_root());
+        assert_eq!(root.session_id, "1700000000000_ab");
+        root.parent_agent_id = Some("parent".into());
+        assert!(!root.cline_root());
+        let active = Input {
+            fully_idle: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            transition("antigravity", "stop", &active).unwrap().unwrap()["event"],
+            "progress_observed"
+        );
+        let op = request(
+            "opencode",
+            "running",
+            Some(r#"{"sessionID":"ses_real","prompt":"ignored"}"#),
+            "surface".into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(op.hook["session_id"], "ses_real");
+        assert!(op.hook.get("prompt").is_none());
+        for agent in ["gemini", "opencode", "antigravity", "cline"] {
+            assert!(Cli::try_parse_from(["flowmuxctl", "hooks", agent, "session-start"]).is_ok());
+        }
+    }
     #[test]
     fn hook_omits_tool_responses_and_distinguishes_subagents() {
         let h:Input=serde_json::from_value(json!({"thread-id":"test","agent_id":"worker","turn_id":"t","tool_response":"not forwarded"})).unwrap();

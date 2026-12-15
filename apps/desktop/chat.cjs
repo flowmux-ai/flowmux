@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Prompts use stdin. Only an explicit submission starts a provider.
+// Only an explicit submission starts a provider; Cline requires a literal argv prompt.
 const { spawn, execFile } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -8,9 +8,10 @@ const { compatible } = require('./steer.cjs')
 const { appendReceipt } = require('./receipts.cjs')
 const { createInterface } = require('node:readline')
 const acpChat = require('./acp.cjs')
+const clineChat = require('./cline.cjs')
 // Agents that keep one process for the whole conversation.
 const persistent = (provider) => provider === 'codex' || Object.hasOwn(acpChat.names, provider)
-const providers = ['codex', 'claude', ...Object.keys(acpChat.names)]
+const providers = ['codex', 'claude', 'cline', ...Object.keys(acpChat.names)]
 function claudeUsage(data, cost) {
   const count = (k) => (Number.isSafeInteger(data?.[k]) && data[k] >= 0 ? data[k] : 0)
   const input_tokens =
@@ -57,9 +58,19 @@ function checkAccess(provider, access) {
 function argumentsFor(
   provider,
   resume,
-  { model, effort, speed, plan, access, forkFrom, forkAt, acpArgs } = {},
+  { model, effort, speed, plan, access, forkFrom, forkAt, acpArgs, clineAcp } = {},
 ) {
   if (resume && !/^[a-zA-Z0-9_][\w-]{0,127}$/.test(resume)) throw Error('Invalid session')
+  if (provider === 'cline') {
+    if (resume && !clineChat.validSession(resume)) throw Error('Invalid Cline session')
+    if (model || effort || speed || plan || access || forkFrom || forkAt)
+      throw Error(
+        'Cline chat uses the CLI settings; model, access, plan and forks are unavailable.',
+      )
+    if (clineAcp) return ['--acp']
+    // Upstream Cline enables unattended tool execution for positional prompts.
+    return ['--json', '--auto-approve', 'false', ...(resume ? ['--id', resume] : [])]
+  }
   // A Codex service tier, sent with each turn.
   if (speed != null && (provider !== 'codex' || !/^[\w-]{1,32}$/.test(speed)))
     throw Error('Invalid speed')
@@ -98,6 +109,7 @@ function argumentsFor(
       'stream-json',
       '--verbose',
       '--include-partial-messages',
+      '--replay-user-messages',
       ...flags,
       ...(resume && !forkFrom ? ['--resume', resume] : []),
     ]
@@ -126,6 +138,7 @@ function chatEnv(provider, env = process.env) {
   const out = { ...env, FLOWMUX_CHAT_SESSION: '1' }
   for (const key of inherited) delete out[key]
   // A headless ACP pipe cannot complete a browser sign-in, as in GTK.
+  if (provider === 'claude') out.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = 'true'
   if (provider === 'gemini') out.NO_BROWSER = 'true'
   return out
 }
@@ -152,7 +165,11 @@ function killChild(child, shell) {
 function chat(post, spawnChild = spawn, readOptions = () => ({})) {
   const sessions = new Map()
   const shims = new WeakSet()
-  const kill = (child) => killChild(child, shims.has(child))
+  const groups = new WeakSet()
+  const kill = (child) => {
+    if (!groups.has(child)) return killChild(child, shims.has(child))
+    clineChat.killTree(child)
+  }
   // A detached session whose process is still exiting, as GTK pauses its queue.
   const ending = new Map()
   // `lost` marks a connection that ended without the user ending it; the tab
@@ -165,6 +182,12 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     rpc?.dispose()
     session.turn?.pending?.('unknown')
     session.turn = null
+    if (session.approvalDir && child.exitCode == null && child.signalCode == null) {
+      ending.set(id, session)
+      child.once('close', () => {
+        if (ending.get(id) === session) ending.delete(id)
+      })
+    }
     shutdown(child, force)
     if (lost) post({ chat: id, disconnected: true })
   }
@@ -185,8 +208,8 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     session.turn = null
     const update = (data) => post({ chat: id, ...data })
     const dead = !child.stdin.writable || child.exitCode != null
-    if (reason || !persistent(provider) || dead)
-      close(id, !!reason, (!!reason && !turn.stopped) || (persistent(provider) && dead))
+    if (reason || !session.persistent || dead)
+      close(id, !!reason, (!!reason && !turn.stopped) || (session.persistent && dead))
     if (turn.stopped) {
       update({ name: provider, status: 'idle', activity: 'Stopped' })
       return
@@ -213,6 +236,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
           answer: turn.transcript.join('\n\n'),
           ...(turn.steers.length ? { steers: turn.steers, parts: turn.transcript } : {}),
           ...(turn.checkpoint ? { checkpoint: turn.checkpoint } : {}),
+          ...(turn.filesFrom ? { filesFrom: turn.filesFrom } : {}),
           ...(turn.pulls?.size ? { pulls: [...turn.pulls] } : {}),
         },
       })
@@ -221,23 +245,46 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     update({ name: provider, status: error ? 'blocked' : 'done', error: error || null })
   }
   function connect(id, provider, cwd, args, plan, access) {
-    const bin = program(acpChat.programs[provider] || provider)
+    let bin = program(acpChat.programs[provider] || provider)
+    if (provider === 'cline') bin = clineChat.directProgram(bin, program('node'))
     // Arguments are validated to [\w./:-], so cmd.exe has nothing to expand in them.
-    const child = spawnChild(bin.shell ? `"${bin.file}"` : bin.file, args, {
+    const options = {
       cwd,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: chatEnv(provider),
       ...(bin.shell ? { shell: true } : {}),
-    })
+    }
+    const clineAcp = provider === 'cline' && args[0] === '--acp'
+    const launched =
+      provider === 'cline' && !clineAcp && clineChat.launch(spawnChild, bin, args, options)
+    const child = launched
+      ? launched.child
+      : spawnChild(
+          bin.shell ? `"${bin.file}"` : bin.file,
+          clineAcp ? [...bin.prefix, ...args] : args,
+          options,
+        )
     if (bin.shell) shims.add(child)
-    const session = { id, provider, cwd, plan, access, child, turn: null, total: 0 }
+    if (launched) groups.add(child)
+    const session = {
+      id,
+      provider,
+      cwd,
+      plan,
+      access,
+      child,
+      persistent: clineAcp || persistent(provider),
+      approvalDir: launched?.dir,
+      turn: null,
+      total: 0,
+    }
     if (provider === 'codex')
       session.rpc = require('./codex.cjs').codex(child, (prompt) => {
         if (sessions.get(id) !== session || session.turn) return
         return begin(session, prompt, { plan, access }, true)
       })
-    else if (persistent(provider)) session.rpc = acpChat.acp(child, provider)
+    else if (session.persistent) session.rpc = acpChat.acp(child, provider)
     sessions.set(id, session)
     // Only the current transport may report results. An old process can exit
     // after a replacement has already been started for the same tab.
@@ -269,7 +316,8 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         fail(e.message)
       }
     })
-    child.on('close', () => {
+    child.on('close', (code, signal) => {
+      if (session.approvalDir) return session.rpc?.exited(code, signal, session.turn?.error)
       if (session.turn?.finished) complete(session)
       else fail(session.turn?.error || provider + ' connection closed')
     })
@@ -289,13 +337,23 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     )
       throw Error('Invalid chat turn')
     const args = argumentsFor(provider, resume, settings)
+    if (provider === 'cline') {
+      if (
+        prompt.includes('\0') ||
+        settings.files?.length ||
+        settings.images?.length ||
+        settings.imageIds?.length
+      )
+        throw Error('Cline chat accepts text without image attachments or NUL characters.')
+      if (!settings.clineAcp) args.push('--', prompt)
+    }
     const plan = !!settings.plan
     const access = checkAccess(provider, settings.access)
     // A fork, a new conversation and a change of sandbox must never inherit
     // a previous thread's permissions. Codex itself retains session grants.
     if (
       session &&
-      (!persistent(provider) ||
+      (!session.persistent ||
         session.provider !== provider ||
         session.cwd !== cwd ||
         session.plan !== plan ||
@@ -313,7 +371,16 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     session.thread = resume
     const { context, emit, finish } = begin(session, prompt, settings)
     try {
-      if (persistent(provider)) session.rpc.start(context, emit, finish)
+      if (session.persistent) session.rpc.start(context, emit, finish)
+      else if (provider === 'cline')
+        session.rpc = clineChat.cline(
+          session.child,
+          session.approvalDir,
+          context,
+          emit,
+          finish,
+          kill,
+        )
       else session.rpc = require('./claude.cjs').claude(session.child, context, emit, finish, parse)
     } catch (e) {
       finish(e.message)
@@ -353,6 +420,11 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
           if (turn.pulls.size >= 20) break
           turn.pulls.add(url)
         }
+        return
+      }
+      if (msg.filesFrom) {
+        // A steer may be echoed after the original prompt.
+        if (provider === 'claude') turn.filesFrom ??= msg.filesFrom
         return
       }
       if (msg.checkpoint) {
@@ -396,7 +468,13 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         return false
       const options = readOptions()
       const agent =
-        provider === 'codex' ? 'Codex' : provider === 'claude' ? 'Claude' : acpChat.names[provider]
+        provider === 'codex'
+          ? 'Codex'
+          : provider === 'claude'
+            ? 'Claude'
+            : provider === 'cline'
+              ? 'Cline'
+              : acpChat.names[provider]
       return (
         agent !== null &&
         options.chat_auto_allow === true &&

@@ -13,6 +13,10 @@ test('Codex config.toml settings that disable user hooks are recognized', () => 
     '[features]\r\ncodex_hooks = false # off',
     'features.hooks = false',
     'features = { codex_hooks = false }',
+    '["features"] # disabled by user\n"hooks" = false',
+    "['features']\n'codex_hooks' = false",
+    '"allow_managed_hooks_only" = true',
+    'features . "hooks" = false',
   ])
     assert.ok(codexHooksDisabled(toml), toml)
   for (const toml of [

@@ -157,8 +157,7 @@ function manager(home, env = {}) {
   }
   // Targets of `flowmuxctl hooks setup`, with the provider homes hook_install.rs
   // uses. `files` are user settings backed up before setup; `shown` is the
-  // hook location named in Options. Windows writes only the Claude and Codex
-  // JSON tables in hook-setup.cjs.
+  // hook location named in Options. Windows uses matcher tables or provider plugins.
   function hookTargets() {
     const codex = env.CODEX_HOME || path.join(home, '.codex')
     const cline =
@@ -183,12 +182,10 @@ function manager(home, env = {}) {
       ['Cline', 'cline', cline, []],
     ]
     return new Map(
-      all
-        .slice(0, process.platform === 'win32' ? 2 : all.length)
-        .map(([agent, slug, dir, files, shown = files[0] || '']) => [
-          agent,
-          { slug, dir, files, shown: path.join(dir, shown) },
-        ]),
+      all.map(([agent, slug, dir, files, shown = files[0] || '']) => [
+        agent,
+        { slug, dir, files, shown: path.join(dir, shown) },
+      ]),
     )
   }
   async function setupHooks(agent) {
@@ -199,6 +196,8 @@ function manager(home, env = {}) {
       const { slug, dir, files } = hook
       if (!path.isAbsolute(dir)) throw Error('Expected an absolute provider home')
       await directories(dir, home)
+      if (slug === 'opencode' && process.platform === 'win32')
+        await directories(path.join(dir, 'plugins'), home)
       // Setup from Options creates the Claude and Codex homes. The CLI skips
       // other providers whose home or command is missing, as in GTK.
       if (slug === 'claude' || slug === 'codex')

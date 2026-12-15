@@ -49,6 +49,7 @@ import {
   viewEvent,
   thread,
   pruneViews,
+  reviewDrafts,
   finishEditors,
   editorEvent,
   insertSnippet,
@@ -409,6 +410,7 @@ function Desktop() {
           views={views}
           total={layout.spaces.length}
           signals={signals}
+          setSignals={setSignals}
           hosted={hosted}
           teamTasks={teamTasks}
           bar={bar}
@@ -432,6 +434,7 @@ function App({
   suspended,
   total,
   signals,
+  setSignals,
   hosted,
   teamTasks,
   bar,
@@ -452,8 +455,8 @@ function App({
       ? flow.current?.toggle()
       : setPanels((old) => (old.includes(name) ? old.filter((x) => x !== name) : [...old, name]))
   const ask = (title, value, accept) => setPopup({ kind: 'edit', title, value, accept })
-  const confirm = (title, body, accept, action = 'Remove') =>
-    setPopup({ kind: 'alert', title, body, accept, action, destructive: true })
+  const confirm = (title, body, accept, action = 'Remove', alternative) =>
+    setPopup({ kind: 'alert', title, body, accept, action, alternative, destructive: true })
   const show = (name) =>
     setPopup({ kind: name === 'AgentOffice' ? 'office' : 'feature', title: name })
   // GTK's Add Chat starts in the pane's folder, or the workspace's for a browser tab.
@@ -623,6 +626,18 @@ function App({
     (tabs, close, pending, checked) =>
     async (choice = 'check') => {
       try {
+        const unsaved = tabs.find((t) => {
+          const draft = reviewDrafts.get(t.id)
+          return draft && (draft.saving || draft.text.trim() !== (draft.original || ''))
+        })
+        if (unsaved) {
+          const message = 'Save or cancel your review comment before closing this tab.'
+          pending?.finish(message)
+          jump(unsaved.id)
+          setReview(unsaved.id)
+          setToast(message)
+          return
+        }
         const browsers = tabs.filter((t) => t.kind.type === 'browser')
         const review = async (t, confirmed) => {
           const result = await window.flowmux.service({

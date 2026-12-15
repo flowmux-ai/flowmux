@@ -2,8 +2,9 @@
 import { palette } from './themes'
 import { lineText, restore, displayedCodexSession } from '../scrollback.cjs'
 import { minimap } from '../minimap.cjs'
-import { terminalFont } from '../display.cjs'
+import { terminalFont, terminalPixels } from '../display.cjs'
 import { osc99 } from '../notifications.cjs'
+import { oscDirectory } from '../osc-directory.cjs'
 import { shortcut } from './options'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -24,8 +25,8 @@ let notify = () => {}
 export const notice = (id, message, detail, level) => notify(id, message, detail, level)
 const style = () => {
   return {
-    fontSize: Math.min(96, Math.max(4, Number(options.font_size) || 14)),
-    fontFamily: terminalFont(options.font_family),
+    fontSize: terminalPixels(options.font_size, options.zoom_percent),
+    fontFamily: terminalFont(options.font_family, window.flowmux.platform),
     cursorBlink: options.cursor_blink !== false,
     scrollSensitivity: Math.max(
       0.5,
@@ -127,12 +128,21 @@ function make(id) {
     window.dispatchEvent(new CustomEvent('shell-state', { detail: { id, running } }))
   }
   function input(data) {
-    if (data.endsWith('\r')) command(true)
+    if (data.endsWith('\r') && !data.endsWith('\x1b\r')) command(true)
     pending += data
     flush()
   }
+  // xterm emits onKey after committing IME text, immediately before onData.
+  // Keep the GTK Shift+Enter sequence together without rewriting pasted CRs.
+  let insertNewline = false
+  term.onKey(({ key, domEvent: e }) => {
+    insertNewline =
+      key === '\r' && e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey
+  })
   term.onData((data) => {
-    if (!replaying) input(data)
+    const newline = insertNewline && data === '\r'
+    insertNewline = false
+    if (!replaying) input(newline ? '\x1b\r' : data)
   })
   let pendingTitle, latestTitle
   term.onTitleChange((title) => {
@@ -145,16 +155,14 @@ function make(id) {
     }, 150)
   })
   term.onBell(() => !replaying && notify(id, 'Bell'))
-  const directory = (cwd, remote_only = false) => {
+  const directory = (cwd, host) => {
     if (replaying) return
     command(false)
-    if (cwd && cwd.length < 4096) send({ op: 'directory', id, cwd, remote_only })
+    if (cwd && cwd.length < 4096) send({ op: 'directory', id, cwd, host })
   }
   term.parser.registerOscHandler(7, (message) => {
-    try {
-      const u = new URL(message)
-      if (u.protocol === 'file:') directory(decodeURIComponent(u.pathname), !!u.host)
-    } catch {}
+    const value = oscDirectory(message)
+    if (value) directory(value.cwd, value.host)
     return true
   })
   term.parser.registerOscHandler(133, (message) => {

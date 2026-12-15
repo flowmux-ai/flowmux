@@ -47,6 +47,7 @@ export function palette(options) {
             }
           : gtkDefault)),
   }
+  if (!options.theme && options.user_theme) Object.assign(colors, options.user_theme.colors)
   for (const [key, field] of Object.entries({
     foreground: 'foreground',
     background: 'background',

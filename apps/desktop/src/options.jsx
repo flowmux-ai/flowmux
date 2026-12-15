@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState } from 'react'
 import { autoFocusColor, focusColor, focusOpacity, palette, themes, zoomSteps } from './themes'
-import { zoomChoices } from '../display.cjs'
+import { defaultPoints, zoomChoices } from '../display.cjs'
 import { parse, parseList, format, label, fromEvent, reservedBy } from '../accelerators.cjs'
 import { Icon } from './icons'
 import { FontPicker } from './font-picker'
@@ -280,7 +280,11 @@ function SystemSettings({ section, release }) {
       setNotice(
         (skipped
           ? agent + ' was not found. Install it, then set up hooks again.'
-          : agent + ' hooks configured. Restart that CLI and review its hook permissions.') +
+          : agent +
+            ' hooks configured. Restart that CLI and ' +
+            (agent === 'Codex'
+              ? 'review /hooks in Codex, then Verify Codex hooks.'
+              : 'review its hook permissions.')) +
           (backups.length ? ' Backup: ' + backups.join(', ') : ''),
       )
       setTeam(await window.flowmux.service({ op: 'checkTeam' }))
@@ -367,6 +371,11 @@ function SystemSettings({ section, release }) {
           <p>
             Choose a skill, then install it for the agents you use. Updates and removal preserve
             modified files in backups.
+          </p>
+          <p>
+            Set up hooks preserves unrelated settings. Check Team setup reads registrations. Verify
+            Codex hooks shows which events are enabled and trusted for the launch folder. Only Codex
+            can grant trust.
           </p>
           {skills.map(({ name, rows, preview }) => (
             <div className="skill" key={name} data-skill={name}>
@@ -675,7 +684,7 @@ export function Options({ options: draft, close, release }) {
               100,
             )}
             <FontPicker family={draft.font_family} field={field} />
-            {number('Font size (pt)', 'font_size', 14, 4, 96)}
+            {number('Font size (pt)', 'font_size', defaultPoints, 4, 96)}
             <label>
               Browser web view<span className="static-value">Chromium</span>
             </label>
@@ -765,7 +774,9 @@ export function Options({ options: draft, close, release }) {
                 value={draft.theme || ''}
                 onChange={(e) => field('theme', e.target.value || null)}
               >
-                <option value="">User theme file (not read by this preview; using Default)</option>
+                <option value="">
+                  User theme file{draft.user_theme ? '' : ' (using Default)'}
+                </option>
                 <option value="default">Default</option>
                 {Object.entries(themes).map(([key, t]) => (
                   <option key={key} value={key}>
@@ -798,7 +809,9 @@ export function Options({ options: draft, close, release }) {
               [
                 'Chat background',
                 'chat_background',
-                draft.theme_overrides?.chat_background || colors.background,
+                draft.theme_overrides?.chat_background ||
+                  (!draft.theme && draft.user_theme?.chat_background) ||
+                  colors.background,
               ],
             ].map(([label, key, color]) => (
               <div key={key} className="key-row">

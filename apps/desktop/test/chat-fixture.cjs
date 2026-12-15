@@ -148,6 +148,45 @@ if (require.main === module) {
             }),
           250,
         )
+      } else if (method === 'turn/start' && params.input[0].text === 'Rewind example') {
+        const turnId = 'second-turn'
+        send({ id, result: { turn: { id: turnId } } })
+        event('item/completed', { turnId, item: { type: 'agentMessage', text: 'Second response' } })
+        event('turn/completed', { turnId, turn: { id: turnId, status: 'completed' } })
+      } else if (method === 'turn/start' && params.input[0].text === 'Reach limit') {
+        send({ id, result: { turn: { id: turnId } } })
+        send({
+          method: 'account/rateLimits/updated',
+          params: {
+            rateLimits: {
+              primary: { usedPercent: 100, resetsAt: Date.now() + 3000 },
+            },
+          },
+        })
+        event('turn/completed', {
+          turn: { id: turnId, status: 'failed', error: { message: 'Out of quota' } },
+        })
+      } else if (
+        method === 'turn/start' &&
+        threadId !== branchId &&
+        params.input[0].text === 'Continue from where you stopped.'
+      ) {
+        send({ id, result: { turn: { id: turnId } } })
+        event('item/completed', { item: { type: 'agentMessage', text: 'Resumed after reset' } })
+        event('turn/completed', { turn: { id: turnId, status: 'completed' } })
+      } else if (method === 'turn/start' && params.input[0].text === 'Oversized file') {
+        send({ id, result: { turn: { id: turnId } } })
+        event('item/started', {
+          item: {
+            id: 'large',
+            type: 'fileChange',
+            changes: [{ path: 'big.txt', diff: '+' + 'x'.repeat(34000) }],
+          },
+        })
+        event('item/fileChange/requestApproval', { itemId: 'large' }, 120)
+      } else if (id === 120 && result?.decision === 'accept') {
+        event('item/completed', { item: { type: 'agentMessage', text: 'Large file allowed' } })
+        event('turn/completed', { turn: { id: turnId, status: 'completed' } })
       } else if (method === 'turn/start' && params.input[0].text === 'Check workspace') {
         send({ id, result: { turn: { id: turnId } } })
         event('item/started', {
@@ -377,8 +416,16 @@ if (require.main === module) {
       } else if (method !== 'initialized') process.exit(3)
     })
 } else
-  module.exports = (provider, args) =>
-    require('node:child_process').spawn(
+  module.exports = (provider, args, options) => {
+    if (
+      options?.env?.CLINE_TOOL_APPROVAL_DIR ||
+      /(?:^|[\\/])cline(?:\.exe)?$/i.test(provider) ||
+      (args[0]?.includes('node_modules') && ['--help', '--acp'].includes(args[1]))
+    ) {
+      const start = args[0]?.includes('node_modules') ? 1 : 0
+      return require('./cline-fixture.cjs')(provider, args.slice(start), options)
+    }
+    return require('node:child_process').spawn(
       process.execPath,
       [
         provider === 'claude'
@@ -389,7 +436,8 @@ if (require.main === module) {
         ...args,
       ],
       {
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        env: { ...(options?.env || process.env), ELECTRON_RUN_AS_NODE: '1' },
         windowsHide: true,
       },
     )
+  }

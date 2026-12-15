@@ -29,6 +29,18 @@ test('A historical fork retains only the selected exchange and its predecessors 
   for (let i = 0; i < 3; i++)
     p.remember(root, { prompt: 'Q' + i, answer: 'A' + i, checkpoint: 'turn-' + i })
   assert.throws(() => p.transcript('parent', 'unknown'))
+  assert.throws(() => p.rewind('parent', 'unknown'))
+  assert.throws(() => p.rewind('parent'))
+  assert.deepEqual(p.rewind('parent', 'turn-0'), {
+    rows: [],
+    at: undefined,
+    draft: 'Q0',
+    files: [],
+  })
+  const plan = p.rewind('parent', 'turn-2')
+  assert.equal(plan.draft, 'Q2')
+  assert.equal(plan.at, 'turn-1')
+  assert.deepEqual(plan.rows, p.transcript('parent', 'turn-1'))
   p.remember(
     { sessionId: 'branch', parentId: 'parent', provider: 'codex', forkAt: 'turn-1' },
     undefined,

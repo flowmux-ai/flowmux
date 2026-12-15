@@ -29,7 +29,7 @@ document.querySelector('button').onclick=e=>{
  e.target.replaceWith(e.target.cloneNode(true))
 }
 </script></body></html>`
-module.exports = async ({ win, state, connection, js, count, capture, context }) => {
+module.exports = async ({ win, state, connection, js, count, capture, context, wait, click }) => {
   let pendingPage, stalledScript
   const server = http.createServer((req, res) => {
     if (req.url === '/frame-script.js') {
@@ -101,6 +101,8 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
     assert.equal(await cmd('wait', p, '--ready-state', 'complete'), 'true')
     assert.equal(await cmd('wait', p, '--selector', '#missing', '--timeout-ms', '120'), 'false')
     assert.equal(await cmd('title', p), 'Project A')
+    if (process.env.FLOWMUX_TEST_SITE_TOOLS)
+      return await require('./site-tools-ui.cjs')({ win, js, count, capture, wait, click, base })
     // Scripts share the page's own world, as in the original browser.
     assert.equal(await cmd('eval', p, 'window.probe = document.title + 1'), 'Project A1')
     assert.equal(await cmd('eval', p, 'window.probe'), 'Project A1')
@@ -199,6 +201,8 @@ module.exports = async ({ win, state, connection, js, count, capture, context })
         cmd,
         p,
       })
+    if (process.env.FLOWMUX_TEST_FULLSCREEN)
+      return await require('./fullscreen-ui.cjs')({ win, js, count, context, base })
     if (process.env.FLOWMUX_TEST_COMPOSITE)
       return await require('./composite-ui.cjs')({
         win,

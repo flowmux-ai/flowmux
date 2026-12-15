@@ -243,7 +243,9 @@ for (const pass of ['first', 'reopen']) {
   })
   if (result.error) throw result.error
   assert.equal(result.status, 0)
-  verifyHistory()
+  // These passes leave a dirty editor open and exit without confirming Quit.
+  // Its recovery survives. The startup snapshot must not be replayed twice.
+  assert.equal(fs.existsSync(path.join(profile, 'history.json')), false)
   assert.equal(
     get('chat-history')[native].at(-1).body,
     pass === 'first' ? 'Later response' : 'Continuation received',

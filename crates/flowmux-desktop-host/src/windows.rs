@@ -279,3 +279,116 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         })
     }
 }
+
+// Query only known interpreter descendants; command lines never cross IPC.
+pub fn command_line(pid: u32) -> Vec<String> {
+    use windows_sys::Win32::Foundation::{HANDLE, UNICODE_STRING};
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process: HANDLE,
+            class: u32,
+            buffer: *mut std::ffi::c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+    // SAFETY: handle and aligned output buffer stay owned throughout the query.
+    // Class 60 returns an in-buffer UNICODE_STRING, checked before dereferencing.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return vec![];
+        }
+        let _guard = OwnedHandle::from_raw_handle(process);
+        let mut buffer = vec![0usize; 128 * 1024 / size_of::<usize>()];
+        let mut returned = 0;
+        if NtQueryInformationProcess(
+            process,
+            60,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(buffer.as_slice()) as u32,
+            &mut returned,
+        ) < 0
+            || returned as usize > size_of_val(buffer.as_slice())
+            || (returned as usize) < size_of::<UNICODE_STRING>()
+        {
+            return vec![];
+        }
+        let text = &*buffer.as_ptr().cast::<UNICODE_STRING>();
+        let start = text.Buffer as usize;
+        let base = buffer.as_ptr() as usize;
+        let len = usize::from(text.Length);
+        if len == 0
+            || len % 2 != 0
+            || start % 2 != 0
+            || start < base + size_of::<UNICODE_STRING>()
+            || start
+                .checked_add(len)
+                .is_none_or(|end| end > base + returned as usize)
+        {
+            return vec![];
+        }
+        let text = std::slice::from_raw_parts(text.Buffer, len / 2);
+        split_command_line(text)
+    }
+}
+
+fn split_command_line(text: &[u16]) -> Vec<String> {
+    use windows_sys::Win32::{Foundation::LocalFree, UI::Shell::CommandLineToArgvW};
+    if text.is_empty() || text.contains(&0) {
+        return vec![];
+    }
+    let text: Vec<_> = text.iter().copied().chain([0]).collect();
+    // SAFETY: input is terminated; Shell owns the argument allocation until
+    // LocalFree. Every returned argument is a terminated UTF-16 string.
+    unsafe {
+        let mut count = 0;
+        let args = CommandLineToArgvW(text.as_ptr(), &mut count);
+        if args.is_null() {
+            return vec![];
+        }
+        let result = std::slice::from_raw_parts(args, count as usize)
+            .iter()
+            .map(|&arg| {
+                let mut len = 0;
+                while *arg.add(len) != 0 {
+                    len += 1;
+                }
+                String::from_utf16_lossy(std::slice::from_raw_parts(arg, len))
+            })
+            .collect();
+        LocalFree(args.cast());
+        result
+    }
+}
+
+#[cfg(test)]
+mod command_line_tests {
+    use super::*;
+
+    #[test]
+    fn shell_parses_quoted_paths_empty_args_and_escaped_quotes() {
+        let raw =
+            r#""C:\Program Files\node.exe" "C:\agent tools\gemini.js" "" "a\"b" "C:\tools\\""#;
+        assert_eq!(
+            split_command_line(&raw.encode_utf16().collect::<Vec<_>>()),
+            [
+                r"C:\Program Files\node.exe",
+                r"C:\agent tools\gemini.js",
+                "",
+                "a\"b",
+                "C:\\tools\\"
+            ]
+        );
+        assert!(split_command_line(&[0]).is_empty());
+    }
+
+    #[test]
+    fn reads_current_process_command_line() {
+        let args = command_line(std::process::id());
+        assert!(!args.is_empty());
+        assert_eq!(PathBuf::from(&args[0]), std::env::current_exe().unwrap());
+        assert!(command_line(0).is_empty());
+    }
+}

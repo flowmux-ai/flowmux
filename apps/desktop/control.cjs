@@ -142,6 +142,7 @@ function answer(
   inbox,
   chat,
   ssh,
+  handoff,
 ) {
   const spaces = layout?.spaces || [],
     panes = spaces.flatMap((w) => leaves(w.root))
@@ -181,6 +182,17 @@ function answer(
   switch (q.verb) {
     case 'ping':
       return 'pong'
+    case 'agent_view_open': {
+      if (!handoff) return { error: { code: 'unimplemented', message: 'Agent Host unavailable' } }
+      const workspace = spaces.find((w) => leaves(w.root).includes(pane))
+      if (!workspace || !pane || typeof q.instance !== 'string') return fail()
+      return handoff
+        .openView(q.instance, q.expected_attachment, { workspace: workspace.id, pane: q.pane })
+        .then(
+          (id) => ({ surface_created: { pane: q.pane, id } }),
+          (e) => ({ error: { code: 'invalid_argument', message: e.message } }),
+        )
+    }
     case 'workspace_current':
       return { workspace_current: { id: layout?.current ?? null } }
     case 'workspace_list':
@@ -340,7 +352,7 @@ function answer(
       return { error: { code: 'unimplemented', message: 'Unsupported desktop request' } }
   }
 }
-function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts) {
+function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, getHandoff) {
   const win = process.platform === 'win32'
   const dir = win || stableEndpoint ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-'))
   const endpoint =
@@ -495,7 +507,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts) 
           }
           if (
             String(q.verb).startsWith('browser_') ||
-            ['pane_close', 'surface_close', 'ssh', 'chat'].includes(q.verb)
+            ['pane_close', 'surface_close', 'ssh', 'chat', 'agent_view_open'].includes(q.verb)
           )
             socket.setTimeout(125000)
           const result = await answer(
@@ -511,6 +523,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts) 
             inbox,
             chat,
             ssh,
+            getHandoff?.(),
           )
           const payload = typeof result === 'string' ? { [result]: null } : result
           socket.end(JSON.stringify({ id, kind: 'response', ...payload }) + '\n')

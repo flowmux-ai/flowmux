@@ -76,6 +76,9 @@ function promptQueue(name, emit, send, autoAllow = () => false) {
     add(id, prompt) {
       if (queue.length >= 16) throw Error('Too many simultaneous approval requests')
       const { choices, once, ...fields } = prompt
+      // Clip the preview only; provider replies retain the complete original input.
+      if (fields.detail?.length > 32768)
+        fields.detail = fields.detail.slice(0, 32768) + '\n… (truncated)'
       if (tryOnce(id, once, fields, choices)) return
       queue.push({
         id,

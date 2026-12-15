@@ -210,14 +210,31 @@ def main():
         send("proof=$proof-d; echo DESKTOP-$proof-$$")
         wait(lambda: seen(f"DESKTOP-{token}-d-{pid}"), "desktop shell state")
         h.pass_check(f"GTK to Desktop kept the shell variable and PID {pid}")
-        open_gtk()
-        wait(lambda: ready(second), "returned GTK view")
+        returned_tab = open_gtk()
+        third = wait(lambda: ready(second), "returned GTK view")
         h.send(gui, pane, "echo RETURN-$proof-$$")
         wait(lambda: f"RETURN-{token}-d-{pid}" in h.screen(gui, pane), "returned shell state")
         send("test \"$owner\" = \"$$\" && echo BACK-$owner")
         wait(lambda: seen("BACK-" + owner), "original desktop shell")
         assert gtk.poll() is None and desktop.poll() is None
         h.pass_check("GTK received the changed variable and same PID, Desktop regained its original shell")
+
+        # Opening by ID alone cannot displace an attached view.
+        try:
+            invoke(origin, "agent", "open", instance, "--pane", target)
+        except RuntimeError as error:
+            assert "Already displayed" in str(error), error
+        else:
+            raise AssertionError("agent open replaced a live GTK attachment")
+        assert ready() == third
+        h.rpc(gui, "surface_close", pane=pane, surface=returned_tab)
+        wait(lambda: not current().get("attachment"), "background agent")
+        opened = invoke(origin, "agent", "open", instance, "--pane", target)["surface_created"]
+        assert opened["pane"] == target
+        wait(lambda: ready(third), "desktop CLI attachment")
+        send("echo REOPENED-$proof-$$")
+        wait(lambda: seen(f"REOPENED-{token}-d-{pid}"), "CLI attachment retained shell state")
+        h.pass_check("agent open rejected a live owner and attached the background shell")
     finally:
         if control:
             control.close()

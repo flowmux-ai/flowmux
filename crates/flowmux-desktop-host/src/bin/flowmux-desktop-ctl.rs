@@ -36,9 +36,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     Hooks {
-        #[arg(value_parser=["claude","codex","opencode"])]
+        #[arg(value_parser=["claude","codex","opencode","gemini","antigravity","cline"])]
         agent: String,
         event: String,
+        /// OpenCode passes a small JSON payload as the last positional argument.
+        payload: Option<String>,
         #[arg(long, env = "FLOWMUX_SURFACE_ID")]
         surface: Option<String>,
         #[arg(long, env = "FLOWMUX_PANE_ID")]
@@ -603,6 +605,19 @@ fn connect(endpoint: &str) -> Result<std::os::unix::net::UnixStream> {
 }
 fn main() -> Result<()> {
     let args = Cli::parse();
+    // Antigravity reads a single JSON decision even outside Flowmux.
+    if let Action::Hooks { agent, event, .. } = &args.command {
+        if agent == "antigravity" && !args.json {
+            println!(
+                "{}",
+                if event == "stop" {
+                    r#"{"decision":""}"#
+                } else {
+                    "{}"
+                }
+            );
+        }
+    }
     let hook = matches!(&args.command, Action::Hooks { .. });
     if hook && std::env::var_os("FLOWMUX_SOCKET_PATH").is_none() {
         return Ok(());
@@ -652,6 +667,7 @@ fn main() -> Result<()> {
                 Action::Hooks {
                     agent,
                     event,
+                    payload,
                     surface,
                     pane,
                 },
@@ -659,6 +675,7 @@ fn main() -> Result<()> {
                 let requests = cli_hooks::request(
                     &agent,
                     &event,
+                    payload.as_deref(),
                     surface.context("Missing hook surface")?,
                     pane,
                 )?;

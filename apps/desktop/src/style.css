@@ -2,7 +2,7 @@
 :root {
   color-scheme: dark;
   --side: 260px;
-  --side-bg: #302e2f;
+  --side-bg: #303030;
   --ink: #f2f2f4;
   --dim: #b8bac1;
   --bg: #282c34;
@@ -142,7 +142,7 @@ header {
   align-items: center;
   justify-content: center;
   font-weight: 600;
-  background: #242225;
+  background: #2c2c2c;
   -webkit-app-region: drag;
   border-bottom: 1px solid #ffffff14;
 }
@@ -150,6 +150,7 @@ main header {
   padding: 0 146px;
   display: block;
   line-height: 39px;
+  font-size: 14px;
   text-align: center;
   overflow: hidden;
   white-space: nowrap;
@@ -171,7 +172,7 @@ aside header strong {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  font-size: 14px;
+  font-size: 15px;
   pointer-events: none;
 }
 aside header .tool:nth-child(2) {
@@ -463,8 +464,13 @@ nav svg {
 .tab .tool:hover {
   opacity: 1;
 }
+aside header svg,
+aside nav svg,
 .controls svg {
-  width: 15px;
+  stroke-width: 2.15;
+}
+.controls svg {
+  width: 16px;
 }
 @container (max-width:245px) {
   .controls button:not(:last-child) {
@@ -475,9 +481,10 @@ nav svg {
   position: relative;
   overflow: hidden;
 }
-.terminal {
+/* xterm also adds .terminal to its root. Reserve space for the minimap once. */
+.screen > .terminal {
   position: absolute;
-  inset: 4px var(--map-width, 40px) 1px 6px;
+  inset: 8px var(--map-width, 40px) 1px 6px;
 }
 .xterm {
   height: 100%;
@@ -639,6 +646,13 @@ dialog form input {
   flex: 1;
   justify-content: center;
   padding: 12px;
+}
+.actions.stacked {
+  flex-direction: column;
+}
+.actions.stacked button + button {
+  border-left: none;
+  border-top: 1px solid #ffffff1f;
 }
 .actions button + button {
   border-left: 1px solid #ffffff1f;
@@ -1385,6 +1399,18 @@ dialog.output[open] {
     13px 'JetBrains Mono Variable',
     'Noto Sans KR Variable',
     monospace;
+}
+/* Match the GTK row for a single path. Keep agent lists compact. */
+@media (min-width: 661px) {
+  .workspace:not(:has(.ws-agent, .ws-team)):has(.ws-path:only-of-type) {
+    padding-block: 14px;
+    & strong {
+      font-size: 15px;
+    }
+    & .ws-path {
+      font-size: 13px;
+    }
+  }
 }
 @media (max-height: 829px) {
   .workspaces {

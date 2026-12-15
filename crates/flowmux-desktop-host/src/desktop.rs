@@ -122,7 +122,7 @@ impl Layout {
             "chat"
                 if matches!(
                     value.as_str(),
-                    "codex" | "claude" | "gemini" | "opencode" | "agy"
+                    "codex" | "claude" | "gemini" | "opencode" | "agy" | "cline"
                 ) =>
             {
                 PaneSurface::chat(value, cwd)
