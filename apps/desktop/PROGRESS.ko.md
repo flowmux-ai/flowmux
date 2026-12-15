@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux 공통 데스크톱 구현 기록
 
+[GTK에서 Electron으로 전환하기 위한 50개 기능군과 배포·복구 기준](CUTOVER.ko.md)에서 최신 전환 계획을 관리한다. 아래 날짜별 수치는 각 시험 당시의 기록이다.
+
 2026-12-15 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · Linux에서 GTK 동작 대조
 
 ## 2026-12-15 · 리베이스 후 구현과 검증
