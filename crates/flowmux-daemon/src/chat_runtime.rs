@@ -1024,6 +1024,9 @@ async fn run(
         }
         _ => acp::boot(&mut wire, &mut session, provider, cwd, native_id).await?,
     }
+    if chat.is_none() && provider == Provider::Antigravity {
+        acp::antigravity_default(&mut session.catalog, environment).await;
+    }
     // A fork's new conversation is recorded at once, so it is resumed, not forked again.
     if fork.from.is_some() && !session.key.is_empty() {
         emit(events, Event::Session(session.key.clone())).await?;

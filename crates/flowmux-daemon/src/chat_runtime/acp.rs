@@ -133,6 +133,26 @@ fn update_commands(session: &mut Session, update: &Value) {
         .collect();
 }
 
+// agy ACP can start on a different model from the one saved by the CLI.
+pub(super) async fn antigravity_default(catalog: &mut Catalog, environment: &[(String, String)]) {
+    let Some((_, home)) = environment.iter().find(|(key, _)| key == "HOME") else {
+        return;
+    };
+    let path = Path::new(home).join(".gemini/antigravity-cli/settings.json");
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return;
+    };
+    let Ok(settings) = serde_json::from_slice::<Value>(&bytes) else {
+        return;
+    };
+    if let Some(choice) = catalog.models.choices.iter().find(|choice| {
+        catalog.model_efforts.contains_key(&choice.id)
+            && (settings["model"] == choice.label || settings["model"] == choice.id)
+    }) {
+        catalog.models.current = Some(choice.id.clone());
+    }
+}
+
 fn update_options(session: &mut Session, provider: Provider, options: &Value) {
     for config in values(options) {
         let Some(id) = config["id"].as_str() else {
@@ -165,6 +185,15 @@ fn update_options(session: &mut Session, provider: Provider, options: &Value) {
         match str_at(config, "category") {
             "model" => {
                 session.model_option = Some(id.into());
+                // agy reports thought_level for the active model only. Orchestrators manage it themselves.
+                if provider == Provider::Antigravity {
+                    session.catalog.model_efforts = menu
+                        .choices
+                        .iter()
+                        .filter(|choice| choice.id.starts_with("gemini-pro-orchestrator"))
+                        .map(|choice| (choice.id.clone(), Menu::default()))
+                        .collect();
+                }
                 session.catalog.models = menu;
             }
             "mode" => {
@@ -871,6 +900,47 @@ mod tests {
         assert_eq!(commands[0].description, "review changes");
         assert_eq!(commands[0].hint, "[commit|branch]");
         assert_eq!(commands[1].hint, "");
+    }
+
+    #[tokio::test]
+    async fn antigravity_orchestrators_use_the_saved_model_without_an_effort() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        let environment = [("HOME".into(), home.path().display().to_string())];
+        let mut session = Session::new();
+        update_options(
+            &mut session,
+            Provider::Antigravity,
+            &json!([
+                {"id":"model","category":"model","currentValue":"gemini-4-neon","options":[
+                    {"value":"gemini-4-neon","name":"Gemini 4 Neon"},
+                    {"value":"gemini-pro-orchestrator","name":"Orchestrator (Carbon)"},
+                    {"value":"gemini-pro-orchestrator-neon","name":"Orchestrator (Neon)"}
+                ]},
+                {"id":"thought_level","category":"thought_level","currentValue":"high",
+                 "options":[{"value":"high","name":"High"}]}
+            ]),
+        );
+        let catalog = &mut session.catalog;
+        for (saved, expected) in [
+            ("unavailable", "gemini-4-neon"),
+            ("Orchestrator (Neon)", "gemini-pro-orchestrator-neon"),
+            ("gemini-pro-orchestrator", "gemini-pro-orchestrator"),
+        ] {
+            std::fs::write(
+                dir.join("settings.json"),
+                json!({"model":saved}).to_string(),
+            )
+            .unwrap();
+            antigravity_default(catalog, &environment).await;
+            assert_eq!(catalog.models.current.as_deref(), Some(expected));
+            assert_eq!(
+                catalog.efforts_for(Some(expected)).choices.is_empty(),
+                saved != "unavailable"
+            );
+        }
+        assert_eq!(catalog.efforts_for(Some("gemini-4-neon")).choices.len(), 1);
     }
 
     #[test]
