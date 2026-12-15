@@ -4,8 +4,8 @@ use nix::pty::{openpty, Winsize};
 use std::os::unix::{io::AsRawFd, process::CommandExt};
 use std::process::Command;
 
-// Encode bytes so URL delimiters and UTF-8 paths survive OSC 7 parsing.
-pub(crate) const BASH_PROMPT: &str = r#"if [ -n "${FLOWMUX_AGENT_SHIM_DIR:-}" ]; then case "$PATH" in "$FLOWMUX_AGENT_SHIM_DIR":*) ;; *) export PATH="$FLOWMUX_AGENT_SHIM_DIR:$PATH" ;; esac; fi; ( LC_ALL=C; p=; for ((i=0;i<${#PWD};i++)); do c=${PWD:i:1}; case "$c" in [a-zA-Z0-9/._~-]) p+=$c;; *) printf -v h '%%%02X' "'$c"; p+=$h;; esac; done; printf '\033]7;file://%s\007\033]133;A\007' "$p" )"#;
+// Bash 3.2 on macOS sign-extends non-ASCII bytes. Keep the low two hex digits.
+pub(crate) const BASH_PROMPT: &str = r#"if [ -n "${FLOWMUX_AGENT_SHIM_DIR:-}" ]; then case "$PATH" in "$FLOWMUX_AGENT_SHIM_DIR":*) ;; *) export PATH="$FLOWMUX_AGENT_SHIM_DIR:$PATH" ;; esac; fi; ( LC_ALL=C; p=; for ((i=0;i<${#PWD};i++)); do c=${PWD:i:1}; case "$c" in [a-zA-Z0-9/._~-]) p+=$c;; *) printf -v h '%02X' "'$c"; p+=%${h: -2};; esac; done; printf '\033]7;file://%s\007\033]133;A\007' "$p" )"#;
 
 pub fn transport() -> Result<(io::Stdin, io::Stdout)> {
     Ok((io::stdin(), io::stdout()))

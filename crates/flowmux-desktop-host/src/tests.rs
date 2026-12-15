@@ -303,7 +303,7 @@ fn bash_prompt_encodes_url_delimiters_and_utf8_without_external_tools() {
     assert!(output.status.success(), "{:?}", output.stderr);
     let encoded = format!(
         "{}/%23%20%3F%20%25%20%2523%20%EC%9E%91%EC%97%85",
-        root.path().display()
+        root.path().canonicalize().unwrap().display()
     );
     assert_eq!(
         output.stdout,
