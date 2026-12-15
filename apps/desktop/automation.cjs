@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Only the browser WebContents is scriptable. Neither page JS nor a CLI
-// caller supplies executable code. The private DOM registry lives in this
-// Chromium world and is replaced on each snapshot.
+// Keep CLI scripts in the page world. The private DOM registry lives in
+// a separate Chromium world and is replaced on each snapshot.
 const { setTimeout: delay } = require('node:timers/promises')
 const { randomUUID } = require('node:crypto')
 const { DialogPending, whileReady } = require('./page-dialogs.cjs')
@@ -226,9 +225,31 @@ function popupCondition(condition, baseline) {
   popup.after_sequence ??= baseline
   return popup
 }
+// Match GTK expression and function-body forms. A transient exception
+// means the page is not ready. Never retry a throwing expression as a body.
+function pagePredicate(source) {
+  let predicate
+  try {
+    predicate = Function('return (' + source + ')')
+  } catch {
+    predicate = Function(source)
+  }
+  try {
+    const value = predicate()
+    return Boolean(typeof value === 'function' ? value() : value)
+  } catch {
+    return false
+  }
+}
 async function waitFor(ctx) {
   const { tabs, id, valid, query: q } = ctx
   let script
+  const scripted = Object.hasOwn(q.condition ?? {}, 'Js')
+  if (scripted) {
+    if (Object.keys(q.condition).length !== 1 || typeof q.condition.Js !== 'string')
+      throw Error('Expected a JavaScript predicate')
+    script = '(' + pagePredicate + ')(' + JSON.stringify(q.condition.Js) + ')'
+  }
   const download = downloadId(q.condition)
   const popup = popupCondition(q.condition, tabs.get(id)?.control.sequence)
   if (
@@ -263,7 +284,9 @@ async function waitFor(ctx) {
     } else if (wc?.getURL()) {
       try {
         script ??= probe(tabs.get(id), q.condition)
-        const result = await run(wc, script)
+        const result = scripted
+          ? await whileReady(wc, () => wc.executeJavaScript(script))
+          : await run(wc, script)
         if (typeof result?.baseline === 'string') {
           const pair = q.condition.Element?.expect || q.condition
           Object.values(pair)[0].before = result.baseline
@@ -851,6 +874,8 @@ async function prepareOutcome(tab, receipt) {
   )
     throw Error('Invalid outcome timeout')
   const condition = receipt.condition
+  if (Object.hasOwn(condition ?? {}, 'Js'))
+    throw Error('Unsupported receipt condition. Use wait --js for scripts.')
   if (condition == null || downloadId(condition) != null) return
   const popup = popupCondition(condition, tab.control.sequence)
   if (popup) {
@@ -909,8 +934,8 @@ async function remote(ctx) {
   if (action === 'diagnose') return json(diagnose(tab, ctx.active))
   const snapshot = ['snapshot', 'inspect'].includes(action)
   const readOnly =
+    (action === 'wait' && !Object.hasOwn(q.condition ?? {}, 'Js')) ||
     [
-      'wait',
       'title',
       'url',
       'read',

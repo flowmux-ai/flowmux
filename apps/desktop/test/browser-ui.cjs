@@ -106,6 +106,15 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     // Scripts share the page's own world, as in the original browser.
     assert.equal(await cmd('eval', p, 'window.probe = document.title + 1'), 'Project A1')
     assert.equal(await cmd('eval', p, 'window.probe'), 'Project A1')
+    assert.equal(await cmd('wait', p, '--js', 'window.probe === "Project A1"'), 'true')
+    assert.equal(
+      await cmd('wait', p, '--js', 'return () => document.title === "Project A"'),
+      'true',
+    )
+    assert.equal(
+      await cmd('wait', p, '--js', 'window.notReady.value', '--timeout-ms', '120'),
+      'false',
+    )
     const later = 'await new Promise((r) => setTimeout(r, 20)); return [probe, 2]'
     assert.equal(await cmd('eval-async', p, later), 'Project A1,2')
     await assert.rejects(
@@ -387,6 +396,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     }
     await count('.browser-task-bar.running', 1)
     await assert.rejects(cmd('snapshot', p), /control/i)
+    await assert.rejects(cmd('wait', p, '--js', 'window.unowned = true'), /control/i)
     await assert.rejects(cmd('fill', p, field, 'discard'), /control/i)
     await assert.rejects(cmd('control', p, 'finish'), /owning/i)
     assert.equal(await cmd('value', p, field), '한글 입력')
@@ -438,6 +448,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     await owned('control', p, 'handoff')
     await count('.browser-task-bar.user_needed', 1)
     await assert.rejects(owned('fill', p, field, 'discard'), /control/i)
+    await assert.rejects(owned('wait', p, '--js', 'true'), /control/i)
     await assert.rejects(owned('control', p, 'resume'))
     await clickTask('.browser-task-bar [aria-expanded]')
     await count('.browser-detail', 1)

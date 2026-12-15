@@ -389,7 +389,7 @@ pub(super) enum Op {
     #[command(group(
         clap::ArgGroup::new("condition")
             .required(true)
-            .args(["selector", "text", "url", "ready_state", "typed"])
+            .args(["selector", "text", "url", "ready_state", "js", "typed"])
     ))]
     Wait {
         pane: String,
@@ -408,6 +408,9 @@ pub(super) enum Op {
         /// Required document.readyState value (loading, interactive, complete).
         #[arg(long)]
         ready_state: Option<String>,
+        /// Poll a synchronous JavaScript predicate in the page.
+        #[arg(long)]
+        js: Option<String>,
         /// Maximum wait time in milliseconds.
         #[arg(long, default_value_t = 5000)]
         timeout_ms: u64,
@@ -594,6 +597,7 @@ impl Op {
                         ("text", "Text"),
                         ("url", "Url"),
                         ("ready_state", "ReadyState"),
+                        ("js", "Js"),
                     ]
                     .into_iter()
                     .find(|(k, _)| q[*k].is_string())
@@ -763,6 +767,10 @@ mod tests {
         let p = packet(&["media", "B", "ref", "seek", "1.5"]).unwrap();
         assert_eq!(p["action"], json!({"op":"seek","seconds":1.5}));
         assert!(packet(&["wait", "B", "--selector", ".ok", "--url", "sample"]).is_err());
+        assert_eq!(
+            packet(&["wait", "B", "--js", "window.ready"]).unwrap()["condition"],
+            json!({"Js":"window.ready"})
+        );
         assert_eq!(
             packet(&["scroll", "B", "ref", "-5", "12"]).unwrap()["x"],
             -5
