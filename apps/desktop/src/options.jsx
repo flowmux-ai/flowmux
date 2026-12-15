@@ -2,7 +2,7 @@
 import React, { useState } from 'react'
 import { autoFocusColor, focusColor, focusOpacity, palette, themes, zoomSteps } from './themes'
 import { defaultPoints, zoomChoices } from '../display.cjs'
-import { parse, parseList, format, label, fromEvent, reservedBy } from '../accelerators.cjs'
+import { composing, parse, parseList, format, label, fromEvent, reservedBy } from '../accelerators.cjs'
 import { Icon } from './icons'
 import { FontPicker } from './font-picker'
 const mac = window.flowmux.platform === 'darwin'
@@ -117,7 +117,7 @@ function EditShortcut({ row, options, save, close }) {
     if (
       e.repeat ||
       ['Control', 'Alt', 'Shift', 'Meta', 'Dead', 'Process', 'Unidentified'].includes(e.key) ||
-      e.nativeEvent.isComposing
+      composing(e)
     )
       return
     const key = fromEvent(e.nativeEvent)
@@ -143,7 +143,7 @@ function EditShortcut({ row, options, save, close }) {
         placeholder="Unbound"
         onChange={(e) => edit(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+          if (e.key === 'Enter' && !composing(e)) {
             e.preventDefault()
             accept()
           }
@@ -238,7 +238,7 @@ function Entry({ name, value, field, ...props }) {
       required={props.type === 'number'}
       onBlur={commit}
       onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing) return
+        if (composing(e)) return
         if (e.key === 'Enter') {
           e.preventDefault()
           commit(e)

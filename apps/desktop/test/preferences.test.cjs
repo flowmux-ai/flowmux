@@ -75,6 +75,8 @@ test('GTK names and captured DOM keys dispatch the same accelerator', () => {
   assert.equal(format(parse('<Primary>a')), '<Ctrl>a')
 })
 test('Keypad, menu and left-tab names follow GDK and system shortcuts are flagged', () => {
+  for (const state of [{ keyCode: 229 }, { nativeEvent: { isComposing: true } }])
+    assert.equal(fromEvent({ key: 'k', ctrlKey: true, ...state }), undefined)
   const keypad = fromEvent({ key: '+', code: 'NumpadAdd', ctrlKey: true })
   assert.equal(format(keypad), '<Ctrl>KP_Add')
   assert.deepEqual(parse('<Ctrl>kp_add'), keypad)

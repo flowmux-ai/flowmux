@@ -708,6 +708,12 @@ module.exports = async (win, paths, post, state, connection) => {
   await count('dialog', 0)
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
   const focusedTab = '.tab.is-active [role=tab]'
+  // Arrow keys belong to the input method while choosing a candidate.
+  for (const input of [{ isComposing: true }, { keyCode: 229 }]) {
+    const accepted = await js(`document.querySelector('${focusedTab}').dispatchEvent(
+      new KeyboardEvent('keydown',{key:'Home',bubbles:true,cancelable:true,...${JSON.stringify(input)}}))`)
+    assert.ok(accepted, 'tab navigation consumed an IME key')
+  }
   await js("document.querySelector('.tab.is-active [role=tab]').focus()")
   await context(focusedTab)
   await count('dialog.menu', 1)

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
 import { roleSettings } from './orchestrator'
 import { defaultPoints } from '../display.cjs'
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
@@ -1030,7 +1031,7 @@ export function Chat({ tab, pane, ui }) {
       if (
         ui.covered ||
         ui.p?.content.active !== id ||
-        e.isComposing ||
+        composing(e) ||
         !(e.metaKey || e.ctrlKey) ||
         e.shiftKey
       )
@@ -1331,7 +1332,7 @@ export function Chat({ tab, pane, ui }) {
   function transcriptKey(e) {
     const primary =
       window.flowmux.platform === 'darwin' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-    if (!primary || !e.shiftKey || e.altKey || e.isComposing || e.key.toLowerCase() !== 'q') return
+    if (!primary || !e.shiftKey || e.altKey || composing(e) || e.key.toLowerCase() !== 'q') return
     const text = transcriptSelection(e.currentTarget)
     if (!text) return
     e.preventDefault()
@@ -1734,7 +1735,7 @@ export function Chat({ tab, pane, ui }) {
         <span title={kind.cwd} className="grow">
           {kind.cwd}
         </span>
-        <small>
+        <small role="status">
           {forking
             ? 'Forking…'
             : c.loading
@@ -1822,7 +1823,7 @@ export function Chat({ tab, pane, ui }) {
                   setFind(null)
                   focus()
                 }
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing)
+                if (e.key === 'Enter' && !composing(e))
                   selectMatch(match + (e.shiftKey ? -1 : 1))
               }}
             />
@@ -2180,7 +2181,7 @@ export function Chat({ tab, pane, ui }) {
             c.recall = null
           }}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return
+            if (composing(e)) return
             if (c.editing && e.key === 'Escape' && !choices.length) {
               e.preventDefault()
               return finishEdit(false)
@@ -2686,7 +2687,7 @@ export function Browser({ tab, ui, pane, covered }) {
     <div
       className="web-pane"
       onKeyDown={(e) => {
-        if (e.isComposing) return
+        if (composing(e)) return
         if (e.key === 'Escape' && search) return closeSearch()
         if (!(window.flowmux.platform === 'darwin' ? e.metaKey : e.ctrlKey) || e.altKey) return
         const key = e.key.toLowerCase()
@@ -2775,7 +2776,7 @@ export function Browser({ tab, ui, pane, covered }) {
             ref={query}
             onChange={(e) => run('search', { text: e.target.value })}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              if (e.key === 'Enter' && !composing(e)) {
                 e.preventDefault()
                 run('search', { text: e.target.value, next: true, previous: e.shiftKey })
               }
@@ -2907,7 +2908,7 @@ export function Editor({ tab, ui }) {
     if (!child.flowmuxShortcuts) {
       child.flowmuxShortcuts = true
       child.addEventListener('keydown', (e) => {
-        if (e.defaultPrevented || e.isComposing) return
+        if (e.defaultPrevented || composing(e)) return
         if (!e.ctrlKey && !e.metaKey && !e.altKey && !/^F\d+$/.test(e.key)) return
         const { key, code, ctrlKey, altKey, shiftKey, metaKey } = e
         const replay = new KeyboardEvent('keydown', {

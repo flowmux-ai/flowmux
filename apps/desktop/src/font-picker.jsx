@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
 import React, { useId, useRef, useState } from 'react'
 import { fontChoices } from '../display.cjs'
 import { Icon } from './icons'
@@ -63,7 +64,7 @@ export function FontPicker({ family, field }) {
     if (name !== undefined && name !== (family || '')) field('font_family', name || null)
   }
   function keys(e) {
-    if (e.nativeEvent.isComposing) return
+    if (composing(e)) return
     if (e.key === 'Tab') {
       choose()
       return

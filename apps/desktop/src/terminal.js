@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
 import { palette } from './themes'
 import { lineText, restore, displayedCodexSession } from '../scrollback.cjs'
 import { minimap } from '../minimap.cjs'
@@ -189,7 +190,7 @@ function make(id) {
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true
     const key = shortcut(e, options)
-    if (!e.isComposing) {
+    if (!composing(e)) {
       if (key === 'copy' && term.hasSelection()) {
         window.flowmux.copy(term.getSelection())
         e.preventDefault()

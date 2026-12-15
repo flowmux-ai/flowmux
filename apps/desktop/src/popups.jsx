@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 // Window-local palette history follows the GTK 20-entry policy.
@@ -174,7 +175,7 @@ export function Popup({ model, close, onCancel, children }) {
     if (palette) list.current?.children[selected]?.scrollIntoView({ block: 'nearest' })
   }, [selected])
   function keys(e) {
-    if (e.isComposing || !rows.length || !(palette || menu)) return
+    if (composing(e) || !rows.length || !(palette || menu)) return
     if (initialPointer) setInitialPointer(false)
     if (menu && e.key === 'ArrowRight' && Array.isArray(rows[selected]?.[1])) {
       e.preventDefault()

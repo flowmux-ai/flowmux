@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -1679,7 +1680,7 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
   useLayoutEffect(() => {
     const { p, w, spaces, document } = ui
     function key(e) {
-      if (ui.popup || e.isComposing) return
+      if (ui.popup || composing(e)) return
       if (
         e.target.closest?.('.file-row') &&
         e.ctrlKey &&

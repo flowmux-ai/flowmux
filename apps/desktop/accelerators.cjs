@@ -103,8 +103,14 @@ function parseList(text) {
   for (const value of list) if (!parse(value)) throw Error('Invalid accelerator: ' + value)
   return list
 }
+// React wraps KeyboardEvent and does not always expose isComposing.
+// Some IMEs mark their final key with 229 after compositionend.
+function composing(event) {
+  const key = event.nativeEvent || event
+  return key.isComposing || key.keyCode === 229
+}
 function fromEvent(e) {
-  if (e.isComposing || e.getModifierState?.('AltGraph')) return
+  if (composing(e) || e.getModifierState?.('AltGraph')) return
   if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return
   // With Num Lock off the keypad sends navigation keys, as GTK's KP_End does.
   const pad = /^Numpad/.test(e.code) && (e.key.length === 1 || e.key === 'Enter')
@@ -164,4 +170,4 @@ function reservedBy(item, platform) {
   if (reason) return reason
   if (platform !== 'darwin' && item.mods.includes('Meta')) return 'is usually taken by the system'
 }
-module.exports = { parse, parseList, fromEvent, format, label, reservedBy }
+module.exports = { composing, parse, parseList, fromEvent, format, label, reservedBy }

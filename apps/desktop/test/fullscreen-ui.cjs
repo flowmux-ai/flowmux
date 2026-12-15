@@ -12,9 +12,7 @@ module.exports = async ({ win, js, count, context, base }) => {
     }
     assert.ok(await check(), message)
   }
-  // The HTML promise resolves before macOS finishes switching Spaces. Sending
-  // Escape or requesting fullscreen again mid-transition can leave Chromium
-  // reporting a fullscreen document in a window that has already exited.
+  // HTML fullscreen resolves before macOS finishes switching Spaces.
   let nativeFullscreen = false
   if (process.platform === 'darwin') {
     win.on('enter-full-screen', () => (nativeFullscreen = true))
@@ -76,7 +74,6 @@ module.exports = async ({ win, js, count, context, base }) => {
   assert.deepEqual(view.getBounds(), bounds)
   await wc.executeJavaScript('document.exitFullscreen().then(()=>true)')
   await until(() => wc.executeJavaScript('!document.fullscreenElement'), 'exited while covered')
-  await until(() => !nativeFullscreen, 'native window left fullscreen')
   assert.equal(view.getVisible(), false)
   await close()
   await until(() => view.getBounds().y >= 40, 'normal pane bounds restored')
@@ -93,12 +90,18 @@ module.exports = async ({ win, js, count, context, base }) => {
   wc.emit('leave-html-full-screen')
   await close()
   await input()
-  await enter()
+  if (process.platform === 'darwin') {
+    // Re-enter during the preceding native exit. Press Escape while the next
+    // Space is still animating. Both the document and the window must exit.
+    await wc.executeJavaScript('document.documentElement.requestFullscreen().then(()=>true)', true)
+    assert.equal(nativeFullscreen, false, 'previous Space exited before the second grant')
+    await delay(150)
+  } else await enter()
   wc.focus()
   wc.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
   wc.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' })
   await until(() => wc.executeJavaScript('!document.fullscreenElement'), 'Escape exits fullscreen')
-  await until(() => !nativeFullscreen, 'Escape exits native fullscreen')
+  await until(() => !nativeFullscreen && !win.isFullScreen(), 'Escape exits native fullscreen')
   await until(() => view.getBounds().y >= 40, 'Escape restores pane bounds')
   assert.ok(view.getVisible())
   await input()

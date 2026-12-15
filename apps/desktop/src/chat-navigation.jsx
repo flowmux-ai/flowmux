@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
 import React, { useRef, useState, useLayoutEffect, useImperativeHandle } from 'react'
 import { PAGE, railIndices, excerpt, firstLine, failed, clampWidth } from '../chat-navigation.cjs'
 import { Icon } from './icons'
@@ -6,7 +7,7 @@ import './chat-navigation.css'
 
 const tone = (turn) => (turn.pending ? 'waiting' : failed(turn) ? 'failed' : '')
 function navigate(event, container, search) {
-  if (event.isComposing || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+  if (composing(event) || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
   const items = Array.from(container.querySelectorAll('button'))
   if (!items.length) return
   const i = items.indexOf(event.target)
@@ -77,7 +78,7 @@ export function Outline({ turns, messages, navigation }) {
           role="dialog"
           aria-label="Conversation outline"
           onKeyDown={(e) => {
-            if (e.isComposing) return
+            if (composing(e)) return
             if (e.key === 'Escape') {
               e.preventDefault()
               e.stopPropagation()

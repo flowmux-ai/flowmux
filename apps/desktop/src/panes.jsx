@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { beginDrag, endDrag, acceptDrop } from './windows'
 import { Browser, Editor, Chat, reviewDrafts, prepareReview } from './surfaces'
@@ -640,7 +641,7 @@ function Pane({ pane: p, ui }) {
                 aria-selected={t.id === tab.id}
                 tabIndex={t.id === tab.id ? 0 : -1}
                 onKeyDown={(e) => {
-                  if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return
+                  if (e.altKey || e.ctrlKey || e.metaKey || composing(e)) return
                   const n = p.content.surfaces.length
                   const dest = {
                     ArrowLeft: (i + n - 1) % n,

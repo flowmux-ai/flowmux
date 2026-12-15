@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
 import React, { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
 const { send } = window.flowmux
@@ -243,7 +244,7 @@ function Directory({ path, ui, request, depth = 0 }) {
   function navigate(event, file) {
     const row = event.currentTarget
     const { key, ctrlKey, shiftKey, metaKey, altKey } = event
-    if (event.isComposing || altKey || metaKey) return
+    if (composing(event) || altKey || metaKey) return
     const letter = key.toLowerCase()
     if (ctrlKey && shiftKey && letter === 'k') {
       ui.copied('path', file.path)

@@ -70,6 +70,28 @@ module.exports = function browsers(post, settings, send, desktop) {
   let appKeys = new Set()
   const tabs = new Map()
   const partitions = new Set()
+  // Chromium can finish an HTML exit while macOS is still leaving the Space.
+  // A second grant then lets Escape close the window's fullscreen state but
+  // strand the document in fullscreen. Serialize grants for that window only.
+  const leaving = new WeakMap()
+  function leavingSpace(win) {
+    if (leaving.has(win) || win.isDestroyed()) return
+    const transition = new Promise((resolve) => {
+      const finish = (exited) => {
+        clearTimeout(timer)
+        win.off('leave-full-screen', left)
+        win.off('closed', cancelled)
+        leaving.delete(win)
+        resolve(exited)
+      }
+      const left = () => finish(true)
+      const cancelled = () => finish(false)
+      const timer = setTimeout(cancelled, 3000)
+      win.once('leave-full-screen', left)
+      win.once('closed', cancelled)
+    })
+    leaving.set(win, transition)
+  }
   function remove(id) {
     const tab = tabs.get(id)
     if (!tab) return
@@ -239,7 +261,30 @@ module.exports = function browsers(post, settings, send, desktop) {
           if (underlay.owns(page)) return underlay.permission(page, kind, grant, details)
           const owner = Array.from(tabs.values()).find((t) => t.view.webContents === page)
           // GTK enables HTML fullscreen; the visible tab then fills its window.
-          if (kind === 'fullscreen') return grant(!!owner?.view.getVisible() && !owner.covered)
+          if (kind === 'fullscreen') {
+            const win = owner?.parent
+            if (!win || !owner.view.getVisible() || owner.covered) return grant(false)
+            if (process.platform !== 'darwin') return grant(true)
+            const frame = page.mainFrame
+            const allow = (ready) => {
+              if (
+                !ready ||
+                page.isDestroyed() ||
+                page.mainFrame !== frame ||
+                win.isDestroyed() ||
+                owner.parent !== win ||
+                !owner.view.getVisible() ||
+                owner.covered
+              )
+                return grant(false)
+              owner.enteredSpace = !win.isFullScreen()
+              grant(true)
+            }
+            const transition = leaving.get(win)
+            if (transition) transition.then(allow)
+            else allow(true)
+            return
+          }
           const name = permissionName(kind, details)
           if (!owner?.dialogs || !name) return grant(false)
           const origin = (url) => {
@@ -365,6 +410,8 @@ module.exports = function browsers(post, settings, send, desktop) {
         post({ browser: id, fullscreen: true })
       })
       wc.on('leave-html-full-screen', () => {
+        if (tab.enteredSpace && tab.parent) leavingSpace(tab.parent)
+        tab.enteredSpace = false
         tab.fullscreen = false
         if (tab.bounds) view.setBounds(tab.bounds)
         post({ browser: id, fullscreen: false })

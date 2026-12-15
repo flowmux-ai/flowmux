@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { SearchAddon } from '@xterm/addon-search'
 import { Tool } from './icons'
@@ -52,7 +53,7 @@ export function FindBar({ id, close }) {
       role="search"
       className="find-bar row"
       onKeyDown={(e) => {
-        if (e.isComposing) return
+        if (composing(e)) return
         if (e.key === 'Escape') {
           e.preventDefault()
           dismiss()
@@ -165,7 +166,7 @@ export function OutputSearch({ sources, jump, close }) {
             show(page)
           }}
           onKeyDown={(e) => {
-            if (e.isComposing || !result.rows.length) return
+            if (composing(e) || !result.rows.length) return
             if (e.key === 'Enter') {
               e.preventDefault()
               open(result.rows[selected])
