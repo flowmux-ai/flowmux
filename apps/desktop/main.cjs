@@ -12,6 +12,29 @@ const {
 } = require('electron')
 const path = require('node:path')
 const { protocol, net } = require('electron')
+const args = process.argv.slice(process.defaultApp ? 2 : 1)
+if (['--check-gtk-import', '--import-gtk'].includes(args[0])) {
+  // Use a disposable Chromium profile. Never forward an import to a running window.
+  const fs = require('node:fs')
+  const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-check-'))
+  app.setPath('userData', temp)
+  app.whenReady().then(() => {
+    let code = 1
+    try {
+      code = require('./tools/desktop-import.cjs').run(args, dialog)
+    } catch (error) {
+      console.error(error.message)
+      if (args[0] === '--import-gtk') dialog.showErrorBox('GTK import failed', error.message)
+    }
+    try {
+      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 })
+    } catch (error) {
+      console.warn('Could not remove temporary Chromium profile', error.message)
+    }
+    app.exit(code)
+  })
+  return
+}
 const { pathToFileURL } = require('node:url')
 protocol.registerSchemesAsPrivileged([
   { scheme: 'flowmux-doc', privileges: { standard: true, secure: true } },
@@ -23,8 +46,12 @@ const { savedBrowserUrl, read, save } = require('./profile.cjs')
 const { planLimits, coreLimits } = require('./plan-limits.cjs')
 const contextMenu = require('./context-menu.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
-const bench = process.argv.includes('--memory-test')
-const test = process.argv.includes('--integration-test') || bench
+// Prefer smaller V8 heaps for the long-lived UI and its Chromium views.
+// Preserve explicit switches used by developers and profiling tools.
+if (!app.commandLine.hasSwitch('js-flags'))
+  app.commandLine.appendSwitch('js-flags', '--optimize-for-size')
+const bench = !app.isPackaged && process.argv.includes('--memory-test')
+const test = (!app.isPackaged && process.argv.includes('--integration-test')) || bench
 if (test && !process.env.FLOWMUX_DESKTOP_PROFILE)
   throw Error('Use a temporary FLOWMUX_DESKTOP_PROFILE for tests')
 if (process.env.FLOWMUX_DESKTOP_PROFILE)

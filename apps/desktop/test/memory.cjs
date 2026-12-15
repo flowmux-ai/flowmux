@@ -74,6 +74,19 @@ module.exports = async (win, paths, post, state) => {
       // separately from the transients just after the last window closes.
       await delay(15000)
       await sample('settled')
+      // Exercise the retained buffers after sampling. Searching must expand
+      // compacted cells in every tab without losing text or duplicating hits.
+      await js(`document.querySelector('button[aria-label="Search all terminals"]').click()`)
+      await wait(() => js("!!document.querySelector('dialog.output input')"))
+      await js(`{
+        const field = document.querySelector('dialog.output input')
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'Flowmux  3817')
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      }`)
+      await wait(() => js("document.querySelectorAll('.output-list button').length === 12"))
+      await js("document.querySelector('.output-list button').click()")
+      await wait(() => js("!document.querySelector('dialog.output')"))
+      console.log('Retained output found in all 12 terminals after 30 moves')
     }
   }
 }

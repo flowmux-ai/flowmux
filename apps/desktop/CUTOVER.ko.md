@@ -1,11 +1,36 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux 기본 앱을 GTK에서 Electron으로 바꾸는 조건
 
-2026-12-15 기준 · GTK 비교 기준 `36f7b872` · [실행 방법](README.md) · [이전 측정과 재현 기록](PROGRESS.ko.md)
+2026-12-16 기준 · GTK 비교 기준 `36f7b872` · [실행 방법](README.md) · [이전 측정과 재현 기록](PROGRESS.ko.md)
 
 **현재 판정은 전환 보류다.** GTK를 기본 실행·배포 경로로 유지하고 Electron은 별도 프로필로 시험한다. Electron은 화면과 채팅 프로세스를, Rust 호스트는 PTY와 레이아웃을 관리한다. 화면이 죽어도 셸이 살아 있는 경우와 호스트까지 종료된 경우를 구분해야 한다.
 
 12월 14일의 72%는 당시 50개 중 확인 22개와 부분 28개에 각각 1점과 0.5점을 준 값이다. 그 뒤 추가된 기능과 운영체제별 검증을 섞어 새 백분율을 추정하지 않는다. 아래 50개는 기존 분류를 유지한 **출시 후보 재검사 목록**이다. 기존 확인 항목도 최종 후보에서 다시 확인한다.
+
+## 이번 후보에서 확인한 내용과 남은 작업
+
+1. **복구와 이관** — 호스트의 생성 시각과 Linux 부팅 ID를 저장한다. macOS에서 기존 호스트를 종료하고 다른 실행 중인 프로세스의 PID로 바꾼 뒤 새 셸과 경고를 확인했다. 살아 있는 호스트로 복귀할 때는 기존 셸 변수와 출력을 유지했다. 패키지의 `--check-gtk-import`로 임시 사본 검사를 통과했다. GTK v5 WAL, 첨부와 편집 초안은 별도 이관 시험에서 취소·승인과 재실행을 검증했다. 확인 대화상자의 선택은 테스트로 대체했다. 실제 서명된 패키지에서 원본과 이관 이후 변경분을 각각 복구하고 15–16, 50번을 확인해야 한다.
+2. **기능** — ACP의 공통 Plan 사용을 막고 Antigravity 필터로 저장 대화를 다시 찾았다. 격리된 Electron에서 모의 제공자로 확인했다. Windows용 CLI의 `identify`, `session-name`, `capabilities`를 macOS 호스트와 연결해 시험했다. 17번은 최상위 명령 9개와 하위 명령을 합한 24개 경로, 공통 명령의 옵션·오류·출력 비교가 남는다. 20, 27, 31, 34, 36–38번에 해당하는 세션 인계, 사용량, 로그인·자동화와 편집 기능도 확인해야 한다.
+3. **화면과 입력** — macOS M4 Pro에서 WebGL2 컨텍스트 해제·재생성과 백그라운드 출력 유지를 확인했다. OS 입력기 후보창과 화면 낭독기, 다중 모니터 DPI, Wayland와 실제 알림 클릭을 OS별로 재현해야 한다.
+4. **성능과 배포** — 아래 메모리 실측과 macOS arm64 독립 패키지의 내장 CLI 경로, 입출력과 정상 종료를 확인했다. [패키지 재현 방법](README.md#build-a-standalone-preview)에 따라 세 OS에서 같은 후보의 장시간 회귀, GTK 대비 지연·메모리, 49번 설치·업데이트·철회가 남는다. 로컬 임시 서명은 공증과 배포 서명 검사를 대체할 수 없다.
+
+### macOS 터미널 메모리
+
+`58347241`과 셀 속성 압축·V8 크기 최적화 적용 후의 개발 빌드를 같은 장비에서 비교했다. `python3 test/memory.py`와 `--mixed`의 GPU 기본 설정, 숨긴 창, 프로세스 트리 RSS 합계의 구간별 중앙값이다. 수치는 MiB 단위이며 동일 조건 각 1회다.
+
+| 시나리오 | 변경 전 | 변경 후 | 감소량 |
+|---|---:|---:|---:|
+| 첫 창 유휴 | 470.1 | 469.2 | 0.9 |
+| 5천 줄 × 1탭 | 489.7 | 487.5 | 2.2 |
+| 5천 줄 × 4탭 | 557.7 | 533.6 | 24.1 |
+| 5천 줄 × 12탭 | 670.8 | 610.0 | 60.8 |
+| 30회 분리·복귀 직후 | 720.5 | 646.3 | 74.2 |
+| 추가 15초 유휴 | 690.5 | 642.3 | 48.2 |
+| 셸 2개·편집기·모의 채팅·브라우저 | 841.6 | 817.2 | 24.4 |
+
+별도 표시 창에서 빈 Bash 탭 12개에 대한 9개 RSS 표본의 중앙값은 579.0 → 559.6 MiB였다. 같은 탭에서 CLI로 입력 전송·Enter·출력 확인까지 20회 측정한 중앙값은 22.9 → 21.7ms, p95는 24.5 → 24.7ms였다. 이 값에는 CLI 기동과 폴링 시간이 포함된다. 직접 키 입력부터 화면 표시까지의 시간은 별도로 측정해야 한다.
+
+숨은 탭의 같은 색상·속성이 연속하는 셀만 압축한다. 읽을 때 원래 배열로 되돌리므로 전체 검색 직후에는 메모리가 늘 수 있다. 측정 후 모든 탭에서 이전 출력 한 줄을 검색하고 결과를 열었다. 두 시험 모두 측정한 프로세스가 전부 종료됐다. 구간별 RSS에는 공유 메모리가 중복될 수 있다. 이 측정으로 장기 누수나 GTK 대비 동등성, 화면 표시 성능을 판정하지 않는다.
 
 ## 진행 순서
 
@@ -42,11 +67,11 @@ Windows에서는 `pwsh -File test/memory.ps1 -Soak`과 `-Mixed`를 각각 기본
 
 | 범위 | 비교 결과와 확인 방법 |
 |---|---|
-| 명령 목록 | GTK 기준 `flowmuxctl`과 `flowmux-desktop-ctl`의 `--help`를 하위 명령까지 대조했다. 전자는 최상위 36개, 후자는 21개와 별칭 3개다. `list-panes`, `capture-pane`, `select-pane`은 각각 `tree`, `read-screen`, `focus-pane`과 같은 요청을 보낸다. `help` 자체는 제외했다. |
+| 명령 목록 | GTK 기준 `flowmuxctl`과 `flowmux-desktop-ctl`의 `--help`를 하위 명령까지 대조했다. 전자는 최상위 36개, 후자는 24개와 별칭 3개다. 전체 194개 경로 중 170개에서 양쪽 도움말이 열린다. `list-panes`, `capture-pane`, `select-pane`은 각각 `tree`, `read-screen`, `focus-pane`과 같은 요청을 보낸다. `help` 자체는 제외했다. |
 | 공통 명령 | 하위 명령 이름은 browser 48개, chat 8개, ssh 6개, workspace 4개가 일치한다. 탭 제어권이 있어야 `browser wait --js`가 실행된다. 결과 확인 조건에서는 스크립트를 거부한다. 이름 일치만으로 옵션, 출력 형식과 동작 일치까지 판정하지 않는다. |
-| Unix 전용 CLI | Windows용 파서에는 `identify`, `capabilities`, `session-name`, `agent`, `claude-teams`, `notify-complete`, `notify-stream`, `import-cookies`, `list-browsers`, `theme`, `doctor`, `fix`가 없다. Unix에서도 명령이 파싱된 뒤 호스트에서 거부될 수 있다. 수동 에이전트 세션 변경은 검증된 훅으로 제한한다. |
+| Unix 전용 CLI | Windows용 파서에는 `agent`, `claude-teams`, `notify-complete`, `notify-stream`, `import-cookies`, `list-browsers`, `theme`, `doctor`, `fix`가 없다. Unix에서도 명령이 파싱된 뒤 호스트에서 거부될 수 있다. 수동 에이전트 세션 변경은 검증된 훅으로 제한한다. |
 | 호스트 이동 | Linux X11에서 GTK → Electron → GTK의 셸 PID·변수와 취소 시 원래 입력권을 비교한다. 두 앱에서 서로 다른 독립 셸을 열어 놓고 같은 실행 세션으로 판정하지 않는다. `scripts/test-desktop-gtk-handoff.py`의 기본, `--ui`, `--hosted-shell`을 모두 실행한다. |
-| 장시간 실행 | 수동 Desktop의 `suite=recovery`는 OS별 두 시간 시험 두 종류, `suite=measurements`는 메모리와 Linux GTK 비교, `suite=extended`는 양쪽을 실행한다. 별도 Test의 Linux 확장 검사와 결과를 구분한다. |
+| 장시간 실행 | 수동 Desktop의 `suite=recovery`는 OS별 두 시간 시험 두 종류, `suite=measurements`는 메모리와 Linux GTK 비교, `suite=package`는 독립 패키지 생성과 기동, `suite=extended`는 세 가지를 함께 실행한다. 별도 Test의 Linux 확장 검사와 결과를 구분한다. |
 
 ## 50개 기능군별 남은 일과 합격 조건
 

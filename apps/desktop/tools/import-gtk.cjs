@@ -184,7 +184,7 @@ function budget(history) {
   }
   return trimmed
 }
-function migrate(stateFile, destination, agentDir, checkOnly = false) {
+function migrate(stateFile, destination, agentDir, checkOnly = false, confirm) {
   const ensureNew = () => {
     if (fs.lstatSync(destination, { throwIfNoEntry: false }))
       throw Error('Choose a new profile directory')
@@ -195,11 +195,12 @@ function migrate(stateFile, destination, agentDir, checkOnly = false) {
   const staging = fs.mkdtempSync(path.join(path.dirname(destination), '.flowmux-import-'))
   try {
     const report = buildProfile(stateFile, staging, agentDir)
-    if (checkOnly) fs.rmSync(staging, { recursive: true })
-    else {
-      ensureNew()
-      fs.renameSync(staging, destination)
+    if (checkOnly || (confirm && !confirm(report))) {
+      fs.rmSync(staging, { recursive: true })
+      return checkOnly ? report : null
     }
+    ensureNew()
+    fs.renameSync(staging, destination)
     return report
   } catch (error) {
     fs.rmSync(staging, { recursive: true, force: true })

@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Launch the packaged app, verified with its own CLI and a private PTY.
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const assert = require('node:assert/strict')
+const { execFile, spawn } = require('node:child_process')
+const { setTimeout: delay } = require('node:timers/promises')
+const exec = require('node:util').promisify(execFile)
+const win = process.platform === 'win32'
+const mac = process.platform === 'darwin'
+const ext = win ? '.exe' : ''
+const { version } = require('../package.json')
+const base = path.resolve(
+  process.env.FLOWMUX_PACKAGE_OUT ||
+    path.resolve(process.env.CARGO_TARGET_DIR || '../../target', 'desktop', version),
+  'Flowmux-' + process.platform + '-' + process.arch,
+)
+const folder = mac ? path.join(base, 'Flowmux.app', 'Contents') : base
+const app = path.join(folder, mac ? 'Resources' : 'resources', 'app')
+const exe = path.join(folder, mac ? 'MacOS/Flowmux' : win ? 'Flowmux.exe' : 'flowmux-desktop')
+const cli = path.join(app, 'bin', 'cli', 'flowmux' + ext)
+async function smoke() {
+  assert.equal(require(path.join(app, 'package.json')).version, version)
+  for (const file of [
+    'bin/flowmux-desktop-host' + ext,
+    'bin/flowmux-desktop-cookies' + ext,
+    'bin/cli/flowmuxctl' + ext,
+    'dist/desktop.js',
+    'dist/office-worker.js',
+    'dist/editor/main.js',
+    'dist/editor/editor.worker.js',
+    'dist/fonts/inter-LICENSE.txt',
+    'dist/skills/flowmux-team/scripts/team.py',
+    'licenses/@xterm/xterm/LICENSE',
+    'docs/legal/THIRD_PARTY_LICENSES.md',
+    ...(win
+      ? ['bin/conpty/OpenConsole.exe', 'bin/conpty/conpty.dll', 'bin/conpty/LICENSE.txt']
+      : []),
+  ])
+    assert.ok(fs.statSync(path.join(app, file)).size > 0, file)
+  for (const file of ['test', 'node_modules', '.git'])
+    assert.ok(!fs.existsSync(path.join(app, file)))
+  const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fm-candidate-')))
+  const profile = path.join(cwd, 'profile')
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([k]) =>
+        !/^(FLOWMUX_|ELECTRON_|XDG_(CONFIG|STATE|CACHE|DATA)_HOME|NODE_OPTIONS|INIT_CWD|CARGO_TARGET_DIR)/i.test(
+          k,
+        ),
+    ),
+  )
+  Object.assign(env, {
+    HOME: cwd,
+    USERPROFILE: cwd,
+    FLOWMUX_DESKTOP_PROFILE: profile,
+    FLOWMUX_DESKTOP_CWD: cwd,
+    XDG_CONFIG_HOME: cwd,
+    XDG_DATA_HOME: cwd,
+    CODEX_HOME: path.join(cwd, 'codex'),
+    CLAUDE_CONFIG_DIR: path.join(cwd, 'claude'),
+    GEMINI_CLI_HOME: cwd,
+    FLOWMUX_DESKTOP_SHELL: win
+      ? path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      : '/bin/bash',
+  })
+  const { randomUUID } = require('node:crypto')
+  const snapshot = path.join(cwd, 'state.json')
+  const destination = path.join(cwd, 'imported')
+  const id = randomUUID()
+  const tab = { id, title: 'Terminal', kind: { type: 'terminal', cwd } }
+  const paneRoot = {
+    kind: 'leaf',
+    id: randomUUID(),
+    content: { type: 'tabs', active: id, surfaces: [tab] },
+  }
+  const workspace = {
+    id: randomUUID(),
+    name: 'GTK',
+    location: { type: 'local', root_dir: cwd },
+    surfaces: [{ root_pane: paneRoot }],
+  }
+  const data = JSON.stringify({ schema_version: 5, workspaces: [workspace] })
+  fs.writeFileSync(snapshot, data)
+  const check = await exec(exe, ['--check-gtk-import', snapshot, destination], {
+    cwd,
+    env,
+    timeout: 30000,
+    windowsHide: true,
+  })
+  assert.match(check.stdout, /"workspaces":1/)
+  assert.equal(fs.readFileSync(snapshot, 'utf8'), data)
+  assert.ok(!fs.existsSync(destination) && !fs.existsSync(profile))
+  console.log('Packaged GTK import verified without publishing a profile')
+  const child = spawn(exe, [], { cwd, env, stdio: 'inherit' })
+  let launchError
+  child.once('error', (error) => {
+    launchError = error
+  })
+  async function wait(fn) {
+    const deadline = Date.now() + 30000
+    while (Date.now() < deadline) {
+      if (launchError) throw launchError
+      assert.equal(child.signalCode, null)
+      assert.equal(child.exitCode, null)
+      const ok = await fn()
+      if (ok) return ok
+      await delay(100)
+    }
+    throw Error('Timed out waiting for ' + fn)
+  }
+  const marker = path.join(profile, 'desktop-host.json')
+  const run = async (...args) =>
+    JSON.parse((await exec(cli, ['--json', ...args], { cwd, env, timeout: 5000 })).stdout)
+  let pane
+  try {
+    await wait(() => fs.existsSync(marker))
+    // Read only. profileHost() is the single-writer entry point and clears the UI socket.
+    const { id, key } = JSON.parse(fs.readFileSync(marker))
+    env.FLOWMUX_SOCKET_PATH = win
+      ? '\\\\.\\pipe\\flowmux-origin-' + id
+      : path.join(os.tmpdir(), 'flowmux-' + id, 'origin')
+    if (win)
+      env.FLOWMUX_CLI_TOKEN = require('node:crypto')
+        .createHmac('sha256', key)
+        .update('terminal-cli')
+        .digest('hex')
+    pane = await wait(
+      async () => (await run('tree').catch(() => null))?.tree?.workspaces[0]?.panes[0]?.id,
+    )
+    async function enter(line) {
+      await run('send-keys', pane, line)
+      await run('send-key', 'Enter', '--pane', pane)
+    }
+    await enter(win ? "Write-Output ('FM'+ 'READY')" : "echo FM'READY'")
+    await wait(async () =>
+      (await run('read-screen', pane)).screen_contents.text.includes('FMREADY'),
+    )
+    const found = path.join(cwd, 'cli-path.txt')
+    await enter(
+      win
+        ? '(Get-Command flowmux.exe).Source | Set-Content cli-path.txt -Encoding UTF8'
+        : 'command -v flowmux >cli-path.txt',
+    )
+    await wait(() => fs.existsSync(found))
+    await enter('exit')
+    for (let i = 0; i < 100 && child.exitCode === null; i++) await delay(100)
+    assert.equal(child.exitCode, 0)
+    assert.ok(!fs.existsSync(marker))
+    assert.equal(
+      fs.realpathSync.native(fs.readFileSync(found, 'utf8').trim()),
+      fs.realpathSync.native(cli),
+    )
+    console.log('Packaged Flowmux', version, 'passed CLI, terminal I/O and shutdown')
+  } finally {
+    if (child.exitCode === null && !child.signalCode) {
+      child.kill('SIGKILL')
+      // The host normally survives a UI crash. End only this fixture's private shell.
+      if (pane) await run('send-keys', pane, 'exit\r').catch(() => {})
+    }
+    if (child.exitCode === 0) fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
+  }
+}
+smoke().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})

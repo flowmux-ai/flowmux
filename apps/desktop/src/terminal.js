@@ -2,6 +2,7 @@
 import { composing } from '../accelerators.cjs'
 import { palette } from './themes'
 import { lineText, restore, displayedCodexSession } from '../scrollback.cjs'
+import { compactRows } from '../compact.cjs'
 import { minimap } from '../minimap.cjs'
 import { terminalFont, terminalPixels } from '../display.cjs'
 import { osc99 } from '../notifications.cjs'
@@ -251,6 +252,7 @@ export function syncSessions(pids, history = {}, exited = {}) {
       s.term.options.disableStdin = true
     } else if (!Object.hasOwn(pids, id) || s.term.options.disableStdin) {
       s.detach?.()
+      if (s.compaction != null) cancelIdleCallback(s.compaction)
       s.term.dispose()
       sessions.delete(id)
     }
@@ -350,6 +352,7 @@ export function mount(id, host, canvas) {
   if (!s) return
   const { term, el, fit } = s
   s.detach?.()
+  if (s.compaction != null) cancelIdleCallback(s.compaction)
   const changingWindows = el.ownerDocument !== host.ownerDocument
   host.prepend(el)
   if (!s.opened || changingWindows) {
@@ -419,6 +422,19 @@ export function mount(id, host, canvas) {
     s.map = null
     release()
     el.remove()
+    // Bound work per idle slice even for a million-line history. A remount
+    // cancels the scan, and any search or background write can read rows.
+    let row = 0
+    const end = term.buffer.normal.baseY
+    function compact(deadline) {
+      const until = performance.now() + 4
+      do {
+        compactRows(term, row, Math.min(row + 128, end))
+        row += 128
+      } while (row < end && performance.now() < until && deadline.timeRemaining() > 1)
+      if (row < end) s.compaction = requestIdleCallback(compact)
+    }
+    if (end >= 128) s.compaction = requestIdleCallback(compact)
   }
   s.detach = detach
   return detach

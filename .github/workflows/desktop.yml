@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: Run regression, two-hour recovery, memory and GTK comparisons, or all extended checks
+        description: Run regression, two-hour recovery, measurements, candidate packages, or all extended checks
         type: choice
-        options: [regression, recovery, measurements, extended]
+        options: [regression, recovery, measurements, package, extended]
         default: regression
   push:
     branches: [main, feat/shared-desktop-parity]
@@ -28,6 +28,7 @@ concurrency:
 
 jobs:
   desktop:
+    if: inputs.suite != 'package'
     strategy:
       fail-fast: false
       matrix:
@@ -238,4 +239,49 @@ jobs:
             /tmp/fm-gui-*/pair-*.png
             /tmp/fm-gui-*/desktop/*.png
             /tmp/fm-gui-*/desktop.log
+          retention-days: 7
+
+  package:
+    if: inputs.suite == 'package' || inputs.suite == 'extended'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Build release host and command line tools
+        shell: bash
+        run: |
+          extra=()
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
+          fi
+          if [[ "$RUNNER_OS" != Windows ]]; then extra=(-p flowmux-cli); fi
+          cargo build --release --locked -p flowmux-desktop-host "${extra[@]}"
+      - name: Package and test a standalone desktop outside the checkout
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          npm ci
+          npm run package
+          run=()
+          if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
+          if [[ "$RUNNER_OS" = macOS ]]; then export TMPDIR=/tmp; fi
+          "${run[@]}" node test/package.cjs
+          tar -czf ../../target/desktop-candidate.tar.gz -C ../../target/desktop .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-candidate-${{ matrix.os }}-${{ github.sha }}
+          path: target/desktop-candidate.tar.gz
+          if-no-files-found: error
           retention-days: 7

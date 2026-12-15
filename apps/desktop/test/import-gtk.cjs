@@ -188,8 +188,23 @@ assert.match(String(checked.stdout), /recoveries: 1/)
 assert.ok(!fs.existsSync(profile))
 assert.deepEqual(originals(), wal)
 assert.ok(wal['chat-history.sqlite3-wal'])
+const importer = require('../tools/desktop-import.cjs')
+const args = ['--import-gtk', snapshot, profile, source]
+assert.equal(importer.run(args, {
+  showMessageBoxSync(options) {
+    assert.equal(options.defaultId, 0)
+    assert.match(options.detail, /Sessions: 2\nImages: 1 · Recovered documents: 1/)
+    assert.ok(!fs.existsSync(profile))
+    return 0
+  },
+}), 2)
+assert.ok(!fs.existsSync(profile))
+assert.ok(!fs.readdirSync(source).some((name) => name.startsWith('.flowmux-import-')))
+assert.deepEqual(originals(), wal)
 const copied = path.join(source, 'uncheckpointed')
-assert.equal(migrate(snapshot, copied, source).images, 1)
+assert.equal(importer.run(['--import-gtk', snapshot, copied, source], {
+  showMessageBoxSync: () => 1,
+}), 0)
 assert.equal(read(path.join(copied, 'chat-history.json'))[native][1].body, 'GTK response')
 fs.rmSync(copied, { recursive: true, force: true })
 assert.deepEqual(originals(), wal)

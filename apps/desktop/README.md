@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux desktop preview
 
-[Implementation status, verification history and remaining work (Korean)](PROGRESS.ko.md)
+[Release checklist and current measurements (Korean)](CUTOVER.ko.md) · [Verification history](PROGRESS.ko.md)
 
 Opt-in shared UI based on main at `36f7b872`. The GTK application remains the reference and continues to use its existing entry points. This is a development build. **Close all** stops all PTYs, including those in detached windows. **Keep running** leaves the desktop process and Rust host running, hides the windows and unmounts terminal views while parsers continue. Launching again with the same profile reopens the windows. If the frontend crashes, open the same profile to reattach to surviving terminals. Unsaved editor buffers, in-flight chats and browser processes have no such guarantee. A terminal or chat can also be kept in Background from its close dialog and reopened from Agents. Closing a detached window asks about its own workspaces. The preview remembers the sidebar width, agent panel height, sort mode and bar placement.
 
@@ -34,12 +34,19 @@ Copy-Item target/release/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmux.ex
 Copy-Item target/release/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmuxctl.exe
 ```
 
+## Build a standalone preview
+
+Use Node 24 and a clean checkout. From the repository root, build the host with `cargo build --release --locked -p flowmux-desktop-host`. On Unix also build `cargo build --release --locked -p flowmux-cli`. In `apps/desktop` run `npm ci`, `npm run package` and `node test/package.cjs`. Linux needs a display or `xvfb-run -a node test/package.cjs`. The native candidate is under `target/desktop/<version>/`. Set `FLOWMUX_PACKAGE_OUT` to a fresh directory for both commands to retain an older build. Run Desktop with `suite=package` for three native builds, packaged smoke tests and seven-day archives. The macOS signature is ad hoc. Distribution signing, notarization and installer updates remain separate release checks.
+
+Run the packaged executable with `--check-gtk-import STATE_JSON NEW_PROFILE [AGENT_SESSIONS_DIR]` to validate an offline GTK v5 snapshot and print the JSON report. On macOS the executable is `Flowmux.app/Contents/MacOS/Flowmux`. With `--import-gtk` the app shows the counts, warnings and destination before publishing the validated copy. Cancel discards the staging directory and exits with code 2. Success exits with 0. Keep the original snapshot and start the app with `FLOWMUX_DESKTOP_PROFILE` set to the new directory to inspect the copy. The default profile remains available when the variable is unset. See [Reconnect and import](#reconnect-and-import) for scope and exclusions.
+
 ## Ownership
 
 - The primary Electron window owns the sandboxed React application. Portals render the shared UI into same-origin native windows. The preload exposes a narrow interface to local content. The main process runs a single Rust host and owns clipboard, folder reveal, Git operations, profile writes, chat subprocesses and sandboxed browser views.
 - While connected, read-screen uses the live xterm viewport. If the frontend exits, the host reconstructs the active grid on demand from the retained bytes at the last PTY size, using the GTK daemon's Alacritty engine. There is no additional standing grid per shell. Reads queue behind one temporary grid. Truncated history, past resizes and alternate-screen state established before the retained bytes can produce different results. Replaying bytes cannot answer a terminal query or send a notification. Offline send-keys and send-key share the PTY writer with interactive input. Success means the write completed, not that the shell finished executing it. Check the terminal before resending if the connection fails.
 - The host reuses the core pane tree, surface identifiers, terminal titles and workspace colors. It owns shell processes, keeps their identities across layout changes and emits a new layout only for structural or metadata actions. The desktop and detached host authenticate each other over a private Unix socket or local Windows named pipe. Keep desktop-host.json private while the host is running. Losing the frontend leaves live PTYs running until explicit shutdown or shell exit. The in-memory replay window holds up to 1 MiB of raw output per terminal, 8 MiB across the profile. It can contain sensitive text and starts mid-stream after truncation. It is independent of the saved scrollback preference. The separate stdio test mode still exits on EOF.
 - Stdin carries newline-delimited commands. Stdout carries little-endian length-prefixed frames. `J` holds JSON and `D` holds a 36-byte surface ID followed by raw PTY data. Each surface allows 32 unacknowledged chunks of up to 16 KiB. Input permits are returned after the PTY write.
+- When a terminal view unmounts, idle callbacks compact runs of identical attributes in its normal scrollback. A read restores the original cell words. The active screen stays uncompressed. The implementation depends on xterm 6's internal row layout. Run `node --test test/compact.test.cjs` and the 12-tab search after updating xterm.
 - One xterm parser and a default of 5,000 lines of history per terminal survive UI moves. Only mounted views use a renderer add-on. On unmount the desktop disposes xterm’s addon and releases its WebGL context immediately when the driver supports WEBGL_lose_context. Up to four may use WebGL in the main window. Other views use the DOM renderer, including detached windows where transferred WebGL canvases can appear blank.
 
 ## Shared UI
@@ -64,6 +71,10 @@ Copy-Item target/release/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmuxctl
 - Update checks GitHub’s latest stable Flowmux release at startup and every 24 hours, without credentials. Options → Update can refresh manually. A newer version appears above the sidebar footer. Not now hides the same and older versions for this desktop profile. Open release page uses the validated tag. This source preview has no compatible packaged installer and never runs the GTK installer; releases carry GTK packages only. After the app version increases, installed Flowmux skills are refreshed once and modified files are backed up. Skills shows bundled instructions and checks, installs, updates and removes the bundled files for each supported agent. Changes are immediate. Modified content is saved beside the file with a .flowmux-backup- suffix. Linked destinations are rejected. Installing a skill does not install lifecycle hooks or provide missing CLI commands.
 
 ### Agent compatibility
+
+The shared Plan switch is available for Codex and Claude. ACP providers expose their own modes under Access. Turn off any older saved Plan selection and review Access before sending. The client blocks stale ACP Plan turns before contacting the provider.
+
+The Windows CLI supports `identify`, `identify --session ID`, `identify --agent NAME`, `capabilities` and `session-name`. Agent lookups require a verified direct ancestor. See the [command comparison](cli-comparison.csv) for the remaining differences.
 
 - Cline appears in **Add Chat** when its command supports the required protocol. Recent Cline versions use ACP with a session ID. The legacy JSON client uses a separate approval directory for each turn. Cline accepts text here. With Antigravity, a saved orchestrator controls reasoning effort.
 - The Unix host handles Claude swarm calls through `flowmuxctl tmux-compat`. Install the managed wrapper with `flowmux fix` and open a new terminal. It maps a swarm session to a workspace and uses real PTYs for splits, input and capture. Capture returns the visible grid from retained output. General layout and option requests have limited effect. Set `FLOWMUX_TMUX_SHIM=0` to pass commands to system tmux. Windows does not provide the swarm wrapper.
