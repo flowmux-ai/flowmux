@@ -15,13 +15,20 @@ const automatic = [...readers, 'attempt_completion', 'new_task', 'fetch_instruct
 
 function killTree(child) {
   if (!child.pid) return
-  if (process.platform === 'win32')
-    return execFile(
-      'taskkill',
-      ['/pid', String(child.pid), '/T', '/F'],
-      { windowsHide: true },
-      () => {},
-    )
+  if (process.platform === 'win32') {
+    if (child.exitCode != null || child.signalCode != null) return
+    return new Promise((resolve) => {
+      execFile(
+        'taskkill',
+        ['/pid', String(child.pid), '/T', '/F'],
+        { windowsHide: true, timeout: 5000 },
+        (error) => {
+          if (error && child.exitCode == null && child.signalCode == null) child.kill()
+          resolve()
+        },
+      )
+    })
+  }
   try {
     process.kill(-child.pid, 'SIGKILL')
   } catch (error) {

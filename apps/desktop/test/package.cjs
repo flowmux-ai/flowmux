@@ -62,7 +62,7 @@ async function smoke() {
     CLAUDE_CONFIG_DIR: path.join(cwd, 'claude'),
     GEMINI_CLI_HOME: cwd,
     FLOWMUX_DESKTOP_SHELL: win
-      ? path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
       : '/bin/bash',
   })
   const { randomUUID } = require('node:crypto')
@@ -148,6 +148,7 @@ async function smoke() {
     for (let i = 0; i < 100 && child.exitCode === null; i++) await delay(100)
     assert.equal(child.exitCode, 0)
     assert.ok(!fs.existsSync(marker))
+    assert.ok(!fs.existsSync(path.join(profile, 'layout.json')), 'Closed shell would reopen')
     assert.equal(
       fs.realpathSync.native(fs.readFileSync(found, 'utf8').trim()),
       fs.realpathSync.native(cli),

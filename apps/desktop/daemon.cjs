@@ -120,7 +120,13 @@ function profileHost(profile) {
     const pending = []
     // WSL and laptop clocks can jump while a profile starts or reattaches.
     const deadline = performance.now() + 10000
-    const consume = decode(onMessage)
+    const consume = decode((event) => {
+      if (finished) return
+      onMessage(event)
+      // The host exits after publishing the last empty layout. Stop sending
+      // terminal acknowledgements and release the socket before it shuts down.
+      if (event.spaces?.length === 0) finish()
+    })
     function finish(error) {
       if (finished) return
       finished = true

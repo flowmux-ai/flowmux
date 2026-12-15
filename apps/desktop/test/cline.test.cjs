@@ -233,7 +233,7 @@ test('Cline help probe verifies --json, successful exit and timeout without a se
       assert.deepEqual(launches[0].args, ['--help'])
       assert.equal(launches[0].opts.env.CLINE_TOOL_APPROVAL_DIR, undefined)
       if (mode === 'timeout') {
-        await sleep(100)
+        await until(() => launches[0].child.exitCode != null || launches[0].child.signalCode != null)
         const heartbeat = fs.readFileSync(target, 'utf8')
         await sleep(150)
         assert.equal(fs.readFileSync(target, 'utf8'), heartbeat)

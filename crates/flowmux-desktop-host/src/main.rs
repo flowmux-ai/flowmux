@@ -1669,7 +1669,7 @@ fn main() -> Result<()> {
             break;
         }
     });
-    for event in rx {
+    for event in &rx {
         match event {
             Event::Stop => break,
             Event::CheckTeam => {
@@ -1783,6 +1783,18 @@ fn main() -> Result<()> {
             }
         }
         if host.state.spaces.is_empty() {
+            // A daemon queues its final layout on an async writer. Let the UI
+            // consume it and detach before closing the socket, even if the last
+            // PTY acknowledgements are still in flight. Bound older clients.
+            if host.out.0.lock().unwrap().client.is_some() {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+                    match rx.recv_timeout(left) {
+                        Ok(Event::Detach | Event::Stop) | Err(_) => break,
+                        _ => {}
+                    }
+                }
+            }
             break;
         }
         // Tool surfaces have no live process to retain when the GUI exits.

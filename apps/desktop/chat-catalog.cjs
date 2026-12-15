@@ -266,11 +266,12 @@ function clineCatalog(cwd, spawnChild, timeout) {
     })
     let output = '',
       done = false
-    const finish = (error) => {
+    const finish = async (error) => {
       if (done) return
       done = true
       clearTimeout(timer)
-      cline.killTree(child)
+      // Windows taskkill runs asynchronously. Finish cleanup before a retry.
+      await cline.killTree(child)
       if (error) reject(Error(error))
       else
         resolve({

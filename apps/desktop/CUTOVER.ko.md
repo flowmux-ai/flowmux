@@ -10,7 +10,7 @@
 ## 이번 후보에서 확인한 내용과 남은 작업
 
 1. **복구와 이관** — 호스트의 생성 시각과 Linux 부팅 ID를 저장한다. macOS에서 기존 호스트를 종료하고 다른 실행 중인 프로세스의 PID로 바꾼 뒤 새 셸과 경고를 확인했다. 살아 있는 호스트로 복귀할 때는 기존 셸 변수와 출력을 유지했다. 패키지의 `--check-gtk-import`로 임시 사본 검사를 통과했다. GTK v5 WAL, 첨부와 편집 초안은 별도 이관 시험에서 취소·승인과 재실행을 검증했다. 확인 대화상자의 선택은 테스트로 대체했다. 실제 서명된 패키지에서 원본과 이관 이후 변경분을 각각 복구하고 15–16, 50번을 확인해야 한다.
-2. **기능** — ACP의 공통 Plan 사용을 막고 Antigravity 필터로 저장 대화를 다시 찾았다. 격리된 Electron에서 모의 제공자로 확인했다. Windows용 CLI의 `identify`, `session-name`, `capabilities`를 macOS 호스트와 연결해 시험했다. 17번은 최상위 명령 9개와 하위 명령을 합한 24개 경로, 공통 명령의 옵션·오류·출력 비교가 남는다. 20, 27, 31, 34, 36–38번에 해당하는 세션 인계, 사용량, 로그인·자동화와 편집 기능도 확인해야 한다.
+2. **기능** — ACP의 공통 Plan 사용을 막고 Antigravity 필터로 저장 대화를 다시 찾았다. 격리된 Electron에서 모의 제공자로 확인했다. Windows용 CLI의 `identify`, `session-name`, `capabilities`를 macOS 호스트와 연결해 시험했다. 17번은 최상위 명령 4개와 하위 명령을 합한 17개 경로, 공통 명령의 옵션·오류·출력 비교가 남는다. 20, 27, 31, 34, 36–38번에 해당하는 세션 인계, 사용량, 로그인·자동화와 편집 기능도 확인해야 한다.
 3. **화면과 입력** — macOS M4 Pro에서 WebGL2 컨텍스트 해제·재생성과 백그라운드 출력 유지를 확인했다. OS 입력기 후보창과 화면 낭독기, 다중 모니터 DPI, Wayland와 실제 알림 클릭을 OS별로 재현해야 한다.
 4. **성능과 배포** — 아래 메모리 실측과 macOS arm64 독립 패키지의 내장 CLI 경로, 입출력과 정상 종료를 확인했다. [패키지 재현 방법](README.md#build-a-standalone-preview)에 따라 세 OS에서 같은 후보의 장시간 회귀, GTK 대비 지연·메모리, 49번 설치·업데이트·철회가 남는다. 로컬 임시 서명은 공증과 배포 서명 검사를 대체할 수 없다.
 
@@ -59,6 +59,8 @@ Windows에서는 `pwsh -File test/memory.ps1 -Soak`과 `-Mixed`를 각각 기본
 
 ### 장애 및 입력 재현 기록
 
+- Linux 패키지에서 마지막 셸이 종료될 때 Rust 호스트가 마지막 빈 레이아웃의 전송보다 먼저 연결을 끊었다. Ubuntu 24.04 ARM64에서 Electron의 출력 확인 응답이 `EPIPE`로 실패하고 창이 남았다. 호스트가 빈 레이아웃을 보낸 뒤 최대 2초간 연결 해제를 기다리고, Electron은 이를 받으면 쓰기를 멈추도록 수정했다. 같은 가상 머신에서 패키지의 CLI 입력·출력, 정상 종료와 레이아웃 삭제를 재검사했다. 로컬 검사는 디버그 호스트와 저장소의 AppArmor 프로필을 사용했다. OS 기본 설치에서의 사용자 네임스페이스 권한과 하드웨어 가속은 별도 확인이 필요하다.
+
 - 새 채팅 초안은 200ms, 레이아웃은 500ms 뒤에 저장되던 탓에 그 사이 앱과 호스트가 함께 종료되면 초안을 불러오지 못했다. 레이아웃 저장을 먼저 마치도록 수정했다. macOS에서 두 프로세스 종료를, Ubuntu ARM64 가상 머신에서 실제 재부팅을 전후 비교했다. 저장된 초안, 처리 중 질문과 대기 메시지를 복구했고 새 승인이나 자동 재전송은 없었다. 저장 전 입력의 복구까지 보장하지 않는다.
 - Linux 격리 마운트에서 128KiB 파일 시스템의 공간 부족과 디렉터리 쓰기 거부를 재현했다. 원래 레이아웃 보존, 임시 파일 제거와 재시도 성공을 확인했다.
 - Ubuntu에서 X11과 중첩 Weston의 표시된 창으로 분리·복귀와 브라우저 클릭을 확인했다. 창을 숨긴 headless Weston에서는 페인팅·포인터 대기 시험이 실패했다. Orca로 터미널 한글 출력 이벤트를 확인했다. macOS Chromium 조합 입력 시험은 터미널·채팅·Monaco·웹 입력란에서 한 번씩 반영됐지만 OS 후보 창은 시험하지 않았다.
@@ -67,9 +69,9 @@ Windows에서는 `pwsh -File test/memory.ps1 -Soak`과 `-Mixed`를 각각 기본
 
 | 범위 | 비교 결과와 확인 방법 |
 |---|---|
-| 명령 목록 | GTK 기준 `flowmuxctl`과 `flowmux-desktop-ctl`의 `--help`를 하위 명령까지 대조했다. 전자는 최상위 36개, 후자는 24개와 별칭 3개다. 전체 194개 경로 중 170개에서 양쪽 도움말이 열린다. `list-panes`, `capture-pane`, `select-pane`은 각각 `tree`, `read-screen`, `focus-pane`과 같은 요청을 보낸다. `help` 자체는 제외했다. |
+| 명령 목록 | GTK 기준 `flowmuxctl`과 `flowmux-desktop-ctl`의 `--help`를 하위 명령까지 대조했다. 전자는 최상위 36개, 후자는 29개와 별칭 3개다. 전체 194개 경로 중 177개에서 양쪽 도움말이 열린다. `list-panes`, `capture-pane`, `select-pane`은 각각 `tree`, `read-screen`, `focus-pane`과 같은 요청을 보낸다. `help` 자체는 제외했다. |
 | 공통 명령 | 하위 명령 이름은 browser 48개, chat 8개, ssh 6개, workspace 4개가 일치한다. 탭 제어권이 있어야 `browser wait --js`가 실행된다. 결과 확인 조건에서는 스크립트를 거부한다. 이름 일치만으로 옵션, 출력 형식과 동작 일치까지 판정하지 않는다. |
-| Unix 전용 CLI | Windows용 파서에는 `agent`, `claude-teams`, `notify-complete`, `notify-stream`, `import-cookies`, `list-browsers`, `theme`, `doctor`, `fix`가 없다. Unix에서도 명령이 파싱된 뒤 호스트에서 거부될 수 있다. 수동 에이전트 세션 변경은 검증된 훅으로 제한한다. |
+| Unix 전용 CLI | Windows용 파서에는 `agent`, `claude-teams`, `doctor`, `fix`와 훅 관리 하위 명령 4개가 없다. `notify-complete`, `notify-stream`, 테마 경로·가져오기를 양쪽 CLI로 시험했다. `list-browsers`는 Windows에서 Firefox만 표시한다. `import-cookies`는 양쪽 모두 CLI에서 읽기를 거부하고 브라우저 탭에서 동의를 요청한다. Unix에서도 명령이 파싱된 뒤 호스트에서 거부될 수 있다. 수동 에이전트 세션 변경은 검증된 훅으로 제한한다. |
 | 호스트 이동 | Linux X11에서 GTK → Electron → GTK의 셸 PID·변수와 취소 시 원래 입력권을 비교한다. 두 앱에서 서로 다른 독립 셸을 열어 놓고 같은 실행 세션으로 판정하지 않는다. `scripts/test-desktop-gtk-handoff.py`의 기본, `--ui`, `--hosted-shell`을 모두 실행한다. |
 | 장시간 실행 | 수동 Desktop의 `suite=recovery`는 OS별 두 시간 시험 두 종류, `suite=measurements`는 메모리와 Linux GTK 비교, `suite=package`는 독립 패키지 생성과 기동, `suite=extended`는 세 가지를 함께 실행한다. 별도 Test의 Linux 확장 검사와 결과를 구분한다. |
 
