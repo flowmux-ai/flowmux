@@ -97,7 +97,7 @@ jobs:
           run=()
           if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
           "${run[@]}" node test/run-ui.cjs
-          if [[ "$RUNNER_OS" = Linux ]]; then FLOWMUX_TEST_CWD=1 "${run[@]}" node test/run-ui.cjs; fi
+          if [[ "$RUNNER_OS" != Windows ]]; then FLOWMUX_TEST_CWD=1 "${run[@]}" node test/run-ui.cjs; fi
           FLOWMUX_TEST_ACP=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_ACP=1 FLOWMUX_TEST_ORCHESTRATOR=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_REWIND=1 "${run[@]}" node test/run-ui.cjs
