@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-param([switch]$Mixed, [switch]$Soak)
+param([switch]$Mixed, [switch]$Soak, [switch]$DisableGpu)
 if ($Mixed -and $Soak) { throw 'Select one benchmark at a time' }
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
@@ -41,7 +41,9 @@ try {
         $env:FLOWMUX_TEST_FEATURES = '1'
         $env:FLOWMUX_MIXED_BENCH = '1'
     }
-    $p = Start-Process -WindowStyle Hidden -FilePath "$root\node_modules\electron\dist\electron.exe" -ArgumentList '.', $mode -PassThru -WorkingDirectory $root -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
+    $launchArgs = @('.', $mode)
+    if ($DisableGpu) { $launchArgs += @('--disable-gpu', '--disable-webgl') }
+    $p = Start-Process -WindowStyle Hidden -FilePath "$root\node_modules\electron\dist\electron.exe" -ArgumentList $launchArgs -PassThru -WorkingDirectory $root -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
 } finally {
     $env:FLOWMUX_BENCH_LAYOUT = $oldLayout
     $env:FLOWMUX_BENCH_SOAK = $oldSoak

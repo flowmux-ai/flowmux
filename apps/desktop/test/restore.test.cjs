@@ -439,6 +439,23 @@ test(
   },
 )
 
+test('A newly opened chat is on disk when its first draft becomes recoverable', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-cold-chat-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const p = profile(dir, true, {})
+  const chat = { id: 'new', kind: { type: 'chat' } }
+  const spaces = [{ root: { content: { surfaces: [chat] } } }]
+  p.update({ spaces })
+  const draft = { draft: '미전송 초안', pending: ['queued'] }
+  p.saveDraft(chat.id, draft)
+  t.mock.timers.tick(200)
+  const reopened = profile(dir, true, {})
+  const restored = JSON.parse(await fs.readFile(reopened.layoutFile)).spaces[0].root.content
+  const tabs = new Map(restored.surfaces.map((tab) => [tab.id, tab]))
+  assert.deepEqual(reopened.recover(tabs), [{ chat: chat.id, recovery: draft }])
+})
+
 test('Retry a failed draft save at quit and discard partial writes', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-draft-'))
   t.after(() => fs.rm(dir, { recursive: true, force: true }))

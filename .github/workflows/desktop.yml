@@ -88,13 +88,16 @@ jobs:
         working-directory: apps/desktop
       - run: npm ${{ matrix.probe == 'regression' && 'test' || 'run build' }}
         working-directory: apps/desktop
-      - name: Exercise Windows PowerShell 5.1 terminal input and search
+      - name: Exercise Windows PowerShell 5.1 and PowerShell 7 terminal input and search
         if: runner.os == 'Windows' && matrix.probe == 'regression'
         working-directory: apps/desktop
         shell: pwsh
         run: |
           $env:FLOWMUX_DESKTOP_SHELL = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
           $env:FLOWMUX_TEST_UTF8 = 'extended'
+          node test/run-ui.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:FLOWMUX_DESKTOP_SHELL = (Get-Command pwsh.exe).Source
           node test/run-ui.cjs
       - name: Measure process memory with twelve shells, thirty moves and a mixed workspace
         if: matrix.probe == 'memory'
@@ -105,6 +108,8 @@ jobs:
             export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
             pwsh -File test/memory.ps1 -Soak
             pwsh -File test/memory.ps1 -Mixed
+            pwsh -File test/memory.ps1 -Soak -DisableGpu
+            pwsh -File test/memory.ps1 -Mixed -DisableGpu
           else
             run=()
             if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
@@ -170,6 +175,7 @@ jobs:
           if [[ "$RUNNER_OS" != Windows ]]; then
             FLOWMUX_TEST_CUT_TAIL=1 "${run[@]}" node test/reconnect.cjs
             FLOWMUX_TEST_HOST_LOSS=1 "${run[@]}" node test/reconnect.cjs
+            FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_HOST_LOSS=1 "${run[@]}" node test/reconnect.cjs
           fi
           FLOWMUX_TEST_CHAT_RECOVERY=1 "${run[@]}" node test/reconnect.cjs
           "${run[@]}" node test/import-gtk.cjs

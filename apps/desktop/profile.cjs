@@ -186,6 +186,8 @@ function profile(dir, test, screen) {
     if (!draftsDirty) return
     clearTimeout(draftTimer)
     draftTimer = undefined
+    // A cold restart needs the new chat tab before it can match its draft.
+    if (drafts.size && timer) flush()
     if (!drafts.size) fs.rmSync(file('chat-recovery'), { force: true })
     else save(file('chat-recovery'), Object.fromEntries(drafts))
     draftsDirty = false
@@ -203,6 +205,7 @@ function profile(dir, test, screen) {
   let timer, layout
   function flush() {
     clearTimeout(timer)
+    timer = undefined
     if (!layout) return
     if (layout.spaces.length)
       save(
@@ -465,8 +468,8 @@ function profile(dir, test, screen) {
       }, 500)
     },
     finish(win) {
-      writeDrafts()
       flush()
+      writeDrafts()
       if (!win.isDestroyed())
         save(file('window'), { ...win.getNormalBounds(), maximized: win.isMaximized() })
     },
