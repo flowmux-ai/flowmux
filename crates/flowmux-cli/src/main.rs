@@ -24,6 +24,7 @@ mod agent_relay;
 mod agent_run;
 mod batch;
 mod chat;
+mod chat_output;
 mod cmd_hooks;
 mod cmd_ops;
 mod hooks;

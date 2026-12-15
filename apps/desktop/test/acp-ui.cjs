@@ -87,6 +87,11 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
         timeout: 30000,
       })
       .then((r) => r.stdout)
+  if (windows) {
+    env.FLOWMUX_CLI_TOKEN = 'wrong'
+    await assert.rejects(run('chat', 'list'), /Run inside a Flowmux terminal/)
+    env.FLOWMUX_CLI_TOKEN = connection.token
+  }
   const chats = JSON.parse(await run('--json', 'chat', 'list'))
   assert.deepEqual(chats.map((c) => c.agent).sort(), ['Antigravity', 'Gemini', 'OpenCode'])
   const pane = chats.find((c) => c.agent === 'OpenCode').pane
@@ -97,6 +102,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   )
   await wait("document.querySelector('.transcript')?.innerText.includes('from cli')")
   const status = JSON.parse(await run('--json', 'chat', 'status', '--pane', pane))
+  assert.deepEqual(JSON.parse(await run('--json', 'chat', 'wait', '--pane', pane)), status)
   assert.equal(status.state, 'ready')
   assert.equal(status.context.window, 1000)
   await assert.rejects(run('chat', 'stop', '--pane', pane), /No turn is running/)

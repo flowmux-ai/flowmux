@@ -490,9 +490,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, 
           if (kind !== 'request' || !Number.isSafeInteger(id)) return socket.destroy()
           if (
             win &&
-            (['pane_read_screen', 'pane_send_keys', 'pane_close', 'surface_close', 'ssh'].includes(
-              q.verb,
-            ) ||
+            (['pane_read_screen', 'pane_send_keys', 'pane_close', 'surface_close', 'ssh', 'chat'].includes(q.verb) ||
               String(q.verb).startsWith('browser_')) &&
             (!cliToken || q.token !== cliToken)
           ) {

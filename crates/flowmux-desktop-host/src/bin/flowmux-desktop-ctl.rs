@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CLI for the desktop named pipe. Unix builds continue using flowmuxctl.
 // Use the original CLI's key names and escape sequences.
+#[path = "../../../flowmux-cli/src/chat_output.rs"]
+mod chat_output;
 #[path = "../cli_hooks.rs"]
 mod cli_hooks;
 #[cfg(windows)]
@@ -50,7 +52,12 @@ enum Action {
     #[command(alias = "list-panes")]
     Tree,
     /// List live AI agents, as the original CLI's `agents --json`.
-    Agents,
+    Agents {
+        #[arg(long)]
+        explain: bool,
+        #[arg(long, requires = "explain")]
+        surface: Option<uuid::Uuid>,
+    },
     #[command(alias = "capture-pane")]
     ReadScreen {
         #[arg(env = "FLOWMUX_PANE_ID")]
@@ -376,7 +383,7 @@ fn chat(op: Chat) -> Result<Value> {
 }
 /// As the original CLI: done once no turn runs and nothing is queued, or the
 /// chat is offline or its queue paused.
-fn chat_wait(status: &Value, timeout: u64) -> Result<()> {
+fn chat_wait(status: &Value, timeout: u64, json: bool) -> Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
     loop {
         let reply = exchange(status.clone())?;
@@ -398,7 +405,7 @@ fn chat_wait(status: &Value, timeout: u64) -> Result<()> {
             std::thread::sleep(std::time::Duration::from_millis(500));
             continue;
         };
-        println!("{value}");
+        chat_output::print(value, json)?;
         std::process::exit(code);
     }
 }
@@ -447,7 +454,11 @@ fn request(action: Action) -> Result<Value> {
     let q = match action {
         Hooks { .. } => unreachable!("hooks send their own requests"),
         Ping => json!({"verb":"ping"}),
-        Tree | Agents => json!({"verb":"workspace_tree"}),
+        Agents {
+            explain: true,
+            surface,
+        } => json!({"verb":"agent_explain","surface":surface}),
+        Tree | Agents { .. } => json!({"verb":"workspace_tree"}),
         ReadScreen { pane } => json!({"verb":"pane_read_screen","pane":key(&pane)}),
         SendKeys { pane, keys } => json!({"verb":"pane_send_keys","pane":key(&pane),"keys":keys}),
         SendKey { pane, key: button } => {
@@ -553,6 +564,7 @@ fn packet(mut q: Value) -> Result<Value> {
             Some(
                 "pane_read_screen"
                     | "ssh"
+                    | "chat"
                     | "team_spawn"
                     | "pane_send_keys"
                     | "pane_close"
@@ -623,7 +635,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let compact = matches!(&args.command,Action::Browser{action,..} if action.compact());
-    let agents = matches!(&args.command, Action::Agents);
+    let agents = matches!(&args.command, Action::Agents { .. });
     let recorded = match &args.command {
         Action::Browser {
             action,
@@ -655,7 +667,7 @@ fn main() -> Result<()> {
     };
     if let Action::Chat(Chat::Wait { timeout, .. }) = &args.command {
         let timeout = *timeout;
-        return chat_wait(&request(args.command)?, timeout);
+        return chat_wait(&request(args.command)?, timeout, args.json);
     }
     let mut notify = None;
     let mut result = match recorded {
@@ -695,12 +707,19 @@ fn main() -> Result<()> {
     if hook && !args.json {
         return Ok(());
     }
-    if let Some(reply) = result.get("ssh").or_else(|| result.get("chat")) {
+    if let Some(reply) = result.get("chat") {
+        return chat_output::print(&reply["value"], args.json);
+    }
+    if let Some(reply) = result.get("ssh") {
         println!("{}", reply["value"]);
         return Ok(());
     }
     if compact {
         cli_browser::shorten(&mut result)?;
+    }
+    if let Some(reply) = result.get("agent_explanations") {
+        println!("{}", reply["agents"]);
+        return Ok(());
     }
     if agents {
         let mut rows = vec![];
