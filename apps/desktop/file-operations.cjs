@@ -15,13 +15,13 @@ async function stat(file) {
   }
 }
 
-async function destination(dir, file, info, signal) {
+async function destination(dir, file, signal) {
   const { base, name, ext } = path.parse(file)
   let candidate = path.join(dir, base)
   for (let n = 1; await stat(candidate); n++) {
     signal.throwIfAborted()
     const suffix = n === 1 ? ' copy' : ' copy ' + n
-    candidate = path.join(dir, name + suffix + (info.isDirectory() ? '' : ext))
+    candidate = path.join(dir, name + suffix + ext)
   }
   return candidate
 }
@@ -189,7 +189,7 @@ async function fileOperation(cwd, q) {
               throw Error('Cannot paste a directory into itself')
             const cut = q.action === 'cut'
             if (!cut || path.relative(path.dirname(file), dir)) {
-              const to = await destination(dir, file, info, signal)
+              const to = await destination(dir, file, signal)
               signal.throwIfAborted()
               await transfer(file, to, info, cut, job)
               if (cut) result.moved.push([file, to])

@@ -129,6 +129,7 @@ function make(id) {
     window.dispatchEvent(new CustomEvent('shell-state', { detail: { id, running } }))
   }
   function input(data) {
+    if (term.options.disableStdin) return
     if (data.endsWith('\r') && !data.endsWith('\x1b\r')) command(true)
     pending += data
     flush()
@@ -245,8 +246,10 @@ function make(id) {
 }
 export function syncSessions(pids, history = {}, exited = {}) {
   for (const [id, s] of sessions)
-    // A tab whose process a signal killed keeps its output, as GTK's Keep tab does.
-    if (!Object.hasOwn(pids, id) && exited[id]?.signal == null) {
+    // Keep exit diagnostics read-only until close or a fresh SSH process.
+    if (Object.hasOwn(exited, id)) {
+      s.term.options.disableStdin = true
+    } else if (!Object.hasOwn(pids, id) || s.term.options.disableStdin) {
       s.detach?.()
       s.term.dispose()
       sessions.delete(id)

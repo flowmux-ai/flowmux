@@ -466,6 +466,17 @@ module.exports = async (win, paths, post, state, connection) => {
         await expectClient(n)
         local.attempts[n - 1].socket.destroy()
         await wait('document.body.innerText.includes("SSH disconnected · 127.0.0.1")')
+        await count('.terminal .xterm', 1)
+        await click('Search all terminals')
+        await count('dialog.output', 1)
+        await js(`{
+          const field=document.querySelector('dialog.output input')
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Connection')
+          field.dispatchEvent(new Event('input',{bubbles:true}))
+        }`)
+        await wait('/connection (closed|reset)/i.test(document.querySelector(".output-list")?.innerText)')
+        await js('document.querySelector("dialog.output").dispatchEvent(new Event("cancel"))')
+        await count('dialog', 0)
       }
       await click('Add tab')
       await expectClient(3)

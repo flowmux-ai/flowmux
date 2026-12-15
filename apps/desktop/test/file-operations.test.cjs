@@ -38,6 +38,17 @@ test('Copy keeps extensions, dot files, nested selections and occupied names int
   assert.equal((await fs.readdir(root)).length, 9)
 })
 
+test('Copy preserves the extension of a directory bundle on every collision', async (t) => {
+  const { root, run } = await fixture(t)
+  const bundle = path.join(root, 'Example.app')
+  await fs.mkdir(bundle)
+  await fs.writeFile(path.join(bundle, 'Info'), 'bundle')
+  for (const name of ['Example copy.app', 'Example copy 2.app']) {
+    assert.equal((await run('copy', [bundle])).error, '')
+    assert.equal(await fs.readFile(path.join(root, name, 'Info'), 'utf8'), 'bundle')
+  }
+})
+
 test('File rows follow GTK folder-first lowercase UTF-8 order independently of locale', async (t) => {
   const { root } = await fixture(t)
   for (const file of ['문서.md', 'z', 'B', 'alpha', 'A.md', '🌟', '字', '\uE000'])
