@@ -76,8 +76,8 @@ def main():
                         seen.update(rows)
                         host = json.loads((profile / "desktop-host.json").read_text())["pid"]
                         assert rows[host]["parent"] == child.pid
-                        shells = [r for r in rows.values() if r["parent"] == host and r["role"] == "bash"]
-                        assert len(shells) == meta["tabs"], rows
+                        for pid in meta["shells"]:
+                            assert rows[pid]["parent"] == host and rows[pid]["role"] == "bash", rows
                         samples.append(sum(row["rss_kib"] for row in rows.values()) / 1024)
                         print(json.dumps(dict(stage=stage.stem, processes=rows,
                                               seconds=time.monotonic() - start)), file=log, flush=True)

@@ -66,7 +66,8 @@ while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
                 $ids += $more
             } while ($more.Count)
             $rows = @($all | Where-Object {$_.IDProcess -in $ids})
-            if (@($rows | Where-Object { ($_.Name -split '#')[0] -eq $shellName }).Count -ne $meta.tabs) { throw 'Unexpected PowerShell count' }
+            $shells = @($rows | Where-Object { $_.IDProcess -in $meta.shells -and ($_.Name -split '#')[0] -eq $shellName })
+            if ($shells.Count -ne $meta.tabs) { throw "$tag expected $($meta.tabs) PowerShell PTYs, observed $($shells.Count)" }
             $rows | Select-Object @{n='stage';e={$tag}},@{n='sample';e={$sample}},@{n='role';e={$meta.roles.([string]$_.IDProcess)}},* | Export-Csv "$folder\raw.csv" -Append
             [math]::Round(($rows | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB, 1)
             Start-Sleep -Milliseconds 300

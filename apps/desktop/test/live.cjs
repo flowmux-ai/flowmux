@@ -646,6 +646,7 @@ module.exports = async (win, paths, post, state, connection) => {
     })
     await require('./features.cjs')({
       win,
+      state,
       js,
       post,
       click,

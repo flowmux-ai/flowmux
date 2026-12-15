@@ -2,7 +2,7 @@
 // Hidden benchmark. Real PTYs, synthetic VT records to avoid mutating shell history.
 const measure = require('./measure.cjs')
 const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async (win, paths, post) => {
+module.exports = async (win, paths, post, state) => {
   const js = (s) => win.webContents.executeJavaScript(s)
   async function wait(check) {
     for (let i = 0; i < 500; i++) {
@@ -11,7 +11,7 @@ module.exports = async (win, paths, post) => {
     }
     throw Error('Timeout: ' + check)
   }
-  const sample = (name) => measure(name, paths.size, 2600)
+  const sample = (name) => measure(name, paths.size, 2600, state)
   const split = process.env.FLOWMUX_BENCH_LAYOUT === 'grid'
   for (let n = 1; n <= 12; n++) {
     const previous = new Set(paths.keys())

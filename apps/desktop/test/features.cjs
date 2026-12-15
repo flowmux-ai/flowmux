@@ -3,7 +3,18 @@ const fs = require('node:fs'),
   path = require('node:path'),
   assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async ({ win, js, post, click, count, capture, wait, paths, connection }) => {
+module.exports = async ({
+  win,
+  js,
+  post,
+  click,
+  count,
+  capture,
+  wait,
+  paths,
+  connection,
+  state,
+}) => {
   const windows = process.platform === 'win32'
   const cli = process.env.FLOWMUX_TEST_CLI || (windows && path.resolve('bin/cli/flowmux.exe'))
   const cliClose =
@@ -35,7 +46,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   const initial = await id()
   async function sample(stage, tabs = 2) {
     if (!process.env.FLOWMUX_MIXED_BENCH) return
-    await require('./measure.cjs')(stage, tabs, 1400)
+    await require('./measure.cjs')(stage, tabs, 1400, state)
   }
   await sample('startup', 1)
   const cancel = () => js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
