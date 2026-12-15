@@ -24,7 +24,11 @@ function fork(parent, spawnChild = spawn, forkAt) {
   }
   if (provider !== 'codex') throw Error('Unsupported provider')
   return new Promise((resolve, reject) => {
-    const child = spawnChild('codex', ['app-server'], {
+    const { program, chatEnv, killChild } = require('./chat.cjs')
+    const bin = program('codex')
+    const child = spawnChild(bin.shell ? `"${bin.file}"` : bin.file, ['app-server'], {
+      env: chatEnv('codex'),
+      ...(bin.shell ? { shell: true } : {}),
       cwd,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
@@ -42,7 +46,7 @@ function fork(parent, spawnChild = spawn, forkAt) {
       clearTimeout(timeout)
       child.stdin.end()
       if (child.exitCode === null) {
-        const kill = setTimeout(() => child.kill(), 1000)
+        const kill = setTimeout(() => killChild(child, bin.shell), 1000)
         kill.unref()
         child.once('close', () => clearTimeout(kill))
       }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-// Inspect executable names, and on Unix interpreter argv, locally. Never infer
+// Inspect executable names and interpreter argv locally. Never infer
 // a provider session ID or permission state from a title or forward process
 // command lines.
 #[cfg(windows)]
@@ -202,22 +202,16 @@ fn birth(_: u32) -> Option<u64> {
     None
 }
 
-// Native launcher names first. On Unix, an interpreter's script or module
+// Native launcher names first. An interpreter's script or module
 // entrypoint can name the agent, as with npm's `node .../bundle/gemini.js`.
 fn agent_name(pid: u32, name: &str) -> Option<&'static str> {
     let name = name.trim_end_matches(".exe");
     let name = if name == "agy" { "antigravity" } else { name };
-    let known = [
-        "claude",
-        "codex",
-        "opencode",
-        "gemini",
-        "aider",
-        "goose",
-        "cline",
-        "antigravity",
-    ];
-    if let Some(found) = known.into_iter().find(|k| *k == name) {
+    if let Some(found) = flowmux_procmon::KNOWN_AGENT_COMMS
+        .iter()
+        .copied()
+        .find(|k| *k == name)
+    {
         return Some(found);
     }
     // Numeric names stay limited to the Claude store check in provider_name.
@@ -225,7 +219,11 @@ fn agent_name(pid: u32, name: &str) -> Option<&'static str> {
     if !name.starts_with(|c: char| c.is_ascii_digit()) {
         return flowmux_procmon::agent_name_for_pid(pid);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if flowmux_procmon::AGENT_SCRIPT_INTERPRETERS.contains(&name) {
+        return flowmux_procmon::windows_script_agent(&crate::windows::command_line(pid));
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = pid;
     None
 }
@@ -319,10 +317,14 @@ pub fn snapshot(
 mod tests {
     use super::*;
 
-    // A copy of bash named `exe`, so the process name and argv are the
-    // launcher's while scripts only wait. macOS kills unsigned system copies.
+    // Name bash after the launcher. A symlink on Linux avoids ETXTBSY when
+    // another test forks while a copy is open for writing. macOS needs a
+    // signed copy for the process name to match.
     fn fake(dir: &std::path::Path, exe: &str) -> std::path::PathBuf {
         let bin = dir.join(exe);
+        #[cfg(target_os = "linux")]
+        std::os::unix::fs::symlink("/bin/bash", &bin).unwrap();
+        #[cfg(target_os = "macos")]
         std::fs::copy("/bin/bash", &bin).unwrap();
         #[cfg(target_os = "macos")]
         assert!(std::process::Command::new("codesign")
@@ -401,5 +403,56 @@ mod tests {
             found.map(|p| (p.name, p.pid)),
             Some(("codex".into(), outer.id()))
         );
+    }
+}
+
+#[cfg(test)]
+mod windows_script_tests {
+    use flowmux_procmon::windows_script_agent;
+
+    fn detect(args: &[&str]) -> Option<&'static str> {
+        windows_script_agent(&args.iter().map(|s| (*s).into()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn identifies_only_interpreter_entrypoints() {
+        for (args, name) in [
+            (
+                vec![r"C:\Program Files\node.EXE", r"C:\agent tools\gemini.js"],
+                "gemini",
+            ),
+            (
+                vec![
+                    "node.exe",
+                    "--require",
+                    "setup.js",
+                    "--enable-source-maps",
+                    r"C:\npm\cline.cjs",
+                ],
+                "cline",
+            ),
+            (vec!["bun.exe", "run", "--", r"C:\npm\codex.mjs"], "codex"),
+            (vec!["NODE.EXE", r"C:\npm\Codex.JS"], "codex"),
+            (vec!["deno.exe", "run", "-A", "gemini.js"], "gemini"),
+            (vec!["python.exe", "-W", "ignore", "-m", "aider"], "aider"),
+            (vec!["python3.exe", "-I", "-maider"], "aider"),
+        ] {
+            assert_eq!(detect(&args), Some(name), "{args:?}");
+        }
+        for args in [
+            vec!["node.exe", "tools/build.js", "gemini.js"],
+            vec!["node.exe", "--require", "gemini.js", "build.js"],
+            vec!["node.exe", "--title", "gemini", "build.js"],
+            vec!["node.exe", "--eval", "gemini.js"],
+            vec!["node.exe", "--unknown", "gemini.js"],
+            vec!["node.exe", "-", "gemini.js"],
+            vec!["python.exe", "-c", "aider"],
+            vec!["python.exe", "-W", "aider"],
+            vec!["cmd.exe", "/c", "gemini.js"],
+            vec!["powershell.exe", "-Command", "codex"],
+            vec!["node.exe"],
+        ] {
+            assert_eq!(detect(&args), None, "{args:?}");
+        }
     }
 }

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { defaultPoints } from '../display.cjs'
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, palette, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
 import { Thumbnail, isImage, encode } from './chat-images'
 import { showUnderlay } from './underlay'
+import { CookieImport, ElementFeedback } from './browser-tools'
 import { compatible } from '../steer.cjs'
+import { notice as limitNotice, afterReset } from '../chat-limit.cjs'
 import * as composer from '../composer.cjs'
 import { ChatWork } from './chat-work'
 import { Transcript, Outline } from './chat-navigation'
@@ -19,15 +22,13 @@ const docs = new Map(),
   browserState = new Map(),
   chats = new Map()
 export function pruneViews(ids) {
-  for (const cache of [docs, browserState, chats, reviews])
+  for (const [id, c] of chats) if (!ids.has(id)) c.cancelContinue?.()
+  for (const cache of [docs, browserState, chats, reviewDrafts])
     for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id)
 }
 export const dirty = (id) => docs.get(id)?.dirty
-const reviews = new Map()
-export function reviewNotes(id) {
-  if (!reviews.has(id)) reviews.set(id, {})
-  return reviews.get(id)
-}
+// A draft belongs to the surface even when the review is hidden or moved.
+export const reviewDrafts = new Map()
 export function insertSnippet(id, text) {
   const c = conversation(id)
   const at = Math.min(c.caret ?? c.draft.length, c.draft.length)
@@ -75,13 +76,18 @@ const chatAgents = {
   gemini: 'Gemini',
   opencode: 'OpenCode',
   agy: 'Antigravity',
+  cline: 'Cline',
 }
 // The choices a chat's catalog offers, with the ones in effect (GTK's Choices).
 function chatOptions(c) {
   const catalog = c.catalog || {}
   const models = catalog.models || []
   const model = models.find((m) => (c.model ? m.id === c.model : m.default)) || null
-  const levels = model?.efforts?.length ? model.efforts : catalog.efforts || []
+  const levels = model?.managesEffort
+    ? []
+    : model?.efforts?.length
+      ? model.efforts
+      : catalog.efforts || []
   const efforts = levels.map((x) => ({ id: x, label: x, description: '' }))
   const speeds = model?.speeds || []
   const accesses = catalog.access?.choices || []
@@ -209,11 +215,21 @@ function TurnTime({ started, elapsed, status }) {
 export function viewEvent(event) {
   if (event.chat) {
     const c = conversation(event.chat)
+    if (event.limit) {
+      if (!event.limit.reached || event.limit.reset !== c.limit?.reset) {
+        c.cancelContinue?.()
+        c.cancelContinue = null
+      }
+      c.limit = event.limit
+    }
     if (event.pulls && c.messages.length && !c.messages.at(-1).own)
       c.messages[c.messages.length - 1] = { ...c.messages.at(-1), pulls: event.pulls }
     if (event.checkpoint) {
       const own = c.messages.findLastIndex((m) => m.own && !m.steered)
-      if (own !== -1) c.messages[own].checkpoint = event.checkpoint
+      if (own !== -1) {
+        c.messages[own].checkpoint = event.checkpoint
+        c.messages[own].fileSession = event.fileSession
+      }
     }
     if (event.recovery) {
       c.draft = event.recovery.draft
@@ -256,8 +272,11 @@ export function viewEvent(event) {
     if (event.disconnected) c.allowedAccess = undefined
     const wasRunning = c.started != null
     if (event.status) {
-      if (event.status === 'working') c.started ??= performance.now()
-      else if (c.started != null) {
+      if (event.status === 'working') {
+        c.cancelContinue?.()
+        c.cancelContinue = null
+        c.started ??= performance.now()
+      } else if (c.started != null) {
         c.elapsed = Math.floor((performance.now() - c.started) / 1000)
         c.started = null
       }
@@ -447,6 +466,7 @@ const chatLabels = {
   gemini: 'Gemini',
   opencode: 'OpenCode',
   agy: 'Antigravity',
+  cline: 'Cline',
 }
 function chatControlState(c) {
   if (c?.loading) return 'loading'
@@ -653,9 +673,10 @@ const ReplyBody = React.memo(function ReplyBody({ body }) {
   }, [html])
   return <div ref={ref} className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />
 })
-const Message = React.memo(function Message({ message: m, fork, tab, final }) {
+const Message = React.memo(function Message({ message: m, fork, rewind, tab, final }) {
   return (
     <div className={'chat-message ' + (m.own ? 'question' : m.error ? 'reply warning' : 'reply')}>
+      {rewind && <Tool name="reset" label="Rewind to this message" run={rewind} />}
       {fork && <Tool name="branch" label="Fork from here" run={() => fork(m.checkpoint)} />}
       {!final && <Tool name="copy" label="Copy message" run={() => window.flowmux.copy(m.body)} />}
       {m.own || m.error || m.body.length > 200000 ? m.body : <ReplyBody body={m.body} />}
@@ -1033,6 +1054,7 @@ export function Chat({ tab, pane, ui }) {
     try {
       await service({ op: 'newConversation', id })
       const previous = preferences()
+      c.cancelContinue?.()
       chats.delete(id)
       // The new connection asks again for an elevated access. A catalog still
       // loading (null) belongs to the old conversation; the new one reads its own.
@@ -1190,6 +1212,14 @@ export function Chat({ tab, pane, ui }) {
     } else sendTurn(id, c, turn)
     focus()
   }
+  const limit = limitNotice(c.limit)
+  useEffect(() => {
+    if (!limit || !c.limit?.reset) return
+    // A quiet chat has no further events to expire its live notice.
+    return afterReset(c.limit.reset, () => {
+      if (chats.get(id) === c) redraw()
+    })
+  }, [id, c, c.limit, limit])
   const canFork = c.sessionId && !busy && !forking && !c.loading && !c.queue.length
   function recoveryActions(m, index) {
     const retry = composer.retryMessage(c.messages, index)
@@ -1205,6 +1235,41 @@ export function Chat({ tab, pane, ui }) {
       navigation.current?.toLatest()
       startTurn(id, c, { ...entry, ...preferences() })
       focus()
+    }
+    const reset = c.limit?.reached && c.limit.reset
+    const last = index === c.messages.length - 1
+    const schedule = () => {
+      if (c.cancelContinue) {
+        c.cancelContinue()
+        c.cancelContinue = null
+      } else if (reset > Date.now()) {
+        const session = c.sessionId
+        const settings = preferences()
+        c.cancelContinue = afterReset(reset, () => {
+          c.cancelContinue = null
+          if (chats.get(id) !== c || c.sessionId !== session || c.messages.at(-1) !== m) return
+          c.limit = null
+          if (
+            c.status !== 'blocked' ||
+            c.queue.length ||
+            c.editing ||
+            c.loading ||
+            c.branching ||
+            c.pasting ||
+            c.continuing ||
+            c.steering ||
+            c.assigning ||
+            c.approval ||
+            needsConfirmation(c, settings) ||
+            Object.keys(settings).some((k) => c[k] !== settings[k])
+          ) {
+            viewEvent({ chat: id })
+            return
+          }
+          startTurn(id, c, { prompt: 'Continue from where you stopped.', files: [], ...settings })
+        })
+      }
+      redraw()
     }
     return (
       <div className="chat-recovery">
@@ -1226,6 +1291,26 @@ export function Chat({ tab, pane, ui }) {
             Continue
           </button>
         )}
+        {last &&
+          retry &&
+          m.outcome === 'Failed' &&
+          c.sessionId &&
+          (c.cancelContinue || reset > Date.now()) && (
+            <button
+              disabled={!c.cancelContinue && (disabled || needsConfirmation(c, preferences()))}
+              title={
+                needsConfirmation(c, preferences())
+                  ? 'Confirm access with a manual continuation first.'
+                  : undefined
+              }
+              onClick={schedule}
+            >
+              {c.cancelContinue
+                ? 'Cancel scheduled continuation'
+                : 'Continue at ' +
+                  new Date(reset).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            </button>
+          )}
         <small className="chat-interrupted">
           {m.outcome}
           {m.outcomeSeconds != null && ' · ' + durationLabel(m.outcomeSeconds)}
@@ -1278,6 +1363,67 @@ export function Chat({ tab, pane, ui }) {
           ]
         : []),
     ])
+  }
+  function rewind(message) {
+    if (c.draft || c.files.length || c.pasting || c.recovered?.length)
+      return ui.toast('Save or clear your draft and recovered messages before rewinding.')
+    const withFiles = kind.agent === 'claude' && c.sessionId && message.fileSession === c.sessionId
+    const restore = async (rewindFiles) => {
+      if (
+        chats.get(id) !== c ||
+        !c.messages.includes(message) ||
+        c.status === 'working' ||
+        c.branching ||
+        c.queue.length ||
+        c.draft ||
+        c.files.length ||
+        c.pasting ||
+        c.continuing ||
+        c.recovered?.length
+      )
+        return
+      c.rewinding = c.branching = true
+      redraw()
+      try {
+        const copy = await service({
+          op: 'forkChat',
+          id,
+          sessionId: c.sessionId,
+          checkpoint: message.checkpoint,
+          rewind: true,
+          rewindFiles,
+        })
+        if (copy.cancelled || chats.get(id) !== c) return
+        c.cancelContinue?.()
+        chats.delete(id)
+        const next = conversation(id)
+        Object.assign(next, settingsOf(c), {
+          files: copy.files,
+          catalog: c.catalog || undefined,
+          caret: copy.draft.length,
+          restoreCaret: true,
+        })
+        ui.freshChat(id)
+        viewEvent({ chat: id, branch: copy, draft: copy.draft })
+        setFind(null)
+        fail('')
+      } catch (e) {
+        fail(e.message)
+      } finally {
+        c.rewinding = c.branching = false
+        if (chats.has(id)) redraw()
+      }
+    }
+    ui.confirm(
+      'Rewind to this message?',
+      'This message returns to the composer. Later messages leave this chat. The original conversation stays in Agent sessions. ' +
+        (withFiles
+          ? 'You can also undo Claude’s file edits since this message.'
+          : 'Files are unchanged.'),
+      () => restore(false),
+      withFiles ? 'Rewind Messages' : 'Rewind',
+      withFiles ? { label: 'Rewind Messages and Files', run: () => restore(true) } : undefined,
+    )
   }
   async function forkConversation(checkpoint) {
     if (!canFork || c.branching) return
@@ -1399,12 +1545,16 @@ export function Chat({ tab, pane, ui }) {
             ],
           ]
         : []),
-      [
-        c.plan ? '✓ Plan' : 'Plan',
-        pick({ plan: !c.plan }),
-        '',
-        'Prepare plans with read-only access until turned off',
-      ],
+      ...(kind.agent === 'cline'
+        ? []
+        : [
+            [
+              c.plan ? '✓ Plan' : 'Plan',
+              pick({ plan: !c.plan }),
+              '',
+              'Prepare plans with read-only access until turned off',
+            ],
+          ]),
       [
         'New conversation',
         !busy &&
@@ -1421,12 +1571,16 @@ export function Chat({ tab, pane, ui }) {
         '',
         'Start over in this pane with the same agent and settings',
       ],
-      [
-        'Fork conversation',
-        canFork && (() => forkConversation()),
-        '',
-        'Continue this conversation in a new tab; this one stays as it is',
-      ],
+      ...(kind.agent === 'cline'
+        ? []
+        : [
+            [
+              'Fork conversation',
+              canFork && (() => forkConversation()),
+              '',
+              'Continue this conversation in a new tab; this one stays as it is',
+            ],
+          ]),
       [
         'Hand off to another agent',
         // GTK asks which agent; every other chat agent is offered.
@@ -1444,19 +1598,24 @@ export function Chat({ tab, pane, ui }) {
         '',
         "Copy the agent's ID for this conversation",
       ],
-      [
-        'Continue in a terminal',
-        c.sessionId && !busy && continueInTerminal,
-        '',
-        "End this chat's connection and resume the conversation in a terminal tab",
-      ],
+      ...(kind.agent === 'cline'
+        ? []
+        : [
+            [
+              'Continue in a terminal',
+              c.sessionId && !busy && continueInTerminal,
+              '',
+              "End this chat's connection and resume the conversation in a terminal tab",
+            ],
+          ]),
       ['End session', busy ? () => service({ op: 'stopChat', id }) : () => ui.closeTab(ui.p, tab)],
     ])
   }
   const picker = useRef()
   async function attach(files, clipboard = false) {
-    if (c.pasting || !files.length) return
+    if (c.rewinding || c.pasting || !files.length) return
     const images = files.filter(isImage)
+    if (kind.agent === 'cline' && images.length) return fail('Cline chat supports text only.')
     if (!clipboard || !images.length) {
       const paths = files
         .filter((f) => !isImage(f))
@@ -1511,7 +1670,9 @@ export function Chat({ tab, pane, ui }) {
       }
     }
   }
-  const background = ui.options.theme_overrides?.chat_background
+  const background =
+    ui.options.theme_overrides?.chat_background ||
+    (!ui.options.theme && ui.options.user_theme?.chat_background)
   function describeLink(e) {
     const link = e.target.closest('.chat-link')
     if (!link || link.dataset.loading || !reference(link.dataset.url)) return
@@ -1573,6 +1734,11 @@ export function Chat({ tab, pane, ui }) {
           <Outline turns={turns} messages={c.messages} navigation={navigation} />
         )}
       </div>
+      {limit && (
+        <div className="chat-limit" role="status">
+          {limit}
+        </div>
+      )}
       <Transcript
         navigation={navigation}
         turns={turns}
@@ -1595,6 +1761,15 @@ export function Chat({ tab, pane, ui }) {
                   : c.messages[i + 1].own && !c.messages[i + 1].steered)
               }
               tab={id}
+              rewind={
+                m.own &&
+                !m.steered &&
+                m.checkpoint &&
+                canFork &&
+                ['codex', 'claude'].includes(kind.agent)
+                  ? () => rewind(m)
+                  : null
+              }
               fork={m.own && m.checkpoint && canFork ? forkConversation : null}
             />
             {m.receipts?.map((entry, j) => (
@@ -1943,6 +2118,7 @@ export function Chat({ tab, pane, ui }) {
         )}
         <textarea
           ref={input}
+          disabled={c.rewinding}
           aria-label="Chat message"
           onFocus={loadCatalog}
           placeholder={
@@ -2065,13 +2241,15 @@ export function Chat({ tab, pane, ui }) {
           </button>
           {c.context && <ContextGauge chat={c} />}
           <div className="grow" />
-          <Tool
-            name="paperclip"
-            label="Attach files"
-            run={() => {
-              if (!c.pasting) picker.current?.click()
-            }}
-          />
+          {kind.agent !== 'cline' && (
+            <Tool
+              name="paperclip"
+              label="Attach files"
+              run={() => {
+                if (!c.pasting) picker.current?.click()
+              }}
+            />
+          )}
           <TurnTime started={c.started} elapsed={c.elapsed} status={c.status} />
           {busy && !c.editing && empty ? (
             <button
@@ -2354,6 +2532,20 @@ export function Browser({ tab, ui, pane, covered }) {
     if (current.popupBlocked) ui.toast('Pop-up blocked. Click the link again to open it.')
   }, [current.popupBlocked])
   const [expanded, setExpanded] = useState(null)
+  const [cookieScope, setCookieScope] = useState(null)
+  const [pendingTool, setPendingTool] = useState(null)
+  useEffect(() => {
+    setCookieScope(null)
+  }, [current.url, covered])
+  const callTool = (action, extra = {}) =>
+    service({ op: 'browser', id, window: ui.windowKey, action, ...extra })
+  const importCookies = async () => {
+    try {
+      setCookieScope(await callTool('importCookies'))
+    } catch (e) {
+      setError(e.message)
+    }
+  }
   const taskId = current.task?.task_id
   const blank = !current.url || current.url === 'about:blank'
   const placeholder = blank && !current.popupDocument
@@ -2449,7 +2641,26 @@ export function Browser({ tab, ui, pane, covered }) {
     }
     // Synchronize native bounds during this commit. ResizeObserver callbacks
     // can be throttled while a window is in the background.
-  }, [id, covered, ui.dialogOpen, ui.windowKey, ui.panels, placeholder, taskId, expanded, search])
+  }, [
+    id,
+    covered,
+    ui.dialogOpen,
+    ui.windowKey,
+    ui.panels,
+    placeholder,
+    taskId,
+    expanded,
+    search,
+    cookieScope,
+    current.feedback,
+  ])
+  useEffect(() => {
+    if (covered || !pendingTool) return
+    // The menu covers the native view; wait for its bounds to be restored first.
+    setPendingTool(null)
+    if (pendingTool === 'importCookies') importCookies()
+    else run(pendingTool)
+  }, [covered, pendingTool])
   return (
     <div
       className="web-pane"
@@ -2521,6 +2732,14 @@ export function Browser({ tab, ui, pane, covered }) {
                 ],
               ],
               ['Find in page', openSearch, modifier + '+F'],
+              [
+                'Import cookies for this site',
+                blank ? null : () => setPendingTool('importCookies'),
+              ],
+              [
+                'Request a change to a page element',
+                blank ? null : () => setPendingTool('pickElement'),
+              ],
               ['Developer tools', () => run('inspect')],
             ])
           }}
@@ -2558,6 +2777,19 @@ export function Browser({ tab, ui, pane, covered }) {
         </div>
       )}
       {error && <span className="warning">{error}</span>}
+      {cookieScope && (
+        <CookieImport
+          key={cookieScope.token}
+          scope={cookieScope}
+          call={callTool}
+          persistent={cookieScope.persistent}
+          close={() => {
+            run('cancelCookies')
+            setCookieScope(null)
+          }}
+        />
+      )}
+      {current.feedback && <ElementFeedback feedback={current.feedback} call={callTool} ui={ui} />}
       <BrowserTask
         expanded={expanded}
         setExpanded={setExpanded}
@@ -2852,7 +3084,7 @@ function appearance(child, opt, id) {
       selectionForeground: colors.selectionForeground || colors.foreground,
       minimapEnabled: opt.editor_minimap_enabled !== false,
       fontFamily: opt.font_family || 'monospace',
-      fontSize: opt.font_size || 14,
+      fontSize: opt.font_size || defaultPoints,
     },
   })
 }

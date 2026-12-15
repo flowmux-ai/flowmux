@@ -143,7 +143,8 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
     await count('.auto-agents', 0)
     await js(auto + '.click()')
     // Every chat agent, as in GTK.
-    await count('.auto-agents input', 5)
+    await count('.auto-agents input', 6)
+    await count('.auto-agents input[value="Cline"]', 1)
     await js(claudeCheck + '.click()')
     await wait(claudeCheck + '?.checked')
     assert.deepEqual(preferences().chat_auto_allow_agents, ['Claude'])
@@ -204,7 +205,7 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   }
   await count('button[name=font_family]', 1)
   await option('font_size', 97)
-  assert.equal(await js("document.querySelector('input[name=font_size]').value"), '14')
+  assert.equal(await js("document.querySelector('input[name=font_size]').value"), '12')
   await option('font_size', 12)
   await wait('!!document.querySelector(\'select[name=zoom_percent] option[value="108"]\')')
   await pick('zoom_percent', 108)
@@ -246,6 +247,14 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await option('terminal_wheel_scroll_multiplier', 1.5)
   await button('Theme')
   await count('.color-preview span', 16)
+  const userTheme = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'theme')
+  fs.writeFileSync(userTheme, 'background = #123456\npalette = 1=#fd1020\nfont-size = 17\n')
+  await js("window.flowmux.service({op:'options',options:{theme:null}})")
+  await wait(
+    "getComputedStyle(document.querySelector('.color-preview')).backgroundColor==='rgb(18, 52, 86)'",
+  )
+  assert.equal(preferences().user_theme, undefined)
+  fs.unlinkSync(userTheme)
   await option('background', '#fbfbfa')
   await js(
     "const theme=document.querySelector('dialog select');theme.value='light';theme.dispatchEvent(new Event('change',{bubbles:true}))",
@@ -471,7 +480,24 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(comment,${JSON.stringify(text)})
      comment.dispatchEvent(new Event('input',{bubbles:true}))
     }`)
+    if (text === 'review draft') {
+      await click('Back to previous tab')
+      await count('.review', 0)
+      await click('Toggle Code Review')
+      const retained = "document.querySelector('.review-notes textarea')?.value === 'review draft'"
+      await wait(retained)
+      await js('document.querySelector(\'.tab.is-active [aria-label="Close tab"]\').click()')
+      await count('dialog', 1)
+      await js(
+        "Array.from(document.querySelectorAll('dialog button')).find(b=>b.innerText.trim()==='Close').click()",
+      )
+      await count('dialog', 0)
+      await wait("document.body.innerText.includes('Save or cancel your review comment')")
+      await wait(retained)
+      await wait("!document.querySelector('.review-notes button').disabled")
+    }
     await button('Add comment')
+    await count('.review-notes textarea', 0)
   }
   // A line comment anchors to the selected rows' old and new line numbers.
   await js("document.querySelector('.review .diff .add').click()")
@@ -483,6 +509,13 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
   await comment('whole file note')
   await wait(
     "document.querySelector('.review-head button[aria-expanded]')?.innerText==='Comments · 2'",
+  )
+  // A host layout refresh must leave the repository's comments intact.
+  await command({ op: 'rename', id: await id(), title: 'Review target' })
+  await wait("document.querySelector('.tab.is-active')?.innerText.includes('Review target')")
+  assert.equal(
+    await js("document.querySelector('.review-head button[aria-expanded]').innerText"),
+    'Comments · 2',
   )
   await button('Comments · 2')
   const listed = await js("document.querySelector('.review-list').innerText")
@@ -1081,10 +1114,38 @@ module.exports = async ({ win, js, post, click, count, capture, wait, paths, con
         0o755,
       )
   process.env.FLOWMUX_TEST_PLAN_LIMITS = plans
+  if (!windows && !process.env.FLOWMUX_MIXED_BENCH) {
+    const workspace = () => js("document.querySelector('.workspace.active').dataset.workspace")
+    const previous = await workspace()
+    const before = await js("document.querySelectorAll('.workspace').length")
+    await command({ op: 'launch', team: true, cwd: root })
+    await count('.workspace', before + 1)
+    const team = await workspace()
+    assert.notEqual(team, previous)
+    await command({ op: 'select', workspace: previous })
+    const dir = path.join(plans, 'flowmux', 'team-usage')
+    for (let n = 0; n < 200 && (!fs.existsSync(dir) || fs.readdirSync(dir).length < 2); n++)
+      await delay(50)
+    const files = fs.readdirSync(dir).sort()
+    assert.equal(files.length, 2)
+    const snapshots = files.map((file) => JSON.parse(fs.readFileSync(path.join(dir, file))))
+    assert.deepEqual(
+      snapshots.map((s) => [s.agent, s.windows[0].used_percent, s.windows[0].resets_at]),
+      [
+        ['claude', 12.4, later],
+        ['codex', 40, later],
+      ],
+    )
+    await command({ op: 'closeWorkspace', workspace: team })
+    await count('.workspace', before)
+    assert.equal(await workspace(), previous)
+    console.log('Background Team received profile-scoped limits before opening AI usage')
+  }
   await click('AI usage')
   await wait("document.querySelector('.account-usage')?.innerText.includes('claude')")
   assert.match(await js("document.querySelector('.account-usage').innerText"), /codex/)
   await wait("document.querySelector('.plan-limits')?.innerText.includes('Weekly · 7% used')")
+  await wait("document.querySelector('.plan-limits [data-provider=Codex] progress')?.value===40")
   const usage = await js("document.querySelector('.plan-limits').innerText")
   assert.match(usage, /Claude\s+Today 1\.6K tokens\s+5 hours · 12% used · 3h \d\dm/)
   assert.match(usage, /Codex\s+Today 1\.3K tokens · Lifetime 2\.5M\s+5 hours · 40% used · 3h \d\dm/)

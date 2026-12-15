@@ -149,7 +149,14 @@ function acpCatalog(result, provider) {
       )
   }
   return {
-    models: models.choices.map((m) => ({ ...m, efforts: [], default: m.id === models.current })),
+    models: models.choices.map((m) => ({
+      ...m,
+      efforts: [],
+      default: m.id === models.current,
+      ...(provider === 'agy' && m.id.startsWith('gemini-pro-orchestrator')
+        ? { managesEffort: true }
+        : {}),
+    })),
     efforts: efforts?.choices.map((e) => e.id) || [],
     access,
   }
@@ -157,6 +164,7 @@ function acpCatalog(result, provider) {
 // Resolves to { models, efforts, access }. Each model lists its own efforts;
 // `efforts` is the agent-wide list an ACP agent reports.
 function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
+  if (provider === 'cline') return clineCatalog(cwd, spawnChild, Math.min(timeout, 5000))
   const acp = Object.hasOwn(acpChat.names, provider)
   if (!acp && !fixedAccess[provider]) return Promise.reject(Error('Unknown chat agent'))
   const args = acp
@@ -166,7 +174,77 @@ function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
           ? ['app-server']
           : ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       )
-  return args.then((args) => read(provider, acp, args, cwd, spawnChild, timeout))
+  return args
+    .then((args) => read(provider, acp, args, cwd, spawnChild, timeout))
+    .then(async (catalog) => {
+      // Keep ACP's actual default so a different saved choice is sent explicitly.
+      if (provider === 'agy' && catalog.models.some((m) => m.managesEffort)) {
+        try {
+          const file = require('node:path').join(
+            require('node:os').homedir(),
+            '.gemini',
+            'antigravity-cli',
+            'settings.json',
+          )
+          const saved = JSON.parse(await require('node:fs/promises').readFile(file, 'utf8')).model
+          const match = catalog.models.find(
+            (m) => m.managesEffort && (saved === m.id || saved === m.label),
+          )
+          if (match) catalog.preferredModel = match.id
+        } catch {
+          // Missing, unreadable or outdated CLI preferences leave the ACP choice intact.
+        }
+      }
+      return catalog
+    })
+}
+// Cline has no settings RPC. Match GTK's capability probe without starting a session.
+function clineCatalog(cwd, spawnChild, timeout) {
+  return new Promise((resolve, reject) => {
+    const cline = require('./cline.cjs')
+    const bin = cline.directProgram(program('cline'), program('node'))
+    const child = spawnChild(bin.file, [...bin.prefix, '--help'], {
+      cwd,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: chatEnv('cline'),
+      detached: process.platform !== 'win32',
+    })
+    let output = '',
+      done = false
+    const finish = (error) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      cline.killTree(child)
+      if (error) reject(Error(error))
+      else
+        resolve({
+          models: [],
+          efforts: [],
+          access: menu(null, []),
+          ...(/(?:^|\s)--acp(?:[\s,=]|$)/.test(output) ? { clineAcp: true } : {}),
+        })
+    }
+    const timer = setTimeout(() => finish('Cline did not report its chat capabilities.'), timeout)
+    const read = (chunk) => {
+      if (done) return
+      output += chunk.toString()
+      if (output.length > 256 * 1024) finish('Cline help output is too large.')
+    }
+    child.stdout.on('data', read)
+    child.stderr.on('data', read)
+    child.on('error', (error) => finish(error.message))
+    child.stdin.on('error', (error) => finish(error.message))
+    child.once('close', (code) =>
+      finish(
+        code === 0 && /(?:^|\s)--(?:json|acp)(?:[\s,=]|$)/.test(output)
+          ? null
+          : 'This Cline CLI does not support ACP or JSON chat.',
+      ),
+    )
+    child.stdin.end()
+  })
 }
 const CONFIG = 100
 function read(provider, acp, args, cwd, spawnChild, timeout) {

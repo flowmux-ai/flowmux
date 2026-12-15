@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// GTK stores font sizes in points. Chromium applies page zoom to the
+// entire window, so compensate for it after rounding the VTE point size.
+const defaultPoints = 12
+function terminalPixels(size, percent) {
+  const points = Math.min(96, Math.max(4, Number(size) || defaultPoints))
+  const zoom = Math.min(200, Math.max(50, Number(percent) || 100)) / 100
+  const scaled = zoom === 1 ? points : Math.round(points * zoom)
+  return (scaled * 96) / (72 * zoom)
+}
+
 // Keep the choices aligned with valid_zoom_percentages in options_dialog.rs.
 function zoomChoices(points, current) {
-  const size = Number.isFinite(points) && points > 0 ? points : 14
+  const size = Number.isFinite(points) && points > 0 ? points : defaultPoints
   const best = new Map()
   for (let percent = 50; percent <= 200; percent++) {
     const exact = (size * percent) / 100
@@ -38,8 +48,11 @@ function fontChoices(installed, curated, current) {
   return names
 }
 
-function terminalFont(name) {
+function terminalFont(name, platform) {
   const base = '"JetBrains Mono Variable","Noto Sans KR Variable",monospace'
+  // Use the GTK default on Linux when it is installed. Keep the packaged
+  // faces for hosts without DejaVu and for Hangul fallback.
+  if (!name && platform === 'linux') return '"DejaVu Sans Mono",' + base
   return name ? JSON.stringify(name) + ',' + base : base
 }
-module.exports = { zoomChoices, fontChoices, terminalFont }
+module.exports = { defaultPoints, terminalPixels, zoomChoices, fontChoices, terminalFont }

@@ -353,7 +353,7 @@ export function Popup({ model, close, onCancel, children }) {
                 {saveError}
               </p>
             )}
-            <div className="actions">
+            <div className={model.alternative ? 'actions stacked' : 'actions'}>
               {!model.alert && (
                 <button type="button" disabled={saving} onClick={dismiss}>
                   {model.cancelLabel || 'Cancel'}
@@ -372,6 +372,11 @@ export function Popup({ model, close, onCancel, children }) {
               >
                 {model.action || 'OK'}
               </button>
+              {model.alternative && (
+                <button type="button" className="danger" onClick={() => run(model.alternative.run)}>
+                  {model.alternative.label}
+                </button>
+              )}
               {model.keep && (
                 <button type="button" className="ok keep" onClick={() => run(model.keep)}>
                   Keep running

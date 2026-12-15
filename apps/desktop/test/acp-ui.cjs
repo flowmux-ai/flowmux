@@ -18,6 +18,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     ['agy', 'Antigravity'],
     ['opencode', 'OpenCode'],
   ]) {
+    if (process.env.FLOWMUX_TEST_ORCHESTRATOR && provider !== 'agy') continue
     const before = await js("document.querySelectorAll('.tab').length")
     await click('Add chat')
     await wait("!!document.querySelector('dialog select#provider')")
@@ -35,16 +36,23 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     if (provider === 'agy') {
       const labels = (select) =>
         js(`Array.from(document.querySelectorAll('dialog ${select} option'), o=>o.textContent)`)
-      assert.deepEqual(await labels('#chat-model'), ['M1', 'M2'])
+      if (process.env.FLOWMUX_TEST_ORCHESTRATOR) {
+        assert.equal(
+          await js("document.querySelector('#chat-model').value"),
+          'gemini-pro-orchestrator-neon',
+        )
+        await count('#chat-effort', 0)
+      } else assert.deepEqual(await labels('#chat-model'), ['M1', 'M2'])
       assert.deepEqual(await labels('#chat-access'), ['Default', 'Full Access'])
     }
     await button('Start Chat')
     await wait("document.querySelectorAll('.tab').length===" + (before + 1))
     await wait("!!document.querySelector('.compose textarea')")
-    await compose('permission')
+    await compose('oversized permission')
     await button('Send')
     await count('.chat-approval', 1)
     await wait("document.querySelector('.chat-approval')?.innerText.includes('a.txt')")
+    await wait("document.querySelector('.chat-approval')?.innerText.includes('(truncated)')")
     if (provider === 'gemini') await capture('acp-approval')
     await button('Allow once')
     await wait("document.querySelector('.transcript')?.innerText.includes('Allowed')")
@@ -57,6 +65,8 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     )
     if (provider === 'gemini') await capture('acp-chat')
   }
+  if (process.env.FLOWMUX_TEST_ORCHESTRATOR)
+    return console.log('Antigravity selected the saved Orchestrator without an effort')
   console.log('Gemini, Antigravity and OpenCode chats answered, asked permission and continued')
   const windows = process.platform === 'win32'
   const cli =

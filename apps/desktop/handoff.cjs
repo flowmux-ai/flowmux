@@ -65,6 +65,23 @@ function target(agents, key, destination) {
   }
 }
 
+// A CLI open without a lease may only claim a background session. Explicit
+// moves name the exact view observed by the caller, including its host epoch.
+function requestedKey(agents, instance, expected) {
+  const agent = agents.find((a) => a.instance === instance)
+  if (!agent) throw Error('No such running agent')
+  const key = agent.attachment?.key
+  if (expected == null) {
+    if (agent.attachment) throw Error('Already displayed. Move the session from Agents.')
+  } else if (
+    !key ||
+    ['instance', 'epoch', 'lease', 'generation'].some((k) => key[k] !== expected[k])
+  ) {
+    throw Error("The agent's view changed. Choose its destination again.")
+  }
+  return selection(agent)
+}
+
 function monitor({ binary, layout, publish, list, open, visible }) {
   if (process.platform === 'win32' || !binary || !fs.existsSync(binary)) return
   const dir = path.dirname(fs.realpathSync(binary))
@@ -106,14 +123,18 @@ function monitor({ binary, layout, publish, list, open, visible }) {
     pending = null
     if (!stopped) timer = setTimeout(refresh, active ? 3000 : 8000)
   }
-  async function attach(key, destination) {
+  async function attach(resolveKey, destination, cli = false) {
     if (stopped || attaching) throw Error('A session transfer is already in progress.')
     attaching = true
     try {
       await pending
       const { agents, rows } = await read()
+      const key = resolveKey(agents)
       const row = rows.find((r) => r.key === key)
-      if (row?.local) return row.local
+      if (row?.local) {
+        if (cli) throw Error('Already displayed in this desktop.')
+        return row.local
+      }
       const request = target(agents, key, destination)
       if (stopped) throw Error('Desktop closed')
       const id = await open(request)
@@ -138,11 +159,14 @@ function monitor({ binary, layout, publish, list, open, visible }) {
     reconcile(pids) {
       if (locals.some((id) => !pids[id])) refresh()
     },
-    attach,
+    attach: (key, destination) => attach(() => key, destination),
+    openView(instance, expected, destination) {
+      return attach((agents) => requestedKey(agents, instance, expected), destination, true)
+    },
     close() {
       stopped = true
       clearTimeout(timer)
     },
   }
 }
-module.exports = { monitor, describe, target, selection }
+module.exports = { monitor, describe, target, selection, requestedKey }

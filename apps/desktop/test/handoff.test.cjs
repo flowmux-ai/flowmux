@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { describe, selection, target } = require('../handoff.cjs')
+const { describe, selection, target, requestedKey } = require('../handoff.cjs')
 
 const agent = {
   instance: 'id',
@@ -17,6 +17,21 @@ const agent = {
   },
 }
 const destination = { pane: 'pane', workspace: 'workspace' }
+
+test('CLI open accepts only background agents or the exact observed view', () => {
+  const background = { ...agent, attachment: null }
+  assert.equal(requestedKey([background], agent.instance), selection(background))
+  assert.throws(() => requestedKey([agent], agent.instance), /Already displayed/)
+  const expected = agent.attachment.key
+  assert.equal(requestedKey([agent], agent.instance, expected), selection(agent))
+  assert.throws(() => requestedKey([background], agent.instance, expected), /changed/)
+  assert.throws(() => requestedKey([agent], 'other', expected), /No such/)
+  for (const field of Object.keys(expected))
+    assert.throws(
+      () => requestedKey([agent], agent.instance, { ...expected, [field]: null }),
+      /changed/,
+    )
+})
 
 test('A selection authorizes only the observed instance, host and exact attachment', () => {
   const key = selection(agent)

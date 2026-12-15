@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const send = (e) => console.log(JSON.stringify(e))
 const original = 'aaaa0000-aaaa-4444-8888-dddddddddddd'
+const checkpoint = 'bbaa0000-aaaa-4444-8888-dddddddddddd'
+const example = (body) =>
+  require('node:fs').writeFileSync(
+    require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'rewind-example.txt'),
+    body,
+  )
 const waiting = new Set(['q', 'p', 'c'])
 const isFork = process.argv.includes('--fork-session')
 const session_id = isFork ? process.argv[process.argv.indexOf('--session-id') + 1] : original
@@ -42,6 +48,25 @@ require('node:readline')
           },
         },
       })
+    } else if (event.request?.subtype === 'rewind_files') {
+      const { user_message_id, dry_run } = event.request
+      const canRewind =
+        user_message_id === checkpoint &&
+        process.argv[process.argv.indexOf('--resume') + 1] === original &&
+        process.env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING === 'true'
+      if (canRewind && dry_run === false) example('original')
+      send({
+        type: 'control_response',
+        response: {
+          request_id: event.request_id,
+          subtype: 'success',
+          response: {
+            canRewind,
+            filesChanged: ['rewind-example.txt'],
+            skippedLinks: !dry_run && process.env.FLOWMUX_TEST_REWIND === 'partial' ? 1 : 0,
+          },
+        },
+      })
     } else if (event.request?.subtype === 'get_settings') {
       send({
         type: 'control_response',
@@ -67,6 +92,18 @@ require('node:readline')
       ) {
         result()
       } else if (/^@claude-[0-9a-f]{8} Review$/.test(text)) {
+        result()
+      } else if (text === 'Rewind fixture' && process.argv.includes('--replay-user-messages')) {
+        example('edited')
+        const replay = { type: 'user', isReplay: true, session_id, message: event.message }
+        send({ ...replay, uuid: original, parent_tool_use_id: 'nested' })
+        send({ ...replay, uuid: checkpoint })
+        send({ ...replay, uuid: original })
+        send({
+          type: 'assistant',
+          uuid: '126c1265-00fd-47c1-a530-a0b922fc5b46',
+          message: { content: [{ type: 'text', text: '한글 응답' }] },
+        })
         result()
       } else if (text === 'Summarize files') {
         const tool = (type, part, parent_tool_use_id) =>
@@ -110,6 +147,8 @@ require('node:readline')
           message: { content: [{ type: 'text', text: '한글 응답' }] },
         })
         result()
+      } else if (text === 'Oversized file') {
+        request('large', 'Write', { file_path: 'big.txt', content: 'x'.repeat(34000) })
       } else if (text === '한글 테스트') {
         send({ type: 'stream_event', event: { delta: { type: 'text_delta', text: '한글' } } })
         result()
@@ -152,6 +191,15 @@ require('node:readline')
       } else process.exit(2)
     } else if (event.type === 'control_response') {
       const { request_id, response: r } = event.response
+      if (request_id === 'large') {
+        if (
+          r?.behavior !== 'allow' ||
+          r.updatedInput?.content !== 'x'.repeat(34000) ||
+          r.updatedPermissions
+        )
+          process.exit(5)
+        return result()
+      }
       const valid =
         (request_id === 'q' &&
           r?.updatedInput?.answers?.['Which platforms?'] === 'Windows, Linux') ||

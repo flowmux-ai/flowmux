@@ -183,12 +183,14 @@ test('A disconnected launch cannot publish or persist a late response', async (t
   assert.deepEqual(await fs.readdir(dir), [])
 })
 
+const serverPath = process.env.FLOWMUX_TEST_SSHD || '/usr/sbin/sshd'
 test(
   'A port forward reuses the SSH tab login after new logins stop working',
   {
-    skip: process.platform === 'win32' || !require('node:fs').existsSync('/usr/sbin/sshd'),
+    skip: process.platform === 'win32' || !require('node:fs').existsSync(serverPath),
   },
   async (t) => {
+    assert.match(serverPath, /^\/[\w./-]+$/)
     const { execFileSync, spawn } = require('node:child_process')
     const { randomUUID } = require('node:crypto')
     const net = require('node:net')
@@ -243,12 +245,12 @@ test(
         '  GlobalKnownHostsFile /dev/null',
         ...(listen
           ? ['  HostName 127.0.0.1', '  Port ' + listen]
-          : ["  ProxyCommand /usr/sbin/sshd -i -e -f '" + file('server') + "'"]),
+          : ['  ProxyCommand ' + serverPath + " -i -e -f '" + file('server') + "'"]),
         '',
       ].join('\n'),
     )
     const sshd =
-      listen && spawn('/usr/sbin/sshd', ['-D', '-e', '-f', file('server')], { stdio: 'ignore' })
+      listen && spawn(serverPath, ['-D', '-e', '-f', file('server')], { stdio: 'ignore' })
     const page = http.createServer((_, res) => res.end('shared')).listen(0, '127.0.0.1')
     await once(page, 'listening')
     t.after(async () => {

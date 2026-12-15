@@ -139,9 +139,10 @@ function codexItem(item) {
 function restoreCodex(lines, session, allowed) {
   const turns = new Map()
   const outputs = new Map()
+  const completed = new Set()
   let left = 128
   for (let i = lines.length - 1; i >= 0 && left; i--) {
-    if (!lines[i].includes('item_completed') && !lines[i].includes('function_call_output')) continue
+    if (!lines[i].includes('item_completed') && !lines[i].includes('function_call')) continue
     const event = parse(lines[i])
     const p = event?.payload
     // Some CLI versions keep command output in a separate response item.
@@ -152,16 +153,35 @@ function restoreCodex(lines, session, allowed) {
         outputs.set(turn + ':' + p.call_id, p.output)
       continue
     }
+    let turn, item
     if (
-      event?.type !== 'event_msg' ||
-      p?.type !== 'item_completed' ||
-      p.thread_id !== session.sessionId ||
-      !allowed.has(p.turn_id)
-    )
-      continue
-    const item = p.item
+      event?.type === 'response_item' &&
+      p?.type === 'function_call' &&
+      p.name === 'exec_command'
+    ) {
+      // Newer Codex rollouts may omit CommandExecution. Require a matching
+      // output in this exact turn, and prefer a native completion if present.
+      turn = p.internal_chat_message_metadata_passthrough?.turn_id
+      if (!allowed.has(turn) || typeof p.call_id !== 'string') continue
+      const key = turn + ':' + p.call_id
+      if (completed.has(key) || !outputs.has(key)) continue
+      const cmd = typeof p.arguments === 'string' && parse(p.arguments)?.cmd
+      if (typeof cmd !== 'string' || !cmd) continue
+      item = { type: 'CommandExecution', id: p.call_id, command: cmd }
+    } else {
+      if (
+        event?.type !== 'event_msg' ||
+        p?.type !== 'item_completed' ||
+        p.thread_id !== session.sessionId ||
+        !allowed.has(p.turn_id)
+      )
+        continue
+      turn = p.turn_id
+      item = p.item
+      if (item?.type === 'CommandExecution') completed.add(turn + ':' + item.id)
+    }
     if (item?.type === 'CommandExecution' && !item.aggregated_output && !item.aggregatedOutput) {
-      const body = outputs.get(p.turn_id + ':' + item.id)
+      const body = outputs.get(turn + ':' + item.id)
       if (body) {
         const status = body.match(/^Process exited with code (-?\d+)\r?$/m)
         const bodyStart = body.match(/^Output:\r?\n/m)
@@ -173,8 +193,8 @@ function restoreCodex(lines, session, allowed) {
     }
     const row = codexItem(item)
     if (!row) continue
-    if (!turns.has(p.turn_id)) turns.set(p.turn_id, [])
-    turns.get(p.turn_id).unshift(row)
+    if (!turns.has(turn)) turns.set(turn, [])
+    turns.get(turn).unshift(row)
     left--
   }
   return turns

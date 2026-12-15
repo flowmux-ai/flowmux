@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { beginDrag, endDrag, acceptDrop } from './windows'
-import { Browser, Editor, Chat, reviewNotes, prepareReview } from './surfaces'
+import { Browser, Editor, Chat, reviewDrafts, prepareReview } from './surfaces'
 import { FindBar } from './search'
 import { Icon, Tool } from './icons'
 import { mount, focusTerminal, pasteToAgent } from './terminal'
@@ -24,9 +24,18 @@ function Terminal({ id, menu, suspended }) {
     </div>
   )
 }
+// Comments are shared by repository, not keyed by tab ID. Keep the cache
+// while a review of this repository is mounted in any desktop window.
+const repositories = new Map()
 function Review({ id, back, ui }) {
+  const draft = reviewDrafts.get(id)
+  const setDraft = (next) => {
+    if (next) reviewDrafts.set(id, next)
+    else reviewDrafts.delete(id)
+    redraw((n) => n + 1)
+  }
   const [history, setHistory] = useState([]),
-    [commit, setCommit] = useState('')
+    [commit, setCommit] = useState(draft?.commit || '')
   const [target, setTarget] = useState(''),
     [, redraw] = useState(0)
   useEffect(() => {
@@ -35,22 +44,23 @@ function Review({ id, back, ui }) {
       .then(setHistory)
       .catch(() => setHistory([]))
   }, [id])
-  const [file, setFile] = useState(0),
+  const [file, setFile] = useState(draft?.file || 0),
     [query, setQuery] = useState(''),
     [revision, bump] = useState(0)
-  const [result, setResult] = useState(null)
+  const [result, setResult] = useState(draft?.result || null)
   // Comments belong to the repository and are saved, as in GTK.
-  const [loaded, setLoaded] = useState(null)
+  const [saved, setSaved] = useState(null)
   const root = result?.root
-  const saved = root && loaded === root ? reviewNotes(root) : { list: [] }
-  const all = saved.list
+  const ready = root && saved?.root === root
+  const all = ready ? saved.list : []
   const scope = commit || 'WORKING'
   const notes = all.filter((n) => n.scope === scope)
-  const [selection, select] = useState(null),
-    [draft, setDraft] = useState(null),
+  const [selection, select] = useState(draft?.selection || null),
     [listing, list] = useState(false),
     [status, setStatus] = useState('')
   useEffect(() => {
+    // Keep the diff and line anchors the writer actually saw on tab switches.
+    if (reviewDrafts.has(id)) return
     let live = true
     window.flowmux
       .review(id, commit)
@@ -68,44 +78,70 @@ function Review({ id, back, ui }) {
   const range = selection && [Math.min(...selection), Math.max(...selection)]
   const save = (next, message) => {
     // Never replace saved comments before they have loaded.
-    if (loaded !== root) return setStatus('Comments are still loading')
-    saved.list = next
-    redraw((n) => n + 1)
+    if (!ready || saved.saving)
+      return setStatus('Wait for the comments to finish loading or saving.')
+    saved.saving = true
+    if (draft) setDraft({ ...draft, saving: true })
+    for (const update of saved.views) update()
     window.flowmux
       .service({ op: 'saveReviewNotes', root, notes: next })
-      .then(() => setStatus(message))
-      .catch((e) => setStatus('Could not save comments: ' + e.message))
+      .then(() => {
+        saved.list = next
+        if (draft) setDraft(null)
+        setStatus(message)
+      })
+      .catch((e) => {
+        if (draft) setDraft({ ...draft, saving: false })
+        setStatus('Could not save comments: ' + e.message)
+      })
+      .finally(() => {
+        saved.saving = false
+        if (!saved.views.size) repositories.delete(root)
+        for (const update of saved.views) update()
+      })
   }
   useEffect(() => {
     if (!root || !result.files) return
     let live = true
-    const cache = reviewNotes(root)
-    const ready = cache.list
+    if (!repositories.has(root)) repositories.set(root, { root, views: new Set() })
+    const cache = repositories.get(root)
+    const update = () => redraw((n) => n + 1)
+    cache.views.add(update)
+    const loaded = cache.list
       ? Promise.resolve(cache.list)
       : window.flowmux.service({ op: 'reviewNotes', root })
-    ready
+    loaded
       .then((list) => {
         if (!live) return
         // Follow code that moved since the comments were written.
-        const next = refresh(list, result.files)
+        const current = cache.list || list
+        const next = cache.saving || reviewDrafts.has(id) ? current : refresh(current, result.files)
         cache.list = next
-        if (next !== list) window.flowmux.service({ op: 'saveReviewNotes', root, notes: next })
-        setLoaded(root)
-        redraw((n) => n + 1)
+        if (next !== current)
+          window.flowmux
+            .service({ op: 'saveReviewNotes', root, notes: next })
+            .catch((e) => setStatus('Could not update comments: ' + e.message))
+        setSaved(cache)
+        update()
       })
       .catch((e) => setStatus('Cannot load comments: ' + e.message))
     return () => {
       live = false
+      cache.views.delete(update)
+      if (!cache.views.size && !cache.saving) repositories.delete(root)
     }
   }, [result])
   function begin(whole) {
-    setDraft({ whole, text: '' })
+    if (draft || !ready || saved.saving) return
+    list(false)
+    setDraft({ whole, text: '', commit, result, file, selection })
     setStatus('')
   }
   function commitDraft() {
     try {
       if (draft.id) {
         const old = all.find((n) => n.id === draft.id)
+        if (!old) throw Error('This comment was deleted. Copy your draft before cancelling.')
         if (!draft.text.trim()) throw Error('Write a review comment first.')
         save(
           all.map((n) => (n === old ? { ...n, text: draft.text.trim() } : n)),
@@ -119,16 +155,18 @@ function Review({ id, back, ui }) {
           ],
           'Comment saved',
         )
-      setDraft(null)
     } catch (e) {
       setStatus(e.message)
     }
   }
   function jump(n) {
-    const i = result?.files?.findIndex((f) => f.name === n.path)
-    if (i >= 0) setFile(i)
-    select(n.range && !stale(n, result.files) ? n.range : null)
+    const index = result.files.findIndex((f) => f.name === n.path)
+    const next = index >= 0 ? index : file
+    const lines = n.range && !stale(n, result.files) ? n.range : null
+    setFile(next)
+    select(lines)
     list(false)
+    return { file: next, selection: lines }
   }
   function reattach(n) {
     try {
@@ -176,6 +214,7 @@ function Review({ id, back, ui }) {
         <select
           className="grow"
           aria-label="History"
+          disabled={!!draft || saved?.saving}
           value={commit}
           onChange={(e) => {
             setFile(0)
@@ -190,13 +229,18 @@ function Review({ id, back, ui }) {
             </option>
           ))}
         </select>
-        <button aria-expanded={listing} onClick={() => list(!listing)}>
+        <button
+          disabled={!!draft || saved?.saving}
+          aria-expanded={listing}
+          onClick={() => list(!listing)}
+        >
           Comments · {notes.length}
         </button>
         <Tool
           label="Refresh changes"
           name="reset"
           run={() => {
+            if (draft || saved?.saving) return
             setFile(0)
             select(null)
             bump((x) => x + 1)
@@ -222,8 +266,8 @@ function Review({ id, back, ui }) {
               )}
               <button
                 onClick={() => {
-                  jump(n)
-                  setDraft({ id: n.id, text: n.text })
+                  if (!ready || saved.saving) return
+                  setDraft({ id: n.id, text: n.text, original: n.text, commit, result, ...jump(n) })
                 }}
               >
                 Edit
@@ -266,6 +310,7 @@ function Review({ id, back, ui }) {
                 x.name.toLowerCase().includes(query.toLowerCase()) && (
                   <button
                     key={i}
+                    disabled={!!draft}
                     className={i === file ? 'highlight' : ''}
                     onClick={() => {
                       setFile(i)
@@ -299,7 +344,9 @@ function Review({ id, back, ui }) {
                       ? 'del'
                       : '') + (range && i >= range[0] && i <= range[1] ? ' selected' : '')
                 }
-                onClick={(e) => select(e.shiftKey && selection ? [selection[0], i] : [i, i])}
+                onClick={(e) =>
+                  !draft && select(e.shiftKey && selection ? [selection[0], i] : [i, i])
+                }
               >
                 <span className="ln">{row.old ?? ''}</span>
                 <span className="ln">{row.new ?? ''}</span>
@@ -322,13 +369,16 @@ function Review({ id, back, ui }) {
                   draft.whole ? 'Comment on the whole file' : 'Comment on selected lines'
                 }
                 aria-label="Review comment"
+                disabled={draft.saving}
                 value={draft.text}
                 onChange={(e) => setDraft({ ...draft, text: e.target.value })}
               />
-              <button disabled={!draft.text.trim()} onClick={commitDraft}>
+              {status && <span role="status">{status}</span>}
+              <button disabled={!ready || saved.saving || !draft.text.trim()} onClick={commitDraft}>
                 {draft.id ? 'Save comment' : 'Add comment'}
               </button>
               <button
+                disabled={draft.saving}
                 onClick={() => {
                   setDraft(null)
                   setStatus('Comment cancelled')

@@ -20,7 +20,7 @@ const { project, imageData, git } = require('./project.cjs')
 const { pruneFileJobs } = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
 const { savedBrowserUrl, read, save } = require('./profile.cjs')
-const { planLimits } = require('./plan-limits.cjs')
+const { planLimits, coreLimits } = require('./plan-limits.cjs')
 const contextMenu = require('./context-menu.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
 const bench = process.argv.includes('--memory-test')
@@ -33,7 +33,6 @@ else app.setPath('userData', path.join(app.getPath('appData'), 'flowmux-desktop-
 // One writer per profile. Launching the preview again resumes the original
 // host instead of reading the same saved layout into a second set of shells.
 let stopping
-let limits
 // An interrupted integration run must not report success.
 let passed = !test
 const primary = app.requestSingleInstanceLock()
@@ -147,7 +146,7 @@ app.whenReady().then(async () => {
     titleBarStyle: 'hidden',
     ...(process.platform === 'darwin'
       ? { trafficLightPosition: { x: 10, y: 12 } }
-      : { titleBarOverlay: { color: '#242225', symbolColor: '#eeeef2', height: 38 } }),
+      : { titleBarOverlay: { color: '#2c2c2c', symbolColor: '#eeeef2', height: 38 } }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
@@ -305,6 +304,52 @@ app.whenReady().then(async () => {
             pages.resumePreview(t.id, url)
     },
   )
+  // Share in-flight requests with the popover. Team only needs Codex and
+  // Claude limits, even for a background workspace with the usage bar hidden.
+  let limits, teamTimer
+  function usage(refresh, coreOnly = false) {
+    const fixture = test && process.env.FLOWMUX_TEST_PLAN_LIMITS
+    if (test && !fixture) return null
+    if (!limits || refresh || Date.now() - limits.started > 60000) {
+      const env = fixture
+        ? {
+            ...process.env,
+            PATH: fixture,
+            HOME: fixture,
+            CLAUDE_CONFIG_DIR: fixture,
+            CODEX_HOME: fixture,
+            GEMINI_CLI_HOME: fixture,
+            XDG_STATE_HOME: fixture,
+          }
+        : process.env
+      const deps = {
+        refresh,
+        ...(fixture && {
+          secret: () => undefined,
+          secretExists: async () => false,
+          request: async () =>
+            new Response(
+              await require('node:fs/promises').readFile(path.join(fixture, 'claude-usage.json')),
+            ),
+        }),
+      }
+      limits = { started: Date.now(), env, deps, core: coreLimits(env, deps) }
+    }
+    if (coreOnly) return limits.core
+    return (limits.value ??= planLimits(limits.env, limits.deps, limits.core))
+  }
+  function trackTeamUsage(spaces) {
+    if (process.platform === 'win32') return
+    if (!spaces.some((w) => w.team)) {
+      clearInterval(teamTimer)
+      teamTimer = undefined
+    } else if (!teamTimer) {
+      const collect = () => usage(false, true)
+      collect()
+      teamTimer = setInterval(collect, 150000)
+      teamTimer.unref()
+    }
+  }
   const layoutWaiters = new Set()
   // The host does not answer the requests that add a tab; wait for the layout
   // to show what `find` returns.
@@ -442,6 +487,7 @@ app.whenReady().then(async () => {
     daemon.control,
     daemon.cliToken,
     async (q) => sshPorts(q),
+    () => handoff,
   )
   process.env.FLOWMUX_DESKTOP_SOCKET = ctl.endpoint
   const handoff =
@@ -512,6 +558,7 @@ app.whenReady().then(async () => {
             wc.send('desktop:event', {
               chat: t.id,
               checkpoint: event.turn.checkpoint,
+              fileSession: event.turn.filesFrom ? event.sessionId : undefined,
               pulls: event.turn.pulls,
             })
         } catch (err) {
@@ -551,6 +598,7 @@ app.whenReady().then(async () => {
       }
       history.update(latest, event)
       latest = event
+      trackTeamUsage(event.spaces)
       handoff?.reconcile(event.pids)
       settings.update(event)
       tabs.clear()
@@ -589,10 +637,25 @@ app.whenReady().then(async () => {
     settings,
     notify: (release) => post({ release }),
   })
-  win.once('closed', () => updates.stop())
+  win.once('closed', () => {
+    clearInterval(teamTimer)
+    updates.stop()
+  })
   // Terminals expose their text to a screen reader only while one runs; the
   // value is not a saved option.
-  const shown = (options) => ({ ...options, screen_reader: app.isAccessibilitySupportEnabled() })
+  const themeFile = test
+    ? path.join(app.getPath('userData'), 'theme')
+    : path.join(process.env.XDG_CONFIG_HOME || app.getPath('appData'), 'flowmux', 'theme')
+  const shown = (options) => {
+    const theme = require('./theme-file.cjs').readTheme(themeFile)
+    return {
+      ...options,
+      user_theme: theme,
+      font_family: options.font_family || theme?.font_family,
+      font_size: options.font_size ?? theme?.font_size,
+      screen_reader: app.isAccessibilitySupportEnabled(),
+    }
+  }
   const accessibility = () => post({ settings: shown(settings.options) })
   app.on('accessibility-support-changed', accessibility)
   win.once('closed', () => app.off('accessibility-support-changed', accessibility))
@@ -761,43 +824,7 @@ app.whenReady().then(async () => {
       save(file, all)
       return true
     }
-    if (q.op === 'planLimits') {
-      // Tests never read the user's keychain, logins or network.
-      const fixture = test && process.env.FLOWMUX_TEST_PLAN_LIMITS
-      if (test && !fixture) return null
-      // GTK refreshes at most once a minute unless the user asks.
-      if (!limits || q.refresh === true || Date.now() - limits.started > 60000) {
-        const started = Date.now()
-        limits = {
-          started,
-          value: planLimits(
-            fixture
-              ? {
-                  ...process.env,
-                  PATH: fixture,
-                  HOME: fixture,
-                  CLAUDE_CONFIG_DIR: fixture,
-                  GEMINI_CLI_HOME: fixture,
-                }
-              : process.env,
-            {
-              refresh: q.refresh === true,
-              ...(fixture && {
-                secret: () => undefined,
-                secretExists: async () => false,
-                request: async () =>
-                  new Response(
-                    await require('node:fs/promises').readFile(
-                      path.join(fixture, 'claude-usage.json'),
-                    ),
-                  ),
-              }),
-            },
-          ),
-        }
-      }
-      return limits.value
-    }
+    if (q.op === 'planLimits') return usage(q.refresh === true)
     if (q.op === 'projectHome') return shell.openExternal('https://github.com/flowmux-ai/flowmux')
     if (q.op === 'checkUpdates') return updates.check()
     if (q.op === 'release') return updates.act(q.action, q.target)
@@ -833,13 +860,22 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'chatAgents') {
       const { names: acpNames, programs } = require('./acp.cjs')
-      const names = ['Codex', 'Claude', ...Object.values(acpNames)]
+      const names = ['Codex', 'Claude', ...Object.values(acpNames), 'Cline']
       const program = (name) =>
         programs[Object.keys(acpNames).find((k) => acpNames[k] === name)] || name.toLowerCase()
       if (test) return names
       const { executable } = require('./team-check.cjs')
       const available = await Promise.all(
-        names.map((name) => executable(process.env, program(name))),
+        names.map((name) =>
+          name === 'Cline'
+            ? require('./chat-catalog.cjs')
+                .chatCatalog('cline', root)
+                .then(
+                  () => true,
+                  () => false,
+                )
+            : executable(process.env, program(name)),
+        ),
       )
       return names.filter((_, i) => available[i])
     }
@@ -951,16 +987,64 @@ app.whenReady().then(async () => {
         if (!valid()) throw Error('Select an idle conversation to fork')
         branching.add(q.id)
         try {
-          const rows = empty ? [] : settings.transcript(q.sessionId, q.checkpoint)
-          const next = empty
-            ? null
-            : await require('./fork.cjs').fork(
-                parent,
-                test ? require('./test/chat-fixture.cjs') : undefined,
-                q.checkpoint,
-              )
+          const rewind = q.rewind === true && settings.rewind(q.sessionId, q.checkpoint)
+          if (rewind && (question || !['codex', 'claude'].includes(agent)))
+            throw Error('Cannot rewind this conversation.')
+          const rows = rewind
+            ? rewind.rows
+            : empty
+              ? []
+              : settings.transcript(q.sessionId, q.checkpoint)
+          const next =
+            empty || (rewind && !rewind.at)
+              ? null
+              : await require('./fork.cjs').fork(
+                  parent,
+                  test ? require('./test/chat-fixture.cjs') : undefined,
+                  rewind ? rewind.at : q.checkpoint,
+                )
           if (!valid()) throw Error('The original conversation changed.')
           if (next && settings.sessions[next.sessionId]) throw Error('Session already exists')
+          if (q.rewindFiles === true) {
+            if (!rewind?.filesFrom || agent !== 'claude' || parent.pendingFork)
+              throw Error('This message has no Claude file checkpoint.')
+            const restored = await require('./claude-files.cjs').rewindFiles(
+              parent,
+              rewind.filesFrom,
+              async (files) => {
+                if (!valid()) return false
+                if (!files.length) return true
+                if (test) return process.env.FLOWMUX_TEST_REWIND === '1'
+                const answer = await dialog.showMessageBox(win, {
+                  type: 'warning',
+                  buttons: ['Cancel', 'Restore files and rewind'],
+                  cancelId: 0,
+                  defaultId: 0,
+                  message: 'Restore Claude’s saved copies?',
+                  detail: 'Current edits to these files may be lost.\n\n' + files.join('\n'),
+                })
+                return answer.response === 1 && valid()
+              },
+              test ? require('./test/chat-fixture.cjs') : undefined,
+            )
+            if (!restored) return { cancelled: true }
+            if (!valid()) throw Error('Files restored, but the original conversation changed.')
+          }
+          if (rewind) {
+            // Rebind this surface only after the provider fork succeeds. Never
+            // submit the restored prompt or overwrite the original history.
+            if (next)
+              settings.remember(
+                { ...next, surface: q.id, settings: parent.settings },
+                undefined,
+                rows,
+              )
+            else settings.detachChat(q.id)
+            chat.detach(q.id)
+            attachments.clear(q.id)
+            attachments.restore(q.id, rows, rewind.files)
+            return { rows, sessionId: next?.sessionId, draft: rewind.draft, files: rewind.files }
+          }
           const child = await ctl.branchChat(q.id)
           if (child?.error) throw Error(child.error.message)
           const target = tabs.get(child)?.kind
@@ -1029,6 +1113,8 @@ app.whenReady().then(async () => {
       }
     }
     if ((q.op === 'chat' || q.op === 'steerChat') && tab.kind.type === 'chat') {
+      if (tab.kind.agent === 'cline' && q.files?.length)
+        throw Error('Cline chat does not support image attachments.')
       const input = await attachments.resolve(q.id, q.files ?? [], tab.kind.agent)
       if (!tabs.has(q.id)) throw Error('Chat closed')
       if (q.op === 'steerChat') {
@@ -1056,11 +1142,18 @@ app.whenReady().then(async () => {
         !test && !chat.busy(q.id)
           ? await require('./acp.cjs').acpArguments(tab.kind.agent)
           : undefined
+      // Cline 3's --id forces the TUI. Prefer its ACP transport, keeping
+      // JSON + approval files for cline-sr, which does not implement ACP.
+      const clineAcp =
+        tab.kind.agent === 'cline' &&
+        (catalogs.peek('cline', tab.kind.cwd) || (await catalogs.probe('cline', tab.kind.cwd)))
+          .clineAcp === true
       // Continue in a terminal can take the session over while the flags load.
       if (q.resume && settings.sessions[q.resume]?.surface !== q.id)
         throw Error('Resume this conversation from Agent sessions')
       chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
         acpArgs,
+        clineAcp,
         model: q.model,
         effort: q.effort,
         speed: typeof q.speed === 'string' && q.speed ? q.speed : undefined,
@@ -1163,8 +1256,9 @@ app.whenReady().then(async () => {
             ? './test/reconnect-ui.cjs'
             : './test/live.cjs',
     )(win, paths, post, () => latest, { control: daemon.control, token: daemon.cliToken })
-      .then(() => {
+      .then((result) => {
         passed = true
+        if (result?.quit) return result.quit()
         quitting = true
         win.close()
       })

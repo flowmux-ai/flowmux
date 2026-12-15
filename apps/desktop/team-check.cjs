@@ -4,6 +4,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { execFile } = require('node:child_process')
 const events = require('./dist/hook-events.json')
+const { windowsRegistration, owned } = require('./hook-command.cjs')
 const win = process.platform === 'win32'
 const array = (x) => (Array.isArray(x) ? x : [])
 async function executable(env, command, python = false) {
@@ -69,20 +70,30 @@ async function read(dir, file) {
   }
 }
 // Codex refuses user hooks when config.toml sets these, as hook_install.rs checks.
-// ponytail: line-based subset of TOML (top-level keys, [features], inline
-// `features = {...}`); use a TOML parser if quoted keys show up in practice.
+// shortcut: only hook feature booleans are inspected, use a TOML parser if this starts editing config.
 function codexHooksDisabled(toml) {
   let table = ''
   for (const raw of toml.split('\n')) {
-    const line = raw.trim()
+    const line = raw
+      .trim()
+      .replace(/("(?:[^"\\]|\\.)*"|'[^']*')(?=\s*[.=\]])/g, (key) => {
+        try {
+          return key[0] === '"' ? JSON.parse(key) : key.slice(1, -1)
+        } catch {
+          return key
+        }
+      })
+      .replace(/\s*#.*$/, '')
+      .trim()
     if (line.startsWith('[')) {
       table = line.replace(/\s/g, '')
       continue
     }
     if (table === '' && /^features\s*=\s*\{[^}]*\b(codex_)?hooks\s*=\s*false\b/.test(line))
       return true
-    const [, key, value] = line.match(/^([\w.-]+)\s*=\s*(true|false)\s*(?:#.*)?$/) || []
-    const name = (table === '[features]' ? 'features.' : table ? table : '') + key
+    const [, key, value] = line.match(/^([\w.\s-]+)\s*=\s*(true|false)$/) || []
+    const name =
+      (table === '[features]' ? 'features.' : table ? table : '') + key?.replace(/\s/g, '')
     if (name === 'allow_managed_hooks_only' && value === 'true') return true
     if (['features.hooks', 'features.codex_hooks'].includes(name) && value === 'false') return true
   }
@@ -122,13 +133,16 @@ async function config(dir) {
 }
 function registration(row, agent, action, timeout) {
   const cmd = row?.command
+  const windows = win && windowsRegistration(cmd)
+  if (row?.enabled === false) return false
   if (agent === 'codex' && typeof cmd === 'string' && !runnable(cmd, agent, action)) return false
-  if (
-    win &&
-    typeof cmd === 'string' &&
-    cmd.endsWith('flowmuxctl.exe" hooks ' + agent + ' ' + action)
-  )
-    return row.type === 'command' && row.timeout === timeout && !row.async
+  if (windows?.[2] === agent && windows?.[3] === action)
+    return (
+      row.type === 'command' &&
+      row.timeout === timeout &&
+      !row.async &&
+      runnable(cmd, agent, action)
+    )
   return (
     row?.type === 'command' &&
     row.timeout === timeout &&
@@ -172,20 +186,15 @@ async function hooks(agent, dir) {
   if (root.disableAllHooks === true || root.hooksConfig?.enabled === false)
     throw Error('Hooks are explicitly disabled')
   return events[agent].every(({ name, action, matcher, timeout }) => {
-    const owned = array(root.hooks?.[name]).flatMap((group) =>
+    const installed = array(root.hooks?.[name]).flatMap((group) =>
       array(group?.hooks)
-        .filter(
-          (h) =>
-            typeof h?.command === 'string' &&
-            (h.command.includes('flowmux-hook') ||
-              (win && h.command.includes('flowmuxctl.exe" hooks '))),
-        )
+        .filter(owned)
         .map((h) => ({ matcher: group.matcher, h })),
     )
     return (
-      owned.length === 1 &&
-      owned[0].matcher === matcher &&
-      registration(owned[0].h, agent, action, timeout)
+      installed.length === 1 &&
+      installed[0].matcher === matcher &&
+      registration(installed[0].h, agent, action, timeout)
     )
   })
 }
@@ -210,7 +219,7 @@ async function diagnose(home, env, roots) {
           details.push(
             (await hooks(agent, dir))
               ? 'Flowmux lifecycle entries found · Trust and loading not checked'
-              : agent === 'gemini' || agent === 'agy'
+              : !win && (agent === 'gemini' || agent === 'agy')
                 ? 'Lifecycle hooks need setup: flowmux hooks setup --agent ' +
                   (agent === 'agy' ? 'antigravity' : agent)
                 : 'Lifecycle hooks need setup',
@@ -219,6 +228,8 @@ async function diagnose(home, env, roots) {
           details.push('Check lifecycle hooks: ' + e.message)
         }
         details.push('Sign-in not checked')
+        if (agent === 'codex')
+          details.push('Verify Codex hooks, then review /hooks in Codex if needed')
         if (agent === 'gemini' || agent === 'agy') details.push('Team lead and worker supported')
         return [label, details.join(' · ')]
       }),

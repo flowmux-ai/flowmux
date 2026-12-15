@@ -41,6 +41,8 @@ mod offline;
 mod ssh;
 mod ssh_history;
 mod store_key;
+#[cfg(unix)]
+mod tmux;
 mod worker;
 #[derive(Clone)]
 struct Launch {
@@ -388,6 +390,7 @@ enum Command {
         cwd: PathBuf,
         #[serde(default)]
         remote_only: bool,
+        host: Option<String>,
     },
     Launch {
         ssh: Option<ssh::Connection>,
@@ -615,7 +618,7 @@ impl Layout {
         ensure!(
             matches!(
                 agent.as_str(),
-                "codex" | "claude" | "gemini" | "opencode" | "agy"
+                "codex" | "claude" | "gemini" | "opencode" | "agy" | "cline"
             ),
             "Unsupported chat agent"
         );
@@ -1245,6 +1248,7 @@ impl Host {
                 id,
                 cwd,
                 remote_only,
+                host,
             } => {
                 if !self.sessions.contains_key(&id) {
                     return Ok(());
@@ -1257,6 +1261,7 @@ impl Host {
                         return Ok(());
                     }
                 } else if remote_only
+                    || host.as_deref().is_some_and(|host| !local_osc_host(host))
                     || desktop::check_dir(&cwd).is_err()
                     || !s.directory(id, cwd)?
                 {
@@ -1503,6 +1508,28 @@ impl Host {
 mod editor;
 #[cfg(test)]
 mod tests;
+
+fn local_osc_host(host: &str) -> bool {
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    #[cfg(unix)]
+    let hostname = {
+        let mut bytes = [0u8; 256];
+        // SAFETY: bytes is writable for the supplied length.
+        if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+            return false;
+        }
+        String::from_utf8_lossy(&bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())])
+            .into_owned()
+    };
+    #[cfg(windows)]
+    let hostname = std::env::var("COMPUTERNAME").unwrap_or_default();
+    !hostname.is_empty()
+        && host
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(hostname.trim_end_matches('.'))
+}
 
 fn main() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--session-history")) {

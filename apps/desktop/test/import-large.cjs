@@ -119,6 +119,9 @@ const run = spawnSync(require('electron'), ['.', '--integration-test'], {
 })
 if (run.error) throw run.error
 assert.equal(run.status, 0)
+const restored = Object.values(get('history'))
+assert.equal(restored.length, spaces * terminals)
+assert.ok(restored.some((h) => h.text.includes('한글 & color')))
 assert.ok(fs.statSync(path.join(profile, 'history.json')).size <= 8 * 1024 * 1024)
 if (process.env.FLOWMUX_CAPTURE) console.log('Test profile', profile)
 else fs.rmSync(source, { recursive: true, force: true, maxRetries: 5 })

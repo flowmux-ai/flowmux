@@ -81,7 +81,16 @@ pub fn discover_profiles() -> Discovery {
             (BrowserId::Firefox, base.join("Firefox/Profiles")),
         ]
     };
-    #[cfg(not(target_os = "macos"))]
+    // Windows supports Firefox. Chromium profile keys require a different
+    // OS integration, so do not offer profiles we cannot import.
+    #[cfg(windows)]
+    let roots = vec![(
+        BrowserId::Firefox,
+        dirs::config_dir()
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+            .join("Mozilla/Firefox/Profiles"),
+    )];
+    #[cfg(not(any(target_os = "macos", windows)))]
     let roots = {
         let base = dirs::config_dir().unwrap_or_else(|| home.join(".config"));
         vec![

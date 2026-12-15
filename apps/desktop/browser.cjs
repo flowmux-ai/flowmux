@@ -74,6 +74,8 @@ module.exports = function browsers(post, settings, send, desktop) {
     const tab = tabs.get(id)
     if (!tab) return
     tabs.delete(id)
+    tab.cookieImport?.cancel()
+    tab.feedback?.close()
     underlay.revoke(tab)
     clearTimeout(tab.pending)
     clearTimeout(tab.titleTimer)
@@ -141,7 +143,11 @@ module.exports = function browsers(post, settings, send, desktop) {
     let tab = tabs.get(id)
     if (q.action === 'cover') {
       if (!tab || tab.parent !== win || (!tab.covered && !tab.view.getVisible())) return
+      tab.cookieImport?.cancel()
+      tab.feedback?.stop()
       tab.covered = true
+      // The shell composites covered pages inside their pane, including HTML fullscreen.
+      if (tab.fullscreen && tab.bounds) tab.view.setBounds(tab.bounds)
       if (q.deferStream) {
         underlay.revoke(tab)
         tab.view.setVisible(false)
@@ -215,6 +221,8 @@ module.exports = function browsers(post, settings, send, desktop) {
     }
     if (q.action === 'hide') {
       if (tab && tab.parent === win) {
+        tab.cookieImport?.cancel()
+        tab.feedback?.stop()
         underlay.revoke(tab)
         tab.covered = false
         tab.view.setVisible(false)
@@ -349,7 +357,7 @@ module.exports = function browsers(post, settings, send, desktop) {
       }
       wc.on('enter-html-full-screen', () => {
         tab.fullscreen = true
-        if (tab.parent && !tab.parent.isDestroyed()) {
+        if (tab.parent && !tab.parent.isDestroyed() && !tab.covered && view.getVisible()) {
           const [width, height] = tab.parent.getContentSize()
           tab.parent.contentView.addChildView(view) // topmost
           view.setBounds({ x: 0, y: 0, width, height })
@@ -402,6 +410,14 @@ module.exports = function browsers(post, settings, send, desktop) {
         post({ browser: id, matches: 0, ordinal: 0, zoom: tab.zoom })
       })
       tabs.set(id, tab)
+      tab.cookieImport = require('./browser-import.cjs')(tab)
+      tab.feedback = require('./browser-feedback.cjs')(
+        tab,
+        (feedback) => {
+          if (tabs.get(id) === tab) post({ browser: id, feedback })
+        },
+        path.join(app.getPath('userData'), 'browser-feedback'),
+      )
       beforeUnload.watch(tab, id, post)
       wc.on('did-frame-navigate', (_event, _url, _status, _text, main, pid, routingId) => {
         if (main || wc.isDestroyed()) return
@@ -483,6 +499,9 @@ module.exports = function browsers(post, settings, send, desktop) {
         wc.on(e, changed)
       wc.on('did-start-navigation', (_event, _url, _inPlace, main) => {
         if (main !== false) {
+          tab.cookieImport.cancel()
+          tab.feedback.stop()
+          post({ browser: id, feedback: null })
           tab.gesture = 0
           tab.control.record('navigation', ++tab.generation)
           tab.refs = undefined
@@ -511,6 +530,27 @@ module.exports = function browsers(post, settings, send, desktop) {
     }
     const { view } = tab,
       wc = view.webContents
+    if (
+      [
+        'importCookies',
+        'applyCookies',
+        'cancelCookies',
+        'pickElement',
+        'cancelFeedback',
+        'feedbackPrompt',
+      ].includes(q.action)
+    ) {
+      if (!win || tab.parent !== win || tab.covered || !view.getVisible())
+        throw Error('Show the browser tab before using this action.')
+      if (q.action === 'importCookies') return tab.cookieImport.begin()
+      if (q.action === 'applyCookies') return tab.cookieImport.apply(q)
+      if (q.action === 'cancelCookies') return tab.cookieImport.cancel()
+      if (q.action === 'pickElement') return tab.feedback.begin()
+      if (q.action === 'feedbackPrompt') return tab.feedback.prompt(q.comment)
+      tab.feedback.close()
+      post({ browser: id, feedback: null })
+      return
+    }
     if (q.action === 'task') {
       if (win === tab.parent && !tab.covered) tab.control.user(q.task, q.revision, q.command)
       return
@@ -543,12 +583,6 @@ module.exports = function browsers(post, settings, send, desktop) {
         win.contentView.addChildView(view)
         tab.parent = win
       }
-      // The window resizes into fullscreen after the page asks; keep filling it.
-      if (tab.fullscreen) {
-        const [width, height] = win.getContentSize()
-        view.setBounds({ x: 0, y: 0, width, height })
-        return view.setVisible(true)
-      }
       const scale = win.webContents.getZoomFactor()
       const rect = q.bounds
       const x = Math.round(rect.x * scale),
@@ -567,6 +601,12 @@ module.exports = function browsers(post, settings, send, desktop) {
       )
         return view.setVisible(false)
       tab.bounds = { x, y, width, height }
+      // Keep the latest pane rectangle for covering or leaving HTML fullscreen.
+      if (tab.fullscreen) {
+        const [width, height] = win.getContentSize()
+        view.setBounds({ x: 0, y: 0, width, height })
+        return view.setVisible(true)
+      }
       view.setBounds(tab.bounds)
       view.setVisible(!q.blank)
       if (!tab.started) {

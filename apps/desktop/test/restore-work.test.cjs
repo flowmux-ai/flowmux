@@ -83,6 +83,36 @@ test('Codex uses a bounded tail and checks metadata, thread, saved checkpoint an
   assert.equal(work[0].detail, 'Get-Location\nmissing\nExit code 2')
   assert.deepEqual(await read([{ own: true, steered: true, checkpoint }]), [])
   assert.deepEqual(await read([{ own: true, checkpoint: randomUUID() }]), [])
+  const call = {
+    type: 'response_item',
+    payload: {
+      type: 'function_call',
+      name: 'exec_command',
+      call_id: 'run',
+      arguments: JSON.stringify({ cmd: 'echo hello' }),
+      internal_chat_message_metadata_passthrough: { turn_id: checkpoint },
+    },
+  }
+  write([meta, call, output])
+  const [recovered] = await read()
+  assert.equal(recovered.work[0].detail, 'echo hello\nmissing\nExit code 2')
+  assert.equal(recovered.work[0].failed, true)
+  write([meta, call, command, output])
+  assert.deepEqual((await read())[0].work, work)
+  write([meta, call, { ...output, payload: { ...output.payload, call_id: 'unrelated' } }])
+  assert.deepEqual(await read(), [])
+  write([
+    meta,
+    call,
+    {
+      ...output,
+      payload: {
+        ...output.payload,
+        internal_chat_message_metadata_passthrough: { turn_id: randomUUID() },
+      },
+    },
+  ])
+  assert.deepEqual(await read(), [])
   for (const extra of [
     { cwd: path.dirname(cwd) },
     { id: randomUUID() },

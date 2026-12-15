@@ -140,10 +140,12 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   // Add Chat lists detected agents in GTK order (new_chat.rs). Path rules are
   // covered by chat-directory.test.cjs.
   await click('Add chat')
-  await wait("document.querySelectorAll('dialog select#provider option').length===5")
+  await wait("document.querySelectorAll('dialog select#provider option').length===6")
   assert.deepEqual(
-    await js("Array.from(document.querySelectorAll('dialog select#provider option'), o=>o.textContent)"),
-    ['Codex', 'Claude', 'OpenCode', 'Gemini', 'Antigravity'],
+    await js(
+      "Array.from(document.querySelectorAll('dialog select#provider option'), o=>o.textContent)",
+    ),
+    ['Codex', 'Claude', 'OpenCode', 'Gemini', 'Cline', 'Antigravity'],
   )
   // The agent reports its models; a model with its own levels needs a choice (new_chat.rs).
   await wait("document.querySelectorAll('dialog #chat-model option').length===2")
@@ -233,6 +235,12 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
   await count('dialog', 0)
   assert.equal(await js("document.querySelector('.compose textarea').value"), 'Check access')
+  await click('Chat settings')
+  await item('New conversation')
+  await wait("document.querySelector('dialog h2')?.textContent==='Start a new conversation?'")
+  await js("document.querySelector('dialog button.danger').click()")
+  await wait("document.querySelector('.compose textarea')?.value===''")
+  await wait(summary + ".includes('GPT Mini · Full Access')")
   await send({ op: 'close', id: chatTab })
   await wait('document.querySelector(\'.tab[data-surface="' + chatTab + '"]\')===null')
   // GTK gives only terminal tabs folder and session items (workspace_view.rs).

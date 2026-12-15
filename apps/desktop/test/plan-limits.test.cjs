@@ -218,3 +218,47 @@ test('A failed Gemini quota probe runs again only when the user asks', async () 
   assert.notEqual(asked, failed)
   await assert.rejects(asked, /not found/)
 })
+
+test(
+  'Team snapshots match GTK profile keys and exclude credentials, token counts and diagnostics',
+  {
+    skip: process.platform === 'win32',
+  },
+  (t) => {
+    const { publishTeamUsage } = require('../plan-limits.cjs')
+    const { createHash } = require('node:crypto')
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'team-usage-'))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const profile = fs.realpathSync(root)
+    const alias = path.join(root, 'alias')
+    fs.symlinkSync(profile, alias)
+    const env = { XDG_STATE_HOME: root, CODEX_HOME: alias, CLAUDE_CONFIG_DIR: root }
+    const core = {
+      at: 1700000000123,
+      Claude: { windows: [{ scope: 'Opus', used: 100, resets: 1700001234567 }], today: 42 },
+      Codex: { error: 'sensitive detail', tokenError: 'sensitive diagnostic' },
+    }
+    publishTeamUsage(env, core)
+    const dir = path.join(root, 'flowmux', 'team-usage')
+    const read = (agent) => {
+      const key = createHash('sha256').update(profile).digest('hex')
+      const file = path.join(dir, agent + '-' + key + '.json')
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+      return JSON.parse(fs.readFileSync(file))
+    }
+    const meta = { schema: 1, collected_at: 1700000000, profile }
+    assert.deepEqual(read('claude'), {
+      ...meta,
+      agent: 'claude',
+      windows: [{ scope: 'Opus', used_percent: 100, resets_at: 1700001234 }],
+    })
+    assert.deepEqual(read('codex'), { ...meta, agent: 'codex', error: 'Usage refresh unavailable' })
+    publishTeamUsage(env, { ...core, Claude: core.Codex })
+    assert.deepEqual(read('claude'), {
+      ...meta,
+      agent: 'claude',
+      error: 'Usage refresh unavailable',
+    })
+    assert.equal(fs.readdirSync(dir).length, 2)
+  },
+)

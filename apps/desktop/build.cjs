@@ -41,26 +41,13 @@ esbuild.buildSync({
 fs.writeFileSync('dist/codex-commands.json', JSON.stringify(commands))
 const config = '../../crates/flowmux-config/'
 const labels = fs.readFileSync(config + 'src/presets.rs', 'utf8')
-const names =
-  'black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite'.split(
-    ' ',
-  )
+const { names, parseTheme } = require('./theme-file.cjs')
 const themes = {}
 for (const [, id, name] of labels.matchAll(
   /id: "([^"]+)",\s*name: "([^"]+)",\s*source: include_str!/g,
 )) {
   const source = fs.readFileSync(config + 'themes/' + id + '.theme', 'utf8')
-  const colors = {}
-  const keys = {
-    'cursor-color': 'cursor',
-    'selection-background': 'selectionBackground',
-    'selection-foreground': 'selectionForeground',
-  }
-  for (const [, key, index, color] of source.matchAll(
-    /^([\w-]+)\s*=\s*(?:(\d+)=)?(#[\da-f]{6})/gim,
-  )) {
-    colors[key === 'palette' ? names[index] : keys[key] || key] = color
-  }
+  const { colors } = parseTheme(source)
   if (!colors.background || names.some((k) => !colors[k])) throw Error('Incomplete palette ' + id)
   themes[id] = { name, colors }
 }
@@ -101,6 +88,21 @@ const desktop = esbuild.build({
     {
       name: 'terminal-cursor-interval',
       setup(build) {
+        // VTE fits whole logical pixels. xterm's DOM renderer uses fractional
+        // advances while WebGL floors them, changing wrapping when GPU support
+        // changes. Round the shared measurement before either renderer fits.
+        build.onLoad({ filter: /[/\\]xterm\.mjs$/ }, ({ path }) => {
+          const source = fs.readFileSync(path, 'utf8')
+          const marker = 'this._validateAndSet(e.width,e.fontBoundingBoxAscent'
+          if (source.split(marker).length !== 2)
+            throw Error('Review xterm cell metrics before updating')
+          return {
+            contents: source.replace(
+              marker,
+              'this._validateAndSet(window.flowmux?.platform==="linux"?Math.round(e.width):e.width,e.fontBoundingBoxAscent',
+            ),
+          }
+        })
         build.onLoad({ filter: /[/\\]addon-webgl\.mjs$/ }, ({ path }) => {
           const source = fs.readFileSync(path, 'utf8')
           const marker =
@@ -154,6 +156,35 @@ for (const agent of ['claude', 'codex', 'gemini']) {
   }))
 }
 fs.writeFileSync('dist/hook-events.json', JSON.stringify(events))
+// Use the native installer's plugin and lifecycle table on Windows too.
+const cline = [
+  ...installer
+    .split('const CLINE_EVENTS:')[1]
+    .split('];')[0]
+    .matchAll(/name: "(\w+)",\s*subcommand: "([\w-]+)"/g),
+].map(([, name, action]) => ({ name, action }))
+const openCode = installer
+  .split('fn opencode_plugin_source_with_argv(')[1]
+  .split('r#"')[1]
+  .split('"#,')[0]
+  .replaceAll('{{', '{')
+  .replaceAll('}}', '}')
+const marker = installer.match(/FLOWMUX_OPENCODE_PLUGIN_MARKER: &str = "([^"]+)"/)?.[1]
+if (
+  !marker ||
+  !openCode.includes('{bin_literal}') ||
+  !openCode.includes('{trailing_literal}') ||
+  cline.length !== 7
+)
+  throw Error('Review the OpenCode and Cline hook sources')
+fs.writeFileSync(
+  'dist/provider-hooks.json',
+  JSON.stringify({
+    cline,
+    server: openCode.replace('{marker}', marker).replace('{trailing_literal}', '[]'),
+    tui: fs.readFileSync('../../crates/flowmux-cli/src/opencode_session_tui.js', 'utf8'),
+  }),
+)
 const { copyFileSync, cpSync } = require('node:fs')
 for (const [name, manifest] of require('./skills.cjs').files) {
   for (const relative of manifest) {
@@ -163,6 +194,10 @@ for (const [name, manifest] of require('./skills.cjs').files) {
   }
 }
 copyFileSync('../../resources/icons/flowmux.svg', 'dist/flowmux.svg')
+copyFileSync(
+  '../../crates/flowmux/src/ui/browser_feedback_pick.js',
+  'dist/browser-feedback-pick.js',
+)
 cpSync('office', 'dist/office', { recursive: true })
 // Keep the existing Monaco and Markdown bundle off the startup path.
 cpSync('../../editor/flowmux-editor-web/dist', 'dist/editor', { recursive: true })

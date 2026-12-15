@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2025]
+        os: [ubuntu-22.04, windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -58,6 +58,15 @@ jobs:
           cargo build --locked -p flowmux-desktop-host -p flowmux-cli
           echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
           echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
+      - name: Build native macOS host and CLI
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add wasm32-wasip1
+          bash apps/desktop/office-engine/build.sh
+          cargo build --locked -p flowmux-desktop-host -p flowmux-cli
+          echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
+          echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+          echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
       - name: Build host and stage Windows CLI
         if: runner.os == 'Windows'
         run: |
@@ -88,6 +97,17 @@ jobs:
           run=()
           if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
           "${run[@]}" node test/run-ui.cjs
+          if [[ "$RUNNER_OS" = Linux ]]; then FLOWMUX_TEST_CWD=1 "${run[@]}" node test/run-ui.cjs; fi
+          FLOWMUX_TEST_ACP=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_ACP=1 FLOWMUX_TEST_ORCHESTRATOR=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_REWIND=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_CLINE=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_CLINE=acp "${run[@]}" node test/run-ui.cjs
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_SITE_TOOLS=1 "${run[@]}" node test/run-ui.cjs
+            "${run[@]}" node_modules/.bin/electron test/browser-parity-ui.cjs
+          fi
+          FLOWMUX_TEST_LIMITS=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_SIDE=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_OFFICE=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_OFFICE=motion "${run[@]}" node test/run-ui.cjs
@@ -98,6 +118,7 @@ jobs:
           FLOWMUX_TEST_BROWSER=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_DIALOG=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_RETURN=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_FULLSCREEN=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_COMPOSITE=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_UNLOAD=1 "${run[@]}" node test/run-ui.cjs
           suffix=''

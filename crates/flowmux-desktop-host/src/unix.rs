@@ -4,6 +4,9 @@ use nix::pty::{openpty, Winsize};
 use std::os::unix::{io::AsRawFd, process::CommandExt};
 use std::process::Command;
 
+// Encode bytes so URL delimiters and UTF-8 paths survive OSC 7 parsing.
+pub(crate) const BASH_PROMPT: &str = r#"if [ -n "${FLOWMUX_AGENT_SHIM_DIR:-}" ]; then case "$PATH" in "$FLOWMUX_AGENT_SHIM_DIR":*) ;; *) export PATH="$FLOWMUX_AGENT_SHIM_DIR:$PATH" ;; esac; fi; ( LC_ALL=C; p=; for ((i=0;i<${#PWD};i++)); do c=${PWD:i:1}; case "$c" in [a-zA-Z0-9/._~-]) p+=$c;; *) printf -v h '%%%02X' "'$c"; p+=$h;; esac; done; printf '\033]7;file://%s\007\033]133;A\007' "$p" )"#;
+
 pub fn transport() -> Result<(io::Stdin, io::Stdout)> {
     Ok((io::stdin(), io::stdout()))
 }
@@ -97,10 +100,7 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
             .file_name()
             .is_some_and(|s| s == "bash")
         {
-            c.env(
-                "PROMPT_COMMAND",
-                r#"printf '\033]7;file://%s\007\033]133;A\007' "$PWD""#,
-            );
+            c.env("PROMPT_COMMAND", BASH_PROMPT);
         }
         c
     };
@@ -111,6 +111,21 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     }
     if std::env::var("TERM").is_ok_and(|v| v == "dumb") {
         cmd.env_remove("NO_COLOR");
+    }
+    // As in GTK, expose the shims installed by flowmux fix only inside PTYs.
+    // Login profiles can reset PATH, so Bash also restores it at the prompt.
+    if let Some(shim) = flowmux_config::paths::agent_shim_dir()
+        .filter(|p| p.is_absolute() && p.join("tmux").is_file())
+    {
+        let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+        let entries = std::iter::once(shim.clone())
+            .chain(std::env::split_paths(&path).filter(|p| *p != shim));
+        if let Ok(path) = std::env::join_paths(entries) {
+            cmd.env("FLOWMUX_AGENT_SHIM_DIR", shim).env("PATH", path);
+        }
+    }
+    if std::env::var_os("FLOWMUX_TMUX_SHIM").as_deref() == Some("0".as_ref()) {
+        cmd.env("FLOWMUX_TMUX_SHIM", "0");
     }
     cmd.envs(ctx.vars())
         .current_dir(&ctx.cwd)

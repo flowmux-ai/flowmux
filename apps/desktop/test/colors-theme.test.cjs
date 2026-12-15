@@ -21,3 +21,36 @@ test('Default and unset themes use the GTK built-in look; saved desktop choices 
   assert.equal(palette({ theme: 'dark' }).foreground, '#e7e9ee')
   assert.ok(lightTheme({ theme: 'light' }))
 })
+
+test('User theme colours, fonts and ANSI indices follow the GTK file and override precedence', async () => {
+  const { parseTheme } = require('../theme-file.cjs')
+  const { palette } = await import('../src/themes.js')
+  const user_theme = parseTheme(`
+    background = #fafafa # comment
+    foreground = #123456
+    cursor-color = #234567
+    chat-background = #654321
+    palette = 3 #112233
+    palette = 9=#445566
+    palette = 16=#aaaaaa
+    selection-background = bad
+    font-family = IBM Plex Mono
+    font-size = 15.5
+    unrelated = #ff0000
+  `)
+  assert.deepEqual(user_theme, {
+    colors: {
+      background: '#fafafa',
+      foreground: '#123456',
+      cursor: '#234567',
+      yellow: '#112233',
+      brightRed: '#445566',
+    },
+    chat_background: '#654321',
+    font_family: 'IBM Plex Mono',
+    font_size: 15.5,
+  })
+  assert.equal(palette({ user_theme }).yellow, '#112233')
+  assert.equal(palette({ user_theme, theme: 'default' }).background, '#282c34')
+  assert.equal(palette({ user_theme, theme_overrides: { cursor: '#bb0000' } }).cursor, '#bb0000')
+})

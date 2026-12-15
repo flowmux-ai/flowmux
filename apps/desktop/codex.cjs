@@ -5,7 +5,6 @@ const { promptQueue, questions } = require('./prompts.cjs')
 const { createsPull, createdPulls } = require('./github-links.cjs')
 const { randomUUID } = require('node:crypto')
 const { codexWork, commandStream } = require('./work.cjs')
-const maxDetail = 32768
 const sandboxes = {
   'read-only': 'read-only',
   workspace: 'workspace-write',
@@ -77,7 +76,7 @@ function approval(method, params, item, plan) {
   const offers = (name) =>
     params.availableDecisions == null ||
     (Array.isArray(params.availableDecisions) && params.availableDecisions.includes(name))
-  if (known && !plan && detail.length <= maxDetail) {
+  if (known && !plan) {
     if (permissions)
       choices.push(['Allow for this turn', { permissions: params.permissions, scope: 'turn' }])
     else if (offers('accept')) {
@@ -97,7 +96,6 @@ function approval(method, params, item, plan) {
         choices.push(['Allow for this session', { decision: 'acceptForSession' }])
     }
   }
-  if (detail.length > maxDetail) detail = detail.slice(0, maxDetail) + '\n…'
   choices.push(['Deny', deny])
   return { title, detail, choices, once }
 }
@@ -362,6 +360,10 @@ function codex(child, automatic) {
     }
     if (!method) return response(event)
     if (current.completed) return
+    if (method === 'account/rateLimits/updated' && event.id == null) {
+      current.emit({ limit: require('./chat-limit.cjs').codexLimit(p.rateLimits) })
+      return
+    }
     // Wait for the authoritative ID before routing early review or chat requests.
     if (
       !current.turn &&

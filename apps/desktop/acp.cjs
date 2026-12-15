@@ -76,7 +76,7 @@ function work(update, previous) {
   return row
 }
 function acp(child, provider) {
-  const name = names[provider]
+  const name = provider === 'cline' ? 'Cline' : names[provider]
   let serial = 0,
     key,
     images = false,
@@ -249,7 +249,7 @@ function acp(child, provider) {
       if (typeof option?.optionId !== 'string') continue
       if (['reject_once', 'reject_always'].includes(option.kind))
         choices.push([str(option.name) || 'Deny', reply])
-      else if (option.kind === 'allow_once' && detail && detail.length <= maxDetail) {
+      else if (option.kind === 'allow_once' && detail) {
         choices.push([str(option.name) || 'Allow once', reply])
         once = reply
       }
@@ -258,7 +258,7 @@ function acp(child, provider) {
     current.permissions.add(id)
     current.queue.add(id, {
       title: 'Agent permission request',
-      detail: clip(detail),
+      detail,
       choices,
       once,
     })

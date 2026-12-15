@@ -639,17 +639,71 @@ function geminiWindows(env, now = Date.now(), asked = false) {
   }
   return geminiProbe.value
 }
+// Team reads the same per-profile, five-minute observations as GTK. Keep
+// private diagnostics and token totals out of the files even on error.
+function publishTeamUsage(env, core) {
+  const { createHash } = require('node:crypto')
+  const { mkdirSync, realpathSync } = require('node:fs')
+  const { save } = require('./profile.cjs')
+  const home = env.HOME || os.homedir()
+  const state =
+    env.XDG_STATE_HOME ||
+    (process.platform === 'darwin'
+      ? env.XDG_DATA_HOME || path.join(home, 'Library/Application Support')
+      : path.join(home, '.local/state'))
+  const dir = path.join(state, 'flowmux', 'team-usage')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  for (const [name, root] of [
+    ['Codex', env.CODEX_HOME || path.join(home, '.codex')],
+    ['Claude', env.CLAUDE_CONFIG_DIR || path.join(home, '.claude')],
+  ]) {
+    const agent = name.toLowerCase()
+    let profile = path.resolve(root)
+    try {
+      profile = realpathSync(profile)
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e
+    }
+    const key = agent + '-' + createHash('sha256').update(profile).digest('hex')
+    const snapshot = { schema: 1, agent, profile, collected_at: Math.floor(core.at / 1000) }
+    if (core[name].windows)
+      snapshot.windows = core[name].windows.map(({ scope, used, resets }) => ({
+        scope: scope ?? null,
+        used_percent: used,
+        resets_at: Number.isFinite(resets) ? Math.floor(resets / 1000) : null,
+      }))
+    else snapshot.error = 'Usage refresh unavailable'
+    save(path.join(dir, key + '.json'), snapshot)
+  }
+}
+
 // Each provider and field reports its own failure; the rest still shows.
-async function planLimits(env = process.env, deps = {}) {
-  const field = (p, key, error) =>
-    p.then(
-      (value) => (key ? { [key]: value } : value),
-      (e) => ({ [error]: e.message }),
-    )
-  const [claudeLimits, claudeToday, codexAll, gemini, geminiQuotas, agy] = await Promise.all([
+const field = (p, key, error) =>
+  p.then(
+    (value) => (key ? { [key]: value } : value),
+    (e) => ({ [error]: e.message }),
+  )
+
+async function coreLimits(env, deps) {
+  const [Claude, Codex] = await Promise.all([
     field(claude(env, deps), 'windows', 'error'),
-    field(claudeTokens(env), null, 'tokenError'),
     field(codex(env), null, 'error'),
+  ])
+  const core = { Claude, Codex, at: Date.now() }
+  if (process.platform !== 'win32') {
+    try {
+      publishTeamUsage(env, core)
+    } catch (e) {
+      console.warn('Could not publish Team usage', e.code)
+    }
+  }
+  return core
+}
+
+async function planLimits(env, deps, core) {
+  const [limits, claudeToday, gemini, geminiQuotas, agy] = await Promise.all([
+    core,
+    field(claudeTokens(env), null, 'tokenError'),
     field(geminiTokens(env), null, 'tokenError'),
     process.platform === 'win32'
       ? undefined
@@ -662,8 +716,8 @@ async function planLimits(env = process.env, deps = {}) {
     process.platform === 'win32' ? undefined : field(antigravity(env, deps), 'windows', 'error'),
   ])
   return {
-    Claude: { ...claudeLimits, ...claudeToday },
-    Codex: codexAll,
+    Claude: { ...limits.Claude, ...claudeToday },
+    Codex: limits.Codex,
     'Gemini CLI': { ...geminiQuotas, ...gemini },
     ...(agy && { Antigravity: agy }),
     at: Date.now(),
@@ -671,6 +725,8 @@ async function planLimits(env = process.env, deps = {}) {
 }
 module.exports = {
   planLimits,
+  coreLimits,
+  publishTeamUsage,
   claudeWindows,
   codexWindows,
   codexTokens,

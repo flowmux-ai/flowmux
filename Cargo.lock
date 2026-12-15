@@ -1153,6 +1153,7 @@ dependencies = [
  "clap",
  "flowmux-browser",
  "flowmux-config",
+ "flowmux-cookies",
  "flowmux-core",
  "flowmux-editor",
  "flowmux-ipc",

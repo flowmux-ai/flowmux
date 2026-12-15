@@ -23,8 +23,21 @@ const options = () => [
     options: [
       { value: 'm1', name: 'M1' },
       { value: 'm2', name: 'M2' },
+      ...(process.env.FLOWMUX_TEST_ORCHESTRATOR
+        ? [{ value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' }]
+        : []),
     ],
   },
+  ...(process.env.FLOWMUX_TEST_ORCHESTRATOR
+    ? [
+        {
+          id: 'thought_level',
+          category: 'thought_level',
+          currentValue: 'high',
+          options: [{ value: 'high', name: 'High' }],
+        },
+      ]
+    : []),
 ]
 let cancel
 createInterface({ input: process.stdin }).on('line', async (line) => {
@@ -75,6 +88,8 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   }
   if (method === 'session/cancel') return cancel?.()
   if (method !== 'session/prompt') return write({ id, error: { code: -32601, message: method } })
+  if (process.env.FLOWMUX_TEST_ORCHESTRATOR && model !== 'gemini-pro-orchestrator-neon')
+    process.exit(9)
   const text = params.prompt.find((p) => p.type === 'text')?.text || ''
   const images = params.prompt.filter((p) => p.type === 'image').length
   const say = (t) =>
@@ -92,17 +107,27 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     say('Switched')
     return write({ id, result: { stopReason: 'end_turn' } })
   }
-  if (text === 'permission') {
+  if (
+    ['permission', 'oversized permission', 'fallback permission', 'empty permission'].includes(text)
+  ) {
+    const rawInput = { path: 'a.txt', content: 'x'.repeat(34000) }
     update(sid, {
       sessionUpdate: 'tool_call',
       toolCallId: 'c1',
       title: 'Write file',
       kind: 'edit',
       status: 'pending',
+      ...(text === 'fallback permission' ? { rawInput } : {}),
     })
     const answer = await ask('session/request_permission', {
       sessionId: sid,
-      toolCall: { toolCallId: 'c1', title: 'Write file', rawInput: { path: 'a.txt' } },
+      toolCall: {
+        toolCallId: 'c1',
+        title: 'Write file',
+        ...(['fallback permission', 'empty permission'].includes(text)
+          ? {}
+          : { rawInput: text === 'oversized permission' ? rawInput : { path: 'a.txt' } }),
+      },
       options: [
         { optionId: 'yes', name: 'Allow once', kind: 'allow_once' },
         { optionId: 'always', name: 'Always allow', kind: 'allow_always' },

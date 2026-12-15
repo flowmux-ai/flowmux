@@ -71,6 +71,11 @@ function PlanLimits() {
                 <small key={w.id}>
                   {[w.label, w.scope].filter(Boolean).join(' · ')} · {Math.round(w.used)}% used
                   {w.resets ? ' · ' + resets(w.resets) : ''}
+                  <progress
+                    max="100"
+                    value={w.used}
+                    aria-label={[name, w.label, w.scope].filter(Boolean).join(' · ')}
+                  />
                 </small>
               ))}
               {p.windows && !p.windows.length && <small>No limits reported</small>}
@@ -288,6 +293,7 @@ const chatAgents = [
   ['claude', 'Claude'],
   ['opencode', 'OpenCode'],
   ['gemini', 'Gemini'],
+  ['cline', 'Cline'],
   ['agy', 'Antigravity'],
 ]
 export const chatProviders = (labels) =>
@@ -325,9 +331,17 @@ function AgentChoice({ chat, cli, close, toast, workspace }) {
 function setupFields(catalog, prior) {
   const models = catalog.models || []
   const keep = (list, id) => (list.some((c) => (c.id ?? c) === id) ? id : null)
-  const model = keep(models, prior?.model) ?? (models.find((m) => m.default) || models[0])?.id ?? ''
-  const own = models.find((m) => m.id === model)?.efforts
-  const efforts = own?.length ? own : catalog.efforts || []
+  const model =
+    keep(models, prior?.model) ??
+    catalog.preferredModel ??
+    (models.find((m) => m.default) || models[0])?.id ??
+    ''
+  const selected = models.find((m) => m.id === model)
+  const efforts = selected?.managesEffort
+    ? []
+    : selected?.efforts?.length
+      ? selected.efforts
+      : catalog.efforts || []
   const choices = catalog.access?.choices || []
   const access = keep(choices, prior?.access) ?? catalog.access?.current ?? choices[0]?.id ?? ''
   return {
@@ -339,8 +353,8 @@ function setupFields(catalog, prior) {
   }
 }
 const sameChoices = (a, b) =>
-  JSON.stringify([a.models, a.efforts, a.access]) ===
-  JSON.stringify([b.models, b.efforts, b.access])
+  JSON.stringify([a.models, a.efforts, a.access, a.preferredModel]) ===
+  JSON.stringify([b.models, b.efforts, b.access, b.preferredModel])
 // Add Chat, as new_chat.rs: detected agents, a checked working directory and
 // the agent's own models, reasoning levels and access modes.
 function ChatPicker({ open, close, cwd, fail }) {
@@ -430,8 +444,12 @@ function ChatPicker({ open, close, cwd, fail }) {
   const set = (change) => setFields((old) => ({ ...old, ...change }))
   const catalog = fields?.catalog
   const models = catalog?.models || []
-  const own = models.find((m) => m.id === fields?.model)?.efforts
-  const efforts = own?.length ? own : catalog?.efforts || []
+  const selected = models.find((m) => m.id === fields?.model)
+  const efforts = selected?.managesEffort
+    ? []
+    : selected?.efforts?.length
+      ? selected.efforts
+      : catalog?.efforts || []
   const accesses = catalog?.access?.choices || []
   const chosen = accesses.find((c) => c.id === fields?.access)
   const status =

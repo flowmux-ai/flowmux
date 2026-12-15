@@ -15,7 +15,6 @@ function permission(request) {
   )
     return
   const detail = JSON.stringify(input, null, 2)
-  if (detail.length > 32768) return
   if (name === 'AskUserQuestion') return questions('claude', input.questions, input)
   const allow = { behavior: 'allow', updatedInput: input }
   const deny = { behavior: 'deny', message: 'The user declined the request.' }
@@ -126,6 +125,10 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       delete settings.images
       return
     }
+    if (type === 'rate_limit_event') {
+      emit({ limit: require('./chat-limit.cjs').claudeLimit(event.rate_limit_info) })
+      return
+    }
     if (type === 'control_cancel_request') return queue.remove(id)
     if (type === 'control_request') {
       if (typeof id !== 'string' || !id || queue.has(id)) return end('Invalid Claude request ID')
@@ -135,6 +138,10 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       return queue.add(id, prompt)
     }
     if (!ready) return
+    if (type === 'user' && event.isReplay === true && event.parent_tool_use_id == null) {
+      if (require('./fork.cjs').uuid.test(event.uuid)) emit({ filesFrom: event.uuid })
+      return
+    }
     if (Array.isArray(event.message?.content)) {
       for (const part of event.message.content) {
         const work = claudeWork(type, part, event.parent_tool_use_id)

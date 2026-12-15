@@ -165,6 +165,56 @@ dialog.alert .keep {
 .web-pane {
   container: browser / inline-size;
 }
+.site-tools {
+  flex: none;
+  box-sizing: border-box;
+  max-height: 50%;
+  overflow: auto;
+  padding: 8px 14px 12px;
+  background: var(--side-bg);
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.site-tools p {
+  margin: 6px 0 10px;
+}
+.site-tools p:empty {
+  display: none;
+}
+.site-tools select,
+.site-tools textarea {
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+}
+.site-tools textarea {
+  display: block;
+  margin: 4px 0 8px;
+  resize: vertical;
+}
+.site-tools summary {
+  cursor: pointer;
+  margin: 6px 0;
+}
+.site-tools .cookie-consent {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 10px 0;
+}
+.site-tools input[type='checkbox'] {
+  width: auto;
+  flex: none;
+  margin: 0;
+}
+.site-tools .site-apply {
+  background: color-mix(in srgb, var(--focus) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--focus) 32%, transparent);
+}
 .browser-task-bar.row {
   padding: 4px 12px;
   gap: 6px;
@@ -374,7 +424,7 @@ dialog.bookmarks > button {
   padding: 4px;
   background: var(--side-bg);
 }
-.web-pane input {
+.web-pane form input {
   padding: 5px 9px;
 }
 .image-view {
@@ -650,7 +700,8 @@ dialog.bookmarks > button {
   top: 6px;
   visibility: hidden;
 }
-.chat-message.question > .tool[aria-label='Fork from here'] {
+.chat-message.question
+  > .tool:is([aria-label='Fork from here'], [aria-label='Rewind to this message']) {
   right: calc(100% + 32px);
   width: 24px;
   height: 24px;
@@ -687,6 +738,12 @@ dialog.bookmarks > button {
 }
 .chat-message.question:has([aria-label='Fork from here']) {
   max-width: calc(100% - 60px);
+}
+.chat-message.question > .tool[aria-label='Rewind to this message'] {
+  right: calc(100% + 58px);
+}
+.chat-message.question:has([aria-label='Rewind to this message']) {
+  max-width: calc(100% - 86px);
 }
 .copy-response {
   display: flex;
@@ -1545,4 +1602,18 @@ select {
 }
 .light .compose .ok {
   color: white;
+}
+
+.plan-limits progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-block: 3px 5px;
+  accent-color: var(--accent, #ec8657);
+}
+.chat-limit {
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  background: color-mix(in srgb, var(--accent, #ec8657) 12%, transparent);
 }

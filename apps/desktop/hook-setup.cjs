@@ -5,40 +5,73 @@ const path = require('node:path')
 const { spawn, execFile } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
 const events = require('./dist/hook-events.json')
+const { windowsCommand, owned } = require('./hook-command.cjs')
 const win = process.platform === 'win32'
 
 function windowsHooks(doc, agent, cli) {
+  if (!events[agent]) throw Error('Unsupported hook provider')
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw Error('Invalid hook settings')
   if (doc.disableAllHooks === true || doc.hooksConfig?.enabled === false)
     throw Error('Hooks are disabled')
-  const hooks = (doc.hooks ||= {})
-  if (typeof hooks !== 'object' || Array.isArray(hooks)) throw Error('Invalid hook settings')
-  if (/["%$\x60!\r\n]/.test(cli)) throw Error('Unsupported CLI path')
-  const owned = (h) => /flowmux-hook|flowmuxctl\.exe" hooks /i.test(h?.command)
+  if (!Object.hasOwn(doc, 'hooks')) doc.hooks = {}
+  const hooks = doc.hooks
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks))
+    throw Error('Invalid hook settings')
   for (const { name, matcher, timeout, action } of events[agent]) {
-    const groups = (hooks[name] ??= [])
+    if (!Object.hasOwn(hooks, name)) hooks[name] = []
+    const groups = hooks[name]
     if (!Array.isArray(groups) || groups.some((g) => !Array.isArray(g?.hooks)))
       throw Error('Invalid hook group')
-    const command = '"' + cli.replaceAll('\\', '/') + '" hooks ' + agent + ' ' + action
+    const command = windowsCommand(cli, agent, action)
     const handler = { type: 'command', command, timeout }
+    const extensions = Object.create(null)
+    for (const g of groups) {
+      for (const h of g.hooks.filter(owned))
+        for (const [key, value] of Object.entries(h))
+          if (
+            ![
+              'type',
+              'if',
+              'command',
+              'commandWindows',
+              'command_windows',
+              'args',
+              'timeout',
+              'async',
+              'asyncRewake',
+              'shell',
+              'statusMessage',
+              'once',
+              'additionalContextLimit',
+            ].includes(key) &&
+            !Object.hasOwn(handler, key)
+          )
+            Object.defineProperty(handler, key, { value, enumerable: true })
+      if (g.hooks.length && g.hooks.every(owned))
+        for (const [key, value] of Object.entries(g))
+          if (!['matcher', 'hooks'].includes(key) && !Object.hasOwn(extensions, key))
+            extensions[key] = value
+    }
     // Refresh the first owned handler in place and drop the rest, as
     // upsert_flowmux_hook_entry does: a moved CLI path replaces the old
     // entry, and Codex keys hook trust by array position.
-    // ponytail: unknown handler fields are not carried over as GTK does.
     let placed = false
     hooks[name] = groups.filter((g) => {
       const mine = g.hooks.filter(owned).length
       if (!mine) return true
       if (!placed && g.matcher !== matcher && mine === g.hooks.length) {
+        Object.assign(g, { ...extensions, ...g })
         g.matcher = matcher
         g.hooks = [handler]
         return (placed = true)
       }
+      if (!placed && g.matcher === matcher) Object.assign(g, { ...extensions, ...g })
       g.hooks = g.hooks.flatMap((h) =>
         !owned(h) ? [h] : !placed && g.matcher === matcher ? ((placed = true), [handler]) : [],
       )
       return g.hooks.length > 0
     })
-    if (!placed) hooks[name].push({ matcher, hooks: [handler] })
+    if (!placed) hooks[name].push({ ...extensions, matcher, hooks: [handler] })
   }
   return doc
 }
@@ -46,6 +79,32 @@ function windowsHooks(doc, agent, cli) {
 // existing one is backed up first; backups of unchanged files are removed.
 // For Claude, Codex and Gemini the first file is the JSON lifecycle table.
 async function install(agent, dir, home, env, cli, files) {
+  if (win && !Object.hasOwn(events, agent)) {
+    const plugins = require('./windows-hooks.cjs')
+    if (!(await fs.stat(cli)).isFile()) throw Error('Build the Flowmux CLI first')
+    const root =
+      agent === 'antigravity'
+        ? path.resolve(dir, '../..')
+        : agent === 'cline'
+          ? path.dirname(dir)
+          : dir
+    const present = await fs.stat(root).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (
+      !present &&
+      !(await require('./team-check.cjs').executable(env, agent === 'antigravity' ? 'agy' : agent))
+    )
+      return { backups: [], skipped: true }
+    return plugins.writeChanges(await plugins.plan(agent, dir, cli))
+  }
+  if (win && agent === 'gemini') {
+    const settings = await fs.stat(path.join(dir, 'settings.json')).catch((e) => {
+      if (e.code !== 'ENOENT') throw e
+    })
+    if (!settings && !(await require('./team-check.cjs').executable(env, 'gemini')))
+      return { backups: [], skipped: true }
+  }
   const saved = []
   for (const name of files) {
     const file = path.join(dir, name)
@@ -66,38 +125,28 @@ async function install(agent, dir, home, env, cli, files) {
   if (agent === 'codex' && codexHooksDisabled(await config(dir)))
     throw Error('Codex user hooks are explicitly disabled in config.toml')
   if (!(await fs.stat(cli)).isFile()) throw Error('Build the Flowmux CLI first')
+  if (win) {
+    const updated = JSON.stringify(windowsHooks(doc, agent, cli), null, 2) + '\n'
+    return require('./windows-hooks.cjs').writeChanges(
+      table.original === updated ? [] : [{ ...table, updated }],
+    )
+  }
   for (const entry of saved)
     if (entry.original !== undefined) {
       entry.backup = entry.file + '.flowmux-backup-' + randomUUID()
       await fs.writeFile(entry.backup, entry.original, { flag: 'wx', mode: 0o600 })
     }
-  let output = ''
-  if (win) {
-    const { file, original } = table
-    const updated = windowsHooks(doc, agent, cli)
-    const tmp = file + '.' + randomUUID()
-    await fs.writeFile(tmp, JSON.stringify(updated, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
-    try {
-      if (original !== undefined && (await fs.readFile(file, 'utf8')) !== original)
-        throw Error('Hook settings changed')
-      if (original !== undefined) await fs.rename(tmp, file)
-      else await fs.copyFile(tmp, file, fs.constants.COPYFILE_EXCL)
-    } finally {
-      await fs.rm(tmp, { force: true })
-    }
-  } else {
-    // Use the same trust-preserving updater as GTK.
-    const run = require('node:util').promisify(execFile)
-    output = (
-      await run(cli, ['hooks', 'setup', '--agent', agent], {
-        cwd: home,
-        env: { ...env, HOME: home },
-        windowsHide: true,
-        timeout: 10000,
-        maxBuffer: 65536,
-      })
-    ).stdout
-  }
+  // Use the same trust-preserving updater as GTK.
+  const run = require('node:util').promisify(execFile)
+  const output = (
+    await run(cli, ['hooks', 'setup', '--agent', agent], {
+      cwd: home,
+      env: { ...env, HOME: home },
+      windowsHide: true,
+      timeout: 10000,
+      maxBuffer: 65536,
+    })
+  ).stdout
   const backups = []
   for (const { file, original, backup } of saved) {
     if (!backup) continue
@@ -109,17 +158,15 @@ async function install(agent, dir, home, env, cli, files) {
 }
 function trust(hooks) {
   if (!Array.isArray(hooks)) throw Error('Codex did not report hooks')
-  const ok = events.codex.filter(({ name, action }) =>
-    hooks.some(
-      (h) =>
-        h.eventName?.toLowerCase() === name.toLowerCase() &&
-        h.enabled &&
-        h.trustStatus === 'trusted' &&
-        typeof h.command === 'string' &&
-        (h.command.includes('flowmux-hook') || h.command.includes('flowmuxctl.exe" hooks ')) &&
-        (h.command + ' ').includes(' hooks codex ' + action + ' '),
-    ),
-  ).length
+  const ok = events.codex.filter(({ name, action }) => {
+    const rows = hooks.filter((h) => h?.eventName?.toLowerCase() === name.toLowerCase() && owned(h))
+    return (
+      rows.length === 1 &&
+      rows[0].enabled === true &&
+      rows[0].trustStatus === 'trusted' &&
+      (rows[0].command + ' ').includes(' hooks codex ' + action + ' ')
+    )
+  }).length
   return (
     'Codex · ' +
     ok +
@@ -131,11 +178,15 @@ function trust(hooks) {
 }
 function verify(env, dir) {
   return new Promise((resolve, reject) => {
-    const child = spawn('codex', ['app-server'], {
+    const { program, killChild } = require('./chat.cjs')
+    const bin = program('codex', win, env)
+    if (bin.shell && /["%!\x00-\x1f]/.test(bin.file)) throw Error('Unsupported Codex command path')
+    const child = spawn(bin.shell ? '"' + bin.file + '"' : bin.file, ['app-server'], {
       cwd: dir,
       env,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
+      ...(bin.shell ? { shell: true } : {}),
     })
     const timer = setTimeout(() => stop(Error('Codex hook check timed out')), 10000)
     let finished = false,
@@ -145,7 +196,7 @@ function verify(env, dir) {
       finished = true
       clearTimeout(timer)
       child.stdin.end()
-      child.kill()
+      killChild(child, bin.shell)
       if (error) reject(error)
       else resolve(result)
     }
@@ -163,11 +214,15 @@ function verify(env, dir) {
         if (finished) return
         try {
           const message = JSON.parse(line)
+          if ([1, 2].includes(message.id) && message.error)
+            return stop(Error('Codex hook check: ' + (message.error.message || 'request failed')))
           if (message.id === 1 && message.result) {
             send({ method: 'initialized', params: {} })
             send({ id: 2, method: 'hooks/list', params: { cwds: [dir] } })
           } else if (message.id === 2) {
-            stop(null, trust(message.result?.data?.[0]?.hooks))
+            const rows = message.result?.data
+            const result = rows?.find((row) => row.cwd === dir) || (rows?.length === 1 && rows[0])
+            stop(null, trust(result?.hooks))
           }
         } catch {
           stop(Error('Cannot verify Codex hooks'))
