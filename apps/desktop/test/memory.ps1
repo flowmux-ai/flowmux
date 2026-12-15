@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $folder = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "flowmux-$(New-Guid)")).FullName
 Write-Output "Measurement folder $folder"
+$oldCwd = $env:FLOWMUX_DESKTOP_CWD
 $previous = $env:FLOWMUX_DESKTOP_PROFILE
 $oldFeature = $env:FLOWMUX_TEST_FEATURES
 $oldMixed = $env:FLOWMUX_MIXED_BENCH
@@ -33,6 +34,8 @@ try {
         $lastStage = 'settled'
     }
     if ($Mixed) {
+        $env:FLOWMUX_DESKTOP_CWD = node "$PSScriptRoot/review-fixture.cjs" $folder
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot create review fixture' }
         $env:FLOWMUX_TEST_FEATURES = '1'
         $env:FLOWMUX_MIXED_BENCH = '1'
     }
@@ -40,6 +43,7 @@ try {
 } finally {
     $env:FLOWMUX_BENCH_LAYOUT = $oldLayout
     $env:FLOWMUX_BENCH_SOAK = $oldSoak
+    $env:FLOWMUX_DESKTOP_CWD = $oldCwd
     $env:FLOWMUX_DESKTOP_PROFILE = $previous
     $env:FLOWMUX_TEST_FEATURES = $oldFeature
     $env:FLOWMUX_MIXED_BENCH = $oldMixed
