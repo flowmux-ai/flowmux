@@ -32,7 +32,10 @@ def main():
     parser.add_argument("--disable-gpu", action="store_true")
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parents[1])
-    executable = subprocess.check_output(["node", "-p", "require('electron')"], text=True).strip()
+    # A cold Electron install can print a download notice before the executable.
+    executable = subprocess.check_output(
+        ["node", "-p", "require('electron')"], text=True
+    ).splitlines()[-1]
     profile = Path(tempfile.mkdtemp(prefix="fm-bench-", dir="/tmp")).resolve()
     print("Measurement folder", profile, flush=True)
     env = dict(os.environ, HOME=str(profile), FLOWMUX_DESKTOP_PROFILE=str(profile),

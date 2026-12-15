@@ -3,6 +3,8 @@ param([switch]$Mixed, [switch]$Soak)
 if ($Mixed -and $Soak) { throw 'Select one benchmark at a time' }
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
+node -e "require(process.argv[1])" "$root\node_modules\electron"
+if ($LASTEXITCODE -ne 0) { throw 'Cannot install Electron' }
 $folder = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "flowmux-$(New-Guid)")).FullName
 Write-Output "Measurement folder $folder"
 $oldCwd = $env:FLOWMUX_DESKTOP_CWD

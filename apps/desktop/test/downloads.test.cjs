@@ -178,5 +178,11 @@ test('Without a chosen directory, downloads save to Downloads as name (1) withou
   for (let n = 0; n < 100 && (!tab.complete(1) || !tab.complete(2)); n++)
     await new Promise((resolve) => setTimeout(resolve, 10))
   assert.deepEqual((await fs.readdir(dir)).sort(), ['report (1).txt', 'report.txt'])
-  assert.equal(await fs.readFile(path.join(dir, 'report (1).txt'), 'utf8'), 'two')
+  // Windows may publish the second transfer first. Both IDs must report
+  // the file that actually contains their own bytes.
+  const { downloads } = await tab.control({ op: 'list' })
+  for (const [index, body] of ['one', 'two'].entries()) {
+    assert.equal(tab.complete(index + 1), true)
+    assert.equal(await fs.readFile(downloads[index].path, 'utf8'), body)
+  }
 })

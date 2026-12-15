@@ -3,10 +3,11 @@ name: Desktop
 on:
   workflow_dispatch:
     inputs:
-      soak:
-        description: Run two-hour Team and reconnect probes on each OS plus Linux GTK comparisons
-        type: boolean
-        default: false
+      suite:
+        description: Run regression, two-hour recovery, memory and GTK comparisons, or all extended checks
+        type: choice
+        options: [regression, recovery, measurements, extended]
+        default: regression
   push:
     branches: [main, feat/shared-desktop-parity]
     paths: &desktop
@@ -22,7 +23,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: desktop-${{ github.ref }}-${{ inputs.soak && 'soak' || 'short' }}
+  group: desktop-${{ github.ref }}-${{ inputs.suite || 'regression' }}
   cancel-in-progress: true
 
 jobs:
@@ -31,7 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-2025, macos-15]
-        probe: ${{ fromJSON(inputs.soak && '["team","reconnect","memory"]' || '["regression"]') }}
+        probe: ${{ fromJSON(inputs.suite == 'extended' && '["team","reconnect","memory"]' || inputs.suite == 'recovery' && '["team","reconnect"]' || inputs.suite == 'measurements' && '["memory"]' || '["regression"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ (matrix.probe == 'team' || matrix.probe == 'reconnect') && 160 || 30 }}
     env:
@@ -85,7 +86,7 @@ jobs:
       - run: cargo build --locked -p flowmux-desktop-host --example hook_fixture
       - run: npm ci
         working-directory: apps/desktop
-      - run: npm ${{ inputs.soak && 'run build' || 'test' }}
+      - run: npm ${{ matrix.probe == 'regression' && 'test' || 'run build' }}
         working-directory: apps/desktop
       - name: Exercise Windows PowerShell 5.1 terminal input and search
         if: runner.os == 'Windows' && matrix.probe == 'regression'
@@ -101,6 +102,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" = Windows ]]; then
+            export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
             pwsh -File test/memory.ps1 -Soak
             pwsh -File test/memory.ps1 -Mixed
           else
@@ -115,9 +117,8 @@ jobs:
         if: always() && matrix.probe == 'memory'
         with:
           name: memory-${{ matrix.os }}
-          path: |
-            /tmp/fm-bench-*/raw.jsonl
-            ${{ runner.temp }}/flowmux-*/raw.csv
+          path: ${{ runner.os == 'Windows' && format('{0}/flowmux-*/raw.csv', runner.temp) || '/tmp/fm-bench-*/raw.jsonl' }}
+          if-no-files-found: error
           retention-days: 7
       - name: Exercise desktop windows, chat, restart and PTY recovery
         if: matrix.probe != 'memory'
@@ -174,7 +175,7 @@ jobs:
           "${run[@]}" node test/import-gtk.cjs
 
   gtk-comparison:
-    if: inputs.soak
+    if: inputs.suite == 'extended' || inputs.suite == 'measurements'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -198,6 +199,7 @@ jobs:
           bash apps/desktop/office-engine/build.sh
           npm ci --prefix apps/desktop
           npm run build --prefix apps/desktop
+          (cd apps/desktop && node -e "require('electron')")
           echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
           echo "FLOWMUX_TEST_SSH_TMPDIR=$(mktemp -d "$HOME/fms.XXXXXX")" >> "$GITHUB_ENV"
       - name: Compare Hangul input, grids, session ownership and SSH recovery
