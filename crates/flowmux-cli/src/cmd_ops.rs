@@ -430,30 +430,7 @@ pub(crate) fn claude_session_name(
     workspace: &flowmux_ipc::protocol::TreeWorkspace,
     surface: SurfaceId,
 ) -> String {
-    let base = match &workspace.location {
-        flowmux_core::WorkspaceLocation::Local { root_dir }
-        | flowmux_core::WorkspaceLocation::Team { root_dir } => root_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("workspace"),
-        flowmux_core::WorkspaceLocation::Ssh { config } => &config.target.host,
-    };
-    let mut slug = String::new();
-    for ch in base.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-        } else if !slug.is_empty() && !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    let slug = slug.trim_matches('-');
-    let slug = if slug.is_empty() { "workspace" } else { slug };
-    format!(
-        "{}-{}-{}",
-        slug.chars().take(40).collect::<String>(),
-        &workspace.id.to_string()[..4],
-        &surface.to_string()[..4],
-    )
+    crate::session_name::format_name(&workspace.location, workspace.id, surface)
 }
 
 pub(crate) fn run_agent_op(op: &AgentOp, json: bool) -> anyhow::Result<()> {

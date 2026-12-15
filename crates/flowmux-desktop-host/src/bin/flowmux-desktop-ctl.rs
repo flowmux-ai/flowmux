@@ -3,6 +3,8 @@
 // Use the original CLI's key names and escape sequences.
 #[path = "../../../flowmux-cli/src/chat_output.rs"]
 mod chat_output;
+#[path = "../cli_context.rs"]
+mod cli_context;
 #[path = "../cli_hooks.rs"]
 mod cli_hooks;
 #[cfg(windows)]
@@ -10,6 +12,8 @@ mod cli_hooks;
 mod hook_clock;
 #[path = "../../../flowmux-cli/src/keys.rs"]
 mod keys;
+#[path = "../../../flowmux-cli/src/session_name.rs"]
+mod session_name;
 #[path = "../store_key.rs"]
 mod store_key;
 use anyhow::{ensure, Context, Result};
@@ -49,6 +53,17 @@ enum Action {
         pane: Option<String>,
     },
     Ping,
+    /// Show the live terminal context or verify a direct agent session.
+    Identify {
+        #[arg(long, conflicts_with = "agent")]
+        session: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// List this desktop's browser commands and unsupported operations.
+    Capabilities,
+    /// Print the Claude session name for this terminal.
+    SessionName,
     #[command(alias = "list-panes")]
     Tree,
     /// List live AI agents, as the original CLI's `agents --json`.
@@ -452,7 +467,9 @@ fn key(input: &str) -> &str {
 fn request(action: Action) -> Result<Value> {
     use Action::*;
     let q = match action {
-        Hooks { .. } => unreachable!("hooks send their own requests"),
+        Hooks { .. } | Identify { .. } | Capabilities | SessionName => {
+            unreachable!("handled before request construction")
+        }
         Ping => json!({"verb":"ping"}),
         Agents {
             explain: true,
@@ -617,6 +634,17 @@ fn connect(endpoint: &str) -> Result<std::os::unix::net::UnixStream> {
 }
 fn main() -> Result<()> {
     let args = Cli::parse();
+    match &args.command {
+        Action::Capabilities => {
+            cli_context::print_capabilities(args.json);
+            return Ok(());
+        }
+        Action::Identify { session, agent } => {
+            return cli_context::identify(session.as_deref(), agent.as_deref(), false, args.json)
+        }
+        Action::SessionName => return cli_context::identify(None, None, true, args.json),
+        _ => {}
+    }
     // Antigravity reads a single JSON decision even outside Flowmux.
     if let Action::Hooks { agent, event, .. } = &args.command {
         if agent == "antigravity" && !args.json {

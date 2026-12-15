@@ -34,6 +34,7 @@ mod program_status;
 mod pty_tee;
 mod recording;
 mod request;
+mod session_name;
 use cmd_hooks::*;
 use cmd_ops::*;
 use hooks::pane_from_env;

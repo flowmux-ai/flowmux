@@ -103,6 +103,18 @@ async function offlineTerminal(workspace, host, shell, profile) {
     exec(cli, args, { env, windowsHide: true, timeout: 10000 }).then((r) => r.stdout)
   const read = async () =>
     JSON.parse(await invoke('--json', 'read-screen', pane)).screen_contents.text
+  if (windows || /flowmux-desktop-ctl$/.test(cli)) {
+    env.FLOWMUX_SURFACE_ID = original
+    const here = JSON.parse(await invoke('--json', 'identify'))
+    assert.deepEqual(here, { workspace: workspace.id, pane, surface: original, socket: endpoint })
+    assert.ok(
+      (await invoke('session-name'))
+        .trim()
+        .endsWith('-' + workspace.id.slice(0, 4) + '-' + original.slice(0, 4)),
+    )
+    assert.ok(JSON.parse(await invoke('--json', 'capabilities')).browser_verbs.includes('wait'))
+    await assert.rejects(invoke('identify', '--session', 'no-such-agent'))
+  }
   if (windows) {
     await assert.rejects(
       exec(cli, ['read-screen', pane], {
@@ -249,6 +261,12 @@ async function main() {
     if (process.env.FLOWMUX_TEST_HOST_LOSS) {
       process.kill(host, 'SIGKILL')
       await wait(() => dead(host) && dead(shell))
+      // Simulate PID reuse after a reboot. The old birth identity must not match
+      // this independent, live test runner, and recovery must never signal it.
+      const marker = file('desktop-host.json')
+      const record = JSON.parse(fs.readFileSync(marker))
+      assert.ok(record.identity)
+      fs.writeFileSync(marker, JSON.stringify({ ...record, pid: process.pid }))
     } else if (!process.env.FLOWMUX_TEST_CHAT_RECOVERY) {
       fs.writeFileSync(file('go'), '')
       await wait(() => fs.existsSync(file('done')))
