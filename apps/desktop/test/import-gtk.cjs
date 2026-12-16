@@ -129,23 +129,51 @@ for (const [agent, session, shell] of providers) {
   const id = randomUUID()
   tabs.surfaces.push({ id, title: agent, kind: { type: 'chat', agent, cwd: source } })
   tabs.active = id
-  db.prepare('INSERT INTO chats VALUES(?,?,?,?,?)').run(id, agent, Buffer.from(source), 123, session)
+  db.prepare('INSERT INTO chats VALUES(?,?,?,?,?)').run(
+    id,
+    agent,
+    Buffer.from(source),
+    123,
+    session,
+  )
   insert.run(id, JSON.stringify({ type: 'begin', prompt: 'Hello ' + agent }))
-  fs.writeFileSync(path.join(source, agent.toLowerCase() + '.json'), JSON.stringify({ [terminal]: shell }))
+  fs.writeFileSync(
+    path.join(source, agent.toLowerCase() + '.json'),
+    JSON.stringify({ [terminal]: shell }),
+  )
 }
 const remote = randomUUID()
 const tmux = 'flowmux-' + remote.replaceAll('-', '')
 const kind = { type: 'ssh_terminal', tmux_session: tmux, cwd: '/srv/project' }
-const config = { target: { host: 'example.invalid', user: 'dev', port: 2222 }, cwd: '/srv', tmux: true }
+const config = {
+  target: { host: 'example.invalid', user: 'dev', port: 2222 },
+  cwd: '/srv',
+  tmux: true,
+}
+config.forwards = [
+  { id: randomUUID(), remote_port: 8080, local_port: null, https: false },
+  { id: randomUUID(), remote_port: 443, local_port: 9443, https: true },
+]
 extra.workspaces.push({
-  id: randomUUID(), name: 'Remote', location: { type: 'ssh', config },
-  surfaces: [{ root_pane: {
-    kind: 'leaf', id: randomUUID(),
-    content: { type: 'tabs', active: remote, surfaces: [{ id: remote, title: 'SSH', kind }] },
-  } }],
+  id: randomUUID(),
+  name: 'Remote',
+  location: { type: 'ssh', config },
+  surfaces: [
+    {
+      root_pane: {
+        kind: 'leaf',
+        id: randomUUID(),
+        content: { type: 'tabs', active: remote, surfaces: [{ id: remote, title: 'SSH', kind }] },
+      },
+    },
+  ],
 })
+extra.active_workspace = extra.workspaces[1].id
+extra.workspaces[1].surfaces[0].root_pane.content.surfaces[0].scrollback = 'Remote output'
 fs.writeFileSync(snapshot, JSON.stringify(extra))
-assert.equal(migrate(snapshot, profile, source).sessions, 8)
+const report = migrate(snapshot, profile, source)
+assert.equal(report.sessions, 8)
+assert.match(report.warnings.join(' '), /2 SSH forwards/)
 const imported = read(path.join(profile, 'sessions.json'))
 const rows = read(path.join(profile, 'chat-history.json'))
 for (const [agent, session, shell] of providers) {
@@ -156,8 +184,21 @@ for (const [agent, session, shell] of providers) {
   fs.unlinkSync(path.join(source, agent.toLowerCase() + '.json'))
 }
 const layout = read(path.join(profile, 'layout.json'))
-assert.deepEqual(layout.spaces[1].ssh, { host: 'dev@example.invalid', port: 2222, cwd: '/srv', tmux: true })
-assert.deepEqual(layout.ssh[remote], { ...layout.spaces[1].ssh, cwd: '/srv/project', gtk_tmux: true })
+assert.equal(layout.current, layout.spaces[1].id)
+assert.notEqual(layout.current, extra.active_workspace)
+assert.deepEqual(read(path.join(profile, 'ssh-ports.json'))[layout.current], config.forwards)
+assert.match(read(path.join(profile, 'history.json'))[remote], /Remote output/)
+assert.deepEqual(layout.spaces[1].ssh, {
+  host: 'dev@example.invalid',
+  port: 2222,
+  cwd: '/srv',
+  tmux: true,
+})
+assert.deepEqual(layout.ssh[remote], {
+  ...layout.spaces[1].ssh,
+  cwd: '/srv/project',
+  gtk_tmux: true,
+})
 fs.rmSync(profile, { recursive: true })
 for (const bad of ['conv_123', '--command', '__proto__']) {
   db.prepare('UPDATE chats SET native_id=? WHERE agent=?').run(bad, 'Cline')
@@ -165,6 +206,11 @@ for (const bad of ['conv_123', '--command', '__proto__']) {
   assert.ok(!fs.existsSync(profile))
 }
 db.prepare("UPDATE chats SET native_id='123_abc' WHERE agent='Cline'").run()
+config.forwards[0].remote_port = 0
+fs.writeFileSync(snapshot, JSON.stringify(extra))
+assert.throws(() => migrate(snapshot, profile), /valid remote port/)
+assert.ok(!fs.existsSync(profile))
+config.forwards[0].remote_port = 8080
 kind.tmux_session = 'flowmux-' + randomUUID()
 fs.writeFileSync(snapshot, JSON.stringify(extra))
 assert.throws(() => migrate(snapshot, profile), /tmux session/)

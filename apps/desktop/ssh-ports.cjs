@@ -271,4 +271,4 @@ function ports(dir, retire, alert, resumed = () => {}, launch = start) {
   }
   return { update, request, resolve, close }
 }
-module.exports = { ports, contains, start }
+module.exports = { ports, contains, start, validate }

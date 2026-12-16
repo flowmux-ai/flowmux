@@ -226,6 +226,8 @@ function buildProfile(stateFile, destination, agentDir) {
     throw Error('Expected a saved GTK v5 workspace')
   const spaces = [],
     ssh = {},
+    ports = {},
+    forwardIds = new Set(),
     sessions = {},
     history = {},
     styled = new Map(),
@@ -253,6 +255,17 @@ function buildProfile(stateFile, destination, agentDir) {
       delete tab.agent_binding
       delete tab.shell_binding
       delete tab.scrollback
+      if (kind.type === 'terminal' || kind.type === 'ssh_terminal') {
+        const plain =
+          typeof scrollback === 'string'
+            ? scrollback
+            : scrollback?.format === 'plain_text'
+              ? scrollback.content
+              : ''
+        if (plain) history[id] = restore(plain)
+        else if (scrollback?.format === 'vte_html' && scrollback.content)
+          styled.set(id, scrollback.content)
+      }
       if (kind.type === 'ssh_terminal') {
         if (!dest) throw Error('Missing SSH destination')
         const gtk = kind.tmux_session != null
@@ -268,15 +281,6 @@ function buildProfile(stateFile, destination, agentDir) {
       } else if (kind.type === 'terminal') {
         if (dest) throw Error('Ambiguous local shell in SSH workspace')
         delete kind.shell
-        const plain =
-          typeof scrollback === 'string'
-            ? scrollback
-            : scrollback?.format === 'plain_text'
-              ? scrollback.content
-              : ''
-        if (plain) history[id] = restore(plain)
-        else if (scrollback?.format === 'vte_html' && scrollback.content)
-          styled.set(id, scrollback.content)
         for (const [provider, index] of Object.entries(agents)) {
           const record = index[id]
           if (record?.context)
@@ -306,6 +310,7 @@ function buildProfile(stateFile, destination, agentDir) {
     }
     return p.id
   }
+  let current
   try {
     if (agentDir) {
       if (!fs.statSync(agentDir).isDirectory()) throw Error('Expected agent-sessions directory')
@@ -323,8 +328,8 @@ function buildProfile(stateFile, destination, agentDir) {
       let dest
       if (w.location.type === 'ssh') {
         const t = config.target
-        if (t.identity_file || t.config_file || config.forwards?.length)
-          throw Error('Use an SSH alias without key/config paths or forwarding for ' + w.name)
+        if (t.identity_file || t.config_file)
+          throw Error('Use an SSH alias without explicit key or config paths for ' + w.name)
         dest = {
           host: (t.user ? t.user + '@' : '') + t.host,
           port: t.port,
@@ -339,8 +344,24 @@ function buildProfile(stateFile, destination, agentDir) {
       for (const [index, s] of w.surfaces.entries()) {
         const root = s.root_pane
         const focus = visit(root, cwd, dest)
+        // The workspace ID selects a local OpenSSH control socket. Never
+        // share that socket with another import of this same snapshot.
+        const id = index || dest ? randomUUID() : w.id
+        if (!index && w.id === state.active_workspace) current = id
+        if (!index && dest && config.forwards?.length) {
+          ports[id] = config.forwards.map(({ id, local_port, remote_port, https = false }) => {
+            if (!uuid.test(id) || forwardIds.has(id)) throw Error('Invalid SSH forward ID')
+            forwardIds.add(id)
+            const spec = { id, local_port: local_port ?? null, remote_port, https }
+            require('../ssh-ports.cjs').validate(spec)
+            return spec
+          })
+          warnings.push(
+            ports[id].length + ' SSH forwards will start after you reconnect to ' + dest.host,
+          )
+        }
         spaces.push({
-          id: index ? randomUUID() : w.id,
+          id,
           name: w.custom_title || w.name,
           cwd,
           ssh: dest,
@@ -358,11 +379,10 @@ function buildProfile(stateFile, destination, agentDir) {
       cleanup?.()
     }
   }
-  const current = spaces.some((w) => w.id === state.active_workspace)
-    ? state.active_workspace
-    : spaces[0].id
+  current ??= spaces[0].id
   if (Object.keys(sessions).length > 100) throw Error('Too many sessions for a desktop profile')
   const data = { layout: { spaces, current, ssh }, sessions, 'chat-history': messages, history }
+  if (forwardIds.size) data['ssh-ports'] = ports
   const binary = require('../transport.cjs').binary()
   if (!binary) throw Error('Build flowmux-desktop-host first')
   convertScrollback(binary, styled, history)
