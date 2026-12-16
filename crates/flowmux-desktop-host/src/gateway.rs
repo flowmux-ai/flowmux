@@ -121,6 +121,14 @@ fn unsupported(verb: &str) -> Option<&'static str> {
     })
 }
 
+// A final Enter can close the last PTY before its CLI reply is written.
+// Track only active writes. An idle client must never hold shutdown open.
+static INPUT_REPLIES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+pub async fn finish_input() {
+    let _ = timeout(Duration::from_secs(1), INPUT_REPLIES.write()).await;
+}
+
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     peer: u32,
@@ -142,6 +150,11 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             .as_u64()
             .ok_or_else(|| anyhow!("No request identifier"))?;
         let verb = packet["verb"].as_str().unwrap_or_default();
+        let _input = if verb == "pane_send_keys" {
+            Some(INPUT_REPLIES.read().await)
+        } else {
+            None
+        };
         let closing = matches!(verb, "surface_close" | "pane_close");
         // The window may wait on a provider or OpenSSH before it answers.
         let interactive = closing
@@ -571,6 +584,43 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_waits_for_last_input_reply_but_not_an_idle_connection() {
+        // One byte of capacity keeps the reply in flight until the client reads it.
+        let (mut client, server) = tokio::io::duplex(1);
+        let (events, rx) = std::sync::mpsc::sync_channel(1);
+        let task = tokio::spawn(serve(server, 1, events, "/unused"));
+        let request = json!({"kind":"request","id":7,"verb":"pane_send_keys","keys":"\r"});
+        client
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let event = tokio::task::spawn_blocking(move || rx.recv().unwrap())
+            .await
+            .unwrap();
+        let Event::Terminal { reply, .. } = event else {
+            panic!("expected input")
+        };
+        let (tx, done) = oneshot::channel();
+        assert!(reply.send(Ok(offline::Route::Write(done))).is_ok());
+        tx.send(Ok(())).unwrap();
+        let mut client = tokio::io::BufReader::new(client);
+        client.fill_buf().await.unwrap();
+        assert!(INPUT_REPLIES.try_write().is_err());
+        let mut line = String::new();
+        client.read_line(&mut line).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap(),
+            json!({"id":7,"kind":"response","ok":null})
+        );
+        timeout(Duration::from_millis(500), finish_input())
+            .await
+            .unwrap();
+        drop(client);
+        task.await.unwrap().unwrap();
+    }
+
     #[test]
     fn missing_targets_and_unsupported_requests_use_gtk_error_codes() {
         let mut layout = Layout::default();

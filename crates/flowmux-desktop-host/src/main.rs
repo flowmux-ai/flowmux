@@ -1581,6 +1581,7 @@ fn main() -> Result<()> {
     }
     let (tx, rx) = mpsc::sync_channel(128);
     let mut sink = daemon::Sink::default();
+    let mut gateway_runtime = None;
     #[cfg(unix)]
     let mut ipc = None;
     if let Ok(endpoint) = std::env::var("FLOWMUX_DESKTOP_ENDPOINT") {
@@ -1593,6 +1594,7 @@ fn main() -> Result<()> {
         sink.client = Some(client);
         // A CLI request must never be the first event on the startup channel.
         if let Ok(control) = std::env::var("FLOWMUX_DESKTOP_SOCKET") {
+            gateway_runtime = Some(handle.clone());
             let tx = tx.clone();
             handle.spawn(async move {
                 if let Err(error) = gateway::listen(control, tx).await {
@@ -1804,6 +1806,9 @@ fn main() -> Result<()> {
                 break;
             }
         }
+    }
+    if let Some(runtime) = gateway_runtime {
+        runtime.block_on(gateway::finish_input());
     }
     Ok(())
 }
