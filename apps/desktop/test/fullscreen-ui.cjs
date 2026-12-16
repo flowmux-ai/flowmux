@@ -65,7 +65,21 @@ module.exports = async ({ win, js, count, context, base }) => {
   fullBounds()
   const [width, height] = win.getSize()
   win.setSize(width - 80, height - 60)
-  await delay(200)
+  // Resizing can temporarily cover the page while the renderer recomputes
+  // pane bounds. Wait for the native view and the document to agree.
+  await js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
+  await until(async () => {
+    const [w, h] = win.getContentSize()
+    const rect = view.getBounds()
+    return (
+      view.getVisible() &&
+      rect.x === 0 &&
+      rect.y === 0 &&
+      rect.width === w &&
+      rect.height === h &&
+      (await wc.executeJavaScript('!!document.fullscreenElement'))
+    )
+  }, 'visible HTML fullscreen view fills the resized window')
   fullBounds()
   const bounds =
     await js(`(()=>{const r=document.querySelector('.web-content').getBoundingClientRect();
