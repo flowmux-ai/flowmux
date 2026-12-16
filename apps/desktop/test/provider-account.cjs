@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// This test makes two real requests per provider. Never run it in CI.
+// Only --use-paid-accounts submits prompts. Neither mode belongs in CI.
 const { chat } = require('../chat.cjs')
 const { profile } = require('../profile.cjs')
 const assert = require('node:assert/strict')
-if (process.env.CI || process.argv[2] !== '--use-paid-accounts') {
-  console.error('Requires --use-paid-accounts outside CI. Uses Codex and Claude account quota.')
+const mode = process.argv[2]
+if (process.env.CI || !['--check-login', '--use-paid-accounts'].includes(mode)) {
+  console.error(
+    'Use --check-login or --use-paid-accounts outside CI. Only the latter sends prompts.',
+  )
   process.exit(2)
 }
 // Use CLI login state, without inheriting API keys or an active Flowmux session.
@@ -125,6 +128,22 @@ async function check(provider) {
   }
 }
 ;(async () => {
+  if (mode === '--check-login') {
+    const { codex, claudeTokens } = require('../plan-limits.cjs')
+    const { claudeOwner } = require('../usage.cjs')
+    const [limits, owner, tokens] = await Promise.all([
+      codex({ ...env, CODEX_HOME: process.env.CODEX_HOME }).catch(() => null),
+      claudeOwner(),
+      claudeTokens(process.env).catch(() => null),
+    ])
+    // Keep identifiers, quota values and local paths out of logs.
+    const codexReady = !!limits?.windows?.length
+    const totals = Number.isSafeInteger(limits?.today) || Number.isSafeInteger(limits?.lifetime)
+    console.log('Codex rate limits available', codexReady, 'usage totals available', totals)
+    console.log('Claude signed in', !!owner, 'local usage history available', !!tokens)
+    if (!codexReady || !owner || !totals || !tokens) process.exitCode = 1
+    return
+  }
   for (const p of ['codex', 'claude'])
     try {
       await check(p)

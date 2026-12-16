@@ -7,7 +7,8 @@ export function CookieImport({ scope, call, close, persistent }) {
   const [index, select] = useState(''),
     [consent, approve] = useState(false)
   const [busy, working] = useState(false),
-    [status, report] = useState('')
+    [status, report] = useState(''),
+    [canReload, allowReload] = useState(false)
   return (
     <section aria-label="Import cookies" className="site-tools">
       <div className="row">
@@ -68,8 +69,12 @@ export function CookieImport({ scope, call, close, persistent }) {
                   consent,
                 })
                 report(
-                  `Imported ${result.count} ${result.count === 1 ? 'cookie' : 'cookies'}. Skipped ${result.skipped}. Reload the page to use them.`,
+                  `Imported ${result.count} ${result.count === 1 ? 'cookie' : 'cookies'}. Skipped ${result.skipped}.` +
+                    (result.count
+                      ? ' Reload this page to use the imported cookies. The site may still require sign-in.'
+                      : ' No matching cookies were imported. Sign in on this site or try another profile.'),
                 )
+                allowReload(result.count > 0)
                 approve(false)
               } catch (e) {
                 report(e.message)
@@ -83,9 +88,27 @@ export function CookieImport({ scope, call, close, persistent }) {
           </button>
         </>
       ) : (
-        <p>No browser profiles found.</p>
+        <p>No supported browser profiles found. You can sign in directly on this site.</p>
       )}
       <p role="status">{status}</p>
+      {canReload && (
+        <button
+          disabled={busy}
+          onClick={async () => {
+            working(true)
+            try {
+              await call('reload')
+              close()
+            } catch (e) {
+              report(e.message)
+            } finally {
+              working(false)
+            }
+          }}
+        >
+          Reload this page
+        </button>
+      )}
     </section>
   )
 }

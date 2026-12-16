@@ -730,6 +730,7 @@ module.exports = {
   claudeWindows,
   codexWindows,
   codexTokens,
+  codex,
   claudeTokens,
   geminiTokens,
   geminiQuota,

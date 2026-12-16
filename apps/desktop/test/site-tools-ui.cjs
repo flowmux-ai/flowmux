@@ -41,7 +41,10 @@ module.exports = async ({ win, js, count, capture, wait, click, base }) => {
   assert.equal(cookies[0].httpOnly, true)
   assert.equal(cookies[0].value, 'session-example')
   assert.equal(await js("document.body.innerText.includes('session-example')"), false)
-  await action('Close', section)
+  const reloaded = require('node:events').once(wc, 'did-finish-load')
+  await action('Reload this page', section)
+  await reloaded
+  assert.equal(await account(), 200)
   await count(section, 0)
   await click('Browser tools')
   await action('Request a change to a page element')

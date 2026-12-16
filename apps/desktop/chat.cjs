@@ -339,10 +339,14 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         fail(e.message)
       }
     })
-    child.on('close', (code, signal) => {
+    child.on('close', async (code, signal) => {
       if (session.approvalDir) return session.rpc?.exited(code, signal, session.turn?.error)
-      if (session.turn?.finished) complete(session)
-      else fail(session.turn?.error || provider + ' connection closed')
+      const turn = session.turn
+      if (!turn?.finished) return fail(turn?.error || provider + ' connection closed')
+      // Claude may finish before its bounded auth status query. Join only
+      // when recording usage, without delaying streamed text or approvals.
+      if (turn.ownerLookup && turn.usage) turn.owner = await turn.ownerLookup
+      if (session.turn === turn) complete(session)
     })
     return session
   }
@@ -425,11 +429,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     }
     session.turn = turn
     if (provider === 'claude' && settings.trackUsage)
-      require('./usage.cjs')
-        .claudeOwner()
-        .then((owner) => {
-          turn.owner = owner
-        })
+      turn.ownerLookup = require('./usage.cjs').claudeOwner().catch(() => undefined)
     function emit(msg) {
       if (!msg || sessions.get(id) !== session || session.turn !== turn) return
       if (msg.steerReady !== undefined) {

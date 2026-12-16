@@ -44,7 +44,9 @@ test('Provider flags keep model, effort, session and images separate from stdin'
   assert.throws(() => argumentsFor('claude', parentId, { forkFrom: parentId }))
   assert.throws(() => require('../fork.cjs').fork(child))
 })
-test('Claude CLI transport, session, usage and completed turn', async () => {
+test('Claude CLI transport, session, usage and completed turn', async (t) => {
+  const account = Promise.withResolvers()
+  t.mock.method(require('../usage.cjs'), 'claudeOwner', () => account.promise)
   const provider = 'claude'
   const events = []
   const input = '한글 테스트'
@@ -53,18 +55,21 @@ test('Claude CLI transport, session, usage and completed turn', async () => {
     assert.ok(!args.includes(input))
     assert.equal(args[args.indexOf('--permission-prompt-tool') + 1], 'stdio')
     assert.equal(args[args.indexOf('--input-format') + 1], 'stream-json')
-    return require('./chat-fixture.cjs')(name, args)
+    const child = require('./chat-fixture.cjs')(name, args)
+    child.once('close', () => setImmediate(() => account.resolve('fixture-owner')))
+    return child
   }
   const end = Promise.withResolvers()
   const worker = chat((e) => {
     events.push(e)
     if (e.status === 'done' || e.status === 'blocked') end.resolve(e)
   }, start)
-  worker.start('tab', provider, process.cwd(), input)
+  worker.start('tab', provider, process.cwd(), input, undefined, { trackUsage: true })
   const result = await end.promise
   assert.equal(result.status, 'done')
   assert.deepEqual(events.find((e) => e.turn).turn, { prompt: input, answer: '한글 응답' })
   assert.ok(events.some((e) => e.sessionId === 'aaaa0000-aaaa-4444-8888-dddddddddddd'))
+  assert.equal(events.find((e) => e.turn).stats.owner, 'fixture-owner')
   assert.ok(events.some((e) => e.usage?.input_tokens === 3))
   assert.ok(events.some((e) => e.delta || e.activity))
 })
