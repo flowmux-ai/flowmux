@@ -59,6 +59,10 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
     } finally {
       ipcMain.off('desktop:command', ready)
     }
+    // Receiving titleSignal in the main process does not mean the host has
+    // cleared the old presence yet. Wait for the subsequent layout round trip.
+    await send({ op: 'activate', id: signals[4] })
+    await count('.tab', 1)
   } else {
     await delay(800)
     await send({ op: 'titleSignal', id: signals[4], title: 'flowmux-design-ready' })
@@ -67,9 +71,9 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
     await wait(
       "[...document.querySelectorAll('.tab')].some(t => t.innerText.includes('flowmux-design-ready'))",
     )
-    await send({ op: 'activate', id: initial })
-    await count('.tab', 3)
   }
+  await send({ op: 'activate', id: initial })
+  await count('.tab', 3)
   const statuses = ['done', 'blocked', 'working', 'idle', 'done']
   signals.forEach((presence, i) =>
     post({ presence, name: i === 1 || i === 4 ? 'claude' : 'codex', status: statuses[i] }),
