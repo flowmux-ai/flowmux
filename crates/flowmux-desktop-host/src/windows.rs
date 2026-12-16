@@ -160,6 +160,16 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
                 );
                 command.push_str(&format!(" '{arg}'"));
             }
+            if let Some(storage) = &ctx.storage {
+                // User paths are values in the child's environment, never script text.
+                for pair in storage.arguments.chunks_exact(2) {
+                    command.push_str(match pair[0].as_str() {
+                        "--config" => " --config $env:CLINE_DIR",
+                        "--data-dir" => " --data-dir $env:CLINE_DATA_DIR",
+                        _ => anyhow::bail!("Unknown storage flag"),
+                    });
+                }
+            }
         }
         command.push('"');
     } else {
@@ -175,11 +185,23 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         .filter(|(k, _)| {
             let name = k.to_string_lossy().to_ascii_uppercase();
             !(name.starts_with("FLOWMUX_")
+                || ctx
+                    .storage
+                    .as_ref()
+                    .is_some_and(|s| s.clears(&name) || s.environment.contains_key(&name))
                 || (dumb && name == "NO_COLOR")
                 || overrides.iter().any(|(key, _)| *key == name))
         })
         .collect();
     env.extend(overrides.into_iter().map(|(k, v)| (k.into(), v.into())));
+    if let Some(storage) = &ctx.storage {
+        env.extend(
+            storage
+                .environment
+                .iter()
+                .map(|(k, v)| (k.into(), v.into())),
+        );
+    }
     env.sort_by_cached_key(|(k, _)| k.to_string_lossy().to_uppercase());
     let mut block = Vec::new();
     for (mut k, v) in env {

@@ -237,6 +237,7 @@ impl Layout {
                         w.root.set_surface_cwd(pane, tab.id, cwd.clone());
                         launches.push(Launch {
                             team_agent: false,
+                            storage: None,
                             #[cfg(unix)]
                             resume: false,
                             args: vec![],

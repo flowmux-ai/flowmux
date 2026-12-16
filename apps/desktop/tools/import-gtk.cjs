@@ -26,6 +26,55 @@ function validSession(provider, id) {
   if (provider === 'cline') return require('../cline.cjs').validSession(id)
   return uuid.test(id) && id !== '00000000-0000-0000-0000-000000000000'
 }
+function localPath(value, label, directory) {
+  if (
+    typeof value !== 'string' ||
+    !path.isAbsolute(value) ||
+    /[\x00-\x1f\x7f-\x9f]/.test(value) ||
+    (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(value))
+  )
+    throw Error('Invalid ' + label + ' path')
+  const stat = fs.statSync(value, { throwIfNoEntry: false })
+  if (!(directory ? stat?.isDirectory() : stat?.isFile()))
+    throw Error('Missing ' + label + ' path: ' + value)
+  return value
+}
+function storage(provider, context, warnings) {
+  const allowed = {
+    gemini: ['HOME', 'GEMINI_CLI_HOME'],
+    cline: ['HOME', 'CLINE_DIR', 'CLINE_DATA_DIR', 'CLINE_DB_DATA_DIR', 'CLINE_SESSION_DATA_DIR'],
+  }[provider]
+  const { environment, arguments: args } = context
+  if (
+    !allowed ||
+    !environment ||
+    typeof environment !== 'object' ||
+    Array.isArray(environment) ||
+    !Array.isArray(args) ||
+    args.length > 4 ||
+    args.length % 2
+  )
+    throw Error('Invalid agent storage')
+  for (const [key, value] of Object.entries(environment)) {
+    if (!allowed.includes(key)) throw Error('Unexpected storage variable')
+    localPath(value, 'agent storage', true)
+  }
+  const seen = new Set()
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i]
+    const key = flag === '--config' ? 'CLINE_DIR' : 'CLINE_DATA_DIR'
+    if (
+      provider !== 'cline' ||
+      !['--config', '--data-dir'].includes(flag) ||
+      seen.has(flag) ||
+      args[i + 1] !== environment[key]
+    )
+      throw Error('Invalid agent storage argument')
+    seen.add(flag)
+  }
+  warnings.push(provider + ' storage: ' + JSON.stringify(environment))
+  return { environment, arguments: args }
+}
 function json(file) {
   if (fs.statSync(file).size > 64 * 1024 * 1024) throw Error('GTK snapshot too large')
   return JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -292,10 +341,11 @@ function buildProfile(stateFile, destination, agentDir) {
         delete kind.shell
         for (const [provider, index] of Object.entries(agents)) {
           const record = index[id]
-          if (record?.context)
-            warnings.push('Skipped ' + provider + ' session with custom storage for ' + id)
-          else if (record)
-            remember(provider, record.session_id || record, kind.cwd || cwd, undefined, Date.now())
+          if (!record) continue
+          const session = record.session_id || record
+          remember(provider, session, kind.cwd || cwd, undefined, Date.now())
+          if (record.context != null)
+            sessions[session].context = storage(provider, record.context, warnings)
         }
       } else if (kind.type === 'editor') {
         assets.editor(id, kind)
@@ -337,14 +387,24 @@ function buildProfile(stateFile, destination, agentDir) {
       let dest
       if (w.location.type === 'ssh') {
         const t = config.target
-        if (t.identity_file || t.config_file)
-          throw Error('Use an SSH alias without explicit key or config paths for ' + w.name)
         dest = {
           host: (t.user ? t.user + '@' : '') + t.host,
           port: t.port,
           cwd: config.cwd,
           tmux: config.tmux ?? false,
         }
+        for (const [key, label] of [
+          ['identity_file', 'SSH identity'],
+          ['config_file', 'SSH config'],
+        ]) {
+          if (t[key] == null) continue
+          dest[key] = localPath(t[key], label, false)
+          warnings.push(label + ' for ' + dest.host + ': ' + dest[key])
+        }
+        if (dest.config_file)
+          warnings.push(
+            'Review this file before reconnecting. OpenSSH config can run local commands.',
+          )
       }
       const cwd = dest ? process.cwd() : w.location.root_dir
       if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory())
@@ -426,6 +486,8 @@ if (require.main === module && !require('node:worker_threads').isMainThread) {
   const checkOnly = args[0] === '--check'
   if (checkOnly) args.shift()
   if (![2, 3].includes(args.length))
-    throw Error('Usage: node tools/import-gtk.cjs [--check] STATE_JSON NEW_PROFILE [AGENT_SESSIONS_DIR]')
+    throw Error(
+      'Usage: node tools/import-gtk.cjs [--check] STATE_JSON NEW_PROFILE [AGENT_SESSIONS_DIR]',
+    )
   console.log(migrate(args[0], args[1], args[2], checkOnly))
 }

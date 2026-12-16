@@ -164,7 +164,15 @@ exports.historyPanels = function (settings, isolated) {
         if (q.action === 'preview') return { preview: 'Imported GTK terminal session' }
         if (q.action !== 'terminal') throw Error('Resume this session in a terminal')
         if (!host) throw Error('Desktop host unavailable')
-        host.send({ op: 'resumeSession', pane: q.pane, provider, session: sessionId, cwd, yolo: false })
+        host.send({
+          op: 'resumeSession',
+          pane: q.pane,
+          provider,
+          session: sessionId,
+          cwd,
+          yolo: false,
+          ...(saved.context && { storage: saved.context }),
+        })
         return
       }
       if (q.action === 'preview')

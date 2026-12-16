@@ -46,6 +46,7 @@ mod tmux;
 mod worker;
 #[derive(Clone)]
 struct Launch {
+    storage: Option<history::Storage>,
     team_agent: bool,
     #[cfg(unix)]
     resume: bool,
@@ -297,6 +298,8 @@ struct OpenSpec {
     #[serde(skip)]
     ssh: Option<ssh::Connection>,
     #[serde(skip)]
+    storage: Option<history::Storage>,
+    #[serde(skip)]
     args: Vec<String>,
     // Only `new-tab --shell` through the local CLI gateway.
     #[serde(skip)]
@@ -411,6 +414,7 @@ enum Command {
         cwd: Option<PathBuf>,
     },
     ResumeSession {
+        storage: Option<history::Storage>,
         pane: PaneId,
         provider: String,
         session: String,
@@ -791,6 +795,7 @@ impl Layout {
         let (i, pane) = self.locate(id)?;
         Ok(Launch {
             team_agent: false,
+            storage: None,
             #[cfg(unix)]
             resume: false,
             args: vec![],
@@ -856,6 +861,7 @@ impl Host {
             relay,
             mut args,
             mut ssh,
+            storage,
             shell,
             template,
             pane: p,
@@ -967,6 +973,7 @@ impl Host {
             }
             ctx.program = Some(name);
             ctx.args = args;
+            ctx.storage = storage;
         }
         #[cfg(unix)]
         if let Some(r) = relay {
@@ -1112,6 +1119,7 @@ impl Host {
                 let space = &s.spaces[i];
                 let child = platform::spawn(&crate::Launch {
                     team_agent: false,
+                    storage: None,
                     #[cfg(unix)]
                     resume: false,
                     id,
@@ -1275,6 +1283,7 @@ impl Host {
                 cwd,
             } => s.surface(pane, &kind, value, cwd)?,
             ResumeSession {
+                mut storage,
                 pane,
                 provider,
                 session,
@@ -1283,11 +1292,16 @@ impl Host {
                 split,
             } => {
                 let (program, args) = history::resume(&provider, &session, yolo)?;
+                if let Some(storage) = &mut storage {
+                    ensure!(!yolo, "Cannot override permissions on an imported session");
+                    storage.validate(&provider)?;
+                }
                 return self
                     .open(
                         OpenSpec {
                             pane: Some(pane),
                             cwd: Some(cwd),
+                            storage,
                             direction: split.then_some(SplitDirection::Vertical),
                             args,
                             ..Default::default()

@@ -33,7 +33,7 @@ try {
   })
   for (const file of tracked.split('\0'))
     if (file && !file.includes('/') && !file.startsWith('build')) copy(file, file)
-  for (const file of ['tools/import-gtk.cjs', 'tools/import-assets.cjs', 'tools/desktop-import.cjs'])
+  for (const file of ['tools/import-gtk.cjs', 'tools/export-gtk.cjs', 'tools/import-assets.cjs', 'tools/desktop-import.cjs'])
     copy(file, file)
   copy('dist', 'dist')
   for (const file of [

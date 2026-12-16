@@ -142,11 +142,20 @@ for (const [agent, session, shell] of providers) {
     JSON.stringify({ [terminal]: shell }),
   )
 }
+const storage = {
+  environment: { CLINE_DATA_DIR: source, CLINE_DIR: source },
+  arguments: ['--data-dir', source, '--config', source],
+}
+const scoped = (context) =>
+  fs.writeFileSync(path.join(source, 'cline.json'), JSON.stringify({
+    [terminal]: { session_id: '234_def', context },
+  }))
+scoped(storage)
 const remote = randomUUID()
 const tmux = 'flowmux-' + remote.replaceAll('-', '')
 const kind = { type: 'ssh_terminal', tmux_session: tmux, cwd: '/srv/project' }
 const config = {
-  target: { host: 'example.invalid', user: 'dev', port: 2222 },
+  target: { host: 'example.invalid', user: 'dev', port: 2222, identity_file: file, config_file: snapshot },
   cwd: '/srv',
   tmux: true,
 }
@@ -175,6 +184,9 @@ const report = migrate(snapshot, profile, source)
 assert.equal(report.sessions, 8)
 assert.match(report.warnings.join(' '), /2 SSH forwards/)
 const imported = read(path.join(profile, 'sessions.json'))
+assert.deepEqual(imported['234_def'].context, storage)
+assert.match(report.warnings.join(' '), /SSH config/)
+assert.match(report.warnings.join(' '), /CLINE_DATA_DIR/)
 const rows = read(path.join(profile, 'chat-history.json'))
 for (const [agent, session, shell] of providers) {
   const provider = agent === 'Antigravity' ? 'agy' : agent.toLowerCase()
@@ -190,6 +202,8 @@ assert.deepEqual(read(path.join(profile, 'ssh-ports.json'))[layout.current], con
 assert.match(read(path.join(profile, 'history.json'))[remote], /Remote output/)
 assert.deepEqual(layout.spaces[1].ssh, {
   host: 'dev@example.invalid',
+  identity_file: file,
+  config_file: snapshot,
   port: 2222,
   cwd: '/srv',
   tmux: true,
@@ -199,8 +213,41 @@ assert.deepEqual(layout.ssh[remote], {
   cwd: '/srv/project',
   gtk_tmux: true,
 })
+const bin = path.join(source, 'test bin')
+fs.mkdirSync(bin)
+if (process.platform !== 'win32') {
+  fs.writeFileSync(path.join(bin, 'cline'),
+    '#!/bin/sh\nprintf "%s\\n" "$@" "$CLINE_DIR" "$CLINE_DATA_DIR" "${CLINE_SESSION_DATA_DIR-unset}" > scoped.txt\nread -r done\n',
+    { mode: 0o755 })
+}
+const back = path.join(profile, 'back')
+const { exportGtk } = require('../tools/export-gtk.cjs')
+assert.throws(() => exportGtk(profile, back), /SSH workspaces/)
+assert.ok(!fs.existsSync(back))
 launch('ssh')
+if (process.platform !== 'win32') {
+  const actual = fs.readFileSync(path.join(source, 'scoped.txt'), 'utf8').trimEnd().split('\n')
+  assert.deepEqual(actual, ['--id', '234_def', '--tui', ...storage.arguments, source, source, 'unset'])
+}
 fs.rmSync(profile, { recursive: true, maxRetries: 4 })
+for (const bad of [
+  { ...storage, environment: { PATH: source } },
+  { ...storage, arguments: ['--yolo', source] },
+  { ...storage, arguments: ['--config', 'relative'] },
+]) {
+  scoped(bad)
+  assert.throws(() => migrate(snapshot, profile, source), /storage/)
+  assert.ok(!fs.existsSync(profile))
+}
+fs.unlinkSync(path.join(source, 'cline.json'))
+for (const bad of ['relative', source, file + '\n']) {
+  config.target.config_file = bad
+  fs.writeFileSync(snapshot, JSON.stringify(extra))
+  assert.throws(() => migrate(snapshot, profile), /SSH config/)
+  assert.ok(!fs.existsSync(profile))
+}
+config.target.config_file = snapshot
+fs.writeFileSync(snapshot, JSON.stringify(extra))
 for (const bad of ['conv_123', '--command', '__proto__']) {
   db.prepare('UPDATE chats SET native_id=? WHERE agent=?').run(bad, 'Cline')
   assert.throws(() => migrate(snapshot, profile), /Invalid native session/)
@@ -364,6 +411,25 @@ function verifyHistory() {
   assert.doesNotMatch(saved.text, /\x07|<pre>|<font/)
 }
 verifyHistory()
+const initial = get('layout')
+const edited = structuredClone(initial)
+edited.spaces[0].name = 'Desktop 변경'
+fs.writeFileSync(path.join(profile, 'layout.json'), JSON.stringify(edited))
+const exported = exportGtk(profile, back)
+assert.equal(exported.recoveries, 1)
+assert.equal(exported.images, 1)
+assert.throws(() => exportGtk(profile, back), /new GTK export directory/)
+const reverted = read(path.join(back, 'state.json'))
+assert.equal(reverted.workspaces[0].name, 'Desktop 변경')
+assert.equal(reverted.workspaces[0].location.type, 'team')
+assert.doesNotMatch(JSON.stringify(reverted), /binding|ignored|secret|\\u001b/)
+assert.doesNotMatch(fs.readFileSync(path.join(back,'desktop-transcripts.json'), 'utf8'), /automatic_choice|private command/)
+const roundTrip = path.join(profile, 'roundtrip')
+migrate(path.join(back,'state.json'), roundTrip)
+assert.match(read(path.join(roundTrip, 'history.json'))[terminal], /GTK 한글 & color/)
+assert.equal(fs.readFileSync(path.join(roundTrip,'editor-recovery',workspaceId,snapshotName),'utf8'),recovery)
+assert.deepEqual(originals(), before)
+fs.writeFileSync(path.join(profile, 'layout.json'), JSON.stringify(initial))
 assert.doesNotMatch(JSON.stringify(get('layout')), /shell_binding|ignored|secret/)
 assert.doesNotMatch(JSON.stringify(get('chat-history')), /private/)
 function launch(pass) {
@@ -377,6 +443,10 @@ function launch(pass) {
       FLOWMUX_DESKTOP_PROFILE: profile,
       FLOWMUX_DESKTOP_CWD: source,
       FLOWMUX_TEST_IMPORT: pass,
+      ...(pass === 'ssh' && process.platform !== 'win32' && {
+        PATH: bin + path.delimiter + process.env.PATH,
+        CLINE_SESSION_DATA_DIR: 'must-not-inherit',
+      }),
     },
   })
   if (result.error) throw result.error

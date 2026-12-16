@@ -145,6 +145,19 @@ module.exports = async (win, paths, post, state, connection) => {
     await wait('document.querySelector(".output-list")?.innerText.includes("Remote output")')
     assert.ok(!state().pids[Object.keys(state().ssh)[0]])
     console.log('Imported SSH output is searchable before connecting')
+    if (process.platform !== 'win32') {
+      const local = state().spaces[0]
+      const id = local.root.content.active
+      const request = { op: 'sessionHistory', id, pane: local.focus }
+      const call = (q) => js('window.flowmux.service(' + JSON.stringify({ ...request, ...q }) + ')')
+      const list = await call({ action: 'list' })
+      assert.ok(list.rows.some((row) => row.sessionId === '234_def' && row.terminal))
+      await call({ action: 'terminal', sessionId: '234_def', provider: 'cline' })
+      const receipt = require('node:path').join(process.env.FLOWMUX_DESKTOP_CWD, 'scoped.txt')
+      for (let i = 0; i < 120 && !require('node:fs').existsSync(receipt); i++) await delay(50)
+      assert.ok(require('node:fs').existsSync(receipt))
+      console.log('Imported Cline terminal launched using the scoped store')
+    }
     return
   }
   if (process.env.FLOWMUX_TEST_IMPORT === 'large') {

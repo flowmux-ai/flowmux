@@ -13,7 +13,7 @@ const {
 const path = require('node:path')
 const { protocol, net } = require('electron')
 const args = process.argv.slice(process.defaultApp ? 2 : 1)
-if (['--check-gtk-import', '--import-gtk'].includes(args[0])) {
+if (['--check-gtk-import', '--import-gtk', '--export-gtk'].includes(args[0])) {
   // Use a disposable Chromium profile. Never forward an import to a running window.
   const fs = require('node:fs')
   const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-check-'))

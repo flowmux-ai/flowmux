@@ -23,6 +23,16 @@ function question(file, target, report) {
 
 function run(args, dialog) {
   const [action, file, destination, agents] = args
+  if (action === '--export-gtk') {
+    if (args.length !== 3 || !file || !destination)
+      throw Error('Expected OFFLINE_DESKTOP_PROFILE NEW_DIRECTORY')
+    console.log(
+      JSON.stringify(
+        require('./export-gtk.cjs').exportGtk(path.resolve(file), path.resolve(destination)),
+      ),
+    )
+    return 0
+  }
   if (![3, 4].includes(args.length) || !file || !destination)
     throw Error('Expected STATE_JSON NEW_PROFILE [AGENT_SESSIONS_DIR]')
   const target = path.resolve(destination)

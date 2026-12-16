@@ -141,6 +141,14 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     if std::env::var_os("FLOWMUX_TMUX_SHIM").as_deref() == Some("0".as_ref()) {
         cmd.env("FLOWMUX_TMUX_SHIM", "0");
     }
+    if let Some(storage) = &ctx.storage {
+        for key in std::env::vars_os().map(|(key, _)| key) {
+            if key.to_str().is_some_and(|name| storage.clears(name)) {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.envs(&storage.environment).args(&storage.arguments);
+    }
     cmd.envs(ctx.vars())
         .current_dir(&ctx.cwd)
         .stdin(slave.try_clone()?)
