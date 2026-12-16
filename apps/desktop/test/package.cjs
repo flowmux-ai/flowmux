@@ -197,32 +197,39 @@ async function checkUnixCli(cwd, env) {
     await run(...(command === '(root)' ? [] : command.split(' ')), '--help')
   console.log('Packaged CLI recognized', commands.length, 'GTK help paths')
 
-  // Start the packaged daemon directly. Do not register a systemd or launchd service.
+  // Only the installed Linux test uses the real systemd user service.
+  // Its transient unit is scoped to the disposable runtime directory.
   const daemon = path.join(path.dirname(cli), 'flowmux-daemon')
   fs.accessSync(daemon, fs.constants.X_OK)
-  const host = spawn(daemon, ['--agent-host'], { cwd, env, stdio: 'inherit' })
-  const exited = require('node:events').once(host, 'exit')
+  const host = installed ? null : spawn(daemon, ['--agent-host'], { cwd, env, stdio: 'inherit' })
+  const exited = host && require('node:events').once(host, 'exit')
+  const socket = () =>
+    fs.readdirSync(cwd).find((name) => /^flowmux-agent-host\.v\d+\.sock$/.test(name))
+  const stop = () => run('agent', 'stop-host', '--host-socket', path.join(cwd, socket()))
   try {
-    const socket = () =>
-      fs.readdirSync(cwd).find((name) => /^flowmux-agent-host\.v\d+\.sock$/.test(name))
-    for (let i = 0; !socket() && i < 100 && host.exitCode === null; i++) await delay(50)
-    assert.ok(socket(), 'private Agent Host did not start')
+    if (host) {
+      for (let i = 0; !socket() && i < 100 && host.exitCode === null; i++) await delay(50)
+      assert.ok(socket(), 'private Agent Host did not start')
+    } else assert.ok(!socket())
     const { agent } = JSON.parse(
       await run('--json', 'agent', 'run', '--background', '--', '/bin/cat'),
     )
     assert.equal(agent.state, 'running')
+    assert.ok(socket(), 'Expected a private runtime socket')
     const agents = JSON.parse(await run('--json', 'agent', 'ls'))
     assert.deepEqual(
       agents.map((row) => row.instance),
       [agent.instance],
     )
     await run('agent', 'terminate', agent.instance)
-    await run('agent', 'stop-host', '--host-socket', path.join(cwd, socket()))
-    for (let i = 0; host.exitCode === null && i < 100; i++) await delay(50)
-    assert.equal(host.exitCode, 0)
+    await stop()
+    for (let i = 0; (host ? host.exitCode === null : socket()) && i < 100; i++) await delay(50)
+    if (host) assert.equal(host.exitCode, 0)
+    else assert.ok(!socket(), 'The transient Agent Host did not stop')
     console.log('Packaged Agent Host launched, listed and retired a private PTY')
   } finally {
-    if (host.exitCode === null) host.kill()
+    if (host?.exitCode === null) host.kill()
+    if (!host && socket()) await stop().catch(() => {})
     await exited
   }
 }

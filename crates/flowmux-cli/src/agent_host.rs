@@ -320,12 +320,20 @@ fn service_command(socket: &Path, daemon: &Path) -> anyhow::Result<std::process:
         "--collect",
         "--no-ask-password",
         "--service-type=exec",
-        "--expand-environment=no",
         "--property=Restart=no",
         "--property=UMask=0077",
         "--property=StandardInput=null",
         "--working-directory=/",
     ]);
+    // Older systemd-run versions reject this option. Only the two variable
+    // command arguments can contain a dollar sign. Keep those paths literal
+    // or let an older launcher reject them before it starts the service.
+    if [daemon.as_path(), socket]
+        .iter()
+        .any(|path| path.as_os_str().as_bytes().contains(&b'$'))
+    {
+        command.arg("--expand-environment=no");
+    }
     command.arg(format!("--unit={unit}"));
     // Provider credentials travel only in LaunchAgent, never in unit properties.
     for name in HOST_ENVIRONMENT_KEYS {
@@ -766,6 +774,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn service_is_separate_literal_and_does_not_restart_an_empty_host() {
+        let ordinary =
+            service_command(Path::new("/tmp/host.sock"), Path::new("/bin/true")).unwrap();
+        assert!(!ordinary
+            .get_args()
+            .any(|arg| arg == "--expand-environment=no"));
         let command = service_command(
             Path::new("/tmp/한글 $HOME/host.sock"),
             Path::new("/bin/true"),
