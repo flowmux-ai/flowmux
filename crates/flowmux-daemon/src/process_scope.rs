@@ -151,9 +151,12 @@ pub fn unit_name(gui_pid: u32, surface: SurfaceId) -> String {
     format!("flowmux-{gui_pid}-{surface}.scope")
 }
 
-fn unsupported_scope_oom_policy(name: &str, detail: &str) -> bool {
-    name == "org.freedesktop.DBus.Error.PropertyReadOnly"
-        && detail.starts_with("Cannot set property OOMPolicy,")
+fn unsupported_scope_oom_policy(error: &zbus::Error) -> bool {
+    let zbus::Error::FDO(error) = error else {
+        return false;
+    };
+    matches!(error.as_ref(), zbus::fdo::Error::PropertyReadOnly(detail)
+        if detail.starts_with("Cannot set property OOMPolicy,"))
 }
 
 pub async fn start_scope(
@@ -195,9 +198,7 @@ pub async fn start_scope(
     match result {
         // Ubuntu 22.04's user manager rejects OOMPolicy on scopes before
         // creating a job. Keep all limits and verify attachment as usual.
-        Err(zbus::Error::MethodError(name, Some(detail), _))
-            if unsupported_scope_oom_policy(name.as_str(), &detail) =>
-        {
+        Err(e) if unsupported_scope_oom_policy(&e) => {
             props.retain(|(key, _)| *key != "OOMPolicy");
             let _: OwnedObjectPath = manager
                 .call("StartTransientUnit", &(unit, "fail", props, aux))
@@ -339,17 +340,23 @@ mod tests {
 
     #[test]
     fn only_an_explicit_unsupported_scope_oom_policy_permits_retry() {
+        // Decode the wire reply. zbus maps standard error names to FDO
+        // variants rather than returning a generic MethodError.
+        let call = zbus::Message::method_call("/", "StartTransientUnit")
+            .destination(":1.2")
+            .build(&())
+            .unwrap();
+        let retry = |name: &str, detail: &str| {
+            let reply = zbus::Message::error(&call.header(), name)
+                .build(&detail)
+                .unwrap();
+            unsupported_scope_oom_policy(&reply.into())
+        };
         let name = "org.freedesktop.DBus.Error.PropertyReadOnly";
         let detail = "Cannot set property OOMPolicy, or unknown property.";
-        assert!(unsupported_scope_oom_policy(name, detail));
-        assert!(!unsupported_scope_oom_policy(
-            name,
-            &detail.replace("OOMPolicy", "MemoryMax")
-        ));
-        assert!(!unsupported_scope_oom_policy(
-            "org.freedesktop.DBus.Error.AccessDenied",
-            detail
-        ));
+        assert!(retry(name, detail));
+        assert!(!retry(name, &detail.replace("OOMPolicy", "MemoryMax")));
+        assert!(!retry("org.freedesktop.DBus.Error.AccessDenied", detail));
     }
 
     #[test]
