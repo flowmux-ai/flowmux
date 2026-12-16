@@ -41,18 +41,126 @@ struct Cli {
     command: Action,
 }
 
+#[derive(clap::Args)]
+struct HookEvent {
+    event: String,
+    payload: Option<String>,
+    #[arg(long, env = "FLOWMUX_SURFACE_ID")]
+    surface: Option<String>,
+    #[arg(long, env = "FLOWMUX_PANE_ID")]
+    pane: Option<String>,
+}
+
 #[derive(Subcommand)]
-enum Action {
-    Hooks {
-        #[arg(value_parser=["claude","codex","opencode","gemini","antigravity","cline"])]
-        agent: String,
-        event: String,
-        /// OpenCode passes a small JSON payload as the last positional argument.
-        payload: Option<String>,
-        #[arg(long, env = "FLOWMUX_SURFACE_ID")]
-        surface: Option<String>,
+enum Hooks {
+    Claude(HookEvent),
+    Codex(HookEvent),
+    Opencode(HookEvent),
+    Gemini(HookEvent),
+    Antigravity(HookEvent),
+    Cline(HookEvent),
+    /// Inspect the registered provider hooks.
+    Doctor,
+    /// Register provider hooks using the bundled CLI.
+    Setup {
+        #[arg(long)]
+        agent: Vec<String>,
+    },
+    /// Remove Flowmux-owned registrations only.
+    Uninstall,
+    /// Refresh installed provider command paths.
+    RefreshShims,
+}
+impl Hooks {
+    fn event(&self) -> Option<(&'static str, &HookEvent)> {
+        Some(match self {
+            Self::Claude(e) => ("claude", e),
+            Self::Codex(e) => ("codex", e),
+            Self::Opencode(e) => ("opencode", e),
+            Self::Gemini(e) => ("gemini", e),
+            Self::Antigravity(e) => ("antigravity", e),
+            Self::Cline(e) => ("cline", e),
+            _ => return None,
+        })
+    }
+}
+
+#[derive(clap::Args, serde::Serialize)]
+struct Skill {
+    #[arg(long)]
+    agent: Vec<String>,
+    #[arg(long,default_value="flowmux-browser",value_parser=["flowmux-browser","flowmux-team"])]
+    skill: String,
+}
+
+#[derive(Subcommand, serde::Serialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+enum Agent {
+    /// Start an executable in a desktop-managed terminal.
+    Run {
+        #[arg(long)]
+        pane: Option<String>,
+        #[arg(long)]
+        background: bool,
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// List this desktop's executions or transfer one to the calling pane.
+    Handoff {
+        instance: Option<uuid::Uuid>,
+        #[arg(long = "move")]
+        r#move: bool,
         #[arg(long, env = "FLOWMUX_PANE_ID")]
         pane: Option<String>,
+    },
+    /// List managed terminals including parked ones.
+    Ls,
+    /// Send Ctrl+C to a managed terminal.
+    Interrupt { instance: uuid::Uuid },
+    /// Close a managed terminal and its children.
+    Terminate { instance: uuid::Uuid },
+    /// Stop all agent run executions owned by this desktop.
+    StopHost,
+    /// Bring an existing managed execution into view.
+    Open {
+        instance: uuid::Uuid,
+        #[arg(long)]
+        pane: Option<String>,
+    },
+    /// Install a bundled skill.
+    Install {
+        #[command(flatten)]
+        #[serde(flatten)]
+        target: Skill,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check bundled skill contents.
+    Doctor(Skill),
+    /// Remove a bundled skill. Windows has no separate PATH shims.
+    Uninstall(Skill),
+}
+
+#[derive(Subcommand)]
+enum Action {
+    #[command(subcommand)]
+    Hooks(Hooks),
+    /// Inspect integrations for this desktop.
+    Doctor,
+    /// Refresh Flowmux integrations in existing provider homes.
+    Fix,
+    #[command(subcommand)]
+    Agent(Agent),
+    /// Open a workspace of Claude teammate terminals.
+    ClaudeTeams {
+        #[arg(long, default_value_t = 4)]
+        count: u8,
+        #[arg(long)]
+        root: Option<std::path::PathBuf>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     Ping,
     /// Show the live terminal context or verify a direct agent session.
@@ -494,7 +602,44 @@ fn key(input: &str) -> &str {
 fn request(action: Action) -> Result<Value> {
     use Action::*;
     let q = match action {
-        Hooks { .. }
+        ClaudeTeams { count, root, args } => {
+            json!({"verb":"claude_teams","count":count,"args":args,"root":std::path::absolute(root.unwrap_or(std::env::current_dir()?))?})
+        }
+        Agent(mut op) => {
+            let verb = match &mut op {
+                self::Agent::Install { .. }
+                | self::Agent::Doctor(_)
+                | self::Agent::Uninstall(_) => "desktop_integrations",
+                self::Agent::Run { cwd, .. } => {
+                    *cwd = Some(std::path::absolute(
+                        cwd.take().unwrap_or(std::env::current_dir()?),
+                    )?);
+                    "desktop_managed"
+                }
+                _ => "desktop_managed",
+            };
+            let mut packet = serde_json::to_value(op)?;
+            packet["verb"] = json!(verb);
+            if let Some(pane) = packet["pane"].as_str() {
+                packet["pane"] = json!(key(pane));
+            }
+            packet
+        }
+        Doctor => json!({"verb":"desktop_integrations","action":"doctor"}),
+        Fix => json!({"verb":"desktop_integrations","action":"fix"}),
+        Hooks(self::Hooks::Setup { agent }) => {
+            json!({"verb":"desktop_integrations","action":"hooks-setup","agent":agent})
+        }
+        Hooks(self::Hooks::Uninstall) => {
+            json!({"verb":"desktop_integrations","action":"hooks-uninstall"})
+        }
+        Hooks(self::Hooks::RefreshShims) => {
+            json!({"verb":"desktop_integrations","action":"refresh-shims"})
+        }
+        Hooks(self::Hooks::Doctor) => {
+            json!({"verb":"desktop_integrations","action":"hooks-doctor"})
+        }
+        Hooks(_)
         | Identify { .. }
         | Capabilities
         | SessionName
@@ -630,6 +775,9 @@ fn packet(mut q: Value) -> Result<Value> {
                     | "ssh"
                     | "chat"
                     | "team_spawn"
+                    | "desktop_managed"
+                    | "desktop_integrations"
+                    | "claude_teams"
                     | "pane_send_keys"
                     | "pane_close"
                     | "surface_close"
@@ -700,11 +848,15 @@ fn main() -> Result<()> {
         _ => {}
     }
     // Antigravity reads a single JSON decision even outside Flowmux.
-    if let Action::Hooks { agent, event, .. } = &args.command {
-        if agent == "antigravity" && !args.json {
+    let event = match &args.command {
+        Action::Hooks(op) => op.event(),
+        _ => None,
+    };
+    if let Some(("antigravity", e)) = event {
+        if !args.json {
             println!(
                 "{}",
-                if event == "stop" {
+                if e.event == "stop" {
                     r#"{"decision":""}"#
                 } else {
                     "{}"
@@ -712,7 +864,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    let hook = matches!(&args.command, Action::Hooks { .. });
+    let hook = event.is_some();
     if hook && std::env::var_os("FLOWMUX_SOCKET_PATH").is_none() {
         return Ok(());
     }
@@ -756,22 +908,14 @@ fn main() -> Result<()> {
         Some(value) => json!({"browser_result":{"value":value.to_string()}}),
         None => match (cli_batch::try_run(&args.command)?, args.command) {
             (Some(batch), _) => json!({"browser_result":{"value":batch.to_string()}}),
-            (
-                None,
-                Action::Hooks {
-                    agent,
-                    event,
-                    payload,
-                    surface,
-                    pane,
-                },
-            ) => {
+            (None, Action::Hooks(op)) if hook => {
+                let (agent, e) = op.event().unwrap();
                 let requests = cli_hooks::request(
-                    &agent,
-                    &event,
-                    payload.as_deref(),
-                    surface.context("Missing hook surface")?,
-                    pane,
+                    agent,
+                    &e.event,
+                    e.payload.as_deref(),
+                    e.surface.clone().context("Missing hook surface")?,
+                    e.pane.clone(),
                 )?;
                 notify = requests.notify;
                 exchange(packet(requests.hook)?)?
@@ -785,6 +929,20 @@ fn main() -> Result<()> {
     // As the native CLI, notify best-effort once the desktop accepted the hook.
     if let Some(notify) = notify {
         let _ = packet(notify).and_then(exchange);
+    }
+    if let Some(report) = result.get("integrations") {
+        println!(
+            "{}",
+            if args.json {
+                report.to_string()
+            } else {
+                serde_json::to_string_pretty(report)?
+            }
+        );
+        if report["ok"] == false {
+            std::process::exit(1)
+        }
+        return Ok(());
     }
     if hook && !args.json {
         return Ok(());

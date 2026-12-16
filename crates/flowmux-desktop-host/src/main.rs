@@ -35,6 +35,7 @@ mod history;
 #[cfg(windows)]
 mod hook_clock;
 mod lineage;
+mod managed;
 mod modes;
 mod native;
 mod offline;
@@ -46,6 +47,8 @@ mod tmux;
 mod worker;
 #[derive(Clone)]
 struct Launch {
+    #[cfg(windows)]
+    direct: bool,
     storage: Option<history::Storage>,
     team_agent: bool,
     #[cfg(unix)]
@@ -128,6 +131,7 @@ struct InputChunk {
     receipt: Option<tokio::sync::oneshot::Sender<io::Result<()>>>,
 }
 struct Session {
+    managed: bool,
     // Release blocked workers before closing the pseudoconsole.
     credit: Arc<mpsc::SyncSender<()>>,
     input: mpsc::SyncSender<InputChunk>,
@@ -230,6 +234,7 @@ impl Spawned {
             let _ = events.send(Event::Exited(id, pid, exit));
         });
         Session {
+            managed: false,
             size: offline::Size::INITIAL,
             input,
             credit,
@@ -289,6 +294,8 @@ impl Space {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct OpenSpec {
+    #[serde(skip)]
+    managed: Option<worker::Command>,
     // Only the local CLI gateway can supply an executable for a Team split.
     #[serde(skip)]
     worker: Option<worker::Worker>,
@@ -795,6 +802,8 @@ impl Layout {
         let (i, pane) = self.locate(id)?;
         Ok(Launch {
             team_agent: false,
+            #[cfg(windows)]
+            direct: false,
             storage: None,
             #[cfg(unix)]
             resume: false,
@@ -856,6 +865,7 @@ impl Host {
         program: Option<String>,
     ) -> Result<Launch> {
         let OpenSpec {
+            managed,
             worker,
             #[cfg(unix)]
             relay,
@@ -877,9 +887,13 @@ impl Host {
         let binding = relay.as_ref().map(|r| (r.binding, r.cwd.clone()));
         #[cfg(windows)]
         let binding = None;
-        if let Some(pane) = p
-            .filter(|_| worker.is_none() && binding.is_none() && program.is_none() && ssh.is_none())
-        {
+        if let Some(pane) = p.filter(|_| {
+            managed.is_none()
+                && worker.is_none()
+                && binding.is_none()
+                && program.is_none()
+                && ssh.is_none()
+        }) {
             let space = &self.state.spaces[self.state.pane(pane)?];
             let active = space
                 .root
@@ -972,7 +986,7 @@ impl Host {
                     .rename_surface(pane, ctx.id, format!("{name} · Team"));
             }
             ctx.program = Some(name);
-            ctx.args = args;
+            ctx.args = std::mem::take(&mut args);
             ctx.storage = storage;
         }
         #[cfg(unix)]
@@ -1000,6 +1014,20 @@ impl Host {
                 .root
                 .rename_surface(ctx.pane, ctx.id, worker.role);
             recipient = worker.command.configure(&mut ctx);
+        }
+        let is_managed = managed.is_some();
+        if let Some(command) = managed {
+            ensure!(ctx.program.is_none(), "Invalid managed tab");
+            command.configure(&mut ctx);
+            #[cfg(windows)]
+            {
+                ctx.direct = ctx.program.is_none();
+            }
+            ctx.args = args;
+            if background {
+                let space = next.spaces.last_mut().unwrap();
+                space.background = Some(ctx.pane);
+            }
         }
         let mut tests = None;
         if template {
@@ -1049,6 +1077,7 @@ impl Host {
                 ),
             ),
         );
+        self.sessions.get_mut(&ctx.id).unwrap().managed = is_managed;
         if let Some((id, process)) = tests {
             self.sessions.insert(
                 id,
@@ -1119,6 +1148,8 @@ impl Host {
                 let space = &s.spaces[i];
                 let child = platform::spawn(&crate::Launch {
                     team_agent: false,
+                    #[cfg(windows)]
+                    direct: false,
                     storage: None,
                     #[cfg(unix)]
                     resume: false,

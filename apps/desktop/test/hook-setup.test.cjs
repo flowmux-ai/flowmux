@@ -338,3 +338,21 @@ test('Windows plugin setup uses the shared OpenCode and Cline events and respect
   assert.equal(hooks.PostToolUse[0].hooks[0].command, windowsCommand(cli, 'antigravity', 'running'))
   assert.equal((await installAgy()).backups.length, 0)
 })
+
+test('Desktop hook maintenance retains third-party handlers and makes a restorable backup', async (t) => {
+  const dir = home(t)
+  const { inspectHooks } = require('../windows-hooks.cjs')
+  const spec = { slug: 'codex', dir, files: ['hooks.json'] }
+  const target = path.join(dir, 'hooks.json')
+  const doc = windowsHooks({}, 'codex', cli)
+  doc.hooks.SessionStart[0].hooks.push({ type: 'command', command: 'user-command' })
+  const before = JSON.stringify(doc)
+  fs.writeFileSync(target, before)
+  assert.equal((await inspectHooks(spec, cli, false)).present, true)
+  const result = await inspectHooks(spec, cli, true)
+  assert.equal(fs.readFileSync(result.backups[0], 'utf8'), before)
+  assert.deepEqual(JSON.parse(fs.readFileSync(target)).hooks.SessionStart[0].hooks, [
+    { type: 'command', command: 'user-command' },
+  ])
+  assert.equal((await inspectHooks(spec, cli, true)).backups.length, 0)
+})

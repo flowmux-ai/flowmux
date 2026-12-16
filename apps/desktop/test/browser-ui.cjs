@@ -32,6 +32,11 @@ document.querySelector('button').onclick=e=>{
 module.exports = async ({ win, state, connection, js, count, capture, context, wait, click }) => {
   let pendingPage, stalledScript
   const server = http.createServer((req, res) => {
+    if (req.url === '/fixture-account') {
+      const signedIn = req.headers.cookie === 'sid=session-example'
+      res.writeHead(signedIn ? 200 : 401, { 'Cache-Control': 'no-store' })
+      return res.end(signedIn ? 'signed in' : 'signed out')
+    }
     if (req.url === '/frame-script.js') {
       stalledScript = res
       return

@@ -18,6 +18,8 @@ module.exports = async ({ win, js, count, capture, wait, click, base }) => {
     await wait('!!' + el)
     await js(el + '.click()')
   }
+  const account = () => wc.executeJavaScript("fetch('/fixture-account').then(r => r.status)")
+  assert.equal(await account(), 401)
   await click('Browser tools')
   await action('Import cookies for this site')
   const section = 'section[aria-label="Import cookies"]'
@@ -32,6 +34,10 @@ module.exports = async ({ win, js, count, capture, wait, click, base }) => {
   await action('Import cookies', section)
   await wait(`document.querySelector('${section}').innerText.includes('Imported 1 cookie.')`)
   const cookies = await wc.session.cookies.get({ url: base })
+  assert.equal(await account(), 200)
+  assert.equal(await wc.executeJavaScript("document.cookie.includes('sid=')"), false)
+  const isolated = require('electron').session.fromPartition('isolated-gtk-import-test')
+  assert.equal((await isolated.fetch(base + '/fixture-account')).status, 401)
   assert.equal(cookies[0].httpOnly, true)
   assert.equal(cookies[0].value, 'session-example')
   assert.equal(await js("document.body.innerText.includes('session-example')"), false)

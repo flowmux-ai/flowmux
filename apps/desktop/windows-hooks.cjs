@@ -137,3 +137,91 @@ async function writeChanges(changes) {
   return { backups, skipped: false }
 }
 module.exports = { plan, writeChanges }
+
+// Inspect only known registrations. Removing an owned file preserves an exact
+// backup. A user-edited plugin is left in place for manual review.
+async function inspectHooks({ slug, dir, files }, cli, remove) {
+  let present = false
+  let current = false
+  const changes = []
+  if (['claude', 'codex', 'gemini'].includes(slug)) {
+    const file = path.join(dir, files[0])
+    const original = await read(file)
+    const doc = object(original)
+    const events = require('./dist/hook-events.json')[slug]
+    if (!remove) {
+      const disabled =
+        slug === 'codex' &&
+        require('./team-check.cjs').codexHooksDisabled(
+          await require('./team-check.cjs').config(dir),
+        )
+      const expected = require('./hook-setup.cjs').windowsHooks(structuredClone(doc), slug, cli)
+      current = !disabled && JSON.stringify(expected) === JSON.stringify(doc)
+    }
+    for (const { name } of events) {
+      const groups = doc.hooks?.[name]
+      if (!Array.isArray(groups)) continue
+      doc.hooks[name] = groups.filter((g) => {
+        if (!Array.isArray(g?.hooks)) return true
+        const kept = g.hooks.filter((h) => windowsRegistration(h?.command)?.[2] !== slug)
+        if (kept.length === g.hooks.length) return true
+        present = true
+        g.hooks = kept
+        return kept.length > 0
+      })
+      if (!doc.hooks[name].length) delete doc.hooks[name]
+    }
+    if (remove && present) changes.push({ file, original, updated: json(doc) })
+  } else {
+    const expected = await plan(slug, dir, cli)
+    current = expected.length === 0
+    const paths =
+      slug === 'cline'
+        ? templates.cline.map(({ name }) => name + '.cjs')
+        : slug === 'opencode'
+          ? ['plugins/flowmux-session.js', 'flowmux-session-tui.js', 'tui.json']
+          : ['hooks.json', 'plugin.json']
+    for (const name of paths) {
+      const file = path.join(dir, name)
+      const original = await read(file)
+      if (original === undefined) continue
+      if (name === 'tui.json') {
+        const doc = object(original)
+        if (!doc.plugin?.includes('./flowmux-session-tui.js')) continue
+        doc.plugin = doc.plugin.filter((p) => p !== './flowmux-session-tui.js')
+        changes.push({ file, original, updated: json(doc) })
+      } else {
+        if (
+          remove &&
+          (expected.some((change) => change.file === file) ||
+            (name === 'plugin.json' && original !== json({ name: 'flowmux' })))
+        )
+          throw Error('Review edited Flowmux plugin before removal: ' + name)
+        if (name === 'hooks.json') {
+          const doc = object(original)
+          const keys = Object.keys(doc.flowmux || {})
+          if (keys.length !== 4 || Object.keys(doc).length !== 1)
+            throw Error('Unexpected Antigravity hooks')
+        }
+        changes.push({ file, original })
+      }
+      present = true
+    }
+  }
+  if (remove) {
+    const backups = []
+    for (const change of changes) {
+      if (change.updated !== undefined) backups.push(...(await writeChanges([change])).backups)
+      else {
+        if ((await read(change.file)) !== change.original)
+          throw Error('Plugin changed during removal')
+        const backup = change.file + '.flowmux-backup-' + randomUUID()
+        await fs.rename(change.file, backup)
+        backups.push(backup)
+      }
+    }
+    return { present, ok: true, status: present ? 'Removed' : 'Missing', backups }
+  }
+  return { present, ok: current, status: current ? 'Up to date' : present ? 'Update' : 'Missing' }
+}
+module.exports.inspectHooks = inspectHooks

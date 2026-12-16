@@ -70,6 +70,7 @@ async function smoke() {
       ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
       : '/bin/bash',
   })
+  await checkHelp(cwd, env)
   if (!win) await checkUnixCli(cwd, { ...env, FLOWMUX_RUNTIME_DIR: cwd })
   const { randomUUID } = require('node:crypto')
   const snapshot = path.join(cwd, 'state.json')
@@ -110,6 +111,10 @@ async function smoke() {
   )
   assert.equal(path.dirname(profile), path.join(initial, 'gtk-profiles'))
   env.FLOWMUX_DESKTOP_PROFILE = profile
+  const back = path.join(cwd, 'back')
+  await exec(exe, ['--export-gtk', profile, back], { cwd, env, windowsHide: true, timeout: 30000 })
+  const gtk = JSON.parse(fs.readFileSync(path.join(back, 'state.json')))
+  assert.equal(gtk.workspaces[0].surfaces[0].root_pane.id, paneRoot.id)
   const child = spawn(exe, [], { cwd, env, stdio: 'inherit' })
   let launchError
   child.once('error', (error) => {
@@ -158,6 +163,45 @@ async function smoke() {
     await wait(async () =>
       (await run('read-screen', pane)).screen_contents.text.includes('FMREADY'),
     )
+    if (win) {
+      const target = ['--agent', 'claude-code']
+      const skill = path.join(env.CLAUDE_CONFIG_DIR, 'skills', 'flowmux-browser', 'SKILL.md')
+      await run('agent', 'install', ...target)
+      assert.ok(fs.existsSync(skill))
+      await run('agent', 'doctor', ...target)
+      await run('agent', 'uninstall', ...target)
+      assert.ok(!fs.existsSync(skill))
+      await run('hooks', 'setup', '--agent', 'claude')
+      assert.match(
+        fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json'), 'utf8'),
+        /flowmuxctl.exe/,
+      )
+      const command = [
+        'agent',
+        'run',
+        '--background',
+        '--',
+        env.FLOWMUX_DESKTOP_SHELL,
+        '-NoProfile',
+        '-NoExit',
+      ]
+      const { instance, pid } = await run(...command)
+      const list = async () => (await run('agent', 'ls')).executions
+      assert.ok((await list())[0].background)
+      await run('agent', 'open', instance, '--pane', pane)
+      const [opened] = await list()
+      assert.equal(opened.pid, pid)
+      assert.equal(opened.pane, pane)
+      assert.ok(!opened.background)
+      await assert.rejects(run('agent', 'terminate', id))
+      await run('agent', 'interrupt', instance)
+      await run('agent', 'terminate', instance)
+      const next = await run(...command)
+      await run('agent', 'handoff', next.instance, '--pane', pane)
+      assert.equal((await run('agent', 'stop-host')).stopped, 1)
+      assert.deepEqual(await list(), [])
+      console.log('Managed ConPTY lifecycle, ownership, skills and hooks passed')
+    }
     const found = path.join(cwd, 'cli-path.txt')
     await enter(
       win
@@ -184,7 +228,7 @@ async function smoke() {
     if (child.exitCode === 0) fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
   }
 }
-async function checkUnixCli(cwd, env) {
+async function checkHelp(cwd, env) {
   const run = async (...args) => (await exec(cli, args, { env, cwd, timeout: 10000 })).stdout
   const commands = fs
     .readFileSync(path.join(__dirname, '../cli-comparison.csv'), 'utf8')
@@ -196,7 +240,9 @@ async function checkUnixCli(cwd, env) {
   for (const command of commands)
     await run(...(command === '(root)' ? [] : command.split(' ')), '--help')
   console.log('Packaged CLI recognized', commands.length, 'GTK help paths')
-
+}
+async function checkUnixCli(cwd, env) {
+  const run = async (...args) => (await exec(cli, args, { env, cwd, timeout: 10000 })).stdout
   // Only the installed Linux test uses the real systemd user service.
   // Its transient unit is scoped to the disposable runtime directory.
   const daemon = path.join(path.dirname(cli), 'flowmux-daemon')

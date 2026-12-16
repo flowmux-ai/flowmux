@@ -508,6 +508,7 @@ app.whenReady().then(async () => {
     daemon.cliToken,
     async (q) => sshPorts(q),
     () => handoff,
+    skills.integrations,
   )
   process.env.FLOWMUX_DESKTOP_SOCKET = ctl.endpoint
   const handoff =

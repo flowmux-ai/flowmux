@@ -58,7 +58,7 @@ pub fn shell(shell: &str) -> Result<PathBuf> {
 }
 
 impl Command {
-    fn resolve(shell: &str) -> Result<Self> {
+    pub fn resolve(shell: &str) -> Result<Self> {
         let path = Path::new(shell);
         ensure!(!shell.is_empty(), "shell command is empty");
         if path.is_absolute() {

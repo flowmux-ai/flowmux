@@ -113,6 +113,8 @@ fn unsupported(verb: &str) -> Option<&'static str> {
         "agent_session_update" | "agent_session_get" | "agent_session_forget" => {
             "The desktop records agent sessions from verified provider hooks only"
         }
+        #[cfg(unix)]
+        "desktop_managed" | "desktop_integrations" => "Use the bundled Unix flowmuxctl",
         #[cfg(windows)]
         "agent_view_open" => "Agent Host requires a Unix desktop",
         #[cfg(windows)]
@@ -158,7 +160,10 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         let closing = matches!(verb, "surface_close" | "pane_close");
         // The window may wait on a provider or OpenSSH before it answers.
         let interactive = closing
-            || matches!(verb, "ssh" | "chat" | "agent_view_open")
+            || matches!(
+                verb,
+                "ssh" | "chat" | "agent_view_open" | "desktop_integrations"
+            )
             || verb.starts_with("browser_");
         let local = if let Some(reason) = unsupported(verb) {
             Some(json!({"error":{"code":"unimplemented","message":reason}}))
@@ -191,6 +196,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 | "surface_create"
                 | "team_spawn"
                 | "claude_teams"
+                | "desktop_managed"
                 | "pane_split"
                 | "pane_resize"
                 | "pane_focus"
@@ -297,6 +303,7 @@ impl Host {
             ..Default::default()
         };
         match verb {
+            "desktop_managed" => return self.managed_packet(q),
             "ping" => return Ok(json!({"pong":null})),
             "workspace_tree" => {
                 let mut tree = self.state.tree()?;
@@ -373,47 +380,53 @@ impl Host {
                 return Ok(json!({"surface_created":{"id":ctx.id,"pane":ctx.pane}}));
             }
             "claude_teams" => {
-                // As GTK: a new workspace whose panes each type `claude ARGS`.
-                let count = serde_json::from_value::<u8>(q["count"].clone())?.clamp(1, 8);
-                let args: Vec<String> = serde_json::from_value(q["args"].clone())?;
-                spec.cwd = Some(serde_json::from_value(q["root"].clone())?);
-                spec.name = Some("claude-teams".into());
-                spec.background = false;
-                let first = self.open(spec, None, None)?;
-                let partial = |e| anyhow!("Workspace {} partially created: {e}", first.workspace);
-                let (mut tabs, mut pane) = (vec![first.id], first.pane);
-                for i in 1..count {
-                    let ctx = self
-                        .open(
-                            OpenSpec {
-                                pane: Some(pane),
-                                direction: Some(if i % 2 == 1 {
-                                    SplitDirection::Vertical
-                                } else {
-                                    SplitDirection::Horizontal
-                                }),
-                                background: true,
-                                ..Default::default()
-                            },
-                            None,
-                            None,
-                        )
-                        .map_err(partial)?;
-                    pane = ctx.pane;
-                    tabs.push(ctx.id);
+                #[cfg(windows)]
+                return self.managed_teams(q);
+                #[cfg(unix)]
+                {
+                    // As GTK: a new workspace whose panes each type `claude ARGS`.
+                    let count = serde_json::from_value::<u8>(q["count"].clone())?.clamp(1, 8);
+                    let args: Vec<String> = serde_json::from_value(q["args"].clone())?;
+                    spec.cwd = Some(serde_json::from_value(q["root"].clone())?);
+                    spec.name = Some("claude-teams".into());
+                    spec.background = false;
+                    let first = self.open(spec, None, None)?;
+                    let partial =
+                        |e| anyhow!("Workspace {} partially created: {e}", first.workspace);
+                    let (mut tabs, mut pane) = (vec![first.id], first.pane);
+                    for i in 1..count {
+                        let ctx = self
+                            .open(
+                                OpenSpec {
+                                    pane: Some(pane),
+                                    direction: Some(if i % 2 == 1 {
+                                        SplitDirection::Vertical
+                                    } else {
+                                        SplitDirection::Horizontal
+                                    }),
+                                    background: true,
+                                    ..Default::default()
+                                },
+                                None,
+                                None,
+                            )
+                            .map_err(partial)?;
+                        pane = ctx.pane;
+                        tabs.push(ctx.id);
+                    }
+                    let line = claude_line(&args);
+                    for id in tabs {
+                        self.sessions[&id]
+                            .input
+                            .try_send(InputChunk {
+                                team: false,
+                                bytes: line.clone().into_bytes(),
+                                receipt: None,
+                            })
+                            .map_err(|_| partial(anyhow!("terminal input failed")))?;
+                    }
+                    return Ok(json!({"workspace_created":{"id":first.workspace}}));
                 }
-                let line = claude_line(&args);
-                for id in tabs {
-                    self.sessions[&id]
-                        .input
-                        .try_send(InputChunk {
-                            team: false,
-                            bytes: line.clone().into_bytes(),
-                            receipt: None,
-                        })
-                        .map_err(|_| partial(anyhow!("terminal input failed")))?;
-                }
-                return Ok(json!({"workspace_created":{"id":first.workspace}}));
             }
             "pane_split" => {
                 spec.pane = Some(pane()?);
@@ -457,6 +470,7 @@ impl Host {
     }
 }
 
+#[cfg(unix)]
 fn claude_line(args: &[String]) -> String {
     let words = args
         .iter()

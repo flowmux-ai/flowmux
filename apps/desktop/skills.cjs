@@ -240,6 +240,89 @@ function manager(home, env = {}) {
     await fs.mkdir(path.dirname(record), { recursive: true })
     await fs.writeFile(record, current)
   }
-  return { scan, change, checkTeam, setupHooks, refreshInstalled }
+  // The CLI can choose a manifest and a provider, never a destination or executable.
+  async function integrations({ action, skill, agent = [], force }) {
+    const selected = new Set(
+      agent.map((a) => ({ 'claude-code': 'claude', agy: 'antigravity' })[a] || a),
+    )
+    const all = [...hookTargets()]
+    for (const slug of selected)
+      if (!all.some(([, target]) => target.slug === slug)) throw Error('Unknown provider')
+    const rows = []
+    if (skill != null) {
+      if (!files.has(skill) || !['doctor', 'install', 'uninstall'].includes(action))
+        throw Error('Unknown skill operation')
+      const resources = await bundle(skill)
+      const chosen = all.filter(([, t]) => !selected.size || selected.has(t.slug))
+      if (selected.size && chosen.some(([label]) => !targets(skill).includes(label)))
+        throw Error('Unsupported provider for ' + skill)
+      for (const [label, target] of chosen) {
+        if (!targets(skill).includes(label)) continue
+        const before = await check(skill, label, resources)
+        let backups = []
+        if (action !== 'doctor') {
+          if (action === 'install' && before.status === 'Update' && force !== true)
+            throw Error('Edited skill for ' + label + '. Use --force to back it up and replace it.')
+          backups = await change({
+            name: skill,
+            agent: label,
+            action: action === 'install' ? 'install' : 'remove',
+          })
+        }
+        const { status, installed } = await check(skill, label, resources)
+        rows.push({
+          agent: target.slug,
+          status: installed ? status : 'Missing',
+          backups,
+          ok: action === 'uninstall' ? !installed : status === 'Up to date',
+        })
+      }
+    } else {
+      if (
+        ![
+          'doctor',
+          'fix',
+          'hooks-setup',
+          'hooks-doctor',
+          'hooks-uninstall',
+          'refresh-shims',
+        ].includes(action)
+      )
+        throw Error('Unknown integration operation')
+      const cli = path.join(__dirname, 'bin', 'cli', 'flowmuxctl.exe')
+      for (const [label, hook] of all) {
+        if (selected.size && !selected.has(hook.slug)) continue
+        const { slug, dir } = hook
+        try {
+          if (!path.isAbsolute(dir)) throw Error('Expected an absolute provider home')
+          await directories(dir, home)
+          if (slug === 'opencode') await directories(path.join(dir, 'plugins'), home)
+          const root =
+            slug === 'antigravity' ? roots.get(label) : slug === 'cline' ? path.dirname(dir) : dir
+          if (!(await inspect(root)) && !selected.size) {
+            rows.push({ agent: slug, status: 'Not installed', ok: true })
+            continue
+          }
+          const hooks = require('./windows-hooks.cjs')
+          const report = await hooks.inspectHooks(hook, cli, action === 'hooks-uninstall')
+          const setup =
+            ['fix', 'hooks-setup'].includes(action) ||
+            (action === 'refresh-shims' && report.present)
+          const result = setup ? await setupHooks(label) : report
+          const ok = setup ? !result.skipped : action === 'refresh-shims' || report.ok
+          rows.push({
+            agent: slug,
+            status: setup ? (ok ? 'Updated' : 'Skipped') : report.status,
+            ok,
+            backups: result.backups,
+          })
+        } catch (e) {
+          rows.push({ agent: slug, ok: false, error: e.message })
+        }
+      }
+    }
+    return { ok: rows.every((row) => row.ok), rows }
+  }
+  return { scan, change, checkTeam, setupHooks, refreshInstalled, integrations }
 }
 module.exports = { manager, files }

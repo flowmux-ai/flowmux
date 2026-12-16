@@ -131,7 +131,7 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     let powershell = shell
         .file_stem()
         .is_some_and(|s| s.eq_ignore_ascii_case("powershell") || s.eq_ignore_ascii_case("pwsh"));
-    if ssh {
+    if ssh || ctx.direct {
         for arg in &ctx.args {
             push_arg(&mut command, arg);
         }

@@ -143,6 +143,7 @@ function answer(
   chat,
   ssh,
   handoff,
+  integrations,
 ) {
   const spaces = layout?.spaces || [],
     panes = spaces.flatMap((w) => leaves(w.root))
@@ -180,6 +181,12 @@ function answer(
     return web(inner, id, pinned, { task, receipt, active: owner.content.active === id })
   }
   switch (q.verb) {
+    case 'desktop_integrations':
+      if (!integrations) return fail()
+      return integrations(q).then(
+        (integrations) => ({ integrations }),
+        (e) => ({ error: { code: 'invalid_argument', message: e.message } }),
+      )
     case 'ping':
       return 'pong'
     case 'agent_view_open': {
@@ -352,7 +359,7 @@ function answer(
       return { error: { code: 'unimplemented', message: 'Unsupported desktop request' } }
   }
 }
-function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, getHandoff) {
+function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, getHandoff, integrations) {
   const win = process.platform === 'win32'
   const dir = win || stableEndpoint ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-'))
   const endpoint =
@@ -490,7 +497,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, 
           if (kind !== 'request' || !Number.isSafeInteger(id)) return socket.destroy()
           if (
             win &&
-            (['pane_read_screen', 'pane_send_keys', 'pane_close', 'surface_close', 'ssh', 'chat'].includes(q.verb) ||
+            (['desktop_integrations', 'pane_read_screen', 'pane_send_keys', 'pane_close', 'surface_close', 'ssh', 'chat'].includes(q.verb) ||
               String(q.verb).startsWith('browser_')) &&
             (!cliToken || q.token !== cliToken)
           ) {
@@ -505,7 +512,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, 
           }
           if (
             String(q.verb).startsWith('browser_') ||
-            ['pane_close', 'surface_close', 'ssh', 'chat', 'agent_view_open'].includes(q.verb)
+            ['desktop_integrations', 'pane_close', 'surface_close', 'ssh', 'chat', 'agent_view_open'].includes(q.verb)
           )
             socket.setTimeout(125000)
           const result = await answer(
@@ -522,6 +529,7 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, 
             chat,
             ssh,
             getHandoff?.(),
+            win ? integrations : undefined,
           )
           const payload = typeof result === 'string' ? { [result]: null } : result
           socket.end(JSON.stringify({ id, kind: 'response', ...payload }) + '\n')

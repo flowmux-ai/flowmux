@@ -122,3 +122,21 @@ test('A newer app version refreshes only installed skills, once, and keeps edits
   await fs.writeFile(record, 'garbage')
   await assert.rejects(tool.refreshInstalled(record, '1.2.0'), /Invalid installed skill version/)
 })
+
+test('Desktop CLI skill selection checks drift before replacing only the requested manifest', async (t) => {
+  const home = await folder(t)
+  const { integrations } = manager(home)
+  const target = { agent: ['claude-code'], skill: 'flowmux-browser' }
+  const invoke = (action, force) => integrations({ ...target, action, force })
+  assert.equal((await invoke('doctor')).ok, false)
+  assert.equal((await invoke('install')).ok, true)
+  const file = path.join(home, '.claude', 'skills', target.skill, 'SKILL.md')
+  await fs.writeFile(file, 'local edits')
+  await assert.rejects(invoke('install'), /--force/)
+  assert.equal(await fs.readFile(file, 'utf8'), 'local edits')
+  const result = await invoke('install', true)
+  assert.equal(await fs.readFile(result.rows[0].backups[0], 'utf8'), 'local edits')
+  assert.equal((await invoke('doctor')).ok, true)
+  assert.equal((await invoke('uninstall')).ok, true)
+  await assert.rejects(integrations({ ...target, action: 'install', agent: ['../unknown'] }))
+})
