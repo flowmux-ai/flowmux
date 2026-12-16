@@ -34,11 +34,12 @@ if desktop:
                  FLOWMUX_DESKTOP_HOST=str(repo / 'target/debug/flowmux-desktop-host'),
                  FLOWMUX_DESKTOP_SHELL=str(shell), FLOWMUX_TEST_IME='1')
     shell.write_text('#!/bin/sh\nexec /usr/bin/python3 input_sink.py input.jsonl\n')
+hanja = bool(desktop and os.environ.get('AUDIT_HANJA'))
 phases=[]
 try:
     h.start_display()
     log=(h.root/'ibus.log').open('w')
-    ibus=h.spawn(['ibus-daemon','--panel=disable','--emoji-extension=disable','--address='+h.env['IBUS_ADDRESS'],'--cache=none'],stdout=log,stderr=log)
+    ibus=h.spawn(['ibus-daemon','--panel=/usr/libexec/ibus-ui-gtk3' if hanja else '--panel=disable','--emoji-extension=disable','--address='+h.env['IBUS_ADDRESS'],'--cache=none'],stdout=log,stderr=log)
     m.wait_for(lambda:(h.root/'ibus.sock').exists(),'private IBus')
     if desktop:
         with (h.root / 'ime.log').open('w') as output:
@@ -81,11 +82,15 @@ try:
     phase('hangul_backspace',lambda:([key(k) for k in 'gks'],key('BackSpace')))
     phase('hangul_symbol',lambda:key('question',mods=('Shift_L',)))
     phase('hangul_shift_enter',lambda:([key(k) for k in 'rk'],key('Return',mods=('Shift_L',))))
+    if hanja:
+        phase('candidate',lambda:([key(k) for k in 'gks'],key('F9',.6)))
+        phase('pick',lambda:key('1',.3))
     (h.root/'phases.json').write_text(json.dumps(phases,indent=2))
     records=[json.loads(line) for line in (h.root/'input.jsonl').read_text().splitlines()]
     received=''.join(record['text'] for record in records)
     text=received.replace('\x1b[I','').replace('\x1b[O','')
     expected='abc\r\r\r\r가나\r'+('한\x7f' if os.environ.get('AUDIT_NAV') else '하')+'?가\x1b\r'
+    if hanja: expected+='韓'
     result={'received':text,'expected':expected,'focus_out':received.count('\x1b[O'),'sync':h.env['IBUS_ENABLE_SYNC_MODE'],'navigation_workaround':bool(os.environ.get('AUDIT_NAV'))}
     (h.root/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
     print(json.dumps(result,ensure_ascii=False),flush=True)

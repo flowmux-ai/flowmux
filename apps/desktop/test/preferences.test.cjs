@@ -204,3 +204,16 @@ test('the window reopens maximized with its earlier size', () => {
   // Test windows never reuse a saved size.
   assert.equal(profile(root, true, display).maximized, false)
 })
+
+test('Unplugged and resized displays keep the title bar and controls reachable', () => {
+  const { fitWindow } = require('../display.cjs')
+  const primary = { scaleFactor: 1, workArea: { x: 0, y: 32, width: 1280, height: 768 } }
+  const left = { scaleFactor: 2, workArea: { x: -1400, y: -200, width: 1400, height: 900 } }
+  const pos = { x: -1330, y: -145, width: 1150, height: 828 }
+  assert.deepEqual(fitWindow(pos, [primary, left], primary), pos)
+  assert.deepEqual(fitWindow(pos, [primary], primary), { x: 0, y: 32, width: 1150, height: 768 })
+  assert.deepEqual(fitWindow({ ...pos, x: 1400 }, [left, primary], primary), {
+    x: 130, y: 32, width: 1150, height: 768,
+  })
+  assert.equal(fitWindow({ ...pos, width: -1 }, [primary]), undefined)
+})

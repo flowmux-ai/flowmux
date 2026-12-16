@@ -169,17 +169,9 @@ function profile(dir, test, screen) {
   }
   let options = readOptions()
   const bounds = read(file('window'))
-  const visible =
-    ['x', 'y', 'width', 'height'].every((k) => Number.isSafeInteger(bounds[k])) &&
-    screen
-      .getAllDisplays()
-      .some(
-        ({ workArea: a }) =>
-          bounds.x + 100 < a.x + a.width &&
-          bounds.x + bounds.width > a.x + 100 &&
-          bounds.y >= a.y &&
-          bounds.y < a.y + a.height - 40,
-      )
+  const restored = !test && screen && require('./display.cjs').fitWindow(
+    bounds, screen.getAllDisplays(), screen.getPrimaryDisplay?.(),
+  )
   const drafts = new Map(Object.entries(load('chat-recovery')))
   let draftTimer, draftsDirty
   function writeDrafts() {
@@ -438,12 +430,8 @@ function profile(dir, test, screen) {
     snapshot(value) {
       if (options.restore_terminal_scrollback !== false) save(file('history'), value)
     },
-    bounds:
-      visible && !test
-        ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }
-        : {},
-    // GTK restores the maximized state with the size from before maximizing.
-    maximized: visible && !test && bounds.maximized === true,
+    bounds: restored || {},
+    maximized: !!restored && bounds.maximized === true,
     get options() {
       return options
     },

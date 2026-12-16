@@ -52,6 +52,7 @@ if (!app.commandLine.hasSwitch('js-flags'))
   app.commandLine.appendSwitch('js-flags', '--optimize-for-size')
 const bench = !app.isPackaged && process.argv.includes('--memory-test')
 const test = (!app.isPackaged && process.argv.includes('--integration-test')) || bench
+const showWindows = !test || process.env.FLOWMUX_TEST_VISIBLE === '1'
 if (test && !process.env.FLOWMUX_DESKTOP_PROFILE)
   throw Error('Use a temporary FLOWMUX_DESKTOP_PROFILE for tests')
 if (process.env.FLOWMUX_DESKTOP_PROFILE)
@@ -194,6 +195,24 @@ app.whenReady().then(async () => {
   // Same-origin blank children share the renderer's live terminal objects.
   // Do not permit URLs, arbitrary frame names, preloads or nested popups.
   const children = new Map()
+  function recoverWindows() {
+    const { fitWindow } = require('./display.cjs')
+    const displays = screen.getAllDisplays()
+    if (!displays.length) return
+    for (const window of [win, ...children.values()]) {
+      if (window.isDestroyed() || window.isFullScreen() || window.isMaximized()) continue
+      const before = window.getNormalBounds()
+      const after = fitWindow(before, displays, screen.getPrimaryDisplay())
+      if (after && Object.keys(after).some((key) => before[key] !== after[key]))
+        window.setBounds(after)
+    }
+  }
+  screen.on('display-removed', recoverWindows)
+  screen.on('display-metrics-changed', recoverWindows)
+  win.once('closed', () => {
+    screen.off('display-removed', recoverWindows)
+    screen.off('display-metrics-changed', recoverWindows)
+  })
   let sleeping = false
   function resume() {
     if (win.isDestroyed()) return
@@ -245,7 +264,7 @@ app.whenReady().then(async () => {
     children.set(key, child)
     applyZoom(child)
     // The primary JS context owns the PTY parsers even while minimized.
-    if (!test) wc.setBackgroundThrottling(false)
+    if (showWindows) wc.setBackgroundThrottling(false)
     if (test)
       child.webContents.on('console-message', (detail) => {
         if (detail.level === 'error') console.error(detail.message)
@@ -264,7 +283,7 @@ app.whenReady().then(async () => {
     child.on('closed', () => {
       const unexpected = children.delete(key)
       if (quitting || win.isDestroyed()) return
-      if (!test && !children.size) wc.setBackgroundThrottling(true)
+      if (showWindows && !test && !children.size) wc.setBackgroundThrottling(true)
       if (unexpected) post({ lostWindow: key })
     })
   })
@@ -770,7 +789,7 @@ app.whenReady().then(async () => {
       children.delete(m.workspace)
       child?.destroy()
     } else if (m.op === 'showWindow') {
-      if (!test && !sleeping) {
+      if (showWindows && !sleeping) {
         const target = m.workspace ? children.get(m.workspace) : win
         target?.show()
         target?.focus()
@@ -1298,7 +1317,7 @@ app.whenReady().then(async () => {
     win.destroy()
   })
   win.once('ready-to-show', () => {
-    if (test) return
+    if (!showWindows) return
     if (settings.maximized) win.maximize()
     win.show()
   })

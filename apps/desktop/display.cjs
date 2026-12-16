@@ -55,4 +55,40 @@ function terminalFont(name, platform) {
   if (!name && platform === 'linux') return '"DejaVu Sans Mono",' + base
   return name ? JSON.stringify(name) + ',' + base : base
 }
-module.exports = { defaultPoints, terminalPixels, zoomChoices, fontChoices, terminalFont }
+// Electron bounds and work areas are both in device-independent pixels.
+// Prefer the screen containing most of the window, then the primary screen.
+function fitWindow(bounds, displays, primary) {
+  if (
+    !['x', 'y', 'width', 'height'].every((key) => Number.isSafeInteger(bounds[key])) ||
+    bounds.width <= 0 ||
+    bounds.height <= 0
+  )
+    return
+  let target = primary?.workArea || displays[0]?.workArea
+  let best = 0
+  for (const { workArea: a } of displays) {
+    const dx = Math.min(bounds.x + bounds.width, a.x + a.width) - Math.max(bounds.x, a.x)
+    const dy = Math.min(bounds.y + bounds.height, a.y + a.height) - Math.max(bounds.y, a.y)
+    if (dx > 0 && dy > 0 && dx * dy > best) {
+      target = a
+      best = dx * dy
+    }
+  }
+  if (!target || target.width <= 0 || target.height <= 0) return
+  const width = Math.min(bounds.width, target.width)
+  const height = Math.min(bounds.height, target.height)
+  return {
+    x: Math.min(Math.max(bounds.x, target.x), target.x + target.width - width),
+    y: Math.min(Math.max(bounds.y, target.y), target.y + target.height - height),
+    width,
+    height,
+  }
+}
+module.exports = {
+  fitWindow,
+  defaultPoints,
+  terminalPixels,
+  zoomChoices,
+  fontChoices,
+  terminalFont,
+}
