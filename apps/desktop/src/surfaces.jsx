@@ -1636,11 +1636,15 @@ export function Chat({ tab, pane, ui }) {
       ['End session', busy ? () => service({ op: 'stopChat', id }) : () => ui.closeTab(ui.p, tab)],
     ])
   }
+  useEffect(() => {
+    if (kind.agent === 'cline') loadCatalog()
+  }, [id, kind.agent])
+  const canAttach = kind.agent !== 'cline' || c.catalog?.clineAcp
   const picker = useRef()
   async function attach(files, clipboard = false) {
     if (c.rewinding || c.pasting || !files.length) return
     const images = files.filter(isImage)
-    if (kind.agent === 'cline' && images.length) return fail('Cline chat supports text only.')
+    if (!canAttach && images.length) return fail('Image attachments require Cline with ACP.')
     if (!clipboard || !images.length) {
       const paths = files
         .filter((f) => !isImage(f))
@@ -2266,7 +2270,7 @@ export function Chat({ tab, pane, ui }) {
           </button>
           {c.context && <ContextGauge chat={c} />}
           <div className="grow" />
-          {kind.agent !== 'cline' && (
+          {canAttach && (
             <Tool
               name="paperclip"
               label="Attach files"

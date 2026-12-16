@@ -274,6 +274,7 @@ function acp(child, provider) {
       { configOptions: options, ...legacy },
       provider,
     )
+    if (provider === 'cline') catalog.clineAcp = images
     // Antigravity's Full Access is its launch flag, which a mode change keeps.
     if (provider === 'agy' && current?.context.settings.access === 'full-access')
       catalog.access.current = 'full-access'

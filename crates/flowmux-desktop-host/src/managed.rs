@@ -4,6 +4,23 @@
 use super::*;
 use serde_json::{json, Value};
 
+impl Session {
+    fn can_force_stop(&self) -> bool {
+        self.stop_requested
+            .is_some_and(|at| at.elapsed().as_secs() >= 5)
+    }
+
+    fn interrupt_managed(&self) -> Result<()> {
+        self.input
+            .try_send(InputChunk {
+                team: false,
+                bytes: vec![3],
+                receipt: None,
+            })
+            .map_err(|_| anyhow!("Terminal input unavailable"))
+    }
+}
+
 impl Host {
     pub fn managed_packet(&mut self, q: &Value) -> Result<Value> {
         let action = q["action"].as_str().context("Missing agent operation")?;
@@ -47,32 +64,51 @@ impl Host {
             for id in owned {
                 let (index, pane) = self.state.locate(id)?;
                 rows.push(json!({"instance":id,"pid":self.state.pids[&id],"pane":pane,
-                    "background":self.state.spaces[index].background.is_some()}));
+                    "background":self.state.spaces[index].background.is_some(),
+                    "stopping":self.sessions[&id].stop_requested.is_some(),
+                    "force_terminate_allowed":self.sessions[&id].can_force_stop()}));
             }
             return Ok(json!({"executions":rows}));
         }
-        if action == "stop-host" {
-            for &id in &owned {
-                self.state.close(id);
+        if action == "stop-host" || action == "terminate" {
+            let targets = if action == "terminate" {
+                let id = serde_json::from_value(q["instance"].clone())?;
+                ensure!(owned.contains(&id), "Unknown managed execution");
+                vec![id]
+            } else {
+                owned
+            };
+            let force = q["force"] == true;
+            if force {
+                // Validate the whole set before closing anything. A new job started
+                // during the grace period must never be swept into a forced stop.
+                ensure!(
+                    targets.iter().all(|id| self.sessions[id].can_force_stop()),
+                    "Request a stop and wait five seconds before forcing termination"
+                );
+                for &id in &targets {
+                    self.state.close(id);
+                }
+                self.publish()?;
+            } else {
+                for id in &targets {
+                    let session = self.sessions.get_mut(id).unwrap();
+                    if session.stop_requested.is_none() {
+                        session.interrupt_managed()?;
+                        session.stop_requested = Some(std::time::Instant::now());
+                    }
+                }
             }
-            self.publish()?;
-            return Ok(json!({"stopped":owned.len()}));
+            return Ok(if force {
+                json!({"stopped":targets.len()})
+            } else {
+                json!({"requested":targets.len()})
+            });
         }
         let id: SurfaceId = serde_json::from_value(q["instance"].clone())?;
         ensure!(owned.contains(&id), "Unknown managed execution");
         match action {
-            "interrupt" => self.sessions[&id]
-                .input
-                .try_send(InputChunk {
-                    team: false,
-                    bytes: vec![3],
-                    receipt: None,
-                })
-                .map_err(|_| anyhow!("Terminal input unavailable"))?,
-            "terminate" => {
-                self.state.close(id);
-                self.publish()?;
-            }
+            "interrupt" => self.sessions[&id].interrupt_managed()?,
             "open" | "handoff" => {
                 if action == "handoff" {
                     ensure!(pane.is_some(), "Run handoff inside a terminal");
@@ -154,9 +190,30 @@ fn managed_lifecycle_never_targets_an_ordinary_terminal() {
         .unwrap();
     host.managed_packet(&json!({"action":"terminate","instance":instance}))
         .unwrap();
+    let force = json!({"action":"terminate","instance":instance,"force":true});
+    assert!(host.managed_packet(&force).is_err());
+    let expire = |host: &mut Host| {
+        for session in host.sessions.values_mut().filter(|s| s.managed) {
+            session.stop_requested =
+                Some(std::time::Instant::now() - std::time::Duration::from_secs(6));
+        }
+    };
+    expire(&mut host);
+    host.managed_packet(&force).unwrap();
     host.managed_packet(&run).unwrap();
-    let stopped = host.managed_packet(&json!({"action":"stop-host"})).unwrap();
-    assert_eq!(stopped["stopped"], 1);
+    let force_all = json!({"action":"stop-host","force":true});
+    assert!(host.managed_packet(&force_all).is_err());
+    assert_eq!(
+        host.managed_packet(&json!({"action":"stop-host"})).unwrap()["requested"],
+        1
+    );
+    expire(&mut host);
+    host.managed_packet(&run).unwrap();
+    assert!(host.managed_packet(&force_all).is_err());
+    assert_eq!(host.sessions.len(), 3);
+    expire(&mut host);
+    let stopped = host.managed_packet(&force_all).unwrap();
+    assert_eq!(stopped["stopped"], 2);
     assert_eq!(host.sessions.len(), 1);
     assert!(host.sessions.contains_key(&local.id));
 }

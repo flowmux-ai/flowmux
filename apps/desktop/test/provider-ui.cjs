@@ -41,8 +41,10 @@ module.exports = async ({ js, wait, click, count, capture }) => {
     await click('Send')
   }
   if (process.env.FLOWMUX_TEST_CLINE === 'acp') {
+    await count('[aria-label="Attach files"]', 1)
+    await require('./chat-image.cjs')(js, wait, 'choose')
     await ask('hi')
-    await wait("document.querySelector('.transcript')?.innerText.includes('Hello ACP')")
+    await wait("document.querySelector('.reply')?.innerText.includes(' image')")
     await ask('hi')
     await wait(
       "[...document.querySelectorAll('.reply')].filter(n=>n.innerText.includes('Hello ACP')).length===2",

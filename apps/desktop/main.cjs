@@ -1182,8 +1182,6 @@ app.whenReady().then(async () => {
       }
     }
     if ((q.op === 'chat' || q.op === 'steerChat') && tab.kind.type === 'chat') {
-      if (tab.kind.agent === 'cline' && q.files?.length)
-        throw Error('Cline chat does not support image attachments.')
       const input = await attachments.resolve(q.id, q.files ?? [], tab.kind.agent)
       if (!tabs.has(q.id)) throw Error('Chat closed')
       if (q.op === 'steerChat') {

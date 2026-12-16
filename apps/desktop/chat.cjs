@@ -361,14 +361,12 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       throw Error('Invalid chat turn')
     const args = argumentsFor(provider, resume, settings)
     if (provider === 'cline') {
-      if (
-        prompt.includes('\0') ||
-        settings.files?.length ||
-        settings.images?.length ||
-        settings.imageIds?.length
-      )
-        throw Error('Cline chat accepts text without image attachments or NUL characters.')
-      if (!settings.clineAcp) args.push('--', prompt)
+      if (prompt.includes('\0')) throw Error('Cline chat does not accept NUL characters.')
+      if (!settings.clineAcp) {
+        if (settings.files?.length || settings.images?.length || settings.imageIds?.length)
+          throw Error('Cline image attachments require an image-capable ACP provider.')
+        args.push('--', prompt)
+      }
     }
     const plan = !!settings.plan
     const access = checkAccess(provider, settings.access)

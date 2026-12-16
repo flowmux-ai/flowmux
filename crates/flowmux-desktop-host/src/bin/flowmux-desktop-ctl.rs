@@ -65,9 +65,15 @@ enum Hooks {
     Setup {
         #[arg(long)]
         agent: Vec<String>,
+        /// Select flowmux.exe or flowmuxctl.exe from this installation.
+        #[arg(long)]
+        flowmux_bin: Option<PathBuf>,
     },
     /// Remove Flowmux-owned registrations only.
-    Uninstall,
+    Uninstall {
+        #[arg(long)]
+        agent: Vec<String>,
+    },
     /// Refresh installed provider command paths.
     RefreshShims,
 }
@@ -110,8 +116,11 @@ enum Agent {
     /// List this desktop's executions or transfer one to the calling pane.
     Handoff {
         instance: Option<uuid::Uuid>,
-        #[arg(long = "move")]
+        #[arg(long = "move", requires = "instance")]
         r#move: bool,
+        /// Require this exact Desktop host endpoint.
+        #[arg(long)]
+        host_socket: Option<PathBuf>,
         #[arg(long, env = "FLOWMUX_PANE_ID")]
         pane: Option<String>,
     },
@@ -119,10 +128,21 @@ enum Agent {
     Ls,
     /// Send Ctrl+C to a managed terminal.
     Interrupt { instance: uuid::Uuid },
-    /// Close a managed terminal and its children.
-    Terminate { instance: uuid::Uuid },
+    /// Ask a managed execution to stop.
+    Terminate {
+        instance: uuid::Uuid,
+        /// Close its job after a previous stop request timed out (5 seconds).
+        #[arg(long)]
+        force: bool,
+    },
     /// Stop all agent run executions owned by this desktop.
-    StopHost,
+    StopHost {
+        #[arg(long)]
+        host_socket: Option<PathBuf>,
+        /// Close jobs after a previous stop request timed out (5 seconds).
+        #[arg(long)]
+        force: bool,
+    },
     /// Bring an existing managed execution into view.
     Open {
         instance: uuid::Uuid,
@@ -140,7 +160,14 @@ enum Agent {
     /// Check bundled skill contents.
     Doctor(Skill),
     /// Remove a bundled skill. Windows has no separate PATH shims.
-    Uninstall(Skill),
+    Uninstall {
+        #[command(flatten)]
+        #[serde(flatten)]
+        target: Skill,
+        /// Preserve independent shims (always preserved on Windows).
+        #[arg(long)]
+        skills_only: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -609,7 +636,19 @@ fn request(action: Action) -> Result<Value> {
             let verb = match &mut op {
                 self::Agent::Install { .. }
                 | self::Agent::Doctor(_)
-                | self::Agent::Uninstall(_) => "desktop_integrations",
+                | self::Agent::Uninstall { .. } => "desktop_integrations",
+                self::Agent::Handoff { host_socket, .. }
+                | self::Agent::StopHost { host_socket, .. } => {
+                    // An authenticated profile token must never follow a caller-supplied pipe.
+                    if let Some(path) = host_socket.take() {
+                        ensure!(
+                            std::env::var_os("FLOWMUX_SOCKET_PATH").as_deref()
+                                == Some(path.as_os_str()),
+                            "The selected host is not this desktop's authenticated endpoint"
+                        );
+                    }
+                    "desktop_managed"
+                }
                 self::Agent::Run { cwd, .. } => {
                     *cwd = Some(std::path::absolute(
                         cwd.take().unwrap_or(std::env::current_dir()?),
@@ -627,11 +666,11 @@ fn request(action: Action) -> Result<Value> {
         }
         Doctor => json!({"verb":"desktop_integrations","action":"doctor"}),
         Fix => json!({"verb":"desktop_integrations","action":"fix"}),
-        Hooks(self::Hooks::Setup { agent }) => {
-            json!({"verb":"desktop_integrations","action":"hooks-setup","agent":agent})
+        Hooks(self::Hooks::Setup { agent, flowmux_bin }) => {
+            json!({"verb":"desktop_integrations","action":"hooks-setup","agent":agent,"flowmuxBin":flowmux_bin})
         }
-        Hooks(self::Hooks::Uninstall) => {
-            json!({"verb":"desktop_integrations","action":"hooks-uninstall"})
+        Hooks(self::Hooks::Uninstall { agent }) => {
+            json!({"verb":"desktop_integrations","action":"hooks-uninstall","agent":agent})
         }
         Hooks(self::Hooks::RefreshShims) => {
             json!({"verb":"desktop_integrations","action":"refresh-shims"})

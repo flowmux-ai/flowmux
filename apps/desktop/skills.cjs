@@ -188,7 +188,7 @@ function manager(home, env = {}) {
       ]),
     )
   }
-  async function setupHooks(agent) {
+  async function setupHooks(agent, bundledName) {
     const hook = hookTargets().get(agent)
     if (busy || !hook) throw Error('Unavailable hook target')
     busy = true
@@ -204,7 +204,7 @@ function manager(home, env = {}) {
         await fs.mkdir(dir, { recursive: true, mode: 0o700 })
       const target = env.CARGO_TARGET_DIR || path.resolve(__dirname, '../../target')
       const windows = process.platform === 'win32'
-      const name = windows ? 'flowmuxctl.exe' : 'flowmuxctl'
+      const name = windows ? bundledName || 'flowmuxctl.exe' : 'flowmuxctl'
       const cli = path.join(__dirname, 'bin', 'cli', name)
       let executable = cli
       if (!windows && !(await inspect(cli))) {
@@ -241,7 +241,7 @@ function manager(home, env = {}) {
     await fs.writeFile(record, current)
   }
   // The CLI can choose a manifest and a provider, never a destination or executable.
-  async function integrations({ action, skill, agent = [], force }) {
+  async function integrations({ action, skill, agent = [], force, flowmuxBin }) {
     const selected = new Set(
       agent.map((a) => ({ 'claude-code': 'claude', agy: 'antigravity' })[a] || a),
     )
@@ -289,7 +289,18 @@ function manager(home, env = {}) {
         ].includes(action)
       )
         throw Error('Unknown integration operation')
-      const cli = path.join(__dirname, 'bin', 'cli', 'flowmuxctl.exe')
+      const bin = path.join(__dirname, 'bin', 'cli')
+      let name = 'flowmuxctl.exe'
+      if (flowmuxBin != null) {
+        if (action !== 'hooks-setup' || !path.isAbsolute(flowmuxBin))
+          throw Error('Expected an absolute bundled CLI path')
+        const selected = ['flowmux.exe', 'flowmuxctl.exe'].find(
+          (file) => path.relative(path.join(bin, file), flowmuxBin) === '',
+        )
+        if (!selected) throw Error('Only a bundled Flowmux CLI can be registered')
+        name = selected
+      }
+      const cli = path.join(bin, name)
       for (const [label, hook] of all) {
         if (selected.size && !selected.has(hook.slug)) continue
         const { slug, dir } = hook
@@ -308,7 +319,7 @@ function manager(home, env = {}) {
           const setup =
             ['fix', 'hooks-setup'].includes(action) ||
             (action === 'refresh-shims' && report.present)
-          const result = setup ? await setupHooks(label) : report
+          const result = setup ? await setupHooks(label, name) : report
           const ok = setup ? !result.skipped : action === 'refresh-shims' || report.ok
           rows.push({
             agent: slug,

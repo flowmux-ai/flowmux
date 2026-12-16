@@ -169,13 +169,22 @@ async function smoke() {
       await run('agent', 'install', ...target)
       assert.ok(fs.existsSync(skill))
       await run('agent', 'doctor', ...target)
-      await run('agent', 'uninstall', ...target)
+      await run('agent', 'uninstall', '--skills-only', ...target)
       assert.ok(!fs.existsSync(skill))
-      await run('hooks', 'setup', '--agent', 'claude')
+      await assert.rejects(run('hooks', 'setup', '--agent', 'claude', '--flowmux-bin', exe))
+      await run(
+        'hooks',
+        'setup',
+        '--agent',
+        'claude',
+        '--flowmux-bin',
+        path.join(app, 'bin', 'cli', 'flowmuxctl.exe'),
+      )
       assert.match(
         fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json'), 'utf8'),
         /flowmuxctl.exe/,
       )
+      await run('hooks', 'uninstall', '--agent', 'claude')
       const command = [
         'agent',
         'run',
@@ -195,10 +204,17 @@ async function smoke() {
       assert.ok(!opened.background)
       await assert.rejects(run('agent', 'terminate', id))
       await run('agent', 'interrupt', instance)
-      await run('agent', 'terminate', instance)
+      await assert.rejects(run('agent', 'terminate', instance, '--force'))
       const next = await run(...command)
-      await run('agent', 'handoff', next.instance, '--pane', pane)
-      assert.equal((await run('agent', 'stop-host')).stopped, 1)
+      const socket = ['--host-socket', env.FLOWMUX_SOCKET_PATH]
+      await assert.rejects(run('agent', 'handoff', '--host-socket', 'another-pipe'))
+      await run('agent', 'handoff', next.instance, '--pane', pane, ...socket)
+      assert.equal((await run('agent', 'terminate', instance)).requested, 1)
+      await run('agent', 'stop-host', ...socket)
+      await delay(5200)
+      if ((await list()).some((row) => row.instance === instance))
+        await run('agent', 'terminate', instance, '--force')
+      await run('agent', 'stop-host', ...socket, '--force')
       assert.deepEqual(await list(), [])
       console.log('Managed ConPTY lifecycle, ownership, skills and hooks passed')
     }

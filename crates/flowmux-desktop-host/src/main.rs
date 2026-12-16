@@ -132,6 +132,7 @@ struct InputChunk {
 }
 struct Session {
     managed: bool,
+    stop_requested: Option<std::time::Instant>,
     // Release blocked workers before closing the pseudoconsole.
     credit: Arc<mpsc::SyncSender<()>>,
     input: mpsc::SyncSender<InputChunk>,
@@ -235,6 +236,7 @@ impl Spawned {
         });
         Session {
             managed: false,
+            stop_requested: None,
             size: offline::Size::INITIAL,
             input,
             credit,
