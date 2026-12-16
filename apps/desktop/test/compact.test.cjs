@@ -58,3 +58,13 @@ test('highly varied attributes, live viewport and unknown formats stay untouched
   assert.equal(compactRows(term, 0, 10), 0)
   assert.equal(compactRows({}, 0, 100), 0)
 })
+
+test('short and empty lines compress repeated trailing cells and restore exact colors', async (t) => {
+  const term = new Terminal({ cols: 160, rows: 2, scrollback: 40 })
+  t.after(() => term.dispose())
+  await write(term, ('한글\x1b[42m' + ' '.repeat(156) + '\x1b[0m\r\n\r\n').repeat(12))
+  const lines = term._core.buffers.normal.lines
+  const before = Array.from({ length: 23 }, (_, i) => lines.get(i)._data.slice())
+  assert.ok(compactRows(term, 0, 23) > 23 * 160 * 10)
+  for (const [i, original] of before.entries()) assert.deepEqual(lines.get(i)._data, original)
+})

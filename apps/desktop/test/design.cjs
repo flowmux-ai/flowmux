@@ -122,6 +122,17 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   assert.deepEqual(actual, expected)
   await wait("getComputedStyle(document.querySelector('.blossom')).maskImage !== 'none'")
   await capture('reference')
+  const heights = await js(`(() => {
+    const grip = document.querySelector('.agent-divider')
+    grip.focus()
+    const values = [grip.getAttribute('aria-valuenow')]
+    for (const key of ['ArrowUp','ArrowDown']) {
+      grip.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}))
+      values.push(grip.getAttribute('aria-valuenow'))
+    }
+    return values.map(Number)
+  })()`)
+  assert.deepEqual(heights, [252, 264, 252])
   await click('Split right')
   await count('.pane', 2)
   await count('.workspace.active .ws-path', 1)

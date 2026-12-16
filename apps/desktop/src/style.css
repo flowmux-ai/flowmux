@@ -387,6 +387,7 @@ nav svg {
   background: #eee6af99;
 }
 .divider:focus-visible,
+.agent-divider:focus-visible,
 .sidebar-grip:focus-visible {
   outline: 0;
   background: #ec8657;

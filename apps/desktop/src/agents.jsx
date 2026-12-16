@@ -104,32 +104,65 @@ export function Agents({ ui, bar = false }) {
       else lastScroll.list = list.scrollTop
     }
   }, [bar])
+  const ticking = ui.agents.length > 0
   useEffect(() => {
+    if (!ticking) return
+    setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [])
+  }, [ticking])
   useEffect(() => {
     root.current
       .querySelector('[aria-current=true]')
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [active, order])
-  function adjust(e) {
-    const handle = e.currentTarget,
-      box = root.current
-    handle.setPointerCapture(e.pointerId)
-    handle.onpointermove = (event) => {
-      box.style.height =
-        Math.max(
-          80,
-          Math.min(
-            box.ownerDocument.defaultView.innerHeight - 180,
-            box.getBoundingClientRect().bottom - event.clientY,
-          ),
-        ) + 'px'
+  function height(grip, next) {
+    const box = root.current
+    const max = Math.max(
+      90,
+      Math.floor(
+        Math.min(
+          box.parentElement.clientHeight * 0.65,
+          box.ownerDocument.defaultView.innerHeight - 180,
+        ),
+      ),
+    )
+    if (next != null) {
+      box.style.height = Math.round(Math.max(90, Math.min(max, next))) + 'px'
     }
+    grip.setAttribute('aria-valuemax', max)
+    grip.setAttribute('aria-valuenow', box.offsetHeight)
+  }
+  useLayoutEffect(() => {
+    if (bar) return
+    const box = root.current
+    const grip = box.querySelector('.agent-divider')
+    const observer = new ResizeObserver(() => height(grip))
+    observer.observe(box)
+    observer.observe(box.parentElement)
+    height(grip)
+    return () => observer.disconnect()
+  }, [bar])
+  function resizeKey(e) {
+    const values = {
+      ArrowUp: root.current.offsetHeight + 12,
+      ArrowDown: root.current.offsetHeight - 12,
+      Home: 90,
+      End: Infinity,
+    }
+    if (!Object.hasOwn(values, e.key)) return
+    e.preventDefault()
+    height(e.currentTarget, values[e.key])
+    localStorage.setItem('agentsHeight', root.current.style.height)
+  }
+  function adjust(e) {
+    const handle = e.currentTarget
+    handle.setPointerCapture(e.pointerId)
+    handle.onpointermove = (event) =>
+      height(handle, root.current.getBoundingClientRect().bottom - event.clientY)
     handle.onlostpointercapture = () => {
       handle.onpointermove = null
-      localStorage.setItem('agentsHeight', box.style.height)
+      localStorage.setItem('agentsHeight', root.current.style.height)
     }
   }
   return (
@@ -142,7 +175,12 @@ export function Agents({ ui, bar = false }) {
         <>
           <div
             role="separator"
-            aria-label="Agents"
+            aria-label="Resize Agents"
+            tabIndex={0}
+            aria-orientation="horizontal"
+            aria-valuemin={90}
+            onFocus={(e) => height(e.currentTarget)}
+            onKeyDown={resizeKey}
             className="agent-divider"
             onPointerDown={adjust}
           />

@@ -3,6 +3,8 @@
 // Keep every content word (including widths and combining flags), sharing
 // only consecutive color/attribute pairs. Never replay text into the parser.
 const packed = Symbol('scrollback')
+// A tail of identical triples (usually right padding) needs only one content word.
+const repeat = 0x80000000
 
 const lazy = {
   configurable: true,
@@ -11,14 +13,16 @@ const lazy = {
     const words = this[packed]
     const cells = new Uint32Array(words[0])
     for (let i = 1, pos = 0; i < words.length;) {
-      const end = words[i++]
+      const bound = words[i++]
+      const end = bound & ~repeat
       const fg = words[i++]
       const bg = words[i++]
       while (pos < end) {
-        cells[pos++] = words[i++]
+        cells[pos++] = bound & repeat ? words[i] : words[i++]
         cells[pos++] = fg
         cells[pos++] = bg
       }
+      if (bound & repeat) i++
     }
     this._data = cells
     return cells
@@ -44,22 +48,37 @@ function compactRows(term, start, end) {
     if (!row || row[packed] || row.length < 48) continue
     const cells = row._data
     if (!(cells instanceof Uint32Array) || cells.length !== row.length * 3) continue
-    let runs = 1
-    for (let j = 3; j < cells.length; j += 3)
+    let tail = cells.length - 3
+    while (
+      tail > 0 &&
+      cells[tail] === cells[tail - 3] &&
+      cells[tail + 1] === cells[tail - 2] &&
+      cells[tail + 2] === cells[tail - 1]
+    )
+      tail -= 3
+    if (cells.length - tail < 15) tail = cells.length
+    let runs = tail ? 1 : 0
+    for (let j = 3; j < tail; j += 3)
       if (cells[j + 1] !== cells[j - 2] || cells[j + 2] !== cells[j - 1]) runs++
-    const size = 1 + row.length + 3 * runs
+    const size = 1 + tail / 3 + 3 * runs + (tail < cells.length ? 4 : 0)
     if (size * 2 > cells.length) continue
     const words = new Uint32Array(size)
     words[0] = cells.length
-    for (let j = 0, k = 1; j < cells.length;) {
+    for (let j = 0, k = 1; j < tail;) {
       const mark = k++
       const fg = (words[k++] = cells[j + 1])
       const bg = (words[k++] = cells[j + 2])
       do {
         words[k++] = cells[j]
         j += 3
-      } while (j < cells.length && cells[j + 1] === fg && cells[j + 2] === bg)
+      } while (j < tail && cells[j + 1] === fg && cells[j + 2] === bg)
       words[mark] = j
+    }
+    if (tail < cells.length) {
+      words[size - 4] = cells.length | repeat
+      words[size - 3] = cells[tail + 1]
+      words[size - 2] = cells[tail + 2]
+      words[size - 1] = cells[tail]
     }
     row[packed] = words
     Object.defineProperty(row, '_data', lazy)
