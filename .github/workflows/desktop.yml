@@ -14,6 +14,7 @@ on:
       - '.github/workflows/desktop.yml'
       - 'apps/desktop/**'
       - 'shared/**'
+      - 'packaging/desktop/**'
       - 'resources/icons/**'
       - 'crates/**'
       - 'editor/flowmux-editor-web/**'
@@ -294,6 +295,22 @@ jobs:
           if [[ "$RUNNER_OS" = macOS ]]; then export TMPDIR=/tmp; fi
           "${run[@]}" node test/package.cjs
           tar -czf ../../target/desktop-candidate.tar.gz -C ../../target/desktop .
+      - name: Install, launch and remove the Linux desktop package
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: |
+          npm run package:deb
+          sudo apt-get install -y ../../target/desktop/*/flowmux-desktop_*.deb
+          xvfb-run -a node test/package.cjs --installed
+          sudo dpkg --remove flowmux-desktop
+          test ! -e /usr/bin/flowmux-desktop
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: flowmux-desktop-deb-${{ github.sha }}
+          path: target/desktop/*/flowmux-desktop_*.deb
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-candidate-${{ matrix.os }}-${{ github.sha }}

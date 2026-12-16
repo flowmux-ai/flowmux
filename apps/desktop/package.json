@@ -10,7 +10,8 @@
     "test": "npm run build && node --test test/*.test.cjs",
     "test:reconnect": "npm run build && node test/reconnect.cjs",
     "test:ui": "npm run build && node test/run-ui.cjs",
-    "package": "npm run build && node tools/package.mjs"
+    "package": "npm run build && node tools/package.mjs",
+    "package:deb": "bash tools/package-deb.sh"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.1",

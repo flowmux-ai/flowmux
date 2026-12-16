@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Only the installed, root-owned Electron binary can use its namespace sandbox.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile flowmux-desktop /opt/flowmux-desktop/flowmux-desktop flags=(unconfined) {
+    userns,
+}

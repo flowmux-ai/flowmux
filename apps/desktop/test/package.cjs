@@ -11,14 +11,19 @@ const win = process.platform === 'win32'
 const mac = process.platform === 'darwin'
 const ext = win ? '.exe' : ''
 const { version } = require('../package.json')
-const base = path.resolve(
-  process.env.FLOWMUX_PACKAGE_OUT ||
-    path.resolve(process.env.CARGO_TARGET_DIR || '../../target', 'desktop', version),
-  'Flowmux-' + process.platform + '-' + process.arch,
-)
+const installed = process.platform === 'linux' && process.argv.includes('--installed')
+const base = installed
+  ? '/opt/flowmux-desktop'
+  : path.resolve(
+      process.env.FLOWMUX_PACKAGE_OUT ||
+        path.resolve(process.env.CARGO_TARGET_DIR || '../../target', 'desktop', version),
+      'Flowmux-' + process.platform + '-' + process.arch,
+    )
 const folder = mac ? path.join(base, 'Flowmux.app', 'Contents') : base
 const app = path.join(folder, mac ? 'Resources' : 'resources', 'app')
-const exe = path.join(folder, mac ? 'MacOS/Flowmux' : win ? 'Flowmux.exe' : 'flowmux-desktop')
+const exe = installed
+  ? '/usr/bin/flowmux-desktop'
+  : path.join(folder, mac ? 'MacOS/Flowmux' : win ? 'Flowmux.exe' : 'flowmux-desktop')
 const cli = path.join(app, 'bin', 'cli', 'flowmux' + ext)
 async function smoke() {
   assert.equal(require(path.join(app, 'package.json')).version, version)

@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+
+# Older AppArmor releases cannot parse the userns rule.
+if [ "$1" = configure ] && [ -f /etc/apparmor.d/abi/4.0 ] && command -v apparmor_parser >/dev/null 2>&1; then
+    profile=/etc/apparmor.d/flowmux-desktop
+    source=/usr/share/flowmux-desktop/flowmux-desktop.apparmor
+    if [ "$(readlink "$profile" || true)" != "$source" ]; then
+        ln -s "$source" "$profile"
+    fi
+    if [ -d /sys/kernel/security/apparmor ]; then
+        apparmor_parser -r "$profile"
+    fi
+fi
