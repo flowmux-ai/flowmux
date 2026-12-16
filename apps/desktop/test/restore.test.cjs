@@ -134,13 +134,14 @@ async function desktop(t, workingDirectory, env = {}) {
     if (host) await until(() => closed, true)
     await fs.rm(folder, { recursive: true, force: true, maxRetries: 5 })
   })
-  async function restart() {
+  async function restart(importedLayout) {
     const saved = profile(folder, true, {})
     saved.update(state)
     saved.finish({ isDestroyed: () => true })
     const previous = state
     host.close()
     await until(() => closed)
+    if (importedLayout) return launch(importedLayout)
     await launch(profile(folder, true, {}).layoutFile)
     assert.deepEqual(state.spaces, previous.spaces)
     assert.equal(state.current, previous.current)

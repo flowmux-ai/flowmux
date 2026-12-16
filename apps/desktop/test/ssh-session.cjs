@@ -170,8 +170,30 @@ module.exports = async function verifySession(app) {
     const gtkTarget = 'flowmux-' + id.replaceAll('-', '')
     tmux('-S', socket, 'rename-session', '-t', target, gtkTarget)
     target = gtkTarget
-    app.state.ssh[id].gtk_tmux = true
-    await app.restart()
+    const snapshot = path.join(root, 'state.json')
+    const imported = path.join(root, 'imported')
+    const kind = { type: 'ssh_terminal', tmux_session: target, cwd }
+    const config = { target: { host: ssh.host, identity_file, config_file }, cwd, tmux: true }
+    const paneId = app.state.spaces[1].root.id
+    const gtk = {
+      id: workspace,
+      name: 'Remote',
+      location: { type: 'ssh', config },
+      surfaces: [
+        {
+          root_pane: {
+            id: paneId,
+            kind: 'leaf',
+            content: { type: 'tabs', active: id, surfaces: [{ id, kind, title: 'SSH' }] },
+          },
+        },
+      ],
+    }
+    await fs.writeFile(snapshot, JSON.stringify({ schema_version: 5, workspaces: [gtk] }))
+    require('../tools/import-gtk.cjs').migrate(snapshot, imported)
+    await app.restart(path.join(imported, 'layout.json'))
+    assert.equal(app.state.ssh[id].identity_file, identity_file)
+    assert.equal(app.state.ssh[id].config_file, config_file)
     assert.ok(!app.state.pids[id])
     assert.ok(!attached())
     app.send({ op: 'reconnectSsh', id })

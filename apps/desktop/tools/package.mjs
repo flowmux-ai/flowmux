@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Native, unpacked candidate for install testing. No upload, signing service or GTK installer.
+// Native candidate. Distribution identities are opt-in and verified after packaging.
 import { packager } from '@electron/packager'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -11,6 +11,12 @@ const require = createRequire(import.meta.url)
 const info = require('../package.json')
 const win = process.platform === 'win32'
 const mac = process.platform === 'darwin'
+const identity = mac && process.env.FLOWMUX_MAC_SIGN_IDENTITY
+const thumbprint = win && process.env.FLOWMUX_WINDOWS_SIGN_THUMBPRINT
+if (identity && !identity.startsWith('Developer ID Application: '))
+  throw Error('Use the full Developer ID Application identity')
+if (thumbprint && !/^[0-9a-f]{40}$/i.test(thumbprint))
+  throw Error('Invalid Windows certificate thumbprint')
 const ext = win ? '.exe' : ''
 const root = resolve(import.meta.dirname, '../../..')
 const target = resolve(process.env.CARGO_TARGET_DIR || join(root, 'target'))
@@ -33,7 +39,12 @@ try {
   })
   for (const file of tracked.split('\0'))
     if (file && !file.includes('/') && !file.startsWith('build')) copy(file, file)
-  for (const file of ['tools/import-gtk.cjs', 'tools/export-gtk.cjs', 'tools/import-assets.cjs', 'tools/desktop-import.cjs'])
+  for (const file of [
+    'tools/import-gtk.cjs',
+    'tools/export-gtk.cjs',
+    'tools/import-assets.cjs',
+    'tools/desktop-import.cjs',
+  ])
     copy(file, file)
   copy('dist', 'dist')
   for (const file of [
@@ -81,6 +92,13 @@ try {
     appBundleId: 'org.flowmux.desktop.preview',
     executableName: process.platform === 'linux' ? 'flowmux-desktop' : 'Flowmux',
     electronVersion: info.devDependencies.electron,
+    ...(identity && { osxSign: { identity, type: 'distribution' } }),
+    ...(thumbprint && {
+      windowsSign: {
+        automaticallySelectCertificate: false,
+        signWithParams: ['/sha1', thumbprint],
+      },
+    }),
     // Host, CLI and editor workers must be real files, also on Windows.
     asar: false,
     prune: false,
@@ -89,8 +107,33 @@ try {
   if (!folder) throw Error('Use a new target directory for each candidate')
   if (mac) {
     const bundle = join(folder, 'Flowmux.app')
-    execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle])
+    if (!identity) execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle])
     execFileSync('codesign', ['--verify', '--deep', '--strict', bundle])
+    if (identity) {
+      const result = spawnSync('codesign', ['-dv', '--verbose=4', bundle], { encoding: 'utf8' })
+      if (result.status || !result.stderr.split('\n').includes('Authority=' + identity))
+        throw Error('Unexpected macOS signing identity')
+    }
+  }
+  if (thumbprint) {
+    for (const binary of [
+      'Flowmux.exe',
+      'resources/app/bin/flowmux-desktop-host.exe',
+      'resources/app/bin/flowmux-desktop-cookies.exe',
+      'resources/app/bin/cli/flowmux.exe',
+      'resources/app/bin/cli/flowmuxctl.exe',
+    ]) {
+      execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "$ErrorActionPreference='Stop'; $sig=Get-AuthenticodeSignature -LiteralPath $env:FLOWMUX_VERIFY_FILE; if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:FLOWMUX_WINDOWS_SIGN_THUMBPRINT) { exit 1 }",
+        ],
+        { env: { ...process.env, FLOWMUX_VERIFY_FILE: join(folder, binary) } },
+      )
+    }
   }
   console.log('Desktop candidate', folder)
 } finally {

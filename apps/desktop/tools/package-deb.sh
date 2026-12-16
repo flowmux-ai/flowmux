@@ -45,4 +45,13 @@ Description: Flowmux Desktop preview for terminal workspaces and coding agents
  Includes the Electron UI, Rust terminal host, CLI and managed Agent Host.
  Uses a separate profile and can be installed alongside Flowmux GTK.
 CONTROL
+rm -f -- "$deb.asc"
 dpkg-deb --root-owner-group -Zxz -z2 --build "$stage" "$deb"
+if [[ -n ${FLOWMUX_DEB_SIGN_KEY:-} ]]; then
+  [[ $FLOWMUX_DEB_SIGN_KEY =~ ^[[:xdigit:]]{40}$ || $FLOWMUX_DEB_SIGN_KEY =~ ^[[:xdigit:]]{64}$ ]] ||
+    { echo 'Use a full OpenPGP key fingerprint' >&2; exit 1; }
+  gpg --batch --local-user "$FLOWMUX_DEB_SIGN_KEY" --armor --detach-sign --output "$stage/signature" "$deb"
+  gpg --batch --export "$FLOWMUX_DEB_SIGN_KEY" >"$stage/keyring.gpg"
+  gpgv --keyring "$stage/keyring.gpg" "$stage/signature" "$deb"
+  mv "$stage/signature" "$deb.asc"
+fi

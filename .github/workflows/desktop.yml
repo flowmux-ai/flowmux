@@ -300,8 +300,18 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: apps/desktop
         run: |
-          npm run package:deb
-          sudo apt-get install -y ../../target/desktop/*/flowmux-desktop_*.deb
+          # An ephemeral key exercises the signing path without publishing a trust root.
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent; rm -rf -- "$GNUPGHOME"' EXIT
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Flowmux test <ci@example.invalid>' ed25519 sign 0
+          key=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1=="fpr"{print $10; exit}')
+          test -n "$key"
+          FLOWMUX_DEB_SIGN_KEY="$key" npm run package:deb
+          deb=(../../target/desktop/*/flowmux-desktop_*.deb)
+          gpg --batch --export "$key" > "$GNUPGHOME/test.gpg"
+          gpgv --keyring "$GNUPGHOME/test.gpg" "$deb.asc" "$deb"
+          if gpgv --keyring "$GNUPGHOME/test.gpg" "$deb.asc" /dev/null; then exit 1; fi
+          sudo apt-get install -y "$deb"
           xvfb-run -a node test/package.cjs --installed
           sudo dpkg --remove flowmux-desktop
           test ! -e /usr/bin/flowmux-desktop
