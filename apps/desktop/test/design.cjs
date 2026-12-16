@@ -8,6 +8,14 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   const active = () => js("document.querySelector('.tab.is-active').dataset.surface")
   const initial = await active()
   await send({ op: 'rename', id: initial, title: 'flowmux' })
+  // The first shell prompt can arrive after the layout is visible. Track
+  // renderer acknowledgements from before creating the terminal tabs.
+  const { ipcMain } = require('electron')
+  const output = new Map()
+  const received = (_event, m) => {
+    if (m.op === 'ack') output.set(m.id, performance.now())
+  }
+  if (process.platform !== 'win32') ipcMain.on('desktop:command', received)
   const signals = []
   const created = []
   const tabs = []
@@ -45,7 +53,6 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   if (process.platform === 'win32') {
     // Each new ConPTY can publish its initial title late and retire a
     // synthetic presence. Wait for output acknowledged by the renderer.
-    const { ipcMain } = require('electron')
     const pending = new Set(signals.filter((_, i) => i !== 1))
     const ready = (_event, m) => {
       if (m.op === 'titleSignal' && m.title === 'flowmux-design-ready') pending.delete(m.id)
@@ -64,7 +71,14 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
     await send({ op: 'activate', id: signals[4] })
     await count('.tab', 1)
   } else {
-    await delay(800)
+    // Let the debounced OSC title (150 ms) settle before installing
+    // simulated agent presence. The second signal is a chat with no PTY.
+    const shells = signals.filter((_, i) => i !== 1)
+    const settled = () =>
+      shells.every((id) => output.has(id) && performance.now() - output.get(id) >= 350)
+    for (let i = 0; !settled() && i < 200; i++) await delay(50)
+    ipcMain.off('desktop:command', received)
+    assert.ok(settled(), 'Unix shell startup output acknowledgement')
     await send({ op: 'titleSignal', id: signals[4], title: 'flowmux-design-ready' })
     // An OSC title names the tab, as GTK's TerminalTitleChanged does.
     await send({ op: 'activate', id: signals[4] })
