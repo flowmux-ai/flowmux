@@ -47,7 +47,7 @@ async function smoke() {
   for (const file of ['test', 'node_modules', '.git'])
     assert.ok(!fs.existsSync(path.join(app, file)))
   const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fm-candidate-')))
-  const profile = path.join(cwd, 'profile')
+  const initial = path.join(cwd, 'profile')
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([k]) =>
@@ -59,7 +59,7 @@ async function smoke() {
   Object.assign(env, {
     HOME: cwd,
     USERPROFILE: cwd,
-    FLOWMUX_DESKTOP_PROFILE: profile,
+    FLOWMUX_DESKTOP_PROFILE: initial,
     FLOWMUX_DESKTOP_CWD: cwd,
     XDG_CONFIG_HOME: cwd,
     XDG_DATA_HOME: cwd,
@@ -97,8 +97,19 @@ async function smoke() {
   })
   assert.match(check.stdout, /"workspaces":1/)
   assert.equal(fs.readFileSync(snapshot, 'utf8'), data)
-  assert.ok(!fs.existsSync(destination) && !fs.existsSync(profile))
+  assert.ok(!fs.existsSync(destination) && !fs.existsSync(initial))
   console.log('Packaged GTK import verified without publishing a profile')
+  const profile = await require(path.join(app, 'tools/desktop-import.cjs')).pickProfile(
+    { getPath: () => initial },
+    {
+      showOpenDialog: async () => ({ filePaths: [snapshot] }),
+      showMessageBox: async () => ({ response: 1 }),
+    },
+    { isDestroyed: () => false },
+    true,
+  )
+  assert.equal(path.dirname(profile), path.join(initial, 'gtk-profiles'))
+  env.FLOWMUX_DESKTOP_PROFILE = profile
   const child = spawn(exe, [], { cwd, env, stdio: 'inherit' })
   let launchError
   child.once('error', (error) => {
@@ -135,6 +146,10 @@ async function smoke() {
     pane = await wait(
       async () => (await run('tree').catch(() => null))?.tree?.workspaces[0]?.panes[0]?.id,
     )
+    assert.equal(pane, paneRoot.id)
+    assert.equal(fs.readFileSync(snapshot, 'utf8'), data)
+    assert.ok(!fs.existsSync(path.join(initial, 'desktop-host.json')))
+    console.log('Packaged desktop opened the imported GTK pane in a separate profile')
     async function enter(line) {
       await run('send-keys', pane, line)
       await run('send-key', 'Enter', '--pane', pane)

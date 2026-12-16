@@ -810,6 +810,27 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('desktop:service', async (e, q) => {
     if (!trusted(e)) throw Error('Unknown frame')
+    if (q.op === 'importGtk' || q.op === 'openGtkProfile') {
+      const target = await require('./tools/desktop-import.cjs').pickProfile(
+        app,
+        dialog,
+        BrowserWindow.fromWebContents(e.sender),
+        q.op === 'importGtk',
+      )
+      if (!target) return
+      const child = require('node:child_process').spawn(
+        process.execPath,
+        app.isPackaged ? [] : [app.getAppPath()],
+        {
+          env: { ...process.env, FLOWMUX_DESKTOP_PROFILE: target },
+          detached: true,
+          stdio: 'ignore',
+        },
+      )
+      await require('node:events').once(child, 'spawn')
+      child.unref()
+      return
+    }
     if (q.op === 'sessionView') return settings.flowView(q.workspace, q.view)
     if (q.op === 'sessionFlow') {
       // A short-lived provider can exit between the presence and layout events.

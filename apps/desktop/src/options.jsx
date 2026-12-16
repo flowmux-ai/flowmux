@@ -569,6 +569,18 @@ export function Options({ options: draft, close, release }) {
   const [section, setSection] = useState('General')
   const [error, fail] = useState('')
   const [about, setAbout] = useState(false)
+  const [importing, setImporting] = useState(false)
+  async function gtkProfile(op) {
+    setImporting(true)
+    fail('')
+    try {
+      await window.flowmux.service({ op })
+    } catch (e) {
+      fail(e.message)
+    } finally {
+      setImporting(false)
+    }
+  }
   const save = (options) => window.flowmux.service({ op: 'options', options })
   const pending = React.useRef(null)
   function field(k, v) {
@@ -726,6 +738,15 @@ export function Options({ options: draft, close, release }) {
               />
             </label>
             {flag('Restore terminal scrollback', 'restore_terminal_scrollback')}
+            <h4>GTK migration</h4>
+            <div className="row" style={{ flexWrap: 'wrap' }}>
+              <button disabled={importing} onClick={() => gtkProfile('importGtk')}>
+                Import GTK snapshot…
+              </button>
+              <button disabled={importing} onClick={() => gtkProfile('openGtkProfile')}>
+                Open imported profile…
+              </button>
+            </div>
             <h4>Terminal</h4>
             {number('Terminal scrollback lines', 'scrollback_lines', 5000, 1000, 1000000)}
             {number(

@@ -389,7 +389,10 @@ function buildProfile(stateFile, destination, agentDir) {
   }
 }
 module.exports = { migrate }
-if (require.main === module) {
+if (require.main === module && !require('node:worker_threads').isMainThread) {
+  const { workerData, parentPort } = require('node:worker_threads')
+  parentPort.postMessage(migrate(workerData.file, workerData.ready, workerData.agents))
+} else if (require.main === module) {
   const args = process.argv.slice(2)
   const checkOnly = args[0] === '--check'
   if (checkOnly) args.shift()

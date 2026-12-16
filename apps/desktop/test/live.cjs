@@ -149,6 +149,50 @@ module.exports = async (win, paths, post, state, connection) => {
   }
   if (process.env.FLOWMUX_TEST_IMPORT) {
     const reopen = process.env.FLOWMUX_TEST_IMPORT === 'reopen'
+    if (!reopen) {
+      const { dialog, app } = require('electron')
+      const fs = require('node:fs')
+      const path = require('node:path')
+      const root = path.join(app.getPath('userData'), 'gtk-profiles')
+      const source = path.join(process.env.FLOWMUX_DESKTOP_CWD, 'state.json')
+      const original = { showOpenDialog: dialog.showOpenDialog, showMessageBox: dialog.showMessageBox }
+      let target
+      const prompts = []
+      const answers = [0, 1, 0, 0]
+      dialog.showOpenDialog = async (_win, config) => ({
+        filePaths: [config.properties.includes('openFile') ? source : target],
+      })
+      dialog.showMessageBox = async (_win, config) => {
+        prompts.push(config)
+        return { response: answers.shift() }
+      }
+      try {
+        await click('Options')
+        await count('.opt-fields', 1)
+        const choose = async (label) => {
+          const button = `[...document.querySelectorAll('.opt-fields button')].find(b=>b.textContent.startsWith('${label}'))`
+          await js(button + '.click()')
+          await wait('!' + button + '.disabled')
+          assert.equal(await js("document.querySelector('.options .warning')?.innerText || ''"), '')
+        }
+        await choose('Import GTK')
+        assert.deepEqual(fs.readdirSync(root), [])
+        assert.match(prompts[0].detail, /Images: 1 · Recovered documents: 1/)
+        await choose('Import GTK')
+        assert.equal(fs.readdirSync(root).length, 1)
+        target = path.join(root, fs.readdirSync(root)[0])
+        assert.match(fs.readFileSync(path.join(target, 'chat-history.json'), 'utf8'), /GTK response/)
+        await choose('Open imported')
+        assert.equal(prompts.length, 4)
+        assert.ok(prompts.every((p) => p.defaultId === 0 && p.cancelId === 0))
+        assert.equal(prompts[3].detail, prompts[2].detail)
+        console.log('GTK picker cancellation, creation and explicit profile selection passed')
+      } finally {
+        Object.assign(dialog, original)
+      }
+      await js("document.querySelector('.options>.opt-header>button').click()")
+      await count('.options', 0)
+    }
     const doc = "document.querySelector('iframe.editor')?.contentDocument"
     async function restoreEditor() {
       await wait(doc + ".querySelector('#recovery-dialog')?.open")
