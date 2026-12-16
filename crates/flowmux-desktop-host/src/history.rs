@@ -86,7 +86,10 @@ pub fn run(lineage: bool) -> Result<()> {
             s.resume_command()?;
             if request["action"] == "chat" {
                 ensure!(
-                    matches!(agent, SessionAgent::Codex | SessionAgent::Claude),
+                    matches!(
+                        agent,
+                        SessionAgent::Codex | SessionAgent::Claude | SessionAgent::Gemini
+                    ),
                     "Unsupported chat provider"
                 );
                 let (messages, _) = s.messages(2 * 1024 * 1024)?;

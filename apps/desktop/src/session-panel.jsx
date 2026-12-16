@@ -42,7 +42,7 @@ function describe(rows) {
       colors.set(s.cwd, FLOWMUX_PROJECT_COLORS[colors.size % FLOWMUX_PROJECT_COLORS.length])
     const tooltip = [
       providers[providerKey(s.provider)] + ' · ' + s.title,
-      s.saved ? 'Chat' : s.summary,
+      s.terminal ? 'Terminal' : s.saved ? 'Chat' : s.summary,
       s.cwd,
       s.sessionId,
     ].join('\n')
@@ -109,7 +109,7 @@ function SessionList({ rows, current, select, hosted }) {
             <strong>{s.title}</strong>
             <small>
               <span>{s.folder}</span>
-              {s.saved && <span>Chat</span>}
+              {s.saved && <span>{s.terminal ? 'Terminal' : 'Chat'}</span>}
               <time>{s.stamp}</time>
             </small>
           </span>
@@ -188,6 +188,7 @@ export function SessionPanel({ ui, tab, hosted }) {
     }
   }, [current, tab.id])
   const ready = current && preview?.row === current && !busy
+  const resumeChat = current?.saved && !current.terminal
   async function open(action) {
     if (!ready) return
     setBusy(true)
@@ -214,7 +215,7 @@ export function SessionPanel({ ui, tab, hosted }) {
       : provider
         ? providers[provider] + ' · ' + total + ' sessions · all projects'
         : total
-          ? total + ' saved chats · all projects'
+          ? total + ' saved sessions · all projects'
           : 'Select an agent above or focus a local agent tab to browse sessions.'
   function resize(el, y) {
     const rect = el.parentElement.getBoundingClientRect()
@@ -301,9 +302,9 @@ export function SessionPanel({ ui, tab, hosted }) {
         <button
           className="session-resume grow"
           disabled={!ready}
-          onClick={() => open(current.saved ? 'chat' : 'terminal')}
+          onClick={() => open(resumeChat ? 'chat' : 'terminal')}
         >
-          {current?.saved ? 'Resume chat' : 'Resume in new tab'}
+          {resumeChat ? 'Resume chat' : 'Resume in new tab'}
         </button>
         {!current?.saved && (
           <label title="Skip agent approval prompts for this launch">
@@ -320,7 +321,7 @@ export function SessionPanel({ ui, tab, hosted }) {
       {!current?.saved && (
         <button
           className="session-chat"
-          disabled={!ready || !['codex', 'claude'].includes(current?.provider)}
+          disabled={!ready || !['codex', 'claude', 'gemini'].includes(current?.provider)}
           onClick={() => open('chat')}
         >
           Open as Chat

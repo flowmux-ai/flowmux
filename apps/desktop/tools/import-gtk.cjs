@@ -244,7 +244,13 @@ function buildProfile(stateFile, destination, agentDir) {
   function remember(provider, sessionId, cwd, surface, updated) {
     if (!validSession(provider, sessionId)) throw Error('Invalid native session ID')
     if (sessions[sessionId]) throw Error('Ambiguous GTK session ' + sessionId)
-    sessions[sessionId] = { provider, sessionId, cwd, surface, updated }
+    sessions[sessionId] = {
+      provider,
+      sessionId,
+      cwd,
+      updated,
+      ...(surface ? { surface } : { terminal: true }),
+    }
   }
   function visit(p, cwd, dest) {
     if (p.kind === 'split') {

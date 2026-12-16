@@ -240,6 +240,36 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
   await resumed(child)
   await count('.pane', 2)
   await capture('sessions-split')
+  await click('Session Flow')
+  const gemini = path.join(root, '.gemini', 'tmp', 'project')
+  const sessionId = '10000000-1234-4321-a432-234567891234'
+  fs.mkdirSync(path.join(gemini, 'chats'), { recursive: true })
+  fs.writeFileSync(path.join(gemini, '.project_root'), project + '\n')
+  fs.writeFileSync(
+    path.join(gemini, 'chats', 'session-2026-10-02T01-38-10000000.jsonl'),
+    [
+      { sessionId, startTime: '2026-10-02T01:38:53.141Z', kind: 'main' },
+      { id: 'q', type: 'user', content: [{ text: 'Gemini 질문' }] },
+      { id: 'a', type: 'gemini', content: 'Gemini 답변', thoughts: [{ subject: 'private' }] },
+    ]
+      .map((r) => JSON.stringify(r))
+      .join('\n') + '\n',
+  )
+  await click('Agent sessions')
+  await click('Gemini sessions')
+  await wait(`!!document.querySelector('[data-session-id="${sessionId}"]')`)
+  await js(`document.querySelector('[data-session-id="${sessionId}"]').click()`)
+  await wait("!!document.querySelector('.session-chat:not(:disabled)')")
+  await js("document.querySelector('.session-chat').click()")
+  await wait(
+    "[...document.querySelectorAll('.transcript')].some(t=>t.innerText.includes('Gemini 답변'))",
+  )
+  assert.equal(stored('sessions')[sessionId].cwd, project)
+  assert.deepEqual(
+    stored('chat-history')[sessionId].map((m) => m.body),
+    ['Gemini 질문', 'Gemini 답변'],
+  )
+  console.log('Gemini native history opened as a chat without private thoughts')
   console.log(
     'Session Flow and Agent sessions both resumed the selected ID in the original project with a fixture CLI',
   )

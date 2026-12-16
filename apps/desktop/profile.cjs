@@ -315,7 +315,7 @@ function profile(dir, test, screen) {
       const history = load('chat-history')
       return Object.values(this.sessions)
         .filter((s) => !provider || s.provider === provider)
-        .map(({ provider, sessionId, cwd, updated, title, surface }) => {
+        .map(({ provider, sessionId, cwd, updated, title, surface, terminal }) => {
           const first = history[sessionId]?.find((m) => m.own)?.body
           return {
             provider,
@@ -323,6 +323,7 @@ function profile(dir, test, screen) {
             cwd,
             updated,
             surface,
+            terminal,
             saved: true,
             title: title || first?.trim().split('\n')[0].slice(0, 120) || sessionId,
           }

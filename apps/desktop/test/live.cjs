@@ -207,6 +207,15 @@ module.exports = async (win, paths, post, state, connection) => {
       }
       await js("document.querySelector('.options>.opt-header>button').click()")
       await count('.options', 0)
+      await click('Agent sessions')
+      await click('Claude sessions')
+      await wait("document.querySelector('[data-session-id]')?.innerText.includes('Terminal')")
+      await js("document.querySelector('[data-session-id]').click()")
+      await wait(
+        "document.querySelector('.session-resume:not(:disabled)')?.innerText==='Resume in new tab'",
+      )
+      await count('.session-chat', 0)
+      await click('Close Agent sessions')
     }
     const doc = "document.querySelector('iframe.editor')?.contentDocument"
     async function restoreEditor() {

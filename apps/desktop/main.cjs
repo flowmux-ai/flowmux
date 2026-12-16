@@ -965,7 +965,7 @@ app.whenReady().then(async () => {
     if (q.op === 'checkBrowserClose' && tab.kind.type === 'browser')
       return pages.checkClose(q.id, q.confirmed)
     if (q.op === 'sessions')
-      return Object.values(settings.sessions).filter((s) => s.cwd === paths.get(q.id))
+      return Object.values(settings.sessions).filter((s) => !s.terminal && s.cwd === paths.get(q.id))
     if (q.op === 'browser' && tab.kind.type === 'browser') {
       if (q.action === 'bounds' && tab.kind.initial_url?.startsWith('flowmux-ssh-preview://')) {
         const w = latest.spaces.find((w) => w.ssh && contains(w.root, q.id))
