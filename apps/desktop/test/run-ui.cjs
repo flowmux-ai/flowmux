@@ -40,13 +40,14 @@ if (process.env.FLOWMUX_TEST_SESSIONS) {
   process.env.XDG_DATA_HOME = path.join(profile, 'data')
   // Exercise the real PTY launch without any provider installation or credentials.
   const win = process.platform === 'win32'
+  // Publish only after the redirect closes. The UI waits for the file to exist.
   const bin = path.join(profile, 'fixture-bin')
   fs.mkdirSync(bin)
   fs.writeFileSync(
     path.join(bin, win ? 'codex.cmd' : 'codex'),
     win
-      ? '@echo off\r\n>resume-args.txt echo %*\r\n'
-      : '#!/bin/sh\nprintf "%s\\n" "$*" > resume-args.txt\nread -r done\n',
+      ? '@echo off\r\n>resume-args.tmp echo %*\r\nren resume-args.tmp resume-args.txt\r\n'
+      : '#!/bin/sh\nprintf "%s\\n" "$*" > resume-args.tmp && mv resume-args.tmp resume-args.txt\nread -r done\n',
     { mode: 0o755 },
   )
   const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH'

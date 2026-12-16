@@ -33,8 +33,13 @@ module.exports = async (win, paths, post, state, connection) => {
   }
   const click = async (title) => {
     const q = 'document.querySelector(\'button[aria-label="' + title + '"]\')'
-    await wait(q + '!=null')
-    await js(q + '.click()')
+    // A render between separate lookup and click calls can replace the control.
+    await wait(`(() => {
+      const button = ${q}
+      if (!button) return false
+      button.click()
+      return true
+    })()`)
   }
   const count = (selector, n) =>
     wait('document.querySelectorAll(' + JSON.stringify(selector) + ').length===' + n)
