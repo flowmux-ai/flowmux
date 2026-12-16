@@ -151,6 +151,11 @@ pub fn unit_name(gui_pid: u32, surface: SurfaceId) -> String {
     format!("flowmux-{gui_pid}-{surface}.scope")
 }
 
+fn unsupported_scope_oom_policy(name: &str, detail: &str) -> bool {
+    name == "org.freedesktop.DBus.Error.PropertyReadOnly"
+        && detail.starts_with("Cannot set property OOMPolicy,")
+}
+
 pub async fn start_scope(
     iso: &ScopeIsolation,
     unit: &str,
@@ -184,10 +189,24 @@ pub async fn start_scope(
         props.push(("MemorySwapMax", Variant::from(0u64)));
     }
     let aux: Vec<(&str, Vec<(&str, Variant<'_>)>)> = vec![];
-    let _: OwnedObjectPath = manager
-        .call("StartTransientUnit", &(unit, "fail", props, aux))
-        .await
-        .map_err(|e| format!("StartTransientUnit: {e}"))?;
+    let result: zbus::Result<OwnedObjectPath> = manager
+        .call("StartTransientUnit", &(unit, "fail", &props, &aux))
+        .await;
+    match result {
+        // Ubuntu 22.04's user manager rejects OOMPolicy on scopes before
+        // creating a job. Keep all limits and verify attachment as usual.
+        Err(zbus::Error::MethodError(name, Some(detail), _))
+            if unsupported_scope_oom_policy(name.as_str(), &detail) =>
+        {
+            props.retain(|(key, _)| *key != "OOMPolicy");
+            let _: OwnedObjectPath = manager
+                .call("StartTransientUnit", &(unit, "fail", props, aux))
+                .await
+                .map_err(|e| format!("StartTransientUnit: {e}"))?;
+        }
+        Err(e) => return Err(format!("StartTransientUnit: {e}")),
+        Ok(_) => {}
+    }
     // A job receipt is not attachment: keep the child parked until its cgroup moved.
     let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
     loop {
@@ -317,6 +336,21 @@ pub fn cgroup_oom_kills(dir: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_explicit_unsupported_scope_oom_policy_permits_retry() {
+        let name = "org.freedesktop.DBus.Error.PropertyReadOnly";
+        let detail = "Cannot set property OOMPolicy, or unknown property.";
+        assert!(unsupported_scope_oom_policy(name, detail));
+        assert!(!unsupported_scope_oom_policy(
+            name,
+            &detail.replace("OOMPolicy", "MemoryMax")
+        ));
+        assert!(!unsupported_scope_oom_policy(
+            "org.freedesktop.DBus.Error.AccessDenied",
+            detail
+        ));
+    }
 
     #[test]
     fn unified_mount_takes_precedence_and_no_v2_stays_unavailable() {
