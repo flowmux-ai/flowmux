@@ -65,6 +65,7 @@ async function smoke() {
       ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
       : '/bin/bash',
   })
+  if (!win) await checkUnixCli(cwd, { ...env, FLOWMUX_RUNTIME_DIR: cwd })
   const { randomUUID } = require('node:crypto')
   const snapshot = path.join(cwd, 'state.json')
   const destination = path.join(cwd, 'imported')
@@ -163,6 +164,49 @@ async function smoke() {
     if (child.exitCode === 0) fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
   }
 }
+async function checkUnixCli(cwd, env) {
+  const run = async (...args) => (await exec(cli, args, { env, cwd, timeout: 10000 })).stdout
+  const commands = fs
+    .readFileSync(path.join(__dirname, '../cli-comparison.csv'), 'utf8')
+    .trim()
+    .split('\n')
+    .slice(1)
+    .map((row) => row.split(',')[0])
+  assert.ok(commands.includes('agent run') && commands.includes('hooks setup'))
+  for (const command of commands)
+    await run(...(command === '(root)' ? [] : command.split(' ')), '--help')
+  console.log('Packaged CLI recognized', commands.length, 'GTK help paths')
+
+  // Start the packaged daemon directly. Do not register a systemd or launchd service.
+  const daemon = path.join(path.dirname(cli), 'flowmux-daemon')
+  fs.accessSync(daemon, fs.constants.X_OK)
+  const host = spawn(daemon, ['--agent-host'], { cwd, env, stdio: 'inherit' })
+  const exited = require('node:events').once(host, 'exit')
+  try {
+    const socket = () =>
+      fs.readdirSync(cwd).find((name) => /^flowmux-agent-host\.v\d+\.sock$/.test(name))
+    for (let i = 0; !socket() && i < 100 && host.exitCode === null; i++) await delay(50)
+    assert.ok(socket(), 'private Agent Host did not start')
+    const { agent } = JSON.parse(
+      await run('--json', 'agent', 'run', '--background', '--', '/bin/cat'),
+    )
+    assert.equal(agent.state, 'running')
+    const agents = JSON.parse(await run('--json', 'agent', 'ls'))
+    assert.deepEqual(
+      agents.map((row) => row.instance),
+      [agent.instance],
+    )
+    await run('agent', 'terminate', agent.instance)
+    await run('agent', 'stop-host', '--host-socket', path.join(cwd, socket()))
+    for (let i = 0; host.exitCode === null && i < 100; i++) await delay(50)
+    assert.equal(host.exitCode, 0)
+    console.log('Packaged Agent Host launched, listed and retired a private PTY')
+  } finally {
+    if (host.exitCode === null) host.kill()
+    await exited
+  }
+}
+
 smoke().catch((error) => {
   console.error(error)
   process.exitCode = 1
