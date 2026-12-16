@@ -326,13 +326,14 @@ function buildProfile(stateFile, destination, agentDir) {
       }
       if (kind.type === 'ssh_terminal') {
         if (!dest) throw Error('Missing SSH destination')
-        const gtk = kind.tmux_session != null
-        if (gtk && kind.tmux_session !== 'flowmux-' + id.replaceAll('-', ''))
+        const tmux = kind.tmux_session != null
+        const gtk = kind.tmux_session === 'flowmux-' + id.replaceAll('-', '')
+        if (tmux && !gtk && kind.tmux_session !== 'flowmux-' + id)
           throw Error('Unexpected GTK tmux session for ' + id)
         ssh[id] = {
           ...dest,
           cwd: kind.cwd ?? dest.cwd,
-          tmux: gtk,
+          tmux,
           ...(gtk && { gtk_tmux: true }),
         }
         tab.kind = { type: 'terminal', cwd }
@@ -477,7 +478,7 @@ function buildProfile(stateFile, destination, agentDir) {
     warnings,
   }
 }
-module.exports = { migrate }
+module.exports = { migrate, providerKey, validSession, localPath }
 if (require.main === module && !require('node:worker_threads').isMainThread) {
   const { workerData, parentPort } = require('node:worker_threads')
   parentPort.postMessage(migrate(workerData.file, workerData.ready, workerData.agents))
