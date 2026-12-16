@@ -774,6 +774,8 @@ module.exports = async (win, paths, post, state, connection) => {
   await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
   await count('dialog', 0)
   await require('./windows.cjs')(win, paths, post, capture, true)
+  // A display notification must not shrink the hidden 1280 × 820 reference scene.
+  if (!win.isVisible()) require('electron').screen.emit('display-metrics-changed')
   await require('./design.cjs')({ js, post, click, count, capture, wait, context })
   // Hold the previous context so a garbage collection cannot mask a leak.
   const accelerated = await js(`(() => {

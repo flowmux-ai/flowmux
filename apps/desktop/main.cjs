@@ -207,12 +207,15 @@ app.whenReady().then(async () => {
         window.setBounds(after)
     }
   }
-  screen.on('display-removed', recoverWindows)
-  screen.on('display-metrics-changed', recoverWindows)
-  win.once('closed', () => {
-    screen.off('display-removed', recoverWindows)
-    screen.off('display-metrics-changed', recoverWindows)
-  })
+  // Hidden test and measurement windows have a fixed viewport, even on smaller displays.
+  if (showWindows) {
+    screen.on('display-removed', recoverWindows)
+    screen.on('display-metrics-changed', recoverWindows)
+    win.once('closed', () => {
+      screen.off('display-removed', recoverWindows)
+      screen.off('display-metrics-changed', recoverWindows)
+    })
+  }
   let sleeping = false
   function resume() {
     if (win.isDestroyed()) return
