@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One adaptive office map backed by the existing live-agent model.
 
+#[path = "../../../../shared/agent_office/character.rs"]
 mod character;
+#[path = "../../../../shared/agent_office/layout.rs"]
 mod layout;
 #[cfg(test)]
 mod preview;
+#[path = "../../../../shared/agent_office/props/mod.rs"]
 mod props;
+#[path = "../../../../shared/agent_office/scene.rs"]
 mod scene;
+#[path = "../../../../shared/agent_office/sprite.rs"]
 mod sprite;
 #[cfg(test)]
 pub(crate) mod stress;
+#[path = "../../../../shared/agent_office/theme.rs"]
 mod theme;
 
 use crate::bridge::{Bridge, GtkCommand};
 use flowmux_core::{AgentBarItem, AgentBarModel, AgentStatus, PaneId, SurfaceId, WorkspaceId};
 use gtk::prelude::*;
+use gtk::{cairo, glib};
 use layout::{Activity, Plan, Rect};
 use std::{
     cell::{Cell, RefCell},
@@ -119,7 +126,7 @@ struct Room {
     event_wait: f64,
 }
 
-include!("agent_office/events.rs");
+include!("../../../../shared/agent_office/events.rs");
 
 #[derive(Default)]
 struct World {
@@ -961,6 +968,35 @@ fn resident(item: &AgentBarItem, slot: usize, plan: Rc<Plan>, bridge: &Bridge) -
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
+
+    #[gtk::test]
+    async fn failed_sprite_resampling_keeps_mapped_drawing_alive() {
+        use cairo::{Format, ImageSurface};
+        use std::time::Duration;
+        let window = gtk::Window::new();
+        let drawing = gtk::DrawingArea::new();
+        let frames = Rc::new(Cell::new(0));
+        let drawn = frames.clone();
+        let source = ImageSurface::create(Format::ARgb32, 17_000, 2).unwrap();
+        source.set_device_scale(2.0, 2.0);
+        drawing.set_draw_func(move |_, cr, _, _| {
+            sprite::paint_scaled(cr, &source, 0.0, 0.0, 2.1, 1.0);
+            cr.status().unwrap();
+            drawn.set(drawn.get() + 1);
+        });
+        window.set_child(Some(&drawing));
+        window.present();
+        gtk::glib::future_with_timeout(Duration::from_secs(5), async {
+            while frames.get() < 3 {
+                drawing.queue_draw();
+                gtk::glib::timeout_future(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(drawing.is_mapped());
+        window.destroy();
+    }
 
     #[gtk::test]
     fn office_status_matches_the_other_agent_displays() {

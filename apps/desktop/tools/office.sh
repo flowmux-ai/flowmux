@@ -7,7 +7,7 @@ deps="${CARGO_TARGET_DIR:-target}/debug/deps"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/ui" apps/desktop/office
-ln -s "$PWD/crates/flowmux/src/ui/agent_office" "$work/ui/agent_office"
+ln -s "$PWD/shared/agent_office" "$work/ui/agent_office"
 cp apps/desktop/tools/office.rs "$work/main.rs"
 library() {
   find "$deps" -name "lib$1-*.rlib" -printf '%T@ %p\n' | sort -rn | sed -n '1s/^[^ ]* //p'

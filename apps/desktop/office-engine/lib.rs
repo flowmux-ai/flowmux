@@ -3,7 +3,6 @@
 //! and drawing code as GTK. Only the host API and canvas backend differ.
 #![allow(dead_code, unused_imports)]
 extern crate self as flowmux_core;
-extern crate self as gtk;
 
 mod cairo;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +28,7 @@ mod glib {
         (4294967296. * unsafe { random() }) as u32
     }
 }
-#[path = "../../../crates/flowmux/src/ui"]
+#[path = "../../../shared"]
 mod ui {
     mod agent_office {
         use crate::{cairo, glib, AgentStatus};
@@ -64,7 +63,7 @@ mod ui {
             time: (u32, u32),
             _cache: sprite::CacheLease,
         }
-        include!("../../../crates/flowmux/src/ui/agent_office/events.rs");
+        include!("../../../shared/agent_office/events.rs");
 
         #[link(wasm_import_module = "office")]
         extern "C" {

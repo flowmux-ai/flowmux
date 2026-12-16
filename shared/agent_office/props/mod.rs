@@ -9,12 +9,12 @@ mod decor;
 mod feature;
 mod small;
 
+use super::cairo::{self, Context, ImageSurface};
 use super::{
     layout::{Item, Kind, FRONT, SIDE, WALL},
     sprite::{self, dark, light, mix, Canvas},
     theme::{self, DeskStyle, Floor, Theme, View, Wall},
 };
-use gtk::cairo::{Context, ImageSurface};
 
 pub(super) const METAL: u32 = 0x8b93a6;
 pub(super) const PAPER: u32 = 0xf7f2e6;
@@ -647,10 +647,10 @@ fn whiteboard(c: &mut Canvas, p: &Pal, v: usize) {
 const TILE: i32 = 192;
 
 fn tile(cr: &Context, surface: &ImageSurface, x: f64, y: f64, w: f64, h: f64) {
-    let pattern = gtk::cairo::SurfacePattern::create(surface);
-    pattern.set_extend(gtk::cairo::Extend::Repeat);
-    pattern.set_filter(gtk::cairo::Filter::Nearest);
-    pattern.set_matrix(gtk::cairo::Matrix::new(1.0, 0.0, 0.0, 1.0, -x, -y));
+    let pattern = cairo::SurfacePattern::create(surface);
+    pattern.set_extend(cairo::Extend::Repeat);
+    pattern.set_filter(cairo::Filter::Nearest);
+    pattern.set_matrix(cairo::Matrix::new(1.0, 0.0, 0.0, 1.0, -x, -y));
     let _ = cr.set_source(&pattern);
     cr.rectangle(x, y, w, h);
     let _ = cr.fill();

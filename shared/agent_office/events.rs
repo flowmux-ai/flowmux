@@ -67,7 +67,7 @@ impl World {
                 if room.event_wait > 0.0 {
                     continue;
                 }
-                room.event_wait = gtk::glib::random_double_range(120.0, 240.0);
+                room.event_wait = glib::random_double_range(120.0, 240.0);
             }
             let plan = room.plan.clone();
             let Some(event) = room.event.as_mut() else {
@@ -90,11 +90,11 @@ impl World {
                 if busy || resting.is_empty() {
                     continue;
                 }
-                resting.sort_by_cached_key(|_| gtk::glib::random_int());
+                resting.sort_by_cached_key(|_| glib::random_int());
                 resting.truncate(
-                    gtk::glib::random_int_range(1, resting.len().min(3) as i32 + 1) as usize,
+                    glib::random_int_range(1, resting.len().min(3) as i32 + 1) as usize,
                 );
-                let standup = resting.len() >= 2 && gtk::glib::random_int_range(0, 2) == 0;
+                let standup = resting.len() >= 2 && glib::random_int_range(0, 2) == 0;
                 let mut event = Event {
                     age: 0.0,
                     courier: None,
@@ -131,11 +131,11 @@ impl World {
                 };
                 let mut arrive_at = 0.0;
                 for (surface, errand) in resting.into_iter().zip(spots) {
-                    arrive_at += gtk::glib::random_double_range(1.0, 5.0);
+                    arrive_at += glib::random_double_range(1.0, 5.0);
                     event.visits.push(EventVisit {
                         surface,
                         arrive_at,
-                        leave_at: arrive_at + gtk::glib::random_double_range(14.0, 24.0),
+                        leave_at: arrive_at + glib::random_double_range(14.0, 24.0),
                         errand,
                     });
                 }

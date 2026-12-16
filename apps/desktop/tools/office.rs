@@ -12,6 +12,7 @@ mod ui {
         mod theme;
         use flowmux_core::AgentStatus::*;
         use gtk::cairo::{Context, Format, ImageSurface};
+        use gtk::{cairo, glib};
         use props::Daylight;
         use std::{fs::File, rc::Rc};
         const SCALE: i32 = 2;

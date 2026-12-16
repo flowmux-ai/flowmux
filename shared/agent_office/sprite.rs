@@ -5,7 +5,7 @@
 //! shadows toward violet and highlights toward warm cream instead of mixing
 //! with grey, and outlines take a darkened tone of the shape they surround.
 
-use gtk::cairo::{Context, Filter, Format, ImageSurface};
+use super::cairo::{self, Context, Filter, Format, ImageSurface};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -353,24 +353,24 @@ fn whole(scale: f64) -> bool {
 }
 
 // Bound transient resampling buffers too, before Cairo commits their pixel storage.
-fn resample_surface(width: i32, height: i32) -> Result<ImageSurface, gtk::cairo::Error> {
+fn resample_surface(width: i32, height: i32) -> Result<ImageSurface, cairo::Error> {
     if width <= 0 || height <= 0 {
-        return Err(gtk::cairo::Error::InvalidSize);
+        return Err(cairo::Error::InvalidSize);
     }
     let stride = Format::ARgb32.stride_for_width(width as u32)? as usize;
     if stride.saturating_mul(height as usize) > CACHE_BYTES_LIMIT {
-        return Err(gtk::cairo::Error::NoMemory);
+        return Err(cairo::Error::NoMemory);
     }
     ImageSurface::create(Format::ARgb32, width, height)
 }
 
 /// `surface` enlarged `k` times, each art pixel becoming a `k` x `k` block.
-fn enlarged(surface: &ImageSurface, k: u32) -> Result<ImageSurface, gtk::cairo::Error> {
+fn enlarged(surface: &ImageSurface, k: u32) -> Result<ImageSurface, cairo::Error> {
     let (w, h) = (surface.width(), surface.height());
-    let k = i32::try_from(k).map_err(|_| gtk::cairo::Error::InvalidSize)?;
+    let k = i32::try_from(k).map_err(|_| cairo::Error::InvalidSize)?;
     let big = resample_surface(
-        w.checked_mul(k).ok_or(gtk::cairo::Error::InvalidSize)?,
-        h.checked_mul(k).ok_or(gtk::cairo::Error::InvalidSize)?,
+        w.checked_mul(k).ok_or(cairo::Error::InvalidSize)?,
+        h.checked_mul(k).ok_or(cairo::Error::InvalidSize)?,
     )?;
     let (sx, sy) = surface.device_scale();
     big.set_device_scale(sx, sy);
@@ -389,12 +389,9 @@ thread_local! {
 }
 
 /// Resamples once at the display density, preserving the logical art bounds.
-pub(super) fn scaled(
-    surface: &ImageSurface,
-    scale: f64,
-) -> Result<ImageSurface, gtk::cairo::Error> {
+pub(super) fn scaled(surface: &ImageSurface, scale: f64) -> Result<ImageSurface, cairo::Error> {
     if !scale.is_finite() || scale <= 0.0 {
-        return Err(gtk::cairo::Error::InvalidSize);
+        return Err(cairo::Error::InvalidSize);
     }
     let density = surface.device_scale().0;
     let output = resample_surface(
@@ -511,36 +508,6 @@ mod tests {
         for scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert!(scaled(&source, scale).is_err());
         }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[gtk::test]
-    async fn failed_sprite_resampling_keeps_mapped_drawing_alive() {
-        use gtk::prelude::*;
-        use std::rc::Rc;
-        let window = gtk::Window::new();
-        let drawing = gtk::DrawingArea::new();
-        let frames = Rc::new(Cell::new(0));
-        let drawn = frames.clone();
-        let source = ImageSurface::create(Format::ARgb32, 17_000, 2).unwrap();
-        source.set_device_scale(2.0, 2.0);
-        drawing.set_draw_func(move |_, cr, _, _| {
-            paint_scaled(cr, &source, 0.0, 0.0, 2.1, 1.0);
-            cr.status().unwrap();
-            drawn.set(drawn.get() + 1);
-        });
-        window.set_child(Some(&drawing));
-        window.present();
-        gtk::glib::future_with_timeout(Duration::from_secs(5), async {
-            while frames.get() < 3 {
-                drawing.queue_draw();
-                gtk::glib::timeout_future(Duration::from_millis(30)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(drawing.is_mapped());
-        window.destroy();
     }
 
     #[test]

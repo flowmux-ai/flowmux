@@ -11,11 +11,9 @@ const colors = fs
   .split('pub const WORKSPACE_PALETTE:')[1]
   .split('];')[0]
   .match(/#[a-f0-9]{6}/g)
-const icons = fs.readFileSync('../../crates/flowmux/src/builtin_icons.rs', 'utf8')
 for (const agent of ['claude', 'opencode', 'antigravity', 'cline', 'gemini']) {
-  const svg = icons.split('agent: "' + agent + '"')[1]?.match(/svg: r##"(<svg.*?<\/svg>)"##/)?.[1]
-  if (!svg) throw Error('Missing GTK icon for ' + agent)
-  agentIcons[agent] = 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64')
+  const svg = fs.readFileSync('../../resources/icons/agents/' + agent + '.svg')
+  agentIcons[agent] = 'data:image/svg+xml;base64,' + svg.toString('base64')
 }
 // GTK and the shared desktop use the same names, descriptions and argument hints.
 const source = fs.readFileSync('../../crates/flowmux-daemon/src/chat_runtime/commands.rs', 'utf8')
@@ -72,8 +70,8 @@ const tables = bindings
 const shortcuts = actions.map(([, name, id, label]) => [id, label, ...tables.map((t) => t[name])])
 if (tables.length !== 2 || !shortcuts.length || shortcuts.some((s) => s.some((v) => !v)))
   throw Error('Check the native keybinding tables')
-const dialog = fs.readFileSync('../../crates/flowmux/src/ui/options_dialog.rs', 'utf8')
-const fontList = dialog.match(/const CURATED_DEV_FONTS:[^=]*= &\[([\s\S]*?)\];/)?.[1]
+const fonts = fs.readFileSync('../../shared/fonts.rs', 'utf8')
+const fontList = fonts.match(/const CURATED_DEV_FONTS:[^=]*= &\[([\s\S]*?)\];/)?.[1]
 const curated = Array.from((fontList || '').matchAll(/^\s*"([^"]+)",/gm), (m) => m[1])
 if (!curated.length) throw Error('Check the native terminal font list')
 const { parse } = require('./accelerators.cjs')
@@ -195,7 +193,7 @@ for (const [name, manifest] of require('./skills.cjs').files) {
 }
 copyFileSync('../../resources/icons/flowmux.svg', 'dist/flowmux.svg')
 copyFileSync(
-  '../../crates/flowmux/src/ui/browser_feedback_pick.js',
+  '../../shared/browser_feedback_pick.js',
   'dist/browser-feedback-pick.js',
 )
 cpSync('office', 'dist/office', { recursive: true })

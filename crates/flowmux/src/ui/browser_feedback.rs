@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-pub(crate) const PICK: &str = include_str!("browser_feedback_pick.js");
+pub(crate) const PICK: &str = include_str!("../../../../shared/browser_feedback_pick.js");
 pub(crate) const STOP: &str =
     "globalThis.__flowmuxFeedback?.stop(); delete globalThis.__flowmuxFeedback; 'stopped'";
 pub(crate) const POLL: &str = "JSON.stringify(globalThis.__flowmuxFeedback?.read() ?? null)";

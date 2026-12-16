@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Chibi animal teammates: twelve species, ten outfits, and every pose the office uses.
 
+use super::cairo::ImageSurface;
 use super::sprite::{self, dark, light, mix, Canvas};
-use gtk::cairo::ImageSurface;
 
 pub(super) const SPECIES: [&str; 12] = [
     "Cat", "Bunny", "Bear", "Fox", "Panda", "Frog", "Penguin", "Owl", "Puppy", "Koala", "Piglet",
@@ -826,6 +826,7 @@ fn held(c: &mut Canvas, dir: Dir, pose: Pose, dy: i32) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cairo;
     use super::*;
     use std::collections::HashSet;
 
@@ -834,9 +835,9 @@ mod tests {
     }
 
     fn snapshot(sprite: &ImageSurface) -> Vec<u8> {
-        let mut surface = ImageSurface::create(gtk::cairo::Format::ARgb32, WIDTH, HEIGHT).unwrap();
+        let mut surface = ImageSurface::create(cairo::Format::ARgb32, WIDTH, HEIGHT).unwrap();
         {
-            let cr = gtk::cairo::Context::new(&surface).unwrap();
+            let cr = cairo::Context::new(&surface).unwrap();
             super::sprite::paint(&cr, sprite, 0.0, 0.0);
         }
         let data = surface.data().unwrap().to_vec();

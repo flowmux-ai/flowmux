@@ -7,6 +7,8 @@
 //! depth order. Sprites contain no partial alpha, so redrawing furniture over
 //! its own baked pixels is exact.
 
+use super::cairo::{self, Context, Filter, Format, ImageSurface};
+use super::glib;
 use super::{
     character::{self, Dir, Pose},
     layout::{Activity, Item, Kind, Layer, Plan, Rect},
@@ -15,7 +17,6 @@ use super::{
     theme::{self, Clutter, Feature},
 };
 use flowmux_core::AgentStatus;
-use gtk::cairo::{Context, Filter, Format, ImageSurface};
 use std::{collections::VecDeque, rc::Rc};
 
 pub(super) use super::character::SPECIES;
@@ -93,7 +94,7 @@ impl Actor {
             errand: None,
             rest_phase: 0,
             rest_elapsed: 0.0,
-            rest_pause: gtk::glib::random_double_range(12.0, 38.0),
+            rest_pause: glib::random_double_range(12.0, 38.0),
             yielding: 0.0,
             speed: 0.0,
             stride: 0.0,
@@ -183,7 +184,7 @@ impl Actor {
         self.status_age = 0.0;
         self.rest_phase = 0;
         self.rest_elapsed = 0.0;
-        self.rest_pause = gtk::glib::random_double_range(12.0, 38.0);
+        self.rest_pause = glib::random_double_range(12.0, 38.0);
         self.yielding = 0.0;
         self.errand = None;
         self.ended = None;
@@ -201,7 +202,7 @@ impl Actor {
         self.errand = errand;
         self.rest_phase = 0;
         self.rest_elapsed = 0.0;
-        self.rest_pause = gtk::glib::random_double_range(12.0, 38.0);
+        self.rest_pause = glib::random_double_range(12.0, 38.0);
         self.path = self.plan.route(self.position, self.destination());
     }
 
@@ -324,14 +325,14 @@ impl Actor {
             if self.rest_elapsed >= self.rest_pause {
                 self.rest_elapsed = 0.0;
                 self.rest_phase = if self.rest_phase == 0 && !self.plan.pois.is_empty() {
-                    gtk::glib::random_int_range(1, self.plan.pois.len() as i32 + 1) as usize
+                    glib::random_int_range(1, self.plan.pois.len() as i32 + 1) as usize
                 } else {
                     0
                 };
                 self.rest_pause = if self.rest_phase == 0 {
-                    gtk::glib::random_double_range(12.0, 38.0)
+                    glib::random_double_range(12.0, 38.0)
                 } else {
-                    gtk::glib::random_double_range(5.0, 16.0)
+                    glib::random_double_range(5.0, 16.0)
                 };
                 self.path = self.plan.route(self.position, self.destination());
             }
@@ -477,7 +478,7 @@ fn cairo_rgba(cr: &Context, color: u32, alpha: f64) {
 
 impl Background {
     /// Bakes the room at `scale` device pixels per art pixel.
-    pub fn new(plan: &Plan, scale: f64, daylight: Daylight) -> Result<Self, gtk::cairo::Error> {
+    pub fn new(plan: &Plan, scale: f64, daylight: Daylight) -> Result<Self, cairo::Error> {
         let (w, h) = (plan.width.ceil() as i32, plan.height.ceil() as i32);
         let density = sprite::DENSITY;
         let art = ImageSurface::create(Format::ARgb32, w * density, h * density)?;
@@ -549,7 +550,7 @@ fn light_pools(cr: &Context, plan: &Plan, dark: bool) {
             }
             _ => continue,
         };
-        let gradient = gtk::cairo::RadialGradient::new(x, y, 0.0, x, y, radius);
+        let gradient = cairo::RadialGradient::new(x, y, 0.0, x, y, radius);
         let c = |shift: u32| ((color >> shift) & 255) as f64 / 255.0;
         gradient.add_color_stop_rgba(0.0, c(16), c(8), c(0), 0.22);
         gradient.add_color_stop_rgba(1.0, c(16), c(8), c(0), 0.0);

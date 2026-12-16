@@ -27,6 +27,7 @@ on:
       - crates/flowmux-editor/src/web_assets.rs
       - crates/flowmux/src/theme.rs
       - crates/flowmux/src/builtin_icons.rs
+      - 'resources/icons/agents/**'
       - 'resources/themes/**'
       - packaging/flatpak/com.flowmux.App.yml
       - scripts/generate-third-party-licenses.py
