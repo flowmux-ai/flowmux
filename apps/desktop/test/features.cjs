@@ -43,6 +43,8 @@ module.exports = async ({
     )
   const command = (q) => js('window.flowmux.send(' + JSON.stringify(q) + ')')
   const id = () => js("document.querySelector('.tab.is-active').dataset.surface")
+  const closeChat = () =>
+    js(`document.querySelector('.tab.is-active [aria-label="Close tab"]').click()`)
   const initial = await id()
   async function sample(stage, tabs = 2) {
     if (!process.env.FLOWMUX_MIXED_BENCH) return
@@ -76,6 +78,13 @@ module.exports = async ({
     )
     await wait("!!document.querySelector('[data-session-id=test-session]')")
     await wait("document.querySelector('.question img.chat-thumbnail')?.naturalWidth===72")
+    // A persisted provider session ID does not mean the provider is connected.
+    await closeChat()
+    await wait("document.querySelector('dialog h2')?.innerText==='Close chat tab?'")
+    await count('dialog .keep', 0)
+    assert.equal(await js("document.querySelector('dialog .danger').innerText"), 'Close')
+    await cancel()
+    await count('dialog', 0)
     console.log('Restored a saved image thumbnail after a full restart')
     assert.equal(
       await js(
@@ -825,6 +834,13 @@ module.exports = async ({
   await count('.question', 0)
   assert.equal(await js("document.querySelector('.compose textarea').value"), '한글 입력')
   const chat = await id()
+  await closeChat()
+  await wait("document.querySelector('dialog.alert')?.innerText.includes('Unsent messages')")
+  await count('dialog .keep', 0)
+  assert.equal(await js("document.querySelector('dialog .danger').innerText"), 'Close')
+  await cancel()
+  await count('dialog', 0)
+  assert.equal(await js("document.querySelector('.compose textarea').value"), '한글 입력')
   const compose = async (text) => {
     await js(`{
       const field=document.querySelector('.compose textarea')
@@ -837,9 +853,15 @@ module.exports = async ({
   await count('.question', 1)
   await count('.chat-approval', 1)
   await wait("document.querySelector('.chat-approval pre').innerText.includes('Get-Location')")
+  await closeChat()
+  await count('dialog .keep', 1)
+  assert.equal(await js("document.querySelector('dialog .danger').innerText"), 'Terminate agent')
+  await cancel()
+  await count('dialog', 0)
   if (cliClose && !process.env.FLOWMUX_MIXED_BENCH) {
     const rejected = assert.rejects(cliClose(), /cancel/i)
     await wait("document.querySelector('dialog.alert')?.innerText.includes('Close chat tab?')")
+    await count('dialog .keep', 0)
     assert.equal(await js('document.activeElement.innerText'), 'Cancel')
     assert.equal(
       await js("document.querySelector('dialog.alert button.danger').innerText"),

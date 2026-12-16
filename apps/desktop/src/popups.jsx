@@ -49,7 +49,7 @@ function TabColor({ value }) {
           name="field"
           type="text"
           value={hex}
-          aria-label="Tab Color"
+          aria-label="Workspace color"
           onChange={(e) => setHex(e.target.value)}
           pattern="#[a-fA-F0-9]{6}"
           maxLength={7}
@@ -119,6 +119,8 @@ export function Popup({ model, close, onCancel, children }) {
       fn()
     }
   }
+  // Updating a live close warning must not steal focus from the selected button.
+  const dialogIdentity = model.closeTabs || model
   useLayoutEffect(() => {
     const d = ref.current
     d.showModal()
@@ -129,7 +131,7 @@ export function Popup({ model, close, onCancel, children }) {
     first?.focus()
     if (first?.type === 'text') first.select()
     return () => d.close()
-  }, [model])
+  }, [dialogIdentity])
   useLayoutEffect(() => {
     if (!anchored) return
     const d = ref.current

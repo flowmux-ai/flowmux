@@ -52,6 +52,7 @@ import {
   pruneViews,
   reviewDrafts,
   finishEditors,
+  dirty,
   editorEvent,
   insertSnippet,
 } from './surfaces'
@@ -82,22 +83,11 @@ const signalNames = {
   14: 'SIGALRM',
   15: 'SIGTERM',
 }
-const closeAll = (count, quit) => ({
-  kind: 'alert',
-  title: 'Close all tabs?',
-  body:
-    'This will close all ' +
-    count +
-    ' workspaces and stop their tabs. Keep running leaves the sessions in Background. ' +
-    (quit ? 'Open Flowmux again to return.' : 'Reopen them from Agents.'),
-  keep: () => send({ op: 'keepRunning' }),
-  action: 'Close all',
-  destructive: true,
-  accept: () => send({ op: 'quit', history: snapshot() }),
-})
-// GTK's close_chat_tab_dialog body after the tab's name.
-const chatRunning =
-  ' is still running. Keep it running in Background and reopen it from Agents, or terminate it. Terminating stops a running turn and may lose work in progress.'
+const unsentChat = (t) => {
+  if (t.kind.type !== 'chat') return false
+  const c = thread(t.id)
+  return c?.draft || c?.queue.length || c?.recovered?.length || c?.files.length
+}
 const statusHint = 'Run /status in this Codex tab, then copy the session ID again.'
 function focusDirection(document, w, p, direction) {
   const rect = (id) => document.querySelector('[data-pane="' + id + '"]')?.getBoundingClientRect()
@@ -130,6 +120,7 @@ function Desktop() {
   const [suspended, suspend] = useState(false)
   const [request, setRequest] = useState(null)
   const [signals, setSignals] = useState({})
+  const [liveAgents, setLiveAgents] = useState(() => new Set())
   const [teamTasks, setTeamTasks] = useState({ agents: {}, jobs: [] })
   const [hosted, setHosted] = useState([])
   const [bar, setBar] = useState(() => localStorage.getItem('agentBar') === 'true')
@@ -339,6 +330,19 @@ function Desktop() {
         )
       }
       if (event.bytes || event.written) return receive(event)
+      // Titles and restored conversation IDs can outlive the agent process.
+      if (event.chatConnection || (event.presence && event.process)) {
+        const id = event.chatConnection || event.presence
+        const live = event.chatConnection ? event.connected : !!event.name
+        setLiveAgents((old) => {
+          if (old.has(id) === live) return old
+          const next = new Set(old)
+          if (live) next.add(id)
+          else next.delete(id)
+          return next
+        })
+        if (event.chatConnection) return
+      }
       if (event.presence)
         return setSignals((old) =>
           event.process &&
@@ -365,6 +369,10 @@ function Desktop() {
             sources.set(t.id, { workspace: w.id, source: w.name + ' / ' + t.title, title: t.title })
       const ids = new Set(sources.keys())
       pruneViews(ids)
+      setLiveAgents((old) => {
+        const keep = (id) => ids.has(id) && !event.exited?.[id]
+        return [...old].every(keep) ? old : new Set([...old].filter(keep))
+      })
       setPageDialogs((old) =>
         Object.keys(old).some((id) => !ids.has(id))
           ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
@@ -409,7 +417,7 @@ function Desktop() {
           pageDialogs={pageDialogs}
           suspended={suspended}
           views={views}
-          total={layout.spaces.length}
+          liveAgents={liveAgents}
           signals={signals}
           setSignals={setSignals}
           hosted={hosted}
@@ -433,7 +441,7 @@ function App({
   layout,
   views,
   suspended,
-  total,
+  liveAgents,
   signals,
   setSignals,
   hosted,
@@ -729,25 +737,18 @@ function App({
       externalClose.current = pending
       const proceed = () => protectTabs(tabs, () => pending.finish(), pending)()
       const busy = tabs.find(
-        (t) =>
-          t.kind.type === 'chat' &&
-          (thread(t.id)?.status === 'working' ||
-            thread(t.id)?.draft ||
-            thread(t.id)?.queue.length ||
-            thread(t.id)?.recovered?.length ||
-            thread(t.id)?.files.length),
+        (t) => t.kind.type === 'chat' && (thread(t.id)?.status === 'working' || unsentChat(t)),
       )
       if (busy)
         setPopup({
           kind: 'alert',
           pending,
-          title: e.detail.surface ? 'Close chat tab?' : 'Close Pane?',
+          closeTabs: tabs,
+          chatTab: !!e.detail.surface,
+          title: e.detail.surface ? 'Close chat tab?' : 'Close pane?',
           body: e.detail.surface
-            ? 'This will close “' + busy.title + '” and stop its running process.'
-            : 'This will close all tabs in this pane, including “' +
-              busy.title +
-              '”, and stop their running processes.',
-          action: e.detail.surface ? 'Terminate agent' : 'Close',
+            ? 'This will close “' + busy.title + '”.'
+            : 'This will close all tabs in this pane, including “' + busy.title + '”.',
           destructive: true,
           accept: proceed,
         })
@@ -766,25 +767,38 @@ function App({
     }
   })
   useLayoutEffect(() => () => externalClose.current?.finish('Window closed'), [])
-  const confirmWindow = () => {
-    if (!key) {
-      const model = closeAll(total, true)
-      const tabs = workspaceTabs([...new Set(views.flatMap((v) => [...v.spaces, ...v.background]))])
-      model.accept = protectTabs(tabs, model.accept)
-      return setPopup(model)
-    }
-    if (spaces.length === 1) return closeWorkspace(w)
-    closeSpaces()
-  }
-  // GTK's sidebar "Close all tabs" removes this window's workspaces; it never quits.
-  const closeSpaces = () => {
-    if (!spaces.length) return
+  const confirmClose = (tabs, close, model) =>
     setPopup({
-      ...closeAll(spaces.length),
-      keep: () => spaces.forEach((x) => send({ op: 'backgroundWorkspace', workspace: x.id })),
-      accept: protectTabs(workspaceTabs(spaces), () =>
-        spaces.forEach((x) => send({ op: 'closeWorkspace', workspace: x.id })),
-      ),
+      kind: 'alert',
+      destructive: true,
+      closeTabs: tabs,
+      accept: protectTabs(tabs, close),
+      ...model,
+    })
+  const confirmWindow = () => {
+    if (key) return closeSpaces(true)
+    const tabs = workspaceTabs(views.flatMap((v) => [...v.spaces, ...v.background]))
+    confirmClose(tabs, () => send({ op: 'quit', history: snapshot() }), {
+      title: 'Quit Flowmux?',
+      body: layout.background.length
+        ? 'This will close all windows and end local sessions, including those in Background.'
+        : 'This will close all windows and end local sessions.',
+      action: 'Quit',
+      keep: () => send({ op: 'keepRunning' }),
+      keepHint: 'Keep running hides all windows. Reopen Flowmux to return.',
+    })
+  }
+  const closeSpaces = (closingWindow = false) => {
+    if (!spaces.length) return
+    const each = (op) => () => spaces.forEach((x) => send({ op, workspace: x.id }))
+    confirmClose(workspaceTabs(spaces), each('closeWorkspace'), {
+      title: closingWindow ? 'Close window?' : 'Close all workspaces?',
+      body:
+        spaces.length === 1
+          ? 'This will close “' + spaces[0].name + '” and all its tabs.'
+          : 'This will close all ' + spaces.length + ' workspaces in this window and their tabs.',
+      action: closingWindow ? 'Close window' : 'Close all',
+      keep: each('backgroundWorkspace'),
     })
   }
   useEffect(() => {
@@ -866,8 +880,28 @@ function App({
     window.addEventListener('shell-state', update)
     return () => window.removeEventListener('shell-state', update)
   }, [])
-  const warning = (t) =>
-    running.has(t.id) || signals[t.id]?.status === 'working' ? ' A command is running.' : ''
+  // Re-evaluate while the dialog is open. A turn can finish or an agent can exit.
+  const closeDialog = (model) => {
+    const tabs = model.closeTabs
+    const terminal = (t) => t.kind.type === 'terminal' && layout.pids[t.id]
+    const agent = tabs.some((t) => (t.kind.type === 'chat' || terminal(t)) && liveAgents.has(t.id))
+    const attached = tabs.some((t) => terminal(t) && managed.some((row) => row.local === t.id))
+    const keep = (agent || attached) && model.keep
+    let body = model.body
+    if (agent)
+      body +=
+        tabs.length === 1
+          ? ' Closing stops the agent and may interrupt work in progress.'
+          : ' Closing stops local agents and may interrupt work in progress.'
+    if (attached) body += ' Hosted agents will stay on the Agent Host.'
+    if (!agent && !attached && tabs.some((t) => terminal(t) && running.has(t.id)))
+      body += ' A running command will be stopped.'
+    if (tabs.some(unsentChat)) body += ' Unsent messages may be lost.'
+    if (keep)
+      body += ' ' + (model.keepHint || 'Keep running lets you return to these tabs from Agents.')
+    const action = model.chatTab && agent ? 'Terminate agent' : model.action || 'Close'
+    return { ...model, keep, body, action }
+  }
   const select = (space) => {
     setOverview(false)
     // Picking the current workspace keeps its zoomed pane, as in GTK.
@@ -894,76 +928,42 @@ function App({
       items,
     })
   }
-  const closeWorkspace = (x) => {
-    const sessions = leaves(x.root).flatMap((n) => n.content.surfaces)
-    const keep = sessions.filter((t) => ['terminal', 'chat'].includes(t.kind.type))
-    setPopup({
-      keep: keep.length ? () => send({ op: 'backgroundWorkspace', workspace: x.id }) : null,
-      kind: 'alert',
+  const closeWorkspace = (x) =>
+    confirmClose(workspaceTabs([x]), () => send({ op: 'closeWorkspace', workspace: x.id }), {
       title: 'Close workspace?',
-      body:
-        'This will close “' +
-        x.name +
-        '” and stop its tabs.' +
-        (keep.length ? ' Choose Keep running to reopen the workspace from Agents.' : '') +
-        (all
-          .filter((a) => a.w === x)
-          .map((a) => warning(a.t))
-          .find(Boolean) || ''),
-      action: 'Close',
-      destructive: true,
-      accept: protectTabs(sessions, () => send({ op: 'closeWorkspace', workspace: x.id })),
+      body: 'This will close “' + x.name + '” and all its tabs.',
+      keep: () => send({ op: 'backgroundWorkspace', workspace: x.id }),
+      keepHint: 'Keep running lets you reopen this workspace from Agents.',
     })
-  }
   const closePane = (node) => {
     if (panes.length === 1) return closeWorkspace(w)
-    const parkable = node.content.surfaces.every((t) => ['terminal', 'chat'].includes(t.kind.type))
-    setPopup({
-      kind: 'alert',
-      title: 'Close Pane?',
-      keep: parkable
-        ? () => node.content.surfaces.forEach((t) => send({ op: 'background', id: t.id }))
-        : null,
-      body:
-        'This will close this pane and stop its tabs.' +
-        (node.content.surfaces.map(warning).find(Boolean) || '') +
-        (parkable ? ' Choose Keep running to reopen tabs from Agents.' : ''),
-      destructive: true,
-      action: 'Close',
-      accept: protectTabs(node.content.surfaces, () => send({ op: 'closePane', pane: node.id })),
+    const tabs = node.content.surfaces
+    const parkable = tabs.every((t) => ['terminal', 'chat'].includes(t.kind.type))
+    confirmClose(tabs, () => send({ op: 'closePane', pane: node.id }), {
+      title: 'Close pane?',
+      body: 'This will close all tabs in this pane.',
+      keep: parkable ? () => tabs.forEach((t) => send({ op: 'background', id: t.id })) : null,
     })
   }
   const closeTab = (node, t) => {
     const last = node.content.surfaces.length === 1
-    // GTK asks about a chat's agent only while one runs it (ChatPane::runs).
-    const c = t.kind.type === 'chat' && thread(t.id)
-    const chat = !!c && (c.status === 'working' || !!c.sessionId)
-    const canKeep = chat || t.kind.type === 'terminal'
     if (last && panes.length === 1) return closeWorkspace(w)
-    if (t.kind.type === 'editor') return protectTabs([t], () => send({ op: 'close', id: t.id }))()
-    setPopup({
-      kind: 'alert',
-      title: chat ? 'Close chat tab?' : 'Close tab?',
-      keep: canKeep ? () => send({ op: 'background', id: t.id }) : null,
-      body: chat
-        ? '“' + t.title + '”' + chatRunning
-        : 'This will close “' +
-          t.title +
-          '”' +
-          (last
-            ? ', stop its running process, and remove this pane.'
-            : ' and stop its running process.') +
-          warning(t) +
-          (canKeep ? ' Choose Keep running to reopen it from Agents.' : ''),
-      action: chat ? 'Terminate agent' : 'Close',
-      destructive: true,
-      accept: protectTabs([t], () => send({ op: 'close', id: t.id })),
+    const close = () => send({ op: 'close', id: t.id })
+    // The save/discard dialog already confirms closing a modified file.
+    if (t.kind.type === 'editor' && dirty(t.id)) return protectTabs([t], close)()
+    const chatTab = t.kind.type === 'chat'
+    confirmClose([t], close, {
+      chatTab,
+      title: chatTab ? 'Close chat tab?' : 'Close tab?',
+      body: 'This will close “' + t.title + '”' + (last ? ' and remove this pane.' : '.'),
+      keep: () => send({ op: 'background', id: t.id }),
+      keepHint: 'Keep running lets you reopen this tab from Agents.',
     })
   }
   const renameWorkspace = (x) =>
     setPopup({
       kind: 'edit',
-      title: 'Rename Tab',
+      title: 'Rename workspace',
       body: 'Leave empty and click OK to return to automatic mode.',
       value: x.name,
       accept: (name) => send({ op: 'name', workspace: x.id, name }),
@@ -971,7 +971,7 @@ function App({
   const renameTab = (t) =>
     setPopup({
       kind: 'edit',
-      title: 'Rename Pane Tab',
+      title: 'Rename tab',
       value: t.title,
       accept: (title) => send({ op: 'rename', id: t.id, title }),
     })
@@ -999,20 +999,20 @@ function App({
     const files = fileItems(first, x)
     menu(e, [
       ...creationItems,
-      ['Change tab name', () => renameWorkspace(x), 'separator'],
+      ['Rename workspace…', () => renameWorkspace(x), 'separator'],
       [
         'Change color…',
         () =>
           setPopup({
             kind: 'color',
-            title: 'Tab Color',
+            title: 'Workspace color',
             action: 'Select',
             value: x.color,
             accept: (color) => send({ op: 'color', workspace: x.id, color }),
           }),
       ],
-      ['Close tab', () => closeWorkspace(x), 'separator'],
-      ['Close all tabs', closeSpaces],
+      ['Close workspace', () => closeWorkspace(x), 'separator'],
+      ...(spaces.length > 1 ? [['Close all workspaces', () => closeSpaces()]] : []),
       [...files[0], 'separator'],
       files[1],
     ])
@@ -1537,7 +1537,7 @@ function App({
       {popup && (
         <Popup
           key={page?.id ?? popup.kind}
-          model={popup}
+          model={popup.closeTabs ? closeDialog(popup) : popup}
           close={() => setPopup(null)}
           onCancel={() => {
             if (pagePopup) return pagePopup.cancel()

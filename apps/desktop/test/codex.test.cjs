@@ -280,7 +280,7 @@ test(
     const size = messages.length
     cli.prune(new Set())
     await children[1].closed
-    assert.equal(messages.length, size)
+    assert.deepEqual(messages.slice(size), [{ chatConnection: 'tab', connected: false }])
     assert.throws(() => cli.answer('tab', request.key, 'Allow once'))
     assert.equal(cli.busy('tab'), false)
   },

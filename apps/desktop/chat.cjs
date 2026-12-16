@@ -196,6 +196,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     const session = sessions.get(id)
     if (!session) return
     sessions.delete(id)
+    post({ chatConnection: id, connected: false })
     const { child, rpc } = session
     rpc?.dispose()
     session.turn?.pending?.('unknown')
@@ -307,6 +308,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       })
     else if (session.persistent) session.rpc = acpChat.acp(child, provider)
     sessions.set(id, session)
+    post({ chatConnection: id, connected: true })
     // Only the current transport may report results. An old process can exit
     // after a replacement has already been started for the same tab.
     function fail(reason) {

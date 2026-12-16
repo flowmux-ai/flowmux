@@ -207,6 +207,11 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
   assert.equal(row?.agent, provider)
   assert.equal(row.status, 'done')
   assert.equal(row.identity_source, 'hook')
+  // The turn is done but the same provider process is still attached.
+  await click('Close tab')
+  await count('dialog .keep', 1)
+  await cancel()
+  await count('dialog', 0)
   await context('.screen')
   await wait(menu + '?.disabled===false')
   await capture('native-' + provider + '-menu')

@@ -142,8 +142,9 @@ module.exports = async (win, paths, post, state, connection) => {
     console.log('Opened the large import and a chat transcript in', Date.now() - started, 'ms')
     // Exercise the real renderer's normal quit and bounded scrollback export.
     post({ confirmQuit: true })
-    await wait("document.querySelector('dialog h2')?.textContent==='Close all tabs?'")
-    await wait("document.querySelector('dialog .danger')?.innerText==='Close all'")
+    await wait("document.querySelector('dialog h2')?.textContent==='Quit Flowmux?'")
+    await wait("document.querySelector('dialog .danger')?.innerText==='Quit'")
+    await count('dialog .keep', 0)
     return { quit: () => js("document.querySelector('dialog .danger').click()") }
   }
   if (process.env.FLOWMUX_TEST_IMPORT) {
@@ -683,6 +684,14 @@ module.exports = async (win, paths, post, state, connection) => {
     'Terminal gutters and minimap width must be applied once',
   )
   await capture('startup')
+  post({ confirmQuit: true })
+  await wait("document.querySelector('dialog h2')?.innerText==='Quit Flowmux?'")
+  assert.doesNotMatch(
+    await js("document.querySelector('dialog').innerText"),
+    /Keep running|Agents|Background/,
+  )
+  await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
+  await count('dialog', 0)
   await require('./windows.cjs')(win, paths, post, capture, true)
   await require('./design.cjs')({ js, post, click, count, capture, wait, context })
   // Hold the previous context so a garbage collection cannot mask a leak.
@@ -695,6 +704,15 @@ module.exports = async (win, paths, post, state, connection) => {
   })()`)
   await click('Add tab')
   await count('.tab', 2)
+  const sibling = await js("document.querySelector('.tab:not(.is-active)').dataset.surface")
+  post({ presence: sibling, name: 'Codex', process: true })
+  await js(`document.querySelector('.tab.is-active [aria-label="Close tab"]').click()`)
+  await wait("document.querySelector('dialog h2')?.innerText==='Close tab?'")
+  await count('dialog .keep', 0)
+  await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
+  await count('dialog', 0)
+  await count('.tab', 2)
+  post({ presence: sibling, process: true })
   if (accelerated) {
     await wait('window.oldContext.isContextLost()')
     await js('delete window.oldContext')
@@ -755,6 +773,11 @@ module.exports = async (win, paths, post, state, connection) => {
   await click('Pane actions')
   await wait('document.querySelector("dialog")?.innerText.includes("Close Pane")')
   await capture('panes')
+  await js(
+    "[...document.querySelectorAll('[role=menuitem]')].find(x=>x.innerText==='Close Pane').click()",
+  )
+  await wait('document.querySelector("dialog h2")?.innerText==="Close pane?"')
+  await count('dialog .keep', 0)
   await js('document.querySelector("dialog").dispatchEvent(new Event("cancel"))')
   await count('dialog', 0)
   await click('Toggle Code Review')
@@ -772,10 +795,10 @@ module.exports = async (win, paths, post, state, connection) => {
       'New SSH Workspace',
       'New Agent…',
       'New Team Workspace',
-      'Change tab name',
+      'Rename workspace…',
       'Change color…',
-      'Close tab',
-      'Close all tabs',
+      'Close workspace',
+      'Close all workspaces',
       'Show in folder',
       'Copy path',
     ],
@@ -808,6 +831,7 @@ module.exports = async (win, paths, post, state, connection) => {
   await wait('document.querySelector("dialog")?.innerText.includes("Close workspace?")')
   assert.equal(await js('document.activeElement.innerText'), 'Cancel')
   assert.equal(await js("document.querySelectorAll('.workspace').length"), 2)
+  await count('dialog .keep', 0)
   await capture('confirm')
   await js('document.querySelector(".actions button").click()')
   await count('dialog', 0)
@@ -815,9 +839,10 @@ module.exports = async (win, paths, post, state, connection) => {
   // The side panel item closes this window's workspaces; it never quits.
   await context('.workspace.active')
   await js(
-    "Array.from(document.querySelectorAll('[role=menuitem]')).find(x=>x.innerText.trim()==='Close all tabs').click()",
+    "Array.from(document.querySelectorAll('[role=menuitem]')).find(x=>x.innerText.trim()==='Close all workspaces').click()",
   )
-  await wait('document.querySelector("dialog")?.innerText.includes("Reopen them from Agents")')
+  await wait('document.querySelector("dialog")?.innerText.includes("Close all workspaces?")')
+  await count('dialog .keep', 0)
   await js('document.querySelector("dialog").dispatchEvent(new Event("cancel"))')
   await count('dialog', 0)
   await count('.workspace', 2)
@@ -1196,7 +1221,7 @@ module.exports = async (win, paths, post, state, connection) => {
   await cancel()
   await context('.workspace')
   // Workspace rows add their own actions after the creation items, as in GTK.
-  assert.ok((await items()).includes('Change tab name'))
+  assert.ok((await items()).includes('Rename workspace…'))
   await cancel()
   await require('./windows.cjs')(win, paths, post, capture)
   // New Agent > Chat from the workspace creation menu opens a workspace with

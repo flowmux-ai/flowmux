@@ -143,8 +143,9 @@ module.exports = async (win, paths, post, capture, onlyTab = false) => {
   await other('document.querySelector("dialog").dispatchEvent(new Event("cancel"))')
   child().close()
   await until(() =>
-    other('document.querySelector("dialog.alert")?.innerText.includes("Close workspace?")'),
+    other('document.querySelector("dialog.alert")?.innerText.includes("Close window?")'),
   )
+  assert.equal(await other('document.querySelectorAll("dialog .keep").length'), 0)
   await other('document.querySelector("dialog .actions button").click()')
   await until(() => other('!document.querySelector("dialog")'))
   await restore(capture)

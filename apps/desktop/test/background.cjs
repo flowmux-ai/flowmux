@@ -45,7 +45,39 @@ module.exports = async (win, paths, post, state) => {
         : "keepValue=Flow'Background'; echo $keepValue\r",
   })
   await delay(700)
-  await js('document.querySelector(\'.tab.is-active [aria-label="Close tab"]\').click()')
+  const closeTab = () =>
+    js(`document.querySelector('.tab.is-active [aria-label="Close tab"]').click()`)
+  const checkClose = async (title) => {
+    await count('dialog.alert', 1)
+    assert.equal(await js("document.querySelector('dialog h2').innerText"), title)
+    assert.equal(await js('document.activeElement.innerText'), 'Cancel')
+    assert.doesNotMatch(
+      await js("document.querySelector('dialog').innerText"),
+      /Keep running|Terminate agent|Background|Agents|running process/,
+    )
+    await click('Cancel')
+    await count('dialog', 0)
+  }
+  await closeTab()
+  await checkClose('Close workspace?')
+  win.close()
+  await checkClose('Quit Flowmux?')
+  // A title hint alone is not evidence of a live agent.
+  post({ presence: first, name: 'Codex', status: 'working' })
+  await closeTab()
+  await checkClose('Close workspace?')
+  post({ presence: first, name: 'Codex', process: true, status: 'idle' })
+  await closeTab()
+  await count('dialog .keep', 1)
+  await js("document.querySelector('dialog .danger').focus()")
+  post({ presence: first, process: true })
+  await count('dialog .keep', 0)
+  assert.equal(await js('document.activeElement.innerText'), 'Close')
+  assert.doesNotMatch(await js("document.querySelector('dialog').innerText"), /agent|Keep running/i)
+  await click('Cancel')
+  await count('dialog', 0)
+  post({ presence: first, name: 'Codex', process: true, status: 'idle' })
+  await closeTab()
   await count('dialog .keep', 1)
   await capture('background-choice')
   await click('Keep running')
@@ -59,6 +91,8 @@ module.exports = async (win, paths, post, state) => {
   const original = state().spaces[0]
   await command({ op: 'surface', kind: 'browser', pane: original.focus, value: 'about:blank' })
   await count('.tab', 2)
+  await closeTab()
+  await checkClose('Close tab?')
   await command({ op: 'activate', id: first })
   await count('.xterm', 1)
   await js(
@@ -66,7 +100,7 @@ module.exports = async (win, paths, post, state) => {
   )
   await count('dialog.menu', 1)
   await js(
-    "Array.from(document.querySelectorAll('dialog [role=menuitem]')).find(b=>b.innerText.trim()==='Close tab').click()",
+    "Array.from(document.querySelectorAll('dialog [role=menuitem]')).find(b=>b.innerText.trim()==='Close workspace').click()",
   )
   await count('dialog .keep', 1)
   await click('Keep running')
