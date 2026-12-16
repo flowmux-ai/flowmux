@@ -8,7 +8,7 @@ const { pathToFileURL } = require('node:url')
 const { randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const { save, savedBrowserUrl } = require('../profile.cjs')
-const { restore } = require('../scrollback.cjs')
+const { restore, historyBudget } = require('../scrollback.cjs')
 const { importAssets } = require('./import-assets.cjs')
 const { receipt, appendReceipt } = require('../receipts.cjs')
 const limit = 8 * 1024 * 1024
@@ -176,20 +176,23 @@ function convertScrollback(binary, styled, history) {
 // Keep the newest lines within the budget the desktop applies to its own
 // snapshots: 256 KiB per terminal and 8 MiB in total.
 function budget(history) {
-  let total = 0,
+  const entries = Object.entries(history)
+  const allocate = historyBudget(entries.length)
+  const length = (value) => (value.text ?? value).length
+  let size = 0,
     trimmed = 0
-  for (const [id, value] of Object.entries(history)) {
+  for (const [id, value] of entries.sort((a, b) => length(a[1]) - length(b[1]))) {
     const text = typeof value === 'string' ? value : value.text
     const lines = text.split('\n'),
       kept = []
-    let size = 0
+    const allowance = allocate(size)
+    size = 0
     for (let i = lines.length - 1; i >= 0; i--) {
       const bytes = 4 * (lines[i].length + 2) + 2 * (lines[i].match(/\x1b/g)?.length || 0)
-      if (size + bytes > 262144 || total + size + bytes > limit) break
+      if (size + bytes > allowance) break
       size += bytes
       kept.push(lines[i])
     }
-    total += size
     if (kept.length === lines.length) continue
     trimmed++
     const next = kept.reverse().join('\n')

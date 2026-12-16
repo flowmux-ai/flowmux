@@ -75,4 +75,13 @@ function displayedCodexSession(screen) {
   }
   return found
 }
-module.exports = { lineText, restore, displayedCodexSession }
+// Reserve a share of the 8 MiB profile for every remaining terminal.
+// Short histories leave their unused bytes for subsequent tabs.
+function historyBudget(count) {
+  let remaining = 8 * 1024 * 1024 - 128 * count
+  return function allocate(used) {
+    remaining -= used
+    return Math.min(256 * 1024, Math.floor(remaining / count--))
+  }
+}
+module.exports = { lineText, restore, displayedCodexSession, historyBudget }

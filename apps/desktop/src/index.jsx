@@ -383,7 +383,7 @@ function Desktop() {
           ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
           : old,
       )
-      syncSessions(event.pids, history, event.exited)
+      syncSessions(event.pids, history, event.exited, event.ssh)
       history = {}
       for (const id of terminated) if (!ids.has(id)) terminated.delete(id)
       for (const [id, exit] of Object.entries(event.exited || {}))

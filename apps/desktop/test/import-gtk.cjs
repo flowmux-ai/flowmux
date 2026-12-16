@@ -199,7 +199,8 @@ assert.deepEqual(layout.ssh[remote], {
   cwd: '/srv/project',
   gtk_tmux: true,
 })
-fs.rmSync(profile, { recursive: true })
+launch('ssh')
+fs.rmSync(profile, { recursive: true, maxRetries: 4 })
 for (const bad of ['conv_123', '--command', '__proto__']) {
   db.prepare('UPDATE chats SET native_id=? WHERE agent=?').run(bad, 'Cline')
   assert.throws(() => migrate(snapshot, profile), /Invalid native session/)
@@ -365,7 +366,7 @@ function verifyHistory() {
 verifyHistory()
 assert.doesNotMatch(JSON.stringify(get('layout')), /shell_binding|ignored|secret/)
 assert.doesNotMatch(JSON.stringify(get('chat-history')), /private/)
-for (const pass of ['first', 'reopen']) {
+function launch(pass) {
   const result = spawnSync(require('electron'), ['.', '--integration-test'], {
     cwd: path.resolve(__dirname, '..'),
     stdio: 'inherit',
@@ -380,6 +381,9 @@ for (const pass of ['first', 'reopen']) {
   })
   if (result.error) throw result.error
   assert.equal(result.status, 0)
+}
+for (const pass of ['first', 'reopen']) {
+  launch(pass)
   // These passes leave a dirty editor open and exit without confirming Quit.
   // Its recovery survives. The startup snapshot must not be replayed twice.
   assert.equal(fs.existsSync(path.join(profile, 'history.json')), false)

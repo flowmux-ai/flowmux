@@ -183,6 +183,7 @@ jobs:
           fi
           FLOWMUX_TEST_CHAT_RECOVERY=1 "${run[@]}" node test/reconnect.cjs
           "${run[@]}" node test/import-gtk.cjs
+          if [[ "$RUNNER_OS" = Linux ]]; then "${run[@]}" node test/import-large.cjs; fi
 
   gtk-comparison:
     if: inputs.suite == 'extended' || inputs.suite == 'measurements'

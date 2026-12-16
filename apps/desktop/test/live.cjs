@@ -132,6 +132,21 @@ module.exports = async (win, paths, post, state, connection) => {
     console.log('Local hostname, foreign hostname rejection and Bash special-character cwd passed')
     return
   }
+  if (process.env.FLOWMUX_TEST_IMPORT === 'ssh') {
+    await wait('document.body.innerText.includes("SSH disconnected · dev@example.invalid")')
+    await count('.terminal .xterm', 1)
+    await click('Search all terminals')
+    await count('dialog.output', 1)
+    await js(`{
+      const field=document.querySelector('dialog.output input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Remote output')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await wait('document.querySelector(".output-list")?.innerText.includes("Remote output")')
+    assert.ok(!state().pids[Object.keys(state().ssh)[0]])
+    console.log('Imported SSH output is searchable before connecting')
+    return
+  }
   if (process.env.FLOWMUX_TEST_IMPORT === 'large') {
     const started = Date.now()
     await count('.workspace', Number(process.env.FLOWMUX_TEST_LARGE_SPACES))

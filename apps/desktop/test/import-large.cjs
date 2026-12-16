@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Opt-in: import a large synthetic GTK v5 profile and open it.
+// Import a large synthetic GTK v5 profile and open it.
 // FLOWMUX_TEST_LARGE=SPACESxTERMINALSxCHATS, 15x8x2 by default.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -96,10 +96,9 @@ assert.equal(result.sessions, spaces * chats)
 const get = (name) => JSON.parse(fs.readFileSync(path.join(profile, name + '.json'), 'utf8'))
 const history = Object.values(get('history'))
 assert.equal(history.length, spaces * terminals)
-// The newest output survives within the desktop's own snapshot budget:
-// earlier terminals keep their latest rows, later ones may keep none.
+// Every terminal retains recent rows, even when the total budget is full.
 const kept = history.filter((h) => h.text)
-assert.ok(kept.length >= 8)
+assert.equal(kept.length, history.length)
 assert.ok(
   kept.every((h) => h.text.includes('row ' + (rows - 1) + ' ') && !h.text.includes('row 0 ')),
 )
@@ -121,7 +120,7 @@ if (run.error) throw run.error
 assert.equal(run.status, 0)
 const restored = Object.values(get('history'))
 assert.equal(restored.length, spaces * terminals)
-assert.ok(restored.some((h) => h.text.includes('한글 & color')))
+assert.equal(restored.filter((h) => h.text.includes('한글 & color')).length, history.length)
 assert.ok(fs.statSync(path.join(profile, 'history.json')).size <= 8 * 1024 * 1024)
 if (process.env.FLOWMUX_CAPTURE) console.log('Test profile', profile)
 else fs.rmSync(source, { recursive: true, force: true, maxRetries: 5 })

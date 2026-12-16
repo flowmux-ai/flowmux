@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { composing } from '../accelerators.cjs'
 import { palette } from './themes'
-import { lineText, restore, displayedCodexSession } from '../scrollback.cjs'
+import { lineText, restore, displayedCodexSession, historyBudget } from '../scrollback.cjs'
 import { compactRows } from '../compact.cjs'
 import { minimap } from '../minimap.cjs'
 import { terminalFont, terminalPixels } from '../display.cjs'
@@ -74,20 +74,24 @@ export function configure(value) {
 export function snapshot() {
   const saved = {}
   if (options.restore_terminal_scrollback === false) return saved
-  let total = 0
-  for (const [id, s] of sessions) {
+  const allocate = historyBudget(sessions.size)
+  let size = 0
+  const ordered = [...sessions].sort(
+    (a, b) => a[1].term.buffer.normal.length - b[1].term.buffer.normal.length,
+  )
+  for (const [id, s] of ordered) {
     const buffer = s.term.buffer.normal,
       cell = buffer.getNullCell(),
       lines = []
-    let size = 0
+    const limit = allocate(size)
+    size = 0
     for (let i = buffer.length - 1; i >= 0; i--) {
       const line = lineText(buffer.getLine(i), s.term.cols, cell)
       const bytes = 4 * (line.length + 2) + 2 * (line.match(/\x1b/g)?.length || 0)
-      if (size + bytes > 262144 || total + size + bytes > 8388608) break
+      if (size + bytes > limit) break
       size += bytes
       lines.push(line)
     }
-    total += size
     saved[id] = { version: 2, text: lines.reverse().join('\r\n').trimEnd() }
   }
   return saved
@@ -245,10 +249,11 @@ function make(id) {
   sessions.set(id, state)
   return state
 }
-export function syncSessions(pids, history = {}, exited = {}) {
+export function syncSessions(pids, history = {}, exited = {}, ssh = {}) {
+  const offline = (id) => ssh?.[id] && !Object.hasOwn(pids, id)
   for (const [id, s] of sessions)
     // Keep exit diagnostics read-only until close or a fresh SSH process.
-    if (Object.hasOwn(exited, id)) {
+    if (Object.hasOwn(exited, id) || offline(id)) {
       s.term.options.disableStdin = true
     } else if (!Object.hasOwn(pids, id) || s.term.options.disableStdin) {
       s.detach?.()
@@ -256,9 +261,13 @@ export function syncSessions(pids, history = {}, exited = {}) {
       s.term.dispose()
       sessions.delete(id)
     }
-  for (const id of Object.keys(pids))
+  const ids = Object.keys(pids)
+  if (options.restore_terminal_scrollback !== false)
+    ids.push(...Object.keys(history).filter(offline))
+  for (const id of ids)
     if (!sessions.has(id)) {
       const s = make(id)
+      if (offline(id)) s.term.options.disableStdin = true
       if (history[id] && options.restore_terminal_scrollback !== false) {
         // ConPTY opens with ED 2 and cursor home. Move the restored lines
         // into scrollback before it redraws the entire visible console.
