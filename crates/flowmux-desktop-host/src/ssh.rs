@@ -46,6 +46,10 @@ pub enum Connection {
         cwd: Option<String>,
         #[serde(default)]
         tmux: bool,
+        // GTK used the same surface UUID without separators. Only select
+        // the format here, never accept a command or session name from disk.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gtk_tmux: bool,
     },
 }
 
@@ -80,6 +84,7 @@ impl Connection {
                     config_file: None,
                     cwd: Some(dir),
                     tmux: false,
+                    gtk_tmux: false,
                 }
             }
             Self::Options { cwd, .. } => *cwd = Some(dir),
@@ -155,6 +160,7 @@ impl Connection {
             config_file,
             cwd,
             tmux,
+            gtk_tmux,
             ..
         } = self
         else {
@@ -201,7 +207,12 @@ impl Connection {
                 } else {
                     command.push_str("exec tmux -u ");
                 }
-                command.push_str(&format!("new-session -A -s flowmux-{id}"));
+                let suffix = if *gtk_tmux {
+                    id.0.simple().to_string()
+                } else {
+                    id.to_string()
+                };
+                command.push_str(&format!("new-session -A -s flowmux-{suffix}"));
                 if let Some(dir) = cwd {
                     command.push_str(&format!(" -c {}", shell_quote(dir)));
                 }
@@ -233,6 +244,15 @@ fn saved_connections_validate_arguments_and_preserve_tmux_identity() {
     let args = config.args(id, None, &[]).unwrap();
     let last = args.last().unwrap();
     assert!(last.contains(&format!("flowmux-{id}")));
+    let mut gtk = serde_json::to_value(&config).unwrap();
+    gtk["gtk_tmux"] = true.into();
+    let gtk: Connection = serde_json::from_value(gtk).unwrap();
+    assert!(gtk
+        .args(id, None, &[])
+        .unwrap()
+        .last()
+        .unwrap()
+        .contains(&format!("flowmux-{}", id.0.simple())));
     assert!(last.starts_with(&format!("cd {} || exit; ", shell_quote("/a'b"))));
     assert!(args.ends_with(
         &["-p", "2222", "-i", "a b", "-F", "cfg", "-tt", "--", "me@::1", last].map(String::from)

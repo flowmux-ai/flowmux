@@ -13,6 +13,19 @@ const { importAssets } = require('./import-assets.cjs')
 const { receipt, appendReceipt } = require('../receipts.cjs')
 const limit = 8 * 1024 * 1024
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
+const providers = ['codex', 'claude', 'opencode', 'gemini', 'cline', 'antigravity']
+function providerKey(agent) {
+  const name = agent.toLowerCase()
+  if (name === 'antigravity' || name === 'agy') return 'agy'
+  if (!providers.includes(name)) throw Error('Unsupported GTK chat: ' + name)
+  return name
+}
+function validSession(provider, id) {
+  if (typeof id !== 'string' || Object.hasOwn(Object.prototype, id)) return false
+  if (provider === 'opencode') return /^ses_[A-Za-z0-9_]{1,124}$/.test(id)
+  if (provider === 'cline') return require('../cline.cjs').validSession(id)
+  return uuid.test(id) && id !== '00000000-0000-0000-0000-000000000000'
+}
 function json(file) {
   if (fs.statSync(file).size > 64 * 1024 * 1024) throw Error('GTK snapshot too large')
   return JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -224,8 +237,7 @@ function buildProfile(stateFile, destination, agentDir) {
   const { db, cleanup } = historySnapshot(file)
   const agents = {}
   function remember(provider, sessionId, cwd, surface, updated) {
-    if (!uuid.test(sessionId) || sessionId === '00000000-0000-0000-0000-000000000000')
-      throw Error('Invalid native session ID')
+    if (!validSession(provider, sessionId)) throw Error('Invalid native session ID')
     if (sessions[sessionId]) throw Error('Ambiguous GTK session ' + sessionId)
     sessions[sessionId] = { provider, sessionId, cwd, surface, updated }
   }
@@ -242,8 +254,16 @@ function buildProfile(stateFile, destination, agentDir) {
       delete tab.shell_binding
       delete tab.scrollback
       if (kind.type === 'ssh_terminal') {
-        if (!dest || kind.tmux_session || kind.cwd) throw Error('Expected a simple SSH destination')
-        ssh[id] = dest
+        if (!dest) throw Error('Missing SSH destination')
+        const gtk = kind.tmux_session != null
+        if (gtk && kind.tmux_session !== 'flowmux-' + id.replaceAll('-', ''))
+          throw Error('Unexpected GTK tmux session for ' + id)
+        ssh[id] = {
+          ...dest,
+          cwd: kind.cwd ?? dest.cwd,
+          tmux: gtk,
+          ...(gtk && { gtk_tmux: true }),
+        }
         tab.kind = { type: 'terminal', cwd }
       } else if (kind.type === 'terminal') {
         if (dest) throw Error('Ambiguous local shell in SSH workspace')
@@ -259,7 +279,9 @@ function buildProfile(stateFile, destination, agentDir) {
           styled.set(id, scrollback.content)
         for (const [provider, index] of Object.entries(agents)) {
           const record = index[id]
-          if (record)
+          if (record?.context)
+            warnings.push('Skipped ' + provider + ' session with custom storage for ' + id)
+          else if (record)
             remember(provider, record.session_id || record, kind.cwd || cwd, undefined, Date.now())
         }
       } else if (kind.type === 'editor') {
@@ -268,16 +290,14 @@ function buildProfile(stateFile, destination, agentDir) {
         kind.initial_url = savedBrowserUrl(kind.initial_url)
         if (!tab.title_locked) tab.title = 'Browser'
       } else if (kind.type === 'chat') {
-        const provider = kind.agent.toLowerCase()
-        if (!['claude', 'codex'].includes(provider))
-          throw Error('Unsupported GTK chat: ' + provider)
+        const provider = providerKey(kind.agent)
         kind.agent = provider
         const key = kind.history_id || id
         const row = db
           ?.prepare('SELECT agent, cwd, native_id, modified FROM chats WHERE id=?')
           .get(key)
         if (row?.native_id) {
-          if (row.agent.toLowerCase() !== provider || Buffer.from(row.cwd).toString() !== kind.cwd)
+          if (providerKey(row.agent) !== provider || Buffer.from(row.cwd).toString() !== kind.cwd)
             throw Error('Chat provider or working directory changed')
           remember(provider, row.native_id, kind.cwd, id, row.modified)
           messages[row.native_id] = transcript(db, key)
@@ -289,9 +309,9 @@ function buildProfile(stateFile, destination, agentDir) {
   try {
     if (agentDir) {
       if (!fs.statSync(agentDir).isDirectory()) throw Error('Expected agent-sessions directory')
-      for (const provider of ['codex', 'claude']) {
+      for (const provider of providers) {
         const name = path.join(agentDir, provider + '.json')
-        if (fs.existsSync(name)) agents[provider] = json(name)
+        if (fs.existsSync(name)) agents[providerKey(provider)] = json(name)
       }
     }
     db?.exec('BEGIN')
@@ -303,16 +323,14 @@ function buildProfile(stateFile, destination, agentDir) {
       let dest
       if (w.location.type === 'ssh') {
         const t = config.target
-        if (
-          (t.port && t.port !== 22) ||
-          t.identity_file ||
-          t.config_file ||
-          config.forwards?.length ||
-          config.tmux ||
-          config.cwd
-        )
-          throw Error('Use an SSH alias without forwarded ports, tmux or remote cwd for ' + w.name)
-        dest = (t.user ? t.user + '@' : '') + t.host
+        if (t.identity_file || t.config_file || config.forwards?.length)
+          throw Error('Use an SSH alias without key/config paths or forwarding for ' + w.name)
+        dest = {
+          host: (t.user ? t.user + '@' : '') + t.host,
+          port: t.port,
+          cwd: config.cwd,
+          tmux: config.tmux ?? false,
+        }
       }
       const cwd = dest ? process.cwd() : w.location.root_dir
       if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory())
@@ -325,6 +343,7 @@ function buildProfile(stateFile, destination, agentDir) {
           id: index ? randomUUID() : w.id,
           name: w.custom_title || w.name,
           cwd,
+          ssh: dest,
           team,
           color: w.color || '#79aff2',
           root,

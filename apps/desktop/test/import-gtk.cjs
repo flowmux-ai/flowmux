@@ -115,6 +115,60 @@ db.prepare('INSERT INTO chats VALUES(?,?,?,?,?)').run(
   native,
 )
 const insert = db.prepare('INSERT INTO chat_records VALUES(?,?)')
+// Exercise GTK's non-UUID providers and separate per-terminal session indexes.
+const extra = structuredClone(state)
+const tabs = extra.workspaces[0].surfaces[0].root_pane.content
+tabs.surfaces = [tabs.surfaces[0]]
+const providers = [
+  ['OpenCode', 'ses_test01', 'ses_shell01'],
+  ['Antigravity', randomUUID(), randomUUID()],
+  ['Gemini', randomUUID(), randomUUID()],
+  ['Cline', '123_abc', '234_def'],
+]
+for (const [agent, session, shell] of providers) {
+  const id = randomUUID()
+  tabs.surfaces.push({ id, title: agent, kind: { type: 'chat', agent, cwd: source } })
+  tabs.active = id
+  db.prepare('INSERT INTO chats VALUES(?,?,?,?,?)').run(id, agent, Buffer.from(source), 123, session)
+  insert.run(id, JSON.stringify({ type: 'begin', prompt: 'Hello ' + agent }))
+  fs.writeFileSync(path.join(source, agent.toLowerCase() + '.json'), JSON.stringify({ [terminal]: shell }))
+}
+const remote = randomUUID()
+const tmux = 'flowmux-' + remote.replaceAll('-', '')
+const kind = { type: 'ssh_terminal', tmux_session: tmux, cwd: '/srv/project' }
+const config = { target: { host: 'example.invalid', user: 'dev', port: 2222 }, cwd: '/srv', tmux: true }
+extra.workspaces.push({
+  id: randomUUID(), name: 'Remote', location: { type: 'ssh', config },
+  surfaces: [{ root_pane: {
+    kind: 'leaf', id: randomUUID(),
+    content: { type: 'tabs', active: remote, surfaces: [{ id: remote, title: 'SSH', kind }] },
+  } }],
+})
+fs.writeFileSync(snapshot, JSON.stringify(extra))
+assert.equal(migrate(snapshot, profile, source).sessions, 8)
+const imported = read(path.join(profile, 'sessions.json'))
+const rows = read(path.join(profile, 'chat-history.json'))
+for (const [agent, session, shell] of providers) {
+  const provider = agent === 'Antigravity' ? 'agy' : agent.toLowerCase()
+  assert.equal(imported[session].provider, provider)
+  assert.equal(imported[shell].provider, provider)
+  assert.equal(rows[session][0].body, 'Hello ' + agent)
+  fs.unlinkSync(path.join(source, agent.toLowerCase() + '.json'))
+}
+const layout = read(path.join(profile, 'layout.json'))
+assert.deepEqual(layout.spaces[1].ssh, { host: 'dev@example.invalid', port: 2222, cwd: '/srv', tmux: true })
+assert.deepEqual(layout.ssh[remote], { ...layout.spaces[1].ssh, cwd: '/srv/project', gtk_tmux: true })
+fs.rmSync(profile, { recursive: true })
+for (const bad of ['conv_123', '--command', '__proto__']) {
+  db.prepare('UPDATE chats SET native_id=? WHERE agent=?').run(bad, 'Cline')
+  assert.throws(() => migrate(snapshot, profile), /Invalid native session/)
+  assert.ok(!fs.existsSync(profile))
+}
+db.prepare("UPDATE chats SET native_id='123_abc' WHERE agent='Cline'").run()
+kind.tmux_session = 'flowmux-' + randomUUID()
+fs.writeFileSync(snapshot, JSON.stringify(extra))
+assert.throws(() => migrate(snapshot, profile), /tmux session/)
+assert.ok(!fs.existsSync(profile))
 for (const r of [
   { type: 'begin', prompt: 'GTK prompt', images: [image] },
   { type: 'text', id: '1', kind: 'reasoning', text: 'private' },

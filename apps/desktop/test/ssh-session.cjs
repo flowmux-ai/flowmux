@@ -76,7 +76,7 @@ module.exports = async function verifySession(app) {
     })
     await app.until(() => app.state.spaces.length === 2)
     const id = app.state.spaces[1].root.content.active
-    const target = 'flowmux-' + id
+    let target = 'flowmux-' + id
     const pane = () =>
       tmux('-S', socket, 'display-message', '-t', target, '-p', '#{pane_pid} #{pane_current_path}')
     const attached = () => {
@@ -165,6 +165,15 @@ module.exports = async function verifySession(app) {
     await app.until(() => !app.state.pids[id] && !app.state.ssh_ready)
     await app.until(() => !attached())
     assert.equal(pane(), original)
+    // Switch the existing shell to GTK's compact UUID naming convention.
+    // Explicit reconnect after restore must attach to that exact session.
+    const gtkTarget = 'flowmux-' + id.replaceAll('-', '')
+    tmux('-S', socket, 'rename-session', '-t', target, gtkTarget)
+    target = gtkTarget
+    app.state.ssh[id].gtk_tmux = true
+    await app.restart()
+    assert.ok(!app.state.pids[id])
+    assert.ok(!attached())
     app.send({ op: 'reconnectSsh', id })
     await app.until(() => app.state.ssh_ready?.includes(id))
     await app.until(attached)
