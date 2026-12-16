@@ -17,7 +17,9 @@ async function locate(session, env) {
     for (const dir of dirs) {
       const project = path.join(root, dir.replace(/[^a-zA-Z0-9]/g, '-'))
       const stat = await fs.lstat(project).catch(() => null)
-      if (stat?.isDirectory()) return path.join(project, id + '.jsonl')
+      if (!stat?.isDirectory()) continue
+      const file = path.join(project, id + '.jsonl')
+      if ((await fs.lstat(file).catch(() => null))?.isFile()) return file
     }
     return
   }

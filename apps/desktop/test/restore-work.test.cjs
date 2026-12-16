@@ -166,6 +166,10 @@ test('Claude finds a transcript recorded under the resolved cwd of a linked fold
   const link = path.join(home, 'link')
   fs.mkdirSync(real)
   fs.symlinkSync(real, link, 'junction')
+  // A different conversation may already have created the alias directory.
+  fs.mkdirSync(path.join(home, '.claude', 'projects', link.replace(/[^a-zA-Z0-9]/g, '-')), {
+    recursive: true,
+  })
   const sessionId = randomUUID(),
     checkpoint = randomUUID(),
     use = randomUUID()

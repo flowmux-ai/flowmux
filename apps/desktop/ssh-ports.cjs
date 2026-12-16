@@ -132,6 +132,15 @@ function ports(dir, retire, alert, resumed = () => {}, launch = start) {
   const connected = new Map(),
     running = new Map()
   const list = (w) => (Array.isArray(saved[w]) ? saved[w] : [])
+  // Preview URLs contain only the ID. A saved mapping keeps its identity
+  // across disconnects, even while another workspace remains connected.
+  function ownedElsewhere(w, id) {
+    const job = running.get(id)
+    return (
+      (job && job.workspace !== w) ||
+      Object.keys(saved).some((other) => other !== w && list(other).some((s) => s.id === id))
+    )
+  }
   function stop(id) {
     const job = running.get(id)
     if (!job) return
@@ -145,6 +154,7 @@ function ports(dir, retire, alert, resumed = () => {}, launch = start) {
     if (!session) throw Error('SSH is not connected')
     const local = await available(spec.local_port)
     if (restoring && !list(w).includes(spec)) return false
+    if (ownedElsewhere(w, spec.id)) throw Error('Forward ID belongs to another workspace')
     if (connected.get(w) !== session || running.has(spec.id)) throw Error('Connection changed')
     const job = launch(
       session.target,
@@ -235,11 +245,13 @@ function ports(dir, retire, alert, resumed = () => {}, launch = start) {
       }
       validate(spec)
       if (!connected.has(w)) throw Error('SSH is not connected')
+      if (ownedElsewhere(w, spec.id)) throw Error('Forward ID belongs to another workspace')
       const existing = list(w).find((s) => s.id === spec.id)
       if (existing && ['remote_port', 'local_port', 'https'].some((k) => existing[k] !== spec[k]))
         throw Error('Forward ID already belongs to a different mapping')
       if (!running.get(spec.id)?.port) await activate(w, existing ?? spec)
-      if (!running.get(spec.id)?.port) throw Error('Connection changed')
+      const active = running.get(spec.id)
+      if (!active?.port || active.workspace !== w) throw Error('Connection changed')
       if (existing) return request(w, { action: 'list' })
       const previous = list(w)
       saved[w] = [...previous, spec]
@@ -260,10 +272,13 @@ function ports(dir, retire, alert, resumed = () => {}, launch = start) {
         saved[w] = previous
         throw err
       }
-      if (running.has(q.id)) stop(q.id)
-      else retire(q.id, w)
+      if (running.get(q.id)?.workspace === w) stop(q.id)
+      else if (!ownedElsewhere(w, q.id)) retire(q.id, w)
     } else if (q.action !== 'list') throw Error('Unknown SSH port action')
-    return list(w).map((s) => ({ ...s, local_port: running.get(s.id)?.port ?? null }))
+    return list(w).map((s) => {
+      const job = running.get(s.id)
+      return { ...s, local_port: job?.workspace === w ? (job.port ?? null) : null }
+    })
   }
   function close() {
     connected.clear()

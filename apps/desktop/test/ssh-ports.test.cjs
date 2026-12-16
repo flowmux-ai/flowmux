@@ -149,6 +149,46 @@ test('A CLI forward keeps its ID, a repeated request reuses it and restarts it o
   await assert.rejects(f.request('one', q), /SSH is not connected/)
   f.close()
 })
+test('Another workspace cannot reuse a live or disconnected forward ID', async (t) => {
+  const dir = await fixture(t)
+  const jobs = []
+  const f = ports(
+    dir,
+    () => {},
+    assert.fail,
+    undefined,
+    () => {
+      const job = {
+        ready: Promise.resolve(),
+        stop() {
+          this.stopped = true
+        },
+      }
+      jobs.push(job)
+      return job
+    },
+  )
+  const two = { id: 'two', ssh, root: { kind: 'leaf', content: { surfaces: [{ id: 'c' }] } } }
+  const spaces = [...layout.spaces, two]
+  f.update({ spaces, ssh_ready: ['a', 'c'] })
+  const id = require('node:crypto').randomUUID()
+  const q = { action: 'add', id, remote_port: 3000, https: false }
+  const [first] = await f.request('one', q)
+  await assert.rejects(f.request('two', { ...q, remote_port: 3001 }), /another workspace/)
+  await assert.rejects(f.request('two', q), /another workspace/)
+  assert.deepEqual(await f.request('two', { action: 'list' }), [])
+  await assert.rejects(f.request('two', { action: 'remove', id }), /not found/)
+  assert.equal(f.resolve('one', id), 'http://127.0.0.1:' + first.local_port)
+  assert.equal(jobs.length, 1)
+  assert.ok(!jobs[0].stopped)
+  f.update({ spaces, ssh_ready: ['c'] })
+  assert.ok(jobs[0].stopped)
+  await assert.rejects(f.request('two', q), /another workspace/)
+  await f.request('one', { action: 'remove', id })
+  assert.equal((await f.request('two', q))[0].id, id)
+  assert.equal(jobs.length, 2)
+  f.close()
+})
 test('A disconnected launch cannot publish or persist a late response', async (t) => {
   const dir = await fixture(t)
   let ready,
