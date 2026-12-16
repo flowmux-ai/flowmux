@@ -2,7 +2,15 @@
 import React, { useState } from 'react'
 import { autoFocusColor, focusColor, focusOpacity, palette, themes, zoomSteps } from './themes'
 import { defaultPoints, zoomChoices } from '../display.cjs'
-import { composing, parse, parseList, format, label, fromEvent, reservedBy } from '../accelerators.cjs'
+import {
+  composing,
+  parse,
+  parseList,
+  format,
+  label,
+  fromEvent,
+  reservedBy,
+} from '../accelerators.cjs'
 import { Icon } from './icons'
 import { FontPicker } from './font-picker'
 const mac = window.flowmux.platform === 'darwin'
@@ -322,8 +330,9 @@ function SystemSettings({ section, release }) {
         <>
           <h4>Software Update</h4>
           <p>
-            Check for a new Flowmux release. Releases publish the GTK app only, with no package for
-            this desktop preview. Update the preview by rebuilding it from source.
+            {release.canInstall
+              ? 'Download a signed Desktop installer and complete installation in your system installer.'
+              : 'Check release notes for a compatible Flowmux Desktop build. GTK packages cannot update this app.'}
           </p>
           <div className="update-rows">
             <div>
@@ -355,7 +364,7 @@ function SystemSettings({ section, release }) {
                 <button
                   type="button"
                   disabled={busy || release.checking}
-                  title="Release notes and GTK packages. No desktop package is published."
+                  title="View release notes and downloads"
                   onClick={() =>
                     query('release', null, { action: 'open', target: release.available })
                   }
@@ -365,6 +374,34 @@ function SystemSettings({ section, release }) {
               )}
             </div>
           </div>
+          {release.canRollback && (
+            <div className="row">
+              {['install', 'rollback'].map((action) =>
+                action === 'install' && !release.canInstall ? null : (
+                  <button
+                    key={action}
+                    type="button"
+                    disabled={busy || release.checking}
+                    onClick={() => {
+                      setNotice('')
+                      query(
+                        'release',
+                        (file) => file && setNotice('Opened the verified installer at ' + file),
+                        { action, target: release.available },
+                      )
+                    }}
+                  >
+                    {action === 'install' ? 'Download and install…' : 'Roll back from file…'}
+                  </button>
+                ),
+              )}
+            </div>
+          )}
+          {notice && (
+            <p role="status" style={{ overflowWrap: 'anywhere' }}>
+              {notice}
+            </p>
+          )}
         </>
       ) : (
         <>

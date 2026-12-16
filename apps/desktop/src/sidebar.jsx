@@ -234,7 +234,7 @@ function ReleaseBanner({ release, toast }) {
       <div className="row">
         <button
           disabled={release.checking}
-          title="Release notes and GTK packages. No desktop package is published."
+          title="View release notes and downloads"
           onClick={() => act('open')}
         >
           Open release page

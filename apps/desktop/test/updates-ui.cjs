@@ -27,6 +27,21 @@ module.exports = async ({ js, wait, click, count, capture }) => {
     })
     await openOptions()
     await capture('update-settings')
+    for (const [label, file] of [
+      ['Download and install…', 'fixture-new.deb'],
+      ['Roll back from file…', 'fixture-old.deb'],
+    ]) {
+      await js(
+        "[...document.querySelectorAll('.opt-Update button')].find(b=>b.innerText===" +
+          JSON.stringify(label) +
+          ').click()',
+      )
+      await wait(
+        "document.querySelector('.opt-Update p[role=status]')?.innerText.includes(" +
+          JSON.stringify(file) +
+          ')',
+      )
+    }
     await js("document.querySelector('.update-rows button+button').click()")
     await wait("!document.querySelector('.update-rows button').disabled")
     const url = 'https://github.com/flowmux-ai/flowmux/releases/tag/v9.9.9\n'
@@ -42,6 +57,10 @@ module.exports = async ({ js, wait, click, count, capture }) => {
     await wait("document.querySelector('.update-rows [role=status]')?.innerText.includes('9.10.0')")
     await wait("document.querySelector('.release-banner')?.innerText.includes('9.10.0')")
     await count('.opt-Update .warning', 0)
+    assert.equal(
+      await js("document.querySelector('.opt-Update').innerText.includes('Download and install')"),
+      false,
+    )
     console.log('Persistent skip, unavailable server, retry and strictly newer version passed')
   }
 }

@@ -2,7 +2,16 @@
 // Native candidate. Distribution identities are opt-in and verified after packaging.
 import { packager } from '@electron/packager'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { createPublicKey } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -30,9 +39,18 @@ try {
   process.chdir(resolve(import.meta.dirname, '..'))
   mkdirSync(dir)
   const { name, version, main, license } = info
+  let updateKey
+  if (process.env.FLOWMUX_UPDATE_PUBLIC_KEY) {
+    const pem = readFileSync(process.env.FLOWMUX_UPDATE_PUBLIC_KEY, 'utf8')
+    if (!pem.trimStart().startsWith('-----BEGIN PUBLIC KEY-----'))
+      throw Error('Expected a public update key')
+    const key = createPublicKey(pem)
+    if (key.asymmetricKeyType !== 'ed25519') throw Error('Expected an Ed25519 update key')
+    updateKey = key.export({ format: 'pem', type: 'spki' })
+  }
   writeFileSync(
     join(dir, 'package.json'),
-    JSON.stringify({ name, productName: 'Flowmux', version, main, license }),
+    JSON.stringify({ name, productName: 'Flowmux', version, main, license, updateKey }),
   )
   const tracked = execFileSync('git', ['ls-files', '-z', '--', '*.cjs', '*.html'], {
     encoding: 'utf8',

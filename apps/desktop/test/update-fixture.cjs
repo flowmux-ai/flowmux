@@ -4,6 +4,12 @@ const path = require('node:path')
 module.exports = () => {
   let calls = 0
   return {
+    installer: {
+      available: ({target}) => target === '9.9.9',
+      run(release) {
+        return release ? 'fixture-new.deb' : 'fixture-old.deb'
+      },
+    },
     async fetch() {
       calls++
       if (calls === 2) return { ok: false, status: 503 }

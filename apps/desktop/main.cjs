@@ -677,9 +677,46 @@ app.whenReady().then(async () => {
   const trusted = (e) => e.sender === wc && e.senderFrame === wc.mainFrame
   const fixture =
     test && process.env.FLOWMUX_TEST_UPDATES ? require('./test/update-fixture.cjs')() : null
+  const fetchRelease = test ? fixture?.fetch : (...args) => net.fetch(...args)
+  const publicKey = app.isPackaged && require('./package.json').updateKey
+  const installer = publicKey
+    ? require('./installer.cjs').installer({
+        publicKey,
+        running: app.getVersion(),
+        directory: app.getPath('downloads'),
+        fetch: fetchRelease,
+        open: (file) => shell.openPath(file),
+        async choose() {
+          const result = await dialog.showOpenDialog(win, {
+            title: 'Choose a previous Flowmux Desktop installer with its .sig file alongside',
+            properties: ['openFile'],
+            filters: [
+              {
+                name: 'Desktop installer',
+                extensions: [{ linux: 'deb', darwin: 'pkg', win32: 'msi' }[process.platform]],
+              },
+            ],
+          })
+          return result.filePaths[0]
+        },
+        async confirm(target, rollback) {
+          const result = await dialog.showMessageBox(win, {
+            type: 'question',
+            message: (rollback ? 'Roll back to' : 'Download') + ' Flowmux Desktop ' + target + '?',
+            detail:
+              'Save your work and back up the profile. Flowmux will verify the signature and open the system installer. Quit Flowmux before completing installation.',
+            buttons: ['Cancel', rollback ? 'Verify and open' : 'Download and verify'],
+            cancelId: 0,
+            defaultId: 0,
+          })
+          return result.response === 1
+        },
+      })
+    : fixture?.installer
   const updates = require('./updates.cjs').updates({
     running: app.getVersion(),
-    fetch: test ? fixture?.fetch : (...args) => net.fetch(...args),
+    fetch: fetchRelease,
+    installer,
     open: test ? fixture?.open : (url) => shell.openExternal(url),
     settings,
     notify: (release) => post({ release }),
@@ -924,7 +961,12 @@ app.whenReady().then(async () => {
     if (q.op === 'warmChatCatalogs') {
       if (test || !Array.isArray(q.providers) || typeof q.cwd !== 'string') return
       const dir = await require('./chat-directory.cjs').chatDirectory(q.cwd, null)
-      if (dir) catalogs.warm(dir, q.providers.filter((p) => typeof p === 'string'), q.since)
+      if (dir)
+        catalogs.warm(
+          dir,
+          q.providers.filter((p) => typeof p === 'string'),
+          q.since,
+        )
       return
     }
     if (q.op === 'chatAgents') {
@@ -988,7 +1030,9 @@ app.whenReady().then(async () => {
     if (q.op === 'checkBrowserClose' && tab.kind.type === 'browser')
       return pages.checkClose(q.id, q.confirmed)
     if (q.op === 'sessions')
-      return Object.values(settings.sessions).filter((s) => !s.terminal && s.cwd === paths.get(q.id))
+      return Object.values(settings.sessions).filter(
+        (s) => !s.terminal && s.cwd === paths.get(q.id),
+      )
     if (q.op === 'browser' && tab.kind.type === 'browser') {
       if (q.action === 'bounds' && tab.kind.initial_url?.startsWith('flowmux-ssh-preview://')) {
         const w = latest.spaces.find((w) => w.ssh && contains(w.root, q.id))

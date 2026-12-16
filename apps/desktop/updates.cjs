@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Mirrors update/check.rs and the ReleasePage gate in update/origin.rs.
-// This preview has no compatible in-place installer. Never run GTK installers.
+// The installer independently checks Desktop asset names and signatures.
 const api = 'https://api.github.com/repos/flowmux-ai/flowmux/releases/latest'
 const tags = 'https://github.com/flowmux-ai/flowmux/releases/tag/'
 const day = 24 * 60 * 60 * 1000
@@ -31,10 +31,10 @@ async function latest(fetch) {
   const data = await response.json()
   const target = version(data?.tag_name)
   if (!target || data.draft || data.prerelease) throw Error('Invalid stable release tag')
-  return { target, tag: data.tag_name }
+  return { target, tag: data.tag_name, assets: data.assets }
 }
 
-function updates({ running, fetch, open, settings, notify }) {
+function updates({ running, fetch, open, settings, notify, installer }) {
   const current = version(running)
   let ignored = version(settings.ignoredRelease())
   let release,
@@ -46,6 +46,8 @@ function updates({ running, fetch, open, settings, notify }) {
     notify({
       running,
       checked: !!release,
+      canInstall: !!(available && installer?.available(release)),
+      canRollback: !!installer,
       checking: !!pending,
       available,
       show: !!available && (!ignored || newer(available, ignored)),
@@ -83,8 +85,10 @@ function updates({ running, fetch, open, settings, notify }) {
     },
     check,
     act(action, target) {
+      if (!pending && !stopped && installer && action === 'rollback') return installer.run()
       if (pending || stopped || !release || target !== release.target || !newer(target, current))
         throw Error('Release changed. Check for updates again.')
+      if (action === 'install' && installer) return installer.run(release)
       if (action === 'open') return open(tags + release.tag)
       if (action !== 'ignore') throw Error('Unknown update action')
       if (!ignored || newer(target, ignored)) {
