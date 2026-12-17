@@ -22,6 +22,7 @@ use std::str::FromStr;
 use flowmux_cli::{agent, doctor, hook_install};
 mod agent_relay;
 mod agent_run;
+mod app;
 mod batch;
 mod chat;
 mod chat_output;
@@ -69,8 +70,8 @@ fn resolve_workspace(workspace: Option<WorkspaceId>) -> anyhow::Result<Workspace
 #[command(
     name = "flowmux",
     version,
-    about = "Linux/GTK4 terminal for AI coding agents",
-    after_help = "Launch the GUI welcome tour with: flowmux --first-screen"
+    about = "Terminal workspaces for AI coding agents",
+    after_help = "Open the app with `flowmux`, or its welcome tour with: flowmux --first-screen"
 )]
 struct Cli {
     /// Override the daemon socket path. Defaults to `FLOWMUX_SOCKET_PATH`
@@ -1333,6 +1334,12 @@ fn main() -> anyhow::Result<()> {
         panic!("FLOWMUX_DEBUG_PANIC requested");
     }
 
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some((argv0, args)) = argv.split_first() {
+        if app::requested(std::path::Path::new(argv0), args) {
+            app::launch(args)?;
+        }
+    }
     let cli = Cli::parse();
     // PTY helpers use their IPC worker's runtime; do not retain a second one.
     if let Cmd::PtyTee {

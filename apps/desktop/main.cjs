@@ -792,7 +792,8 @@ app.whenReady().then(async () => {
       post({ settings: shown(settings.options) })
       // GTK's first-launch tour. Claim it first so a second window does not show it too.
       // Isolated profiles are test runs, as GTK skips the tour under automation.
-      if (!test && !process.env.FLOWMUX_DESKTOP_PROFILE) {
+      if (args.includes('--first-screen')) post({ welcome: true })
+      else if (!test && !process.env.FLOWMUX_DESKTOP_PROFILE) {
         try {
           require('node:fs').writeFileSync(path.join(app.getPath('userData'), 'welcome-seen'), '', {
             flag: 'wx',
