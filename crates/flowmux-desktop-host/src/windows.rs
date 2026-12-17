@@ -137,6 +137,8 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         }
     } else if powershell {
         // Keep the user's profile and prompt. The console forwards OSC 9;9 to the renderer.
+        // Write it through the host UI. [Console]::Write encodes with the OEM code page
+        // and turns Korean and other non-ASCII folder names into '?'.
         // A Team PTY must never fall back to an interactive shell on provider exit.
         if !ctx.team_agent {
             command.push_str(" -NoExit");
@@ -144,7 +146,7 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         command.push_str(concat!(
             r#" -Command "$global:FlowmuxSavedPrompt=$function:prompt;"#,
             "function global:prompt { $e=[char]27;",
-            "[Console]::Write((''+$e+']9;9;'+$PWD.ProviderPath+[char]7));",
+            "$Host.UI.Write((''+$e+']9;9;'+$PWD.ProviderPath+[char]7));",
             "$p=& $global:FlowmuxSavedPrompt;",
             "if (!$env:NO_COLOR -and $p -is [string] -and $p -ceq ('PS '+$PWD+'> ')) {",
             "return (''+$e+'[92mPS '+$e+'[96m'+$PWD+$e+'[93m>'+$e+'[0m ') }; $p };"

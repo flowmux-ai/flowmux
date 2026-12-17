@@ -114,7 +114,8 @@ module.exports = async (win, paths, post, state, connection) => {
         if (check()) return
         await delay(50)
       }
-      throw Error('OSC directory did not reach host: ' + JSON.stringify(state()))
+      const screen = await js("document.querySelector('.xterm-rows')?.innerText")
+      throw Error('OSC directory did not reach host: ' + JSON.stringify(state()) + '\n' + screen)
     }
     const osc = (host, dir) =>
       post({

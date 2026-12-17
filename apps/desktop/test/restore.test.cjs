@@ -187,6 +187,39 @@ test('The default shell preserves Korean, CJK and accented input through its rea
     process.env.FLOWMUX_TEST_UTF8 === 'extended' ? extended : '한글 입력 café 字',
   )
 })
+// The prompt reports its folder through OSC 9;9. An OEM-encoded write would
+// replace Korean with '?', and the host would never track the folder.
+async function reportsLocation(t, env) {
+  const app = await desktop(t, undefined, env)
+  const dir = path.join(app.folder, "작업 [x]'q' #%23")
+  await fs.mkdir(dir)
+  await app.launch()
+  const id = app.state.spaces[0].root.content.active
+  await app.until(() => app.output.includes(']9;9;'))
+  await delay(900)
+  const start = app.output.length
+  const data = "Set-Location -LiteralPath '" + dir.replaceAll("'", "''") + "'\r"
+  app.send({ op: 'input', id, data })
+  await app.until(() =>
+    app.output.slice(start).toLowerCase().includes(']9;9;' + dir.toLowerCase()),
+  )
+}
+test(
+  'PowerShell reports a Korean and bracketed folder through OSC 9;9',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    await reportsLocation(t)
+    await reportsLocation(t, {
+      FLOWMUX_DESKTOP_SHELL: path.join(
+        process.env.SystemRoot || 'C:\\Windows',
+        'System32',
+        'WindowsPowerShell',
+        'v1.0',
+        'powershell.exe',
+      ),
+    })
+  },
+)
 test(
   'Windows PowerShell 5.1 keeps extended input, PSReadLine editing and resize',
   {
