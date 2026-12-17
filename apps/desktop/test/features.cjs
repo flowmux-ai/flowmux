@@ -403,6 +403,17 @@ module.exports = async ({
   await count('dialog', 1)
   await wait('document.activeElement===' + chatEdit)
   assert.equal(preferences().keybindings?.['new-chat-surface'], undefined)
+  // A key owned by another action is rejected and names that action, as in GTK.
+  const taken = await js("document.querySelector('[data-action=split-right] span').innerText")
+  await edit()
+  await enter(taken)
+  await button('OK')
+  await wait(
+    "document.querySelector('.option-modal [role=alert]')?.innerText.includes('is already used by Split pane right')",
+  )
+  await button('Cancel')
+  await count('dialog', 1)
+  assert.equal(preferences().keybindings?.['new-chat-surface'], undefined)
   await edit()
   await button('Unbind')
   await button('OK')

@@ -170,4 +170,19 @@ function reservedBy(item, platform) {
   if (reason) return reason
   if (platform !== 'darwin' && item.mods.includes('Meta')) return 'is usually taken by the system'
 }
-module.exports = { composing, parse, parseList, fromEvent, format, label, reservedBy }
+// The first accelerator in list that another action already uses, as in GTK's
+// keybinding editor. others holds [action label, accelerators] pairs.
+function conflict(list, others) {
+  const owners = new Map()
+  for (const [owner, values] of others)
+    for (const value of values) {
+      const item = parse(value)
+      if (item && !owners.has(format(item))) owners.set(format(item), owner)
+    }
+  for (const value of list) {
+    const item = parse(value)
+    const owner = item && owners.get(format(item))
+    if (owner) return { item, owner }
+  }
+}
+module.exports = { composing, parse, parseList, fromEvent, format, label, reservedBy, conflict }

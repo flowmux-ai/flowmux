@@ -5,7 +5,15 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
 const { profile } = require('../profile.cjs')
-const { parse, parseList, fromEvent, format, label, reservedBy } = require('../accelerators.cjs')
+const {
+  parse,
+  parseList,
+  fromEvent,
+  format,
+  label,
+  reservedBy,
+  conflict,
+} = require('../accelerators.cjs')
 const { zoomChoices, fontChoices, terminalFont, terminalPixels } = require('../display.cjs')
 test('Font choices keep installed variants in GTK order and preserve a custom selection', () => {
   const installed = [
@@ -97,6 +105,21 @@ test('Keypad, menu and left-tab names follow GDK and system shortcuts are flagge
   assert.match(reservedBy(parse('<Super>e'), 'win32'), /system/)
   assert.equal(reservedBy(parse('<Super>e'), 'darwin'), undefined)
   assert.equal(reservedBy(parse('<Ctrl><Shift>t'), 'linux'), undefined)
+})
+test('A shortcut edit reports the other owner and allows unbinding, as in GTK', () => {
+  const others = [
+    ['New workspace', ['<Control>n']],
+    ['Close tab', ['<Ctrl><Shift>w', '<Alt>w']],
+    ['Unbound action', []],
+  ]
+  const clash = conflict(['F6', '<ctrl>N'], others)
+  assert.equal(clash.owner, 'New workspace')
+  assert.equal(label(clash.item, false), 'Ctrl+N')
+  assert.equal(conflict(['<Primary><Shift>W'], others).owner, 'Close tab')
+  assert.equal(conflict(['<Alt>w'], others).owner, 'Close tab')
+  assert.equal(conflict(['<Ctrl><Alt>n'], others), undefined)
+  assert.equal(conflict([], others), undefined)
+  assert.equal(conflict(['<Ctrl>n'], [['New workspace', []]]), undefined)
 })
 test('Shortcut lists validate every binding and leave typing, composition and AltGr alone', () => {
   assert.deepEqual(parseList(' ,  , '), [])

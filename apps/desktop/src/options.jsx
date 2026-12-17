@@ -10,6 +10,7 @@ import {
   label,
   fromEvent,
   reservedBy,
+  conflict,
 } from '../accelerators.cjs'
 import { Icon } from './icons'
 import { FontPicker } from './font-picker'
@@ -136,6 +137,15 @@ function EditShortcut({ row, options, save, close }) {
   async function accept() {
     try {
       const values = parseList(value)
+      // Reject a key another action owns instead of letting one of them go dead.
+      const clash = conflict(
+        values,
+        shortcuts.filter(([other]) => other !== id).map((r) => [r[1], binding(r, options)]),
+      )
+      if (clash) {
+        fail(label(clash.item, mac) + ' is already used by ' + clash.owner + '.')
+        return
+      }
       await save({ keybindings: { [id]: values.join(', ') === defaults ? null : values } })
       close()
     } catch (err) {
