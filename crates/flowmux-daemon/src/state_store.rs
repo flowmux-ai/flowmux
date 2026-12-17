@@ -631,8 +631,10 @@ impl StateStore {
         let mut s = self.inner.lock().await;
         let ws = Workspace {
             id,
-            name: name.unwrap_or_else(|| config.target.destination()),
-            custom_title: None,
+            name: config.target.destination(),
+            custom_title: name
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty()),
             location: flowmux_core::WorkspaceLocation::Ssh { config },
             git: None,
             listening_ports: Vec::new(),
@@ -1296,6 +1298,25 @@ impl StateStore {
             }
         }
         None
+    }
+
+    pub async fn window_title_for_surface(
+        &self,
+        pane: PaneId,
+        surface: SurfaceId,
+    ) -> Option<String> {
+        let state = self.inner.lock().await;
+        state.workspaces.iter().find_map(|ws| {
+            ws.surfaces.iter().find_map(|root| {
+                let tab = root.root_pane.find_surface_ref(pane, surface)?;
+                if matches!(tab.kind, SurfaceKind::SshTerminal { .. }) {
+                    if let Some(title) = &ws.custom_title {
+                        return Some(title.clone());
+                    }
+                }
+                Some(tab.title.clone())
+            })
+        })
     }
 
     pub async fn surface_agent_binding(
@@ -2679,6 +2700,49 @@ mod tests {
         let id = store.create_ssh_workspace(None, config).await.unwrap();
         let ws = store.get_workspace(id).await.unwrap();
         (id, first_pane(&ws), first_pane_active_surface(&ws))
+    }
+
+    #[tokio::test]
+    async fn ssh_creation_names_survive_automatic_titles_and_can_be_reset() {
+        let store = StateStore::new_lazy(State::default());
+        let (id, pane, surface) = ssh_workspace(&store).await;
+        let ws = store.get_workspace(id).await.unwrap();
+        assert_eq!(ws.display_title(), "devbox");
+        assert_eq!(
+            store
+                .window_title_for_surface(pane, surface)
+                .await
+                .as_deref(),
+            Some("devbox")
+        );
+        let config = ws.ssh_config().unwrap();
+        for (name, expected) in [("  QA staging  ", Some("QA staging")), ("  ", None)] {
+            let id = store
+                .create_ssh_workspace(Some(name.into()), config.clone())
+                .await
+                .unwrap();
+            let ws = store.get_workspace(id).await.unwrap();
+            let pane = first_pane(&ws);
+            let surface = first_pane_active_surface(&ws);
+            assert_eq!(ws.custom_title.as_deref(), expected);
+            assert_eq!(ws.name, "devbox");
+            assert_eq!(
+                store
+                    .window_title_for_surface(pane, surface)
+                    .await
+                    .as_deref(),
+                Some(ws.display_title())
+            );
+            assert_eq!(
+                store.surface_title(pane, surface).await.as_deref(),
+                Some("devbox")
+            );
+            store.rename_workspace(id, String::new()).await;
+            assert_eq!(
+                store.get_workspace(id).await.unwrap().display_title(),
+                "devbox"
+            );
+        }
     }
 
     #[tokio::test]

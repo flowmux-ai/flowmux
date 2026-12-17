@@ -2656,7 +2656,7 @@ impl WindowController {
             Some(pane) => {
                 let active = self.pane_registry.borrow().active_surface(pane);
                 match active {
-                    Some(surface) => self.store.surface_title(pane, surface).await,
+                    Some(surface) => self.store.window_title_for_surface(pane, surface).await,
                     None => None,
                 }
             }

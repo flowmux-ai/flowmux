@@ -200,6 +200,10 @@ try:
     h.connected(sock, workspace)
     for _, tab in h.terminals(h.workspace(sock, workspace)):
         h.sessions.add("flowmux-" + tab["id"].replace("-", ""))
+    title = expected["Workspace name"]
+    find(title, Atspi.Role.LABEL)
+    find("flowmux - " + title, Atspi.Role.FRAME)
+    assert h.workspace(sock, workspace)["name"] == title
     saved = gui.wait_for(secret, "successful settings saved")
     assert saved["name"] == expected["Workspace name"]
     assert saved["config"]["target"]["host"] == args.host and saved["config"]["tmux"]

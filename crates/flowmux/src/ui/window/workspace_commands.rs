@@ -156,6 +156,7 @@ impl WindowController {
             }
             GtkCommand::RenameWorkspace { id, name, ack } => {
                 self.store.rename_workspace(id, name).await;
+                self.refresh_window_title().await;
                 if let Some(ws) = self.store.get_workspace(id).await {
                     self.upsert_workspace_sidebar(&ws);
                 }
