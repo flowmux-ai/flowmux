@@ -260,7 +260,7 @@ fn present_edit_dialog(
             let raw = entry.text().to_string();
             match parse_accel_list(&raw) {
                 Ok(accels) => {
-                    let mut overrides = state.borrow_mut();
+                    let mut overrides = state.borrow().clone();
                     if accels_equal_to_default(&accels, action) {
                         // User typed back the default value — drop the
                         // override so the json file stays minimal.
@@ -268,7 +268,12 @@ fn present_edit_dialog(
                     } else {
                         overrides.set(action, accels);
                     }
-                    drop(overrides);
+                    if let Some(message) = shortcut_conflict(&overrides, action) {
+                        error_label.set_text(&message);
+                        error_label.set_visible(true);
+                        return;
+                    }
+                    *state.borrow_mut() = overrides;
                     refresh_accel_label(&accel_label, &state.borrow(), action);
                     on_change();
                     dialog.close();
@@ -408,6 +413,14 @@ fn is_modifier_key(keyval: gtk::gdk::Key) -> bool {
     )
 }
 
+fn shortcut_conflict(overrides: &KeybindingOverrides, action: ActionId) -> Option<String> {
+    let (accel, owners) = detect_conflicts(overrides)
+        .into_iter()
+        .find(|(_, owners)| owners.contains(&action))?;
+    let other = owners.into_iter().find(|owner| *owner != action)?;
+    Some(format!("{accel} is already used by {}.", other.label()))
+}
+
 /// Conflict report: every GTK accelerator bound to two or more actions
 /// after applying the user's overrides.
 pub fn detect_conflicts(overrides: &KeybindingOverrides) -> Vec<(String, Vec<ActionId>)> {
@@ -533,6 +546,19 @@ mod tests {
             "expected conflict between close-surface and split-right, got {:?}",
             conflicts
         );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gtk::test]
+    fn shortcut_edit_reports_the_other_owner_and_allows_unbinding() {
+        let mut overrides = KeybindingOverrides::new();
+        overrides.set(ActionId::SplitRight, vec!["<Control>n".into()]);
+        assert!(shortcut_conflict(&overrides, ActionId::SplitRight)
+            .unwrap()
+            .contains("New workspace"));
+        assert!(shortcut_conflict(&overrides, ActionId::CloseSurface).is_none());
+        overrides.set(ActionId::NewWorkspace, vec![]);
+        assert!(shortcut_conflict(&overrides, ActionId::SplitRight).is_none());
     }
 
     #[cfg(not(target_os = "macos"))]
