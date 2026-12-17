@@ -97,10 +97,11 @@ module.exports = async (win, paths, post, state, connection) => {
     const fs = require('node:fs')
     const path = require('node:path')
     const win = process.platform === 'win32'
-    // Windows forbids ? in names. Brackets and an apostrophe exercise PowerShell quoting.
+    // Windows forbids ? in names. Brackets and apostrophes exercise PowerShell
+    // quoting. Stay within the 17-character tab title so the label keeps 작업.
     const cwd = path.join(
       process.env.FLOWMUX_DESKTOP_PROFILE,
-      win ? "# % %23 [x] 'q' 작업" : '# ? % %23 작업',
+      win ? "# %23 [x]'q' 작업" : '# ? % %23 작업',
     )
     fs.mkdirSync(cwd)
     const foreign = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'foreign')
