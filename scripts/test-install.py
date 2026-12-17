@@ -30,7 +30,7 @@ class InstallerTests(unittest.TestCase):
         )
         stubs = self.root / "bin"
         stubs.mkdir()
-        for name in ["uname", "dpkg", "dpkg-query", "apt-get", "rustc", "cargo"]:
+        for name in ["uname", "dpkg", "dpkg-query", "apt-get", "rustc", "cargo", "node", "npm"]:
             stub = stubs / name
             stub.write_text(f"#!{sys.executable}\n" + '''import os, pathlib, sys
 name = pathlib.Path(sys.argv[0]).name
@@ -39,6 +39,8 @@ with open(os.environ["CALLS"], "a") as log:
 if name == "uname": print(os.environ["TEST_OS"])
 elif name == "dpkg-query": print("install ok installed")
 elif name in ("rustc", "cargo"): print(name + " 1.99.0")
+elif name == "node": print("24")
+elif name == "npm": print("11.0.0")
 elif name == "dpkg": sys.exit(1)  # Not an Ubuntu release below 24.04.
 else: sys.exit(99)  # --check must never install packages.
 ''')
@@ -70,6 +72,7 @@ else: sys.exit(99)  # --check must never install packages.
         calls = (self.root / "calls").read_text().splitlines()
         self.assertIn("dpkg-query", calls)
         self.assertIn("cargo", calls)
+        self.assertIn("node", calls)
         self.assertNotIn("apt-get", calls)
         self.assertFalse((self.root / "macos-args").exists())
 
@@ -92,10 +95,7 @@ class MacosDependencyTests(unittest.TestCase):
         scripts.mkdir(parents=True)
         self.script = scripts / "install-macos.sh"
         shutil.copy2(REPO / "scripts/install-macos.sh", self.script)
-        (scripts / "install-thorvg-macos.sh").write_text('echo "thorvg-check" >> "$TEST_ROOT/calls"\n')
-        sdk = self.root / "sdk/System/Library/Frameworks/WebKit.framework"
-        sdk.mkdir(parents=True)
-        for name in ["uname", "xcrun", "pkg-config", "brew", "cargo", "xcode-select",
+        for name in ["uname", "xcrun", "brew", "cargo", "xcode-select",
                      "codesign", "iconutil", "launchctl", "open", "plutil", "xattr"]:
             path = self.bin / name
             path.write_text(f"#!{sys.executable}\n" + '''import os, pathlib, sys
@@ -103,14 +103,20 @@ name = pathlib.Path(sys.argv[0]).name
 root = pathlib.Path(os.environ["TEST_ROOT"])
 with (root / "calls").open("a") as log: log.write(name + " " + " ".join(sys.argv[1:]) + "\\n")
 if name == "uname": print("Darwin")
-elif name == "xcrun": print(root / ("missing-sdk" if os.environ.get("MISSING_SDK") else "sdk"))
-elif name == "pkg-config": sys.exit(0 if (root / "installed").exists() else 1)
+elif name == "xcrun": sys.exit(1 if os.environ.get("MISSING_SDK") else 0)
 elif name == "brew":
     if os.environ.get("BREW_FAIL"): sys.exit(42)
-    (root / "installed").touch()
+    for tool, output in [("node", "24"), ("npm", "11.0.0")]:
+        path = pathlib.Path(sys.argv[0]).parent / tool
+        path.write_text("#!/bin/sh\\necho " + output + "\\n")
+        path.chmod(0o755)
 elif name == "cargo": sys.exit(23)  # Stop before any real build or app mutation.
 ''')
             path.chmod(0o755)
+        # An older Node.js on PATH must not satisfy the app build.
+        for tool, output in [("node", "20"), ("npm", "10.0.0")]:
+            (self.bin / tool).write_text(f"#!/bin/sh\necho {output}\n")
+            (self.bin / tool).chmod(0o755)
         # Include the host tool paths so configure_macos_path does not prepend them.
         self.env = dict(os.environ, TEST_ROOT=str(self.root),
                         FLOWMUX_MACOS_APP_DIR=str(self.root / "Applications"),
@@ -158,21 +164,22 @@ elif name == "cargo": sys.exit(23)  # Stop before any real build or app mutation
     def test_check_reports_missing_without_installing(self):
         result = self.run_installer("--check")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("missing pkg-config modules", result.stderr)
+        self.assertIn("Node.js 24 or newer is required", result.stderr)
         self.assertNotIn("brew install", self.calls())
 
     def test_enter_installs_missing_libraries_before_build(self):
         result = self.run_installer(answer=b"\n")
         self.assertEqual(result.returncode, 23, result.stderr)
-        self.assertIn("brew install gtk4 libadwaita vte3", self.calls())
+        self.assertIn("brew install node@24", self.calls())
         self.assertLess(self.calls().index("brew install"), self.calls().index("cargo build"))
 
     def test_ready_dependencies_do_not_prompt(self):
-        (self.root / "installed").touch()
+        for tool, output in [("node", "24"), ("npm", "11.0.0")]:
+            (self.bin / tool).write_text(f"#!/bin/sh\necho {output}\n")
+            (self.bin / tool).chmod(0o755)
         result = self.run_installer()
         self.assertEqual(result.returncode, 23, result.stderr)
         self.assertNotIn("brew install", self.calls())
-        self.assertIn("thorvg-check", self.calls())
 
     def test_missing_dependencies_require_confirmation(self):
         result = self.run_installer()

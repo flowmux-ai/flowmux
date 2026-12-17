@@ -28,123 +28,77 @@ jobs:
     with:
       ref: ${{ inputs.tag || github.ref }}
 
-  build:
-    name: Build linux-x86_64
+  build-linux:
+    name: Build linux-${{ matrix.arch }}
     needs: license-audit
-    # Keep distributed binaries compatible with the oldest supported native Ubuntu.
-    runs-on: ubuntu-24.04
+    # Build on the oldest Ubuntu release the package supports.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
     env:
       CARGO_TERM_COLOR: always
-      RUST_BACKTRACE: "1"
-      TARGET_TRIPLE: x86_64-unknown-linux-gnu
+      FLOWMUX_PACKAGE_OUT: ${{ github.workspace }}/target/package
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
-
-      - name: Resolve version
-        id: ver
-        run: |
-          ref="${{ inputs.tag || github.ref_name }}"
-          version="${ref#v}"
-          echo "tag=$ref" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo registry
-        uses: actions/cache@v6
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-release-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            cargo-release-
-
-      - name: Install system dependencies
-        run: |
-          sudo bash scripts/configure-ci-apt-mirrors.sh
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config \
-            libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev \
-            libwebkitgtk-6.0-dev libssl-dev \
-            libssh2-1-dev libdbus-1-dev libsecret-1-dev \
-            meson ninja-build \
-            dbus-x11 xvfb apparmor \
-            python3-xlib python3-gi gir1.2-atspi-2.0 at-spi2-core python3-pil
-
-      - name: Install ThorVG (image viewer backend, all loaders + C API)
-        run: sudo ./scripts/install-thorvg.sh
-
-      - name: Allow WebKit namespaces for the test process
-        run: |
-          sudo install -m644 packaging/apparmor/flowmux-webkit /etc/apparmor.d/flowmux-webkit
-          sudo sh packaging/debian/postinst configure
-
-      - name: Run test suite
-        run: |
-          cargo build --locked -p flowmux-cli --bin flowmuxctl
-          export PATH="$PWD/target/debug:$PATH"
-          GDK_BACKEND=x11 GTK_A11Y=test G_DEBUG=fatal-criticals aa-exec -p flowmux-webkit -- xvfb-run -a dbus-run-session -- cargo test --workspace --locked -- --nocapture
-
-      - name: Install cargo-deb
-        run: cargo install cargo-deb --locked
-
-      - name: Build release binaries
-        run: |
-          cargo build --release --locked \
-            -p flowmux -p flowmux-md-viewer -p flowmux-cli -p flowmux-daemon
-
-      - name: Verify Codex fork recovery with release binaries
-        timeout-minutes: 5
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Check release version
+        id: ver
+        shell: bash
         env:
-          TMPDIR: /tmp
-          G_DEBUG: fatal-criticals
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          for scenario in --codex-flow --codex-flow-restore; do
-            aa-exec -p flowmux-webkit -- python3 scripts/test-agent-session-resume-gui.py "$scenario" \
-              --gui target/release/flowmux \
-              --cli target/release/flowmuxctl \
-              --host target/release/flowmux-daemon
-          done
+          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
+          test "$(node -p "require('./apps/desktop/package.json').version")" = "$version" \
+            || { echo "apps/desktop/package.json must match the workspace version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Stage tarball
+      - name: Build release host and command line tools
         run: |
-          set -euxo pipefail
-          stage_name="flowmux-${{ steps.ver.outputs.version }}-${TARGET_TRIPLE}"
-          stage="dist/${stage_name}"
-          mkdir -p "$stage"
-          cp target/release/flowmux            "$stage/"
-          cp target/release/flowmux-md-viewer  "$stage/"
-          cp target/release/flowmuxctl         "$stage/"
-          cp target/release/flowmux-daemon     "$stage/"
-          cp LICENSE NOTICE README.md \
-            docs/legal/THIRD_PARTY_LICENSES.md "$stage/"
-          cp packaging/apparmor/flowmux-webkit "$stage/flowmux-webkit.apparmor"
-          tar -C dist -czf "dist/${stage_name}.tar.gz" "$stage_name"
-          (cd dist && sha256sum "${stage_name}.tar.gz" > "${stage_name}.tar.gz.sha256")
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
+          cargo build --release --locked -p flowmux-desktop-host -p flowmux-cli -p flowmux-daemon
 
-      - name: Build .deb package
+      - name: Package, install and launch the desktop app
+        working-directory: apps/desktop
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          set -euxo pipefail
-          cargo deb -p flowmux --no-build \
-            --output "dist/flowmux_${{ steps.ver.outputs.version }}_amd64.deb"
-          (cd dist && sha256sum "flowmux_${{ steps.ver.outputs.version }}_amd64.deb" \
-            > "flowmux_${{ steps.ver.outputs.version }}_amd64.deb.sha256")
+          set -euo pipefail
+          npm ci
+          npm run package
+          xvfb-run -a node test/package.cjs
+          npm run package:deb
+          deb="$FLOWMUX_PACKAGE_OUT/flowmux-desktop_${VERSION}_${ARCH}.deb"
+          sudo apt-get install -y "$deb"
+          xvfb-run -a node test/package.cjs --installed
+          test "$(flowmuxctl --version)" = "flowmux $VERSION"
+          sudo dpkg --remove flowmux
+          mkdir -p ../../dist
+          cp "$deb" ../../dist/
+          (cd ../../dist && sha256sum "$(basename "$deb")" > "$(basename "$deb").sha256")
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: flowmux-linux-x86_64
+          name: flowmux-linux-${{ matrix.arch }}
           path: |
-            dist/*.tar.gz
-            dist/*.tar.gz.sha256
             dist/*.deb
             dist/*.deb.sha256
           if-no-files-found: error
@@ -153,87 +107,40 @@ jobs:
     name: Build macos-aarch64
     needs: license-audit
     runs-on: macos-15
-    timeout-minutes: 75
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
-      RUST_BACKTRACE: "1"
       TARGET_TRIPLE: aarch64-apple-darwin
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
-
-      - name: Check toolchain and release version
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Check release version
         id: ver
+        shell: bash
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          rustup show active-toolchain
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET_TRIPLE"
-          python3 <<'PY'
-          import os, tomllib
-          with open("Cargo.toml", "rb") as source:
-              version = tomllib.load(source)["workspace"]["package"]["version"]
-          if os.environ["RELEASE_TAG"] != f"v{version}":
-              raise SystemExit("Release tag must match the workspace version")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"version={version}\n")
-          PY
-
-      - name: Cache cargo registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-release-macos-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: |
-            cargo-release-macos-${{ runner.arch }}-
-
-      - name: Install native dependencies
-        run: brew install pkg-config gtk4 libadwaita appstream vte3 meson ninja ffmpeg
-      # GTK 4.24.1's macOS popup remap path underflows update_freeze_count.
-      # GLib 2.90.1 also deadlocks in source_destroy_lock during native worker wakeups.
-      # Keep the same fatal-critical runtime stack as Test CI.
-      - name: Install compatible GLib, GTK and libadwaita for native checks
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: |
-          brew tap-new --no-git flowmux/ci
-          for spec in \
-            c84201a409ee9fd5588cad21e51a5e4ca3379271/Formula/g/gtk4.rb \
-            10672485509320336f1d885f842b6b938aecfb0a/Formula/lib/libadwaita.rb; do
-            formula="$(brew --repository flowmux/ci)/Formula/${spec##*/}"
-            curl --fail --location --retry 3 \
-              "https://raw.githubusercontent.com/Homebrew/homebrew-core/$spec" \
-              --output "$formula"
-            # Fetch checksummed bottles from the original tap.
-            sed -i '' '/  bottle do/a\
-                root_url "https://ghcr.io/v2/homebrew/core"
-            ' "$formula"
-          done
-          cp .github/homebrew/glib.rb "$(brew --repository flowmux/ci)/Formula/glib.rb"
-          brew uninstall --ignore-dependencies libadwaita gtk4 glib
-          brew install --build-from-source flowmux/ci/glib
-          brew install --force-bottle --ignore-dependencies flowmux/ci/gtk4
-          # Dependencies were installed above; do not upgrade the pinned GTK.
-          brew install --force-bottle --ignore-dependencies flowmux/ci/libadwaita
-          test "$(pkg-config --modversion glib-2.0)" = 2.88.4
-          test "$(pkg-config --modversion gtk4)" = 4.22.3
-          test "$(pkg-config --modversion libadwaita-1)" = 1.9.3
-          pkg-config --print-errors --exists gtk4 libadwaita-1 vte-2.91-gtk4
-      - name: Install compatible ThorVG for native image and Lottie checks
-        run: PREFIX="$HOME/.local" bash scripts/install-thorvg.sh
-
-      - name: Run macOS tests and native smoke
-        run: bash scripts/test-ci.sh macos extended
+          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
+          test "$(node -p "require('./apps/desktop/package.json').version")" = "$version" \
+            || { echo "apps/desktop/package.json must match the workspace version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Build release app bundle without installing
-        run: bash install.sh --release --bundle-only
+        run: |
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET_TRIPLE"
+          bash install.sh --release --bundle-only
 
-      # shortcut: runtime libraries stay in Homebrew; bundle them for standalone distribution.
+      # The GTK app's updater downloads this name and replaces its bundle with it.
       - name: Package and verify macOS disk image
         env:
           VERSION: ${{ steps.ver.outputs.version }}
@@ -258,12 +165,14 @@ jobs:
           app="$RUNNER_TEMP/flowmux-macos-installed/Flowmux.app"
           ditto "$mount/Flowmux.app" "$app"
           codesign --verify --deep --strict "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.flowmux.App
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
-          for binary in flowmux flowmuxctl; do
+          test "$(lipo -archs "$app/Contents/MacOS/Flowmux")" = arm64
+          for binary in flowmuxctl flowmux-daemon flowmux-md-viewer; do
             test "$(lipo -archs "$app/Contents/MacOS/$binary")" = arm64
-            test "$("$app/Contents/MacOS/$binary" --version)" = "flowmux $VERSION"
           done
-          test -s "$app/Contents/Resources/THIRD_PARTY_LICENSES.md"
+          test "$("$app/Contents/MacOS/flowmuxctl" --version)" = "flowmux $VERSION"
+          test -s "$app/Contents/Resources/app/docs/legal/THIRD_PARTY_LICENSES.md"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -274,18 +183,70 @@ jobs:
             dist/*.dmg.sha256
           if-no-files-found: error
 
-      - name: Upload native smoke evidence
-        if: always()
+  build-windows:
+    name: Build windows-x64
+    needs: license-audit
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      FLOWMUX_PACKAGE_OUT: ${{ github.workspace }}/target/package
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Check release version
+        id: ver
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
+          test "$(node -p "require('./apps/desktop/package.json').version")" = "$version" \
+            || { echo "apps/desktop/package.json must match the workspace version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build the release host
+        shell: bash
+        run: cargo build --release --locked -p flowmux-desktop-host
+
+      - name: Package and launch the desktop app
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run package
+          node test/package.cjs
+          mkdir -p ../../dist
+          archive="flowmux-desktop_${VERSION}_amd64.zip"
+          (cd "$FLOWMUX_PACKAGE_OUT" && 7z a -tzip "$GITHUB_WORKSPACE/dist/$archive" Flowmux-win32-x64 >/dev/null)
+          (cd ../../dist && sha256sum "$archive" > "$archive.sha256")
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: macos-release-test-evidence
-          path: target/ci/macos
-          if-no-files-found: warn
+          name: flowmux-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
 
   release:
     name: Publish GitHub Release
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
-    needs: [build, build-macos]
+    needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -424,16 +385,18 @@ jobs:
           )
 
           out.append("")
-          out.append("## macOS preview")
+          out.append("## Install")
           out.append("")
           out.append(
-              "Open the Apple Silicon DMG and drag Flowmux.app to Applications. "
-              "The app requires Homebrew `gtk4`, `libadwaita`, "
-              "and `vte3` under `/opt/homebrew`; it is not a standalone app. "
-              "It is ad-hoc signed, not Developer ID signed or notarized, "
-              "so Gatekeeper may block it. See the README inside the DMG "
-              "for installation and update limitations."
+              "- macOS: open the Apple Silicon DMG and drag Flowmux.app to Applications. "
+              "It is ad-hoc signed, not Developer ID signed or notarized, so Gatekeeper "
+              "may block it. See the README inside the DMG."
           )
+          out.append(
+              "- Ubuntu 22.04 or newer: `sudo apt install ./flowmux-desktop_VERSION_ARCH.deb`. "
+              "The package replaces the earlier GTK `flowmux` package."
+          )
+          out.append("- Windows: extract the zip and run `Flowmux.exe`.")
 
           print("\n".join(out).rstrip() + "\n")
           PY
@@ -452,9 +415,9 @@ jobs:
           # Publish the categorized commit log generated above.
           body_path: RELEASE_NOTES.md
           files: |
-            dist/*.tar.gz
-            dist/*.tar.gz.sha256
             dist/*.deb
             dist/*.deb.sha256
             dist/*.dmg
             dist/*.dmg.sha256
+            dist/*.zip
+            dist/*.zip.sha256

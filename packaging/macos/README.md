@@ -2,39 +2,29 @@
 
 # Flowmux on macOS
 
-Apple Silicon preview, tested on macOS 15.
+Apple Silicon build, tested on macOS 15.
 
 ## Install or update
 
-```sh
-curl -fsSL https://flowmux.org/install.sh | sh
-```
+Drag **Flowmux.app → Applications** from the disk image. The app is
+self-contained; no Homebrew libraries are needed. An earlier Flowmux.app
+replaced by this one keeps its Dock position and privacy permissions.
 
-The installer downloads the release DMG and asks to install missing Homebrew
-and runtime libraries. If Flowmux is running, the update is applied after you
-quit it. The app is installed in `~/Applications`, with CLI commands in
-`~/.local/bin`.
+An installed app checks for updates in **Options → Update**. Running windows
+keep their current version and the next launch uses the new release.
+[Build from source](../../docs/setup.md#build-from-source) with `./install.sh`
+to install into `~/Applications` with CLI links in `~/.local/bin`.
 
-An installed app can also update from **Options → Update**. It verifies the
-release DMG and replaces the app in place; running windows keep their current
-version and the next launch uses the new release. No source build tools are
-needed.
-
-For manual installation, install the runtime libraries with
-`brew install gtk4 libadwaita vte3`, then drag **Flowmux.app → Applications**
-from the DMG. [Build from source](../../docs/setup.md#build-from-source) if a
-macOS release is not yet available.
-
-Markdown files open in a separate viewer from Files. It supports Mermaid,
-live reload, zoom, and PNG export with `flowmux-md-viewer --render-png out.png README.md`.
-The executable is also available inside `Flowmux.app/Contents/MacOS`.
+Markdown files open in an editor tab with Markdown Preview. Use **Open With →
+Flowmux** in Finder, or run `flowmux` with no arguments to open the app.
 
 Allow notifications when macOS asks. Notification Center opens the originating
-pane, and the Dock badge follows the unread count. Desktop notifications require
-the installed app; permission can be changed in System Settings → Notifications.
+pane, and the Dock badge follows the unread count. Permission can be changed in
+System Settings → Notifications.
 
-For Selenium automation, start `FLOWMUX_WEBDRIVER_SERVER=127.0.0.1:4444 flowmux`.
-See [browser automation](../../docs/webkit-automation.md#macos) for supported commands.
+For Selenium automation, start
+`FLOWMUX_WEBDRIVER_SERVER=127.0.0.1:4444 /Applications/Flowmux.app/Contents/MacOS/Flowmux`.
+See [browser automation](../../docs/webkit-automation.md) for supported commands.
 
 ## Agent setup
 
@@ -44,16 +34,14 @@ Run this in a Flowmux terminal tab, then restart your agents:
 flowmux fix
 ```
 
-For a manual DMG install, use
+For a manual install without CLI links, use
 `/Applications/Flowmux.app/Contents/MacOS/flowmuxctl fix`.
 Codex users approve changed hooks in `/hooks`.
 
-Local workspaces restore after an app restart within the same macOS boot.
-After a system reboot, their old live-session state expires, matching Linux.
-Older saved state without a boot ID still restores on its first upgraded launch.
-
 To remove Flowmux, quit it and move the app to Trash; remove the
-`~/.local/bin/flowmux` and `~/.local/bin/flowmuxctl` links if installed.
+`~/.local/bin/flowmux`, `~/.local/bin/flowmuxctl` and
+`~/.local/bin/flowmux-daemon` links if installed. Your profile stays in
+`~/Library/Application Support/flowmux-desktop`.
 
-The preview is not notarized. Intel Macs and older macOS releases are not
-validated. The optional ThorVG image backend is not included.
+The build is ad-hoc signed and not notarized, so Gatekeeper may block the first
+launch. Intel Macs and older macOS releases are not validated.

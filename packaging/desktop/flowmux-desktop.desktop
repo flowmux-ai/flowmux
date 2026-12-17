@@ -2,11 +2,11 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Flowmux Desktop
+Name=Flowmux
 GenericName=Terminal
 Comment=Terminal workspaces for coding agents
 Exec=flowmux-desktop %F
-Icon=flowmux-desktop
+Icon=com.flowmux.App
 Terminal=false
 Categories=System;TerminalEmulator;Development;
 Keywords=terminal;agent;workspace;codex;claude;

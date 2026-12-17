@@ -3,7 +3,7 @@
 set -eu
 
 profile=/etc/apparmor.d/flowmux-desktop
-if [ "$1" = remove ] && [ "$(readlink "$profile" || true)" = /usr/share/flowmux-desktop/flowmux-desktop.apparmor ]; then
+if [ "$1" = remove ] && [ "$(readlink "$profile" || true)" = /usr/share/flowmux/flowmux-desktop.apparmor ]; then
     if [ -d /sys/kernel/security/apparmor ] && command -v apparmor_parser >/dev/null 2>&1; then
         apparmor_parser -R "$profile" || true
     fi

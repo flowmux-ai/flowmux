@@ -13,7 +13,7 @@ const ext = win ? '.exe' : ''
 const { version } = require('../package.json')
 const installed = process.platform === 'linux' && process.argv.includes('--installed')
 const base = installed
-  ? '/opt/flowmux-desktop'
+  ? '/opt/flowmux'
   : path.resolve(
       process.env.FLOWMUX_PACKAGE_OUT ||
         path.resolve(process.env.CARGO_TARGET_DIR || '../../target', 'desktop', version),
