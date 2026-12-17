@@ -2302,14 +2302,11 @@ fn unique_destination(target_dir: &Path, source: &Path) -> io::Result<PathBuf> {
         return Ok(candidate);
     }
 
-    let stem = source
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or_else(|| file_name.to_string_lossy().into_owned());
-    let extension = source
-        .extension()
-        .map(|ext| ext.to_string_lossy().into_owned());
+    let (stem, extension) = if source.symlink_metadata()?.is_file() {
+        (source.file_stem().unwrap_or(file_name), source.extension())
+    } else {
+        (file_name, None)
+    };
 
     for idx in 1.. {
         let suffix = if idx == 1 {
@@ -2317,10 +2314,12 @@ fn unique_destination(target_dir: &Path, source: &Path) -> io::Result<PathBuf> {
         } else {
             format!(" copy {idx}")
         };
-        let name = match &extension {
-            Some(ext) if source.is_file() => format!("{stem}{suffix}.{ext}"),
-            _ => format!("{stem}{suffix}"),
-        };
+        let mut name = stem.to_owned();
+        name.push(suffix);
+        if let Some(ext) = extension {
+            name.push(".");
+            name.push(ext);
+        }
         let candidate = target_dir.join(name);
         if !candidate.exists() {
             return Ok(candidate);
@@ -3606,20 +3605,22 @@ mod tests {
     #[test]
     fn copy_paste_folder_recursively_and_keeps_focus() {
         let tmp = TestDir::new("copy-dir");
-        tmp.dir("src");
-        tmp.file("src/main.rs");
+        tmp.dir("app.v1");
+        tmp.file("app.v1/main.rs");
         let target = tmp.file("target.txt");
 
         let mut model = FileBrowserModel::default();
         model.set_root(tmp.path.clone());
-        assert!(model.focus_path(&tmp.path.join("src")));
+        assert!(model.focus_path(&tmp.path.join("app.v1")));
         assert!(model.copy_focused());
         assert!(model.focus_path(&target));
 
         assert!(model.paste_from_clipboard().unwrap());
 
-        assert!(tmp.path.join("src/main.rs").exists());
-        assert!(tmp.path.join("src copy/main.rs").exists());
+        assert!(tmp.path.join("app.v1/main.rs").exists());
+        assert!(tmp.path.join("app.v1 copy/main.rs").exists());
+        assert!(model.paste_from_clipboard().unwrap());
+        assert!(tmp.path.join("app.v1 copy 2/main.rs").exists());
         assert_eq!(model.focused.as_ref(), Some(&target));
     }
 
