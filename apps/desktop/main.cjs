@@ -159,6 +159,9 @@ app.whenReady().then(async () => {
     return url ? net.fetch(url) : new Response(null, { status: 404 })
   })
   if (process.platform === 'win32') app.setAppUserModelId('com.flowmux.App')
+  // Users moving from the GTK app start with an empty profile.
+  if (!test && !process.env.FLOWMUX_DESKTOP_PROFILE)
+    await require('./tools/desktop-import.cjs').firstLaunch(app, dialog)
   const settings = require('./profile.cjs').profile(app.getPath('userData'), test, screen)
   const isolatedHistory = test ? app.getPath('userData') : undefined
   // Serialize the bounded history reads when a layout reopens many chats at once.

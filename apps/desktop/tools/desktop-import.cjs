@@ -53,6 +53,79 @@ function run(args, dialog) {
   return 0
 }
 // Keep WAL replay, attachment copies and layout validation off the UI thread.
+function build(file, ready, agents) {
+  return new Promise((resolve, reject) => {
+    const { Worker } = require('node:worker_threads')
+    const worker = new Worker(require.resolve('./import-gtk.cjs'), {
+      workerData: { file, ready, agents },
+    })
+    let result
+    worker.once('message', (value) => (result = value))
+    worker.once('error', reject)
+    worker.once('exit', (code) =>
+      code || !result ? reject(Error('GTK import interrupted')) : resolve(result),
+    )
+  })
+}
+// The GTK app kept state.json, chat history and editor drafts in its state
+// folder and agent session IDs in its data folder.
+function gtkSources(app) {
+  if (process.platform === 'win32') return
+  const fs = require('node:fs')
+  const home = require('node:os').homedir()
+  const mac = process.platform === 'darwin'
+  const base = (name, linux) =>
+    process.env[name] || (mac ? app.getPath('appData') : path.join(home, ...linux))
+  const file = path.join(base('XDG_STATE_HOME', ['.local', 'state']), 'flowmux', 'state.json')
+  const agents = path.join(base('XDG_DATA_HOME', ['.local', 'share']), 'flowmux', 'agent-sessions')
+  if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return
+  return { file, agents: fs.statSync(agents, { throwIfNoEntry: false })?.isDirectory() && agents }
+}
+// Offer the GTK workspaces once, when a new default profile first starts.
+// The GTK files stay unchanged, so declining or a failure loses nothing.
+async function firstLaunch(app, dialog) {
+  const fs = require('node:fs')
+  const dir = app.getPath('userData')
+  const marker = path.join(dir, 'gtk-import-offered')
+  if (fs.existsSync(path.join(dir, 'layout.json')) || fs.existsSync(marker)) return
+  const source = gtkSources(app)
+  if (!source) return
+  fs.writeFileSync(marker, '')
+  const choice = await dialog.showMessageBox({
+    type: 'question',
+    message: 'Import your workspaces from the Flowmux GTK app?',
+    detail: [
+      source.file,
+      'Quit the GTK app first. Its files stay unchanged.',
+      'Running processes, active approvals and browser logins will not transfer.',
+      'You can import later in Options → General → GTK migration.',
+    ].join('\n'),
+    buttons: ['Not now', 'Import'],
+    cancelId: 0,
+    defaultId: 0,
+  })
+  if (choice.response !== 1) return
+  const staging = fs.mkdtempSync(path.join(dir, '.flowmux-import-'))
+  try {
+    const ready = path.join(staging, 'profile')
+    const report = await build(source.file, ready, source.agents || undefined)
+    // The layout goes last: without it the profile starts empty and can retry.
+    const names = fs
+      .readdirSync(ready)
+      .sort((a, b) => (a === 'layout.json') - (b === 'layout.json'))
+    for (const name of names)
+      if (!fs.existsSync(path.join(dir, name)))
+        fs.renameSync(path.join(ready, name), path.join(dir, name))
+    return report
+  } catch (error) {
+    dialog.showErrorBox(
+      'GTK import failed',
+      error.message + '\nThe GTK files are unchanged. Retry in Options → General → GTK migration.',
+    )
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true })
+  }
+}
 async function pickProfile(app, dialog, parent, create) {
   const fs = require('node:fs')
   const root = path.join(app.getPath('userData'), 'gtk-profiles')
@@ -60,6 +133,7 @@ async function pickProfile(app, dialog, parent, create) {
   if (create) {
     const picked = await dialog.showOpenDialog(parent, {
       title: 'Choose state.json from a trusted offline GTK backup',
+      defaultPath: gtkSources(app)?.file,
       properties: ['openFile'],
       filters: [{ name: 'GTK workspace', extensions: ['json'] }],
     })
@@ -74,18 +148,7 @@ async function pickProfile(app, dialog, parent, create) {
     const ready = path.join(staging, 'profile')
     target = path.join(root, 'GTK-' + new Date().toISOString().replaceAll(':', '-'))
     try {
-      const report = await new Promise((resolve, reject) => {
-        const { Worker } = require('node:worker_threads')
-        const worker = new Worker(require.resolve('./import-gtk.cjs'), {
-          workerData: { file, ready, agents },
-        })
-        let result
-        worker.once('message', (value) => (result = value))
-        worker.once('error', reject)
-        worker.once('exit', (code) =>
-          code || !result ? reject(Error('GTK import interrupted')) : resolve(result),
-        )
-      })
+      const report = await build(file, ready, agents)
       if (parent.isDestroyed()) return
       if (!agents)
         report.warnings.push(
@@ -129,4 +192,4 @@ async function pickProfile(app, dialog, parent, create) {
   })
   if (choice.response === 1) return target
 }
-module.exports = { run, pickProfile }
+module.exports = { run, pickProfile, firstLaunch }

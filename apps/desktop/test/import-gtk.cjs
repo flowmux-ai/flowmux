@@ -483,5 +483,42 @@ for (const pass of ['first', 'reopen']) {
   assert.deepEqual(fs.readFileSync(path.join(imageDir, image + '.png')), png)
   assert.deepEqual(originals(), before)
 }
-if (process.env.FLOWMUX_CAPTURE) console.log('Test profile', profile)
-else fs.rmSync(source, { recursive: true, force: true, maxRetries: 5 })
+// A new default profile offers the GTK app's own files once.
+;(async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-gtk-state-'))
+  fs.symlinkSync(source, path.join(state, 'flowmux'), 'junction')
+  const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-fresh-'))
+  const app = { getPath: (name) => (name === 'userData' ? fresh : state) }
+  const prompts = []
+  const answer = (response) => ({
+    showMessageBox: async (options) => (prompts.push(options), { response }),
+    showErrorBox: (title, message) => assert.fail(title + ': ' + message),
+  })
+  const env = { ...process.env }
+  process.env.XDG_STATE_HOME = state
+  process.env.XDG_DATA_HOME = state
+  try {
+    if (process.platform !== 'win32') {
+      assert.equal(await importer.firstLaunch(app, answer(0)), undefined)
+      assert.ok(!fs.existsSync(path.join(fresh, 'layout.json')))
+      assert.equal(await importer.firstLaunch(app, answer(1)), undefined, 'asked only once')
+      fs.rmSync(path.join(fresh, 'gtk-import-offered'))
+      assert.equal((await importer.firstLaunch(app, answer(1))).workspaces, 1)
+      assert.ok(fs.existsSync(path.join(fresh, 'layout.json')))
+      assert.ok(!fs.readdirSync(fresh).some((name) => name.startsWith('.flowmux-import-')))
+      assert.equal(prompts.length, 2)
+      assert.ok(prompts.every((p) => p.defaultId === 0 && p.cancelId === 0))
+      assert.deepEqual(originals(), before)
+      console.log('First launch imported the GTK workspaces once and left them unchanged')
+    }
+  } finally {
+    process.env = env
+    fs.rmSync(state, { recursive: true, force: true })
+    fs.rmSync(fresh, { recursive: true, force: true })
+  }
+  if (process.env.FLOWMUX_CAPTURE) console.log('Test profile', profile)
+  else fs.rmSync(source, { recursive: true, force: true, maxRetries: 5 })
+})().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})
