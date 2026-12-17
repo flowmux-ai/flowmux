@@ -549,7 +549,16 @@ impl WindowController {
             .managed_presences()
             .into_iter()
             .filter(|(view, _)| view.workspace == workspace)
-            .map(|(view, presence)| (view.surface, presence));
+            // Hosted shells report process presence. Their live hooks reach this window.
+            .filter(|(view, _)| {
+                !ws.surfaces.iter().any(|root| {
+                    root.root_pane
+                        .find_surface_ref(view.pane, view.surface)
+                        .is_some_and(|tab| tab.agent_binding.is_none() && tab.agent.is_some())
+                })
+            })
+            .map(|(view, presence)| (view.surface, presence))
+            .collect::<Vec<_>>();
         let registry = self.pane_registry.borrow();
         let chats = registry.chats.iter().filter_map(|(&surface, chat)| {
             if registry.surface_workspace.get(&surface) != Some(&workspace) {
@@ -557,7 +566,7 @@ impl WindowController {
             }
             Some((surface, chat.activity_presence()?))
         });
-        for (surface, presence) in managed.chain(chats) {
+        for (surface, presence) in managed.into_iter().chain(chats) {
             for root in &mut ws.surfaces {
                 if root
                     .root_pane

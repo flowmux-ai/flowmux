@@ -198,12 +198,17 @@ def main():
             if node and not node.get_name().endswith(expected):
                 raise ValueError(node.get_name())
             return node
+        def sidebar_status(expected):
+            return accessible(process.pid, lambda n: n.get_role() == Atspi.Role.LABEL
+                              and n.get_name() == expected)
         hook("working")
+        gui.wait_for(lambda: sidebar_status("working"), "Workspaces shows the terminal hook's working status")
         office = gui.wait_for(lambda: button(process.pid, lambda name: name == "AgentOffice"), "AgentOffice button")
         assert office.get_action_iface().do_action(0)
         gui.wait_for(lambda: office_status("Working · at the desk"),
                      "AgentOffice shows the hook's status, not the Host's process guess")
         hook("idle")
+        gui.wait_for(lambda: sidebar_status("done"), "Workspaces shows the completed turn")
         gui.wait_for(lambda: office_status("Done · taking a break"), "AgentOffice shows the finished turn")
         h.pass_check("AgentOffice shows a hosted terminal's agent with its hook status")
         h.close_window(process)
