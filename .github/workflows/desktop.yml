@@ -143,8 +143,9 @@ jobs:
             reconnect) FLOWMUX_TEST_RECONNECT_SOAK_SECONDS=7200 "${run[@]}" node test/reconnect.cjs; exit ;;
           esac
           "${run[@]}" node test/run-ui.cjs
+          # Windows runs the cwd case through PowerShell and OSC 9;9.
+          FLOWMUX_TEST_CWD=1 "${run[@]}" node test/run-ui.cjs
           if [[ "$RUNNER_OS" != Windows ]]; then
-            FLOWMUX_TEST_CWD=1 "${run[@]}" node test/run-ui.cjs
             FLOWMUX_TEST_SSH=1 "${run[@]}" node test/run-ui.cjs
           fi
           FLOWMUX_TEST_ACP=1 "${run[@]}" node test/run-ui.cjs
@@ -176,14 +177,15 @@ jobs:
           FLOWMUX_TEST_TEAM=1 "${run[@]}" node test/run-native.cjs
           FLOWMUX_TEST_FEATURES=1 "${run[@]}" node test/run-ui.cjs
           "${run[@]}" node test/reconnect.cjs
+          # A killed Windows host must close its ConPTY job and never signal a reused PID.
+          FLOWMUX_TEST_HOST_LOSS=1 "${run[@]}" node test/reconnect.cjs
+          FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_HOST_LOSS=1 "${run[@]}" node test/reconnect.cjs
           if [[ "$RUNNER_OS" != Windows ]]; then
             FLOWMUX_TEST_CUT_TAIL=1 "${run[@]}" node test/reconnect.cjs
-            FLOWMUX_TEST_HOST_LOSS=1 "${run[@]}" node test/reconnect.cjs
-            FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_HOST_LOSS=1 "${run[@]}" node test/reconnect.cjs
           fi
           FLOWMUX_TEST_CHAT_RECOVERY=1 "${run[@]}" node test/reconnect.cjs
           "${run[@]}" node test/import-gtk.cjs
-          if [[ "$RUNNER_OS" = Linux ]]; then "${run[@]}" node test/import-large.cjs; fi
+          if [[ "$RUNNER_OS" != macOS ]]; then "${run[@]}" node test/import-large.cjs; fi
 
   gtk-comparison:
     if: inputs.suite == 'extended' || inputs.suite == 'measurements'

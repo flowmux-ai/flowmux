@@ -1561,21 +1561,40 @@ fn local_osc_host(host: &str) -> bool {
         return true;
     }
     #[cfg(unix)]
-    let hostname = {
+    let names = {
         let mut bytes = [0u8; 256];
         // SAFETY: bytes is writable for the supplied length.
         if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
             return false;
         }
-        String::from_utf8_lossy(&bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())])
-            .into_owned()
+        [String::from_utf8_lossy(
+            &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())],
+        )
+        .into_owned()]
     };
+    // COMPUTERNAME is the NetBIOS name, at most 15 characters. Shell integrations
+    // usually report the DNS host name, which can be longer or differ.
     #[cfg(windows)]
-    let hostname = std::env::var("COMPUTERNAME").unwrap_or_default();
-    !hostname.is_empty()
-        && host
-            .trim_end_matches('.')
-            .eq_ignore_ascii_case(hostname.trim_end_matches('.'))
+    let names = {
+        use windows_sys::Win32::System::SystemInformation::{
+            ComputerNameDnsFullyQualified, ComputerNameDnsHostname, GetComputerNameExW,
+        };
+        let mut names = vec![std::env::var("COMPUTERNAME").unwrap_or_default()];
+        for format in [ComputerNameDnsHostname, ComputerNameDnsFullyQualified] {
+            let mut buffer = [0u16; 256];
+            let mut len = buffer.len() as u32;
+            // SAFETY: buffer is writable for len UTF-16 units. On success len holds
+            // the copied length without the terminator.
+            if unsafe { GetComputerNameExW(format, buffer.as_mut_ptr(), &mut len) } != 0 {
+                names.push(String::from_utf16_lossy(&buffer[..len as usize]));
+            }
+        }
+        names
+    };
+    let host = host.trim_end_matches('.');
+    names
+        .iter()
+        .any(|name| !name.is_empty() && host.eq_ignore_ascii_case(name.trim_end_matches('.')))
 }
 
 fn main() -> Result<()> {

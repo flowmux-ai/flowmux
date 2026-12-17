@@ -310,3 +310,18 @@ fn bash_prompt_encodes_url_delimiters_and_utf8_without_external_tools() {
         format!("\x1b]7;file://{encoded}\x07\x1b]133;A\x07").as_bytes()
     );
 }
+
+// Shell integrations report the DNS host name, which can exceed the 15-character
+// NetBIOS COMPUTERNAME. Accept either for a local OSC 7 directory.
+#[cfg(windows)]
+#[test]
+fn osc_host_accepts_netbios_and_dns_names() {
+    let netbios = std::env::var("COMPUTERNAME").unwrap();
+    assert!(local_osc_host(&netbios.to_lowercase()));
+    let dns = std::process::Command::new("hostname").output().unwrap();
+    assert!(dns.status.success());
+    let dns = String::from_utf8_lossy(&dns.stdout).trim().to_owned();
+    assert!(local_osc_host(&dns));
+    assert!(local_osc_host(&(dns + ".")));
+    assert!(!local_osc_host("foreign.invalid"));
+}

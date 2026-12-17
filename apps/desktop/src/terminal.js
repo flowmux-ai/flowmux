@@ -6,7 +6,7 @@ import { compactRows } from '../compact.cjs'
 import { minimap } from '../minimap.cjs'
 import { terminalFont, terminalPixels } from '../display.cjs'
 import { osc99 } from '../notifications.cjs'
-import { oscDirectory } from '../osc-directory.cjs'
+import { oscDirectory, oscStatus } from '../osc-directory.cjs'
 import { shortcut } from './options'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -168,7 +168,7 @@ function make(id) {
     if (cwd && cwd.length < 4096) send({ op: 'directory', id, cwd, host })
   }
   term.parser.registerOscHandler(7, (message) => {
-    const value = oscDirectory(message)
+    const value = oscDirectory(message, window.flowmux.platform)
     if (value) directory(value.cwd, value.host)
     return true
   })
@@ -181,6 +181,7 @@ function make(id) {
       directory(message.slice(2).replace(/^"|"$/g, ''))
       return true
     }
+    if (oscStatus(message)) return true
     if (!replaying) notify(id, message.slice(0, 300))
     return true
   })

@@ -96,7 +96,12 @@ module.exports = async (win, paths, post, state, connection) => {
     await count('.terminal .xterm', 1)
     const fs = require('node:fs')
     const path = require('node:path')
-    const cwd = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, '# ? % %23 작업')
+    const win = process.platform === 'win32'
+    // Windows forbids ? in names. Brackets and an apostrophe exercise PowerShell quoting.
+    const cwd = path.join(
+      process.env.FLOWMUX_DESKTOP_PROFILE,
+      win ? "# % %23 [x] 'q' 작업" : '# ? % %23 작업',
+    )
     fs.mkdirSync(cwd)
     const foreign = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'foreign')
     fs.mkdirSync(foreign)
@@ -114,7 +119,14 @@ module.exports = async (win, paths, post, state, connection) => {
       post({
         id,
         bytes: Buffer.from(
-          '\x1b]7;file://' + host + dir.split('/').map(encodeURIComponent).join('/') + '\x07',
+          '\x1b]7;file://' +
+            host +
+            // Windows shell integrations report file://host/C:/dir.
+            (win ? '/' + dir.replaceAll('\\', '/') : dir)
+              .split('/')
+              .map(encodeURIComponent)
+              .join('/') +
+            '\x07',
         ),
         fixture: 'rows',
       })
@@ -127,14 +139,29 @@ module.exports = async (win, paths, post, state, connection) => {
     assert.notEqual(current(), foreign)
     osc('', starting)
     await until(() => current() === starting)
-    await js(
-      'window.flowmux.send(' +
-        JSON.stringify({ op: 'input', id, data: "cd '" + cwd.replaceAll("'", "'\\''") + "'\r" }) +
-        ')',
-    )
+    // PowerShell reports the new location through the prompt's OSC 9;9.
+    const cd = win
+      ? "Set-Location -LiteralPath '" + cwd.replaceAll("'", "''") + "'\r"
+      : "cd '" + cwd.replaceAll("'", "'\\''") + "'\r"
+    await js('window.flowmux.send(' + JSON.stringify({ op: 'input', id, data: cd }) + ')')
     await until(() => current() === cwd)
     await wait('document.querySelector(".tab.is-active").innerText.includes("작업")')
-    console.log('Local hostname, foreign hostname rejection and Bash special-character cwd passed')
+    // ConEmu progress from tools such as winget must not reach the notification bell.
+    post({
+      id,
+      bytes: Buffer.from('\x1b]9;4;1;50\x07\x1b]9;4;0\x07\x1b]9;12\x07'),
+      fixture: 'rows',
+    })
+    post({ id, bytes: Buffer.from('\x1b]9;Flowmux cwd notice\x07'), fixture: 'rows' })
+    await wait('document.querySelector(".tool.bell")?.classList.contains("unread")')
+    await click('Notifications')
+    await wait("document.querySelector('.notice-list')?.innerText.includes('Flowmux cwd notice')")
+    await count('.notice-list button', 1)
+    console.log(
+      'Local hostname, foreign hostname rejection, ' +
+        (win ? 'PowerShell' : 'Bash') +
+        ' special-character cwd and ConEmu status filtering passed',
+    )
     return
   }
   if (process.env.FLOWMUX_TEST_IMPORT === 'ssh') {
