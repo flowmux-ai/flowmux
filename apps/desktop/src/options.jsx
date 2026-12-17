@@ -602,6 +602,92 @@ function AutoAllowAgents({ draft, field }) {
     </div>
   )
 }
+// GTK's engine labels select a browser profile; pages still use Chromium.
+function BrowserProfile({ draft, field }) {
+  const engine = draft.default_browser_engine
+  const kind = ['chrome', 'firefox', 'custom'].includes(engine?.kind) ? engine.kind : 'webkit'
+  return (
+    <>
+      <label>
+        Browser profile for new tabs
+        <select
+          name="default_browser_engine"
+          value={kind}
+          onChange={(e) =>
+            field(
+              'default_browser_engine',
+              e.target.value === 'custom'
+                ? { kind: 'custom', name: engine?.name || 'Custom' }
+                : { kind: e.target.value },
+            )
+          }
+        >
+          <option value="webkit">Default</option>
+          <option value="chrome">Chrome</option>
+          <option value="firefox">Firefox</option>
+          <option value="custom">Custom</option>
+        </select>
+      </label>
+      {kind === 'custom' && (
+        <label>
+          Custom profile name
+          <Entry
+            name="default_browser_engine_name"
+            value={engine?.name || ''}
+            field={(_, name) =>
+              field('default_browser_engine', { kind: 'custom', name: name ?? '' })
+            }
+          />
+        </label>
+      )}
+    </>
+  )
+}
+// GTK's Linux pane scopes. The terminal host applies them to new terminals.
+function Isolation({ draft, field }) {
+  return (
+    <>
+      <h4>Terminal process isolation</h4>
+      <label>
+        Isolate terminal processes
+        <select
+          name="process_isolation"
+          value={draft.process_isolation === 'off' ? 'off' : 'auto'}
+          onChange={(e) => field('process_isolation', e.target.value)}
+        >
+          <option value="auto">Automatic (systemd scope)</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <label>
+        Fallback OOM score (0 to 1000)
+        <Entry
+          type="number"
+          min={0}
+          max={1000}
+          name="child_oom_score_adj"
+          value={draft.child_oom_score_adj ?? 500}
+          field={field}
+        />
+      </label>
+      {['pane_memory_high', 'pane_memory_max'].map((k) => (
+        <label key={k}>
+          {k === 'pane_memory_high' ? 'Terminal memory high' : 'Terminal memory max'}
+          <Entry
+            name={k}
+            placeholder="No limit, e.g. 2G"
+            value={draft[k] || ''}
+            field={(name, value) => field(name, value || null)}
+          />
+        </label>
+      ))}
+      <p className="auto-warning">
+        Changing isolation takes effect after Flowmux restarts its terminal host. Memory limits need
+        a unified cgroup v2 hierarchy.
+      </p>
+    </>
+  )
+}
 export function Options({ options: draft, close, release }) {
   const [section, setSection] = useState('General')
   const [error, fail] = useState('')
@@ -737,6 +823,7 @@ export function Options({ options: draft, close, release }) {
             <label>
               Browser web view<span className="static-value">Chromium</span>
             </label>
+            <BrowserProfile draft={draft} field={field} />
             <h4>Chat</h4>
             {percent('Text size', 'chat_text_percent', zoomSteps, 100)}
             {percent('Line height', 'chat_line_height_percent', [130, 140, 150, 160, 180], null)}
@@ -775,6 +862,7 @@ export function Options({ options: draft, close, release }) {
               />
             </label>
             {flag('Restore terminal scrollback', 'restore_terminal_scrollback')}
+            {window.flowmux.platform === 'linux' && <Isolation draft={draft} field={field} />}
             <h4>GTK migration</h4>
             <div className="row" style={{ flexWrap: 'wrap' }}>
               <button disabled={importing} onClick={() => gtkProfile('importGtk')}>
@@ -809,6 +897,22 @@ export function Options({ options: draft, close, release }) {
             <h4>Notifications and activity</h4>
             {flag('System notifications', 'system_notifications_enabled')}
             {flag('Agents bar mode', 'agent_bar_mode', false)}
+            <label>
+              Highlight unread agents in
+              <select
+                name="agent_notification_target"
+                value={
+                  ['agent_bar', 'workspace', 'both'].includes(draft.agent_notification_target)
+                    ? draft.agent_notification_target
+                    : 'agent_bar'
+                }
+                onChange={(e) => field('agent_notification_target', e.target.value)}
+              >
+                <option value="agent_bar">Agents list</option>
+                <option value="workspace">Workspace list</option>
+                <option value="both">Both</option>
+              </select>
+            </label>
             {flag('AI Usage bar', 'usage_bar_enabled')}
             <h4>Editor and cursor</h4>
             {flag('Editor minimap', 'editor_minimap_enabled')}

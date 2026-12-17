@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! GTK's Linux terminal isolation: each terminal runs in its own systemd user
+//! scope with the configured memory limits. std's spawn waits for exec, so the
+//! GTK pre-exec gate cannot be used here. systemd-run instead registers itself
+//! in the new scope and then execs the shell, keeping the PID and the PTY.
+//! Without a usable user manager the child gets GTK's fallback OOM score.
+use std::ffi::{OsStr, OsString};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Policy {
+    process_isolation: Option<String>,
+    child_oom_score_adj: Option<i32>,
+    pane_memory_high: Option<String>,
+    pane_memory_max: Option<String>,
+}
+
+impl Policy {
+    /// Read for each terminal, so limit edits apply to the next terminal as in GTK.
+    fn load() -> Self {
+        std::env::var_os("FLOWMUX_DESKTOP_OPTIONS")
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+    fn enabled(&self) -> bool {
+        self.process_isolation.as_deref() != Some("off")
+    }
+    fn oom_score(&self) -> Option<i32> {
+        use flowmux_config::options::{Options, CHILD_OOM_SCORE_ADJ_DEFAULT};
+        let value = Options::clamp_child_oom_score_adj(
+            self.child_oom_score_adj
+                .unwrap_or(CHILD_OOM_SCORE_ADJ_DEFAULT),
+        );
+        (value != 0).then_some(value)
+    }
+    fn limits(&self) -> [(&'static str, Option<u64>); 2] {
+        use flowmux_config::options::parse_memory_size;
+        let size = |v: &Option<String>| v.as_deref().and_then(parse_memory_size);
+        [
+            ("MemoryHigh", size(&self.pane_memory_high)),
+            ("MemoryMax", size(&self.pane_memory_max)),
+        ]
+    }
+}
+
+/// systemd-run arguments that place `program` in `unit`.
+fn wrapper_args(unit: &str, description: &str, policy: &Policy) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["--user", "--scope", "--quiet", "--collect"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.push(format!("--unit={unit}").into());
+    args.push(format!("--description={description}").into());
+    let limits = policy.limits();
+    for (key, value) in limits {
+        if let Some(value) = value {
+            args.push("--property".into());
+            args.push(format!("{key}={value}").into());
+        }
+    }
+    if limits[1].1.is_some() {
+        args.push("--property".into());
+        args.push("MemorySwapMax=0".into());
+    }
+    args.push("--".into());
+    args
+}
+
+/// Decided once per host, like GTK's startup probe. Scope creation needs a
+/// unified cgroup v2 hierarchy, a user manager and no Flatpak sandbox.
+fn available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let reason = if !cfg!(target_os = "linux") {
+            Some("not Linux")
+        } else if !Policy::load().enabled() {
+            Some("disabled by process_isolation = off")
+        } else if flowmux_config::paths::is_flatpak_sandbox() {
+            Some("Flatpak sandbox")
+        } else if !std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
+            Some("pane isolation requires a unified cgroup v2 hierarchy")
+        } else if !probe() {
+            Some("systemd-run --user --scope failed")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            eprintln!("Terminal process isolation unavailable: {reason}");
+        }
+        reason.is_none()
+    })
+}
+
+fn probe() -> bool {
+    let Ok(mut child) = Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect", "--", "true"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// The command for a terminal process, and the OOM score its child writes
+/// before exec when it cannot be isolated.
+pub(crate) fn command(surface: flowmux_core::SurfaceId, program: &OsStr) -> (Command, Option<i32>) {
+    let policy = Policy::load();
+    if !available() {
+        return (
+            Command::new(program),
+            cfg!(target_os = "linux")
+                .then(|| policy.oom_score())
+                .flatten(),
+        );
+    }
+    // A restarted tab can start before its previous scope has been collected.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let unit = format!(
+        "flowmux-desktop-{}-{surface}-{}.scope",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut cmd = Command::new("systemd-run");
+    cmd.args(wrapper_args(
+        &unit,
+        &format!("Flowmux terminal {surface}"),
+        &policy,
+    ))
+    .arg(program);
+    (cmd, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scope_arguments_follow_the_gtk_limits() {
+        let policy: Policy = serde_json::from_value(serde_json::json!({
+            "pane_memory_high": "512M",
+            "pane_memory_max": "1G",
+            "child_oom_score_adj": 5000,
+            "zoom_percent": 100,
+        }))
+        .unwrap();
+        let args = wrapper_args("flowmux-desktop-1-x-0.scope", "Flowmux terminal x", &policy);
+        let args: Vec<_> = args.iter().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "--unit=flowmux-desktop-1-x-0.scope",
+                "--description=Flowmux terminal x",
+                "--property",
+                "MemoryHigh=536870912",
+                "--property",
+                "MemoryMax=1073741824",
+                "--property",
+                "MemorySwapMax=0",
+                "--",
+            ]
+        );
+        assert_eq!(policy.oom_score(), Some(1000));
+        assert!(policy.enabled());
+        let plain = Policy::default();
+        assert!(!wrapper_args("u", "d", &plain)
+            .iter()
+            .any(|a| a == "--property"));
+        assert_eq!(plain.oom_score(), Some(500));
+        let off: Policy = serde_json::from_value(serde_json::json!({
+            "process_isolation": "off",
+            "child_oom_score_adj": 0,
+            "pane_memory_max": "lots",
+        }))
+        .unwrap();
+        assert!(!off.enabled());
+        assert_eq!(off.oom_score(), None);
+        assert_eq!(off.limits()[1].1, None);
+    }
+}

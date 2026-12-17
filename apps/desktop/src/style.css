@@ -1088,6 +1088,21 @@ dialog.menu[data-surface-menu] button {
 button[aria-pressed='true'] {
   background: #ffffff1a;
 }
+/* GTK blinks the unread agent in the place chosen by agent_notification_target. */
+.attention {
+  animation: attention 1.2s ease-in-out infinite alternate;
+}
+@keyframes attention {
+  to {
+    background: #fbad6233;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .attention {
+    animation: none;
+    background: #fbad6233;
+  }
+}
 .notice-dot {
   position: absolute;
   top: 13px;

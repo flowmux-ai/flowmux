@@ -108,6 +108,18 @@ try {
     icon,
     name: 'Flowmux',
     appBundleId: 'org.flowmux.desktop.preview',
+    // Open Markdown files, as GTK's flowmux-md-viewer did.
+    extendInfo: {
+      CFBundleDocumentTypes: [
+        {
+          CFBundleTypeName: 'Markdown document',
+          CFBundleTypeRole: 'Viewer',
+          LSHandlerRank: 'Alternate',
+          LSItemContentTypes: ['net.daringfireball.markdown'],
+          CFBundleTypeExtensions: ['md', 'markdown', 'mdown'],
+        },
+      ],
+    },
     executableName: process.platform === 'linux' ? 'flowmux-desktop' : 'Flowmux',
     electronVersion: info.devDependencies.electron,
     ...(identity && { osxSign: { identity, type: 'distribution' } }),

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const Module = require('node:module')
 const load = Module._load
 Module._load = (name, ...rest) => (name === 'electron' ? {} : load(name, ...rest))
-const { normalize } = require('../browser.cjs')
+const { normalize, partitionFor } = require('../browser.cjs')
 Module._load = load
 
 test('Address bar text follows GTK normalize_uri', () => {
@@ -54,4 +54,20 @@ test('Pages may open their own blob: documents but not data:, file: or credentia
     'javascript:alert(1)',
   ])
     assert.equal(popupAddress(url), false, url)
+})
+
+test('Browser profile labels choose separate stores for new tabs', () => {
+  const engine = (kind, name) => ({ default_browser_engine: { kind, name } })
+  assert.equal(partitionFor({}), 'persist:flowmux-browser')
+  assert.equal(partitionFor(engine('webkit')), 'persist:flowmux-browser')
+  assert.equal(partitionFor(engine('chrome')), 'persist:flowmux-browser-chrome')
+  assert.equal(partitionFor(engine('firefox')), 'persist:flowmux-browser-firefox')
+  const work = partitionFor(engine('custom', 'Work'))
+  assert.match(work, /^persist:flowmux-browser-custom-[0-9a-f]{16}$/)
+  assert.notEqual(work, partitionFor(engine('custom', '../Work')))
+  assert.equal(partitionFor({ persist_browser_session: false }), 'preview')
+  assert.equal(
+    partitionFor({ ...engine('chrome'), persist_browser_session: false }),
+    'preview-chrome',
+  )
 })

@@ -36,7 +36,7 @@ import { Office } from './office'
 import { Agents, presence } from './agents'
 import { Destination, destinations } from './handoff'
 import Sidebar from './sidebar'
-import { Bookmarks, Downloads, browserUrl, controlChat } from './surfaces'
+import { Bookmarks, Downloads, browserUrl, controlChat, readerFiles } from './surfaces'
 import { Popup } from './popups'
 import { SshBar, SshPorts } from './ssh'
 import { Tool, Icon, KeyHints } from './icons'
@@ -45,7 +45,8 @@ import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
 import { focusColor, focusOpacity, lightTheme, palette as terminalPalette } from './themes'
 import { Options, shortcut, hints, appKeys } from './options'
-import { AgentPicker, Panel, People, chatProviders } from './panels'
+import { AgentPicker, Panel, People, PinnedLimits, chatProviders, hasPins } from './panels'
+import { Welcome } from './welcome'
 import {
   viewEvent,
   thread,
@@ -112,6 +113,17 @@ function focusDirection(document, w, p, direction) {
     .sort((a, b) => a.score - b.score)[0]
   if (target) activate(target.x.content.active)
 }
+// Files to open in the focused pane of the main window once a layout exists.
+const readerQueue = []
+function openReader(views) {
+  const v = views.find((x) => !x.target.key)
+  const w = v?.spaces.find((x) => x.id === v.current)
+  if (!w) return
+  for (const file of readerQueue.splice(0)) {
+    readerFiles.add(file)
+    send({ op: 'surface', kind: 'editor', pane: w.focus, value: file })
+  }
+}
 function Desktop() {
   const [options, setOptions] = useState({})
   const [release, setRelease] = useState({})
@@ -124,6 +136,7 @@ function Desktop() {
   const [teamTasks, setTeamTasks] = useState({ agents: {}, jobs: [] })
   const [hosted, setHosted] = useState([])
   const [bar, setBar] = useState(() => localStorage.getItem('agentBar') === 'true')
+  const [welcome, setWelcome] = useState(false)
   const [notices, setNotices] = useState([])
   const noticesRef = useRef(notices)
   noticesRef.current = notices
@@ -242,6 +255,11 @@ function Desktop() {
       if (event.release) {
         setRelease(event.release)
         return
+      }
+      if (event.welcome) return setWelcome(true)
+      if (event.openFiles) {
+        readerQueue.push(...event.openFiles)
+        return openReader(viewsRef.current)
       }
       if (event.settings) {
         setOptions(event.settings)
@@ -401,6 +419,7 @@ function Desktop() {
   }, [error, Boolean(layout)])
   const views = React.useMemo(() => (layout ? project(layout) : []), [layout])
   viewsRef.current = views
+  useEffect(() => openReader(views), [views])
   useLayoutEffect(() => {
     if (layout) commitWindows(views)
   }, [views])
@@ -428,6 +447,8 @@ function Desktop() {
           setNotices={setNotices}
           error={error}
           request={request}
+          welcome={!key && welcome}
+          endWelcome={() => setWelcome(false)}
         />
       </KeyHints.Provider>
     )
@@ -452,6 +473,8 @@ function App({
   setNotices,
   error,
   request,
+  welcome,
+  endWelcome,
 }) {
   const labels = React.useContext(KeyHints)
   const { key, doc: document } = layout.target
@@ -549,6 +572,11 @@ function App({
     root.dataset.minimap = options.terminal_minimap_enabled === false ? 'off' : 'on'
   }, [options, document])
   const [overlay, setPopup] = useState(null)
+  useEffect(() => {
+    if (!welcome) return
+    endWelcome()
+    setPopup({ kind: 'welcome', title: 'Welcome to Flowmux' })
+  }, [welcome])
   const menuFocus = React.useRef(null)
   const [toast, showToast] = useState(null)
   const setToast = (message) => showToast({ message, duration: 2400 })
@@ -1518,11 +1546,13 @@ function App({
             )}
         </div>
         {bar && ui.agents.length + managed.length > 0 && <Agents ui={ui} bar />}
-        {options.usage_bar_enabled !== false && ui.agents.some((x) => thread(x.t.id)?.tokens) && (
-          <div className="usage-strip">
-            <People ui={ui} usage />
-          </div>
-        )}
+        {options.usage_bar_enabled !== false &&
+          (hasPins(options) || ui.agents.some((x) => thread(x.t.id)?.tokens)) && (
+            <div className="usage-strip">
+              {hasPins(options) && <PinnedLimits options={options} />}
+              {ui.agents.some((x) => thread(x.t.id)?.tokens) && <People ui={ui} usage />}
+            </div>
+          )}
       </main>
       {overview && (
         <Overview
@@ -1583,6 +1613,8 @@ function App({
             <Downloads {...popup.browser} />
           ) : popup.kind === 'bookmarks' ? (
             <Bookmarks {...popup.browser} close={() => setPopup(null)} />
+          ) : popup.kind === 'welcome' ? (
+            <Welcome labels={labels} close={() => setPopup(null)} />
           ) : popup.kind === 'notifications' ? (
             <Inbox items={notices} spaces={spaces} update={setNotices} open={openNotice} />
           ) : null}

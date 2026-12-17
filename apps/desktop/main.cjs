@@ -13,6 +13,11 @@ const {
 const path = require('node:path')
 const { protocol, net } = require('electron')
 const args = process.argv.slice(process.defaultApp ? 2 : 1)
+// An opt-in automation process with its own windows and profile, as on GTK.
+if (process.env.FLOWMUX_WEBDRIVER_SERVER) {
+  require('./webdriver.cjs').run(process.env.FLOWMUX_WEBDRIVER_SERVER)
+  return
+}
 if (['--check-gtk-import', '--import-gtk', '--export-gtk'].includes(args[0])) {
   // Use a disposable Chromium profile. Never forward an import to a running window.
   const fs = require('node:fs')
@@ -71,6 +76,27 @@ if (!primary) {
 app.on('will-quit', () => {
   if (!passed) app.exit(1)
 })
+// GTK's flowmux-md-viewer read Markdown files given on the command line or by
+// the file manager. Open them in an editor tab of the running window instead.
+function markdownFiles(argv, cwd) {
+  return argv
+    .filter((arg) => !arg.startsWith('-') && /\.(md|markdown|mdown)$/i.test(arg))
+    .flatMap((arg) => {
+      try {
+        const file = require('node:fs').realpathSync(path.resolve(cwd, arg))
+        return require('node:fs').statSync(file).isFile() ? [file] : []
+      } catch {
+        return []
+      }
+    })
+}
+const pendingFiles = markdownFiles(args, process.cwd())
+let openFiles = (files) => pendingFiles.push(...files)
+app.on('open-file', (e, file) => {
+  e.preventDefault()
+  openFiles(markdownFiles([file], '/'))
+})
+app.on('second-instance', (e, argv, cwd) => openFiles(markdownFiles(argv.slice(1), cwd)))
 const actions = new Set([
   'background',
   'backgroundWorkspace',
@@ -748,6 +774,20 @@ app.whenReady().then(async () => {
     try {
       applyZoom(win)
       post({ settings: shown(settings.options) })
+      // GTK's first-launch tour. Claim it first so a second window does not show it too.
+      // Isolated profiles are test runs, as GTK skips the tour under automation.
+      if (!test && !process.env.FLOWMUX_DESKTOP_PROFILE) {
+        try {
+          require('node:fs').writeFileSync(path.join(app.getPath('userData'), 'welcome-seen'), '', {
+            flag: 'wx',
+          })
+          post({ welcome: true })
+        } catch (err) {
+          if (err.code !== 'EEXIST') console.warn('Could not record the welcome tour', err.message)
+        }
+      }
+      openFiles = (files) => files.length && post({ openFiles: files })
+      openFiles(pendingFiles.splice(0))
       updates.start()
       host = daemon.connect(
         root,
@@ -766,6 +806,8 @@ app.whenReady().then(async () => {
           ...process.env,
           FLOWMUX_DESKTOP_SHELL: shellPath(settings.options),
           FLOWMUX_DESKTOP_AGENT_FILE: agentFile,
+          // Linux terminal isolation reads its options for each new terminal.
+          FLOWMUX_DESKTOP_OPTIONS: path.join(app.getPath('userData'), 'options.json'),
           FLOWMUX_DESKTOP_RESUME_AGENTS:
             settings.options.auto_resume_agent_sessions === false ? '0' : '1',
         },

@@ -6,6 +6,14 @@ fn vars(agent: &str) -> Vec<&'static str> {
     let homes: &[&str] = match agent {
         "claude" => &["CLAUDE_CONFIG_DIR"],
         "codex" => &["CODEX_HOME"],
+        "gemini" => &["GEMINI_CLI_HOME"],
+        "cline" => &[
+            "CLINE_DIR",
+            "CLINE_DATA_DIR",
+            "CLINE_DB_DATA_DIR",
+            "CLINE_SESSION_DATA_DIR",
+        ],
+        "antigravity" | "agy" => &[],
         _ => &[
             "OPENCODE_CONFIG",
             "OPENCODE_CONFIG_DIR",

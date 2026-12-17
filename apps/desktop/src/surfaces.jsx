@@ -3,6 +3,8 @@ import { composing } from '../accelerators.cjs'
 import { roleSettings } from './orchestrator'
 import { defaultPoints } from '../display.cjs'
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
+// The light player has no expression support, so it needs no eval under the CSP.
+import lottie from 'lottie-web/build/player/lottie_light'
 import { lightTheme, palette, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
 import { Thumbnail, isImage, encode } from './chat-images'
@@ -1830,8 +1832,7 @@ export function Chat({ tab, pane, ui }) {
                   setFind(null)
                   focus()
                 }
-                if (e.key === 'Enter' && !composing(e))
-                  selectMatch(match + (e.shiftKey ? -1 : 1))
+                if (e.key === 'Enter' && !composing(e)) selectMatch(match + (e.shiftKey ? -1 : 1))
               }}
             />
             <small>
@@ -2877,6 +2878,8 @@ export function editorEvent(event) {
   view.deliver?.(event)
   if (event.request) closing.get(event.request)?.(event)
 }
+// Markdown files opened from the system, as GTK's flowmux-md-viewer, start in preview.
+export const readerFiles = new Set()
 export function Editor({ tab, ui }) {
   const { id } = tab
   const frame = useRef(),
@@ -2887,7 +2890,9 @@ export function Editor({ tab, ui }) {
   const [name, setName] = useState('')
   const [error, fail] = useState('')
   const [stopped, stop] = useState(false)
-  const picture = /\.(png|jpe?g|gif|webp|bmp)$/i.test(tab.kind.session?.active_file || '')
+  const picture = /\.(png|jpe?g|gif|webp|bmp|svg|lottie)$/i.test(
+    tab.kind.session?.active_file || '',
+  )
   const mount = useRef()
   // Reloading the frame mounts the editor again and starts a new worker.
   const reload = () => {
@@ -2996,6 +3001,8 @@ export function Editor({ tab, ui }) {
           files.clear()
           m.documents.forEach(remember)
           select(m.activeDocumentId)
+          if (readerFiles.delete(tab.kind.session?.active_file))
+            showPreview(files.get(active)?.content ?? '')
         }
         if (m.document) {
           remember(m.document)
@@ -3058,7 +3065,13 @@ export function Editor({ tab, ui }) {
         </div>
       )}
       {picture ? (
-        <div className="image-view">{image && <img src={image} alt={tab.title} />}</div>
+        <div className="image-view">
+          {image?.startsWith('data:application/json') ? (
+            <Lottie data={image} title={tab.title} fail={fail} />
+          ) : (
+            image && <img src={image} alt={tab.title} />
+          )}
+        </div>
       ) : (
         <>
           {markdown && (
@@ -3095,6 +3108,27 @@ export function Editor({ tab, ui }) {
       )}
     </>
   )
+}
+// GTK's image viewer plays a .lottie animation in a loop.
+function Lottie({ data, title, fail }) {
+  const box = useRef()
+  useEffect(() => {
+    let player
+    try {
+      const json = decodeURIComponent(escape(atob(data.slice(data.indexOf(',') + 1))))
+      player = lottie.loadAnimation({
+        container: box.current,
+        renderer: 'svg',
+        loop: true,
+        autoplay: true,
+        animationData: JSON.parse(json),
+      })
+    } catch (e) {
+      fail('Could not play the Lottie animation: ' + e.message)
+    }
+    return () => player?.destroy()
+  }, [data])
+  return <div className="lottie" ref={box} role="img" aria-label={title} />
 }
 // GTK's editor_appearance: the terminal theme's colors.
 function appearance(child, opt, id) {

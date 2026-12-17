@@ -93,13 +93,22 @@ impl Saved {
     pub(crate) fn spawn(self, launch: &Launch) -> Result<Spawned> {
         let ctx = Launch {
             args: self.args(&launch.cwd)?,
-            program: Some(self.agent),
+            program: Some(program(&self.agent)?.into()),
             #[cfg(unix)]
             resume: true,
             ..launch.clone()
         };
         platform::spawn(&ctx)
     }
+}
+
+/// The provider's executable. Process scans name Antigravity `antigravity`,
+/// but its CLI is `agy`.
+fn program(agent: &str) -> Result<&'static str> {
+    Ok(flowmux_session_history::SessionAgent::from_name(agent)
+        .ok_or_else(|| anyhow!("Unsupported provider"))?
+        .resume_parts()
+        .0)
 }
 
 impl Host {
@@ -178,6 +187,27 @@ mod tests {
             }
         }
         assert!(resume_args("ssh:example", SESSION).is_err());
+        // Every provider GTK restores is relaunched with its own executable.
+        for (agent, key, program_name, args) in [
+            ("gemini", SESSION, "gemini", vec!["--resume", SESSION]),
+            (
+                "antigravity",
+                SESSION,
+                "agy",
+                vec!["--conversation", SESSION],
+            ),
+            (
+                "cline",
+                "1760000000000_abc",
+                "cline",
+                vec!["--id", "1760000000000_abc", "--tui"],
+            ),
+        ] {
+            assert_eq!(resume_args(agent, key).unwrap(), args, "{agent}");
+            assert_eq!(program(agent).unwrap(), program_name);
+        }
+        assert!(resume_args("cline", "conv_abc").is_err());
+        assert!(program("ssh:example").is_err());
     }
     #[test]
     fn missing_marker_ended_session_and_replaced_process_are_not_saved() {

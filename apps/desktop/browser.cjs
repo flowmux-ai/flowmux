@@ -64,6 +64,24 @@ function popupAddress(url) {
     return false
   }
 }
+// GTK's default_browser_engine labels choose a profile for new tabs; every
+// profile still uses this Chromium view. A custom name gets its own store.
+function partitionFor(options) {
+  const engine = options.default_browser_engine
+  const name =
+    engine?.kind === 'chrome' || engine?.kind === 'firefox'
+      ? engine.kind
+      : engine?.kind === 'custom'
+        ? 'custom-' +
+          require('node:crypto')
+            .createHash('sha256')
+            .update(String(engine.name ?? ''))
+            .digest('hex')
+            .slice(0, 16)
+        : ''
+  if (options.persist_browser_session === false) return name ? 'preview-' + name : 'preview'
+  return 'persist:flowmux-browser' + (name && '-' + name)
+}
 module.exports = function browsers(post, settings, send, desktop) {
   // App shortcuts reach the renderer, as GTK's window accelerators take keys
   // before the web view. Page shortcuts below keep their browser actions.
@@ -263,8 +281,7 @@ module.exports = function browsers(post, settings, send, desktop) {
       return
     }
     if (!tab) {
-      const partition =
-        settings.options.persist_browser_session === false ? 'preview' : 'persist:flowmux-browser'
+      const partition = partitionFor(settings.options)
       const ses = session.fromPartition(partition)
       if (!partitions.has(partition)) {
         partitions.add(partition)
@@ -746,4 +763,5 @@ module.exports = function browsers(post, settings, send, desktop) {
   }
 }
 module.exports.normalize = normalize
+module.exports.partitionFor = partitionFor
 module.exports.popupAddress = popupAddress

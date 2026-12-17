@@ -37,6 +37,8 @@ esbuild.buildSync({
   outfile: 'dist/office-worker.js',
 })
 fs.writeFileSync('dist/codex-commands.json', JSON.stringify(commands))
+// GTK's welcome tour screenshots.
+fs.cpSync('../../resources/welcome', 'dist/welcome', { recursive: true })
 const config = '../../crates/flowmux-config/'
 const labels = fs.readFileSync(config + 'src/presets.rs', 'utf8')
 const { names, parseTheme } = require('./theme-file.cjs')
@@ -192,10 +194,7 @@ for (const [name, manifest] of require('./skills.cjs').files) {
   }
 }
 copyFileSync('../../resources/icons/flowmux.svg', 'dist/flowmux.svg')
-copyFileSync(
-  '../../shared/browser_feedback_pick.js',
-  'dist/browser-feedback-pick.js',
-)
+copyFileSync('../../shared/browser_feedback_pick.js', 'dist/browser-feedback-pick.js')
 cpSync('office', 'dist/office', { recursive: true })
 // Keep the existing Monaco and Markdown bundle off the startup path.
 cpSync('../../editor/flowmux-editor-web/dist', 'dist/editor', { recursive: true })

@@ -11,9 +11,50 @@ const imageTypes = {
   '.gif': 'gif',
   '.webp': 'webp',
   '.bmp': 'bmp',
+  // An SVG in <img> runs no scripts and loads nothing external.
+  '.svg': 'svg+xml',
+}
+// GTK's image viewer reads at most 16 MiB of Lottie JSON.
+const lottieLimit = 16 * 1024 * 1024
+// The JSON animation of a .lottie archive: the first under animations/, else
+// the last other JSON file, as GTK's image viewer selects it.
+function dotLottie(zip) {
+  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]))
+  if (end < 0) throw Error('Not a .lottie archive')
+  let at = zip.readUInt32LE(end + 16),
+    selected
+  for (let i = zip.readUInt16LE(end + 10); i > 0; i--) {
+    if (zip.readUInt32LE(at) !== 0x02014b50) throw Error('Damaged .lottie archive')
+    const n = zip.readUInt16LE(at + 28)
+    const entry = {
+      method: zip.readUInt16LE(at + 10),
+      packed: zip.readUInt32LE(at + 20),
+      size: zip.readUInt32LE(at + 24),
+      offset: zip.readUInt32LE(at + 42),
+    }
+    const name = zip.toString('utf8', at + 46, at + 46 + n)
+    at += 46 + n + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32)
+    if (!name.endsWith('.json') || name.endsWith('manifest.json')) continue
+    selected = entry
+    if (name.startsWith('animations/')) break
+  }
+  if (!selected) throw Error('No Lottie JSON found in the .lottie archive')
+  const { method, packed, size, offset } = selected
+  if (size > lottieLimit) throw Error('Lottie JSON exceeds the 16 MiB limit')
+  const start = offset + 30 + zip.readUInt16LE(offset + 26) + zip.readUInt16LE(offset + 28)
+  const data = zip.subarray(start, start + packed)
+  if (method === 0) return data
+  if (method !== 8) throw Error('Unsupported .lottie compression')
+  return require('node:zlib').inflateRawSync(data, { maxOutputLength: lottieLimit })
 }
 async function imageData(name) {
-  const type = imageTypes[path.extname(name).toLowerCase()]
+  const ext = path.extname(name).toLowerCase()
+  if (ext === '.lottie') {
+    const zip = await fs.readFile(name)
+    if (zip.length > lottieLimit) throw Error('Open a .lottie archive up to 16 MiB.')
+    return 'data:application/json;base64,' + dotLottie(zip).toString('base64')
+  }
+  const type = imageTypes[ext]
   if (!type) throw Error('Not an image')
   const f = await fs.open(name, 'r')
   try {

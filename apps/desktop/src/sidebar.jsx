@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useRef, useLayoutEffect } from 'react'
 import { acceptDrop } from './windows'
-import { Agents, AgentLabel, statusText } from './agents'
+import { Agents, AgentLabel, highlights, statusText } from './agents'
 import { Icon, Tool } from './icons'
 import { leaves, move } from './panes'
 import { sidebarDetails, shorten } from '../sidebar-details.cjs'
@@ -156,7 +156,13 @@ export default function Sidebar({ ui }) {
                   path lines are labels covered by this button, which shows their
                   full paths. */}
               <button
-                className="ws-target"
+                className={
+                  'ws-target' +
+                  (highlights(ui.options, 'workspace') &&
+                  ui.notices.some((x) => x.workspace === w.id)
+                    ? ' attention'
+                    : '')
+                }
                 aria-current={focused}
                 title={
                   [...entries.map(({ t }) => t.kind.cwd), ...paths.map((x) => x.title)]

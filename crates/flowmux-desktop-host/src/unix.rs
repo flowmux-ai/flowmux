@@ -2,7 +2,8 @@
 use super::*;
 use nix::pty::{openpty, Winsize};
 use std::os::unix::{io::AsRawFd, process::CommandExt};
-use std::process::Command;
+#[path = "scope.rs"]
+mod scope;
 
 // Bash 3.2 on macOS sign-extends non-ASCII bytes. Keep the low two hex digits.
 pub(crate) const BASH_PROMPT: &str = r#"if [ -n "${FLOWMUX_PTY_PATH_PREFIX:-}" ]; then case "$PATH" in "$FLOWMUX_PTY_PATH_PREFIX":*) ;; *) export PATH="$FLOWMUX_PTY_PATH_PREFIX:$PATH" ;; esac; fi; ( LC_ALL=C; p=; for ((i=0;i<${#PWD};i++)); do c=${PWD:i:1}; case "$c" in [a-zA-Z0-9/._~-]) p+=$c;; *) printf -v h '%02X' "'$c"; p+=%${h: -2};; esac; done; printf '\033]7;file://%s\007\033]133;A\007' "$p" )"#;
@@ -61,11 +62,17 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         .or_else(|| std::env::var_os("FLOWMUX_DESKTOP_SHELL"))
         .or_else(|| std::env::var_os("SHELL"))
         .unwrap_or_else(|| "/bin/sh".into());
+    let mut oom_score = None;
+    let mut new = |program: &std::ffi::OsStr| {
+        let (c, score) = scope::command(ctx.id, program);
+        oom_score = score;
+        c
+    };
     let mut cmd = if let Some(program) = &ctx.program {
         if ctx.resume {
             // Keep a usable terminal after the agent exits or is unavailable.
             // Only a fixed script goes to -c, all arguments stay separate.
-            let mut c = Command::new(&shell);
+            let mut c = new(&shell);
             let name = std::path::Path::new(&shell)
                 .file_name()
                 .and_then(|s| s.to_str());
@@ -73,10 +80,11 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
                 matches!(name, Some("sh" | "bash" | "dash" | "zsh" | "ksh" | "fish")),
                 "Shell does not support agent restore"
             );
+            // Pass every argument: Cline's resume form ends with --tui.
             let script = if name == Some("fish") {
-                r#""$argv[2]" "$argv[3]" "$argv[4]"; exec "$argv[1]" -l"#
+                r#"$argv[2..-1]; exec "$argv[1]" -l"#
             } else {
-                r#""$1" "$2" "$3"; exec "$0" -l"#
+                r#""$@"; exec "$0" -l"#
             };
             c.arg("-ic")
                 .arg(script)
@@ -85,16 +93,16 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
                 .args(&ctx.args);
             c
         } else if program.starts_with("ssh:") {
-            let mut c = Command::new("ssh");
+            let mut c = new("ssh".as_ref());
             c.args(&ctx.args);
             c
         } else {
-            let mut c = Command::new(program);
+            let mut c = new(program.as_ref());
             c.args(&ctx.args);
             c
         }
     } else {
-        let mut c = Command::new(&shell);
+        let mut c = new(&shell);
         c.arg("-l");
         if std::path::Path::new(&shell)
             .file_name()
@@ -161,11 +169,22 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
             cmd.env("FLOWMUX_RUNTIME_DIR", runtime);
         }
     }
+    // Prepared before fork: the child may not allocate.
+    let oom_score = oom_score.map(|v| std::ffi::CString::new(v.to_string()).unwrap_or_default());
     // SAFETY: only async-signal-safe operations between fork and exec.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                 return Err(io::Error::last_os_error());
+            }
+            // GTK's fallback when the terminal cannot get its own scope. Errors are ignored.
+            if let Some(value) = &oom_score {
+                let fd = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY);
+                if fd >= 0 {
+                    let bytes = value.as_bytes();
+                    libc::write(fd, bytes.as_ptr().cast(), bytes.len());
+                    libc::close(fd);
+                }
             }
             Ok(())
         });

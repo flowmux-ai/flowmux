@@ -10,6 +10,13 @@ const sorts = [
   'Sort: recently finished first',
   'Sort: longest finished first',
 ]
+// GTK's agent_notification_target: where an unread agent result blinks.
+export function highlights(options, place) {
+  const target = ['workspace', 'both'].includes(options?.agent_notification_target)
+    ? options.agent_notification_target
+    : 'agent_bar'
+  return target === 'both' || target === place
+}
 export const statusText = {
   blocked: '응답 대기',
   done: '응답 완료',
@@ -248,7 +255,12 @@ export function Agents({ ui, bar = false }) {
                 e.dataTransfer.setData('application/x-flowmux-tab', t.id)
                 e.dataTransfer.effectAllowed = 'move'
               }}
-              className="agent-entry"
+              className={
+                'agent-entry' +
+                (highlights(ui.options, 'agent_bar') && ui.notices.some((n) => n.id === t.id)
+                  ? ' attention'
+                  : '')
+              }
               aria-current={t.id === active}
               title={agent.name + ' · ' + w.name + ' / ' + t.title}
               style={{ '--stripe': w.color }}

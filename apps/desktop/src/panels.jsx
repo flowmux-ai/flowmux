@@ -19,7 +19,72 @@ function resets(at) {
 // GTK's compact token counts.
 const compact = (n) =>
   n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n)
-function PlanLimits() {
+// GTK's usage_bar_pins: None keeps the automatic footer, a list pins windows.
+const pinKeys = {
+  Claude: 'claude',
+  Codex: 'codex',
+  'Gemini CLI': 'gemini',
+  Antigravity: 'antigravity',
+}
+const pinOf = (w) => ({
+  source_id: w.id,
+  label: w.label,
+  scope: w.scope ?? null,
+  duration_minutes: null,
+})
+const pinned = (pins, w) =>
+  (pins || []).some((pin) =>
+    pin.source_id
+      ? pin.source_id === w.id
+      : pin.label === w.label && (pin.scope ?? null) === (w.scope ?? null),
+  )
+function togglePin(options, name, w, on) {
+  const key = pinKeys[name]
+  const old = options.usage_bar_pins?.[key] || []
+  const next = old.filter((pin) => !pinned([pin], w))
+  if (on) next.push(pinOf(w))
+  service({
+    op: 'options',
+    options: { usage_bar_pins: { ...options.usage_bar_pins, [key]: next } },
+  }).catch(() => {})
+}
+export const hasPins = (options) =>
+  Object.values(options.usage_bar_pins || {}).some((list) => list?.length)
+// Pinned provider windows in the usage strip, refreshed like GTK's footer.
+export function PinnedLimits({ options }) {
+  const [plans, setPlans] = useState(null)
+  useEffect(() => {
+    let live = true
+    const load = () =>
+      service({ op: 'planLimits', refresh: false })
+        .then((data) => live && setPlans(data))
+        .catch(() => {})
+    load()
+    const timer = setInterval(load, 300000)
+    return () => {
+      live = false
+      clearInterval(timer)
+    }
+  }, [])
+  if (!plans) return null
+  return Object.entries(pinKeys).flatMap(([name, key]) =>
+    (plans[name]?.windows || [])
+      .filter((w) => Number.isFinite(w.used) && pinned(options.usage_bar_pins?.[key], w))
+      .map((w) => {
+        const text = [name, w.label, w.scope].filter(Boolean).join(' · ')
+        return (
+          <span className="pinned-limit" key={name + w.id} title={text}>
+            <small>
+              {Math.round(w.used)}% {w.scope || w.label}
+              {w.resets ? ' · ' + resets(w.resets) : ''}
+            </small>
+            <progress max="100" value={w.used} aria-label={text} />
+          </span>
+        )
+      }),
+  )
+}
+function PlanLimits({ options = {} }) {
   const [plans, setPlans] = useState(null)
   const [busy, setBusy] = useState(false)
   const live = useRef(true)
@@ -76,6 +141,16 @@ function PlanLimits() {
                     value={w.used}
                     aria-label={[name, w.label, w.scope].filter(Boolean).join(' · ')}
                   />
+                  {pinKeys[name] && (
+                    <label className="option-toggle">
+                      <input
+                        type="checkbox"
+                        checked={pinned(options.usage_bar_pins?.[pinKeys[name]], w)}
+                        onChange={(e) => togglePin(options, name, w, e.target.checked)}
+                      />
+                      Pin to usage bar
+                    </label>
+                  )}
                 </small>
               ))}
               {p.windows && !p.windows.length && <small>No limits reported</small>}
@@ -125,7 +200,7 @@ export function People({ ui, usage = false, accounts = false }) {
   return (
     <div className="people">
       {accounts && <AccountUsage />}
-      {accounts && <PlanLimits />}
+      {accounts && <PlanLimits options={ui.options} />}
       {!usage &&
         ui.hosted.map((row) => (
           <button

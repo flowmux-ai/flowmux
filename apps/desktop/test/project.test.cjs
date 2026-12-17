@@ -62,6 +62,68 @@ test('File browser confines paths and only loads supported image extensions', as
   await project(cwd, { op: 'rename', path: file, name: 'renamed.md' })
   assert.equal((await project(cwd, { op: 'files' }))[0].name, 'renamed.md')
 })
+// A minimal ZIP: local headers, central directory and end record.
+function zip(entries) {
+  const locals = [],
+    central = []
+  let offset = 0
+  for (const [name, text, deflate] of entries) {
+    const raw = Buffer.from(text),
+      data = deflate ? require('node:zlib').deflateRawSync(raw) : raw,
+      file = Buffer.from(name)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(deflate ? 8 : 0, 8)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(raw.length, 22)
+    local.writeUInt16LE(file.length, 26)
+    const head = Buffer.alloc(46)
+    head.writeUInt32LE(0x02014b50, 0)
+    head.writeUInt16LE(deflate ? 8 : 0, 10)
+    head.writeUInt32LE(data.length, 20)
+    head.writeUInt32LE(raw.length, 24)
+    head.writeUInt16LE(file.length, 28)
+    head.writeUInt32LE(offset, 42)
+    locals.push(local, file, data)
+    central.push(head, file)
+    offset += 30 + file.length + data.length
+  }
+  const dir = Buffer.concat(central),
+    end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(dir.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, dir, end])
+}
+test('Image preview reads SVG and the animation JSON of a .lottie archive', async (t) => {
+  const cwd = await folder(t)
+  const svg = path.join(cwd, 'icon.svg')
+  await fs.writeFile(svg, '<svg xmlns="http://www.w3.org/2000/svg"/>')
+  assert.match(await imageData(svg), /^data:image\/svg\+xml;base64,/)
+  const json = (data) => Buffer.from(data.split(',')[1], 'base64').toString()
+  const anim = path.join(cwd, 'a.lottie')
+  await fs.writeFile(
+    anim,
+    zip([
+      ['manifest.json', '{"animations":[{"id":"a"}]}'],
+      ['themes/t.json', '{"theme":1}'],
+      ['animations/a.json', '{"v":"5.7.0"}', true],
+      ['animations/b.json', '{"v":"other"}'],
+    ]),
+  )
+  assert.equal(json(await imageData(anim)), '{"v":"5.7.0"}')
+  await fs.writeFile(
+    anim,
+    zip([
+      ['manifest.json', '{}'],
+      ['x.json', '{"v":1}'],
+    ]),
+  )
+  assert.equal(json(await imageData(anim)), '{"v":1}')
+  await fs.writeFile(anim, zip([['manifest.json', '{}']]))
+  await assert.rejects(imageData(anim), /No Lottie JSON/)
+})
 test('Review includes untracked UTF-8 changes without staging files, ignored paths or binary data', async (t) => {
   const cwd = await folder(t)
   await git(cwd, 'init', '-q')
