@@ -691,7 +691,7 @@ function Isolation({ draft, field }) {
           />
         </label>
       ))}
-      <p className="auto-warning">
+      <p className="isolation-note">
         Changing isolation takes effect after Flowmux restarts its terminal host. Memory limits need
         a unified cgroup v2 hierarchy.
       </p>

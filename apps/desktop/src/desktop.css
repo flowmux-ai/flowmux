@@ -1216,6 +1216,7 @@ dialog.feature:has(> .options) {
   max-width: 126px;
 }
 .opt-General .auto-warning,
+.opt-General .isolation-note,
 .opt-General .auto-agents {
   text-align: left;
   margin: 0;
@@ -1225,6 +1226,7 @@ dialog.feature:has(> .options) {
   overflow-wrap: anywhere;
 }
 .opt-General .auto-warning:last-child,
+.opt-General .isolation-note,
 .opt-General .auto-agents {
   border-radius: 0 0 10px 10px;
 }
