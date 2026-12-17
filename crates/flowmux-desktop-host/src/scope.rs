@@ -73,7 +73,7 @@ fn wrapper_args(unit: &str, description: &str, policy: &Policy) -> Vec<OsString>
 
 /// Decided once per host, like GTK's startup probe. Scope creation needs a
 /// unified cgroup v2 hierarchy, a user manager and no Flatpak sandbox.
-fn available() -> bool {
+pub(super) fn available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         let reason = if !cfg!(target_os = "linux") {

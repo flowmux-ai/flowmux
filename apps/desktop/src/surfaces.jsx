@@ -2890,9 +2890,10 @@ export function Editor({ tab, ui }) {
   const [name, setName] = useState('')
   const [error, fail] = useState('')
   const [stopped, stop] = useState(false)
-  const picture = /\.(png|jpe?g|gif|webp|bmp|svg|lottie)$/i.test(
-    tab.kind.session?.active_file || '',
-  )
+  // Other JSON files fall back to the editor, as in GTK.
+  const [plain, setPlain] = useState(false)
+  const file = tab.kind.session?.active_file || ''
+  const picture = /\.(png|jpe?g|gif|webp|bmp|svg|lottie|json)$/i.test(file) && !plain
   const mount = useRef()
   // Reloading the frame mounts the editor again and starts a new worker.
   const reload = () => {
@@ -2908,7 +2909,7 @@ export function Editor({ tab, ui }) {
     if (!picture) return
     service({ op: 'image', id })
       .then(setImage)
-      .catch((e) => fail(e.message))
+      .catch((e) => (/\.json$/i.test(file) ? setPlain(true) : fail(e.message)))
   }, [id, picture])
   useLayoutEffect(() => () => mount.current?.dispose(), [id])
   const attach = () => {

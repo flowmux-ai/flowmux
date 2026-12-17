@@ -747,6 +747,8 @@ module.exports = async (win, paths, post, state, connection) => {
       )
     return
   }
+  if (process.env.FLOWMUX_TEST_PARITY)
+    return require('./parity-ui.cjs')({ js, wait, count, post, state })
   if (process.env.FLOWMUX_TEST_TEAM)
     return require('./team-ui.cjs')({ js, wait, click, count, connection, state, capture })
   if (process.env.FLOWMUX_TEST_NATIVE)

@@ -176,6 +176,8 @@ jobs:
           "${run[@]}" node test/run-native.cjs "../../target/debug/examples/hook_fixture$suffix" "../../target/debug/flowmux-desktop-ctl$suffix" --restore
           FLOWMUX_TEST_TEAM=1 "${run[@]}" node test/run-native.cjs
           FLOWMUX_TEST_FEATURES=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_PARITY=1 "${run[@]}" node test/run-ui.cjs
+          "${run[@]}" node test/webdriver-ui.cjs
           "${run[@]}" node test/reconnect.cjs
           # A killed Windows host must close its ConPTY job and never signal a reused PID.
           FLOWMUX_TEST_HOST_LOSS=1 "${run[@]}" node test/reconnect.cjs

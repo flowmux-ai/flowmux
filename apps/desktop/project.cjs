@@ -47,8 +47,35 @@ function dotLottie(zip) {
   if (method !== 8) throw Error('Unsupported .lottie compression')
   return require('node:zlib').inflateRawSync(data, { maxOutputLength: lottieLimit })
 }
+// GTK's image viewer test for a Lottie animation saved as .json.
+function isLottie(value) {
+  const positive = (key) => typeof value?.[key] === 'number' && value[key] > 0
+  return (
+    typeof value?.v === 'string' &&
+    Array.isArray(value.layers) &&
+    ['w', 'h', 'fr'].every(positive) &&
+    typeof value.ip === 'number' &&
+    typeof value.op === 'number' &&
+    value.op > value.ip
+  )
+}
 async function imageData(name) {
   const ext = path.extname(name).toLowerCase()
+  if (ext === '.json') {
+    const f = await fs.open(name, 'r')
+    try {
+      if ((await f.stat()).size > lottieLimit) throw Error('Not a Lottie animation')
+      const text = await f.readFile('utf8')
+      let value
+      try {
+        value = JSON.parse(text)
+      } catch {}
+      if (!isLottie(value)) throw Error('Not a Lottie animation')
+      return 'data:application/json;base64,' + Buffer.from(text).toString('base64')
+    } finally {
+      await f.close()
+    }
+  }
   if (ext === '.lottie') {
     const zip = await fs.readFile(name)
     if (zip.length > lottieLimit) throw Error('Open a .lottie archive up to 16 MiB.')

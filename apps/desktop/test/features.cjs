@@ -1255,6 +1255,13 @@ module.exports = async ({
     assert.match(usage, /Antigravity\s+Weekly · Gemini Models · 75% used/)
     assert.match(usage, /Model quota · Pro · 30% used/)
   }
+  // GTK usage_bar_pins: a pinned window shows in the usage bar until unpinned.
+  const pin = "document.querySelector('.plan-limits [data-provider=Codex] .option-toggle input')"
+  await js(pin + '.click()')
+  await wait("document.querySelector('.usage-strip .pinned-limit')?.innerText.startsWith('40%')")
+  await js(pin + '.click()')
+  await count('.usage-strip .pinned-limit', 0)
+  console.log('Pinned a Codex window to the usage bar and removed it')
   await cancel()
   await command({ op: 'close', id: await id() })
   await command({ op: 'activate', id: chat })

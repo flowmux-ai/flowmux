@@ -123,6 +123,12 @@ test('Image preview reads SVG and the animation JSON of a .lottie archive', asyn
   assert.equal(json(await imageData(anim)), '{"v":1}')
   await fs.writeFile(anim, zip([['manifest.json', '{}']]))
   await assert.rejects(imageData(anim), /No Lottie JSON/)
+  const plain = path.join(cwd, 'package.json')
+  await fs.writeFile(plain, '{"name":"x","version":"1.0.0"}')
+  await assert.rejects(imageData(plain), /Not a Lottie/)
+  const lottie = path.join(cwd, 'spinner.json')
+  await fs.writeFile(lottie, '{"v":"5.7.0","fr":30,"ip":0,"op":30,"w":10,"h":10,"layers":[]}')
+  assert.match(json(await imageData(lottie)), /"layers":\[\]/)
 })
 test('Review includes untracked UTF-8 changes without staging files, ignored paths or binary data', async (t) => {
   const cwd = await folder(t)

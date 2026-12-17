@@ -210,3 +210,95 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         }),
     })
 }
+
+#[cfg(test)]
+mod spawn_tests {
+    use super::*;
+
+    fn launch(dir: &std::path::Path, shell: Option<&str>, program: &str, args: &[&str]) -> Launch {
+        Launch {
+            storage: None,
+            team_agent: false,
+            resume: shell.is_some(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            shell: shell.map(PathBuf::from),
+            program: Some(program.into()),
+            workspace: WorkspaceId::new(),
+            pane: PaneId::new(),
+            id: SurfaceId::new(),
+            cwd: dir.to_owned(),
+        }
+    }
+    fn output(dir: &std::path::Path, spawned: Spawned) -> String {
+        let file = dir.join("out.txt");
+        for _ in 0..200 {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                if text.ends_with("done\n") {
+                    // SAFETY: the test owns this child's process group.
+                    unsafe { libc::kill(-(spawned.pid as i32), libc::SIGKILL) };
+                    // Close the unread PTY so the shell's exit does not wait to drain it.
+                    let Spawned {
+                        wait,
+                        reader,
+                        writer,
+                        process,
+                        ..
+                    } = spawned;
+                    drop((reader, writer, process));
+                    wait();
+                    return text;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("child wrote no output");
+    }
+
+    #[test]
+    fn resume_shells_pass_every_provider_argument() {
+        for shell in ["/bin/sh", "/bin/bash", "/usr/bin/fish"] {
+            if !std::path::Path::new(shell).exists() {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let agent = dir.path().join("agent");
+            std::fs::write(
+                &agent,
+                "#!/bin/sh\nprintf '%s|' \"$@\" > out.txt\necho done >> out.txt\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            let ctx = launch(
+                dir.path(),
+                Some(shell),
+                agent.to_str().unwrap(),
+                &["--id", "17_abc", "--tui"],
+            );
+            let text = output(dir.path(), spawn(&ctx).unwrap());
+            assert_eq!(text, "--id|17_abc|--tui|done\n", "{shell}");
+        }
+    }
+
+    // GTK's process_isolation: a systemd user scope when available, otherwise
+    // the child OOM score as GTK's fallback.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_terminals_get_a_scope_or_the_oom_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = launch(
+            dir.path(),
+            None,
+            "/bin/sh",
+            &[
+                "-c",
+                "cat /proc/self/cgroup /proc/self/oom_score_adj > out.txt; echo done >> out.txt; sleep 30",
+            ],
+        );
+        let text = output(dir.path(), spawn(&ctx).unwrap());
+        let scoped = text.contains("/flowmux-desktop-");
+        assert_eq!(scoped, scope::available(), "{text}");
+        let score = if scoped { "0" } else { "500" };
+        assert!(text.lines().any(|line| line == score), "{text}");
+    }
+}
