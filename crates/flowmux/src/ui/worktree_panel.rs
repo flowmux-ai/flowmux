@@ -656,7 +656,7 @@ fn badge_labels(info: &WorktreeInfo) -> Vec<String> {
     match &info.changes {
         Some(changes) if changes.is_clean() => labels.push("Clean".into()),
         Some(changes) => {
-            let modified = changes.staged + changes.unstaged;
+            let modified = changes.modified;
             if modified > 0 {
                 labels.push(format!("Modified {modified}"));
             }
@@ -950,13 +950,14 @@ mod tests {
         let mut row = info("/repo/main", "main");
         row.lock_reason = Some("maintenance".into());
         row.changes = Some(WorktreeChanges {
+            modified: 4,
             staged: 2,
             unstaged: 3,
             untracked: 4,
         });
         assert_eq!(
             badge_labels(&row),
-            ["Activated", "Locked", "Modified 5", "Untracked 4"]
+            ["Activated", "Locked", "Modified 4", "Untracked 4"]
         );
 
         row.is_current = false;

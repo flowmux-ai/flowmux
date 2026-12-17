@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorktreeChanges {
+    /// Tracked paths with index or worktree changes, counted once per path.
+    pub modified: usize,
     pub staged: usize,
     pub unstaged: usize,
     pub untracked: usize,
@@ -333,7 +335,8 @@ fn parse_status_porcelain(bytes: &[u8]) -> WorktreeChanges {
         match field.first().copied() {
             Some(b'?') => changes.untracked += 1,
             Some(kind @ (b'1' | b'2' | b'u')) => {
-                if field.len() >= 4 {
+                if field.len() >= 4 && &field[2..4] != b".." {
+                    changes.modified += 1;
                     if field[2] != b'.' {
                         changes.staged += 1;
                     }
@@ -423,6 +426,7 @@ mod tests {
         assert_eq!(
             feature.changes,
             Some(WorktreeChanges {
+                modified: 2,
                 staged: 1,
                 unstaged: 1,
                 untracked: 1,
@@ -634,6 +638,7 @@ worktree /repo/bare.git\0bare\0\0";
         assert_eq!(
             parse_status_porcelain(input),
             WorktreeChanges {
+                modified: 4,
                 staged: 3,
                 unstaged: 2,
                 untracked: 1,

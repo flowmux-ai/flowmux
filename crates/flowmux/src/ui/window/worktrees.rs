@@ -726,6 +726,7 @@ mod tests {
         let mut info = sample_worktree_info("/repo/feature");
         info.branch = None;
         info.changes = Some(WorktreeChanges {
+            modified: 3,
             staged: 1,
             unstaged: 2,
             untracked: 3,
