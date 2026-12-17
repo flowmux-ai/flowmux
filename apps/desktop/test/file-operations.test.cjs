@@ -49,6 +49,18 @@ test('Copy preserves the extension of a directory bundle on every collision', as
   }
 })
 
+test('Copy keeps the full name of a dotted directory that is not a bundle', async (t) => {
+  const { root, run } = await fixture(t)
+  const folder = path.join(root, 'app.v1')
+  await fs.mkdir(folder)
+  await fs.writeFile(path.join(folder, 'main.rs'), 'source')
+  for (const name of ['app.v1 copy', 'app.v1 copy 2']) {
+    assert.equal((await run('copy', [folder])).error, '')
+    assert.equal(await fs.readFile(path.join(root, name, 'main.rs'), 'utf8'), 'source')
+  }
+  await assert.rejects(fs.stat(path.join(root, 'app copy.v1')), { code: 'ENOENT' })
+})
+
 test('File rows follow GTK folder-first lowercase UTF-8 order independently of locale', async (t) => {
   const { root } = await fixture(t)
   for (const file of ['문서.md', 'z', 'B', 'alpha', 'A.md', '🌟', '字', '\uE000'])

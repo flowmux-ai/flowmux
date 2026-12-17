@@ -15,13 +15,33 @@ async function stat(file) {
   }
 }
 
-async function destination(dir, file, signal) {
+// Directories whose extension names a package type, as in Finder: "Example copy.app".
+const bundles = new Set([
+  '.app',
+  '.appex',
+  '.bundle',
+  '.framework',
+  '.kext',
+  '.playground',
+  '.plugin',
+  '.rtfd',
+  '.xcodeproj',
+  '.xcworkspace',
+  '.xpc',
+])
+
+// As in GTK, only a regular file splits its extension. Any other directory keeps
+// its full name, so "app.v1" becomes "app.v1 copy".
+async function destination(dir, file, info, signal) {
   const { base, name, ext } = path.parse(file)
+  const split =
+    ext && (info.isFile() || (info.isDirectory() && bundles.has(ext.toLowerCase())))
+  const [stem, tail] = split ? [name, ext] : [base, '']
   let candidate = path.join(dir, base)
   for (let n = 1; await stat(candidate); n++) {
     signal.throwIfAborted()
     const suffix = n === 1 ? ' copy' : ' copy ' + n
-    candidate = path.join(dir, name + suffix + ext)
+    candidate = path.join(dir, stem + suffix + tail)
   }
   return candidate
 }
@@ -189,7 +209,7 @@ async function fileOperation(cwd, q) {
               throw Error('Cannot paste a directory into itself')
             const cut = q.action === 'cut'
             if (!cut || path.relative(path.dirname(file), dir)) {
-              const to = await destination(dir, file, signal)
+              const to = await destination(dir, file, info, signal)
               signal.throwIfAborted()
               await transfer(file, to, info, cut, job)
               if (cut) result.moved.push([file, to])
