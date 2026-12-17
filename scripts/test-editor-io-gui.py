@@ -124,11 +124,11 @@ def main():
                        and node.get_state_set().contains(Atspi.StateType.SHOWING)
                        for node in walk(Atspi.get_desktop(0)))
 
-        def tab_close_button():
+        def discard_button():
             for dialog in walk(Atspi.get_desktop(0)):
                 if dialog.get_role() == Atspi.Role.DIALOG:
                     for node in walk(dialog):
-                        if (node.get_role() == Atspi.Role.PUSH_BUTTON and node.get_name() == "Close"
+                        if (node.get_role() == Atspi.Role.PUSH_BUTTON and node.get_name() == "Discard"
                                 and node.get_state_set().contains(Atspi.StateType.SHOWING)):
                             return node
             return None
@@ -164,6 +164,11 @@ def main():
         time.sleep(0.3)
         key("End", ("Control_L",))
         key("x")
+        key("w", ("Alt_L",))
+        gui.wait_for(discard_button, "Alt+W opens the unsaved-changes prompt directly")
+        key("Escape")
+        gui.wait_for(lambda: not discard_button(), "cancel editor close")
+        assert editor_tab() == editor and document.read_text() == "Original regular file\n"
         key("s", ("Control_L",))
         gui.wait_for(lambda: document.read_text().endswith("x"), "ordinary document save")
         key("y")
@@ -234,9 +239,7 @@ def main():
         key("s", ("Control_L",), delay=.01)
         gui.wait_for(lambda: document.read_text().endswith("x"), "save during delayed recovery write")
         key("w", ("Alt_L",))
-        button = gui.wait_for(tab_close_button, "confirm closing the saved editor tab")
-        assert button.do_action(0)
-        gui.wait_for(editor_closed, "confirmed Alt+W removes the saved editor tab")
+        gui.wait_for(editor_closed, "Alt+W closes a saved editor without a process warning")
         assert document.read_text().endswith("x")
         latency = responsive(terminal)
         recovery_root = h.root / "state/flowmux/editor-recovery"

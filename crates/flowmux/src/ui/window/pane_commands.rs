@@ -1278,6 +1278,10 @@ impl WindowController {
     }
 
     async fn confirm_close_tab(&self, pane: PaneId, surface: SurfaceId) -> bool {
+        // Editors use the shared unsaved-changes prompt, just like the tab close button.
+        if self.pane_registry.borrow().editors.contains_key(&surface) {
+            return true;
+        }
         let Some(title) = self.store.surface_title(pane, surface).await else {
             return false;
         };
