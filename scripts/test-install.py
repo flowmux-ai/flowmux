@@ -96,7 +96,7 @@ class MacosDependencyTests(unittest.TestCase):
         self.script = scripts / "install-macos.sh"
         shutil.copy2(REPO / "scripts/install-macos.sh", self.script)
         for name in ["uname", "xcrun", "brew", "cargo", "xcode-select",
-                     "codesign", "iconutil", "launchctl", "open", "plutil", "xattr"]:
+                     "codesign", "ditto", "iconutil", "launchctl", "open", "plutil", "xattr"]:
             path = self.bin / name
             path.write_text(f"#!{sys.executable}\n" + '''import os, pathlib, sys
 name = pathlib.Path(sys.argv[0]).name

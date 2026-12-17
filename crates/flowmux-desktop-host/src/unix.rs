@@ -298,7 +298,9 @@ mod spawn_tests {
         let text = output(dir.path(), spawn(&ctx).unwrap());
         let scoped = text.contains("/flowmux-desktop-");
         assert_eq!(scoped, scope::available(), "{text}");
-        let score = if scoped { "0" } else { "500" };
+        // A scoped child keeps the score it inherited; only the fallback writes one.
+        let inherited = std::fs::read_to_string("/proc/self/oom_score_adj").unwrap();
+        let score = if scoped { inherited.trim() } else { "500" };
         assert!(text.lines().any(|line| line == score), "{text}");
     }
 }
