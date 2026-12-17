@@ -62,7 +62,23 @@ if (test && !process.env.FLOWMUX_DESKTOP_PROFILE)
   throw Error('Use a temporary FLOWMUX_DESKTOP_PROFILE for tests')
 if (process.env.FLOWMUX_DESKTOP_PROFILE)
   app.setPath('userData', path.resolve(process.env.FLOWMUX_DESKTOP_PROFILE))
-else app.setPath('userData', path.join(app.getPath('appData'), 'flowmux-desktop-preview'))
+else {
+  // Move the preview profile once. Keep using it while a preview instance
+  // still holds it, so the single-instance lock reaches that window.
+  const fs = require('node:fs')
+  const current = path.join(app.getPath('appData'), 'flowmux-desktop')
+  const preview = path.join(app.getPath('appData'), 'flowmux-desktop-preview')
+  const held = () => {
+    try {
+      return !!fs.lstatSync(path.join(preview, 'SingletonLock'))
+    } catch {}
+  }
+  if (!fs.existsSync(current) && fs.existsSync(preview) && !held())
+    try {
+      fs.renameSync(preview, current)
+    } catch {}
+  app.setPath('userData', fs.existsSync(current) || !fs.existsSync(preview) ? current : preview)
+}
 // One writer per profile. Launching the preview again resumes the original
 // host instead of reading the same saved layout into a second set of shells.
 let stopping
@@ -142,7 +158,7 @@ app.whenReady().then(async () => {
     const url = documents.get(req.url)
     return url ? net.fetch(url) : new Response(null, { status: 404 })
   })
-  if (process.platform === 'win32') app.setAppUserModelId('org.flowmux.desktop.preview')
+  if (process.platform === 'win32') app.setAppUserModelId('com.flowmux.App')
   const settings = require('./profile.cjs').profile(app.getPath('userData'), test, screen)
   const isolatedHistory = test ? app.getPath('userData') : undefined
   // Serialize the bounded history reads when a layout reopens many chats at once.

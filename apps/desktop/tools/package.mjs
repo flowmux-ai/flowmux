@@ -107,7 +107,7 @@ try {
     out,
     icon,
     name: 'Flowmux',
-    appBundleId: 'org.flowmux.desktop.preview',
+    appBundleId: 'com.flowmux.App',
     // Open Markdown files, as GTK's flowmux-md-viewer did.
     extendInfo: {
       CFBundleDocumentTypes: [
