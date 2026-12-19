@@ -91,8 +91,13 @@ jobs:
           test "$(flowmuxctl --version)" = "flowmux $VERSION"
           sudo dpkg --remove flowmux
           mkdir -p ../../dist
-          cp "$deb" ../../dist/
-          (cd ../../dist && sha256sum "$(basename "$deb")" > "$(basename "$deb").sha256")
+          cd ../../dist
+          cp "$deb" .
+          # The published flowmux.org installer still requests the GTK-era amd64 filename.
+          if [[ "$ARCH" == amd64 ]]; then
+            cp "$deb" "flowmux_${VERSION}_amd64.deb"
+          fi
+          for package in *.deb; do sha256sum "$package" > "$package.sha256"; done
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
