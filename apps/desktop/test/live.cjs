@@ -148,6 +148,17 @@ module.exports = async (win, paths, post, state, connection) => {
     await js('window.flowmux.send(' + JSON.stringify({ op: 'input', id, data: cd }) + ')')
     await until(() => current() === cwd)
     await wait('document.querySelector(".tab.is-active").innerText.includes("작업")')
+    if (win) {
+      const setTitle = (value) =>
+        post({ id, bytes: Buffer.from('\x1b]2;' + value + '\x07'), fixture: 'rows' })
+      for (const shell of ['C:\\Windows\\PowerShell.EXE', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe']) {
+        setTitle('editing 작업.txt')
+        await wait('document.querySelector(".tab.is-active").innerText.includes("editing 작업.txt")')
+        setTitle(shell)
+        await wait('document.querySelector(".tab.is-active").innerText.includes("[x]")')
+        await wait('document.title.includes("[x]")')
+      }
+    }
     // ConEmu progress from tools such as winget must not reach the notification bell.
     post({
       id,
