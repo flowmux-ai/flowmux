@@ -99,7 +99,7 @@ async fn focus_requests_wait_for_gtk_application() {
 async fn workspace_create_defers_model_mutation_until_gtk_and_waits_for_ack() {
     let (handler, rx, _pane, _tab) = single_pane_handler().await;
     let before = handler.inner.store().list_workspaces().await;
-    let root = std::path::PathBuf::from("/tmp/flowmux-ipc-create-workspace");
+    let root = std::env::temp_dir();
     let response = handler.handle(Request::WorkspaceCreate {
         team: false,
         background: false,
@@ -146,7 +146,7 @@ async fn workspace_create_in_background_requests_no_activation() {
         team: false,
         background: true,
         name: Some("agent".into()),
-        root: std::path::PathBuf::from("/tmp/flowmux-ipc-create-background"),
+        root: std::env::temp_dir(),
     });
     tokio::pin!(response);
 

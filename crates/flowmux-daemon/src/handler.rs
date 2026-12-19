@@ -29,6 +29,16 @@ impl DaemonHandler {
         }
     }
 
+    pub async fn validate_workspace_root(root: &std::path::Path) -> Result<(), RpcError> {
+        if !tokio::fs::metadata(root).await.is_ok_and(|m| m.is_dir()) {
+            return Err(RpcError::InvalidArgument(format!(
+                "Workspace root must be an existing directory: {}",
+                root.display()
+            )));
+        }
+        Ok(())
+    }
+
     pub fn store(&self) -> &StateStore {
         &self.store
     }
@@ -112,6 +122,9 @@ impl Handler for DaemonHandler {
                 Request::WorkspaceCreate {
                     name, root, team, ..
                 } => {
+                    if let Err(error) = Self::validate_workspace_root(&root).await {
+                        return Response::Error(error);
+                    }
                     let id = self
                         .store
                         .create_workspace_kind(name, root.clone(), team)
@@ -226,7 +239,7 @@ mod tests {
             Response::Pong
         ));
 
-        let root = std::path::PathBuf::from("/tmp/flowmux-handler-test");
+        let root = std::env::temp_dir();
         let response = handler
             .handle(Request::WorkspaceCreate {
                 team: false,
@@ -247,9 +260,37 @@ mod tests {
             Response::AgentExplanations { agents } if agents.is_empty())
         );
         assert_eq!(
-            handler.store().get_workspace(id).await.unwrap().name,
+            handler
+                .store()
+                .get_workspace(id)
+                .await
+                .unwrap()
+                .display_title(),
             "demo"
         );
+    }
+
+    #[tokio::test]
+    async fn invalid_workspace_roots_create_nothing() {
+        let handler = DaemonHandler::new(StateStore::new_lazy(State::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        for root in [file, dir.path().join("missing")] {
+            let response = handler
+                .handle(Request::WorkspaceCreate {
+                    root,
+                    name: None,
+                    team: false,
+                    background: false,
+                })
+                .await;
+            assert!(matches!(
+                response,
+                Response::Error(RpcError::InvalidArgument(_))
+            ));
+        }
+        assert!(handler.store().list_workspaces().await.is_empty());
     }
 
     #[tokio::test]
@@ -264,7 +305,7 @@ mod tests {
                 team: false,
                 background: false,
                 name: None,
-                root: std::path::PathBuf::from("/tmp/flowmux-current-test"),
+                root: std::env::temp_dir(),
             })
             .await
         {
@@ -286,7 +327,7 @@ mod tests {
                 team: false,
                 background: false,
                 name: Some("demo".into()),
-                root: std::path::PathBuf::from("/tmp/flowmux-tree-test"),
+                root: std::env::temp_dir(),
             })
             .await
         {

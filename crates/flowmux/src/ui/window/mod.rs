@@ -6418,6 +6418,13 @@ mod tests {
             Some(format!("flowmux - {expected_tab_name}"))
         );
 
+        store.rename_workspace(ws_id, "Backend API".into()).await;
+        controller.dispatch(GtkCommand::RefreshWindowTitle).await;
+        assert_eq!(
+            controller.window.title().as_deref(),
+            Some("flowmux - Backend API")
+        );
+
         // After RenameSurface dispatch, the window title follows the new name.
         let (ack_tx, ack_rx) = oneshot::channel();
         controller

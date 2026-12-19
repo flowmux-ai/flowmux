@@ -674,6 +674,9 @@ impl GuiHandler {
                 team,
                 background,
             } => {
+                if let Err(error) = DaemonHandler::validate_workspace_root(&root).await {
+                    return Response::Error(error);
+                }
                 let result = self
                     .bridge
                     .call(|ack| GtkCommand::CreateWorkspace {

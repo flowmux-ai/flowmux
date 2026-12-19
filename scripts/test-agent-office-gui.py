@@ -215,7 +215,7 @@ def main():
             executable.chmod(0o755)
             h.send(socket, pane, f"exec {shlex.quote(str(executable))} 600")
             residents.append((name, pane, surface))
-        quiet_id = h.rpc(socket, "workspace_create", name="Quiet corner", root=str(quiet_root))["workspace_created"]["id"]
+        quiet_id = h.rpc(socket, "workspace_create", root=str(quiet_root))["workspace_created"]["id"]
         h.rpc(socket, "workspace_focus", workspace=workspace)
 
         def report(resident, status, detail=None):

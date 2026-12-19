@@ -491,23 +491,25 @@ impl StateStore {
             .collect()
     }
 
+    /// Internal callers may seed an automatic name (e.g. a tmux session key).
     pub async fn create_workspace(
         &self,
         name: Option<String>,
         root: std::path::PathBuf,
     ) -> WorkspaceId {
-        self.create_workspace_kind(name, root, false).await
+        self.create_workspace_with_tab(name, None, root, false, None)
+            .await
+            .0
     }
 
+    /// An explicit local or Team workspace name from IPC survives tab updates.
     pub async fn create_workspace_kind(
         &self,
-        name: Option<String>,
+        custom_title: Option<String>,
         root: std::path::PathBuf,
         team: bool,
     ) -> WorkspaceId {
-        let tab =
-            PaneSurface::terminal(terminal_tab_title_for_cwd(Some(&root)), Some(root.clone()));
-        self.create_workspace_with_tab(name, root, team, tab)
+        self.create_workspace_with_tab(None, custom_title, root, team, None)
             .await
             .0
     }
@@ -519,29 +521,25 @@ impl StateStore {
         cwd: std::path::PathBuf,
     ) -> (WorkspaceId, PaneId, SurfaceId) {
         let tab = PaneSurface::chat(agent, cwd.clone());
-        self.create_workspace_with_tab(None, cwd, false, tab).await
+        self.create_workspace_with_tab(None, None, cwd, false, Some(tab))
+            .await
     }
 
     async fn create_workspace_with_tab(
         &self,
         name: Option<String>,
+        custom_title: Option<String>,
         root: std::path::PathBuf,
         team: bool,
-        tab: PaneSurface,
+        tab: Option<PaneSurface>,
     ) -> (WorkspaceId, PaneId, SurfaceId) {
+        let tab = tab.unwrap_or_else(|| {
+            PaneSurface::terminal(terminal_tab_title_for_cwd(Some(&root)), Some(root.clone()))
+        });
         let id = WorkspaceId::new();
         let surface_id = SurfaceId::new();
         let pane_id = PaneId::new();
         let tab_id = tab.id;
-        // Even if caller supplies a name, treat it as the automatic value (`name`).
-        // cmux semantics: customTitle is filled only after an explicit user
-        // rename, and new workspaces always start with None in automatic mode.
-        let auto_name = name.unwrap_or_else(|| {
-            root.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("workspace")
-                .to_string()
-        });
         let mut s = self.inner.lock().await;
         // Pick a palette color that other workspaces are not already wearing,
         // so sidebar color bars stay distinct; the UUID seeds the random choice
@@ -554,8 +552,15 @@ impl StateStore {
         let color = flowmux_core::pick_workspace_color(&used, id.0.as_u128());
         let ws = Workspace {
             id,
-            name: auto_name,
-            custom_title: None,
+            name: name.unwrap_or_else(|| {
+                root.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("workspace")
+                    .to_string()
+            }),
+            custom_title: custom_title
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty()),
             location: if team {
                 flowmux_core::WorkspaceLocation::Team {
                     root_dir: root.clone(),
@@ -1309,7 +1314,10 @@ impl StateStore {
         state.workspaces.iter().find_map(|ws| {
             ws.surfaces.iter().find_map(|root| {
                 let tab = root.root_pane.find_surface_ref(pane, surface)?;
-                if matches!(tab.kind, SurfaceKind::SshTerminal { .. }) {
+                if matches!(tab.kind, SurfaceKind::SshTerminal { .. })
+                    || matches!(&tab.kind, SurfaceKind::Terminal { cwd, .. }
+                        if !tab.title_locked && tab.title == terminal_tab_title_for_cwd(cwd.as_deref()))
+                {
                     if let Some(title) = &ws.custom_title {
                         return Some(title.clone());
                     }
@@ -2700,6 +2708,35 @@ mod tests {
         let id = store.create_ssh_workspace(None, config).await.unwrap();
         let ws = store.get_workspace(id).await.unwrap();
         (id, first_pane(&ws), first_pane_active_surface(&ws))
+    }
+
+    #[tokio::test]
+    async fn explicit_local_and_team_names_survive_title_updates_until_reset() {
+        let store = StateStore::new_lazy(State::default());
+        for team in [false, true] {
+            let id = store
+                .create_workspace_kind(Some("  Backend API  ".into()), "/tmp/proj".into(), team)
+                .await;
+            let ws = store.get_workspace(id).await.unwrap();
+            assert_eq!(ws.name, "proj");
+            assert_eq!(
+                store
+                    .window_title_for_surface(first_pane(&ws), first_pane_active_surface(&ws))
+                    .await
+                    .as_deref(),
+                Some("Backend API")
+            );
+            store.set_workspace_name(id, "new tab".into()).await;
+            assert_eq!(
+                store.get_workspace(id).await.unwrap().display_title(),
+                "Backend API"
+            );
+            store.rename_workspace(id, String::new()).await;
+            assert_eq!(
+                store.get_workspace(id).await.unwrap().display_title(),
+                "new tab"
+            );
+        }
     }
 
     #[tokio::test]
