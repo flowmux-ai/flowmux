@@ -1475,11 +1475,15 @@ app.whenReady().then(async () => {
     host?.detach()
     win.destroy()
   })
-  win.once('ready-to-show', () => {
+  const showInitialWindow = () => {
     if (!showWindows) return
     if (settings.maximized) win.maximize()
     win.show()
-  })
+  }
+  // A hidden Wayland surface may get no frame callbacks until it is mapped.
+  if (process.platform === 'linux' && process.env.WAYLAND_DISPLAY)
+    wc.once('did-finish-load', showInitialWindow)
+  else win.once('ready-to-show', showInitialWindow)
   await win.loadFile(path.join(__dirname, 'index.html'))
   if (test)
     require(

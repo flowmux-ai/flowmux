@@ -4,6 +4,10 @@ const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 module.exports = async (win, paths, post, state, connection) => {
   const wc = win.webContents
+  if (process.env.FLOWMUX_TEST_VISIBLE === '1') {
+    for (let i = 0; i < 100 && !win.isVisible(); i++) await delay(50)
+    assert.ok(win.isVisible(), 'The application window never became visible')
+  }
   const dimensions = {}
   const capture = async (label, wc = win.webContents) => {
     if (!process.env.FLOWMUX_CAPTURE) return
