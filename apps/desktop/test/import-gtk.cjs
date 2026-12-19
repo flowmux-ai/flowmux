@@ -177,10 +177,13 @@ extra.workspaces.push({
     },
   ],
 })
-extra.active_workspace = extra.workspaces[1].id
 // One unbroken line can exceed the profile budget after JSON escaping.
 extra.workspaces[1].surfaces[0].root_pane.content.surfaces[0].scrollback =
   'oldest' + '"\\'.repeat(63 * 1024) + '한글🌊'.repeat(900) + 'Remote output'
+// GTK's owned saves keep focus on the last saved window, not at the top level.
+extra.active_workspace = null
+extra.windows = extra.workspaces.map(({ id }) => ({ workspace_order: [id], active_workspace: id }))
+extra.windows.push({ workspace_order: [], active_workspace: null })
 fs.writeFileSync(snapshot, JSON.stringify(extra))
 const report = migrate(snapshot, profile, source)
 assert.equal(report.sessions, 8)
@@ -199,7 +202,7 @@ for (const [agent, session, shell] of providers) {
 }
 const layout = read(path.join(profile, 'layout.json'))
 assert.equal(layout.current, layout.spaces[1].id)
-assert.notEqual(layout.current, extra.active_workspace)
+assert.notEqual(layout.current, extra.workspaces[1].id)
 assert.deepEqual(read(path.join(profile, 'ssh-ports.json'))[layout.current], config.forwards)
 const remoteHistory = read(path.join(profile, 'history.json'))[remote]
 assert.ok(remoteHistory.endsWith('한글🌊Remote output'), 'Missing newest remote output')
@@ -506,17 +509,73 @@ for (const pass of ['first', 'reopen']) {
   })
   const env = { ...process.env }
   process.env.XDG_STATE_HOME = state
-  process.env.XDG_DATA_HOME = state
+  process.env.XDG_DATA_HOME = path.join(state, 'data')
+  const agents = path.join(process.env.XDG_DATA_HOME, 'flowmux', 'agent-sessions')
+  fs.mkdirSync(agents, { recursive: true })
+  fs.copyFileSync(path.join(source, 'claude.json'), path.join(agents, 'claude.json'))
   try {
     if (process.platform !== 'win32') {
       assert.equal(await importer.firstLaunch(app, answer(0)), undefined)
       assert.ok(!fs.existsSync(path.join(fresh, 'layout.json')))
       assert.equal(await importer.firstLaunch(app, answer(1)), undefined, 'asked only once')
-      fs.rmSync(path.join(fresh, 'gtk-import-offered'))
-      assert.equal((await importer.firstLaunch(app, answer(1))).workspaces, 1)
+      // The default state and session index can live under different XDG roots.
+      const pick = (file) => importer.pickProfile(app, {
+        showOpenDialog: async () => ({ filePaths: [file] }),
+        showMessageBox: async () => ({ response: 1 }),
+      }, { isDestroyed: () => false }, true)
+      const local = await pick(path.join(state, 'flowmux', 'state.json'))
+      assert.ok(read(path.join(local, 'sessions.json'))[shellSession])
+      const backup = await pick(snapshot)
+      assert.ok(!read(path.join(backup, 'sessions.json'))[shellSession])
+
+      const marker = path.join(fresh, 'gtk-import-offered')
+      fs.rmSync(marker)
+      process.env.XDG_DATA_HOME = path.join(state, 'missing')
+      await importer.firstLaunch(app, {
+        ...answer(1),
+        showMessageBox: async ({ detail }) => ({ response: detail.includes('Terminal agent IDs') ? 0 : 1 }),
+      })
+      assert.ok(!fs.existsSync(path.join(fresh, 'layout.json')), 'cancel after warnings')
+      process.env.XDG_DATA_HOME = path.join(state, 'data')
+
+      // A previous profile's index must never be mixed with a new layout.
+      fs.rmSync(marker)
+      const sessions = path.join(fresh, 'sessions.json')
+      fs.writeFileSync(sessions, '{}')
+      let failure
+      await importer.firstLaunch(app, {
+        ...answer(1),
+        showErrorBox: (_, message) => (failure = message),
+      })
+      assert.match(failure, /already contains sessions.json/)
+      assert.equal(fs.readFileSync(sessions, 'utf8'), '{}')
+      assert.ok(!fs.existsSync(path.join(fresh, 'layout.json')))
+      assert.ok(!fs.existsSync(path.join(fresh, 'chat-images')))
+      fs.rmSync(sessions)
+      fs.rmSync(marker)
+
+      // Fail the last rename after the history and editor drafts have moved.
+      const rename = fs.renameSync
+      try {
+        fs.renameSync = (from, to) => {
+          if (to === path.join(fresh, 'layout.json')) throw Error('layout write failed')
+          rename(from, to)
+        }
+        await importer.firstLaunch(app, {
+          ...answer(1),
+          showErrorBox: (_, message) => (failure = message),
+        })
+        assert.match(failure, /layout write failed/)
+        assert.deepEqual(fs.readdirSync(fresh).sort(), ['gtk-import-offered', 'gtk-profiles'])
+      } finally {
+        fs.renameSync = rename
+      }
+      fs.rmSync(marker)
+      assert.equal((await importer.firstLaunch(app, answer(1))).sessions, 2)
+      assert.ok(read(sessions)[shellSession])
       assert.ok(fs.existsSync(path.join(fresh, 'layout.json')))
       assert.ok(!fs.readdirSync(fresh).some((name) => name.startsWith('.flowmux-import-')))
-      assert.equal(prompts.length, 2)
+      assert.equal(prompts.length, 4)
       assert.ok(prompts.every((p) => p.defaultId === 0 && p.cancelId === 0))
       assert.deepEqual(originals(), before)
       console.log('First launch imported the GTK workspaces once and left them unchanged')

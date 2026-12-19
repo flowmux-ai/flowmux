@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Import into a new profile without opening a shell or touching the running desktop.
+const fs = require('node:fs')
 const path = require('node:path')
 const { migrate } = require('./import-gtk.cjs')
 
@@ -60,7 +61,11 @@ function build(file, ready, agents) {
       workerData: { file, ready, agents },
     })
     let result
-    worker.once('message', (value) => (result = value))
+    worker.once('message', (value) => {
+      result = value
+      if (!agents)
+        result.warnings.push('No agent-sessions folder found. Terminal agent IDs will be skipped.')
+    })
     worker.once('error', reject)
     worker.once('exit', (code) =>
       code || !result ? reject(Error('GTK import interrupted')) : resolve(result),
@@ -71,78 +76,95 @@ function build(file, ready, agents) {
 // folder and agent session IDs in its data folder.
 function gtkSources(app) {
   if (process.platform === 'win32') return
-  const fs = require('node:fs')
   const home = require('node:os').homedir()
   const mac = process.platform === 'darwin'
-  const base = (name, linux) =>
-    process.env[name] || (mac ? app.getPath('appData') : path.join(home, ...linux))
-  const file = path.join(base('XDG_STATE_HOME', ['.local', 'state']), 'flowmux', 'state.json')
-  const agents = path.join(base('XDG_DATA_HOME', ['.local', 'share']), 'flowmux', 'agent-sessions')
-  if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return
-  return { file, agents: fs.statSync(agents, { throwIfNoEntry: false })?.isDirectory() && agents }
+  const data =
+    process.env.XDG_DATA_HOME || (mac ? app.getPath('appData') : path.join(home, '.local', 'share'))
+  const state = process.env.XDG_STATE_HOME || (mac ? data : path.join(home, '.local', 'state'))
+  return {
+    file: path.join(state, 'flowmux', 'state.json'),
+    agents: path.join(data, 'flowmux', 'agent-sessions'),
+  }
+}
+// Never join a backup to the user's current terminal session index.
+function agentFolder(file, source) {
+  const folder =
+    file === source?.file ? source.agents : path.join(path.dirname(file), 'agent-sessions')
+  return fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() ? folder : undefined
 }
 // Offer the GTK workspaces once, when a new default profile first starts.
-// The GTK files stay unchanged, so declining or a failure loses nothing.
 async function firstLaunch(app, dialog) {
-  const fs = require('node:fs')
   const dir = app.getPath('userData')
   const marker = path.join(dir, 'gtk-import-offered')
   if (fs.existsSync(path.join(dir, 'layout.json')) || fs.existsSync(marker)) return
   const source = gtkSources(app)
-  if (!source) return
-  fs.writeFileSync(marker, '')
-  const choice = await dialog.showMessageBox({
-    type: 'question',
-    message: 'Import your workspaces from the Flowmux GTK app?',
-    detail: [
-      source.file,
-      'Quit the GTK app first. Its files stay unchanged.',
-      'Running processes, active approvals and browser logins will not transfer.',
-      'You can import later in Options → General → GTK migration.',
-    ].join('\n'),
-    buttons: ['Not now', 'Import'],
-    cancelId: 0,
-    defaultId: 0,
-  })
-  if (choice.response !== 1) return
-  const staging = fs.mkdtempSync(path.join(dir, '.flowmux-import-'))
+  let staging
+  const moved = []
   try {
+    if (!source || !fs.statSync(source.file, { throwIfNoEntry: false })?.isFile()) return
+    fs.writeFileSync(marker, '', { flag: 'wx' })
+    const choice = await dialog.showMessageBox({
+      type: 'question',
+      message: 'Import your workspaces from the Flowmux GTK app?',
+      detail: [
+        source.file,
+        'Quit the GTK app first. Its files stay unchanged.',
+        'Running processes, active approvals and browser logins will not transfer.',
+        'You can import later in Options → General → GTK migration.',
+      ].join('\n'),
+      buttons: ['Not now', 'Import'],
+      cancelId: 0,
+      defaultId: 0,
+    })
+    if (choice.response !== 1) return
+    staging = fs.mkdtempSync(path.join(dir, '.flowmux-import-'))
     const ready = path.join(staging, 'profile')
-    const report = await build(source.file, ready, source.agents || undefined)
-    // The layout goes last: without it the profile starts empty and can retry.
+    const report = await build(source.file, ready, agentFolder(source.file, source))
+    if (report.warnings.length) {
+      const review = await dialog.showMessageBox({
+        ...question(source.file, dir, report),
+        message: 'Review warnings before importing your GTK workspaces',
+        buttons: ['Cancel', 'Import'],
+      })
+      if (review.response !== 1) return
+    }
+    // Publish the layout last and never pair it with another profile's history.
     const names = fs
       .readdirSync(ready)
       .sort((a, b) => (a === 'layout.json') - (b === 'layout.json'))
     for (const name of names)
-      if (!fs.existsSync(path.join(dir, name)))
-        fs.renameSync(path.join(ready, name), path.join(dir, name))
+      if (fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }))
+        throw Error('This profile already contains ' + name)
+    for (const name of names) {
+      const target = path.join(dir, name)
+      fs.renameSync(path.join(ready, name), target)
+      moved.push(target)
+    }
     return report
   } catch (error) {
+    for (const target of moved) fs.renameSync(target, path.join(staging, path.basename(target)))
     dialog.showErrorBox(
       'GTK import failed',
       error.message + '\nThe GTK files are unchanged. Retry in Options → General → GTK migration.',
     )
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true })
+    if (staging) fs.rmSync(staging, { recursive: true, force: true })
   }
 }
 async function pickProfile(app, dialog, parent, create) {
-  const fs = require('node:fs')
   const root = path.join(app.getPath('userData'), 'gtk-profiles')
   let target
   if (create) {
+    const source = gtkSources(app)
     const picked = await dialog.showOpenDialog(parent, {
       title: 'Choose state.json from a trusted offline GTK backup',
-      defaultPath: gtkSources(app)?.file,
+      defaultPath: source?.file && fs.existsSync(source.file) ? source.file : undefined,
       properties: ['openFile'],
       filters: [{ name: 'GTK workspace', extensions: ['json'] }],
     })
     if (picked.canceled) return
     const file = picked.filePaths[0]
-    const folder = path.join(path.dirname(file), 'agent-sessions')
-    const agents = fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()
-      ? folder
-      : undefined
+    const agents = agentFolder(file, source)
     fs.mkdirSync(root, { recursive: true, mode: 0o700 })
     const staging = fs.mkdtempSync(path.join(root, '.flowmux-import-'))
     const ready = path.join(staging, 'profile')
@@ -150,10 +172,6 @@ async function pickProfile(app, dialog, parent, create) {
     try {
       const report = await build(file, ready, agents)
       if (parent.isDestroyed()) return
-      if (!agents)
-        report.warnings.push(
-          'No agent-sessions folder beside state.json. Terminal agent IDs will be skipped.',
-        )
       const choice = await dialog.showMessageBox(parent, question(file, target, report))
       if (choice.response !== 1) return
       if (fs.lstatSync(target, { throwIfNoEntry: false })) throw Error('Profile already exists')

@@ -372,6 +372,9 @@ function buildProfile(stateFile, destination, agentDir) {
       }
     }
     db?.exec('BEGIN')
+    // Owned GTK saves clear the top-level selection and append the last window.
+    const active = state.active_workspace ??
+      state.windows?.findLast((w) => w.workspace_order?.length)?.active_workspace
     const order = new Map((state.workspace_order || []).map((id, i) => [id, i]))
     state.workspaces.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity))
     for (const w of state.workspaces) {
@@ -409,7 +412,7 @@ function buildProfile(stateFile, destination, agentDir) {
         // The workspace ID selects a local OpenSSH control socket. Never
         // share that socket with another import of this same snapshot.
         const id = index || dest ? randomUUID() : w.id
-        if (!index && w.id === state.active_workspace) current = id
+        if (!index && w.id === active) current = id
         if (!index && dest && config.forwards?.length) {
           ports[id] = config.forwards.map(({ id, local_port, remote_port, https = false }) => {
             if (!uuid.test(id) || forwardIds.has(id)) throw Error('Invalid SSH forward ID')
