@@ -52,6 +52,19 @@ test('Review rows carry old and new line numbers and anchor comments like GTK', 
   assert.throws(() => prompt('/repo', [], [file]), /unresolved review comment/)
 })
 
+test('A directory ending in " b" keeps comments bound to the complete path', () => {
+  const first = diff.replaceAll('src/a.js', 'alpha b/index.js')
+  const second = diff.replaceAll('src/a.js', 'beta b/index.js').replace('+new', '+second')
+  const both = files(first + second)
+  const comment = note('1', 'WORKING', both[1], null, 'Check the second file')
+  assert.equal(stale(comment, both), false)
+  assert.match(prompt('/repo', [comment], both), /beta b\/index\.js · Whole file/)
+  assert.equal(
+    files('diff --git a/x b/beta b/index.js\nrename from x\nrename to beta b/index.js\n')[0].name,
+    'beta b/index.js',
+  )
+})
+
 test('A changed diff relocates notes by code and context, or asks for Reattach', () => {
   const [file] = files(diff)
   const i = file.rows.findIndex((r) => r.text === '+new')

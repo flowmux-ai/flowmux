@@ -23,7 +23,13 @@ function files(diff) {
         if (line[0] === ' ') return { text: line, old: old++, new: neu++ }
         return { text: line }
       })
-      return { name: text.split('\n', 1)[0].split(' b/').pop(), text: body, rows }
+      // Git leaves spaces unquoted, including a literal " b/" inside the path.
+      const header = text.split('\n', 1)[0]
+      const name =
+        /^(?:rename|copy) to (.+)$/m.exec(body)?.[1] ??
+        /^a\/(.+) b\/\1$/.exec(header)?.[1] ??
+        header
+      return { name, text: body, rows }
     })
 }
 // Cheap identity of one file's diff; a change asks for Reattach.
