@@ -164,6 +164,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
         env,
         windowsHide: true,
         timeout: 30000,
+        maxBuffer: 8 * 1024 * 1024,
       })
       .then((r) => r.stdout)
   if (windows) {
@@ -361,6 +362,17 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     await run('--json', 'chat', 'wait', '--timeout', '18446744073709551615', '--pane', pane),
   )
   assert.equal(idle.state, 'ready')
+  await run('chat', 'send', '--pane', pane, 'large reply')
+  const latest = JSON.parse(
+    await run('--json', 'chat', 'wait', '--timeout', '15', '--pane', pane),
+  ).last_turn
+  assert.equal(latest?.prompt, 'large reply')
+  assert.equal(latest.status, 'Completed')
+  assert.equal(latest.answer.length, 2 * 1024 * 1024 + 2)
+  await wait("document.querySelector('.transcript .question')?.innerText.includes('large reply')")
+  const { turns } = JSON.parse(await run('--json', 'chat', 'read', '--pane', pane, '--turns', '1'))
+  assert.ok(turns[0].answer === latest.answer && latest.answer.endsWith(' 끝'))
+  console.log('The live prompt and 6 MiB Korean reply survived chat wait and read')
   await assert.rejects(sendText('\x01'.repeat(200 * 1024)), /128 KiB/)
   const createChat = async (agent) =>
     JSON.parse(await run('--json', 'chat', 'new', '--pane', pane, '--agent', agent))

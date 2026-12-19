@@ -7,6 +7,8 @@ mod chat_io;
 mod cli_context;
 #[path = "../cli_hooks.rs"]
 mod cli_hooks;
+#[path = "../cli_limits.rs"]
+mod cli_limits;
 #[path = "../cli_local.rs"]
 mod cli_local;
 #[cfg(windows)]
@@ -1088,7 +1090,7 @@ fn exchange(msg: Value) -> Result<Value> {
     let mut io = connect(&endpoint)?;
     writeln!(io, "{msg}")?;
     let mut line = String::new();
-    BufReader::new(io.take(4 * 1024 * 1024)).read_line(&mut line)?;
+    BufReader::new(io.take(cli_limits::response_bytes(&msg))).read_line(&mut line)?;
     let result: Value = serde_json::from_str(&line)?;
     ensure!(
         result["id"] == 1 && result["kind"] == "response",

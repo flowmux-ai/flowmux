@@ -26,6 +26,7 @@ use windows as platform;
 
 mod activity;
 mod browser;
+mod cli_limits;
 mod daemon;
 mod desktop;
 mod gateway;

@@ -162,6 +162,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         } else {
             None
         };
+        let response_limit = cli_limits::response_bytes(&packet);
         let closing = matches!(verb, "surface_close" | "pane_close");
         // The window may wait on a provider or OpenSSH before it answers.
         let interactive = closing
@@ -243,7 +244,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             #[cfg(windows)]
             let mut bridge = tokio::net::windows::named_pipe::ClientOptions::new().open(control)?;
             timeout(idle, bridge.write_all(line.as_bytes())).await??;
-            let mut output = tokio::io::BufReader::new(bridge.take(4 * 1024 * 1024));
+            let mut output = tokio::io::BufReader::new(bridge.take(response_limit));
             let mut response = Vec::new();
             let deadline = if interactive {
                 Duration::from_secs(125)
@@ -607,6 +608,19 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_chat_transcript_queries_get_large_replies() {
+        for (verb, op, mib) in [
+            ("chat", "status", 16),
+            ("chat", "read", 16),
+            ("chat", "send", 4),
+            ("ssh", "status", 4),
+        ] {
+            let packet = json!({"verb": verb, "request": {"op": op}});
+            assert_eq!(cli_limits::response_bytes(&packet), mib * 1024 * 1024);
+        }
+    }
+
     #[tokio::test]
     async fn large_frames_are_reserved_for_chat_send() {
         let (mut client, server) = tokio::io::duplex(100000);
