@@ -981,6 +981,11 @@ async function remote(ctx) {
   if (action === 'control') return json(c.control(task, q.action))
   if (action === 'task') return json(c.update(task, q.details))
   if (action === 'diagnose') return json(diagnose(tab, ctx.active))
+  if (
+    tab.view.webContents.isCrashed?.() &&
+    !['load', 'navigate', 'back', 'forward', 'reload', 'download', 'dialog', 'file_chooser', 'url'].includes(action)
+  )
+    throw Error('The page crashed. Reload the tab before continuing.')
   const snapshot = ['snapshot', 'inspect'].includes(action)
   const readOnly =
     (action === 'wait' && !Object.hasOwn(q.condition ?? {}, 'Js')) ||

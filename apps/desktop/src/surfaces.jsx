@@ -2643,7 +2643,7 @@ export function Browser({ tab, ui, pane, covered }) {
   const [pendingTool, setPendingTool] = useState(null)
   useEffect(() => {
     setCookieScope(null)
-  }, [current.url, covered])
+  }, [current.url, current.crashed, covered])
   const callTool = (action, extra = {}) =>
     service({ op: 'browser', id, window: ui.windowKey, action, ...extra })
   const importCookies = async () => {
@@ -2882,6 +2882,11 @@ export function Browser({ tab, ui, pane, covered }) {
           />
           <Tool label="Close find" name="x" run={closeSearch} />
         </div>
+      )}
+      {current.crashed && (
+        <span role="alert" className="warning">
+          This page crashed. Reload to try again.
+        </span>
       )}
       {error && <span className="warning">{error}</span>}
       {cookieScope && (

@@ -504,7 +504,7 @@ module.exports = function browsers(post, settings, send, desktop) {
       wc.on('did-navigate', () => {
         tab.request = null
         tab.zoom = Math.round(wc.getZoomFactor() * 100)
-        post({ browser: id, matches: 0, ordinal: 0, zoom: tab.zoom })
+        post({ browser: id, matches: 0, ordinal: 0, zoom: tab.zoom, crashed: false })
       })
       tabs.set(id, tab)
       tab.cookieImport = require('./browser-import.cjs')(tab)
@@ -596,16 +596,26 @@ module.exports = function browsers(post, settings, send, desktop) {
         'did-stop-loading',
       ])
         wc.on(e, changed)
+      const resetDocument = () => {
+        tab.cookieImport.cancel()
+        tab.files?.clear()
+        tab.feedback.stop()
+        tab.gesture = 0
+        tab.refs = undefined
+        tab.generation++
+      }
       wc.on('did-start-navigation', (_event, _url, _inPlace, main) => {
-        if (main !== false) {
-          tab.cookieImport.cancel()
-          tab.files?.clear()
-          tab.feedback.stop()
-          post({ browser: id, feedback: null })
-          tab.gesture = 0
-          tab.control.record('navigation', ++tab.generation)
-          tab.refs = undefined
-        }
+        if (main === false) return
+        resetDocument()
+        post({ browser: id, feedback: null })
+        tab.control.record('navigation', tab.generation)
+      })
+      wc.on('render-process-gone', () => {
+        if (tabs.get(id) !== tab) return
+        resetDocument()
+        tab.control.invalidate()
+        tab.control.publish()
+        post({ browser: id, feedback: null, crashed: true })
       })
       wc.on('focus', () => post({ focusSurface: id }))
       if (child) {
