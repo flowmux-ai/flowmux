@@ -96,6 +96,37 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
       await click('Close Agent sessions')
       console.log('Saved Antigravity chat found through its own filter')
     }
+    if (provider === 'agy' && !process.env.FLOWMUX_TEST_ORCHESTRATOR) {
+      const access = async (label) => {
+        await click('Chat settings')
+        await button('Access')
+        await button(label)
+      }
+      await access('Full Access')
+      await compose('permission')
+      await button('Send')
+      await button('Allow for this chat')
+      await count('.chat-approval', 1)
+      await compose('queued with full access')
+      await button('Send')
+      await count('.queued', 1)
+      await access('Default')
+      await button('Allow once')
+      await count('.chat-spinner', 0)
+      assert.equal(await js("document.querySelectorAll('.queued').length"), 1)
+      await wait(
+        "document.querySelector('.conversation [role=alert]')?.innerText.includes('needs full access')",
+      )
+      await click('Send now')
+      await wait("document.querySelector('dialog h2')?.textContent==='Allow full access?'")
+      await button('Cancel')
+      await count('.queued', 1)
+      await click('Send now')
+      await button('Allow once')
+      await count('.queued', 0)
+      await count('.chat-spinner', 0)
+      await wait("document.querySelector('.chat-settings').innerText.includes('Default')")
+    }
     if (provider === 'gemini') {
       await capture('acp-chat')
       await compose('revised plan')
@@ -189,6 +220,70 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await run('chat', 'stop', '--pane', pane)
   await run('chat', 'wait', '--timeout', '10', '--pane', pane)
   console.log('Chat CLI wait 0/2/124, conflicting targets and concurrent reads passed')
+  // Stop before any answer arrives. The queued message needs an explicit Send now.
+  assert.equal((await run('chat', 'send', '--pane', pane, 'slow')).trim(), 'sent')
+  assert.equal((await run('chat', 'send', '--pane', pane, 'after stop')).trim(), 'queued')
+  await count('.queued', 1)
+  await run('chat', 'stop', '--pane', pane)
+  await count('[aria-label="Send now"]', 1)
+  const stopped = JSON.parse(await run('--json', 'chat', 'status', '--pane', pane))
+  assert.deepEqual(
+    [stopped.last_turn.prompt, stopped.last_turn.status, stopped.queued, stopped.queue_paused],
+    ['slow', 'Stopped', 1, true],
+  )
+  assert.deepEqual(
+    JSON.parse(await run('--json', 'chat', 'wait', '--timeout', '2', '--pane', pane)),
+    stopped,
+  )
+  await click('Send now')
+  await count('.queued', 0)
+  assert.match(
+    await run('chat', 'wait', '--timeout', '20', '--pane', pane),
+    /> after stop\nHello ACP .*\n\[Completed\]/,
+  )
+  // Hold the original image read so Stop lands before the provider sees the turn.
+  await require('./chat-image.cjs')(js, wait)
+  await compose('cancel before upload')
+  const fs = require('node:fs/promises')
+  const read = fs.readFile
+  const release = Promise.withResolvers()
+  const reading = Promise.withResolvers()
+  fs.readFile = async (file, ...args) => {
+    if (/[0-9a-f]{32}\.png$/.test(file)) {
+      reading.resolve()
+      await release.promise
+    }
+    return read(file, ...args)
+  }
+  try {
+    await button('Send')
+    await Promise.race([
+      reading.promise,
+      require('node:timers/promises')
+        .setTimeout(5000, null, { ref: false })
+        .then(() => assert.fail('Image read did not start')),
+    ])
+    await run('chat', 'stop', '--pane', pane)
+  } finally {
+    fs.readFile = read
+    release.resolve()
+  }
+  const cancelled = JSON.parse(
+    await run('--json', 'chat', 'wait', '--timeout', '5', '--pane', pane),
+  )
+  assert.equal(cancelled.last_turn.prompt, 'cancel before upload')
+  assert.equal(cancelled.last_turn.status, 'Stopped')
+  assert.equal(cancelled.last_turn.answer, '')
+  await run('chat', 'send', '--pane', pane, 'next turn')
+  assert.match(
+    await run('chat', 'wait', '--timeout', '10', '--pane', pane),
+    /> next turn\nHello ACP .*\n\[Completed\]/,
+  )
+  const history = require('node:path').join(
+    process.env.FLOWMUX_DESKTOP_PROFILE,
+    'chat-history.json',
+  )
+  assert.doesNotMatch(await read(history, 'utf8'), /cancel before upload/)
   // The host explains agents in GTK's shape; chat tabs are not terminal agents.
   assert.deepEqual(JSON.parse(await run('--json', 'agents', '--explain')), [])
   console.log('flowmux chat listed, sent, waited for and read the visible chat')

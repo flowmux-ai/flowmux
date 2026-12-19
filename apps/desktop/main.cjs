@@ -553,6 +553,7 @@ app.whenReady().then(async () => {
     () => settings.options,
   )
   const attachments = require('./attachments.cjs').attachments(app.getPath('userData'))
+  const preparing = new Map()
   const branching = new Set()
   const skills = require('./skills.cjs').manager(
     app.getPath(test ? 'userData' : 'home'),
@@ -600,6 +601,7 @@ app.whenReady().then(async () => {
     ctl.close()
     pages.prune(new Set())
     tunnels.close()
+    preparing.clear()
     chat.prune(new Set())
   })
   function collect(p, workspaceRoot) {
@@ -703,6 +705,7 @@ app.whenReady().then(async () => {
       for (const entry of settings.recover(tabs)) if (restoring) wc.send('desktop:event', entry)
       editors.prune()
       pages.prune(tabs)
+      for (const id of preparing.keys()) if (!tabs.has(id)) preparing.delete(id)
       chat.prune(tabs)
       attachments.prune(tabs)
       for (const id of urls.keys()) if (!tabs.has(id)) urls.delete(id)
@@ -1117,6 +1120,24 @@ app.whenReady().then(async () => {
       return pages.call(q.window ? children.get(q.window) : win, q)
     }
     if (tab.kind.type === 'chat') {
+      if (preparing.has(q.id)) {
+        if (q.op === 'stopChat') {
+          preparing.delete(q.id)
+          post({ chat: q.id, name: tab.kind.agent, status: 'idle', activity: 'Stopped' })
+          return
+        }
+        if (
+          [
+            'chat',
+            'endChat',
+            'newConversation',
+            'forkChat',
+            'transcript',
+            'continueInTerminal',
+          ].includes(q.op)
+        )
+          throw Error('Wait for the current turn to finish')
+      }
       if (q.op === 'describeGitHub') return github?.describe(q.url) ?? null
       if (q.op === 'openChatLink') {
         const url = require('./github-links.cjs').webUrl(q.url)
@@ -1297,7 +1318,7 @@ app.whenReady().then(async () => {
         return attachments.restore(q.id, settings.transcript(s.sessionId))
       }
     }
-    if ((q.op === 'chat' || q.op === 'steerChat') && tab.kind.type === 'chat') {
+    async function submitChat() {
       const input = await attachments.resolve(q.id, q.files ?? [], tab.kind.agent)
       if (!tabs.has(q.id)) throw Error('Chat closed')
       if (q.op === 'steerChat') {
@@ -1313,6 +1334,7 @@ app.whenReady().then(async () => {
         })
         return result
       }
+      if (preparing.get(q.id) !== q) return
       const session = q.resume ? settings.sessions[q.resume] : null
       if (
         q.resume &&
@@ -1337,8 +1359,8 @@ app.whenReady().then(async () => {
         const catalog =
           catalogs.peek('agy', tab.kind.cwd) || (await catalogs.probe('agy', tab.kind.cwd))
         orchestrator = require('./chat-catalog.cjs').checkedRoles(catalog, q.model, q.orchestrator)
-        if (!tabs.has(q.id)) throw Error('Chat closed')
       }
+      if (preparing.get(q.id) !== q) return
       // Continue in a terminal can take the session over while the flags load.
       if (q.resume && settings.sessions[q.resume]?.surface !== q.id)
         throw Error('Resume this conversation from Agent sessions')
@@ -1366,6 +1388,20 @@ app.whenReady().then(async () => {
           speed: text(q.speed),
           access: text(q.access),
         })
+      }
+    }
+    if (q.op === 'steerChat' && tab.kind.type === 'chat') return submitChat()
+    if (q.op === 'chat' && tab.kind.type === 'chat') {
+      if (chat.busy(q.id)) throw Error('Wait for the current turn to finish')
+      // Stop may arrive while reading attachments or probing provider flags.
+      // A later send on this same tab must not revive the cancelled request.
+      preparing.set(q.id, q)
+      try {
+        await submitChat()
+      } catch (err) {
+        if (preparing.get(q.id) === q) throw err
+      } finally {
+        if (preparing.get(q.id) === q) preparing.delete(q.id)
       }
       return
     }

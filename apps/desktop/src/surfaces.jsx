@@ -360,15 +360,28 @@ function useView(id) {
     return () => window.removeEventListener('view-update', fn)
   }, [id])
 }
+function accessNotice(c) {
+  if (c?.queue.length && c.status !== 'working' && needsConfirmation(c, c.queue[0]))
+    return 'The next message needs full access. Choose Send now to review it.'
+}
+function queuePaused(c) {
+  const head = c?.queue[0]
+  return (
+    !!head &&
+    (head.uncertain ||
+      !!c.editing ||
+      !['working', 'done'].includes(c.status) ||
+      needsConfirmation(c, head))
+  )
+}
 function sendNext(id, c) {
   if (
     chats.get(id) !== c ||
     c.status !== 'done' ||
-    c.editing ||
     c.branching ||
     c.steering ||
     !c.queue.length ||
-    c.queue[0].uncertain
+    queuePaused(c)
   )
     return
   sendTurn(id, c, c.queue.shift())
@@ -379,6 +392,7 @@ function canSteer(c, entry) {
     c.status === 'working' &&
     !!c.steerKey &&
     !c.steering &&
+    !needsConfirmation(c, entry) &&
     compatible(c.activeSettings, entry)
   )
 }
@@ -497,8 +511,9 @@ function chatTurns(c, last) {
       const turn = turns.at(-1)
       if (m.error) turn.detail = m.body
       else turn.answer.push(m.body)
-      if (m.outcome) turn.status = m.outcome
     }
+    // Stop can arrive before the agent produces its first message.
+    if (m.outcome) turns.at(-1).status = m.outcome
   }
   const running = turns.at(-1)
   if (running && c.status === 'working') {
@@ -529,8 +544,8 @@ export async function controlChat(q, layout) {
       cwd: t.kind.cwd ?? null,
       state: chatControlState(c),
       queued: c?.queue.length || 0,
-      queue_paused: !!c?.queue[0]?.uncertain,
-      notice: c?.branchError || null,
+      queue_paused: queuePaused(c),
+      notice: c?.branchError || accessNotice(c) || null,
       context: c?.context ? { used: c.context.used, window: c.context.window } : null,
     }
   }
@@ -593,6 +608,8 @@ export async function controlChat(q, layout) {
     case 'end': {
       const { t } = target()
       await service({ op: 'endChat', id: t.id })
+      const c = chats.get(t.id)
+      if (c) c.allowedAccess = undefined
       return { surface: t.id, result: 'ending' }
     }
     case 'resolve': {
@@ -837,7 +854,7 @@ export function Chat({ tab, pane, ui }) {
   useView(id)
   const c = conversation(id)
   const busy = c.status === 'working'
-  const warning = c.queue.find((entry) => entry.warning)?.warning
+  const warning = c.queue.find((entry) => entry.warning)?.warning || accessNotice(c)
   useEffect(() => {
     if (!c.loading || !c.sessionId || c.loadingStarted) return
     c.loadingStarted = true
@@ -1118,14 +1135,28 @@ export function Chat({ tab, pane, ui }) {
     c.queue.splice(index, 0, entry)
     redraw()
   }
-  function sendNow(entry) {
-    if (forking || !c.queue.includes(entry) || c.steering === entry) return
+  function sendNow(entry, confirmed = false) {
+    if (
+      chats.get(id) !== c ||
+      c.branching ||
+      c.editing ||
+      !c.queue.includes(entry) ||
+      c.steering === entry
+    )
+      return
     if (canSteer(c, entry)) return steer(id, c, entry)
     if (c.status === 'working') {
       if (c.steering && compatible(c.activeSettings, entry)) c.nextSteer = entry
       return move(entry, 0)
     }
     if (c.steering) return
+    if (!confirmed && needsConfirmation(c, entry))
+      return ui.confirm(
+        'Allow full access?',
+        'This queued message was saved with broader permissions. Allow them for this message only?',
+        () => sendNow(entry, true),
+        'Allow once',
+      )
     c.queue.splice(c.queue.indexOf(entry), 1)
     sendTurn(id, c, entry)
   }
