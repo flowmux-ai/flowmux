@@ -505,7 +505,7 @@ int main(int argc, char **argv) {
                 "--root", str(project), "--name", "Managed background 한글"], env=stale)["workspace_created"]["id"]
             assert h.rpc(socket, "workspace_current")["workspace_current"]["id"] == other_workspace
             created_workspace = h.workspace(socket, managed_workspace)
-            assert created_workspace["name"] == project.name, created_workspace
+            assert created_workspace["name"] == "Managed background 한글", created_workspace
             assert created_workspace["root"] == str(project), created_workspace
             assert created_workspace["location"] == dict(type="team", root_dir=str(project)), created_workspace
             target_pane = created_workspace["panes"][0]["id"]
@@ -523,6 +523,7 @@ int main(int argc, char **argv) {
             h.pass_check("Managed workspace creation is ready on ACK; background creation preserves the visible workspace and explicit focus follows its target")
             foreground = context_probe(command=["workspace", "new",
                 "--name", "Managed foreground"], env=stale)["workspace_created"]["id"]
+            assert h.workspace(socket, foreground)["name"] == "Managed foreground"
             assert h.workspace(socket, foreground)["location"] == dict(type="local", root_dir=str(project))
             assert h.rpc(socket, "workspace_current")["workspace_current"]["id"] == foreground
             assert context_probe(command=["workspace", "current"])["workspace_current"]["id"] == workspace
