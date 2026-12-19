@@ -7,8 +7,8 @@ const os = require('node:os')
 const { pathToFileURL } = require('node:url')
 const { randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
-const { save, savedBrowserUrl } = require('../profile.cjs')
 const { restore, historyBudget, historyTail } = require('../scrollback.cjs')
+const { save, savedBrowserUrl, sessionKey } = require('../profile.cjs')
 const { importAssets } = require('./import-assets.cjs')
 const { receipt, appendReceipt } = require('../receipts.cjs')
 const limit = 8 * 1024 * 1024
@@ -284,14 +284,16 @@ function buildProfile(stateFile, destination, agentDir) {
   const agents = {}
   function remember(provider, sessionId, cwd, surface, updated) {
     if (!validSession(provider, sessionId)) throw Error('Invalid native session ID')
-    if (sessions[sessionId]) throw Error('Ambiguous GTK session ' + sessionId)
-    sessions[sessionId] = {
+    const key = sessionKey(sessions, provider, sessionId)
+    if (sessions[key]) throw Error('Ambiguous GTK session ' + sessionId)
+    sessions[key] = {
       provider,
       sessionId,
       cwd,
       updated,
       ...(surface ? { surface } : { terminal: true }),
     }
+    return key
   }
   function visit(p, cwd, dest) {
     if (p.kind === 'split') {
@@ -336,9 +338,9 @@ function buildProfile(stateFile, destination, agentDir) {
           const record = index[id]
           if (!record) continue
           const session = record.session_id || record
-          remember(provider, session, kind.cwd || cwd, undefined, Date.now())
+          const key = remember(provider, session, kind.cwd || cwd, undefined, Date.now())
           if (record.context != null)
-            sessions[session].context = storage(provider, record.context, warnings)
+            sessions[key].context = storage(provider, record.context, warnings)
         }
       } else if (kind.type === 'editor') {
         assets.editor(id, kind)
@@ -355,8 +357,8 @@ function buildProfile(stateFile, destination, agentDir) {
         if (row?.native_id) {
           if (providerKey(row.agent) !== provider || Buffer.from(row.cwd).toString() !== kind.cwd)
             throw Error('Chat provider or working directory changed')
-          remember(provider, row.native_id, kind.cwd, id, row.modified)
-          messages[row.native_id] = transcript(db, key)
+          const saved = remember(provider, row.native_id, kind.cwd, id, row.modified)
+          messages[saved] = transcript(db, key)
         } else warnings.push('No resumable native ID for chat ' + id)
       }
     }

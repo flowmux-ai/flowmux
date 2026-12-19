@@ -78,3 +78,19 @@ test('Equal session IDs from different agents keep their previews, turns and for
   restored.remember({ provider: 'claude', sessionId: 'child', parentId: sessionId })
   assert.equal(restored.transcript('child')[0].body, 'claude question')
 })
+
+test('A transcript left behind by the session limit cannot become a different agent’s preview', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-expired-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const p = profile(root, true)
+  const sessionId = 'same'
+  p.remember({ sessionId, provider: 'gemini', updated: 1 }, { prompt: 'private', answer: 'old' })
+  for (let i = 0; i < 100; i++)
+    p.remember({ sessionId: 'new' + i, provider: 'gemini', updated: i + 2 })
+  assert.equal(p.sessions[sessionId], undefined)
+  const chat = { sessionId, provider: 'agy', updated: 200 }
+  p.remember(chat)
+  assert.equal(p.chatSummaries('agy')[0].title, sessionId)
+  p.remember(chat, { prompt: 'fresh', answer: 'ok' })
+  assert.deepEqual(p.transcript(p.sessionKey('agy', sessionId)).map((m) => m.body), ['fresh', 'ok'])
+})

@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
-const { save, savedBrowserUrl } = require('../profile.cjs')
+const { save, savedBrowserUrl, sessionKey } = require('../profile.cjs')
 const { restore } = require('../scrollback.cjs')
 const { importAssets } = require('./import-assets.cjs')
 
@@ -44,17 +44,21 @@ function writeChats(stage, sessions, messages, open, warnings) {
     )
     const record = db.prepare('INSERT INTO chat_records VALUES(?,?)')
     const used = new Set()
-    for (const [native, session] of Object.entries(sessions)) {
+    for (const [key, session] of Object.entries(sessions)) {
       if (session.terminal) continue
-      const { provider, cwd, surface, updated } = session
+      const { provider, cwd, surface, updated, sessionId: native } = session
       const tab = open.get(surface)
-      if (!validSession(provider, native) || session.sessionId !== native || !path.isAbsolute(cwd))
+      if (
+        !validSession(provider, native) ||
+        sessionKey(sessions, provider, native) !== key ||
+        !path.isAbsolute(cwd)
+      )
         throw Error('Invalid chat session')
       if (tab && (used.has(surface) || providerKey(tab.agent) !== provider || tab.cwd !== cwd))
         throw Error('Mismatched chat session')
       const id = tab ? surface : randomUUID()
       used.add(id)
-      const rows = Object.hasOwn(messages, native) ? messages[native] : []
+      const rows = Object.hasOwn(messages, key) ? messages[key] : []
       const agent = {
         codex: 'Codex',
         claude: 'Claude',

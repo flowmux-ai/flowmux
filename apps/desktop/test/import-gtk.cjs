@@ -119,10 +119,12 @@ const insert = db.prepare('INSERT INTO chat_records VALUES(?,?)')
 const extra = structuredClone(state)
 const tabs = extra.workspaces[0].surfaces[0].root_pane.content
 tabs.surfaces = [tabs.surfaces[0]]
+const sharedChat = randomUUID()
+const sharedShell = randomUUID()
 const providers = [
   ['OpenCode', 'ses_test01', 'ses_shell01'],
-  ['Antigravity', randomUUID(), randomUUID()],
-  ['Gemini', randomUUID(), randomUUID()],
+  ['Antigravity', sharedChat, sharedShell],
+  ['Gemini', sharedChat, sharedShell],
   ['Cline', '123_abc', '234_def'],
 ]
 for (const [agent, session, shell] of providers) {
@@ -195,9 +197,10 @@ assert.match(report.warnings.join(' '), /CLINE_DATA_DIR/)
 const rows = read(path.join(profile, 'chat-history.json'))
 for (const [agent, session, shell] of providers) {
   const provider = agent === 'Antigravity' ? 'agy' : agent.toLowerCase()
-  assert.equal(imported[session].provider, provider)
-  assert.equal(imported[shell].provider, provider)
-  assert.equal(rows[session][0].body, 'Hello ' + agent)
+  const key = (id) => imported[id].provider === provider ? id : provider + '/' + id
+  assert.equal(imported[key(session)].provider, provider)
+  assert.equal(imported[key(shell)].provider, provider)
+  assert.equal(rows[key(session)][0].body, 'Hello ' + agent)
   fs.unlinkSync(path.join(source, agent.toLowerCase() + '.json'))
 }
 const layout = read(path.join(profile, 'layout.json'))
@@ -243,6 +246,9 @@ migrate(path.join(sshBack, 'state.json'), sshAgain)
 assert.deepEqual(read(path.join(sshAgain, 'layout.json')).ssh[remote], layout.ssh[remote])
 assert.deepEqual(Object.values(read(path.join(sshAgain, 'ssh-ports.json'))), [config.forwards])
 assert.equal(read(path.join(sshAgain, 'chat-history.json')).ses_test01[0].body, 'Hello OpenCode')
+const roundTripChats = read(path.join(sshAgain, 'chat-history.json'))
+assert.equal(roundTripChats[sharedChat][0].body, 'Hello Antigravity')
+assert.equal(roundTripChats['gemini/' + sharedChat][0].body, 'Hello Gemini')
 launch('ssh')
 if (process.platform !== 'win32') {
   const actual = fs.readFileSync(path.join(source, 'scoped.txt'), 'utf8').trimEnd().split('\n')

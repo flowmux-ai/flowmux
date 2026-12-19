@@ -133,6 +133,13 @@ function cleanFlowView(value) {
   }
 }
 
+// Preserve legacy keys. Different providers can issue the same native ID.
+function sessionKey(sessions, provider, id) {
+  const scoped = provider + '/' + id
+  const owner = sessions[id]
+  return Object.hasOwn(sessions, scoped) || (owner && owner.provider !== provider) ? scoped : id
+}
+
 function profile(dir, test, screen) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = (name) => path.join(dir, name + '.json')
@@ -297,13 +304,8 @@ function profile(dir, test, screen) {
       dirtyDrafts()
     },
     sessions: load('sessions'),
-    // Keep legacy keys stable when another provider returns the same session ID.
     sessionKey(provider, id) {
-      const scoped = provider + '/' + id
-      const owner = this.sessions[id]
-      return Object.hasOwn(this.sessions, scoped) || (owner && owner.provider !== provider)
-        ? scoped
-        : id
+      return sessionKey(this.sessions, provider, id)
     },
     accountUsage() {
       return Object.values(load('account-usage')).map(
@@ -366,8 +368,12 @@ function profile(dir, test, screen) {
       return plan
     },
     remember(session, turn, forkRows) {
-      const id = this.sessionKey(session.provider, session.sessionId)
+      let id = this.sessionKey(session.provider, session.sessionId)
       const previous = this.sessions[id]
+      // The 100-session index can expire before the transcript. Its owner is then unknown.
+      const stored = !previous && load('chat-history')
+      if (stored && id === session.sessionId && Object.hasOwn(stored, id))
+        id = session.provider + '/' + id
       session = { ...previous, ...session }
       if (turn?.stats?.usageTotal) session.usageTotal = turn.stats.usageTotal
       if (turn?.stats?.usage) {
@@ -378,7 +384,7 @@ function profile(dir, test, screen) {
       }
       if (turn || ((session.parentId || forkRows) && !previous)) {
         // Keep just the visible exchange, only image IDs, never file paths or tool calls.
-        const history = load('chat-history')
+        const history = stored || load('chat-history')
         const exchange = []
         if (turn) {
           exchange.push({
@@ -408,7 +414,7 @@ function profile(dir, test, screen) {
         const rows = [
           ...(history[id] ||
             forkRows ||
-            (!previous && parent && history[parent]) ||
+            (!previous && parent && this.sessions[parent] && history[parent]) ||
             []),
           ...exchange,
         ]
@@ -500,4 +506,4 @@ function profile(dir, test, screen) {
     layoutFile: fs.existsSync(layoutFile) ? layoutFile : undefined,
   }
 }
-module.exports = { profile, read, save, savedBrowserUrl }
+module.exports = { profile, read, save, savedBrowserUrl, sessionKey }
