@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+require('./fixture-path.cjs')
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Terminal } = require('@xterm/xterm')

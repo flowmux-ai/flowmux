@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+require('./fixture-path.cjs')
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -92,9 +93,16 @@ test('ACP punctuation stays confined to JSON session IDs', () => {
 
 test('ACP opaque session IDs survive continuation and loading in a new process', async (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-opaque-'))
-  t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }))
-  const { c, posts, done } = harness()
-  t.after(() => c.prune(new Set()))
+  const { c, posts, done, children } = harness()
+  t.after(async () => {
+    // Windows keeps the working directory locked until both agents exit.
+    const exits = children
+      .filter((child) => child.exitCode === null && child.signalCode === null)
+      .map((child) => require('node:events').once(child, 'exit'))
+    c.prune(new Set())
+    await Promise.all(exits)
+    await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 5 })
+  })
   c.start('a', 'gemini', cwd, 'hi')
   assert.equal((await done('a')).status, 'done')
   const id = posts.find((m) => m.turn).sessionId
