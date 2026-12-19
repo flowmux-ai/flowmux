@@ -9,6 +9,17 @@ Run source build commands and helper scripts from the repository root.
 
 ## Build from source
 
+This branch installs the Electron desktop and replaces the GTK launcher.
+Before switching, save your work and back up the offline GTK profile.
+To test without replacing the installed app, use the
+[standalone build](../apps/desktop/README.md#build-a-standalone-preview) with a separate profile.
+
+The GTK updater for Linux amd64 source installs looks for a tarball.
+Desktop releases provide Debian packages instead. To keep a user-local
+installation, check out the intended desktop release and rerun the source
+installer below. Check `command -v flowmux` afterwards. An older executable
+in `~/.cargo/bin` can take precedence over the new `~/.local/bin/flowmux`.
+
 On Ubuntu 24.04+ or macOS (Apple Silicon), run from the repository root:
 
 ```sh
@@ -21,9 +32,10 @@ if the Apple installer opens, finish it and rerun `./install.sh`.
 Press Enter at `[Y/n]` to install, or type `n` to cancel.
 Use `--check` to check dependencies without installing.
 
-Ubuntu installs binaries to `~/.local/bin` (and `~/.cargo/bin` when present),
-plus desktop entries and icons. macOS installs `~/Applications/Flowmux.app`
-and CLI commands in `~/.local/bin`. You can run `./install.sh` from a Flowmux
+Ubuntu installs the app in `$XDG_DATA_HOME/flowmux/app` (by default
+`~/.local/share/flowmux/app`) and links the CLI in `~/.local/bin`.
+macOS installs `~/Applications/Flowmux.app` and CLI commands in `~/.local/bin`.
+You can run `./install.sh` from a Flowmux
 terminal while the app is running. The new version is installed immediately;
 existing sessions keep running their current version until you quit and reopen
 the app. The macOS installer prints the installed executable's version and retains
