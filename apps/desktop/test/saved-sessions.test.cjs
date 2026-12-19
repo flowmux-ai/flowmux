@@ -47,3 +47,34 @@ test('Antigravity filter finds a saved agy chat and preserves its resume identit
   )
   assert.equal(await panel(sender, { ...rows[0], action: 'chat' }), chat)
 })
+
+test('Equal session IDs from different agents keep their previews, turns and forks separate', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-same-id-'))
+  const sender = new EventEmitter()
+  t.after(() => {
+    sender.emit('destroyed')
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  const p = profile(root, true)
+  const sessionId = 'shared'
+  for (const provider of ['gemini', 'claude']) {
+    p.remember(
+      { provider, sessionId, surface: provider, cwd: root },
+      { prompt: provider + ' question', answer: provider + ' answer', checkpoint: 'first' },
+    )
+  }
+  const restored = profile(root, true)
+  const panel = historyPanels(restored, root)
+  const { rows } = await panel(sender, { action: 'list' })
+  assert.equal(rows.length, 2)
+  for (const row of rows) {
+    const { provider } = row
+    assert.equal(row.title, provider + ' question')
+    const { preview } = await panel(sender, { ...row, action: 'preview' })
+    assert.equal(preview, 'You\n' + row.title + '\n\n' + provider + '\n' + provider + ' answer')
+    assert.equal((await panel(sender, { ...row, action: 'chat' })).surface, provider)
+  }
+  assert.equal(restored.transcript(sessionId)[0].body, 'gemini question')
+  restored.remember({ provider: 'claude', sessionId: 'child', parentId: sessionId })
+  assert.equal(restored.transcript('child')[0].body, 'claude question')
+})

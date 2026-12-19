@@ -290,6 +290,44 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   )
   const usage = async () => JSON.parse(await read(ledger, 'utf8'))['opencode-unknown']
   const beforeSend = await usage()
+  // All three independent ACP processes deliberately return the same session ID.
+  const stored = JSON.parse(
+    await read(
+      require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'sessions.json'),
+      'utf8',
+    ),
+  )
+  const keys = Object.entries(stored).filter(([, s]) => s.sessionId === 'acp-session-1')
+  assert.equal(keys.length, 3)
+  const savedKey = (provider) => keys.find(([, s]) => s.provider === provider)[0]
+  const transcripts = JSON.parse(await read(history, 'utf8'))
+  assert.ok(transcripts[savedKey('gemini')].some((m) => m.body === 'revised plan'))
+  assert.ok(!transcripts[savedKey('opencode')].some((m) => m.body === 'revised plan'))
+  assert.equal(
+    stored[savedKey('opencode')].surface,
+    chats.find((c) => c.agent === 'OpenCode').surface,
+  )
+  const gemini = chats.find((c) => c.agent === 'Gemini').surface
+  await run('chat', 'send', '--surface', gemini, 'Gemini follow-up')
+  const reply = JSON.parse(
+    await run('--json', 'chat', 'wait', '--surface', gemini, '--timeout', '10'),
+  )
+  assert.equal(reply.last_turn.status, 'Completed')
+  assert.equal(reply.last_turn.prompt, 'Gemini follow-up')
+  await click('Agent sessions')
+  for (const [provider, marker, foreign] of [
+    ['Gemini', 'Gemini follow-up', 'next turn'],
+    ['OpenCode', 'next turn', 'Gemini follow-up'],
+  ]) {
+    await click(provider + ' sessions')
+    await count('[data-session-id="acp-session-1"]', 1)
+    await js(`document.querySelector('[data-session-id="acp-session-1"]').click()`)
+    await wait(`document.querySelector('.session-preview')?.innerText.includes('${marker}')`)
+    assert.ok(
+      !(await js(`document.querySelector('.session-preview').innerText.includes('${foreign}')`)),
+    )
+  }
+  await click('Close Agent sessions')
   // Use stdin so the OS argument limit cannot mask Flowmux's 128 KiB boundary.
   const sendText = (text) => {
     const sent = require('node:util').promisify(require('node:child_process').execFile)(
@@ -313,7 +351,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   assert.equal(delivered.last_turn.status, 'Completed')
   assert.ok(delivered.last_turn.prompt === large, 'The 128 KiB message changed in transit')
   assert.match(delivered.last_turn.answer, /^Hello ACP/)
-  const saved = JSON.parse(await read(history, 'utf8'))['acp-session-1']
+  const saved = JSON.parse(await read(history, 'utf8'))[savedKey('opencode')]
   assert.ok(saved.at(-2)?.body === large, 'The latest prompt was lost from saved history')
   assert.deepEqual(saved.at(-1).stats.usage, { input_tokens: 111, output_tokens: 22 })
   const totals = await usage()

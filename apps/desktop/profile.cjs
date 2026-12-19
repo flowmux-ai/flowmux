@@ -297,6 +297,14 @@ function profile(dir, test, screen) {
       dirtyDrafts()
     },
     sessions: load('sessions'),
+    // Keep legacy keys stable when another provider returns the same session ID.
+    sessionKey(provider, id) {
+      const scoped = provider + '/' + id
+      const owner = this.sessions[id]
+      return Object.hasOwn(this.sessions, scoped) || (owner && owner.provider !== provider)
+        ? scoped
+        : id
+    },
     accountUsage() {
       return Object.values(load('account-usage')).map(
         ({ provider, account, input, output, cost, missing }) => ({
@@ -319,7 +327,7 @@ function profile(dir, test, screen) {
       return Object.values(this.sessions)
         .filter((s) => !provider || s.provider === provider)
         .map(({ provider, sessionId, cwd, updated, title, surface, terminal }) => {
-          const first = history[sessionId]?.find((m) => m.own)?.body
+          const first = history[this.sessionKey(provider, sessionId)]?.find((m) => m.own)?.body
           return {
             provider,
             sessionId,
@@ -332,8 +340,8 @@ function profile(dir, test, screen) {
           }
         })
     },
-    transcript(sessionId, through) {
-      const rows = load('chat-history')[sessionId] || []
+    transcript(key, through) {
+      const rows = load('chat-history')[key] || []
       if (through === undefined) return rows
       const i = rows.findIndex((row) => row.own && row.checkpoint === through)
       let end = i + 1
@@ -342,9 +350,9 @@ function profile(dir, test, screen) {
         throw Error('This turn is no longer available.')
       return rows.slice(0, end)
     },
-    rewind(sessionId, checkpoint) {
+    rewind(key, checkpoint) {
       if (!checkpoint) throw Error('A saved turn is required to rewind.')
-      const rows = this.transcript(sessionId, checkpoint)
+      const rows = this.transcript(key, checkpoint)
       const index = rows.findIndex((m) => m.own && !m.steered && m.checkpoint === checkpoint)
       if (index < 0) throw Error('This turn is no longer available.')
       const prompt = rows[index]
@@ -353,11 +361,13 @@ function profile(dir, test, screen) {
       if (before.length && !at) throw Error('The preceding turn has no saved checkpoint.')
       const plan = { rows: before, at, draft: prompt.body, files: prompt.files || [] }
       // A branch copies visible messages, not the original session's backups.
-      if (prompt.fileSession === sessionId && prompt.filesFrom) plan.filesFrom = prompt.filesFrom
+      if (prompt.fileSession === this.sessions[key]?.sessionId && prompt.filesFrom)
+        plan.filesFrom = prompt.filesFrom
       return plan
     },
     remember(session, turn, forkRows) {
-      const previous = this.sessions[session.sessionId]
+      const id = this.sessionKey(session.provider, session.sessionId)
+      const previous = this.sessions[id]
       session = { ...previous, ...session }
       if (turn?.stats?.usageTotal) session.usageTotal = turn.stats.usageTotal
       if (turn?.stats?.usage) {
@@ -394,10 +404,11 @@ function profile(dir, test, screen) {
               })
           }
         }
+        const parent = session.parentId && this.sessionKey(session.provider, session.parentId)
         const rows = [
-          ...(history[session.sessionId] ||
+          ...(history[id] ||
             forkRows ||
-            (!previous && history[session.parentId]) ||
+            (!previous && parent && history[parent]) ||
             []),
           ...exchange,
         ]
@@ -431,9 +442,9 @@ function profile(dir, test, screen) {
           batch.length = 0
           bytes = 0
         }
-        const keep = { [session.sessionId]: recent.reverse() }
+        const keep = { [id]: recent.reverse() }
         for (const [key, messages] of Object.entries(history)) {
-          if (key === session.sessionId) continue
+          if (key === id) continue
           size += Buffer.byteLength(JSON.stringify(messages)) + key.length + 8
           if (size > 4 * 1024 * 1024) break
           keep[key] = messages
@@ -442,7 +453,7 @@ function profile(dir, test, screen) {
       }
       for (const s of Object.values(this.sessions))
         if (session.surface && s.surface === session.surface) delete s.surface
-      const next = { ...this.sessions, [session.sessionId]: session }
+      const next = { ...this.sessions, [id]: session }
       this.sessions = Object.fromEntries(
         Object.entries(next)
           .sort((a, b) => b[1].updated - a[1].updated)

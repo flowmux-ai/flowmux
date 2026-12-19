@@ -1105,6 +1105,7 @@ app.whenReady().then(async () => {
     // React unmounts a closed browser after its native view has been removed.
     if (!tab && q.op === 'browser' && ['hide', 'bounds', 'cover'].includes(q.action)) return
     if (!tab) throw Error('Tab closed')
+    const sessionKey = q.sessionId && settings.sessionKey(tab.kind.agent, q.sessionId)
     if (q.op === 'checkBrowserClose' && tab.kind.type === 'browser')
       return pages.checkClose(q.id, q.confirmed)
     if (q.op === 'sessions')
@@ -1169,7 +1170,7 @@ app.whenReady().then(async () => {
         return
       }
       if (q.op === 'forkChat') {
-        const parent = q.sessionId && settings.sessions[q.sessionId]
+        const parent = q.sessionId && settings.sessions[sessionKey]
         const { cwd, agent } = tab.kind
         const question = q.question
         const files = question?.files ?? []
@@ -1190,20 +1191,20 @@ app.whenReady().then(async () => {
           !chat.busy(q.id) &&
           (empty ||
             (parent &&
-              settings.sessions[q.sessionId]?.surface === q.id &&
+              settings.sessions[sessionKey]?.surface === q.id &&
               parent.cwd === cwd &&
               parent.provider === agent))
         if (!valid()) throw Error('Select an idle conversation to fork')
         branching.add(q.id)
         try {
-          const rewind = q.rewind === true && settings.rewind(q.sessionId, q.checkpoint)
+          const rewind = q.rewind === true && settings.rewind(sessionKey, q.checkpoint)
           if (rewind && (question || !['codex', 'claude'].includes(agent)))
             throw Error('Cannot rewind this conversation.')
           const rows = rewind
             ? rewind.rows
             : empty
               ? []
-              : settings.transcript(q.sessionId, q.checkpoint)
+              : settings.transcript(sessionKey, q.checkpoint)
           const next =
             empty || (rewind && !rewind.at)
               ? null
@@ -1213,7 +1214,8 @@ app.whenReady().then(async () => {
                   rewind ? rewind.at : q.checkpoint,
                 )
           if (!valid()) throw Error('The original conversation changed.')
-          if (next && settings.sessions[next.sessionId]) throw Error('Session already exists')
+          if (next && settings.sessions[settings.sessionKey(agent, next.sessionId)])
+            throw Error('Session already exists')
           if (q.rewindFiles === true) {
             if (!rewind?.filesFrom || agent !== 'claude' || parent.pendingFork)
               throw Error('This message has no Claude file checkpoint.')
@@ -1280,7 +1282,7 @@ app.whenReady().then(async () => {
       }
       if (q.op === 'transcriptWork') {
         const valid = () => {
-          const saved = settings.sessions[q.sessionId]
+          const saved = settings.sessions[sessionKey]
           const current = tabs.get(q.id)
           return (
             saved &&
@@ -1296,10 +1298,10 @@ app.whenReady().then(async () => {
         const job = workReader
           .then(async () => {
             if (!valid()) return []
-            const session = settings.sessions[q.sessionId]
+            const session = settings.sessions[sessionKey]
             const result = await require('./restore-work.cjs').restoreWork(
               session,
-              settings.transcript(session.sessionId),
+              settings.transcript(sessionKey),
               isolatedHistory ? { HOME: isolatedHistory } : process.env,
             )
             return valid() ? result : []
@@ -1309,7 +1311,7 @@ app.whenReady().then(async () => {
         return job
       }
       if (q.op === 'transcript') {
-        const s = settings.sessions[q.sessionId]
+        const s = settings.sessions[sessionKey]
         if (!s || s.cwd !== tab.kind.cwd || s.provider !== tab.kind.agent) return []
         if (s.surface !== q.id) {
           if (tabs.has(s.surface)) throw Error('This conversation is already open in another tab.')
@@ -1318,7 +1320,7 @@ app.whenReady().then(async () => {
           attachments.clear(q.id)
           settings.remember({ ...s, surface: q.id })
         }
-        return attachments.restore(q.id, settings.transcript(s.sessionId))
+        return attachments.restore(q.id, settings.transcript(sessionKey))
       }
     }
     async function submitChat() {
@@ -1338,7 +1340,8 @@ app.whenReady().then(async () => {
         return result
       }
       if (preparing.get(q.id) !== q) return
-      const session = q.resume ? settings.sessions[q.resume] : null
+      const resumeKey = q.resume && settings.sessionKey(tab.kind.agent, q.resume)
+      const session = resumeKey && settings.sessions[resumeKey]
       if (
         q.resume &&
         (!session ||
@@ -1365,7 +1368,7 @@ app.whenReady().then(async () => {
       }
       if (preparing.get(q.id) !== q) return
       // Continue in a terminal can take the session over while the flags load.
-      if (q.resume && settings.sessions[q.resume]?.surface !== q.id)
+      if (q.resume && settings.sessions[resumeKey]?.surface !== q.id)
         throw Error('Resume this conversation from Agent sessions')
       chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
         acpArgs,
@@ -1413,7 +1416,7 @@ app.whenReady().then(async () => {
     // GTK's continue_in_terminal: one process at a time writes the session, so
     // the terminal tab opens once the chat's own process has ended.
     if (q.op === 'continueInTerminal' && tab.kind.type === 'chat') {
-      const saved = settings.sessions[q.sessionId]
+      const saved = settings.sessions[sessionKey]
       if (!saved || saved.surface !== q.id || saved.provider !== tab.kind.agent)
         throw Error('This chat has no agent session yet.')
       if (!host) throw Error('Desktop host unavailable')

@@ -158,7 +158,8 @@ exports.historyPanels = function (settings, isolated) {
     if (!row) throw Error('Refresh the session list')
     const { provider, sessionId, cwd, index } = row
     if (row.saved) {
-      const saved = settings.sessions[sessionId]
+      const key = settings.sessionKey(provider, sessionId)
+      const saved = settings.sessions[key]
       if (saved?.provider !== provider || saved.cwd !== cwd) throw Error('Refresh the session list')
       if (saved.terminal) {
         if (q.action === 'preview') return { preview: 'Imported GTK terminal session' }
@@ -178,7 +179,7 @@ exports.historyPanels = function (settings, isolated) {
       if (q.action === 'preview')
         return {
           preview: settings
-            .transcript(sessionId)
+            .transcript(key)
             .map((m) => (m.own ? 'You' : provider) + '\n' + m.body)
             .join('\n\n'),
         }
@@ -207,7 +208,7 @@ exports.historyPanels = function (settings, isolated) {
 
 function importChat(settings, row, messages) {
   const { provider, sessionId, cwd } = row
-  const saved = settings.sessions[sessionId]
+  const saved = settings.sessions[settings.sessionKey(provider, sessionId)]
   if (saved) {
     if (saved.provider !== provider || saved.cwd !== cwd) throw Error('Session ID already in use')
     return saved
