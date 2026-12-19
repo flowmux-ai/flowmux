@@ -20,7 +20,19 @@ function Terminal({ id, menu, suspended }) {
     [id, suspended],
   )
   return (
-    <div className="screen" onContextMenu={menu} ref={ref}>
+    <div
+      className="screen"
+      ref={ref}
+      onMouseDownCapture={(e) => {
+        // Claim the press before a mouse-aware TUI can also paste or open a menu.
+        if (window.flowmux.platform !== 'win32' || e.button !== 2) return
+        e.preventDefault()
+        e.stopPropagation()
+        focusTerminal(id)
+      }}
+      onContextMenuCapture={window.flowmux.platform === 'win32' ? menu : undefined}
+      onContextMenu={window.flowmux.platform === 'win32' ? undefined : menu}
+    >
       <canvas width="40" ref={map} className="minimap" aria-hidden="true" />
     </div>
   )

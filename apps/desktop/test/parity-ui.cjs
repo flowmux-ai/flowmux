@@ -62,6 +62,39 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
   console.log('All six welcome pages fit the dialog at five sizes and zoom levels')
 
   const id = Object.keys(state().pids)[0]
+  if (process.platform === 'win32') {
+    // This process belongs to the isolated window. Never touch the real clipboard.
+    const { ipcMain } = require('electron')
+    const actions = []
+    for (const verb of ['paste', 'copy']) {
+      ipcMain.removeAllListeners('desktop:' + verb)
+      ipcMain.on('desktop:' + verb, () => actions.push(verb))
+    }
+    const mouse = (ctrlKey) =>
+      js(`(() => {
+        const el = document.querySelector('.xterm-screen')
+        let delivered = 0
+        const report = () => delivered++
+        el.addEventListener('mousedown', report)
+        for (const type of ['mousedown', 'mouseup', 'contextmenu'])
+          el.dispatchEvent(new MouseEvent(type, {
+            bubbles: true, cancelable: true, button: 2, ctrlKey: ${ctrlKey}, clientX: 420, clientY: 200,
+          }))
+        el.removeEventListener('mousedown', report)
+        return delivered
+      })()`)
+    post({ id, bytes: Buffer.from('\x1b[?1000h\x1b[?1006h'), fixture: 'rows' })
+    await wait("document.querySelector('.xterm')?.classList.contains('enable-mouse-events')")
+    assert.equal(await mouse(false), 0)
+    await count('dialog.menu', 0)
+    assert.equal(await mouse(true), 0)
+    await count('dialog.menu', 1)
+    await js("document.querySelector('dialog.menu').dispatchEvent(new Event('cancel'))")
+    await count('dialog.menu', 0)
+    assert.deepEqual(actions, ['paste'])
+    post({ id, bytes: Buffer.from('\x1b[?1000l\x1b[?1006l'), fixture: 'rows' })
+    console.log('Windows right click and Ctrl+right click each used a single destination')
+  }
   await service({ op: 'options', options: { agent_notification_target: 'workspace' } })
   post({ id, bytes: Buffer.from('\x1b]9;Parity notice\x07'), fixture: 'rows' })
   await wait("!!document.querySelector('.ws-target.attention')")

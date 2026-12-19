@@ -1093,8 +1093,20 @@ function App({
     const t = activeTab(pane)
     const term = getSession(t.id)?.term
     if (!term) return
-    if (term.modes.mouseTrackingMode !== 'none' && !e.shiftKey) return
     const selection = term.getSelection()
+    if (platform === 'win32') {
+      e.preventDefault()
+      e.stopPropagation()
+      // Preserve keyboard menu access and Ctrl+right-click, including in TUIs.
+      if (e.button === 2 && !e.ctrlKey) {
+        term.focus()
+        if (selection) {
+          copy(selection)
+          term.clearSelection()
+        } else window.flowmux.paste()
+        return
+      }
+    } else if (term.modes.mouseTrackingMode !== 'none' && !e.shiftKey) return
     paneMenu(e, pane, [
       [
         'Copy',

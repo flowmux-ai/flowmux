@@ -398,7 +398,7 @@ module.exports = async (win, paths, post, state, connection) => {
       await js(
         'document.querySelector(' +
           JSON.stringify(selector) +
-          ').dispatchEvent(new MouseEvent("contextmenu",{button:2,bubbles:true,cancelable:true,clientX:' +
+          ').dispatchEvent(new MouseEvent("contextmenu",{button:2,ctrlKey:true,bubbles:true,cancelable:true,clientX:' +
           x +
           ',clientY:' +
           y +
