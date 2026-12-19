@@ -108,6 +108,28 @@ test(
     make().admit(null, true)()
   },
 )
+test('A browser wait includes the time between layout creation and mounting its own tab', async () => {
+  const tabs = new Map()
+  const ctx = {
+    id: 'A',
+    task: null,
+    tabs,
+    query: { verb: 'browser_wait', condition: { Text: 'Save' }, timeout_ms: 1000, poll_ms: 20 },
+    valid: () => true,
+  }
+  const pending = remote(ctx)
+  const webContents = {
+    getURL: () => 'about:blank',
+    isLoadingMainFrame: () => false,
+    executeJavaScriptInIsolatedWorld: () => ({ ok: true }),
+  }
+  tabs.set('A', { control: make(), view: { webContents } })
+  assert.equal((await pending).browser_bool_result.value, true)
+  tabs.clear()
+  ctx.query.timeout_ms = 30
+  assert.equal((await remote(ctx)).browser_bool_result.value, false)
+  await assert.rejects(remote({ ...ctx, valid: () => false }), /live browser tab/)
+})
 test('Wait deadlines include probes sent to an unresponsive renderer', async () => {
   const control = make()
   const stalled = () => require('node:timers/promises').setTimeout(500, true)

@@ -953,6 +953,26 @@ function card(action, status, result) {
 
 async function remote(ctx) {
   const { tabs, id, query: q, task, receipt } = ctx
+  // The host publishes the new layout before the renderer mounts its WebContentsView.
+  if (
+    !tabs.has(id) &&
+    q.verb === 'browser_wait' &&
+    !task &&
+    !receipt &&
+    Number.isSafeInteger(q.timeout_ms) &&
+    q.timeout_ms > 0
+  ) {
+    const deadline = performance.now() + Math.min(q.timeout_ms, 120000)
+    while (ctx.valid()) {
+      const remaining = Math.floor(deadline - performance.now())
+      if (remaining <= 0) return bool(false)
+      if (tabs.has(id)) {
+        ctx = { ...ctx, query: { ...q, timeout_ms: remaining } }
+        break
+      }
+      await delay(Math.min(20, remaining))
+    }
+  }
   const tab = tabs.get(id)
   if (!tab || !ctx.valid()) throw Error('No such live browser tab')
   const c = tab.control,
