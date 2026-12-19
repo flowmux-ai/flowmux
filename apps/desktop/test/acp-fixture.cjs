@@ -189,5 +189,6 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       { description: 'missing name' },
     ],
   })
-  write({ id, result: { stopReason: 'end_turn' } })
+  const usage = { inputTokens: 111, outputTokens: text === 'again' ? -1 : 22 }
+  write({ id, result: { stopReason: 'end_turn', usage } })
 })

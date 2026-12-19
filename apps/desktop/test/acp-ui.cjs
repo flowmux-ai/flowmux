@@ -284,6 +284,12 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     'chat-history.json',
   )
   assert.doesNotMatch(await read(history, 'utf8'), /cancel before upload/)
+  const ledger = require('node:path').join(
+    process.env.FLOWMUX_DESKTOP_PROFILE,
+    'account-usage.json',
+  )
+  const usage = async () => JSON.parse(await read(ledger, 'utf8'))['opencode-unknown']
+  const beforeSend = await usage()
   // Use stdin so the OS argument limit cannot mask Flowmux's 128 KiB boundary.
   const sendText = (text) => {
     const sent = require('node:util').promisify(require('node:child_process').execFile)(
@@ -305,6 +311,10 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   assert.match(delivered.last_turn.answer, /^Hello ACP/)
   const saved = JSON.parse(await read(history, 'utf8'))['acp-session-1']
   assert.ok(saved.at(-2)?.body === large, 'The latest prompt was lost from saved history')
+  assert.deepEqual(saved.at(-1).stats.usage, { input_tokens: 111, output_tokens: 22 })
+  const totals = await usage()
+  assert.equal(totals.input - beforeSend.input, 111)
+  assert.equal(totals.output - beforeSend.output, 22)
   const createChat = async (agent) =>
     JSON.parse(await run('--json', 'chat', 'new', '--pane', pane, '--agent', agent))
   const [first, second, third] = await Promise.all([

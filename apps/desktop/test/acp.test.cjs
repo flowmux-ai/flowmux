@@ -126,6 +126,8 @@ test('ACP chats run, keep one agent process, ask permission, stop and resume', a
   assert.equal(first.sessionId, 'acp-session-1')
   assert.deepEqual(programs[0], ['gemini', '--experimental-acp'])
   assert.ok(posts.some((m) => m.context?.used === 50))
+  assert.deepEqual(first.stats.usage, { input_tokens: 111, output_tokens: 22 })
+  assert.equal(posts.filter((m) => m.usage).length, 1)
   assert.deepEqual(posts.findLast((m) => m.chat === 'a' && m.commands).commands, [
     { name: 'review', description: 'review changes', hint: '[commit]', skill: false },
   ])
@@ -135,6 +137,7 @@ test('ACP chats run, keep one agent process, ask permission, stop and resume', a
   const second = posts.filter((m) => m.chat === 'a' && m.turn).at(-1)
   assert.equal(second.turn.answer.split(' ').at(-1), first.turn.answer.split(' ').at(-1))
   assert.match(second.turn.answer, / m2 /)
+  assert.equal(second.stats.usage, undefined)
   assert.equal(programs.length, 1)
   // Permission: only allow_once and reject options are offered.
   const asked = next((m) => m.chat === 'a' && m.approval)

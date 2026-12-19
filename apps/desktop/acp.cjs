@@ -209,6 +209,13 @@ function acp(child, provider) {
     flush()
     const reason = result?.stopReason
     if (reason === 'refusal') return end('The agent declined to continue.')
+    // A usage_update describes the context window. The prompt reply reports per-turn tokens.
+    const { inputTokens, outputTokens } = result?.usage || {}
+    if (
+      !current.stopping &&
+      [inputTokens, outputTokens].every((n) => Number.isSafeInteger(n) && n >= 0)
+    )
+      current.emit({ usage: { input_tokens: inputTokens, output_tokens: outputTokens } })
     if (reason === 'max_tokens') current.emit({ activity: 'The agent reached its output limit.' })
     if (reason === 'max_turn_requests')
       current.emit({ activity: 'The agent reached its request limit.' })
