@@ -243,6 +243,7 @@ function pagePredicate(source) {
 }
 async function waitFor(ctx) {
   const { tabs, id, valid, query: q } = ctx
+  const signal = tabs.get(id)?.control.changed.signal
   let script
   const scripted = Object.hasOwn(q.condition ?? {}, 'Js')
   if (scripted) {
@@ -285,7 +286,7 @@ async function waitFor(ctx) {
       try {
         script ??= probe(tabs.get(id), q.condition)
         const result = scripted
-          ? await whileReady(wc, () => wc.executeJavaScript(script))
+          ? await whileReady(wc, () => wc.executeJavaScript(script), signal)
           : await run(wc, script)
         if (typeof result?.baseline === 'string') {
           const pair = q.condition.Element?.expect || q.condition
@@ -301,7 +302,9 @@ async function waitFor(ctx) {
     }
     const left = deadline - performance.now()
     if (left <= 0) return bool(false)
-    await delay(Math.min(left, Math.max(20, q.poll_ms)))
+    await delay(Math.min(left, Math.max(20, q.poll_ms)), undefined, { signal }).catch((e) => {
+      throw signal?.reason ?? e
+    })
   } while (true)
 }
 function checked(result) {
@@ -463,11 +466,13 @@ async function navigate(ctx, tab) {
         ? wc.navigationHistory.canGoForward()
         : true
   const generation = tab.generation || 0
+  const { signal } = tab.control.changed
   let same = false
   const outcome = await new Promise((resolve, reject) => {
     if (!moved) return resolve('no_history')
     const finish = (reason) => {
       clearTimeout(timer)
+      signal.removeEventListener('abort', changed)
       wc.off('did-finish-load', completed)
       wc.off('did-navigate-in-page', within)
       wc.off('did-fail-load', failed)
@@ -486,6 +491,9 @@ async function navigate(ctx, tab) {
       if (main) finish('load_failed')
     }
     const closed = () => finish('closed')
+    // Release the wait without cancelling a page the user has taken over.
+    const changed = () => finish('control_changed')
+    signal.addEventListener('abort', changed, { once: true })
     const dialog = () => finish('dialog')
     tab.dialogs?.waiters.add(dialog)
     const timer = setTimeout(() => finish('timeout'), Math.min(120000, q.timeout_ms))
@@ -780,6 +788,8 @@ async function evaluate(tab, q, valid) {
     throw Error('Invalid script timeout')
   const generation = tab.generation
   const expression = async ? '(async()=>{' + code + '\n})()' : code
+  const timeout = new AbortController()
+  const signal = AbortSignal.any([tab.control.changed.signal, timeout.signal])
   const driver = wc.debugger
   // The protocol converts in the page, so functions and nodes need no clone.
   const run = driver.isAttached()
@@ -792,6 +802,7 @@ async function evaluate(tab, q, valid) {
         if (exceptionDetails)
           throw Error(exceptionDetails.exception?.description || exceptionDetails.text)
         if (result.objectId) {
+          signal.throwIfAborted()
           const text = await driver.sendCommand('Runtime.callFunctionOn', {
             objectId: result.objectId,
             functionDeclaration: 'function(){return String(this)}',
@@ -805,16 +816,11 @@ async function evaluate(tab, q, valid) {
         return result.unserializableValue ?? result.value
       }
     : () => wc.executeJavaScript(expression)
-  let timer
-  const result = await Promise.race([
-    whileReady(wc, run),
-    new Promise((_, reject) => {
-      timer = setTimeout(
-        () => reject(Error('async script timed out; its page effects may still complete')),
-        limit,
-      )
-    }),
-  ]).finally(() => clearTimeout(timer))
+  const timer = setTimeout(
+    () => timeout.abort(Error('async script timed out; its page effects may still complete')),
+    limit,
+  )
+  const result = await whileReady(wc, run, signal).finally(() => clearTimeout(timer))
   if (!valid() || wc.isDestroyed() || generation !== tab.generation)
     throw Error('Browser target changed')
   return value(String(result))

@@ -846,6 +846,48 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     const privateTab = await open(privateUrl)
     assert.equal(await cmd('wait', 'pane:' + privateTab.pane, '--url', privateUrl), 'true')
     assert.equal(await cmd('url', 'pane:' + privateTab.pane), privateUrl)
+    const loadingTask = JSON.parse(await cmd('control', p, 'start'))
+    const script = cmd(
+      '--task',
+      loadingTask.task_id,
+      'eval-async',
+      p,
+      'await new Promise(() => {})',
+    ).catch((e) => e.message)
+    await count('.browser-task-bar [aria-expanded]:disabled', 1)
+    await clickTask('.browser-task-bar .browser-primary')
+    await count('.browser-task-bar.paused', 1)
+    assert.match(
+      await Promise.race([script, delay(3000, 'still evaluating', { ref: false })]),
+      /target changed/i,
+    )
+    await clickTask('.browser-task-bar .browser-primary')
+    await count('.browser-task-bar.running', 1)
+    // Stop must release browser control even while the server withholds the document.
+    pendingPage = null
+    const loading = cmd(
+      '--task',
+      loadingTask.task_id,
+      'navigate',
+      p,
+      pendingUrl,
+      '--wait',
+      '--timeout-ms',
+      '12000',
+    ).catch((e) => e.message)
+    for (let i = 0; !pendingPage && i < 100; i++) await delay(50)
+    assert.ok(pendingPage)
+    await clickTask('.browser-stop')
+    await count('.browser-task-bar.stopped', 1)
+    assert.match(
+      await Promise.race([loading, delay(3000, 'still waiting', { ref: false })]),
+      /target changed/i,
+    )
+    assert.equal((await status()).action_in_progress, false)
+    pendingPage.end(html('Late'))
+    await clickTask('.browser-task-bar [aria-expanded]')
+    await clickTask('.clear-task')
+    await count('.browser-task-bar', 0)
     assert.equal(state().pids[terminal], pid)
     console.log(
       'Trusted input, invalidated refs, preserved shell, sibling reuse, pinned, closed and foreign targets passed',

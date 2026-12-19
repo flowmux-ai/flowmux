@@ -9,19 +9,22 @@ class DialogPending extends Error {
     super('Inspect and answer the pending browser dialog')
   }
 }
-async function whileReady(wc, work) {
+async function whileReady(wc, work, signal) {
   const owner = owners.get(wc)
-  if (!owner) return work()
-  if (owner.current) throw new DialogPending()
+  if (!owner && !signal) return work()
+  if (owner?.current) throw new DialogPending()
+  signal?.throwIfAborted()
   let interrupt
   const paused = new Promise((_, reject) => {
-    interrupt = () => reject(new DialogPending())
+    interrupt = () => reject(signal?.reason ?? new DialogPending())
   })
-  owner.waiters.add(interrupt)
+  owner?.waiters.add(interrupt)
+  signal?.addEventListener('abort', interrupt)
   try {
     return await Promise.race([work(), paused])
   } finally {
-    owner.waiters.delete(interrupt)
+    owner?.waiters.delete(interrupt)
+    signal?.removeEventListener('abort', interrupt)
   }
 }
 

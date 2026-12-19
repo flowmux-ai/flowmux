@@ -130,7 +130,7 @@ module.exports = function browsers(post, settings, send, desktop) {
     underlay.revoke(tab)
     clearTimeout(tab.pending)
     clearTimeout(tab.titleTimer)
-    tab.control.revision++
+    tab.control.invalidate()
     tab.dialogs.close()
     tab.downloads.close()
     if (tab.parent && !tab.parent.isDestroyed()) tab.parent.contentView.removeChildView(tab.view)

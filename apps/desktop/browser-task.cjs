@@ -11,6 +11,7 @@ class BrowserTask {
     this.id = null
     this.state = 'unmanaged'
     this.revision = 0
+    this.changed = new AbortController()
     this.busy = false
     this.results = []
     this.events = []
@@ -38,9 +39,14 @@ class BrowserTask {
   publish() {
     this.notify(this.id ? this.status() : null)
   }
+  invalidate() {
+    this.revision++
+    this.changed.abort(Error('Browser target changed'))
+    this.changed = new AbortController()
+  }
   transition(state) {
     this.state = state
-    this.revision++
+    this.invalidate()
     this.publish()
   }
   control(task, action) {

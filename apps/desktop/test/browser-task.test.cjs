@@ -76,6 +76,32 @@ test('Handoff during script preparation cancels the mutation before Chromium rec
   assert.equal(c.busy, false)
   other.admit(null, true)()
 })
+test(
+  'Taking control interrupts a long browser poll and releases native input',
+  { timeout: 2000 },
+  async () => {
+    const control = make()
+    const { task_id: task } = control.control(null, 'start')
+    const wc = { getURL: () => 'about:blank', executeJavaScript: () => false }
+    const pending = remote({
+      id: 'A',
+      task,
+      tabs: new Map([['A', { control, view: { webContents: wc } }]]),
+      query: {
+        verb: 'browser_wait',
+        condition: { Js: 'false' },
+        timeout_ms: 10000,
+        poll_ms: 5000,
+      },
+      valid: () => true,
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    control.user(task, control.revision, 'pause')
+    await assert.rejects(pending, /target changed/)
+    assert.equal(control.busy, false)
+    make().admit(null, true)()
+  },
+)
 test('Invalid receipt conditions and raw scripts fail before dispatch', async () => {
   const control = make()
   const tab = { control, generation: 1, view: { webContents: {} } }
