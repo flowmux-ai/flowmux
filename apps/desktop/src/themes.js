@@ -19,7 +19,7 @@ export function focusOpacity(opt) {
 }
 // GTK's built-in look: the "default" preset and an unset theme without a user
 // theme file (DEFAULT_BG, DEFAULT_FG and DEFAULT_PALETTE).
-const names =
+export const ansiNames =
   'black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite'.split(
     ' ',
   )
@@ -30,7 +30,7 @@ const ansi =
 const gtkDefault = {
   background: '#282c34',
   foreground: '#ffffff',
-  ...Object.fromEntries(names.map((key, i) => [key, ansi[i]])),
+  ...Object.fromEntries(ansiNames.map((key, i) => [key, ansi[i]])),
 }
 export function palette(options) {
   // `dark` and `light` are earlier desktop-only choices, kept for saved profiles.

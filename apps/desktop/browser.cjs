@@ -192,6 +192,28 @@ module.exports = function browsers(post, settings, send, desktop) {
   function call(win, q, child) {
     const { id } = q
     let tab = tabs.get(id)
+    if (q.action === 'thumbnail') {
+      // Overview must never launch a page, bring it forward or change its bounds.
+      if (!tab || tab.parent !== win || tab.thumbnail) return
+      const { width, height } = tab.view.getBounds()
+      const scale = screen.getDisplayMatching(win.getBounds()).scaleFactor
+      if (!width || !height || width * height * scale ** 2 > 9000000) return
+      const wc = tab.view.webContents
+      const generation = tab.generation
+      tab.thumbnail = true
+      return capture().finally(() => {
+        tab.thumbnail = false
+      })
+      async function capture() {
+        const image = await wc.capturePage(undefined, { stayHidden: true }).catch(() => null)
+        if (!image || image.isEmpty() || tabs.get(id) !== tab || tab.parent !== win ||
+            wc.isDestroyed() || tab.generation !== generation) return
+        const size = image.getSize()
+        const ratio = Math.min(1, 480 / size.width, 300 / size.height)
+        const thumbnail = image.resize({ width: Math.max(1, Math.floor(size.width * ratio)) })
+        return 'data:image/jpeg;base64,' + thumbnail.toJPEG(80).toString('base64')
+      }
+    }
     if (q.action === 'cover') {
       if (!tab || tab.parent !== win || (!tab.covered && !tab.view.getVisible())) return
       tab.cookieImport?.cancel()

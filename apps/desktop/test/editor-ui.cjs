@@ -189,6 +189,7 @@ module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen
   for (const type of ['keyDown', 'keyUp'])
     win.webContents.sendInputEvent({ type, keyCode: 'K', modifiers: ['control', 'alt'] })
   await wait("!!document.querySelector('.overview')")
+  await wait("document.querySelector('.overview .mini-pane pre')?.innerText.length > 0")
   await js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
   await wait("!document.querySelector('.overview')")
   console.log('Monaco save, workspace search, disk comparison, Save As and Quick Open passed')

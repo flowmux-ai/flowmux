@@ -31,6 +31,10 @@ export function pruneViews(ids) {
     for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id)
 }
 export const dirty = (id) => docs.get(id)?.dirty
+export function editorPreview(id) {
+  const view = docs.get(id)
+  return view?.visibleLines?.() || view?.lastLines
+}
 // A draft belongs to the surface even when the review is hidden or moved.
 export const reviewDrafts = new Map()
 export function insertSnippet(id, text) {
@@ -2954,6 +2958,11 @@ export function Editor({ tab, ui }) {
     const pending = new Map()
     let flushId = 2
     const view = { epoch, dirty: dirty(id) || false }
+    view.visibleLines = () =>
+      Array.from(child.document?.querySelectorAll('.view-line') || [])
+        .slice(0, 32)
+        .map((line) => line.textContent.slice(0, 120))
+        .join('\n')
     docs.set(id, view)
     const select = (key) => {
       active = key
@@ -3037,6 +3046,8 @@ export function Editor({ tab, ui }) {
       },
       dispose() {
         clearInterval(timer)
+        view.lastLines = view.visibleLines?.()
+        delete view.visibleLines
         if (child.flowmuxEditorHost) emit({ type: 'flush_changes', requestId: 2 })
         for (const done of pending.values()) done('Editor closed during synchronization.')
         delete view.flush

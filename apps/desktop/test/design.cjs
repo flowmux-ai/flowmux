@@ -316,6 +316,11 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   assert.equal(await js("document.querySelectorAll('.overview .card').length"), 4)
   assert.equal(await js("document.querySelectorAll('.overview .card .mini-pane').length>=4"), true)
   assert.equal(await js('document.title'), 'Workspace overview mode')
+  await wait(`Array.from(document.querySelectorAll('.mini-pane canvas')).some(canvas => {
+    if (canvas.clientWidth < 80 || canvas.clientHeight < 40) return false
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+    return pixels.some((v, i) => i % 4 === 0 && v !== pixels[0])
+  })`)
   await key({ key: 'ArrowRight' })
   await wait(
     "document.activeElement===document.querySelectorAll('.overview .card > button:first-child')[1]",

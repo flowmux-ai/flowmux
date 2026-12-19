@@ -49,9 +49,11 @@ import { focusColor, focusOpacity, lightTheme, palette as terminalPalette } from
 import { Options, shortcut, hints, appKeys } from './options'
 import { AgentPicker, Panel, People, PinnedLimits, UsagePopover, chatProviders, hasPins } from './panels'
 import { Welcome } from './welcome'
+import { TerminalPreview } from './terminal-preview'
 import {
   viewEvent,
   thread,
+  editorPreview,
   pruneViews,
   reviewDrafts,
   finishEditors,
@@ -1522,7 +1524,7 @@ function App({
       />
       <Sidebar ui={ui} />
       <main>
-        <header>{windowTitle}</header>
+        <header>{overview ? 'Workspace overview mode' : windowTitle}</header>
         {w?.ssh && (
           <SshBar
             layout={layout}
@@ -1583,6 +1585,7 @@ function App({
       {overview && (
         <Overview
           document={document}
+          windowKey={key}
           spaces={spaces}
           current={layout.current}
           select={select}
@@ -1653,15 +1656,47 @@ function App({
 }
 // GTK workspace_overview.rs: one card per workspace, arrow keys between
 // cards, Enter opens, Escape returns focus to where it was.
-// GTK shows a snapshot of each workspace. Only the visible workspace is
-// mounted, and capturing pages disturbs other windows' rendering, so draw the
-// pane layout instead: split ratios, tab kind and the active tab name.
-function Miniature({ node }) {
+function BrowserPreview({ tab, windowKey }) {
+  const ref = React.useRef(null)
+  const [src, setSrc] = useState()
+  useEffect(() => {
+    const target = ref.current
+    let active = true
+    const observer = new target.ownerDocument.defaultView.IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return
+      observer.disconnect()
+      window.flowmux.service({ op: 'browser', id: tab.id, window: windowKey, action: 'thumbnail' })
+        .then((image) => {
+          if (!active || !image?.length) return
+          setSrc(image)
+        }).catch(() => {})
+    })
+    observer.observe(target)
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+  }, [tab.id, windowKey])
+  return <div className="mini-browser" ref={ref}>{src ? <img src={src} alt="" /> : browserUrl(tab)}</div>
+}
+function Miniature({ node, windowKey }) {
   if (node.kind === 'leaf') {
     const t = activeTab(node)
+    const chat = t.kind.type === 'chat' && thread(t.id)
     return (
       <div className="mini-pane" data-kind={t.kind.type}>
         <span>{t.title}</span>
+        {t.kind.type === 'terminal' && <TerminalPreview key={t.id} id={t.id} />}
+        {chat && (
+          <div className="mini-chat">
+            {chat.messages.slice(-6).map((m, i) => (
+              <div key={i} className={m.own ? 'question' : ''}>{m.body?.slice(-350)}</div>
+            ))}
+            {chat.partial && <div>{chat.partial.slice(-350)}</div>}
+          </div>
+        )}
+        {t.kind.type === 'browser' && <BrowserPreview key={t.id} tab={t} windowKey={windowKey} />}
+        {t.kind.type === 'editor' && <pre>{editorPreview(t.id)}</pre>}
       </div>
     )
   }
@@ -1669,16 +1704,16 @@ function Miniature({ node }) {
   return (
     <div className={'mini-split ' + (node.direction === 'vertical' ? 'row' : 'column')}>
       <div style={share(node.ratio)}>
-        <Miniature node={node.first} />
+        <Miniature node={node.first} windowKey={windowKey} />
       </div>
       <div style={share(1 - node.ratio)}>
-        <Miniature node={node.second} />
+        <Miniature node={node.second} windowKey={windowKey} />
       </div>
     </div>
   )
 }
 // A detached window renders the overview into its own document.
-function Overview({ document, spaces, current, select, close, exit }) {
+function Overview({ document, windowKey, spaces, current, select, close, exit }) {
   const grid = React.useRef(null)
   const before = React.useRef(document.activeElement)
   useLayoutEffect(() => {
@@ -1715,9 +1750,9 @@ function Overview({ document, spaces, current, select, close, exit }) {
         <div ref={grid} onKeyDown={move}>
           {spaces.map((x) => (
             <div key={x.id} className={'card' + (x.id === current ? ' active' : '')}>
-              <button style={{ borderColor: x.color }} onClick={() => select(x)} title={x.name}>
+              <button onClick={() => select(x)} title={x.name}>
                 <div className="mini" aria-hidden="true">
-                  <Miniature node={x.root} />
+                  <Miniature node={x.root} windowKey={windowKey} />
                 </div>
                 <span>{x.name.length > 36 ? x.name.slice(0, 17) + '…' + x.name.slice(-18) : x.name}</span>
               </button>

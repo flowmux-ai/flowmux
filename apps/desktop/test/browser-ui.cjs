@@ -815,7 +815,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     await count('.tab', 2)
     assert.equal(await cmd('url', p), base + '/b')
     assert.equal(await popupReady(event.sequence - 1), 'false')
-    await checkBlankPopup({ win, parent, findPopup, cmd, p, base, count, js, capture, context })
+    await checkBlankPopup({ win, parent, findPopup, cmd, p, base, count, js, wait, capture, context })
     const stop = await batch([['click', await findPopup()], ['title']])
     assert.equal(stop.stopped?.reason, 'popup_created', JSON.stringify(stop))
     assert.equal(stop.steps[1].status, 'not_run')
@@ -860,6 +860,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
 // itself and only later redirect it to the final report.
 async function checkBlankPopup({
   win,
+  wait,
   parent,
   findPopup,
   cmd,
@@ -1059,6 +1060,7 @@ async function checkBlankPopup({
   for (const type of ['keyDown', 'keyUp'])
     parent.sendInputEvent({ type, keyCode: 'K', modifiers: ['control', 'alt'] })
   await count('.overview', 1)
+  await wait("document.querySelector('.overview .mini-browser img')?.naturalWidth > 0")
   await js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
   await count('.overview', 0)
   console.log('Page right-click menus for links, fields and the page passed')
