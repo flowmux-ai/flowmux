@@ -702,7 +702,12 @@ app.whenReady().then(async () => {
       reportSsh(event)
       for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
       pruneFileJobs(paths)
-      for (const entry of settings.recover(tabs)) if (restoring) wc.send('desktop:event', entry)
+      for (const entry of settings.recover(tabs)) {
+        if (!restoring) continue
+        const { draftFiles = [], pendingFiles = [] } = entry.recovery
+        attachments.restore(entry.chat, [], draftFiles.concat(pendingFiles.flat()))
+        wc.send('desktop:event', entry)
+      }
       editors.prune()
       pages.prune(tabs)
       for (const id of preparing.keys()) if (!tabs.has(id)) preparing.delete(id)
@@ -853,6 +858,9 @@ app.whenReady().then(async () => {
     }
     if (m.op === 'recoverChat' && tabs.get(m.id)?.kind.type === 'chat') {
       try {
+        // The next launch trusts these IDs to grant image access back to this tab.
+        attachments.check(m.id, m.value.draftFiles ?? [])
+        for (const files of m.value.pendingFiles ?? []) attachments.check(m.id, files)
         settings.saveDraft(m.id, m.value)
       } catch (err) {
         post({ error: err.message })

@@ -92,16 +92,12 @@ function applyChanges(options, changes, resetGeneral) {
   }
   return next
 }
+function imageIds(ids) {
+  return Array.isArray(ids) && ids.length <= 4 && ids.every(require('./attachments.cjs').valid)
+}
 function question(turn) {
   const row = { body: turn.prompt, own: true }
-  const ids = turn.imageIds
-  if (
-    Array.isArray(ids) &&
-    ids.length &&
-    ids.length <= 4 &&
-    ids.every(require('./attachments.cjs').valid)
-  )
-    row.files = ids
+  if (imageIds(turn.imageIds) && turn.imageIds.length) row.files = turn.imageIds
   if (turn.automatic) row.automatic = true
   return row
 }
@@ -276,12 +272,21 @@ function profile(dir, test, screen) {
         ) {
           drafts.delete(id)
           dirtyDrafts()
-        } else rows.push({ chat: id, recovery: value })
+        } else {
+          if (!imageIds(value.draftFiles)) delete value.draftFiles
+          if (
+            !Array.isArray(value.pendingFiles) ||
+            value.pendingFiles.length !== value.pending.length ||
+            !value.pendingFiles.every(imageIds)
+          )
+            delete value.pendingFiles
+          rows.push({ chat: id, recovery: value })
+        }
       }
       return rows
     },
     saveDraft(id, value) {
-      if (!value.draft && !value.pending.length) {
+      if (!value.draft && !value.draftFiles?.length && !value.pending.length) {
         if (drafts.delete(id)) dirtyDrafts()
         return
       }

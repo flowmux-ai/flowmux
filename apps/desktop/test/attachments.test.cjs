@@ -11,6 +11,33 @@ function folder(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   return root
 }
+test('Image-only drafts survive restart and a bad image list cannot grant access', async (t) => {
+  const dir = folder(t)
+  const images = attachments(dir)
+  const id = await images.save('a', [], png, png)
+  images.check('a', [id])
+  assert.throws(() => images.check('b', [id]), /unavailable/)
+  const p = profile(dir, true, {})
+  const draft = { draft: '', draftFiles: [id], pending: [] }
+  p.saveDraft('a', draft)
+  p.saveDraft('b', {
+    draft: 'keep text',
+    draftFiles: ['../outside'],
+    pending: ['queued'],
+    pendingFiles: [Array(5).fill(id)],
+  })
+  p.finish({ isDestroyed: () => true })
+  const tabs = new Map(['a', 'b'].map((key) => [key, { kind: { type: 'chat' } }]))
+  const reopened = profile(dir, true, {})
+  assert.deepEqual(reopened.recover(tabs), [
+    { chat: 'a', recovery: draft },
+    { chat: 'b', recovery: { draft: 'keep text', pending: ['queued'] } },
+  ])
+  reopened.saveDraft('a', { draft: '', pending: [] })
+  assert.equal(reopened.recover(tabs).length, 1)
+  reopened.finish({ isDestroyed: () => true })
+})
+
 test('Image recall is scoped to the live tab or its restored transcript, never an external path', async (t) => {
   const dir = folder(t)
   const a = attachments(dir)

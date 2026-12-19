@@ -105,6 +105,7 @@ function attachments(profile) {
   }
   return {
     budget,
+    check,
     async save(tab, files, bytes, preview) {
       const data = png(bytes),
         thumb = png(preview, true)

@@ -249,6 +249,16 @@ async function offlineTerminal(workspace, host, shell, profile) {
   )
 }
 async function main() {
+  let server
+  if (process.env.FLOWMUX_TEST_CHAT_RECOVERY) {
+    server = require('node:http').createServer((_req, res) => {
+      res.setHeader('Content-Type', 'text/html')
+      res.end('<title>Recovery page</title>')
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    process.env.FLOWMUX_TEST_RECONNECT_PAGE =
+      'http://127.0.0.1:' + server.address().port + '/account'
+  }
   let app = run('start')
   let host, shell, profile
   try {
@@ -301,6 +311,8 @@ async function main() {
     if (!process.env.FLOWMUX_CAPTURE)
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 })
   } finally {
+    server?.closeAllConnections()
+    server?.close()
     if (app.child.exitCode === null && app.child.signalCode === null) {
       app.child.kill('SIGKILL')
       await app.exited

@@ -190,7 +190,7 @@ Supply an executable name on PATH or an absolute local executable path without c
 
 The queue stays in the running PTY host across frontend reconnects. The profile stores pending terminal prompts in plain text in `team-queue.json` before dispatch. After a host restart, queued tasks return as **recovered** and any possible delivery as **unconfirmed**. Neither is submitted automatically. **Review** copies the text into an empty composer. Check prior delivery and choose the correct new terminal address before assigning again. **Dismiss task** removes the record from the pending queue. A missing source chat at startup leaves a backup beside the queue. Closing the source chat or losing the recipient session cancels undelivered work. Ordinary shells, SSH sessions and restored terminals are excluded.
 
-The local profile stores draft, interrupted and queued text in `chat-recovery.json` with a 200 ms write delay and an 8 MiB limit. The text is not encrypted. Recovered messages require manual review and resubmission. Check the provider history first and reattach files. Closing a tab removes its saved drafts.
+The local profile stores draft, interrupted and queued text and image IDs in `chat-recovery.json` with a 200 ms write delay and an 8 MiB limit. Text and the separate PNG files in `chat-images` are unencrypted. Draft images return to the composer. Check the provider history before using **Add to draft** for an interrupted or queued message. Review its images and replace any missing ones before sending. Closing a tab removes its saved drafts.
 
 ## Reconnect and import
 

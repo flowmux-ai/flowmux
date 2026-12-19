@@ -17,15 +17,18 @@ module.exports = async (win, paths, post, state) => {
   }
   if (process.env.FLOWMUX_TEST_CHAT_RECOVERY) {
     const field = "document.querySelector('.compose textarea')"
+    const send = (q) => js('window.flowmux.send(' + JSON.stringify(q) + ')')
+    const url = process.env.FLOWMUX_TEST_RECONNECT_PAGE
+    const page = (address) =>
+      win.contentView.children.some(
+        (v) => v.webContents?.getURL() === address && v.webContents.getTitle() === 'Recovery page',
+      )
+    const recovery = path.join(profile, 'chat-recovery.json')
     if (process.env.FLOWMUX_TEST_RECONNECT === 'start') {
       await wait(() => js('!!document.querySelector(".xterm")'))
       const space = state().spaces[0]
       const pid = state().pids[space.root.content.active]
-      await js(
-        'window.flowmux.send(' +
-          JSON.stringify({ op: 'surface', pane: space.focus, kind: 'chat', value: 'codex' }) +
-          ')',
-      )
+      await send({ op: 'surface', pane: space.focus, kind: 'chat', value: 'codex' })
       await wait(() => js('!!' + field))
       const type = async (value) => {
         await js(
@@ -39,34 +42,66 @@ module.exports = async (win, paths, post, state) => {
         await wait(() => js(field + '.value===' + JSON.stringify(value)))
       }
       const submit = () => js("document.querySelector('.compose .ok').click()")
+      const attach = (n) =>
+        require('./chat-image.cjs')(js, (code) => wait(() => js(code)), 'paste', n)
+      await attach(1)
       await type('Parent prompt')
       await submit()
       await wait(() => js('!!document.querySelector(".chat-approval")'))
       await type('Queued once')
       await submit()
+      await attach(2)
+      await submit()
+      await attach(1)
       await type('미전송 초안')
-      const recovery = path.join(profile, 'chat-recovery.json')
       await wait(
         () => fs.existsSync(recovery) && fs.readFileSync(recovery, 'utf8').includes('미전송 초안'),
       )
-      fs.writeFileSync(proof, JSON.stringify({ pid }))
+      const chat = state().spaces[0].root.content.active
+      const address = url + '?private=1#secret'
+      await send({ op: 'surface', pane: space.focus, kind: 'browser', value: address })
+      await wait(() => page(address))
+      const layout = () => fs.readFileSync(path.join(profile, 'layout.json'), 'utf8')
+      await wait(() => layout().includes(url))
+      assert.doesNotMatch(layout(), /private=1|#secret/)
+      fs.writeFileSync(proof, JSON.stringify({ pid, chat }))
       return new Promise(() => {})
     }
+    const { chat } = JSON.parse(fs.readFileSync(proof, 'utf8'))
+    await wait(() => page(url))
+    await send({ op: 'activate', id: chat })
     await wait(() => js(field + "?.value==='미전송 초안'"))
-    await wait(() => js("document.querySelectorAll('.queued').length===2"))
+    await wait(() => js("!!document.querySelector('.queued')"))
+    assert.equal(await js("document.querySelectorAll('.queued').length"), 3)
+    await wait(() => js("document.querySelector('.compose .files img')?.naturalWidth>0"))
     assert.deepEqual(
       await js(
         "Array.from(document.querySelectorAll('.queued button[title]'), b=>b.title).filter(t=>t!=='Dismiss recovered message')",
       ),
-      ['Parent prompt', 'Queued once'],
+      ['Parent prompt', 'Queued once', '2 images'],
     )
     await js("document.querySelector('.queued button').click()")
     await wait(() => js(field + ".value==='미전송 초안\\n\\nParent prompt'"))
+    await wait(() => js("document.querySelectorAll('.compose .files img').length===2"))
     assert.equal(
       await js("document.querySelectorAll('.question,.chat-approval,.chat-spinner').length"),
       0,
     )
-    console.log('Recovered the draft, interrupted prompt and queue without resubmitting')
+    await js("document.querySelectorAll('.queued button')[2].click()")
+    await wait(() => js("document.querySelectorAll('.compose .files img').length===4"))
+    const image = JSON.parse(fs.readFileSync(recovery, 'utf8'))[chat].draftFiles[0]
+    await send({ op: 'surface', pane: state().spaces[0].focus, kind: 'chat', value: 'claude' })
+    await wait(() => js(field + "?.value===''"))
+    const other = state().spaces[0].root.content.active
+    assert.notEqual(chat, other)
+    const foreign = { op: 'imageThumbnail', id: other, image }
+    await assert.rejects(
+      js('window.flowmux.service(' + JSON.stringify(foreign) + ')'),
+      /unavailable/,
+    )
+    console.log(
+      'Recovered the draft, interrupted prompt, image-only turn and queue without resubmitting',
+    )
     return
   }
   await wait(() => js('!!document.querySelector(".xterm")'))

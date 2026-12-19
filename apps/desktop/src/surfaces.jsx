@@ -245,7 +245,11 @@ export function viewEvent(event) {
     }
     if (event.recovery) {
       c.draft = event.recovery.draft
-      c.recovered = event.recovery.pending
+      c.files = event.recovery.draftFiles || []
+      c.recovered = event.recovery.pending.map((prompt, i) => ({
+        prompt,
+        files: event.recovery.pendingFiles?.[i] || [],
+      }))
     }
     if (event.preferences) Object.assign(c, event.preferences)
     if (event.commands) c.commands = event.commands
@@ -335,9 +339,15 @@ export function viewEvent(event) {
       const pending = [
         c.inFlight,
         ...(c.recovered || []),
-        ...c.queue.map((t) => (t === c.editing?.entry ? composer.expand(c) : t.prompt)),
-      ].filter(Boolean)
-      const value = { draft: composer.expand(original), pending }
+        ...c.queue.map((t) =>
+          t === c.editing?.entry ? { prompt: composer.expand(c), files: c.files } : t,
+        ),
+      ].filter((t) => t?.prompt || t?.files?.length)
+      // Keep the text fields readable by older versions. Store only profile image IDs.
+      const value = { draft: composer.expand(original), pending: pending.map((t) => t.prompt) }
+      if (original.files?.length) value.draftFiles = original.files
+      if (pending.some((t) => t.files?.length))
+        value.pendingFiles = pending.map((t) => t.files || [])
       const key = JSON.stringify(value)
       if (c.saved !== key) {
         c.saved = key
@@ -463,7 +473,7 @@ async function sendTurn(id, c, turn) {
   }
 }
 function startTurn(id, c, turn) {
-  c.inFlight = turn.prompt
+  c.inFlight = turn
   const { model, effort, speed, access, plan, orchestrator } = turn
   c.activeSettings = { model, effort, speed, access, plan, orchestrator }
   c.steerKey = null
@@ -478,7 +488,7 @@ function startTurn(id, c, turn) {
     resume: c.sessionId,
   }).catch((e) => {
     viewEvent({ chat: id, status: 'blocked', error: e.message })
-    if (!c.draft) {
+    if (!c.draft && !c.files.length && !c.editing && !c.pasting) {
       c.files = turn.files
       viewEvent({ chat: id, draft: turn.prompt })
     }
@@ -1964,18 +1974,24 @@ export function Chat({ tab, pane, ui }) {
       )}
       {!!c.recovered?.length && (
         <div className="chat-queue">
-          <small>Recovered text · Check delivery and reattach any files before sending.</small>
-          {c.recovered.map((body, i) => (
+          <small>Recovered messages · Check delivery and attachments before sending.</small>
+          {c.recovered.map(({ prompt, files }, i) => (
             <div className="queued" key={i}>
               <button
-                title={body}
+                title={prompt || (files.length === 1 ? '1 image' : files.length + ' images')}
+                disabled={!!c.editing || c.pasting}
                 onClick={() => {
+                  if (c.files.length + files.length > 4) return fail('Attach at most four images.')
+                  c.recall = null
+                  c.files = c.files.concat(files)
                   c.recovered.splice(i, 1)
-                  prepareReview(id, body)
+                  prepareReview(id, prompt)
                   focus()
                 }}
               >
-                Add to draft · {body.slice(0, 48)}
+                Add to draft · {prompt.slice(0, 48)}
+                {files.length > 0 &&
+                  (prompt ? ' · ' : '') + files.length + (files.length === 1 ? ' image' : ' images')}
               </button>
               <Tool
                 name="x"
