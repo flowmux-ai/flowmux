@@ -106,8 +106,13 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     assert.equal(await cmd('wait', p, '--ready-state', 'complete'), 'true')
     assert.equal(await cmd('wait', p, '--selector', '#missing', '--timeout-ms', '120'), 'false')
     assert.equal(await cmd('title', p), 'Project A')
-    if (process.env.FLOWMUX_TEST_SITE_TOOLS)
+    if (process.env.FLOWMUX_TEST_SITE_TOOLS) {
+      const { cookie_import } = JSON.parse(await cmd('diagnose', p))
+      assert.equal(cookie_import.supported, false)
+      assert.equal(cookie_import.interactive_supported, true)
+      assert.match(cookie_import.next_action, /Import cookies for this site/)
       return await require('./site-tools-ui.cjs')({ win, js, count, capture, wait, click, base })
+    }
     const view = win.contentView.children.find((v) => v.webContents?.getURL() === base + '/a')
     const waiting = cmd('wait', p, '--js', 'false', '--timeout-ms', '10000').catch((e) => e)
     for (let i = 0; i < 50; i++) {
@@ -121,8 +126,15 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     assert.equal(JSON.parse(await cmd('control', p, 'status')).action_in_progress, false)
     assert.equal(state().pids[terminal], pid)
     await assert.rejects(cmd('snapshot', p, '--compact'), /Reload/)
+    const crashed = JSON.parse(await cmd('diagnose', p))
+    for (const input of [crashed.native_input, crashed.native_text]) {
+      assert.equal(input.environment_ready, false)
+      assert.equal(input.reason, 'page_crashed')
+      assert.match(input.next_action, /Reload/)
+    }
     await cmd('reload', p, '--wait')
     await count('.web-pane [role=alert]', 0)
+    assert.equal(JSON.parse(await cmd('diagnose', p)).native_input.environment_ready, true)
     assert.equal(await cmd('title', p), 'Project A')
     console.log('Renderer exit released the pending wait and reload restored the same browser tab')
     // Scripts share the page's own world, as in the original browser.

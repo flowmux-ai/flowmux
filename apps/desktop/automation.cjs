@@ -851,17 +851,24 @@ async function evaluate(tab, q, valid) {
 function diagnose(tab, active) {
   const visible = tab.view.getVisible() && !tab.covered
   const pending = !!tab.dialogs?.current
-  const ready = active && visible && !pending
+  const interactive = require('./browser-import.cjs').available()
+  let reason = null, next_action = null
+  if (tab.view.webContents.isCrashed?.()) {
+    reason = 'page_crashed'
+    next_action = 'Reload the tab before continuing'
+  } else if (pending) {
+    reason = 'dialog_pending'
+    next_action = 'Inspect and answer the pending browser dialog'
+  } else if (!active || !visible) {
+    reason = active ? 'tab_not_visible' : 'inactive_tab'
+    next_action = 'Show the target workspace and browser tab before native input'
+  }
   const input = {
     supported: true,
-    environment_ready: ready,
+    environment_ready: !reason,
     requires_visible_active_tab: true,
-    reason: pending ? 'dialog_pending' : ready ? null : active ? 'tab_not_visible' : 'inactive_tab',
-    next_action: pending
-      ? 'Inspect and answer the pending browser dialog'
-      : ready
-        ? null
-        : 'Show the target workspace and browser tab before native input',
+    reason,
+    next_action,
   }
   const c = tab.control
   return {
@@ -884,7 +891,13 @@ function diagnose(tab, active) {
       max_bitmap_bytes: 64 * 1024 * 1024,
       may_omit_accelerated_layers: true,
     },
-    cookie_import: { supported: false, interactive_supported: false },
+    cookie_import: {
+      supported: false,
+      interactive_supported: interactive,
+      next_action: interactive
+        ? 'Use Browser tools → Import cookies for this site and approve the selected profile'
+        : 'Install flowmux-desktop-cookies beside the desktop host',
+    },
     cross_origin_frames: false,
     control: c.status(),
     observation: {

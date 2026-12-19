@@ -3,6 +3,11 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const cookieImport = require('../browser-import.cjs')
 const { rect, prompt } = require('../browser-feedback.cjs')
+test('interactive import is unavailable without a helper next to the host', async (t) => {
+  t.mock.method(require('../transport.cjs'), 'binary', () => __filename)
+  assert.equal(cookieImport.available(), false)
+  await assert.rejects(cookieImport.helper({ action: 'discover' }), /cookie helper/)
+})
 const cookie = {
   host: '.example.test',
   name: 'sid',

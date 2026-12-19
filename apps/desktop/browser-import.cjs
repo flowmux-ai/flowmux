@@ -3,13 +3,18 @@ const { execFile } = require('node:child_process')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 
-function helper(request) {
+function helperPath() {
   const host = require('./transport.cjs').binary()
-  if (!host) return Promise.reject(Error('Build the desktop cookie helper first.'))
+  if (!host) return
   const file = path.join(
     path.dirname(host),
     'flowmux-desktop-cookies' + (process.platform === 'win32' ? '.exe' : ''),
   )
+  if (require('node:fs').existsSync(file)) return file
+}
+function helper(request) {
+  const file = helperPath()
+  if (!file) return Promise.reject(Error('Build the desktop cookie helper first.'))
   return new Promise((resolve, reject) => {
     const child = execFile(
       file,
@@ -154,3 +159,4 @@ module.exports = function cookieImport(tab, request = helper) {
 }
 module.exports.nativeCookie = nativeCookie
 module.exports.helper = helper
+module.exports.available = () => !!helperPath()
