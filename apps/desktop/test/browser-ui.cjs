@@ -183,6 +183,14 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     await cmd('file-chooser', p, 'cancel', picker.id)
     assert.equal(await titled('Upload'), 'Upload cancelled')
     picker = await chooser()
+    const view = win.contentView.children.find((v) => v.webContents?.getURL() === base + '/a')
+    await view.webContents.executeJavaScript("history.replaceState(null, '', '/different-upload')")
+    assert.equal(JSON.parse(await cmd('file-chooser', p, 'status')).file_chooser, null)
+    await assert.rejects(
+      cmd('file-chooser', p, 'select', picker.id, ...picked, '--root', uploads),
+      /stale/,
+    )
+    picker = await chooser()
     await cmd('navigate', p, base + '/a', '--wait')
     assert.equal(JSON.parse(await cmd('file-chooser', p, 'status')).file_chooser, null)
     await assert.rejects(
@@ -351,7 +359,6 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     await cmd('click', p, save)
     assert.equal(await cmd('wait', p, '--text', 'Saved 한글 입력'), 'true')
     await assert.rejects(cmd('text', p, save), /stale/i)
-    const view = win.contentView.children.find((v) => v.webContents?.getURL() === base + '/a')
     assert.equal(await view.webContents.executeJavaScript('window.__flowmuxRefs'), 'page-owned')
     const snapFile = async (name, ...opts) => {
       const file = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, name + '.png')

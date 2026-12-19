@@ -148,12 +148,17 @@ function fileChooser(wc, show, report) {
       (!params.frame.parentId || params.frame.id === opening?.frameId)
     )
       clear()
-    if (method === 'Page.frameDetached' && params.frameId === opening?.frameId) clear()
+    if (
+      (method === 'Page.frameDetached' || method === 'Page.navigatedWithinDocument') &&
+      params.frameId === opening?.frameId
+    )
+      clear()
   })
   call('Page.enable')
     .then(() => call('Page.setInterceptFileChooserDialog', { enabled: true }))
     .catch((e) => console.warn('file chooser interception:', e.message))
   return {
+    clear,
     async control(action) {
       if (action?.op === 'select' || action?.op === 'cancel') {
         const chooser = current

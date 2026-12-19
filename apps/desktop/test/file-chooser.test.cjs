@@ -72,6 +72,19 @@ test('A closed file input cannot report a successful selection', async () => {
   assert.deepEqual(p.reports, ['waiting', 'failed'])
 })
 
+test('Only the requesting frame’s route change expires a pending native selection', async () => {
+  const answer = Promise.withResolvers()
+  const p = page(answer.promise)
+  await p.open()
+  p.listener({}, 'Page.navigatedWithinDocument', { frameId: 'sibling' })
+  assert.ok((await p.files.control({ op: 'status' })).file_chooser)
+  p.listener({}, 'Page.navigatedWithinDocument', { frameId: 'f' })
+  answer.resolve([__filename])
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(p.reports, ['waiting', 'cancelled'])
+  assert.ok(!p.calls.some(([method]) => method === 'DOM.setFileInputFiles'))
+})
+
 test('The native picker gets the accept filter and the input current file', async () => {
   const { filters } = fileChooser
   assert.equal(filters(''), undefined)

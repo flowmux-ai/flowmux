@@ -599,6 +599,7 @@ module.exports = function browsers(post, settings, send, desktop) {
       wc.on('did-start-navigation', (_event, _url, _inPlace, main) => {
         if (main !== false) {
           tab.cookieImport.cancel()
+          tab.files?.clear()
           tab.feedback.stop()
           post({ browser: id, feedback: null })
           tab.gesture = 0
