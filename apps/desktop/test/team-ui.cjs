@@ -4,6 +4,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const exec = require('node:util').promisify(require('node:child_process').execFile)
 module.exports = async ({ js, wait, click, count, connection, state, capture }) => {
+  if (process.platform === 'darwin' && process.env.FLOWMUX_TEST_VISIBLE !== '1')
+    assert.equal(require('electron').app.dock.isVisible(), false, 'Hidden test appeared in the Dock')
   const agent = process.env.FLOWMUX_TEST_NATIVE
   const file = (name) => path.join(process.env.FLOWMUX_DESKTOP_CWD, name)
   const input = "document.querySelector('.compose textarea')"

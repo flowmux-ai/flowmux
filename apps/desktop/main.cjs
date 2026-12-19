@@ -59,6 +59,8 @@ if (!app.commandLine.hasSwitch('js-flags'))
 const bench = !app.isPackaged && process.argv.includes('--memory-test')
 const test = (!app.isPackaged && process.argv.includes('--integration-test')) || bench
 const showWindows = !test || process.env.FLOWMUX_TEST_VISIBLE === '1'
+// Hidden Team tests can otherwise leave a windowless Dock entry for hours.
+if (!showWindows && process.env.FLOWMUX_TEST_TEAM) app.dock?.hide()
 if (test && !process.env.FLOWMUX_DESKTOP_PROFILE)
   throw Error('Use a temporary FLOWMUX_DESKTOP_PROFILE for tests')
 if (process.env.FLOWMUX_DESKTOP_PROFILE)
