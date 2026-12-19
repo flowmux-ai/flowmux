@@ -1082,10 +1082,11 @@ module.exports = async (win, paths, post, state, connection) => {
   assert.equal(new Set(ids).size, 4)
   const vt = (id, text) => post({ id, bytes: Buffer.from(text), fixture: 'rows' })
   // Use the detached tab, whose contents won't be repainted by a shell resize.
-  vt(ids[0], '\r\nFlowmux 시험 기록 310582\r\n')
+  const wrapped = 'Flowmux ' + '한글 🌊 '.repeat(70) + '시험 기록 310582'
+  vt(ids[0], '\r\n' + wrapped + '\r\n')
   await click('Search all terminals')
   await count('dialog.output', 1)
-  await enterText('dialog.output input', '시험 기록 310582')
+  await enterText('dialog.output input', wrapped)
   await count('.output-list button', 1)
   vt(ids[0], '\x1b[2J\x1b[3J\x1b[H')
   await delay(120)
@@ -1093,7 +1094,7 @@ module.exports = async (win, paths, post, state, connection) => {
   await wait(
     "document.querySelector('dialog.output [role=status]').innerText.includes('no longer searchable')",
   )
-  vt(ids[0], '\r\nFlowmux 시험 기록 310582\r\n')
+  vt(ids[0], '\r\n' + wrapped + '\r\n')
   await click('Search current output again')
   await count('.output-list button', 1)
   await js("document.querySelector('.output-list button').click()")

@@ -142,10 +142,10 @@ function outputScanner(needle, matchCase) {
   return (buffer, line) => {
     const row = buffer.getLine(line)
     if (!row) return false
-    const wrapped = line + 1 === next && buffer.getLine(next)?.isWrapped
-    if (!wrapped) carry = 0
+    const following = line + 1 === next ? buffer.getLine(next) : undefined
+    if (!following?.isWrapped) carry = 0
     next = line
-    const text = row.translateToString(!wrapped)
+    const text = outputRow(row, following)
     const value = matchCase ? text : text.toLowerCase()
     if (!row.isWrapped && !carry) return value.includes(needle)
     let found = false
@@ -160,13 +160,20 @@ function outputScanner(needle, matchCase) {
   }
 }
 
+function outputRow(row, next) {
+  if (!next?.isWrapped) return row.translateToString(true)
+  // xterm leaves a null cell when a wide glyph cannot fit in the last column.
+  const last = row.getCell(row.length - 1)
+  const gap = last?.getCode() === 0 && last.getWidth() === 1 && next.getCell(0)?.getWidth() === 2
+  return row.translateToString(false, 0, row.length - (gap ? 1 : 0))
+}
 // Match a physical row plus only the continuation needed to finish the
 // query. Never join hard newlines or retain an entire wrapped transcript.
 function outputMatch(buffer, line, needle, matchCase) {
   const row = buffer.getLine(line)
   if (!row) return
   let end = line
-  let text = row.translateToString(!buffer.getLine(line + 1)?.isWrapped)
+  let text = outputRow(row, buffer.getLine(line + 1))
   const fold = (s) => (matchCase ? s : s.toLowerCase())
   let candidate = fold(text)
   if (candidate.includes(needle)) return { text, end }
@@ -176,7 +183,7 @@ function outputMatch(buffer, line, needle, matchCase) {
     const next = buffer.getLine(end + 1)
     if (!next?.isWrapped) break
     end++
-    const more = next.translateToString(!buffer.getLine(end + 1)?.isWrapped)
+    const more = outputRow(next, buffer.getLine(end + 1))
     text += more
     candidate += fold(more)
     const at = candidate.indexOf(needle)

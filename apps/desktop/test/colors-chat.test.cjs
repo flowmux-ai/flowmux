@@ -25,7 +25,7 @@ test('Restored xterm retains ANSI, 256-color and truecolor attributes without re
 test('A long missing query translates each continuation once, including repeated prefixes', () => {
   const { outputScanner } = require('../scrollback.cjs')
   let reads = 0
-  const row = { isWrapped: true, translateToString() { reads++; return 'a'.repeat(80) } }
+  const row = { isWrapped: true, length: 80, getCell() {}, translateToString() { reads++; return 'a'.repeat(80) } }
   const buffer = { getLine: () => row }
   const matches = outputScanner('a'.repeat(4095) + 'b', true)
   for (let line = 4999; line >= 0; line--) assert.equal(matches(buffer, line), false)
@@ -44,7 +44,10 @@ test('Output search crosses soft wraps only and selects all matching rows once',
   assert.equal(outputMatch(b, 0, 'output', false), undefined)
   assert.equal(outputMatch(b, 3, 'Remoteoutput', true), undefined)
   assert.equal(outputMatch(b, 3, 'Remote', true).end, 3)
-  for (const q of ['remote output', 'remote', 'out', 'remoteoutput', '한글r', 'ut', ' ']) {
+  await new Promise((resolve) => term.write('\r\nABCDE한글', resolve))
+  assert.deepEqual(outputMatch(b, 5, 'E한', true), { text: 'ABCDE한글', end: 6 })
+  assert.equal(outputMatch(b, 5, 'E 한', true), undefined)
+  for (const q of ['remote output', 'remote', 'out', 'remoteoutput', '한글r', 'ut', ' ', 'e한', 'e 한']) {
     const matches = require('../scrollback.cjs').outputScanner(q, false)
     for (let i = b.length - 1; i >= 0; i--)
       assert.equal(matches(b, i), !!outputMatch(b, i, q, false), q + ' on row ' + i)
