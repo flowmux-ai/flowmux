@@ -136,6 +136,8 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
       })
       .then((r) => r.stdout)
   if (windows) {
+    delete env.FLOWMUX_CLI_TOKEN
+    await assert.rejects(run('chat', 'list'), /Run inside a Flowmux terminal/)
     env.FLOWMUX_CLI_TOKEN = 'wrong'
     await assert.rejects(run('chat', 'list'), /Run inside a Flowmux terminal/)
     env.FLOWMUX_CLI_TOKEN = connection.token
@@ -154,6 +156,39 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   assert.equal(status.state, 'ready')
   assert.equal(status.context.window, 1000)
   await assert.rejects(run('chat', 'stop', '--pane', pane), /No turn is running/)
+  const surface = status.surface
+  const other = require('node:crypto').randomUUID()
+  await assert.rejects(
+    run('chat', 'status', '--surface', surface, '--pane', other),
+    /not in pane/,
+  )
+  await assert.rejects(run('chat', 'status', '--surface', other), /chat tab not found/)
+  const checks = await Promise.all(
+    chats.map((c) => run('--json', 'chat', 'status', '--surface', c.surface)),
+  )
+  assert.deepEqual(checks.map((s) => JSON.parse(s).surface), chats.map((c) => c.surface))
+  const expectExit = async (code, state) => {
+    await assert.rejects(
+      run('--json', 'chat', 'wait', '--pane', pane, '--timeout', '1'),
+      (error) => {
+        assert.equal(error.code, code)
+        const data = JSON.parse(error.stdout)
+        assert.equal(data.surface, surface)
+        assert.equal(data.state, state)
+        return true
+      },
+    )
+  }
+  await run('chat', 'send', '--pane', pane, 'permission')
+  await count('.chat-approval', 1)
+  await expectExit(2, 'waiting_input')
+  await button('Allow once')
+  await run('chat', 'wait', '--timeout', '10', '--pane', pane)
+  await run('chat', 'send', '--pane', pane, 'slow')
+  await expectExit(124, 'working')
+  await run('chat', 'stop', '--pane', pane)
+  await run('chat', 'wait', '--timeout', '10', '--pane', pane)
+  console.log('Chat CLI wait 0/2/124, conflicting targets and concurrent reads passed')
   // The host explains agents in GTK's shape; chat tabs are not terminal agents.
   assert.deepEqual(JSON.parse(await run('--json', 'agents', '--explain')), [])
   console.log('flowmux chat listed, sent, waited for and read the visible chat')
