@@ -162,7 +162,8 @@ jobs:
           hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount"
           trap 'hdiutil detach "$mount"' EXIT
           test "$(readlink "$mount/Applications")" = /Applications
-          app="$RUNNER_TEMP/flowmux-macos-installed/Flowmux.app"
+          export FLOWMUX_PACKAGE_OUT="$RUNNER_TEMP/flowmux-macos-installed"
+          app="$FLOWMUX_PACKAGE_OUT/Flowmux-darwin-arm64/Flowmux.app"
           ditto "$mount/Flowmux.app" "$app"
           codesign --verify --deep --strict "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.flowmux.App
@@ -173,6 +174,7 @@ jobs:
           done
           test "$("$app/Contents/MacOS/flowmuxctl" --version)" = "flowmux $VERSION"
           test -s "$app/Contents/Resources/app/docs/legal/THIRD_PARTY_LICENSES.md"
+          TMPDIR=/tmp node apps/desktop/test/package.cjs
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
