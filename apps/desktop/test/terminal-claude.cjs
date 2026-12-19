@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Opt-in Windows test. The settings file belongs only to this invocation.
+// Opt-in test. The settings file belongs only to this invocation.
 // Start the actual PTY host without Electron to exercise disconnected hooks.
 const { profileHost } = require('../daemon.cjs')
 const fs = require('node:fs'),
@@ -7,10 +7,13 @@ const fs = require('node:fs'),
   assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 module.exports = async (dir, env) => {
-  assert.equal(process.platform, 'win32')
+  const windows = process.platform === 'win32'
   const exe = process.env.FLOWMUX_TEST_TERMINAL_CLAUDE
   assert.ok(path.isAbsolute(exe) && fs.statSync(exe).isFile())
-  const cli = path.resolve(process.env.FLOWMUX_TEST_CLI || 'bin/cli/flowmuxctl.exe')
+  const cli = path.resolve(
+    process.env.FLOWMUX_TEST_CLI ||
+      (windows ? 'bin/cli/flowmuxctl.exe' : '../../target/debug/flowmuxctl'),
+  )
   assert.ok(fs.statSync(cli).isFile())
   const hooks = {}
   for (const [name, action] of Object.entries({
@@ -46,17 +49,20 @@ module.exports = async (dir, env) => {
       }
     },
     () => {},
-    env,
+    windows
+      ? env
+      : { ...env, SHELL: '/bin/sh', FLOWMUX_DESKTOP_SHELL: '/bin/sh', TEST_CLAUDE_EXE: exe },
   )
   try {
     for (let i = 0; i < 90 && !id; i++) await delay(70)
     assert.ok(id)
     await delay(800)
-    const ps =
-      "& '" +
-      exe.replaceAll("'", "''") +
-      "' --setting-sources user --settings ./fixture.json --strict-mcp-config --tools Read --output-format json -p 'loopback only' | Set-Content -Encoding utf8 reply.json\r"
-    host.send({ op: 'input', id, data: ps })
+    const args =
+      " --setting-sources user --settings ./fixture.json --strict-mcp-config --tools Read --output-format json -p 'loopback only'"
+    const command = windows
+      ? "& '" + exe.replaceAll("'", "''") + "'" + args + ' | Set-Content -Encoding utf8 reply.json'
+      : '"$TEST_CLAUDE_EXE"' + args + ' > reply.tmp && mv reply.tmp reply.json'
+    host.send({ op: 'input', id, data: command + '\r' })
     const reply = path.join(root, 'reply.json')
     for (let i = 0; i < 350 && !fs.existsSync(reply); i++) await delay(100)
     await delay(650)
@@ -70,7 +76,7 @@ module.exports = async (dir, env) => {
     )
     assert.ok(live.some((e) => e.status === 'working'))
     assert.ok(events.some((e) => e.presence === id && e.sessionId === null))
-    console.log('Installed Claude and native hook session IDs agree in a PowerShell terminal')
+    console.log('Installed Claude and native hook session IDs agree in a Flowmux terminal')
   } finally {
     await host.close()
   }

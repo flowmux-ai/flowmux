@@ -231,6 +231,43 @@ module.exports = async ({ js, wait, click, count, connection, state, capture }) 
   assert.equal(pending.reason, 'approval')
   assert.equal(pending.count, 1)
   assert.ok(Number.isFinite(Date.parse(pending.since)))
+  // Browser input must stay separate from the terminal's permission request.
+  if (agent === 'codex' && process.env.FLOWMUX_TEST_CLI) {
+    const server = require('node:http').createServer((_req, res) => {
+      res.setHeader('Content-Type', 'text/html')
+      res.end('<button onclick="if(event.isTrusted)this.textContent=\'Saved\'">Save</button>')
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const browser = async (...args) =>
+      (
+        await exec(process.env.FLOWMUX_TEST_CLI, ['browser', ...args], { env, timeout: 10000 })
+      ).stdout.trim()
+    try {
+      const url = 'http://127.0.0.1:' + server.address().port
+      const opened = JSON.parse(await browser('open', url, '--pane', pane, '--json'))
+      const target = opened.browser_pane_opened.pane
+      assert.equal(await browser('wait', target, '--text', 'Save'), 'true')
+      const snapshot = JSON.parse(await browser('snapshot', target, '--interactive'))
+      const [button] = Object.keys(snapshot.refs)
+      await browser('click', target, button)
+      assert.equal(await browser('wait', target, '--text', 'Saved'), 'true')
+      await jobs('waiting')
+      await jobs('queued')
+      assert.ok(!fs.existsSync(file('received-2')))
+      assert.deepEqual(
+        (await run('agents', '--explain', '--surface', terminal))[0].pending_waits,
+        explained[0].pending_waits,
+      )
+      await send({ op: 'close', id: snapshot.page.surface_id })
+      await count('.web-pane', 0)
+      await js(input + '.focus()')
+      await wait("document.querySelector('.focused')?.dataset.pane===" + JSON.stringify(pane))
+      console.log('Trusted browser click preserved agent permission, queued task and chat focus')
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  }
   await hold('waiting')
   const saved = JSON.parse(fs.readFileSync(journal))
   assert.deepEqual(
