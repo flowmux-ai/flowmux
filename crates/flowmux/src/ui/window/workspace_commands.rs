@@ -94,6 +94,37 @@ impl WindowController {
                     return;
                 }
                 if closed_by_user {
+                    let Some(window) = workspaces.first().and_then(|id| {
+                        self.detached_workspaces
+                            .borrow()
+                            .get(id)
+                            .map(|host| host.window.clone())
+                    }) else {
+                        return;
+                    };
+                    let Some(stop) = self.confirm_close_with_agents(&window).await else {
+                        return;
+                    };
+                    if !stop.agents.is_empty() {
+                        if let Err(error) = self.stop_viewed_agents(stop.agents).await {
+                            show_error_dialog(
+                                &window,
+                                "Could not confirm agent shutdown",
+                                &format!("{error:#}"),
+                            )
+                            .await;
+                            return;
+                        }
+                    }
+                    for chat in stop.chats {
+                        chat.stop_for_window_close().await;
+                    }
+                    // Workspace removal otherwise ends even the chats the user kept.
+                    for surface in &surfaces {
+                        if let Some(chat) = self.pane_registry.borrow().chats.get(surface) {
+                            chat.choose_on_close(Some(false));
+                        }
+                    }
                     self.close_hosted_shells(&surfaces);
                 }
                 for id in workspaces {

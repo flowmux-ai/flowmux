@@ -2503,7 +2503,7 @@ impl WindowController {
             }
         }
         // Asked first and acted on last, so a close cancelled further down stops nothing.
-        let Some(agents_to_stop) = self.confirm_close_with_agents().await else {
+        let Some(agents_to_stop) = self.confirm_close_with_agents(&self.window).await else {
             self.window_close.prompting.set(false);
             return;
         };

@@ -220,14 +220,16 @@ impl WindowController {
     }
 
     /// Running native chat tabs in workspaces owned by this window.
-    fn running_chats_for_close(&self) -> Vec<crate::ui::chat_pane::ChatPane> {
-        let detached = self.detached_workspaces.borrow();
+    fn running_chats_for_close(
+        &self,
+        window: &adw::ApplicationWindow,
+    ) -> Vec<crate::ui::chat_pane::ChatPane> {
         let workspaces: Vec<_> = self
             .surfaces
             .borrow()
             .keys()
             .copied()
-            .filter(|id| !detached.contains_key(id))
+            .filter(|id| self.workspace_window(*id) == *window)
             .collect();
         let registry = self.pane_registry.borrow();
         workspaces
@@ -241,7 +243,10 @@ impl WindowController {
 
     /// Capture the attachments and running chats covered by the question. A later close step may
     /// be cancelled, or an agent may move to another window before its stop reaches the Host.
-    pub(super) async fn confirm_close_with_agents(&self) -> Option<CloseAgentTargets> {
+    pub(super) async fn confirm_close_with_agents(
+        &self,
+        window: &adw::ApplicationWindow,
+    ) -> Option<CloseAgentTargets> {
         let mut agents = Vec::new();
         for agent in self
             .host_executions_for_close()
@@ -252,12 +257,12 @@ impl WindowController {
             if self
                 .verified_agent_location(&agent)
                 .await
-                .is_some_and(|location| self.workspace_window(location.workspace) == self.window)
+                .is_some_and(|location| self.workspace_window(location.workspace) == *window)
             {
                 agents.push(agent.attachment.expect("verified attachment").key);
             }
         }
-        let chats = self.running_chats_for_close();
+        let chats = self.running_chats_for_close(window);
         let total = agents.len() + chats.len();
         if total == 0 {
             return Some(CloseAgentTargets::default());
@@ -271,10 +276,9 @@ impl WindowController {
             return Some(CloseAgentTargets::default());
         }
         let dialog = close_with_agents_dialog(total);
-        let _native_view_suspend = crate::ui::browser_pane::suspend_native_browser_views_for_window(
-            self.window.upcast_ref(),
-        );
-        match dialog.choose_future(&self.window).await.as_str() {
+        let _native_view_suspend =
+            crate::ui::browser_pane::suspend_native_browser_views_for_window(window.upcast_ref());
+        match dialog.choose_future(window).await.as_str() {
             "keep" => Some(CloseAgentTargets::default()),
             "stop" => Some(CloseAgentTargets { agents, chats }),
             _ => None,
@@ -1034,7 +1038,10 @@ mod tests {
             .add_chat_surface(pane, "Antigravity".into(), std::env::temp_dir(), None)
             .await
             .unwrap();
-        let none = controller.confirm_close_with_agents().await.unwrap();
+        let none = controller
+            .confirm_close_with_agents(&controller.window)
+            .await
+            .unwrap();
         assert!(none.is_empty());
 
         let chat = controller
@@ -1074,7 +1081,9 @@ mod tests {
                     dialog.close();
                     let _ = dialog_tx.send(dialog);
                 });
-                let result = controller.confirm_close_with_agents().await;
+                let result = controller
+                    .confirm_close_with_agents(&controller.window)
+                    .await;
                 *previous.borrow_mut() = Some(dialog_rx.await.unwrap());
                 result
             }

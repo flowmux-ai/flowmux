@@ -1434,6 +1434,48 @@ pub(super) mod tests {
     }
 
     #[gtk::test]
+    async fn detached_chat_window_keeps_the_running_chat_on_request() {
+        let root = tempfile::tempdir().unwrap();
+        let (c, _, pane) = setup("com.flowmux.App.UiTest.DetachedChat", root.path()).await;
+        let chat = c
+            .add_chat_surface(pane, "Antigravity".into(), root.path().into(), None)
+            .await
+            .unwrap();
+        let sent = chat.connect_for_test();
+        let surface = c.pane_registry.borrow().active_surface(pane).unwrap();
+        c.tear_off_surface(pane, surface).await;
+        let window = c
+            .detached_workspaces
+            .borrow()
+            .values()
+            .next()
+            .unwrap()
+            .window
+            .clone();
+        window.close();
+        wait_for("detached window agent dialog", || {
+            window.visible_dialog().is_some()
+        })
+        .await;
+        let dialog = window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .unwrap();
+        assert_eq!(
+            dialog.heading().as_deref(),
+            Some("1 agent is still running")
+        );
+        dialog.emit_by_name::<()>("response", &[&"keep"]);
+        dialog.close();
+        wait_for("detached chat released", || {
+            c.detached_workspaces.borrow().is_empty()
+        })
+        .await;
+        assert!(sent.is_closed() && sent.is_empty());
+        c.window.destroy();
+    }
+
+    #[gtk::test]
     async fn detached_window_moves_live_tabs_splits_and_creates_workspaces() {
         use vte::prelude::*;
         let _direct_pty = crate::ui::ghostty_pane::bypass_pty_tee_for_test();
