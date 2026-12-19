@@ -1633,18 +1633,89 @@ select {
   font-size: 13px;
   background: color-mix(in srgb, var(--accent, #ec8657) 12%, transparent);
 }
-.welcome {
+dialog.welcome[open] {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: min(880px, 90vw);
-  padding: 0 24px 16px;
+  width: 880px;
+  height: 650px;
+  text-align: center;
+}
+.welcome h2 {
+  margin: 14px 0;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+.welcome-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 24px 20px;
 }
 .welcome img {
-  max-width: 100%;
-  max-height: 55vh;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
   object-fit: contain;
 }
+.welcome h3,
+.welcome p {
+  margin: 0;
+  padding: 0;
+}
+.welcome h3 {
+  font-size: 1.6rem;
+  line-height: 1.25;
+}
+.welcome p {
+  font-size: 1.08rem;
+}
 .welcome .welcome-keys {
+  font-size: 1rem;
   opacity: 0.75;
+}
+.welcome .row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  justify-items: start;
+}
+.welcome [data-default] {
+  justify-self: end;
+  background: var(--selected);
+  font-weight: 600;
+}
+.welcome [data-default]:hover {
+  background: var(--hover);
+}
+@media (max-height: 520px), (max-width: 620px) {
+  .welcome h2 {
+    margin: 6px 0;
+    font-size: 1rem;
+  }
+  .welcome-content {
+    gap: 5px;
+    padding: 0 12px 8px;
+  }
+  .welcome h3 {
+    font-size: 1.3rem;
+  }
+  .welcome p {
+    font-size: 1rem;
+  }
+}
+/* At minimum window size and 200% zoom the dialog still has its accessible
+   name. Keep the page heading, description, shortcuts and controls visible. */
+@media (max-height: 240px) {
+  .welcome h2 {
+    display: none;
+  }
+  .welcome-content {
+    padding: 4px 8px;
+    gap: 3px;
+    line-height: 1.25;
+  }
+  .welcome button {
+    padding-block: 4px;
+  }
 }

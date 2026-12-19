@@ -4,7 +4,8 @@
 const fs = require('node:fs'),
   path = require('node:path'),
   zlib = require('node:zlib')
-module.exports = async ({ js, wait, count, post, state }) => {
+const assert = require('node:assert/strict')
+module.exports = async ({ win, js, wait, count, post, state, capture }) => {
   const profile = process.env.FLOWMUX_DESKTOP_PROFILE
   const service = (q) => js('window.flowmux.service(' + JSON.stringify(q) + ')')
   const button = (label) =>
@@ -16,17 +17,49 @@ module.exports = async ({ js, wait, count, post, state }) => {
     })()`)
   await count('.terminal .xterm', 1)
 
-  post({ welcome: true })
-  await wait("document.querySelector('.welcome h3')?.innerText === 'Agent completion'")
-  await wait("document.querySelector('.welcome img')?.naturalWidth > 0")
-  for (let page = 2; page <= 6; page++) {
-    await button('Next')
-    await wait(`document.querySelector('.welcome [aria-live]')?.innerText === '${page} / 6'`)
+  const size = win.getContentSize()
+  const zoom = win.webContents.getZoomFactor()
+  const views = [
+    [...size, zoom],
+    [1024, 640, 1.25],
+    [600, 350, 1],
+    [900, 600, 2],
+    [600, 350, 2],
+  ]
+  for (const [width, height, factor] of views) {
+    win.setContentSize(width, height)
+    win.webContents.setZoomFactor(factor)
+    post({ welcome: true })
+    await wait("document.querySelector('.welcome h3')?.innerText === 'Agent completion'")
+    for (let page = 1; page <= 6; page++) {
+      if (page > 1) await button('Next')
+      await wait(`document.querySelector('.welcome [aria-live]')?.innerText === '${page} / 6'`)
+      await js(
+        "document.querySelector('.welcome img').decode().then(() => document.fonts.ready).then(() => true)",
+      )
+      const layout = await js(`(() => {
+        const d = document.querySelector('dialog.welcome')
+        const font = s => parseFloat(getComputedStyle(d.querySelector(s)).fontSize)
+        return {
+          viewport: [innerWidth, innerHeight],
+          overflow: [d.scrollWidth - d.clientWidth, d.scrollHeight - d.clientHeight],
+          image: d.querySelector('img').height,
+          title: font('h3'),
+          body: font('p'),
+        }
+      })()`)
+      if (page === 2) await capture('welcome-' + width + '-' + factor)
+      const info = 'Welcome page ' + page + ' ' + JSON.stringify(layout)
+      assert.deepEqual(layout.overflow, [0, 0], info)
+      assert.ok(layout.image > 0 && layout.title > layout.body && layout.body >= 13, info)
+    }
+    await wait("document.querySelector('.welcome h3').innerText === 'Workspace overview'")
+    await button('Get started')
+    await count('.welcome', 0)
   }
-  await wait("document.querySelector('.welcome h3').innerText === 'Workspace overview'")
-  await button('Get started')
-  await count('.welcome', 0)
-  console.log('Welcome tour showed six pages with screenshots and closed')
+  win.webContents.setZoomFactor(zoom)
+  win.setContentSize(...size)
+  console.log('All six welcome pages fit the dialog at five sizes and zoom levels')
 
   const id = Object.keys(state().pids)[0]
   await service({ op: 'options', options: { agent_notification_target: 'workspace' } })

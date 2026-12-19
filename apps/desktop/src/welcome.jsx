@@ -49,7 +49,7 @@ export function Welcome({ labels, close }) {
     .map((id) => names[id] + ' (' + labels[id] + ')')
     .join(' · ')
   return (
-    <div className="welcome">
+    <div className="welcome-content">
       <img src={'dist/welcome/' + image + '.png'} alt={title} />
       <h3>{title}</h3>
       <p>{description}</p>
