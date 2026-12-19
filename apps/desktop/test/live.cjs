@@ -385,7 +385,7 @@ module.exports = async (win, paths, post, state, connection) => {
   if (process.env.FLOWMUX_TEST_HANDOFF === 'review')
     return require('./team-ui.cjs')({ js, wait, click, count })
   if (process.env.FLOWMUX_TEST_WORK && process.env.FLOWMUX_TEST_REOPEN)
-    return require('./work-ui.cjs')({ js, wait, click, count, capture })
+    return require('./work-ui.cjs')({ js, wait, click, count, capture, connection })
   const restoredSplit =
     process.env.FLOWMUX_TEST_NATIVE &&
     ['restore', 'disabled'].includes(process.env.FLOWMUX_TEST_HANDOFF)

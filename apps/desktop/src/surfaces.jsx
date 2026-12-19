@@ -549,6 +549,56 @@ export async function openChat(options) {
   if (!liveIds.has(id)) throw Error('The chat tab could not be opened.')
   return id
 }
+// Background tabs may never mount a Chat view. Share its pending read with CLI callers.
+function loadTranscript(id, c) {
+  if (!c.loading || !c.sessionId) return
+  if (c.loadingStarted) return c.loadingStarted
+  const { sessionId } = c
+  c.loadingStarted = service({ op: 'transcript', id, sessionId })
+    .then((rows) => {
+      if (chats.get(id) !== c || c.sessionId !== sessionId) return
+      if (!c.messages.length && Array.isArray(rows)) {
+        c.messages = rows
+        for (const row of rows) if (row.stats) account(c, row.stats)
+        if (c.elapsed != null) c.status = 'done'
+        const last = rows.at(-1)
+        if (last?.outcome && last.outcomeSeconds != null) {
+          c.elapsed = last.outcomeSeconds
+          c.status =
+            last.outcome === 'Stopped'
+              ? 'idle'
+              : last.outcome === 'Interrupted'
+                ? 'interrupted'
+                : 'blocked'
+        }
+        if (rows.some((row) => row.checkpoint)) {
+          service({ op: 'transcriptWork', id, sessionId })
+            .then((restored) => {
+              if (
+                !restored?.length ||
+                chats.get(id) !== c ||
+                c.sessionId !== sessionId ||
+                c.messages !== rows
+              )
+                return
+              mergeWork(c, restored)
+              viewEvent({ chat: id })
+            })
+            .catch(() => {})
+        }
+      }
+    })
+    .catch((e) => {
+      c.activity = e.message
+    })
+    .finally(() => {
+      if (chats.get(id) === c) {
+        c.loading = false
+        viewEvent({ chat: id })
+      }
+    })
+  return c.loadingStarted
+}
 export async function controlChat(q, layout) {
   const spaces = layout()?.spaces || []
   const tabs = spaces.flatMap((w) =>
@@ -587,20 +637,30 @@ export async function controlChat(q, layout) {
     if (pane && found.p.id !== pane) throw Error('chat tab ' + id + ' is not in pane ' + pane)
     return found
   }
+  const restoredTarget = async () => {
+    const found = target()
+    const { id } = found.t
+    const c = chats.get(id)
+    if (c?.loading) {
+      await loadTranscript(id, c)
+      if (chats.get(id) !== c || !liveIds.has(id)) throw Error('Chat closed')
+    }
+    return found
+  }
   switch (q.op) {
     case 'list':
       return tabs.filter(({ w }) => !q.workspace || w.id === q.workspace).map(entry)
     case 'status': {
-      const found = target()
+      const found = await restoredTarget()
       return { ...entry(found), last_turn: chatTurns(chats.get(found.t.id), 1).pop() ?? null }
     }
     case 'read': {
-      const found = target()
+      const found = await restoredTarget()
       const c = chats.get(found.t.id)
       return { surface: found.t.id, state: chatControlState(c), turns: chatTurns(c, q.turns) }
     }
     case 'send': {
-      const { t } = target()
+      const { t } = await restoredTarget()
       const c = conversation(t.id)
       c.agent = t.kind.agent
       const text = typeof q.text === 'string' ? q.text : ''
@@ -874,51 +934,7 @@ export function Chat({ tab, pane, ui }) {
   const busy = c.status === 'working'
   const warning = c.queue.find((entry) => entry.warning)?.warning || accessNotice(c)
   useEffect(() => {
-    if (!c.loading || !c.sessionId || c.loadingStarted) return
-    c.loadingStarted = true
-    service({ op: 'transcript', id, sessionId: c.sessionId })
-      .then((rows) => {
-        if (!c.messages.length && Array.isArray(rows)) {
-          c.messages = rows
-          for (const row of rows) if (row.stats) account(c, row.stats)
-          if (c.elapsed != null) c.status = 'done'
-          const last = rows.at(-1)
-          if (last?.outcome && last.outcomeSeconds != null) {
-            c.elapsed = last.outcomeSeconds
-            c.status =
-              last.outcome === 'Stopped'
-                ? 'idle'
-                : last.outcome === 'Interrupted'
-                  ? 'interrupted'
-                  : 'blocked'
-          }
-          if (rows.some((row) => row.checkpoint)) {
-            const { sessionId } = c
-            service({ op: 'transcriptWork', id, sessionId })
-              .then((restored) => {
-                if (
-                  !restored?.length ||
-                  chats.get(id) !== c ||
-                  c.sessionId !== sessionId ||
-                  c.messages !== rows
-                )
-                  return
-                mergeWork(c, restored)
-                viewEvent({ chat: id })
-              })
-              .catch(() => {})
-          }
-        }
-      })
-      .catch((e) => {
-        c.activity = e.message
-      })
-      .finally(() => {
-        if (chats.get(id) === c) {
-          c.loading = false
-          viewEvent({ chat: id })
-        }
-      })
+    loadTranscript(id, c)
   }, [id, c, c.sessionId, c.loading])
   const input = useRef(),
     scroll = useRef(),

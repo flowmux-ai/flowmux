@@ -2,13 +2,33 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-module.exports = async ({ js, wait, click, count, capture }) => {
+module.exports = async ({ js, wait, click, count, capture, connection }) => {
   const transcript = "document.querySelector('.transcript')"
   const work = "document.querySelector('.chat-work')"
   const root = process.env.FLOWMUX_DESKTOP_PROFILE
   const saved = () => fs.readFileSync(path.join(root, 'chat-history.json'), 'utf8')
   if (process.env.FLOWMUX_TEST_REOPEN) {
     await count('.tab [role=tab]', 3)
+    const cli = process.env.FLOWMUX_TEST_CLI
+    if (cli && process.platform !== 'win32') {
+      const exec = require('node:util').promisify(require('node:child_process').execFile)
+      const env = {
+        ...process.env,
+        FLOWMUX_SOCKET_PATH: path.join(path.dirname(connection.control), 'origin'),
+      }
+      const read = async (op) => {
+        const { stdout } = await exec(cli, ['--json', 'chat', op, '--surface', id], { env })
+        return JSON.parse(stdout)
+      }
+      const id = await js("document.querySelectorAll('.tab')[1].dataset.surface")
+      const active = await js("document.querySelector('.tab.is-active').dataset.surface")
+      assert.notEqual(active, id)
+      const [status, history] = await Promise.all([read('status'), read('read')])
+      assert.equal(status.state, 'ready')
+      assert.ok(history.turns.length)
+      assert.equal(await js("document.querySelector('.tab.is-active').dataset.surface"), active)
+      console.log('Read a restored background chat without activating it')
+    }
     await js("document.querySelectorAll('.tab [role=tab]')[2].click()")
     await wait(transcript + "?.innerText.includes('한글 응답')")
     await wait(work + "?.innerText.includes('Tool · Grep')")
