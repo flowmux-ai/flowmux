@@ -143,6 +143,8 @@ module.exports = async ({ js, wait, click, count, connection, state, capture }) 
   await capture('team-splits')
   await send({ op: 'surface', pane, kind: 'chat', value: 'codex' })
   await wait('!!' + input)
+  assert.equal(await js('getComputedStyle(' + input + ').fontSize'), '16px')
+  assert.equal(await js("getComputedStyle(document.querySelector('.transcript')).fontSize"), '16px')
   const address = '@' + agent + '-' + terminal.slice(0, 8)
   const assign = async (body) => {
     await draft(address + ' ' + body)

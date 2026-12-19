@@ -505,6 +505,10 @@ dialog.bookmarks > button {
   color: var(--dim);
   border-color: var(--chat-rule);
 }
+.conversation .transcript,
+.conversation .compose textarea {
+  font-size: var(--chat-size);
+}
 .location span,
 .chat-activity,
 .queued span,

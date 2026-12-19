@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { composing } from '../accelerators.cjs'
 import { roleSettings } from './orchestrator'
-import { defaultPoints } from '../display.cjs'
+import { terminalPixels } from '../display.cjs'
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 // The light player has no expression support, so it needs no eval under the CSP.
 import lottie from 'lottie-web/build/player/lottie_light'
@@ -1739,7 +1739,7 @@ export function Chat({ tab, pane, ui }) {
       onClick={openLink}
       onKeyDown={openLink}
       style={{
-        fontSize: size + '%',
+        '--chat-size': (terminalPixels(ui.options.font_size, ui.options.zoom_percent) * size) / 100 + 'px',
         lineHeight: (ui.options.chat_line_height_percent || 150) / 100,
         background: validColor(background) ? background : undefined,
       }}
@@ -3159,7 +3159,8 @@ function appearance(child, opt, id) {
       selectionForeground: colors.selectionForeground || colors.foreground,
       minimapEnabled: opt.editor_minimap_enabled !== false,
       fontFamily: opt.font_family || 'monospace',
-      fontSize: opt.font_size || defaultPoints,
+      // Monaco accepts CSS pixels up to 96. Chromium applies page zoom once.
+      fontSize: Math.min(96, terminalPixels(opt.font_size, opt.zoom_percent)),
     },
   })
 }
