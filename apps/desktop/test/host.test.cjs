@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { connect, decode } = require('../transport.cjs')
+const { setTimeout: delay } = require('node:timers/promises')
+test('frame decoder reassembles split and combined binary frames', () => {
+  const events = [],
+    read = decode((e) => events.push(e))
+  const bytes = Buffer.from([0, 10, 27, 0xf0, 0x80])
+  const data = Buffer.concat([Buffer.from('D' + '1'.repeat(36)), bytes])
+  const frame = Buffer.alloc(4)
+  frame.writeUInt32LE(data.length)
+  const stream = Buffer.concat([frame, data, frame, data])
+  for (let i = 0; i < stream.length; i += 3) read(stream.subarray(i, i + 3))
+  assert.equal(events.length, 2)
+  assert.deepEqual(Buffer.from(events[1].bytes), bytes)
+  assert.equal(events[1].replay, false)
+  data[0] = 'R'.charCodeAt(0)
+  read(Buffer.concat([frame, data, stream]))
+  assert.deepEqual(
+    events.slice(2).map((e) => e.replay),
+    [true, false, false],
+  )
+  assert.throws(() => read(Buffer.alloc(4)), /Invalid host frame/)
+})
+test(
+  'PTY identity, real echo, resizing, workspace moves, exit and teardown',
+  { timeout: 45000 },
+  async (t) => {
+    let state,
+      fail,
+      closed = false
+    const log = new Map(),
+      pids = []
+    const host = connect(
+      process.cwd(),
+      (event) => {
+        if (event.bytes) {
+          log.set(event.id, (log.get(event.id) || '') + Buffer.from(event.bytes).toString())
+          host.send({ op: 'ack', id: event.id })
+        } else if (event.error) fail = event.error
+        else if (event.spaces) state = event
+      },
+      (code) => {
+        closed = true
+        if (code) fail = 'exit ' + code
+      },
+      { ...process.env, TERM: 'dumb', NO_COLOR: '1', COLORTERM: '' },
+    )
+    t.after(() => host.close())
+    async function until(check) {
+      for (let i = 0; i < 500; i++) {
+        if (fail) throw Error(fail)
+        if (check()) return
+        await delay(20)
+      }
+      throw Error('Timeout waiting for ' + check)
+    }
+    await until(() => state)
+    const first = state.spaces[0],
+      pane = first.focus,
+      id = first.root.content.active
+    pids.push(state.pids[id])
+    if (process.platform === 'win32') {
+      await until(() => log.get(id)?.includes(']9;9;'))
+      host.send({
+        op: 'input',
+        id,
+        data: "Write-Output ('FlowShell-'+(Get-Process -Id $PID).ProcessName+'!')\r",
+      })
+      const shell = require('../shell.cjs').windowsShell(process.env, process.cwd())
+      const name = require('node:path').parse(shell).name.toLowerCase()
+      await until(() => log.get(id)?.toLowerCase().includes('flowshell-' + name + '!'))
+      host.send({
+        op: 'input',
+        id,
+        data: "Write-Output ('TERM-'+$env:TERM+'|'+$env:COLORTERM+'|'+$env:NO_COLOR+'!'); Write-Host -ForegroundColor Green ('Flow'+'Green')\r",
+      })
+      await until(() => log.get(id)?.includes('FlowGreen'))
+      assert.match(log.get(id), /TERM-xterm-256color\|truecolor\|!/)
+      // ConPTY can set the next line's color before emitting the preceding CRLF.
+      assert.match(log.get(id), /\x1b\[(?:38;5;10|92)m(?:\r\n)?FlowGreen/)
+    }
+    host.send({ op: 'resize', id, cols: 97, rows: 25 })
+    const echo =
+      process.platform === 'win32'
+        ? "Write-Output ('flow'+'muxOK')\r"
+        : "printf 'flow%s\\n' muxOK\r"
+    host.send({ op: 'input', id, data: echo })
+    await until(() => log.get(id)?.includes('flowmuxOK'))
+    host.send({ op: 'new', pane })
+    await until(() => state.spaces[0].root.content.surfaces.length === 2)
+    const second = state.spaces[0].root.content.active
+    pids.push(state.pids[second])
+    host.send({ op: 'rename', id: second, title: '한글 이름' })
+    host.send({ op: 'split', pane, direction: 'vertical' })
+    await until(() => state.spaces[0].root.kind === 'split')
+    const root = state.spaces[0].root
+    assert.equal(root.first.content.surfaces[1].title, '한글 이름')
+    const sibling = root.second.content.active
+    pids.push(state.pids[sibling])
+    host.send({ op: 'move', id: sibling, pane, index: 0 })
+    await until(() => state.spaces[0].root.kind === 'leaf')
+    assert.equal(state.spaces[0].root.content.surfaces[0].id, sibling)
+    host.send({ op: 'background', id: second })
+    await until(() => state.spaces.some((s) => s.background === pane))
+    assert.equal(state.pids[second], pids[1])
+    log.set(second, '')
+    host.send({ op: 'input', id: second, data: echo })
+    await until(() => log.get(second)?.includes('flowmuxOK'))
+    host.send({ op: 'activate', id: second })
+    await until(() => state.spaces.length === 1 && state.spaces[0].root.content.active === second)
+    assert.equal(state.pids[second], pids[1])
+    const pidsBeforeSplit = { ...state.pids }
+    host.send({ op: 'splitTab', id: second, pane, direction: 'horizontal' })
+    await until(() => state.spaces[0].root.kind === 'split')
+    assert.deepEqual(state.pids, pidsBeforeSplit)
+    assert.equal(state.spaces[0].root.second.content.active, second)
+    host.send({ op: 'move', id: second, pane, index: 1 })
+    await until(() => state.spaces[0].root.kind === 'leaf')
+    assert.deepEqual(state.pids, pidsBeforeSplit)
+    const workspace = require('node:crypto').randomUUID()
+    host.send({ op: 'extract', id, workspace })
+    await until(() => state.current === workspace)
+    assert.deepEqual(state.pids, pidsBeforeSplit)
+    assert.equal(state.spaces[1].root.content.active, id)
+    log.set(id, '')
+    host.send({ op: 'input', id, data: echo })
+    await until(() => log.get(id)?.includes('flowmuxOK'))
+    host.send({ op: 'move', id, pane, index: 0 })
+    await until(() => state.spaces.length === 1)
+    assert.deepEqual(state.pids, pidsBeforeSplit)
+    const windows = process.platform === 'win32'
+    host.send({
+      op: 'shell',
+      path: windows
+        ? require('node:path').join(process.env.SystemRoot, 'System32', 'cmd.exe')
+        : '/bin/sh',
+    })
+    host.send({ op: 'workspace' })
+    await until(() => state.spaces.length === 2)
+    const target = state.spaces[1]
+    const custom = target.root.content.active
+    pids.push(state.pids[custom])
+    host.send({
+      op: 'input',
+      id: custom,
+      data: windows ? 'echo Shell-%ComSpec%\r' : 'echo Shell-$0\r',
+    })
+    await until(() =>
+      windows
+        ? /Shell-.*cmd\.exe/i.test(log.get(custom))
+        : log.get(custom)?.includes('Shell-/bin/sh'),
+    )
+    host.send({ op: 'shell', path: null })
+    log.set(id, '')
+    host.send({ op: 'input', id, data: echo })
+    await until(() => log.get(id)?.includes('flowmuxOK'))
+    host.send({ op: 'move', id, pane: target.focus, index: 1 })
+    await until(() => state.spaces[1].root.content.active === id)
+    assert.equal(state.pids[id], pids[0])
+    host.send({ op: 'input', id, data: 'exit\r' })
+    await until(() => !state.pids[id])
+    host.send({ op: 'closeWorkspace', workspace: target.id })
+    await until(() => state.spaces.length === 1)
+    assert.equal(state.current, first.id)
+    host.close()
+    await until(() => closed)
+    await until(() =>
+      pids.every((pid) => {
+        try {
+          process.kill(pid, 0)
+          return false
+        } catch {
+          return true
+        }
+      }),
+    )
+  },
+)

@@ -1,0 +1,342 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Desktop
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Run regression, two-hour recovery, measurements, candidate packages, or all extended checks
+        type: choice
+        options: [regression, recovery, measurements, package, extended]
+        default: regression
+  push:
+    branches: [main, feat/shared-desktop-parity]
+    paths: &desktop
+      - '.github/workflows/desktop.yml'
+      - 'apps/desktop/**'
+      - 'shared/**'
+      - 'packaging/desktop/**'
+      - 'resources/icons/**'
+      - 'crates/**'
+      - 'editor/flowmux-editor-web/**'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+  pull_request:
+    paths: *desktop
+
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}-${{ inputs.suite || 'regression' }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    if: inputs.suite != 'package'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2025, macos-15]
+        probe: ${{ fromJSON(inputs.suite == 'extended' && '["team","reconnect","memory"]' || inputs.suite == 'recovery' && '["team","reconnect"]' || inputs.suite == 'measurements' && '["memory"]' || '["regression"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ (matrix.probe == 'team' || matrix.probe == 'reconnect') && 160 || 30 }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/flowmux-desktop-host/Cargo.toml') }}
+      - name: Build host and CLI on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
+          rustup target add wasm32-wasip1
+          bash apps/desktop/office-engine/build.sh
+          cargo build --locked -p flowmux-desktop-host -p flowmux-cli
+          echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
+          echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
+      - name: Build native macOS host and CLI
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add wasm32-wasip1
+          bash apps/desktop/office-engine/build.sh
+          cargo build --locked -p flowmux-desktop-host -p flowmux-cli
+          echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
+          echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+          echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
+      - name: Build host and stage Windows CLI
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked -p flowmux-desktop-host
+          New-Item -ItemType Directory -Force apps/desktop/bin/cli
+          Copy-Item target/debug/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmux.exe
+          Copy-Item target/debug/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmuxctl.exe
+      - run: cargo test --locked -p flowmux-desktop-host -p flowmux-session-history
+        if: matrix.probe == 'regression'
+      - name: Check the installers and the bare flowmux launcher
+        if: matrix.probe == 'regression' && runner.os != 'Windows'
+        run: |
+          python3 scripts/test-install.py
+          cargo test --locked -p flowmux-cli --bin flowmuxctl -- app::
+      - run: cargo build --locked -p flowmux-desktop-host --example hook_fixture
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm ${{ matrix.probe == 'regression' && 'test' || 'run build' }}
+        working-directory: apps/desktop
+      - name: Exercise Windows PowerShell 5.1 and PowerShell 7 terminal input and search
+        if: runner.os == 'Windows' && matrix.probe == 'regression'
+        working-directory: apps/desktop
+        shell: pwsh
+        run: |
+          $env:FLOWMUX_DESKTOP_SHELL = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+          $env:FLOWMUX_TEST_UTF8 = 'extended'
+          node test/run-ui.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:FLOWMUX_DESKTOP_SHELL = (Get-Command pwsh.exe).Source
+          node test/run-ui.cjs
+      - name: Measure process memory with twelve shells, thirty moves and a mixed workspace
+        if: matrix.probe == 'memory'
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" = Windows ]]; then
+            export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
+            pwsh -File test/memory.ps1 -Soak
+            pwsh -File test/memory.ps1 -Mixed
+            pwsh -File test/memory.ps1 -Soak -DisableGpu
+            pwsh -File test/memory.ps1 -Mixed -DisableGpu
+          else
+            run=()
+            if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
+            "${run[@]}" python3 test/memory.py
+            "${run[@]}" python3 test/memory.py --mixed
+            "${run[@]}" python3 test/memory.py --disable-gpu
+            "${run[@]}" python3 test/memory.py --mixed --disable-gpu
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.probe == 'memory'
+        with:
+          name: memory-${{ matrix.os }}
+          path: ${{ runner.os == 'Windows' && format('{0}/flowmux-*/raw.csv', runner.temp) || '/tmp/fm-bench-*/raw.jsonl' }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Exercise desktop windows, chat, restart and PTY recovery
+        if: matrix.probe != 'memory'
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          FLOWMUX_DESKTOP_CWD: ${{ github.workspace }}
+        run: |
+          run=()
+          if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
+          case "${{ matrix.probe }}" in
+            team) FLOWMUX_TEST_TEAM=1 FLOWMUX_TEST_TEAM_SOAK_SECONDS=7200 "${run[@]}" node test/run-native.cjs; exit ;;
+            reconnect) FLOWMUX_TEST_RECONNECT_SOAK_SECONDS=7200 "${run[@]}" node test/reconnect.cjs; exit ;;
+          esac
+          "${run[@]}" node test/run-ui.cjs
+          # Windows runs the cwd case through PowerShell and OSC 9;9.
+          FLOWMUX_TEST_CWD=1 "${run[@]}" node test/run-ui.cjs
+          if [[ "$RUNNER_OS" = Windows ]]; then
+            FLOWMUX_TEST_MENU_REFERENCE=1 node test/run-ui.cjs
+          fi
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            FLOWMUX_TEST_SSH=1 "${run[@]}" node test/run-ui.cjs
+          fi
+          FLOWMUX_TEST_ACP=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_ACP=1 FLOWMUX_TEST_ORCHESTRATOR=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_REWIND=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_CLINE=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_CLINE=acp "${run[@]}" node test/run-ui.cjs
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_SITE_TOOLS=1 "${run[@]}" node test/run-ui.cjs
+            "${run[@]}" node_modules/.bin/electron test/browser-parity-ui.cjs
+          fi
+          FLOWMUX_TEST_LIMITS=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_SIDE=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_OFFICE=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_OFFICE=motion "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_WORK=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_RAIL=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_SESSIONS=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_UPDATES=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_BROWSER=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_DIALOG=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_RETURN=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_FULLSCREEN=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_COMPOSITE=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_UNLOAD=1 "${run[@]}" node test/run-ui.cjs
+          suffix=''
+          if [[ "$RUNNER_OS" = Windows ]]; then suffix=.exe; fi
+          "${run[@]}" node test/run-native.cjs
+          "${run[@]}" node test/run-native.cjs "../../target/debug/examples/hook_fixture$suffix" "../../target/debug/flowmux-desktop-ctl$suffix" --restore
+          FLOWMUX_TEST_TEAM=1 "${run[@]}" node test/run-native.cjs
+          FLOWMUX_TEST_FEATURES=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_PARITY=1 "${run[@]}" node test/run-ui.cjs
+          "${run[@]}" node test/webdriver-ui.cjs
+          "${run[@]}" node test/reconnect.cjs
+          # A killed Windows host must close its ConPTY job and never signal a reused PID.
+          FLOWMUX_TEST_HOST_LOSS=1 "${run[@]}" node test/reconnect.cjs
+          FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_HOST_LOSS=1 "${run[@]}" node test/reconnect.cjs
+          FLOWMUX_TEST_CUT_TAIL=1 "${run[@]}" node test/reconnect.cjs
+          FLOWMUX_TEST_CHAT_RECOVERY=1 "${run[@]}" node test/reconnect.cjs
+          "${run[@]}" node test/import-gtk.cjs
+          if [[ "$RUNNER_OS" != macOS ]]; then "${run[@]}" node test/import-large.cjs; fi
+
+  gtk-comparison:
+    if: inputs.suite == 'extended' || inputs.suite == 'measurements'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: ./.github/actions/linux-test-deps
+      - name: Build matching GTK and Electron applications
+        run: |
+          sudo apt-get install -y ibus ibus-hangul ibus-gtk4 fonts-dejavu-core fonts-noto-cjk libgtk-3-0t64 libasound2t64
+          cargo build --locked -p flowmux -p flowmux-daemon -p flowmux-cli -p flowmux-desktop-host
+          mkdir -p apps/desktop/bin
+          cp target/debug/{flowmux-desktop-host,flowmuxctl} apps/desktop/bin/
+          rustup target add wasm32-wasip1
+          bash apps/desktop/office-engine/build.sh
+          npm ci --prefix apps/desktop
+          npm run build --prefix apps/desktop
+          (cd apps/desktop && node -e "require('electron')")
+          echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
+          echo "FLOWMUX_TEST_SSH_TMPDIR=$(mktemp -d "$HOME/fms.XXXXXX")" >> "$GITHUB_ENV"
+      - name: Compare Hangul input, grids, session ownership and SSH recovery
+        shell: bash
+        run: |
+          export TMPDIR=/tmp SHELL=/bin/bash FLOWMUX_TEST_SSHD=/usr/sbin/sshd
+          electron=$PWD/apps/desktop/node_modules/electron/dist/electron
+          failed=0
+          check() {
+            echo "::group::$*"
+            aa-exec -p flowmux-webkit -- timeout 180 "$@" || { echo "::error::Failed $*"; failed=1; }
+            echo "::endgroup::"
+          }
+          check python3 scripts/test-terminal-ime-gui.py
+          check env AUDIT_DESKTOP="$electron" python3 scripts/test-terminal-ime-gui.py
+          check env AUDIT_DESKTOP="$electron" python3 scripts/test-desktop-terminal-grid.py
+          check python3 scripts/test-desktop-gtk-handoff.py
+          check python3 scripts/test-desktop-gtk-handoff.py --ui
+          check python3 scripts/test-desktop-gtk-handoff.py --hosted-shell
+          export FLOWMUX_DESKTOP_CWD=$PWD
+          cd apps/desktop
+          check node --test --test-name-pattern='OpenSSH authenticates' test/restore.test.cjs
+          check env FLOWMUX_TEST_SSH_PORTS=1 xvfb-run -a node test/run-ui.cjs
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gtk-electron-comparison
+          path: |
+            /tmp/fm-gui-*/pair-*.png
+            /tmp/fm-gui-*/desktop/*.png
+            /tmp/fm-gui-*/desktop.log
+          retention-days: 7
+
+  package:
+    if: inputs.suite == 'package' || inputs.suite == 'extended'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # Keep the manifests for locked workspace resolution, but build without GTK UI sources.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/crates/flowmux/src/
+            !/crates/flowmux-md-viewer/src/main.rs
+            !/crates/flowmux-md-viewer/src/macos*
+      - name: Rebuild the shared office engine without the GTK app
+        shell: bash
+        run: |
+          test ! -e crates/flowmux/src
+          rustup target add wasm32-wasip1
+          bash apps/desktop/office-engine/build.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Build release host and command line tools
+        shell: bash
+        run: |
+          extra=()
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
+          fi
+          if [[ "$RUNNER_OS" != Windows ]]; then extra=(-p flowmux-cli -p flowmux-daemon); fi
+          cargo build --release --locked -p flowmux-desktop-host "${extra[@]}"
+      - name: Package and test a standalone desktop outside the checkout
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          npm ci
+          npm run package
+          run=()
+          if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
+          if [[ "$RUNNER_OS" = macOS ]]; then export TMPDIR=/tmp; fi
+          "${run[@]}" node test/package.cjs
+          tar -czf ../../target/desktop-candidate.tar.gz -C ../../target/desktop .
+      - name: Install, launch and remove the Linux desktop package
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: |
+          # An ephemeral key exercises the signing path without publishing a trust root.
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent; rm -rf -- "$GNUPGHOME"' EXIT
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Flowmux test <ci@example.invalid>' ed25519 sign 0
+          key=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1=="fpr"{print $10; exit}')
+          test -n "$key"
+          FLOWMUX_DEB_SIGN_KEY="$key" npm run package:deb
+          deb=(../../target/desktop/*/flowmux-desktop_*.deb)
+          gpg --batch --export "$key" > "$GNUPGHOME/test.gpg"
+          gpgv --keyring "$GNUPGHOME/test.gpg" "$deb.asc" "$deb"
+          if gpgv --keyring "$GNUPGHOME/test.gpg" "$deb.asc" /dev/null; then exit 1; fi
+          sudo apt-get install -y "$deb"
+          xvfb-run -a node test/package.cjs --installed
+          test "$(readlink -f /usr/bin/flowmuxctl)" = /opt/flowmux/resources/app/bin/cli/flowmuxctl
+          sudo dpkg --remove flowmux
+          test ! -e /usr/bin/flowmux-desktop
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: flowmux-desktop-deb-${{ github.sha }}
+          path: target/desktop/*/flowmux-desktop_*.deb
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-candidate-${{ matrix.os }}-${{ github.sha }}
+          path: target/desktop-candidate.tar.gz
+          if-no-files-found: error
+          retention-days: 7

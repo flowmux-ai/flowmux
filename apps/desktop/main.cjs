@@ -1,0 +1,1467 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  dialog,
+  ipcMain,
+  clipboard,
+  shell,
+  screen,
+  Notification,
+} = require('electron')
+const path = require('node:path')
+const { protocol, net } = require('electron')
+const args = process.argv.slice(process.defaultApp ? 2 : 1)
+// An opt-in automation process with its own windows and profile, as on GTK.
+if (process.env.FLOWMUX_WEBDRIVER_SERVER) {
+  require('./webdriver.cjs').run(process.env.FLOWMUX_WEBDRIVER_SERVER)
+  return
+}
+if (['--check-gtk-import', '--import-gtk', '--export-gtk'].includes(args[0])) {
+  // Use a disposable Chromium profile. Never forward an import to a running window.
+  const fs = require('node:fs')
+  const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-check-'))
+  app.setPath('userData', temp)
+  app.whenReady().then(() => {
+    let code = 1
+    try {
+      code = require('./tools/desktop-import.cjs').run(args, dialog)
+    } catch (error) {
+      console.error(error.message)
+      if (args[0] === '--import-gtk') dialog.showErrorBox('GTK import failed', error.message)
+    }
+    try {
+      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 })
+    } catch (error) {
+      console.warn('Could not remove temporary Chromium profile', error.message)
+    }
+    app.exit(code)
+  })
+  return
+}
+const { pathToFileURL } = require('node:url')
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'flowmux-doc', privileges: { standard: true, secure: true } },
+])
+const { project, imageData, git } = require('./project.cjs')
+const { pruneFileJobs } = require('./file-operations.cjs')
+const { profileHost } = require('./daemon.cjs')
+const { savedBrowserUrl, read, save } = require('./profile.cjs')
+const { planLimits, coreLimits } = require('./plan-limits.cjs')
+const contextMenu = require('./context-menu.cjs')
+const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
+// Prefer smaller V8 heaps for the long-lived UI and its Chromium views.
+// Preserve explicit switches used by developers and profiling tools.
+if (!app.commandLine.hasSwitch('js-flags'))
+  app.commandLine.appendSwitch('js-flags', '--optimize-for-size')
+const bench = !app.isPackaged && process.argv.includes('--memory-test')
+const test = (!app.isPackaged && process.argv.includes('--integration-test')) || bench
+const showWindows = !test || process.env.FLOWMUX_TEST_VISIBLE === '1'
+if (test && !process.env.FLOWMUX_DESKTOP_PROFILE)
+  throw Error('Use a temporary FLOWMUX_DESKTOP_PROFILE for tests')
+if (process.env.FLOWMUX_DESKTOP_PROFILE)
+  app.setPath('userData', path.resolve(process.env.FLOWMUX_DESKTOP_PROFILE))
+else {
+  // Move the preview profile once. Keep using it while a preview instance
+  // still holds it, so the single-instance lock reaches that window.
+  const fs = require('node:fs')
+  const current = path.join(app.getPath('appData'), 'flowmux-desktop')
+  const preview = path.join(app.getPath('appData'), 'flowmux-desktop-preview')
+  const held = () => {
+    try {
+      return !!fs.lstatSync(path.join(preview, 'SingletonLock'))
+    } catch {}
+  }
+  if (!fs.existsSync(current) && fs.existsSync(preview) && !held())
+    try {
+      fs.renameSync(preview, current)
+    } catch {}
+  app.setPath('userData', fs.existsSync(current) || !fs.existsSync(preview) ? current : preview)
+}
+// One writer per profile. Launching the preview again resumes the original
+// host instead of reading the same saved layout into a second set of shells.
+let stopping
+// An interrupted integration run must not report success.
+let passed = !test
+const primary = app.requestSingleInstanceLock()
+if (!primary) {
+  passed = true
+  app.quit()
+}
+app.on('will-quit', () => {
+  if (!passed) app.exit(1)
+})
+// GTK's flowmux-md-viewer read Markdown files given on the command line or by
+// the file manager. Open them in an editor tab of the running window instead.
+function markdownFiles(argv, cwd) {
+  return argv
+    .filter((arg) => !arg.startsWith('-') && /\.(md|markdown|mdown)$/i.test(arg))
+    .flatMap((arg) => {
+      try {
+        const file = require('node:fs').realpathSync(path.resolve(cwd, arg))
+        return require('node:fs').statSync(file).isFile() ? [file] : []
+      } catch {
+        return []
+      }
+    })
+}
+const pendingFiles = markdownFiles(args, process.cwd())
+let openFiles = (files) => pendingFiles.push(...files)
+app.on('open-file', (e, file) => {
+  e.preventDefault()
+  openFiles(markdownFiles([file], '/'))
+})
+app.on('second-instance', (e, argv, cwd) => openFiles(markdownFiles(argv.slice(1), cwd)))
+const actions = new Set([
+  'background',
+  'backgroundWorkspace',
+  'surface',
+  'directory',
+  'launch',
+  'cancelTask',
+  'reconnectSsh',
+  'disconnectSsh',
+  'input',
+  'resize',
+  'ack',
+  'new',
+  'workspace',
+  'extract',
+  'chatWorkspace',
+  'activate',
+  'select',
+  'name',
+  'color',
+  'move',
+  'splitTab',
+  'titleSignal',
+  'agentScreen',
+  'forkTerminal',
+  'reorder',
+  'ratio',
+  'split',
+  'close',
+  'closeWorkspace',
+  'closePane',
+  'rename',
+])
+app.whenReady().then(async () => {
+  if (!primary) return
+  // Keep untrusted Markdown in an opaque frame with access to three static assets only.
+  const documents = new Map(
+    ['markdown.html', 'dist/markdown-view.js', 'dist/editor/markdown.js'].map((file) => [
+      'flowmux-doc://preview/' + file,
+      pathToFileURL(path.join(__dirname, file)).href,
+    ]),
+  )
+  protocol.handle('flowmux-doc', (req) => {
+    const url = documents.get(req.url)
+    return url ? net.fetch(url) : new Response(null, { status: 404 })
+  })
+  if (process.platform === 'win32') app.setAppUserModelId('com.flowmux.App')
+  // Users moving from the GTK app start with an empty profile.
+  if (!test && !process.env.FLOWMUX_DESKTOP_PROFILE)
+    await require('./tools/desktop-import.cjs').firstLaunch(app, dialog)
+  const settings = require('./profile.cjs').profile(app.getPath('userData'), test, screen)
+  const isolatedHistory = test ? app.getPath('userData') : undefined
+  // Serialize the bounded history reads when a layout reopens many chats at once.
+  let workReader = Promise.resolve()
+  const agentFile = path.join(app.getPath('userData'), 'terminal-agents.json')
+  const historyPanel = require('./session-history.cjs').historyPanels(settings, isolatedHistory)
+  const sessionFlow = require('./session-history.cjs').sessionFlow(
+    settings,
+    agentFile,
+    isolatedHistory,
+  )
+  const history = require('./ssh-history.cjs').sshHistory(
+    app.getPath('userData'),
+    test ? require('./test/ssh-history-fixture.cjs') : undefined,
+    (error) => post({ error }),
+  )
+  const fallbackShell =
+    process.platform === 'win32'
+      ? require('./shell.cjs').windowsShell(process.env, root)
+      : process.env.FLOWMUX_DESKTOP_SHELL || process.env.SHELL || '/bin/sh'
+  function shellPath(value, strict = false) {
+    const chosen = value?.default_shell?.trim?.()
+    if (!chosen) return fallbackShell
+    try {
+      const fs = require('node:fs')
+      if (
+        !path.isAbsolute(chosen) ||
+        (process.platform === 'win32' && !/^[a-z]:[\\/].+\.exe$/i.test(chosen)) ||
+        !fs.statSync(chosen).isFile()
+      )
+        throw Error()
+      fs.accessSync(chosen, fs.constants.X_OK)
+      return chosen
+    } catch {
+      if (strict) throw Error('Default shell must be an absolute path to an executable file.')
+      return fallbackShell
+    }
+  }
+  function applyZoom(target) {
+    const factor = Math.max(50, Math.min(200, Number(settings.options.zoom_percent) || 100)) / 100
+    if (target.webContents.getZoomFactor() !== factor) target.webContents.setZoomFactor(factor)
+    if (process.platform !== 'darwin')
+      target.setTitleBarOverlay({ height: Math.round(38 * factor) })
+  }
+  const options = {
+    width: 1280,
+    height: 820,
+    ...settings.bounds,
+    minWidth: 600,
+    minHeight: 350,
+    show: false,
+    title: 'Flowmux',
+    autoHideMenuBar: true,
+    backgroundColor: '#282c34',
+    titleBarStyle: 'hidden',
+    ...(process.platform === 'darwin'
+      ? { trafficLightPosition: { x: 10, y: 12 } }
+      : { titleBarOverlay: { color: '#2c2c2c', symbolColor: '#eeeef2', height: 38 } }),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      backgroundThrottling: !test,
+    },
+  }
+  const win = new BrowserWindow(options)
+  // Windows clamps initial bounds to the runner's 1024 x 720 work area.
+  if (test) win.setContentSize(1280, 820)
+  const wc = win.webContents
+  wc.on('context-menu', (_, params) => contextMenu.show(wc, params, { window: win }))
+  if (test)
+    wc.on('console-message', (detail) => {
+      if (detail.level === 'error') console.error(detail.message)
+    })
+  // Same-origin blank children share the renderer's live terminal objects.
+  // Do not permit URLs, arbitrary frame names, preloads or nested popups.
+  const children = new Map()
+  function recoverWindows() {
+    const { fitWindow } = require('./display.cjs')
+    const displays = screen.getAllDisplays()
+    if (!displays.length) return
+    for (const window of [win, ...children.values()]) {
+      if (window.isDestroyed() || window.isFullScreen() || window.isMaximized()) continue
+      const before = window.getNormalBounds()
+      const after = fitWindow(before, displays, screen.getPrimaryDisplay())
+      if (after && Object.keys(after).some((key) => before[key] !== after[key]))
+        window.setBounds(after)
+    }
+  }
+  // Hidden test and measurement windows have a fixed viewport, even on smaller displays.
+  if (showWindows) {
+    screen.on('display-removed', recoverWindows)
+    screen.on('display-metrics-changed', recoverWindows)
+    win.once('closed', () => {
+      screen.off('display-removed', recoverWindows)
+      screen.off('display-metrics-changed', recoverWindows)
+    })
+  }
+  let sleeping = false
+  function resume() {
+    if (win.isDestroyed()) return
+    if (sleeping) {
+      sleeping = false
+      post({ suspended: false })
+      for (const child of children.values()) if (!child.isDestroyed() && !test) child.showInactive()
+    }
+    if (!test) {
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+    }
+  }
+  app.on('second-instance', resume)
+  app.on('activate', resume)
+  app.on('before-quit', () => {
+    if (sleeping) resume()
+  })
+  const prefix = 'flowmux-workspace-'
+  wc.setWindowOpenHandler(({ url, frameName }) => {
+    const key = frameName.slice(prefix.length)
+    if (
+      url !== 'about:blank' ||
+      !frameName.startsWith(prefix) ||
+      !/^[0-9a-f-]{36}$/.test(key) ||
+      children.has(key)
+    )
+      return { action: 'deny' }
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        ...options,
+        x: undefined,
+        y: undefined,
+        height: 800,
+        show: false,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          backgroundThrottling: !test,
+        },
+      },
+    }
+  })
+  wc.on('did-create-window', (child, { frameName }) => {
+    const key = frameName.slice(prefix.length)
+    children.set(key, child)
+    applyZoom(child)
+    // The primary JS context owns the PTY parsers even while minimized.
+    if (showWindows) wc.setBackgroundThrottling(false)
+    if (test)
+      child.webContents.on('console-message', (detail) => {
+        if (detail.level === 'error') console.error(detail.message)
+      })
+    if (process.platform !== 'darwin') child.removeMenu()
+    child.webContents.on('context-menu', (_, params) =>
+      contextMenu.show(child.webContents, params, { window: child }),
+    )
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    child.webContents.on('will-navigate', (e) => e.preventDefault())
+    child.on('close', (e) => {
+      if (quitting || win.isDestroyed()) return
+      e.preventDefault()
+      post({ closeWindow: key })
+    })
+    child.on('closed', () => {
+      const unexpected = children.delete(key)
+      if (quitting || win.isDestroyed()) return
+      if (showWindows && !test && !children.size) wc.setBackgroundThrottling(true)
+      if (unexpected) post({ lostWindow: key })
+    })
+  })
+  win.on('closed', () => {
+    for (const child of children.values()) if (!child.isDestroyed()) child.destroy()
+    children.clear()
+  })
+  wc.on('will-navigate', (event) => event.preventDefault())
+  // Only the local shell's top frame can enumerate fonts. Browser surfaces
+  // use a different partition and continue denying every permission.
+  const desktopUrl = pathToFileURL(path.join(__dirname, 'index.html')).href
+  wc.session.setPermissionRequestHandler((sender, permission, cb, details) => {
+    cb(
+      permission === 'local-fonts' &&
+        sender === wc &&
+        details.isMainFrame &&
+        details.requestingUrl === desktopUrl &&
+        wc.getURL() === desktopUrl,
+    )
+  })
+  if (process.platform !== 'darwin') win.removeMenu()
+  // Electron's default macOS menu reloads the UI on Cmd+R and opens developer
+  // tools. Keep only the standard app, edit, fullscreen and window items.
+  else
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        { role: 'appMenu' },
+        { role: 'editMenu' },
+        { label: 'View', submenu: [{ role: 'togglefullscreen' }] },
+        { role: 'windowMenu' },
+      ]),
+    )
+  let host,
+    quitting = false
+  const paths = new Map(),
+    tabs = new Map()
+  let latest,
+    firstLayout = true
+  const github =
+    !test || process.env.FLOWMUX_TEST_GITHUB === 'live'
+      ? require('./github.cjs').createGitHub()
+      : null
+  const urls = new Map()
+  const pages = require('./browser.cjs')(post, settings, (m) => host?.send(m), wc)
+  const binding = (id) => 'flowmux-ssh-preview://' + id + '/'
+  const { ports, contains } = require('./ssh-ports.cjs')
+  const tunnels = ports(
+    app.getPath('userData'),
+    (id, workspace) => {
+      if (!win.isDestroyed()) post({ sshPortsChanged: workspace })
+      for (const t of tabs.values()) {
+        if (t.kind.initial_url !== binding(id)) continue
+        pages.remove(t.id)
+        if (!win.isDestroyed() && !quitting) host?.send({ op: 'close', id: t.id })
+      }
+    },
+    (error) => post({ error }),
+    (workspace, id, url) => {
+      post({ sshPortsChanged: workspace })
+      const w = latest?.spaces.find((w) => w.id === workspace)
+      if (w)
+        for (const t of tabs.values())
+          if (t.kind.initial_url === binding(id) && contains(w.root, t.id))
+            pages.resumePreview(t.id, url)
+    },
+  )
+  // Share in-flight requests with the popover. Team only needs Codex and
+  // Claude limits, even for a background workspace with the usage bar hidden.
+  let limits, teamTimer
+  function usage(refresh, coreOnly = false) {
+    const fixture = test && process.env.FLOWMUX_TEST_PLAN_LIMITS
+    if (test && !fixture) return null
+    if (!limits || refresh || Date.now() - limits.started > 60000) {
+      const env = fixture
+        ? {
+            ...process.env,
+            PATH: fixture,
+            HOME: fixture,
+            CLAUDE_CONFIG_DIR: fixture,
+            CODEX_HOME: fixture,
+            GEMINI_CLI_HOME: fixture,
+            XDG_STATE_HOME: fixture,
+          }
+        : process.env
+      const deps = {
+        refresh,
+        ...(fixture && {
+          secret: () => undefined,
+          secretExists: async () => false,
+          request: async () =>
+            new Response(
+              await require('node:fs/promises').readFile(path.join(fixture, 'claude-usage.json')),
+            ),
+        }),
+      }
+      limits = { started: Date.now(), env, deps, core: coreLimits(env, deps) }
+    }
+    if (coreOnly) return limits.core
+    return (limits.value ??= planLimits(limits.env, limits.deps, limits.core))
+  }
+  function trackTeamUsage(spaces) {
+    if (process.platform === 'win32') return
+    if (!spaces.some((w) => w.team)) {
+      clearInterval(teamTimer)
+      teamTimer = undefined
+    } else if (!teamTimer) {
+      const collect = () => usage(false, true)
+      collect()
+      teamTimer = setInterval(collect, 150000)
+      teamTimer.unref()
+    }
+  }
+  const layoutWaiters = new Set()
+  // The host does not answer the requests that add a tab; wait for the layout
+  // to show what `find` returns.
+  const untilLayout = (find, error) =>
+    new Promise((resolve, reject) => {
+      const check = () => {
+        const found = find()
+        if (!found) return
+        layoutWaiters.delete(check)
+        clearTimeout(timer)
+        resolve(found)
+      }
+      const timer = setTimeout(() => {
+        layoutWaiters.delete(check)
+        reject(Error(error))
+      }, 10000)
+      layoutWaiters.add(check)
+    })
+  const paneOf = (id) => {
+    const find = (node) =>
+      node.kind === 'leaf'
+        ? node.content.surfaces.some((t) => t.id === id) && node
+        : find(node.first) || find(node.second)
+    for (const w of latest?.spaces || []) {
+      const pane = find(w.root)
+      if (pane) return pane
+    }
+  }
+  // GTK's project commands: listed from the focused terminal's folder, then typed
+  // into that terminal, a new tab or a new split. SSH tabs have no local folder.
+  const projectFolder = (id) =>
+    process.platform !== 'win32' &&
+    tabs.get(id)?.kind.type === 'terminal' &&
+    !latest?.ssh?.[id] &&
+    paths.get(id)
+  async function runProjectCommand(q) {
+    const dir = projectFolder(q.id)
+    const commands = dir && require('./project-commands.cjs').load(dir)
+    const command = commands?.find((c) => c.id === q.command)
+    if (!command) throw Error('Project command not found')
+    const pane = paneOf(q.id)
+    let id = q.id
+    if (command.target !== 'focused_pane') {
+      const spec = { pane: pane.id }
+      if (command.target !== 'new_surface')
+        spec.direction = command.target === 'split_down' ? 'horizontal' : 'vertical'
+      // A concurrent tab can appear in the layout before our own creation reply.
+      id = await ctl.createTerminal(spec)
+      if (id?.error) throw Error(id.error.message)
+      if (!projectFolder(id) || !latest.pids[id]) throw Error('The command terminal did not open')
+    }
+    host.send({ op: 'input', id, data: command.line + '\r' })
+  }
+  // `ssh status` reports what the host saw: a new login clears a failure, and
+  // OpenSSH exiting with 255 while no SSH tab of the workspace runs is GTK's failed.
+  const sshSeen = { ready: new Set(), failed: new Set() }
+  function reportSsh(layout) {
+    const ids = (node) =>
+      node.kind === 'leaf'
+        ? node.content.surfaces.map((t) => t.id)
+        : [...ids(node.first), ...ids(node.second)]
+    const ready = new Set(layout.ssh_ready || [])
+    for (const w of layout.spaces) {
+      const tabs = ids(w.root).filter((id) => layout.ssh?.[id])
+      if (!w.ssh || !tabs.length) continue
+      if (tabs.some((id) => ready.has(id) && !sshSeen.ready.has(id))) ctl.sshState(w.id, null)
+      const lost = tabs.find((id) => layout.exited?.[id]?.code === 255)
+      if (lost && !tabs.some((id) => layout.pids[id]) && !sshSeen.failed.has(lost))
+        ctl.sshState(w.id, {
+          state: 'failed',
+          error: 'SSH connection failed or was lost (exit status 255)',
+        })
+    }
+    sshSeen.ready = ready
+    sshSeen.failed = new Set(
+      Object.keys(layout.exited || {}).filter((id) => layout.exited[id].code === 255),
+    )
+  }
+  function sshPorts(q) {
+    const w = latest?.spaces.find((w) => w.id === q.workspace && w.ssh)
+    if (!w) throw Error('Unknown SSH workspace')
+    if (q.action === 'preview') {
+      const url = tunnels.resolve(w.id, q.id)
+      const known = new Set(tabs.keys())
+      host.send({ op: 'surface', pane: w.focus, kind: 'browser', value: binding(q.id) })
+      // GTK's reply names the new tab.
+      return untilLayout(
+        () =>
+          [...tabs.values()].find((t) => !known.has(t.id) && t.kind.initial_url === binding(q.id)),
+        'The preview tab did not open',
+      ).then((t) => ({ pane: w.focus, surface: t.id, url }))
+    }
+    return tunnels.request(w.id, q)
+  }
+  const editors = require('./editor.cjs')(app.getPath('userData'), tabs, post, (m) => host?.send(m))
+  const catalogs = require('./chat-catalog.cjs').catalogCache((provider, cwd) =>
+    require('./chat-catalog.cjs').chatCatalog(
+      provider,
+      cwd,
+      test ? require('./test/chat-fixture.cjs') : undefined,
+    ),
+  )
+  const chat = require('./chat.cjs').chat(
+    post,
+    test ? require('./test/chat-fixture.cjs') : undefined,
+    () => settings.options,
+  )
+  const attachments = require('./attachments.cjs').attachments(app.getPath('userData'))
+  const branching = new Set()
+  const skills = require('./skills.cjs').manager(
+    app.getPath(test ? 'userData' : 'home'),
+    test ? {} : process.env,
+  )
+  // GTK refreshes the installed Flowmux skills once per newer version.
+  if (!test)
+    skills
+      .refreshInstalled(
+        path.join(app.getPath('userData'), 'installed-skill-version'),
+        app.getVersion(),
+      )
+      .catch((e) => console.error('Automatic skill update failed:', e.message))
+  const daemon = profileHost(app.getPath('userData'))
+  const ctl = require('./control.cjs').control(
+    () => latest,
+    (m) => host?.send(m),
+    post,
+    pages,
+    daemon.control,
+    daemon.cliToken,
+    async (q) => sshPorts(q),
+    () => handoff,
+    skills.integrations,
+  )
+  process.env.FLOWMUX_DESKTOP_SOCKET = ctl.endpoint
+  const handoff =
+    process.platform !== 'win32' && (!test || process.env.FLOWMUX_TEST_GTK === '1')
+      ? require('./handoff.cjs').monitor({
+          binary: require('./transport.cjs').binary(),
+          layout: () => latest,
+          publish: post,
+          list: ctl.listHosted,
+          open: ctl.attachHosted,
+          visible: () => !sleeping && !win.isDestroyed() && (test || win.isVisible()),
+        })
+      : null
+  if (handoff) win.on('focus', handoff.refresh)
+  if (settings.layoutFile) process.env.FLOWMUX_DESKTOP_LAYOUT = settings.layoutFile
+  else delete process.env.FLOWMUX_DESKTOP_LAYOUT
+  win.once('closed', () => {
+    handoff?.close()
+    pruneFileJobs(new Map())
+    editors.stop()
+    ctl.close()
+    pages.prune(new Set())
+    tunnels.close()
+    chat.prune(new Set())
+  })
+  function collect(p, workspaceRoot) {
+    if (p.kind === 'leaf') {
+      for (const t of p.content.surfaces) {
+        const cwd = t.kind.cwd || t.kind.workspace_root || workspaceRoot || paths.get(t.id) || root
+        paths.set(t.id, cwd)
+        tabs.set(t.id, t)
+      }
+    } else {
+      collect(p.first, workspaceRoot)
+      collect(p.second, workspaceRoot)
+    }
+  }
+  const observedHooks = new Set()
+  // Each chat's last non-plan turn settings, saved with its session for the
+  // next launch as GTK's save_settings does. A confirmation is never saved.
+  const turnSettings = new Map()
+  function post(event) {
+    if (event.presence && event.sessionId && event.process) observedHooks.add(event.name)
+    if (event.created) return ctl.complete(event)
+    if (win.isDestroyed()) return
+    if (event.chat && event.sessionId && tabs.has(event.chat)) {
+      const t = tabs.get(event.chat)
+      // Legacy Cline validates its stricter CLI IDs before emitting them.
+      if (
+        t.kind.type === 'chat' &&
+        require('./acp.cjs').validSession(t.kind.agent, event.sessionId, true)
+      ) {
+        try {
+          settings.remember(
+            {
+              surface: t.id,
+              provider: t.kind.agent,
+              cwd: t.kind.cwd,
+              sessionId: event.sessionId,
+              pendingFork: false,
+              updated: Date.now(),
+              ...(turnSettings.has(t.id) ? { settings: turnSettings.get(t.id) } : {}),
+            },
+            event.turn && { ...event.turn, stats: event.stats },
+          )
+          if (event.turn?.checkpoint || event.turn?.pulls)
+            wc.send('desktop:event', {
+              chat: t.id,
+              checkpoint: event.turn.checkpoint,
+              fileSession: event.turn.filesFrom ? event.sessionId : undefined,
+              pulls: event.turn.pulls,
+            })
+        } catch (err) {
+          wc.send('desktop:event', { error: 'Cannot save conversation: ' + err.message })
+        }
+        if (event.turn) return
+      }
+    }
+    if (
+      event.browser &&
+      tabs.has(event.browser) &&
+      event.url &&
+      !tabs.get(event.browser).kind.initial_url?.startsWith('flowmux-ssh-preview://') &&
+      settings.options.persist_browser_session !== false
+    ) {
+      const url = savedBrowserUrl(event.url)
+      urls.set(event.browser, url)
+      tabs.get(event.browser).kind.initial_url = url
+      settings.update(latest)
+    }
+    if (firstLayout && Array.isArray(event.resumedAgents)) {
+      // A restored provider draws its own screen. Other tabs still receive
+      // their ordinary scrollback, including tabs with stale agent records.
+      for (const id of event.resumedAgents) delete settings.history[id]
+      return
+    }
+    if (event.spaces) {
+      const restoring = firstLayout && (daemon.resume || settings.layoutFile)
+      if (firstLayout) {
+        firstLayout = false
+        handoff?.refresh()
+        wc.send('desktop:event', {
+          history: daemon.resume ? {} : settings.history,
+          sessions: Object.values(settings.sessions),
+        })
+        settings.history = {}
+        if (daemon.lostHost)
+          wc.send('desktop:event', {
+            error: 'Previous terminal host stopped. Restored terminals started new processes.',
+          })
+      }
+      history.update(latest, event)
+      latest = event
+      trackTeamUsage(event.spaces)
+      handoff?.reconcile(event.pids)
+      settings.update(event)
+      tabs.clear()
+      for (const w of event.spaces) collect(w.root, w.cwd)
+      tunnels.update(event)
+      for (const waiter of layoutWaiters) waiter()
+      reportSsh(event)
+      for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
+      pruneFileJobs(paths)
+      for (const entry of settings.recover(tabs)) if (restoring) wc.send('desktop:event', entry)
+      editors.prune()
+      pages.prune(tabs)
+      chat.prune(tabs)
+      attachments.prune(tabs)
+      for (const id of urls.keys()) if (!tabs.has(id)) urls.delete(id)
+      for (const t of tabs.values()) {
+        t.kind.cwd = paths.get(t.id)
+        if (t.kind.type === 'browser') {
+          if (restoring) {
+            const keep = settings.options.persist_browser_session !== false
+            urls.set(t.id, keep ? savedBrowserUrl(t.kind.initial_url) : 'about:blank')
+          }
+          if (urls.has(t.id)) t.kind.initial_url = urls.get(t.id)
+        }
+      }
+    }
+    wc.send('desktop:event', event)
+  }
+  const trusted = (e) => e.sender === wc && e.senderFrame === wc.mainFrame
+  const fixture =
+    test && process.env.FLOWMUX_TEST_UPDATES ? require('./test/update-fixture.cjs')() : null
+  const fetchRelease = test ? fixture?.fetch : (...args) => net.fetch(...args)
+  const publicKey = app.isPackaged && require('./package.json').updateKey
+  const installer = publicKey
+    ? require('./installer.cjs').installer({
+        publicKey,
+        running: app.getVersion(),
+        directory: app.getPath('downloads'),
+        fetch: fetchRelease,
+        open: (file) => shell.openPath(file),
+        async choose() {
+          const result = await dialog.showOpenDialog(win, {
+            title: 'Choose a previous Flowmux Desktop installer with its .sig file alongside',
+            properties: ['openFile'],
+            filters: [
+              {
+                name: 'Desktop installer',
+                extensions: [{ linux: 'deb', darwin: 'pkg', win32: 'msi' }[process.platform]],
+              },
+            ],
+          })
+          return result.filePaths[0]
+        },
+        async confirm(target, rollback) {
+          const result = await dialog.showMessageBox(win, {
+            type: 'question',
+            message: (rollback ? 'Roll back to' : 'Download') + ' Flowmux Desktop ' + target + '?',
+            detail:
+              'Save your work and back up the profile. Flowmux will verify the signature and open the system installer. Quit Flowmux before completing installation.',
+            buttons: ['Cancel', rollback ? 'Verify and open' : 'Download and verify'],
+            cancelId: 0,
+            defaultId: 0,
+          })
+          return result.response === 1
+        },
+      })
+    : fixture?.installer
+  const updates = require('./updates.cjs').updates({
+    running: app.getVersion(),
+    fetch: fetchRelease,
+    installer,
+    open: test ? fixture?.open : (url) => shell.openExternal(url),
+    settings,
+    notify: (release) => post({ release }),
+  })
+  win.once('closed', () => {
+    clearInterval(teamTimer)
+    updates.stop()
+  })
+  // Terminals expose their text to a screen reader only while one runs; the
+  // value is not a saved option.
+  const themeFile = test
+    ? path.join(app.getPath('userData'), 'theme')
+    : path.join(process.env.XDG_CONFIG_HOME || app.getPath('appData'), 'flowmux', 'theme')
+  const shown = (options) => {
+    const theme = require('./theme-file.cjs').readTheme(themeFile)
+    return {
+      ...options,
+      user_theme: theme,
+      font_family: options.font_family || theme?.font_family,
+      font_size: options.font_size ?? theme?.font_size,
+      screen_reader: app.isAccessibilitySupportEnabled(),
+    }
+  }
+  const accessibility = () => post({ settings: shown(settings.options) })
+  app.on('accessibility-support-changed', accessibility)
+  win.once('closed', () => app.off('accessibility-support-changed', accessibility))
+  ipcMain.on('desktop:start', (e) => {
+    if (!trusted(e) || host) return
+    try {
+      applyZoom(win)
+      post({ settings: shown(settings.options) })
+      // GTK's first-launch tour. Claim it first so a second window does not show it too.
+      // Isolated profiles are test runs, as GTK skips the tour under automation.
+      if (args.includes('--first-screen')) post({ welcome: true })
+      else if (!test && !process.env.FLOWMUX_DESKTOP_PROFILE) {
+        try {
+          require('node:fs').writeFileSync(path.join(app.getPath('userData'), 'welcome-seen'), '', {
+            flag: 'wx',
+          })
+          post({ welcome: true })
+        } catch (err) {
+          if (err.code !== 'EEXIST') console.warn('Could not record the welcome tour', err.message)
+        }
+      }
+      openFiles = (files) => files.length && post({ openFiles: files })
+      openFiles(pendingFiles.splice(0))
+      updates.start()
+      host = daemon.connect(
+        root,
+        post,
+        (code) => {
+          stopping = host?.close()
+          host = null
+          if (code !== 0 && !quitting)
+            post({ error: 'Terminal host stopped. Check the shell and working directory.' })
+          else if (!win.isDestroyed()) {
+            quitting = true
+            win.close()
+          }
+        },
+        {
+          ...process.env,
+          FLOWMUX_DESKTOP_SHELL: shellPath(settings.options),
+          FLOWMUX_DESKTOP_AGENT_FILE: agentFile,
+          // Linux terminal isolation reads its options for each new terminal.
+          FLOWMUX_DESKTOP_OPTIONS: path.join(app.getPath('userData'), 'options.json'),
+          FLOWMUX_DESKTOP_RESUME_AGENTS:
+            settings.options.auto_resume_agent_sessions === false ? '0' : '1',
+        },
+      )
+    } catch (err) {
+      post({ error: err.message })
+    }
+  })
+  ipcMain.on('desktop:command', (e, m) => {
+    if (!trusted(e) || !m) return
+    if (m.op === 'historyApplied') {
+      if (!firstLayout) {
+        try {
+          settings.historyApplied()
+        } catch (err) {
+          post({ error: 'Could not clear restored terminal history. ' + err.message })
+        }
+      }
+      return
+    }
+    if (m.op === 'recoverChat' && tabs.get(m.id)?.kind.type === 'chat') {
+      try {
+        settings.saveDraft(m.id, m.value)
+      } catch (err) {
+        post({ error: err.message })
+      }
+      return
+    }
+    if (m.op === 'editor') return editors.handle(m)
+    if (m.op === 'confirmCliClose') return ctl.confirmClose(m)
+    if (m.op === 'noticesResult' || m.op === 'chatResult')
+      return ctl.complete({ created: m.request, value: m.value, failure: m.failure })
+    if (m.op === 'terminalResult')
+      return ctl.complete({ created: m.request, text: m.text, failure: m.failure })
+    if (m.op === 'shortcuts') return pages.shortcuts(m.keys)
+    if (m.op === 'badge') {
+      if (!test && Number.isInteger(m.count) && m.count >= 0) app.setBadgeCount(m.count)
+    } else if (m.op === 'notify') {
+      // The renderer leaves out a notification whose tab the user is viewing.
+      if (
+        !test &&
+        settings.options.system_notifications_enabled !== false &&
+        Notification.isSupported()
+      ) {
+        const notification = new Notification({
+          title: 'Flowmux',
+          body: String(m.message).slice(0, 300),
+        })
+        notification.on('click', () => {
+          if (!win.isDestroyed()) {
+            resume()
+            post({ focusSurface: m.id })
+          }
+        })
+        notification.show()
+      }
+    } else if (m.op === 'keepRunning') {
+      if (!host || sleeping || quitting) return
+      try {
+        settings.finish(win)
+      } catch (err) {
+        post({ error: err.message })
+        return
+      }
+      sleeping = true
+      post({ suspended: true })
+      for (const child of children.values()) if (!child.isDestroyed()) child.hide()
+      win.hide()
+    } else if (m.op === 'releaseWindow') {
+      const child = children.get(m.workspace)
+      children.delete(m.workspace)
+      child?.destroy()
+    } else if (m.op === 'showWindow') {
+      if (showWindows && !sleeping) {
+        const target = m.workspace ? children.get(m.workspace) : win
+        target?.show()
+        target?.focus()
+      }
+    } else if (m.op === 'quit') {
+      try {
+        settings.snapshot(m.history || {})
+      } catch (e) {
+        post({ error: e.message })
+        return
+      }
+      quitting = true
+      win.close()
+    } else if (m.op === 'reveal' && paths.get(m.id))
+      shell.openPath(paths.get(m.id)).then((error) => {
+        if (error) post({ error })
+      })
+    else if (actions.has(m.op)) host?.send(m)
+  })
+  ipcMain.on('desktop:copy', (e, text) => {
+    if (trusted(e) && typeof text === 'string') clipboard.writeText(text)
+  })
+  ipcMain.on('desktop:paste', (e) => {
+    if (!trusted(e)) return
+    const focused = BrowserWindow.getFocusedWindow()
+    if (focused && (focused === win || Array.from(children.values()).includes(focused)))
+      focused.webContents.paste()
+  })
+  ipcMain.handle('desktop:review', async (e, id, commit) => {
+    if (!trusted(e) || !tabs.has(id)) throw Error('Unknown surface')
+    try {
+      const cwd = paths.get(id)
+      const root = (await git(cwd, 'rev-parse', '--show-toplevel')).trimEnd()
+      return { diff: await project(cwd, { op: 'review', commit }), root }
+    } catch (err) {
+      return { error: err.message }
+    }
+  })
+  ipcMain.handle('desktop:service', async (e, q) => {
+    if (!trusted(e)) throw Error('Unknown frame')
+    if (q.op === 'importGtk' || q.op === 'openGtkProfile') {
+      const target = await require('./tools/desktop-import.cjs').pickProfile(
+        app,
+        dialog,
+        BrowserWindow.fromWebContents(e.sender),
+        q.op === 'importGtk',
+      )
+      if (!target) return
+      const child = require('node:child_process').spawn(
+        process.execPath,
+        app.isPackaged ? [] : [app.getAppPath()],
+        {
+          env: { ...process.env, FLOWMUX_DESKTOP_PROFILE: target },
+          detached: true,
+          stdio: 'ignore',
+        },
+      )
+      await require('node:events').once(child, 'spawn')
+      child.unref()
+      return
+    }
+    if (q.op === 'sessionView') return settings.flowView(q.workspace, q.view)
+    if (q.op === 'sessionFlow') {
+      // A short-lived provider can exit between the presence and layout events.
+      if (q.action === 'list' && !tabs.has(q.id)) return { rows: [] }
+      return sessionFlow(e.sender, q, paths.get(q.id), host)
+    }
+    if (q.op === 'sessionHistory') {
+      if (q.action !== 'close' && !tabs.has(q.id)) throw Error('Tab closed')
+      return historyPanel(e.sender, q, host)
+    }
+    if (q.op === 'attachHosted' && handoff && host) return handoff.attach(q.key, q.destination)
+    if (q.op === 'sshHistory') return history.read()
+    if (q.op === 'sshPorts') return sshPorts(q)
+    if (q.op === 'projectCommands') {
+      const dir = projectFolder(q.id)
+      try {
+        return (dir && require('./project-commands.cjs').load(dir)) || []
+      } catch (e) {
+        console.warn('Invalid cmux.json in', dir, e.message)
+        return []
+      }
+    }
+    if (q.op === 'runProjectCommand') return runProjectCommand(q)
+    if (q.op === 'version') return app.getVersion()
+    if (q.op === 'accountUsage') return settings.accountUsage()
+    // Review comments per repository, as GTK keeps its review drafts.
+    if (q.op === 'reviewNotes' || q.op === 'saveReviewNotes') {
+      if (typeof q.root !== 'string' || !path.isAbsolute(q.root)) throw Error('Invalid repository')
+      const file = path.join(app.getPath('userData'), 'review-notes.json')
+      const all = read(file, {}, true)
+      if (q.op === 'reviewNotes') return Object.hasOwn(all, q.root) ? all[q.root] : []
+      if (!Array.isArray(q.notes) || q.notes.length > 1000) throw Error('Too many review comments')
+      if (q.notes.length) all[q.root] = q.notes
+      else delete all[q.root]
+      if (Buffer.byteLength(JSON.stringify(all)) > 8 * 1024 * 1024)
+        throw Error('Review comments are too large')
+      save(file, all)
+      return true
+    }
+    if (q.op === 'planLimits') return usage(q.refresh === true)
+    if (q.op === 'projectHome') return shell.openExternal('https://github.com/flowmux-ai/flowmux')
+    if (q.op === 'checkUpdates') return updates.check()
+    if (q.op === 'release') return updates.act(q.action, q.target)
+    if (q.op === 'skills') return skills.scan()
+    if (q.op === 'checkTeam') {
+      const report = await skills.checkTeam()
+      for (const [key, name] of [
+        ['codex', 'Codex'],
+        ['claude', 'Claude Code'],
+      ])
+        if (observedHooks.has(key)) report[name] += ' · Live session hook observed in this window'
+      return report
+    }
+    if (q.op === 'setupHooks') return skills.setupHooks(q.agent)
+    if (q.op === 'verifyCodexHooks') {
+      if (test) throw Error('Live trust checks are not available in automated UI tests')
+      return require('./hook-setup.cjs').verify(process.env, root)
+    }
+    if (q.op === 'manageSkill') return skills.change(q)
+    if (q.op === 'chatDirectory')
+      return require('./chat-directory.cjs').chatDirectory(q.path, q.initial)
+    if (q.op === 'chatCatalog') {
+      if (typeof q.provider !== 'string' || typeof q.cwd !== 'string' || !path.isAbsolute(q.cwd))
+        throw Error('Invalid chat settings request')
+      // A cached catalog shows at once while the agent is asked again.
+      return q.cached ? catalogs.peek(q.provider, q.cwd) : catalogs.probe(q.provider, q.cwd)
+    }
+    if (q.op === 'warmChatCatalogs') {
+      if (test || !Array.isArray(q.providers) || typeof q.cwd !== 'string') return
+      const dir = await require('./chat-directory.cjs').chatDirectory(q.cwd, null)
+      if (dir)
+        catalogs.warm(
+          dir,
+          q.providers.filter((p) => typeof p === 'string'),
+          q.since,
+        )
+      return
+    }
+    if (q.op === 'chatAgents') {
+      const { names: acpNames, programs } = require('./acp.cjs')
+      const names = ['Codex', 'Claude', ...Object.values(acpNames), 'Cline']
+      const program = (name) =>
+        programs[Object.keys(acpNames).find((k) => acpNames[k] === name)] || name.toLowerCase()
+      if (test) return names
+      const { executable } = require('./team-check.cjs')
+      const available = await Promise.all(
+        names.map((name) =>
+          name === 'Cline'
+            ? require('./chat-catalog.cjs')
+                .chatCatalog('cline', root)
+                .then(
+                  () => true,
+                  () => false,
+                )
+            : executable(process.env, program(name)),
+        ),
+      )
+      return names.filter((_, i) => available[i])
+    }
+    if (q.op === 'options') {
+      const before = settings.options
+      const reload = !q.options && !q.resetGeneral
+      const shellChanged =
+        reload ||
+        q.resetGeneral ||
+        (Object.hasOwn(q.options, 'default_shell') &&
+          q.options.default_shell !== before.default_shell)
+      if (shellChanged && !reload && !q.resetGeneral) shellPath(q.options, true)
+      const next = settings.configure(q.options, q.resetGeneral)
+      if (shellChanged) host?.send({ op: 'shell', path: shellPath(next) })
+      if (next.zoom_percent !== before.zoom_percent || reload) {
+        applyZoom(win)
+        for (const child of children.values()) if (!child.isDestroyed()) applyZoom(child)
+      }
+      if (
+        next.persist_browser_session === false &&
+        (before.persist_browser_session !== false || reload)
+      ) {
+        for (const tab of tabs.values())
+          if (tab.kind.type === 'browser') urls.set(tab.id, 'about:blank')
+        if (latest) settings.update(latest)
+      }
+      post({ settings: shown(next) })
+      if (
+        reload ||
+        next.chat_auto_allow !== before.chat_auto_allow ||
+        next.chat_auto_allow_agents !== before.chat_auto_allow_agents
+      )
+        chat.refreshPermissions()
+      return next
+    }
+    const tab = tabs.get(q.id)
+    if (!tab && q.op === 'sessions') return []
+    // React unmounts a closed browser after its native view has been removed.
+    if (!tab && q.op === 'browser' && ['hide', 'bounds', 'cover'].includes(q.action)) return
+    if (!tab) throw Error('Tab closed')
+    if (q.op === 'checkBrowserClose' && tab.kind.type === 'browser')
+      return pages.checkClose(q.id, q.confirmed)
+    if (q.op === 'sessions')
+      return Object.values(settings.sessions).filter(
+        (s) => !s.terminal && s.cwd === paths.get(q.id),
+      )
+    if (q.op === 'browser' && tab.kind.type === 'browser') {
+      if (q.action === 'bounds' && tab.kind.initial_url?.startsWith('flowmux-ssh-preview://')) {
+        const w = latest.spaces.find((w) => w.ssh && contains(w.root, q.id))
+        try {
+          q.url = tunnels.resolve(w.id, new URL(tab.kind.initial_url).hostname)
+        } catch {
+          q.url = 'about:blank'
+        }
+      }
+      return pages.call(q.window ? children.get(q.window) : win, q)
+    }
+    if (tab.kind.type === 'chat') {
+      if (q.op === 'describeGitHub') return github?.describe(q.url) ?? null
+      if (q.op === 'openChatLink') {
+        const url = require('./github-links.cjs').webUrl(q.url)
+        if (!url) throw Error('Expected a web link')
+        return shell.openExternal(url)
+      }
+      if (
+        branching.has(q.id) &&
+        ['chat', 'forkChat', 'newConversation', 'transcript'].includes(q.op)
+      )
+        throw Error('Wait for this conversation to finish forking.')
+      if (q.op === 'assignTeam') {
+        const result = await ctl.assignTeam(q.id, q.tasks)
+        if (result?.error) throw Error(result.error.message)
+        return result
+      }
+      if (q.op === 'answerChat') return chat.answer(q.id, q.key, q.label, q.answers)
+      if (q.op === 'imageBudget') return attachments.budget(q.id, q.files, q.count)
+      if (q.op === 'pasteImage') return attachments.save(q.id, q.files, q.bytes, q.preview)
+      if (q.op === 'imageThumbnail') return attachments.thumbnail(q.id, q.image)
+      if (q.op === 'newConversation') {
+        chat.detach(q.id)
+        settings.saveDraft(q.id, { draft: '', pending: [] })
+        settings.detachChat(q.id)
+        attachments.clear(q.id)
+        return
+      }
+      if (q.op === 'forkChat') {
+        const parent = q.sessionId && settings.sessions[q.sessionId]
+        const { cwd, agent } = tab.kind
+        const question = q.question
+        const files = question?.files ?? []
+        await attachments.resolve(q.id, files)
+        if (!tabs.has(q.id)) throw Error('Chat closed')
+        if (question && (!question.prompt?.trim() || question.prompt.length > 100000))
+          throw Error('Invalid side question')
+        if (!q.sessionId && question && agent === 'claude')
+          throw Error('Send a message in this Claude chat before asking a side question.')
+        const empty =
+          !q.sessionId &&
+          question &&
+          agent === 'codex' &&
+          !Object.values(settings.sessions).some((s) => s.surface === q.id)
+        const valid = () =>
+          tabs.get(q.id)?.kind.agent === agent &&
+          paths.get(q.id) === cwd &&
+          !chat.busy(q.id) &&
+          (empty ||
+            (parent &&
+              settings.sessions[q.sessionId]?.surface === q.id &&
+              parent.cwd === cwd &&
+              parent.provider === agent))
+        if (!valid()) throw Error('Select an idle conversation to fork')
+        branching.add(q.id)
+        try {
+          const rewind = q.rewind === true && settings.rewind(q.sessionId, q.checkpoint)
+          if (rewind && (question || !['codex', 'claude'].includes(agent)))
+            throw Error('Cannot rewind this conversation.')
+          const rows = rewind
+            ? rewind.rows
+            : empty
+              ? []
+              : settings.transcript(q.sessionId, q.checkpoint)
+          const next =
+            empty || (rewind && !rewind.at)
+              ? null
+              : await require('./fork.cjs').fork(
+                  parent,
+                  test ? require('./test/chat-fixture.cjs') : undefined,
+                  rewind ? rewind.at : q.checkpoint,
+                )
+          if (!valid()) throw Error('The original conversation changed.')
+          if (next && settings.sessions[next.sessionId]) throw Error('Session already exists')
+          if (q.rewindFiles === true) {
+            if (!rewind?.filesFrom || agent !== 'claude' || parent.pendingFork)
+              throw Error('This message has no Claude file checkpoint.')
+            const restored = await require('./claude-files.cjs').rewindFiles(
+              parent,
+              rewind.filesFrom,
+              async (files) => {
+                if (!valid()) return false
+                if (!files.length) return true
+                if (test) return process.env.FLOWMUX_TEST_REWIND === '1'
+                const answer = await dialog.showMessageBox(win, {
+                  type: 'warning',
+                  buttons: ['Cancel', 'Restore files and rewind'],
+                  cancelId: 0,
+                  defaultId: 0,
+                  message: 'Restore Claude’s saved copies?',
+                  detail: 'Current edits to these files may be lost.\n\n' + files.join('\n'),
+                })
+                return answer.response === 1 && valid()
+              },
+              test ? require('./test/chat-fixture.cjs') : undefined,
+            )
+            if (!restored) return { cancelled: true }
+            if (!valid()) throw Error('Files restored, but the original conversation changed.')
+          }
+          if (rewind) {
+            // Rebind this surface only after the provider fork succeeds. Never
+            // submit the restored prompt or overwrite the original history.
+            if (next)
+              settings.remember(
+                { ...next, surface: q.id, settings: parent.settings },
+                undefined,
+                rows,
+              )
+            else settings.detachChat(q.id)
+            chat.detach(q.id)
+            attachments.clear(q.id)
+            attachments.restore(q.id, rows, rewind.files)
+            return { rows, sessionId: next?.sessionId, draft: rewind.draft, files: rewind.files }
+          }
+          const child = await ctl.branchChat(q.id)
+          if (child?.error) throw Error(child.error.message)
+          const target = tabs.get(child)?.kind
+          if (!valid() || target?.type !== 'chat' || target.agent !== agent || target.cwd !== cwd)
+            throw Error('Could not open a copy of the conversation.')
+          if (next) settings.remember({ ...next, surface: child }, undefined, rows)
+          attachments.restore(child, rows, files)
+          // Publish only after the host has identified this exact child.
+          // Neither side questions nor permissions enter the parent's history.
+          const { model, effort, speed, access, plan, orchestrator } = q.preferences || {}
+          post({
+            chat: child,
+            branch: {
+              rows,
+              sessionId: next?.sessionId,
+              question: question && { prompt: question.prompt, files },
+            },
+            preferences: { model, effort, speed, access, plan, orchestrator },
+          })
+          return child
+        } finally {
+          branching.delete(q.id)
+        }
+      }
+      if (q.op === 'transcriptWork') {
+        const valid = () => {
+          const saved = settings.sessions[q.sessionId]
+          const current = tabs.get(q.id)
+          return (
+            saved &&
+            current?.kind.type === 'chat' &&
+            saved.surface === q.id &&
+            saved.sessionId === q.sessionId &&
+            saved.cwd === current.kind.cwd &&
+            saved.provider === current.kind.agent &&
+            !e.sender.isDestroyed()
+          )
+        }
+        if (!valid()) return []
+        const job = workReader
+          .then(async () => {
+            if (!valid()) return []
+            const session = settings.sessions[q.sessionId]
+            const result = await require('./restore-work.cjs').restoreWork(
+              session,
+              settings.transcript(session.sessionId),
+              isolatedHistory ? { HOME: isolatedHistory } : process.env,
+            )
+            return valid() ? result : []
+          })
+          .catch(() => [])
+        workReader = job.then(() => {})
+        return job
+      }
+      if (q.op === 'transcript') {
+        const s = settings.sessions[q.sessionId]
+        if (!s || s.cwd !== tab.kind.cwd || s.provider !== tab.kind.agent) return []
+        if (s.surface !== q.id) {
+          if (tabs.has(s.surface)) throw Error('This conversation is already open in another tab.')
+          chat.detach(q.id)
+          attachments.clear(s.surface)
+          attachments.clear(q.id)
+          settings.remember({ ...s, surface: q.id })
+        }
+        return attachments.restore(q.id, settings.transcript(s.sessionId))
+      }
+    }
+    if ((q.op === 'chat' || q.op === 'steerChat') && tab.kind.type === 'chat') {
+      const input = await attachments.resolve(q.id, q.files ?? [], tab.kind.agent)
+      if (!tabs.has(q.id)) throw Error('Chat closed')
+      if (q.op === 'steerChat') {
+        const result = await chat.steer(q.id, q.key, {
+          prompt: q.prompt,
+          ...input,
+          model: q.model,
+          effort: q.effort,
+          orchestrator: q.orchestrator,
+          speed: q.speed,
+          access: q.access,
+          plan: q.plan === true,
+        })
+        return result
+      }
+      const session = q.resume ? settings.sessions[q.resume] : null
+      if (
+        q.resume &&
+        (!session ||
+          session.surface !== q.id ||
+          session.provider !== tab.kind.agent ||
+          session.cwd !== tab.kind.cwd)
+      )
+        throw Error('Resume this conversation from Agent sessions')
+      const acpArgs =
+        !test && !chat.busy(q.id)
+          ? await require('./acp.cjs').acpArguments(tab.kind.agent)
+          : undefined
+      // Cline 3's --id forces the TUI. Prefer its ACP transport, keeping
+      // JSON + approval files for cline-sr, which does not implement ACP.
+      const clineAcp =
+        tab.kind.agent === 'cline' &&
+        (catalogs.peek('cline', tab.kind.cwd) || (await catalogs.probe('cline', tab.kind.cwd)))
+          .clineAcp === true
+      let orchestrator
+      if (tab.kind.agent === 'agy' && q.orchestrator) {
+        const catalog =
+          catalogs.peek('agy', tab.kind.cwd) || (await catalogs.probe('agy', tab.kind.cwd))
+        orchestrator = require('./chat-catalog.cjs').checkedRoles(catalog, q.model, q.orchestrator)
+        if (!tabs.has(q.id)) throw Error('Chat closed')
+      }
+      // Continue in a terminal can take the session over while the flags load.
+      if (q.resume && settings.sessions[q.resume]?.surface !== q.id)
+        throw Error('Resume this conversation from Agent sessions')
+      chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
+        acpArgs,
+        orchestrator,
+        clineAcp,
+        model: q.model,
+        effort: q.effort,
+        speed: typeof q.speed === 'string' && q.speed ? q.speed : undefined,
+        plan: q.plan === true,
+        access: typeof q.access === 'string' ? q.access : undefined,
+        trackUsage: !test,
+        usageTotal: session?.usageTotal,
+        forkFrom: session?.pendingFork ? session.parentId : undefined,
+        forkAt: session?.pendingFork ? session.forkAt : undefined,
+        ...input,
+      })
+      if (q.plan !== true) {
+        const text = (v) => (typeof v === 'string' ? v : '')
+        turnSettings.set(q.id, {
+          model: text(q.model),
+          orchestrator,
+          effort: text(q.effort),
+          speed: text(q.speed),
+          access: text(q.access),
+        })
+      }
+      return
+    }
+    if (q.op === 'stopChat') return chat.stop(q.id)
+    if (q.op === 'endChat') return chat.detach(q.id)
+    // GTK's continue_in_terminal: one process at a time writes the session, so
+    // the terminal tab opens once the chat's own process has ended.
+    if (q.op === 'continueInTerminal' && tab.kind.type === 'chat') {
+      const saved = settings.sessions[q.sessionId]
+      if (!saved || saved.surface !== q.id || saved.provider !== tab.kind.agent)
+        throw Error('This chat has no agent session yet.')
+      if (!host) throw Error('Desktop host unavailable')
+      if (chat.busy(q.id)) throw Error('Wait for the current turn to finish')
+      // The terminal owns the session from now on; this chat can no longer resume it.
+      settings.detachChat(q.id)
+      await chat.detach(q.id)
+      host.send({
+        op: 'resumeSession',
+        pane: q.pane,
+        provider: tab.kind.agent,
+        session: q.sessionId,
+        cwd: tab.kind.cwd,
+        yolo: false,
+      })
+      return
+    }
+    if (q.op === 'image' && tab.kind.type === 'editor')
+      return imageData(tab.kind.session.active_file)
+    return project(paths.get(q.id), q, () => latest.spaces)
+  })
+  win.on('close', (e) => {
+    if (!quitting && host && paths.size && (!test || process.env.FLOWMUX_TEST_BACKGROUND)) {
+      e.preventDefault()
+      post({ confirmQuit: true })
+      return
+    }
+    try {
+      settings.finish(win)
+      if (settings.options.auto_resume_agent_sessions !== false) host?.send({ op: 'saveAgents' })
+    } catch (err) {
+      console.error('Could not save profile', err.message)
+      // GTK keeps the window open when its session cannot be saved.
+      if (
+        !test &&
+        dialog.showMessageBoxSync(win, {
+          type: 'error',
+          message: 'Could not save session',
+          detail:
+            'Workspace and layout changes since the last successful save will be lost if this window closes now. Resolve the save error and close it again to retry.\n\n' +
+            err.message,
+          buttons: ['Keep open', 'Close without saving'],
+          defaultId: 0,
+          cancelId: 0,
+        }) === 0
+      ) {
+        e.preventDefault()
+        quitting = false
+        return
+      }
+    }
+    if (host) stopping = host.close()
+  })
+  wc.on('render-process-gone', () => {
+    quitting = true
+    host?.detach()
+    win.destroy()
+  })
+  win.once('ready-to-show', () => {
+    if (!showWindows) return
+    if (settings.maximized) win.maximize()
+    win.show()
+  })
+  await win.loadFile(path.join(__dirname, 'index.html'))
+  if (test)
+    require(
+      bench
+        ? './test/memory.cjs'
+        : process.env.FLOWMUX_TEST_BACKGROUND
+          ? './test/background.cjs'
+          : process.env.FLOWMUX_TEST_RECONNECT
+            ? './test/reconnect-ui.cjs'
+            : './test/live.cjs',
+    )(win, paths, post, () => latest, { control: daemon.control, token: daemon.cliToken })
+      .then((result) => {
+        passed = true
+        if (result?.quit) return result.quit()
+        quitting = true
+        win.close()
+      })
+      .catch((err) => {
+        console.error(err)
+        host?.close()
+        app.exit(1)
+      })
+})
+app.on('window-all-closed', async () => {
+  await stopping
+  app.quit()
+})

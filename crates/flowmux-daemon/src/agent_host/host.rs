@@ -86,15 +86,8 @@ impl Entry {
             self.cgroup_dir.as_ref().is_some_and(|scope| {
                 std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
                     .ok()
-                    .and_then(|text| {
-                        text.lines()
-                            .find_map(|line| line.strip_prefix("0::").map(str::to_owned))
-                    })
-                    .is_some_and(|path| {
-                        Path::new("/sys/fs/cgroup")
-                            .join(path.trim_start_matches('/'))
-                            .starts_with(scope)
-                    })
+                    .and_then(|text| crate::process_scope::process_cgroup(&text))
+                    .is_some_and(|path| path.starts_with(scope))
             })
         }
         #[cfg(not(target_os = "linux"))]
@@ -1344,6 +1337,7 @@ impl AgentHost {
                         | "FLOWMUX_SOCKET"
                         | "FLOWMUX_AGENT_INSTANCE_ID"
                         | "FLOWMUX_AGENT_HOST_EPOCH"
+                        | HOOK_TIMEBASE_ENV
                         | "FLOWMUX_PANE_ID"
                         | "FLOWMUX_SURFACE_ID"
                         | "FLOWMUX_WORKSPACE_ID"
@@ -1361,6 +1355,11 @@ impl AgentHost {
                 ("FLOWMUX_AGENT_INSTANCE_ID".into(), instance.to_string()),
                 ("FLOWMUX_AGENT_HOST_EPOCH".into(), self.epoch.to_string()),
             ]);
+            if let Some(base) = hook_timebase_ns() {
+                launch
+                    .env
+                    .push((HOOK_TIMEBASE_ENV.into(), base.to_string()));
+            }
         }
         let size = launch.size;
         let colors = launch.colors;
@@ -3784,7 +3783,7 @@ mod tests {
 
         fn launch(&self, script: &str) -> LaunchAgent {
             LaunchAgent {
-                request_id: Uuid::now_v7(),
+                request_id: LaunchAgent::new_request_id(),
                 provider: "fixture".into(),
                 label: "isolated test agent".into(),
                 argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
@@ -4716,7 +4715,7 @@ mod tests {
         };
         assert_eq!(agent.instance, replay.instance);
         assert_eq!(fixture.host.registry().entries.len(), 2);
-        launch.request_id = Uuid::now_v7();
+        launch.request_id = LaunchAgent::new_request_id();
         assert!(launcher.call(HostRequest::Launch { launch }).await.is_err());
         assert_eq!(fixture.host.registry().entries.len(), 2);
     }
@@ -7375,6 +7374,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_future_request_does_not_block_fresh_launches_after_clock_correction() {
+        let fixture = Fixture::new().await;
+        let mut launch = fixture.launch("sleep 30");
+        launch.request_id = Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            chrono::Utc::now().timestamp() as u64 + 600,
+            0,
+        ));
+        let rejected_id = launch.request_id;
+        assert!(matches!(
+            fixture.host.launch(launch.clone()).await,
+            Err(RpcError::InvalidArgument(message)) if message.contains("future")
+        ));
+        assert!(fixture.host.registry().launches.is_empty());
+        launch.request_id = LaunchAgent::new_request_id();
+        assert!(launch_millis(launch.request_id) < launch_millis(rejected_id));
+        let HostResponse::Launched { agent } = fixture.host.launch(launch.clone()).await.unwrap()
+        else {
+            panic!("expected a fresh launch");
+        };
+        let HostResponse::Launched { agent: retry } = fixture.host.launch(launch).await.unwrap()
+        else {
+            panic!("expected a launch receipt");
+        };
+        assert_eq!(agent.instance, retry.instance);
+        assert_eq!(agent.pid, retry.pid);
+        assert_eq!(fixture.host.registry().entries.len(), 1);
+    }
+
+    #[tokio::test]
     async fn concurrent_launch_capacity_and_request_identity_remain_enforced() {
         let fixture = Fixture::new().await;
         let gui = fixture.client(ClientRole::Gui).await;
@@ -7389,7 +7418,7 @@ mod tests {
                 starting.process_start = None;
                 registry
                     .launches
-                    .insert(Uuid::now_v7(), ([0; 32], starting.instance));
+                    .insert(LaunchAgent::new_request_id(), ([0; 32], starting.instance));
                 registry.entries.insert(
                     starting.instance,
                     Entry {
@@ -7856,7 +7885,8 @@ for line in sys.stdin:
         let fixture = Fixture::new().await;
         let gui = fixture.client(ClientRole::Gui).await;
         let launch = fixture.launch("touch started; sleep 30");
-        let launching = tokio::spawn(async move { gui.call(HostRequest::Launch { launch }).await });
+        let mut launching =
+            tokio::spawn(async move { gui.call(HostRequest::Launch { launch }).await });
         // The entry exists while its process is being prepared.
         let starting = || {
             let registry = fixture.host.registry();
@@ -7866,9 +7896,16 @@ for line in sys.stdin:
                 .next()
                 .map(|entry| entry.agent.state)
         };
-        while starting().is_none() {
-            tokio::task::yield_now().await;
-        }
+        timeout(Duration::from_secs(5), async {
+            while starting().is_none() {
+                if launching.is_finished() {
+                    panic!("launch ended before Starting: {:?}", (&mut launching).await);
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("launch never entered Starting");
         assert_eq!(starting(), Some(ProcessState::Starting));
         fixture
             .host

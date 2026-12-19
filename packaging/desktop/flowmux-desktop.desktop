@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Flowmux
+GenericName=Terminal
+Comment=Terminal workspaces for coding agents
+Exec=flowmux-desktop %F
+Icon=com.flowmux.App
+Terminal=false
+Categories=System;TerminalEmulator;Development;
+Keywords=terminal;agent;workspace;codex;claude;
+MimeType=text/markdown;text/x-markdown;

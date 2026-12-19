@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Build and install a local macOS Flowmux.app bundle.
+# Build and install the Flowmux desktop app on macOS.
 #
 # Usage:
-#   scripts/install-macos.sh [--check] [--fast|--debug|--release] [--launch]
-#                            [--app-dir DIR] [--bin-dir DIR] [--bundle-only]
+#   scripts/install-macos.sh [--check] [--launch] [--app-dir DIR] [--bin-dir DIR]
+#                            [--bundle-only]
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="${FLOWMUX_MACOS_APP_DIR:-$HOME/Applications}"
 BIN_DIR="${FLOWMUX_MACOS_BIN_DIR:-$HOME/.local/bin}"
-PROFILE="${FLOWMUX_MACOS_PROFILE:-fast}"
+NODE_MAJOR=24
 CHECK_ONLY=false
 BUNDLE_ONLY=false
 LAUNCH=false
 
 usage() {
-    sed -n '3,9p' "$0" >&2
+    sed -n '3,8p' "$0" >&2
 }
 
 while [ "$#" -gt 0 ]; do
@@ -26,16 +26,8 @@ while [ "$#" -gt 0 ]; do
             CHECK_ONLY=true
             shift
             ;;
-        --fast)
-            PROFILE=fast
-            shift
-            ;;
-        --debug)
-            PROFILE=debug
-            shift
-            ;;
-        --release)
-            PROFILE=release
+        # Older callers choose a Cargo profile. The app always uses release builds.
+        --fast|--debug|--release)
             shift
             ;;
         --launch)
@@ -84,31 +76,44 @@ confirm() {
     esac
 }
 
+configure_macos_path() {
+    local dir
+    # Launchers omit these directories. Keep the user's own tools, such as a
+    # newer Node.js from a version manager, ahead of them.
+    for dir in \
+        /usr/local/sbin \
+        /usr/local/bin \
+        /opt/homebrew/sbin \
+        /opt/homebrew/bin \
+        "$HOME/.cargo/bin"; do
+        if [ -d "$dir" ] && [[ ":${PATH:-}:" != *":$dir:"* ]]; then
+            PATH="${PATH:+$PATH:}$dir"
+        fi
+    done
+    # Homebrew does not link node@24, and an older node may come first.
+    for dir in "/opt/homebrew/opt/node@$NODE_MAJOR/bin" "/usr/local/opt/node@$NODE_MAJOR/bin"; do
+        if [ -d "$dir" ] && [[ ":${PATH:-}:" != *":$dir:"* ]]; then
+            PATH="$dir${PATH:+:$PATH}"
+        fi
+    done
+    export PATH
+}
+
+node_ready() {
+    command -v npm >/dev/null 2>&1 \
+        && [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -ge "$NODE_MAJOR" ]
+}
+
 install_prerequisites() {
-    local sdk_path missing_formulas=() module formula
-    sdk_path="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
-    if [ ! -d "$sdk_path/System/Library/Frameworks/WebKit.framework" ]; then
+    if ! xcrun --find codesign >/dev/null 2>&1; then
         confirm "Install Apple's command-line build tools?"
         xcode-select --install
         echo "Finish the Apple installer, then rerun ./install.sh." >&2
         exit 1
     fi
-    command -v python3 >/dev/null 2>&1 || missing_formulas+=(python)
-    if ! command -v pkg-config >/dev/null 2>&1; then
-        missing_formulas+=(pkg-config gtk4 libadwaita vte3)
-    else
-        for module in gtk4 libadwaita-1 vte-2.91-gtk4; do
-            case "$module" in
-                gtk4) formula=gtk4 ;;
-                libadwaita-1) formula=libadwaita ;;
-                vte-2.91-gtk4) formula=vte3 ;;
-            esac
-            pkg-config --exists "$module" || missing_formulas+=("$formula")
-        done
-    fi
-    if [ "${#missing_formulas[@]}" -gt 0 ]; then
+    if ! node_ready; then
         if ! command -v brew >/dev/null 2>&1; then
-            confirm "Homebrew is required for the native libraries. Install it?"
+            confirm "Homebrew is required for Node.js $NODE_MAJOR. Install it?"
             local bootstrap
             bootstrap=$(mktemp /tmp/flowmux-homebrew.XXXXXX)
             if ! curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$bootstrap" \
@@ -119,8 +124,9 @@ install_prerequisites() {
             rm -f "$bootstrap"
             configure_macos_path
         fi
-        confirm "Install required Homebrew packages: ${missing_formulas[*]}?"
-        brew install "${missing_formulas[@]}"
+        confirm "Install Node.js $NODE_MAJOR with Homebrew?"
+        brew install "node@$NODE_MAJOR"
+        configure_macos_path
     fi
     if ! command -v cargo >/dev/null 2>&1; then
         confirm "Install Rust with rustup?"
@@ -134,152 +140,23 @@ preflight_macos() {
     if [ "$(uname -s)" != "Darwin" ]; then
         cat >&2 <<'EOF'
 error: scripts/install-macos.sh is for macOS.
-On Linux or WSLg, use ./install.sh instead.
+On Linux, use ./install.sh instead.
 EOF
         exit 1
     fi
-
-    local missing_commands=()
-    for command in cargo python3 pkg-config codesign iconutil install open plutil xattr xcrun; do
-        if ! command -v "$command" >/dev/null 2>&1; then
-            missing_commands+=("$command")
-        fi
+    local missing=()
+    for command in cargo git node npm codesign ditto iconutil python3 xattr; do
+        command -v "$command" >/dev/null 2>&1 || missing+=("$command")
     done
-
-    local missing_frameworks=()
-    if command -v xcrun >/dev/null 2>&1; then
-        local sdk_path
-        sdk_path="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
-        if [ -z "$sdk_path" ] || [ ! -d "$sdk_path/System/Library/Frameworks/WebKit.framework" ]; then
-            missing_frameworks+=("WebKit.framework (macOS SDK)")
-        fi
+    if [ "${#missing[@]}" -gt 0 ]; then
+        echo "error: missing commands: ${missing[*]}" >&2
+        exit 1
     fi
-
-    local missing_modules=()
-    if command -v pkg-config >/dev/null 2>&1; then
-        for module in gtk4 libadwaita-1 vte-2.91-gtk4; do
-            if ! pkg-config --exists "$module"; then
-                missing_modules+=("$module")
-            fi
-        done
-    fi
-
-    if [ "${#missing_commands[@]}" -gt 0 ] || [ "${#missing_frameworks[@]}" -gt 0 ] || [ "${#missing_modules[@]}" -gt 0 ]; then
-        if [ "${#missing_commands[@]}" -gt 0 ]; then
-            echo "error: missing commands: ${missing_commands[*]}" >&2
-        fi
-        if [ "${#missing_frameworks[@]}" -gt 0 ]; then
-            echo "error: missing Apple frameworks: ${missing_frameworks[*]}" >&2
-        fi
-        if [ "${#missing_modules[@]}" -gt 0 ]; then
-            echo "error: missing pkg-config modules: ${missing_modules[*]}" >&2
-        fi
+    if ! node_ready; then
+        echo "error: Node.js $NODE_MAJOR or newer is required" >&2
         exit 1
     fi
 }
-
-configure_macos_path() {
-    local dir
-    for dir in \
-        /usr/local/sbin \
-        /usr/local/bin \
-        /opt/homebrew/sbin \
-        /opt/homebrew/bin \
-        "$HOME/.cargo/bin"; do
-        if [ -d "$dir" ] && [[ ":${PATH:-}:" != *":$dir:"* ]]; then
-            PATH="$dir${PATH:+:$PATH}"
-        fi
-    done
-    export PATH
-}
-
-workspace_version() {
-    awk -F '"' '/^version = / { print $2; exit }' "$REPO_ROOT/Cargo.toml"
-}
-
-create_icon() {
-    local resources="$1"
-    local iconset="$REPO_ROOT/target/macos-bundle/Flowmux.iconset"
-
-    rm -rf "$iconset"
-    mkdir -p "$iconset"
-    cp "$REPO_ROOT/resources/icons/flowmux-16.png" "$iconset/icon_16x16.png"
-    cp "$REPO_ROOT/resources/icons/flowmux-32.png" "$iconset/icon_16x16@2x.png"
-    cp "$REPO_ROOT/resources/icons/flowmux-32.png" "$iconset/icon_32x32.png"
-    cp "$REPO_ROOT/resources/icons/flowmux-64.png" "$iconset/icon_32x32@2x.png"
-    cp "$REPO_ROOT/resources/icons/flowmux-128.png" "$iconset/icon_128x128.png"
-    cp "$REPO_ROOT/resources/icons/flowmux-256.png" "$iconset/icon_128x128@2x.png"
-    cp "$REPO_ROOT/resources/icons/flowmux-256.png" "$iconset/icon_256x256.png"
-    cp "$REPO_ROOT/resources/icons/flowmux-512.png" "$iconset/icon_256x256@2x.png"
-    cp "$REPO_ROOT/resources/icons/flowmux-512.png" "$iconset/icon_512x512.png"
-    cp "$REPO_ROOT/resources/icons/flowmux-1024.png" "$iconset/icon_512x512@2x.png"
-    iconutil -c icns "$iconset" -o "$resources/flowmux.icns"
-}
-
-write_info_plist() {
-    local path="$1"
-    local version="$2"
-    cat > "$path" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
-  <key>CFBundleDisplayName</key>
-  <string>Flowmux</string>
-  <key>CFBundleExecutable</key>
-  <string>flowmux</string>
-  <key>CFBundleIconFile</key>
-  <string>flowmux</string>
-  <key>CFBundleIdentifier</key>
-  <string>com.flowmux.App</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>Flowmux</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>$version</string>
-  <key>CFBundleVersion</key>
-  <string>$version</string>
-  <key>LSApplicationCategoryType</key>
-  <string>public.app-category.developer-tools</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>13.0</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-  <key>NSDocumentsFolderUsageDescription</key>
-  <string>Flowmux needs access to Documents so terminal panes and file tools can use workspace files.</string>
-  <key>NSDesktopFolderUsageDescription</key>
-  <string>Flowmux needs access to Desktop so terminal panes and file tools can use workspace files.</string>
-  <key>NSDownloadsFolderUsageDescription</key>
-  <string>Flowmux needs access to Downloads so terminal panes and file tools can use workspace files.</string>
-</dict>
-</plist>
-EOF
-}
-
-build_args=()
-case "$PROFILE" in
-    fast)
-        build_args+=(--profile fast)
-        ;;
-    release)
-        build_args+=(--release)
-        ;;
-    debug)
-        ;;
-    *)
-        echo "error: unsupported profile: $PROFILE" >&2
-        exit 2
-        ;;
-esac
-if [ "$BUNDLE_ONLY" = true ]; then
-    build_args+=(--locked)
-fi
 
 configure_macos_path
 if [ "$CHECK_ONLY" = false ] && [ "$(uname -s)" = Darwin ]; then
@@ -287,47 +164,55 @@ if [ "$CHECK_ONLY" = false ] && [ "$(uname -s)" = Darwin ]; then
 fi
 preflight_macos
 if [ "$CHECK_ONLY" = true ]; then
-    echo "==> macOS native preflight checks passed"
+    echo "==> macOS preflight checks passed"
     exit 0
-fi
-if [ "$BUNDLE_ONLY" = false ]; then
-    bash "$REPO_ROOT/scripts/install-thorvg-macos.sh"
 fi
 
 cd "$REPO_ROOT"
-echo "==> building flowmux ($PROFILE)"
-build_log=$(mktemp /tmp/flowmux-build.XXXXXX)
-trap 'rm -f "$build_log"' EXIT
-if [ "${#build_args[@]}" -gt 0 ]; then
-    cargo build "${build_args[@]}" -p flowmux -p flowmux-cli -p flowmux-md-viewer -p flowmux-daemon --message-format=json-render-diagnostics > "$build_log"
-else
-    cargo build -p flowmux -p flowmux-cli -p flowmux-md-viewer -p flowmux-daemon --message-format=json-render-diagnostics > "$build_log"
+echo "==> building flowmux (release)"
+cargo build --release --locked -p flowmux-desktop-host -p flowmux-cli -p flowmux-daemon
+work=$(mktemp -d /tmp/flowmux-package.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+(
+    cd apps/desktop
+    npm ci --no-audit --no-fund
+    FLOWMUX_PACKAGE_OUT="$work/out" npm run package
+)
+packaged=$(find "$work/out" -maxdepth 2 -name Flowmux.app -type d | head -n 1)
+[ -n "$packaged" ] || { echo "error: packaging produced no Flowmux.app" >&2; exit 1; }
+version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$packaged/Contents/Info.plist")
+
+bundle_work="$REPO_ROOT/target/macos-bundle/Flowmux.app"
+echo "==> creating $bundle_work"
+rm -rf "$bundle_work"
+mkdir -p "$(dirname "$bundle_work")"
+ditto "$packaged" "$bundle_work"
+macos="$bundle_work/Contents/MacOS"
+cli="$bundle_work/Contents/Resources/app/bin/cli"
+# The GTK app's disk image updater requires these executables before it
+# replaces Contents. Copies let earlier releases move to this app.
+for binary in flowmuxctl flowmux-daemon; do
+    install -m755 "$cli/$binary" "$macos/$binary"
+done
+install -m755 "$cli/flowmuxctl" "$macos/flowmux-md-viewer"
+xattr -cr "$bundle_work"
+# Ad-hoc signatures change with every build, so macOS repeats privacy prompts
+# such as Documents access. A stable identity keeps those grants across rebuilds.
+sign_identity="${FLOWMUX_MACOS_SIGN_IDENTITY:-}"
+if [ -z "$sign_identity" ] && grep -Fq '"Flowmux Local Code Signing"' \
+    <<<"$(security find-identity -p codesigning 2>/dev/null)"; then
+    sign_identity="Flowmux Local Code Signing"
+fi
+sign_identity="${sign_identity:--}"
+echo "==> signing with identity: $sign_identity"
+codesign --force --deep --sign "$sign_identity" "$bundle_work" >/dev/null
+codesign --verify --deep --strict "$bundle_work"
+
+if [ "$BUNDLE_ONLY" = true ]; then
+    echo "==> built bundle: $bundle_work"
+    exit 0
 fi
 
-# Cargo reports the executable path including target-dir and target-triple settings.
-built_executable() {
-    python3 - "$build_log" "$1" <<'PY'
-import json, sys
-with open(sys.argv[1]) as source:
-    paths = {entry["executable"] for line in source
-             if (entry := json.loads(line)).get("reason") == "compiler-artifact"
-             and entry["target"]["name"] == sys.argv[2] and entry.get("executable")}
-if len(paths) != 1:
-    sys.exit("Expected one built executable for " + sys.argv[2])
-print(paths.pop())
-PY
-}
-flowmux_binary=$(built_executable flowmux)
-cli_binary=$(built_executable flowmuxctl)
-markdown_binary=$(built_executable flowmux-md-viewer)
-# The Agent Host: without it no terminal or agent outlives its window.
-daemon_binary=$(built_executable flowmux-daemon)
-
-version="$(workspace_version)"
-bundle_work="$REPO_ROOT/target/macos-bundle/Flowmux.app"
-contents="$bundle_work/Contents"
-macos="$contents/MacOS"
-resources="$contents/Resources"
 bundle_dest="$APP_DIR/Flowmux.app"
 # Preserve an existing bundle's path on case-sensitive volumes. Its display
 # name is refreshed by Info.plist; do not create a duplicate or rename a live app.
@@ -341,52 +226,11 @@ if [ ! -d "$bundle_dest" ]; then
     done
 fi
 
-echo "==> creating $bundle_work"
-rm -rf "$bundle_work"
-mkdir -p "$macos" "$resources"
-install -m755 "$flowmux_binary" "$macos/flowmux"
-install -m755 "$cli_binary" "$macos/flowmuxctl"
-install -m755 "$markdown_binary" "$macos/flowmux-md-viewer"
-install -m755 "$daemon_binary" "$macos/flowmux-daemon"
-install -m644 \
-    "$REPO_ROOT/LICENSE" \
-    "$REPO_ROOT/NOTICE" \
-    "$REPO_ROOT/docs/legal/THIRD_PARTY_LICENSES.md" \
-    "$resources/"
-create_icon "$resources"
-write_info_plist "$contents/Info.plist" "$version"
-plutil -lint "$contents/Info.plist" >/dev/null
-xattr -cr "$bundle_work" "$macos/flowmux" "$macos/flowmuxctl" "$macos/flowmux-md-viewer" \
-    "$macos/flowmux-daemon"
-# Ad-hoc signatures change with every build, so macOS repeats privacy prompts
-# such as Documents access. A stable identity keeps those grants across rebuilds.
-sign_identity="${FLOWMUX_MACOS_SIGN_IDENTITY:-}"
-if [ -z "$sign_identity" ] && grep -Fq '"Flowmux Local Code Signing"' \
-    <<<"$(security find-identity -p codesigning 2>/dev/null)"; then
-    sign_identity="Flowmux Local Code Signing"
-fi
-sign_identity="${sign_identity:--}"
-echo "==> signing with identity: $sign_identity"
-codesign --force --sign "$sign_identity" "$macos/flowmux" "$macos/flowmuxctl" "$macos/flowmux-md-viewer" \
-    "$macos/flowmux-daemon" >/dev/null
-codesign --force --deep --sign "$sign_identity" "$bundle_work" >/dev/null
-
-if [ "$BUNDLE_ONLY" = true ]; then
-    echo "==> built bundle: $bundle_work"
-    exit 0
-fi
-
 mkdir -p "$APP_DIR" "$BIN_DIR"
 bundle_pending=$(mktemp -d "$APP_DIR/.Flowmux.app.previous.XXXXXX")
 echo "==> installing app to $bundle_dest"
 cp -R "$bundle_work/Contents" "$bundle_pending/Contents"
 codesign --verify --deep --strict "$bundle_pending"
-installed_version="$("$bundle_pending/Contents/MacOS/flowmux" --version)"
-if [ "$installed_version" != "flowmux $version" ]; then
-    echo "error: built app reports '$installed_version'; expected flowmux $version" >&2
-    rm -rf "$bundle_pending"
-    exit 1
-fi
 # Keep the outer app directory for Dock bookmarks and retain old mapped files.
 python3 - "$bundle_pending" "$bundle_dest" <<'PYTHON'
 import ctypes
@@ -406,10 +250,12 @@ if os.path.exists(destination):
 else:
     os.rename(pending, destination)
 PYTHON
-install -m755 "$flowmux_binary" "$BIN_DIR/flowmux"
-install -m755 "$cli_binary" "$BIN_DIR/flowmuxctl"
-install -m755 "$markdown_binary" "$BIN_DIR/flowmux-md-viewer"
-install -m755 "$daemon_binary" "$BIN_DIR/flowmux-daemon"
+# Link the CLI from the app so a bare flowmux finds and opens it.
+for binary in flowmux flowmuxctl flowmux-daemon; do
+    ln -sfn "$bundle_dest/Contents/Resources/app/bin/cli/$binary" "$BIN_DIR/$binary"
+done
+# The Markdown reader is part of the app now.
+rm -f "$BIN_DIR/flowmux-md-viewer"
 
 "$BIN_DIR/flowmuxctl" hooks refresh-shims
 echo "==> existing agent wrappers refreshed; provider settings and hooks unchanged"
@@ -419,9 +265,7 @@ echo "==> installed Flowmux $version:"
 echo "    $bundle_dest"
 echo "    $BIN_DIR/flowmux"
 echo "    $BIN_DIR/flowmuxctl"
-echo "    $BIN_DIR/flowmux-md-viewer"
 echo "    $BIN_DIR/flowmux-daemon"
-echo "$installed_version"
 echo "==> running sessions keep their current version; the next app launch uses $version"
 echo "==> launch with: open \"$bundle_dest\""
 

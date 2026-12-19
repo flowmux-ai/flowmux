@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const path = require('node:path'),
+  fs = require('node:fs/promises'),
+  os = require('node:os')
+const { project, imageData, git } = require('../project.cjs')
+const { parse } = require('../chat.cjs')
+async function folder(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-project-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 4 }))
+  return root
+}
+test('Chat mentions include tracked folders, obey ignores and rank filenames before path matches', async (t) => {
+  const cwd = await folder(t)
+  await git(cwd, 'init', '-q')
+  await fs.mkdir(path.join(cwd, 'docs'))
+  await fs.writeFile(path.join(cwd, '.gitignore'), 'ignored.md\n')
+  for (const name of ['docs/read me.md', 'docs/결과.md', 'docs/ignored.md', 'mydocs', 'docs.md'])
+    await fs.writeFile(path.join(cwd, name), 'local')
+  await git(cwd, 'add', 'docs/read me.md')
+  const query = (query) => project(cwd, { op: 'mentions', query })
+  assert.deepEqual(await query('DOCS'), [
+    'docs/',
+    'docs.md',
+    'docs/결과.md',
+    'docs/read me.md',
+    'mydocs',
+  ])
+  assert.deepEqual(await query('docs/결'), ['docs/결과.md'])
+  assert.deepEqual(await query('ignored'), [])
+})
+test('Chat mentions walk visible non-Git paths, cap results and share a pending listing', async (t) => {
+  const cwd = await folder(t)
+  await fs.mkdir(path.join(cwd, 'a', 'b'), { recursive: true })
+  await fs.writeFile(path.join(cwd, 'a', 'b', 'deep.txt'), '')
+  await fs.writeFile(path.join(cwd, '.hidden'), '')
+  for (let n = 0; n < 30; n++) await fs.writeFile(path.join(cwd, 'code' + n), '')
+  const query = (query) => project(cwd, { op: 'mentions', query })
+  assert.deepEqual(await query('a/'), ['a/', 'a/b/', 'a/b/deep.txt'])
+  assert.deepEqual(await query('hidden'), [])
+  assert.equal((await query('code')).length, 20)
+  let calls = 0
+  const { mentions } = require('../mentions.cjs')
+  const list = async () => {
+    calls++
+    return 'x/a.md\0y/b.md\0'
+  }
+  const results = await Promise.all(['a', 'b'].map((q) => mentions(path.join(cwd, 'a'), q, list)))
+  assert.deepEqual(results, [['x/a.md'], ['y/b.md']])
+  assert.equal(calls, 1)
+})
+test('File browser confines paths and only loads supported image extensions', async (t) => {
+  const cwd = await folder(t),
+    name = '테스트.md',
+    file = path.join(cwd, name)
+  await project(cwd, { op: 'create', name })
+  await fs.writeFile(file, '\ufeff# Hello\r\n')
+  await assert.rejects(imageData(file), /Not an image/)
+  await assert.rejects(project(cwd, { op: 'files', path: path.dirname(cwd) }))
+  await assert.rejects(project(cwd, { op: 'create', name: '../escape' }))
+  await project(cwd, { op: 'rename', path: file, name: 'renamed.md' })
+  assert.equal((await project(cwd, { op: 'files' }))[0].name, 'renamed.md')
+})
+// A minimal ZIP: local headers, central directory and end record.
+function zip(entries) {
+  const locals = [],
+    central = []
+  let offset = 0
+  for (const [name, text, deflate] of entries) {
+    const raw = Buffer.from(text),
+      data = deflate ? require('node:zlib').deflateRawSync(raw) : raw,
+      file = Buffer.from(name)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(deflate ? 8 : 0, 8)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(raw.length, 22)
+    local.writeUInt16LE(file.length, 26)
+    const head = Buffer.alloc(46)
+    head.writeUInt32LE(0x02014b50, 0)
+    head.writeUInt16LE(deflate ? 8 : 0, 10)
+    head.writeUInt32LE(data.length, 20)
+    head.writeUInt32LE(raw.length, 24)
+    head.writeUInt16LE(file.length, 28)
+    head.writeUInt32LE(offset, 42)
+    locals.push(local, file, data)
+    central.push(head, file)
+    offset += 30 + file.length + data.length
+  }
+  const dir = Buffer.concat(central),
+    end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(dir.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, dir, end])
+}
+test('Image preview reads SVG and the animation JSON of a .lottie archive', async (t) => {
+  const cwd = await folder(t)
+  const svg = path.join(cwd, 'icon.svg')
+  await fs.writeFile(svg, '<svg xmlns="http://www.w3.org/2000/svg"/>')
+  assert.match(await imageData(svg), /^data:image\/svg\+xml;base64,/)
+  const json = (data) => Buffer.from(data.split(',')[1], 'base64').toString()
+  const anim = path.join(cwd, 'a.lottie')
+  await fs.writeFile(
+    anim,
+    zip([
+      ['manifest.json', '{"animations":[{"id":"a"}]}'],
+      ['themes/t.json', '{"theme":1}'],
+      ['animations/a.json', '{"v":"5.7.0"}', true],
+      ['animations/b.json', '{"v":"other"}'],
+    ]),
+  )
+  assert.equal(json(await imageData(anim)), '{"v":"5.7.0"}')
+  await fs.writeFile(
+    anim,
+    zip([
+      ['manifest.json', '{}'],
+      ['x.json', '{"v":1}'],
+    ]),
+  )
+  assert.equal(json(await imageData(anim)), '{"v":1}')
+  for (const deflate of [true, false]) {
+    const inconsistent = zip([['animations/a.json', '{"v":1}', deflate]])
+    const directory = inconsistent.readUInt32LE(inconsistent.length - 6)
+    inconsistent.writeUInt32LE(123, directory + 24)
+    await fs.writeFile(anim, inconsistent)
+    await assert.rejects(imageData(anim), /Damaged .lottie/)
+  }
+  await fs.truncate(anim, 16 * 1024 * 1024 + 1)
+  await assert.rejects(imageData(anim), /16 MiB/)
+  await fs.writeFile(anim, zip([['manifest.json', '{}']]))
+  await assert.rejects(imageData(anim), /No Lottie JSON/)
+  const plain = path.join(cwd, 'package.json')
+  await fs.writeFile(plain, '{"name":"x","version":"1.0.0"}')
+  await assert.rejects(imageData(plain), /Not a Lottie/)
+  const lottie = path.join(cwd, 'spinner.json')
+  await fs.writeFile(lottie, '{"v":"5.7.0","fr":30,"ip":0,"op":30,"w":10,"h":10,"layers":[]}')
+  assert.match(json(await imageData(lottie)), /"layers":\[\]/)
+})
+test('Review includes untracked UTF-8 changes without staging files, ignored paths or binary data', async (t) => {
+  const cwd = await folder(t)
+  await git(cwd, 'init', '-q')
+  await fs.writeFile(path.join(cwd, '.gitignore'), 'ignored.txt\n')
+  await fs.writeFile(path.join(cwd, 'ignored.txt'), 'hidden')
+  await fs.writeFile(path.join(cwd, '한글 파일.md'), 'new text\nsecond')
+  await fs.writeFile(path.join(cwd, 'image.bin'), Buffer.from([0, 255, 1]))
+  const before = await git(cwd, 'status', '--porcelain')
+  const diff = await project(cwd, { op: 'review' })
+  assert.match(diff, /한글 파일.md/)
+  assert.match(diff, /\+new text\n\+second/)
+  assert.doesNotMatch(diff, /\+hidden/)
+  assert.match(diff, /Binary file/)
+  assert.equal(await git(cwd, 'status', '--porcelain'), before)
+})
+test('Git history, diff, worktree create, dirty refusal and clean removal', async (t) => {
+  const root = await folder(t),
+    cwd = path.join(root, 'project')
+  await fs.mkdir(cwd)
+  await git(cwd, 'init')
+  await fs.writeFile(path.join(cwd, 'sample.md'), 'original\n')
+  await git(cwd, 'add', 'sample.md')
+  await git(
+    cwd,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=local@example.invalid',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '-m',
+    'Initial',
+  )
+  await fs.writeFile(path.join(cwd, 'sample.md'), 'changed\n')
+  assert.match(await project(cwd, { op: 'review' }), /\+changed/)
+  const [line] = await project(cwd, { op: 'history' })
+  assert.match(await project(cwd, { op: 'review', commit: line.split('\t')[0] }), /\+original/)
+  await git(cwd, 'update-ref', 'refs/pull/41/head', 'HEAD')
+  await git(cwd, 'update-ref', 'refs/pull/42/merge', 'HEAD')
+  const status = await project(cwd, { op: 'status' })
+  assert.match(status, /PR #41/)
+  assert.doesNotMatch(status, /PR #42/)
+  const tree = await project(cwd, { op: 'addTree', branch: 'work' })
+  const trees = await project(cwd, { op: 'worktrees' })
+  assert.equal(trees.length, 2)
+  const created = trees.find((x) => x.branch === 'work')
+  const remove = { op: 'removeTree', path: created.path }
+  const leaf = (kind) => ({ kind: 'leaf', content: { surfaces: [{ kind }] } })
+  const editor = leaf({ type: 'editor', workspace_root: path.join(tree, 'src') })
+  const shell = leaf({ type: 'terminal', cwd })
+  const split = { kind: 'split', first: shell, second: editor }
+  await assert.rejects(
+    project(cwd, remove, () => [{ cwd: tree, root: shell }]),
+    /Close tabs/,
+  )
+  await assert.rejects(
+    project(cwd, { ...remove, force: true }, () => [{ cwd, root: split }]),
+    /Close tabs/,
+  )
+  await fs.writeFile(path.join(tree, 'unsaved'), 'test')
+  const unused = () => [{ cwd: tree + '-other', root: shell }]
+  await project(cwd, { ...remove, op: 'checkTree' }, unused)
+  await assert.rejects(project(cwd, remove, unused), /--force/)
+  // The confirmed "Force remove dirty worktree?" removes it with its changes.
+  await project(cwd, { ...remove, force: true }, unused)
+  assert.equal((await project(cwd, { op: 'worktrees' })).length, 1)
+})
+test('File menu checks the resolved workspace boundary before opening a path', async (t) => {
+  const root = await folder(t)
+  const cwd = path.join(root, 'project')
+  await fs.mkdir(cwd)
+  const outside = path.join(root, 'outside.md')
+  await fs.writeFile(outside, 'private')
+  for (const op of ['reveal', 'openExternally']) {
+    await assert.rejects(project(cwd, { op, path: outside }), /Outside workspace/)
+  }
+})
+test('Chat extracts provider identities and final replies without guessing from OSC', () => {
+  assert.equal(parse('claude', { type: 'result', session_id: 'test', result: 'done' }).text, 'done')
+  assert.equal(
+    parse('claude', { type: 'result', is_error: true, result: 'offline' }).error,
+    'offline',
+  )
+})
+
+test('Commit review compares a merge with its first parent despite log.diffMerges', async (t) => {
+  const cwd = await folder(t)
+  const commit = (...args) =>
+    git(
+      cwd,
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=local@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      ...args,
+    )
+  await git(cwd, 'init', '-q', '-b', 'main')
+  await git(cwd, 'config', 'log.diffMerges', 'combined')
+  await fs.writeFile(path.join(cwd, 'base'), 'base\n')
+  await git(cwd, 'add', 'base')
+  await commit('commit', '-qm', 'Base')
+  await git(cwd, 'checkout', '-qb', 'side')
+  await fs.writeFile(path.join(cwd, 'side'), 'side\n')
+  await git(cwd, 'add', 'side')
+  await commit('commit', '-qm', 'Side')
+  await git(cwd, 'checkout', '-q', 'main')
+  await fs.writeFile(path.join(cwd, 'main'), 'main\n')
+  await git(cwd, 'add', 'main')
+  await commit('commit', '-qm', 'Main')
+  await commit('merge', '-q', '--no-ff', 'side', '-m', 'Merge')
+  const [line] = await project(cwd, { op: 'history' })
+  const diff = await project(cwd, { op: 'review', commit: line.split('\t')[0] })
+  assert.match(diff, /^diff --git a\/side b\/side$/m)
+  assert.doesNotMatch(diff, /a\/main/)
+})

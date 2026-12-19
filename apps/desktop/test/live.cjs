@@ -1,0 +1,1445 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Integration harness for an isolated app window, never an existing session.
+const assert = require('node:assert/strict')
+const { setTimeout: delay } = require('node:timers/promises')
+module.exports = async (win, paths, post, state, connection) => {
+  const wc = win.webContents
+  const dimensions = {}
+  const capture = async (label, wc = win.webContents) => {
+    if (!process.env.FLOWMUX_CAPTURE) return
+    await wc.executeJavaScript('document.fonts.ready.then(()=>true)')
+    await delay(580)
+    dimensions[label] =
+      await wc.executeJavaScript(`['aside','.tabbar','.controls','.tab.is-active','.agents','dialog','.inbox','.drop-zone','.ws-target','.agent-entry','.choices','.focused .tab.is-active','.empty-workspaces','.workspace.active','.ws-agent','.agent-label','.agent-desc','aside nav','.workspace:nth-child(2)','.workspace:nth-child(3)','.workspace:nth-child(4)','.ws-agent .path','.agents>.row','.screen','.project-panel','.editor:not([style*="none"])','.review-notes','.opt-fields','.opt-header','input[name=cursor_blink_interval_ms]','.key-list','.option-modal','.option-modal .option-modal','.compose','.mention-menu','.suggest-header','.mention-menu [aria-selected=true]','.suggest-name','.suggest-description','.suggest-hint','.flow-strip','.md-actions','.web-pane form','.blank-page img','.page-underlay','.bookmark-entry','.download-row','.download-file','.download-list','.chat-approval','.page-dialog h2','.page-dialog p','.page-dialog input','.page-dialog .actions','.page-dialog button','.page-dialog button[type=submit]','.browser-task-bar','.browser-detail','.browser-result','.pane:has(.web-pane) .tab.is-active'].map(selector=>{
+      const r=document.querySelector(selector)?.getBoundingClientRect()
+      return r?[selector,...[r.x,r.y,r.width,r.height].map(Math.round)]:null
+    }).filter(Boolean)`)
+    await wc.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    wc.invalidate()
+    await delay(350)
+    const image = await wc.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    require('node:fs').writeFileSync(
+      require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, label + '.png'),
+      image.toPNG(),
+    )
+  }
+  const js = (s) => wc.executeJavaScript(s)
+  const wait = async (expr) => {
+    for (let i = 0; i < 220; i++) {
+      if (await js(expr)) return
+      await delay(50)
+    }
+    throw Error('Timeout: ' + expr + ' ' + (await js('document.body.innerText.slice(0,500)')))
+  }
+  const click = async (title) => {
+    const q = 'document.querySelector(\'button[aria-label="' + title + '"]\')'
+    // A render between separate lookup and click calls can replace the control.
+    await wait(`(() => {
+      const button = ${q}
+      if (!button) return false
+      button.click()
+      return true
+    })()`)
+  }
+  const count = (selector, n) =>
+    wait('document.querySelectorAll(' + JSON.stringify(selector) + ').length===' + n)
+  const context = (selector) =>
+    js(`{
+    const el=document.querySelector(${JSON.stringify(selector)})
+    const r=el.getBoundingClientRect()
+    el.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:r.x+r.width*.65,clientY:r.y+r.height*.55}))
+  }`)
+  await js("window.addEventListener('error',e=>console.error(e.error?.stack||e.message))")
+  if (process.env.FLOWMUX_TEST_GPU) {
+    await count('.terminal .xterm', 1)
+    const status = require('electron').app.getGPUFeatureStatus()
+    const surface =
+      "document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')?.getContext('webgl2')"
+    const renderer = await js(`(() => {
+      const gl=window.oldContext=${surface}
+      if(!gl) return null
+      const ext=gl.getExtension('WEBGL_debug_renderer_info')
+      return gl.getParameter(ext?.UNMASKED_RENDERER_WEBGL || gl.RENDERER)
+    })()`)
+    console.log(
+      'Terminal GPU',
+      JSON.stringify({ renderer, webgl: status.webgl, compositing: status.gpu_compositing }),
+    )
+    assert.ok(renderer, 'Expected accelerated xterm WebGL2')
+    assert.doesNotMatch(renderer, /swiftshader|llvmpipe|softpipe|software/i)
+    assert.equal(status.gpu_compositing, 'enabled')
+    await click('Add tab')
+    await count('.tab', 2)
+    await wait('window.oldContext.isContextLost()')
+    await wait(surface + '?.isContextLost()===false')
+    console.log('Hardware WebGL2 released the hidden tab and rendered its replacement')
+    return
+  }
+  if (process.env.FLOWMUX_TEST_IME) {
+    // scripts/test-terminal-ime-gui.py drives a private X11 display and IBus.
+    await count('.terminal .xterm', 1)
+    win.show()
+    win.focus()
+    if (process.env.FLOWMUX_TEST_READER) {
+      await wait("!!document.querySelector('.xterm-accessibility [role=listitem]')")
+      assert.equal(require('electron').app.isAccessibilitySupportEnabled(), true)
+      console.log('Terminal accessibility enabled and rows visible to screen readers')
+    }
+    const done = require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'ime.done')
+    for (let i = 0; i < 400; i++) {
+      if (require('node:fs').existsSync(done)) return
+      await delay(100)
+    }
+    throw Error('Timed out waiting for the isolated input driver')
+  }
+  if (process.env.FLOWMUX_TEST_CWD) {
+    await count('.terminal .xterm', 1)
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const win = process.platform === 'win32'
+    // Windows forbids ? in names. Brackets and apostrophes exercise PowerShell
+    // quoting. Stay within the 17-character tab title so the label keeps 작업.
+    const cwd = path.join(
+      process.env.FLOWMUX_DESKTOP_PROFILE,
+      win ? "# %23 [x]'q' 작업" : '# ? % %23 작업',
+    )
+    fs.mkdirSync(cwd)
+    const foreign = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'foreign')
+    fs.mkdirSync(foreign)
+    const id = Object.keys(state().pids)[0]
+    const current = () => state().spaces[0].root.content.surfaces.find((t) => t.id === id).kind.cwd
+    const starting = current()
+    const until = async (check) => {
+      for (let i = 0; i < 100; i++) {
+        if (check()) return
+        await delay(50)
+      }
+      const screen = await js("document.querySelector('.xterm-rows')?.innerText")
+      throw Error('OSC directory did not reach host: ' + JSON.stringify(state()) + '\n' + screen)
+    }
+    const osc = (host, dir) =>
+      post({
+        id,
+        bytes: Buffer.from(
+          '\x1b]7;file://' +
+            host +
+            // Windows shell integrations report file://host/C:/dir.
+            (win ? '/' + dir.replaceAll('\\', '/') : dir)
+              .split('/')
+              .map(encodeURIComponent)
+              .join('/') +
+            '\x07',
+        ),
+        fixture: 'rows',
+      })
+    await delay(500)
+    osc(require('node:os').hostname(), cwd)
+    await until(() => current() === cwd)
+    await wait('document.querySelector(".tab.is-active").innerText.includes("작업")')
+    osc('foreign.invalid', foreign)
+    await delay(150)
+    assert.notEqual(current(), foreign)
+    osc('', starting)
+    await until(() => current() === starting)
+    // PowerShell reports the new location through the prompt's OSC 9;9.
+    const cd = win
+      ? "Set-Location -LiteralPath '" + cwd.replaceAll("'", "''") + "'\r"
+      : "cd '" + cwd.replaceAll("'", "'\\''") + "'\r"
+    await js('window.flowmux.send(' + JSON.stringify({ op: 'input', id, data: cd }) + ')')
+    await until(() => current() === cwd)
+    await wait('document.querySelector(".tab.is-active").innerText.includes("작업")')
+    if (win) {
+      const setTitle = (value) =>
+        post({ id, bytes: Buffer.from('\x1b]2;' + value + '\x07'), fixture: 'rows' })
+      for (const shell of ['C:\\Windows\\PowerShell.EXE', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe']) {
+        setTitle('editing 작업.txt')
+        await wait('document.querySelector(".tab.is-active").innerText.includes("editing 작업.txt")')
+        setTitle(shell)
+        await wait('document.querySelector(".tab.is-active").innerText.includes("[x]")')
+        await wait('document.title.includes("[x]")')
+      }
+    }
+    // ConEmu progress from tools such as winget must not reach the notification bell.
+    post({
+      id,
+      bytes: Buffer.from('\x1b]9;4;1;50\x07\x1b]9;4;0\x07\x1b]9;12\x07'),
+      fixture: 'rows',
+    })
+    post({ id, bytes: Buffer.from('\x1b]9;Flowmux cwd notice\x07'), fixture: 'rows' })
+    await wait('document.querySelector(".tool.bell")?.classList.contains("unread")')
+    await click('Notifications')
+    await wait("document.querySelector('.notice-list')?.innerText.includes('Flowmux cwd notice')")
+    await count('.notice-list button', 1)
+    console.log(
+      'Local hostname, foreign hostname rejection, ' +
+        (win ? 'PowerShell' : 'Bash') +
+        ' special-character cwd and ConEmu status filtering passed',
+    )
+    return
+  }
+  if (process.env.FLOWMUX_TEST_IMPORT === 'ssh') {
+    await wait('document.body.innerText.includes("SSH disconnected · dev@example.invalid")')
+    await count('.terminal .xterm', 1)
+    await click('Search all terminals')
+    await count('dialog.output', 1)
+    await js(`{
+      const field=document.querySelector('dialog.output input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Remote output')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await wait('document.querySelector(".output-list")?.innerText.includes("Remote output")')
+    await js(`{
+      const field=document.querySelector('dialog.output input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Earlier terminal output')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await wait('document.querySelector(".output-list")?.innerText.includes("Earlier terminal output")')
+    assert.ok(!state().pids[Object.keys(state().ssh)[0]])
+    console.log('Imported SSH output is searchable before connecting')
+    if (process.platform !== 'win32') {
+      const local = state().spaces[0]
+      const id = local.root.content.active
+      const request = { op: 'sessionHistory', id, pane: local.focus }
+      const call = (q) => js('window.flowmux.service(' + JSON.stringify({ ...request, ...q }) + ')')
+      const list = await call({ action: 'list' })
+      assert.ok(list.rows.some((row) => row.sessionId === '234_def' && row.terminal))
+      await call({ action: 'terminal', sessionId: '234_def', provider: 'cline' })
+      const receipt = require('node:path').join(process.env.FLOWMUX_DESKTOP_CWD, 'scoped.txt')
+      for (let i = 0; i < 120 && !require('node:fs').existsSync(receipt); i++) await delay(50)
+      assert.ok(require('node:fs').existsSync(receipt))
+      console.log('Imported Cline terminal launched using the scoped store')
+    }
+    return
+  }
+  if (process.env.FLOWMUX_TEST_IMPORT === 'large') {
+    const started = Date.now()
+    await count('.workspace', Number(process.env.FLOWMUX_TEST_LARGE_SPACES))
+    await js(
+      "[...document.querySelectorAll('.tab [role=tab]')].find(t=>t.innerText.includes('Codex')).click()",
+    )
+    await wait("document.querySelector('.transcript')?.innerText.includes('answer 399')")
+    console.log('Opened the large import and a chat transcript in', Date.now() - started, 'ms')
+    // Exercise the real renderer's normal quit and bounded scrollback export.
+    post({ confirmQuit: true })
+    await wait("document.querySelector('dialog h2')?.textContent==='Quit Flowmux?'")
+    await wait("document.querySelector('dialog .danger')?.innerText==='Quit'")
+    await count('dialog .keep', 0)
+    return { quit: () => js("document.querySelector('dialog .danger').click()") }
+  }
+  if (process.env.FLOWMUX_TEST_IMPORT) {
+    const reopen = process.env.FLOWMUX_TEST_IMPORT === 'reopen'
+    if (!reopen) {
+      const { dialog, app } = require('electron')
+      const fs = require('node:fs')
+      const path = require('node:path')
+      const root = path.join(app.getPath('userData'), 'gtk-profiles')
+      const source = path.join(process.env.FLOWMUX_DESKTOP_CWD, 'state.json')
+      const original = { showOpenDialog: dialog.showOpenDialog, showMessageBox: dialog.showMessageBox }
+      let target
+      const prompts = []
+      const answers = [0, 1, 0, 0]
+      dialog.showOpenDialog = async (_win, config) => ({
+        filePaths: [config.properties.includes('openFile') ? source : target],
+      })
+      dialog.showMessageBox = async (_win, config) => {
+        prompts.push(config)
+        return { response: answers.shift() }
+      }
+      try {
+        await click('Options')
+        await count('.opt-fields', 1)
+        const choose = async (label) => {
+          const button = `[...document.querySelectorAll('.opt-fields button')].find(b=>b.textContent.startsWith('${label}'))`
+          await js(button + '.click()')
+          await wait('!' + button + '.disabled')
+          assert.equal(await js("document.querySelector('.options .warning')?.innerText || ''"), '')
+        }
+        await choose('Import GTK')
+        assert.deepEqual(fs.readdirSync(root), [])
+        assert.match(prompts[0].detail, /Images: 1 · Recovered documents: 1/)
+        await choose('Import GTK')
+        assert.equal(fs.readdirSync(root).length, 1)
+        target = path.join(root, fs.readdirSync(root)[0])
+        assert.match(fs.readFileSync(path.join(target, 'chat-history.json'), 'utf8'), /GTK response/)
+        await choose('Open imported')
+        assert.equal(prompts.length, 4)
+        assert.ok(prompts.every((p) => p.defaultId === 0 && p.cancelId === 0))
+        assert.equal(prompts[3].detail, prompts[2].detail)
+        console.log('GTK picker cancellation, creation and explicit profile selection passed')
+      } finally {
+        Object.assign(dialog, original)
+      }
+      await js("document.querySelector('.options>.opt-header>button').click()")
+      await count('.options', 0)
+      await click('Agent sessions')
+      await click('Claude sessions')
+      await wait("document.querySelector('[data-session-id]')?.innerText.includes('Terminal')")
+      await js("document.querySelector('[data-session-id]').click()")
+      await wait(
+        "document.querySelector('.session-resume:not(:disabled)')?.innerText==='Resume in new tab'",
+      )
+      await count('.session-chat', 0)
+      await click('Close Agent sessions')
+    }
+    const doc = "document.querySelector('iframe.editor')?.contentDocument"
+    async function restoreEditor() {
+      await wait(doc + ".querySelector('#recovery-dialog')?.open")
+      await capture('import-recovery')
+      await js(doc + ".querySelector('#recovery-dialog-restore').click()")
+      await wait(doc + ".querySelector('.view-lines')?.textContent.includes('Restored')")
+      await wait(doc + ".querySelector('.view-lines')?.textContent.includes('한글')")
+      await capture('import-restored')
+    }
+    if (reopen) {
+      await restoreEditor()
+      await js("document.querySelectorAll('.tab [role=tab]')[1].click()")
+    }
+    await wait("document.querySelector('.transcript')?.innerText.includes('GTK response')")
+    await wait("document.querySelector('.transcript img.chat-thumbnail')?.naturalWidth>0")
+    const decisions = await js(
+      "Array.from(document.querySelectorAll('.transcript .chat-receipt'),el=>el.innerText)",
+    )
+    assert.equal(decisions.length, 4)
+    assert.match(decisions[0], /Allow file changes[\s\S]*Deny$/)
+    assert.match(decisions[1], /Allow once · Allowed automatically by an experimental option/)
+    assert.match(decisions[2], /PowerShell[\s\S]*••••••/)
+    assert.match(decisions[3], /Review pending change[\s\S]*Request closed/)
+    await count('.chat-approval, .chat-receipt :is(input,button,textarea,select)', 0)
+    await count('.chat-interrupted', 1)
+    assert.equal(
+      await js("document.querySelector('.chat-interrupted').innerText"),
+      'Interrupted · 0s',
+    )
+    await count('.copy-response', reopen ? 2 : 1)
+    const { clipboard } = require('electron')
+    const write = clipboard.writeText
+    let value
+    try {
+      clipboard.writeText = (text) => {
+        value = text
+      }
+      await js("document.querySelector('.copy-response').click()")
+      for (let i = 0; i < 40 && value === undefined; i++) await delay(25)
+      assert.equal(value, 'GTK response')
+    } finally {
+      clipboard.writeText = write
+    }
+    await count('.chat-recovery button', 2)
+    assert.doesNotMatch(await js("document.querySelector('.transcript').innerText"), /private/)
+    console.log('Read-only approvals, interrupted request and secret masking passed')
+    await capture('import-chat')
+    if (reopen) {
+      await count('.question', 2)
+      await wait("document.querySelector('.transcript')?.innerText.includes('Later response')")
+      console.log('Reopened the imported draft and thumbnail without resending a turn')
+      for (const [i, text] of ['Retry with image received', 'Continuation received'].entries()) {
+        await js("document.querySelectorAll('.chat-recovery button')[" + i + '].click()')
+        await wait(
+          "document.querySelector('.transcript').innerText.includes(" + JSON.stringify(text) + ')',
+        )
+        await count('.question', i + 3)
+        await count('.chat-approval', 0)
+        await count('.chat-receipt', 4)
+      }
+      await capture('import-retry')
+      console.log(
+        'Explicit retry retained the image and Continue sent only the GTK continuation text',
+      )
+      return
+    }
+    await count('.question', 1)
+    assert.ok(state().spaces[0].team)
+    assert.equal(Object.keys(state().pids).length, 1)
+    await js(
+      '{const f=document.querySelector(".compose textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(f,"Later message");f.dispatchEvent(new Event("input",{bubbles:true}))}',
+    )
+    await click('Send')
+    await wait("document.querySelector('.transcript')?.innerText.includes('Later response')")
+    await count('.question', 2)
+    await count('.reply', 2)
+    await js("document.querySelectorAll('.tab [role=tab]')[0].click()")
+    await count('.xterm', 1)
+    await delay(500)
+    const point = await js(
+      "(()=>{const r=document.querySelector('.minimap').getBoundingClientRect();return {x:Math.round(r.x+5),y:Math.round(r.y+2)}})()",
+    )
+    for (const type of ['mouseMove', 'mouseDown', 'mouseUp'])
+      wc.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 })
+    await delay(300)
+    await wait(`(()=>{
+      const canvas=document.querySelector('.minimap')
+      const d=canvas.getContext('2d').getImageData(0,0,canvas.width,1).data
+      for(let i=0;i<d.length;i+=4)if(d[i+3]===255&&d[i+1]>d[i]+25&&d[i+1]>d[i+2]+15)return true
+      return false
+    })()`)
+    await capture('import-terminal')
+    await js("document.querySelectorAll('.tab [role=tab]')[2].click()")
+    await restoreEditor()
+    console.log('GTK layout, native chat ID, thumbnail, resumed reply and draft recovery passed')
+    return
+  }
+  if (process.env.FLOWMUX_TEST_HANDOFF === 'review')
+    return require('./team-ui.cjs')({ js, wait, click, count })
+  if (process.env.FLOWMUX_TEST_WORK && process.env.FLOWMUX_TEST_REOPEN)
+    return require('./work-ui.cjs')({ js, wait, click, count, capture })
+  const restoredSplit =
+    process.env.FLOWMUX_TEST_NATIVE &&
+    ['restore', 'disabled'].includes(process.env.FLOWMUX_TEST_HANDOFF)
+  await count('.xterm', restoredSplit ? 2 : 1)
+  if (process.env.FLOWMUX_TEST_UPDATES)
+    return require('./updates-ui.cjs')({ js, wait, click, count, capture })
+  if (process.env.FLOWMUX_TEST_MENU_REFERENCE) {
+    const frames = []
+    for (const [name, selector, x, y, width, height, disabled] of [
+      ['workspace', '.workspace.active', 95, 78, 200, 353, []],
+      ['tab', '.tab.is-active', 319, 58, 156, 146, ['Move']],
+      ['terminal', '.focused .screen', 420, 211, 183, 333, ['Fork session']],
+    ]) {
+      await js(
+        'document.querySelector(' +
+          JSON.stringify(selector) +
+          ').dispatchEvent(new MouseEvent("contextmenu",{button:2,ctrlKey:true,bubbles:true,cancelable:true,clientX:' +
+          x +
+          ',clientY:' +
+          y +
+          '}))',
+      )
+      await count('dialog.menu', 1)
+      assert.equal(await js("document.querySelectorAll('dialog.menu .highlight').length"), 0)
+      await capture('reference-' + name)
+      const frame = await js(`(()=>{
+        const menu=document.querySelector('dialog.menu')
+        const {width,height}=menu.getBoundingClientRect()
+        return {width,height,disabled:[...menu.querySelectorAll('button:disabled')].map(b=>b.innerText),
+          rows:[...menu.querySelectorAll('button')].map(b=>[b.innerText,b.offsetTop,b.offsetHeight]),
+          color:getComputedStyle(menu).backgroundColor}
+      })()`)
+      console.log(name, JSON.stringify(frame))
+      frames.push({ name, ...frame })
+      assert.deepEqual(frame.disabled, disabled)
+      assert.equal(frame.height, height)
+      assert.equal(frame.width, width)
+      await js(
+        "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}))",
+      )
+      await wait("document.activeElement.matches('dialog.menu .highlight')")
+      assert.equal(await js('document.activeElement.innerText'), frame.rows[1][0])
+      if (name === 'workspace') {
+        const before = state().pids
+        await js(
+          "Array.from(document.querySelectorAll('[role=menuitem]')).find(x=>x.innerText.trim()==='Close all workspaces').click()",
+        )
+        await wait("document.querySelector('dialog h2')?.innerText==='Close all workspaces?'")
+        assert.equal(await js('document.activeElement.innerText'), 'Cancel')
+        await js('document.activeElement.click()')
+        await count('dialog', 0)
+        await count('.workspace', 1)
+        assert.deepEqual(state().pids, before)
+        continue
+      }
+      await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
+      await count('dialog', 0)
+    }
+    require('node:fs').writeFileSync(
+      require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'menus.json'),
+      JSON.stringify(frames),
+    )
+    return
+  }
+  await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  if (process.env.FLOWMUX_TEST_OFFICE || process.env.FLOWMUX_TEST_RAIL) {
+    // A hidden BrowserWindow updates activeElement but Chromium suppresses
+    // focusin/out. Exercise keyboard focus without stealing the user's focus.
+    wc.debugger.attach('1.3')
+    try {
+      await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+      assert.ok(await js('document.hasFocus()'))
+      if (process.env.FLOWMUX_TEST_RAIL)
+        return await require('./chat-navigation.cjs')({
+          js,
+          post,
+          wait,
+          click,
+          count,
+          capture,
+          wc,
+          win,
+        })
+      if (
+        process.env.FLOWMUX_TEST_OFFICE === 'motion' ||
+        process.env.FLOWMUX_TEST_OFFICE === 'events'
+      )
+        return await require('./office-motion.cjs')({ js, post, wait, count, click, capture, wc })
+      return await require('./design.cjs')({ js, post, click, count, capture, wait, context })
+    } finally {
+      wc.debugger.detach()
+    }
+  }
+  if (process.env.FLOWMUX_TEST_GTK === '1')
+    return require('./handoff-ui.cjs')({ js, wait, count, state, capture, click })
+  if (process.env.FLOWMUX_TEST_UTF8) {
+    const text =
+      process.env.FLOWMUX_TEST_UTF8 === 'extended'
+        ? '한글 입력 ████████ café 字 🐈 ₽ ◀ ❯ ✓ ▉ ▄ ┌'
+        : '한글 입력 café 字'
+    const line =
+      process.platform === 'win32'
+        ? `Write-Host ('FM'+'UTF8:'+'${text}')`
+        : `printf 'FM%s:%s\\n' UTF8 '${text}'`
+    await delay(900)
+    await wc.insertText(line)
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+    await delay(600)
+    await capture('utf8')
+    await click('Search all terminals')
+    await count('dialog.output', 1)
+    await js(`{
+      const field=document.querySelector('dialog.output input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'FMUTF8:')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await count('.output-list button', 1)
+    const result = await js("document.querySelector('.output-list button').innerText")
+    assert(result.includes('FMUTF8:' + text), JSON.stringify(result))
+    console.log('Electron text insertion, shell and terminal search preserved UTF-8')
+    return
+  }
+  if (process.env.FLOWMUX_TEST_MOVE) {
+    const key = (keyCode) => {
+      wc.sendInputEvent({ type: 'keyDown', keyCode })
+      if (keyCode === 'Enter') wc.sendInputEvent({ type: 'char', keyCode: '\r' })
+      wc.sendInputEvent({ type: 'keyUp', keyCode })
+    }
+    const open = async () => {
+      await context('.tab.is-active')
+      await count('dialog.menu', 1)
+    }
+    await open()
+    assert(
+      await js(
+        "Array.from(document.querySelectorAll('[role=menuitem]')).some(b=>b.disabled&&b.innerText==='Move')",
+      ),
+    )
+    await key('Escape')
+    await count('dialog', 0)
+    for (let n = 2; n <= 11; n++) {
+      await click('New workspace')
+      await count('.workspace', n)
+    }
+    win.setSize(660, 510)
+    await open()
+    await key('End')
+    await wait('document.activeElement.innerText.includes("Move")')
+    await key('Right')
+    await count('.menu-destinations button', 10)
+    await wait('document.activeElement.innerText==="Back"')
+    await key('End')
+    await wait('document.activeElement.innerText.startsWith("10. ")')
+    await wait(`(() => {
+      const list=document.querySelector('.menu-destinations')
+      const back=list.previousElementSibling.getBoundingClientRect()
+      const box=list.getBoundingClientRect()
+      const last=document.activeElement.getBoundingClientRect()
+      return list.scrollTop>0 && box.height<=240 && back.top>=0 && back.bottom<=box.top &&
+        document.querySelector('dialog.menu .highlight')===document.activeElement &&
+        last.bottom<=box.bottom+1 && box.bottom<=innerHeight && box.right<=innerWidth
+    })()`)
+    await capture('move-scrolled')
+    await key('Down')
+    await wait('document.activeElement.innerText==="Back"')
+    await key('Escape')
+    await wait('document.activeElement.innerText.includes("Move")')
+    await key('Right')
+    await wait('document.querySelector(".menu-destinations")?.scrollTop===0')
+    await key('Down')
+    await wait('document.activeElement.innerText.startsWith("1. ")')
+    await key('Enter')
+    await count('dialog', 0)
+    await count('.tab', 2)
+    console.log('Move destinations, Back, scroll bounds, focus and keyboard move passed')
+    return
+  }
+  if (process.env.FLOWMUX_TEST_FONTS)
+    return require('./font-ui.cjs')({ win, js, click, count, wait, capture })
+  if (process.env.FLOWMUX_TEST_GITHUB)
+    return require('./github-ui.cjs')({ js, state, click, count, wait, capture })
+  if (process.env.FLOWMUX_TEST_SSH_PORTS)
+    return require('./ssh-ports-ui.cjs')({
+      win,
+      js,
+      wait,
+      count,
+      context,
+      state,
+      capture,
+      connection,
+    })
+  if (process.env.FLOWMUX_TEST_SSH) {
+    const local = await require('./ssh-loopback.cjs')(process.env.FLOWMUX_DESKTOP_PROFILE)
+    try {
+      await context('.workspace.active')
+      await wait('document.querySelector("dialog")?.innerText.includes("New SSH Workspace")')
+      await js(
+        '[...document.querySelectorAll("[role=menuitem]")].find(x=>x.innerText.trim()==="New SSH Workspace").click()',
+      )
+      await count('dialog.ssh', 1)
+      assert.equal(await js('document.activeElement.name'), 'host')
+      await capture('ssh')
+      const submit = async (fields) =>
+        js(`{
+        const form=document.querySelector("dialog.ssh form")
+        for (const [name,value] of Object.entries(${JSON.stringify(fields)}))
+          form.elements.namedItem(name)[name==="tmux"?"checked":"value"]=value
+        form.requestSubmit()
+      }`)
+      await submit({ ...local.ssh, name: 'SSH test', port: 65536 })
+      await count('dialog.ssh [role=alert]', 1)
+      assert.equal(await js('document.activeElement.name'), 'port')
+      await submit({ port: local.ssh.port })
+      await count('dialog', 0)
+      await count('.workspace', 2)
+      const expectClient = async (n) => {
+        for (let i = 0; i < 150 && local.attempts.length < n; i++) await delay(40)
+        assert.equal(local.attempts.length, n)
+        assert.match(local.attempts[n - 1].banner, /^SSH-2\.0-OpenSSH/)
+      }
+      for (let n = 1; n <= 2; n++) {
+        if (n === 2)
+          await js(
+            '[...document.querySelectorAll("button")].find(x=>x.innerText==="Reconnect").click()',
+          )
+        await expectClient(n)
+        local.attempts[n - 1].socket.destroy()
+        await wait('document.body.innerText.includes("SSH disconnected · 127.0.0.1")')
+        await count('.terminal .xterm', 1)
+        await click('Search all terminals')
+        await count('dialog.output', 1)
+        await js(`{
+          const field=document.querySelector('dialog.output input')
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Connection')
+          field.dispatchEvent(new Event('input',{bubbles:true}))
+        }`)
+        await wait('/connection (closed|reset)/i.test(document.querySelector(".output-list")?.innerText)')
+        await js('document.querySelector("dialog.output").dispatchEvent(new Event("cancel"))')
+        await count('dialog', 0)
+      }
+      await click('Add tab')
+      await expectClient(3)
+      await context('.tab.is-active')
+      await wait(
+        '[...document.querySelectorAll("[role=menuitem]")].some(x=>x.innerText.trim()==="Move" && x.disabled)',
+      )
+      await js('document.querySelector("dialog").dispatchEvent(new Event("cancel"))')
+      await count('dialog', 0)
+      await click('Split right')
+      await expectClient(4)
+      await count('.pane', 2)
+      assert.equal(Object.keys(state().ssh).length, 3)
+      await count('button[aria-label="Add chat"]:disabled', 2)
+      await js(
+        'document.querySelector(\'.focused .controls button[aria-label="Add chat"]\').click()',
+      )
+      await count('dialog', 0)
+      await js("document.querySelector('.focused').style.maxWidth='236px'")
+      await js('document.querySelector(\'.focused [aria-label="Pane actions"]\').click()')
+      await count('dialog.menu [role=menuitem]:disabled', 1)
+      assert.equal(
+        await js("document.querySelector('dialog.menu button:disabled').innerText"),
+        'Add Chat',
+      )
+      await capture('ssh-disabled-chat')
+      await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
+      await count('dialog', 0)
+      console.log('SSH dialog, validation, reconnect, tab inheritance, Move menu and split passed')
+      return
+    } finally {
+      local.close()
+    }
+  }
+  if (process.env.FLOWMUX_TEST_SESSIONS)
+    return require('./sessions-ui.cjs')({ js, wait, click, count, capture, state, wc })
+  if (process.env.FLOWMUX_TEST_FILES)
+    return require('./file-menu.cjs')({ js, wait, click, count, context, capture })
+  if (process.env.FLOWMUX_TEST_REWIND || process.env.FLOWMUX_TEST_CLINE)
+    return require('./provider-ui.cjs')({ js, wait, click, count, capture })
+  if (process.env.FLOWMUX_TEST_LIMITS) {
+    await click('Add chat')
+    await wait("document.querySelectorAll('dialog #chat-effort option').length===3")
+    await js(
+      "{const s=document.querySelector('dialog #chat-effort');s.value='high';s.dispatchEvent(new Event('change',{bubbles:true}))}",
+    )
+    await wait("document.querySelector('dialog button.ok')?.disabled===false")
+    await js("document.querySelector('dialog button.ok').click()")
+    await count('.compose textarea', 1)
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Reach limit')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await wait(
+      "[...document.querySelectorAll('button')].some(b=>b.innerText==='Send'&&!b.disabled)",
+    )
+    await js("[...document.querySelectorAll('button')].find(b=>b.innerText==='Send').click()")
+    await wait("document.querySelector('.chat-limit')?.innerText.includes('limit is reached')")
+    const schedule =
+      "[...document.querySelectorAll('.chat-recovery button')].find(b=>b.innerText.startsWith('Continue at '))"
+    await wait('!!' + schedule)
+    await js(schedule + '.click()')
+    const cancel =
+      "[...document.querySelectorAll('.chat-recovery button')].find(b=>b.innerText==='Cancel scheduled continuation')"
+    await wait('!!' + cancel)
+    await js(cancel + '.click()')
+    await wait('!!' + schedule)
+    await js(schedule + '.click()')
+    await wait("document.querySelector('.transcript')?.innerText.includes('Resumed after reset')")
+    await count('.question', 2)
+    await count('.chat-limit', 0)
+    console.log('Codex quota warning, cancellation and one scheduled continuation passed')
+    await wait("document.querySelector('.chat-time')?.innerText.startsWith('Took')")
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Rewind example')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await click('Send')
+    const rewind = '[aria-label="Rewind to this message"]'
+    await count(rewind, 2)
+    const history = () =>
+      JSON.parse(
+        require('node:fs').readFileSync(
+          require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'),
+          'utf8',
+        ),
+      )
+    const original = history()['test-session']
+    assert.equal(original.at(-1).body, 'Second response')
+    await js(`document.querySelectorAll('${rewind}')[1].click()`)
+    await count('dialog', 1)
+    await js("document.querySelector('dialog .danger').click()")
+    await wait("document.querySelector('.compose textarea')?.value==='Rewind example'")
+    await count('.question', 1)
+    await count('.reply', 1)
+    assert.deepEqual(history()['test-session'], original)
+    assert.equal(history()['cccccccc-aaaa-4444-8888-dddddddddddd'].length, 2)
+    console.log(
+      'Rewind restored the prompt and prior turn without changing or resubmitting the original',
+    )
+    await js(`document.querySelector('${rewind}').click()`)
+    await wait("document.body.innerText.includes('Save or clear your draft')")
+    await count('dialog', 0)
+    await js(`{
+      const field=document.querySelector('.compose textarea')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await js(`document.querySelector('${rewind}').click()`)
+    await count('dialog', 1)
+    await js("document.querySelector('dialog .danger').click()")
+    await wait(
+      "document.querySelector('.compose textarea')?.value==='Continue from where you stopped.'",
+    )
+    await count('.question', 0)
+    assert.deepEqual(history()['test-session'], original)
+    return
+  }
+  if (process.env.FLOWMUX_TEST_ACP)
+    return require('./acp-ui.cjs')({ js, wait, click, count, capture, connection })
+  if (process.env.FLOWMUX_TEST_WORK)
+    return require('./work-ui.cjs')({ js, wait, click, count, capture })
+  if (process.env.FLOWMUX_TEST_SIDE) {
+    await require('./side-ui.cjs')({ js, wait, click, count, capture })
+    if (process.env.FLOWMUX_CAPTURE)
+      require('node:fs').writeFileSync(
+        require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'side-scenes.json'),
+        JSON.stringify(dimensions),
+      )
+    return
+  }
+  if (process.env.FLOWMUX_TEST_UNLOAD)
+    return require('./unload-ui.cjs')({ win, state, connection, js, wait, count, capture })
+  if (process.env.FLOWMUX_TEST_BROWSER) {
+    await require('./browser-ui.cjs')({
+      win,
+      state,
+      connection,
+      js,
+      count,
+      capture,
+      context,
+      wait,
+      click,
+    })
+    if (process.env.FLOWMUX_CAPTURE)
+      require('node:fs').writeFileSync(
+        require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'browser-scenes.json'),
+        JSON.stringify(dimensions, null, 2),
+      )
+    return
+  }
+  if (process.env.FLOWMUX_TEST_PARITY)
+    return require('./parity-ui.cjs')({ win, js, wait, count, post, state, capture })
+  if (process.env.FLOWMUX_TEST_TEAM)
+    return require('./team-ui.cjs')({ js, wait, click, count, connection, state, capture })
+  if (process.env.FLOWMUX_TEST_NATIVE)
+    return require('./native-ui.cjs')({ js, wait, count, context, capture, click, connection })
+  if (process.env.FLOWMUX_TEST_FEATURES) {
+    const renderFailures = []
+    wc.on('console-message', ({ level, message }) => {
+      if (
+        level === 'error' &&
+        /TypeError|_actualRenderOneSelection|Uncaught \(in promise\) Canceled/.test(message)
+      )
+        renderFailures.push(message)
+    })
+    await require('./features.cjs')({
+      win,
+      state,
+      js,
+      post,
+      click,
+      count,
+      capture,
+      wait,
+      paths,
+      connection,
+    })
+    assert.deepEqual(renderFailures, [])
+    if (process.env.FLOWMUX_CAPTURE && !process.env.FLOWMUX_TEST_REOPEN)
+      require('node:fs').writeFileSync(
+        require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'features.json'),
+        JSON.stringify(dimensions, null, 2),
+      )
+    return
+  }
+  await count('.workspace.active .ws-path', 1)
+  assert.deepEqual(
+    await js(`['aside','.workspace.active'].map((sel, i) => {
+      const rect=document.querySelector(sel).getBoundingClientRect()
+      return Math.round(i ? rect.height : rect.width)
+    })`),
+    [260, 64],
+    'GTK sidebar and ungrouped workspace row',
+  )
+  assert.deepEqual(
+    await js(`(() => {
+      const screen = document.querySelector('.screen').getBoundingClientRect()
+      const term = document.querySelector('.screen .xterm').getBoundingClientRect()
+      return [term.left - screen.left, screen.right - term.right].map(Math.round)
+    })()`),
+    [6, 40],
+    'Terminal gutters and minimap width must be applied once',
+  )
+  await capture('startup')
+  post({ confirmQuit: true })
+  await wait("document.querySelector('dialog h2')?.innerText==='Quit Flowmux?'")
+  assert.doesNotMatch(
+    await js("document.querySelector('dialog').innerText"),
+    /Keep running|Agents|Background/,
+  )
+  await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
+  await count('dialog', 0)
+  await require('./windows.cjs')(win, paths, post, capture, true)
+  // A display notification must not shrink the hidden 1280 × 820 reference scene.
+  if (!win.isVisible()) require('electron').screen.emit('display-metrics-changed')
+  await require('./design.cjs')({ js, post, click, count, capture, wait, context })
+  // Hold the previous context so a garbage collection cannot mask a leak.
+  const accelerated = await js(`(() => {
+    const canvas = document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')
+    const gl = canvas?.getContext('webgl2')
+    if (!gl?.getExtension('WEBGL_lose_context')) return false
+    window.oldContext = gl
+    return true
+  })()`)
+  await click('Add tab')
+  await count('.tab', 2)
+  const sibling = await js("document.querySelector('.tab:not(.is-active)').dataset.surface")
+  post({ presence: sibling, name: 'Codex', process: true })
+  await js(`document.querySelector('.tab.is-active [aria-label="Close tab"]').click()`)
+  await wait("document.querySelector('dialog h2')?.innerText==='Close tab?'")
+  await count('dialog .keep', 0)
+  await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
+  await count('dialog', 0)
+  await count('.tab', 2)
+  post({ presence: sibling, process: true })
+  if (accelerated) {
+    await wait('window.oldContext.isContextLost()')
+    await js('delete window.oldContext')
+    await wait(
+      "document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')?.getContext('webgl2')?.isContextLost()===false",
+    )
+    console.log('Released inactive WebGL context and confirmed the next tab is accelerated')
+  } else {
+    await count('.xterm', 1)
+    console.log('No WebGL context release extension in this run')
+  }
+  await js(
+    'document.querySelector(".tab.is-active [role=tab]").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))',
+  )
+  await count('dialog[open] input', 1)
+  await js(
+    'document.querySelector("dialog input").value="한글 탭";document.querySelector("dialog form").requestSubmit()',
+  )
+  await wait('document.querySelector(".tab.is-active").innerText.includes("한글 탭")')
+  await context('.tab.is-active')
+  await wait('document.querySelector("dialog")?.innerText.includes("Copy session ID")')
+  await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
+  await count('dialog', 0)
+  await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  const focusedTab = '.tab.is-active [role=tab]'
+  // Arrow keys belong to the input method while choosing a candidate.
+  for (const input of [{ isComposing: true }, { keyCode: 229 }]) {
+    const accepted = await js(`document.querySelector('${focusedTab}').dispatchEvent(
+      new KeyboardEvent('keydown',{key:'Home',bubbles:true,cancelable:true,...${JSON.stringify(input)}}))`)
+    assert.ok(accepted, 'tab navigation consumed an IME key')
+  }
+  await js("document.querySelector('.tab.is-active [role=tab]').focus()")
+  await context(focusedTab)
+  await count('dialog.menu', 1)
+  await js("document.querySelector('dialog').dispatchEvent(new Event('cancel',{cancelable:true}))")
+  await count('dialog', 0)
+  assert.equal(
+    await js("document.activeElement.matches('.tab.is-active [role=tab]')"),
+    true,
+    'Escape must restore focus to the previous tab button',
+  )
+  await context(focusedTab)
+  await count('dialog.menu', 1)
+  await js("window.dispatchEvent(new Event('blur'));window.dispatchEvent(new Event('focus'))")
+  await js('new Promise(resolve=>setTimeout(()=>resolve(true),20))')
+  await count('dialog.menu', 1)
+  await js("window.dispatchEvent(new Event('blur'))")
+  await count('dialog', 0)
+  await count('.tab', 2)
+  await click('Split right')
+  await count('.pane', 2)
+  await click('Maximize pane')
+  await count('.pane', 1)
+  await click('Restore pane')
+  await count('.pane', 2)
+  await click('Split down')
+  await count('.pane', 3)
+  await click('Pane actions')
+  await wait('document.querySelector("dialog")?.innerText.includes("Close Pane")')
+  await capture('panes')
+  await js(
+    "[...document.querySelectorAll('[role=menuitem]')].find(x=>x.innerText==='Close Pane').click()",
+  )
+  await wait('document.querySelector("dialog h2")?.innerText==="Close pane?"')
+  await count('dialog .keep', 0)
+  await js('document.querySelector("dialog").dispatchEvent(new Event("cancel"))')
+  await count('dialog', 0)
+  await click('Toggle Code Review')
+  await count('.review', 1)
+  await click('Back to previous tab')
+  await count('.xterm', 3)
+  await click('New workspace')
+  await count('.workspace', 2)
+  await context('.workspace.active')
+  await wait('document.querySelector("dialog")?.innerText.includes("Change color")')
+  assert.deepEqual(
+    await js(`Array.from(document.querySelectorAll('[role="menuitem"]'),x=>x.innerText.trim())`),
+    [
+      'New workspace',
+      'New SSH Workspace',
+      'New Agent…',
+      'New Team Workspace',
+      'Rename workspace…',
+      'Change color…',
+      'Close workspace',
+      'Close all workspaces',
+      'Show in folder',
+      'Copy path',
+    ],
+  )
+  await capture('workspace-menu')
+  const enabledBeforeColor = await js(
+    "Array.from(document.querySelectorAll('[role=menuitem]:enabled')).findIndex(x=>x.innerText.includes('Change color'))",
+  )
+  assert.ok(enabledBeforeColor >= 4)
+  for (let i = 0; i < enabledBeforeColor; i++)
+    await js(
+      'document.querySelector("dialog").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}))',
+    )
+  await wait('document.activeElement.innerText.includes("Change color")')
+  await js('document.activeElement.click()')
+  await count('dialog.color', 1)
+  await js("document.querySelector('.swatches button:nth-child(3)').click()")
+  await wait(
+    'document.querySelector(".swatches button:nth-child(3)").getAttribute("aria-pressed")==="true"',
+  )
+  await capture('color')
+  await js(
+    'document.querySelector("dialog input").value="#3273ff";document.querySelector("dialog form").requestSubmit()',
+  )
+  await wait(
+    'document.querySelector(".workspace.active").style.getPropertyValue("--stripe")==="#3273ff"',
+  )
+  await count('dialog', 0)
+  await click('Close tab')
+  await wait('document.querySelector("dialog")?.innerText.includes("Close workspace?")')
+  assert.equal(await js('document.activeElement.innerText'), 'Cancel')
+  assert.equal(await js("document.querySelectorAll('.workspace').length"), 2)
+  await count('dialog .keep', 0)
+  await capture('confirm')
+  await js('document.querySelector(".actions button").click()')
+  await count('dialog', 0)
+  await count('.workspace', 2)
+  // The side panel item closes this window's workspaces; it never quits.
+  await context('.workspace.active')
+  await js(
+    "Array.from(document.querySelectorAll('[role=menuitem]')).find(x=>x.innerText.trim()==='Close all workspaces').click()",
+  )
+  await wait('document.querySelector("dialog")?.innerText.includes("Close all workspaces?")')
+  await count('dialog .keep', 0)
+  await js('document.querySelector("dialog").dispatchEvent(new Event("cancel"))')
+  await count('dialog', 0)
+  await count('.workspace', 2)
+  await js(`{
+    const transfer=new DataTransfer()
+    const [target,source]=document.querySelectorAll('.workspace')
+    source.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:transfer}))
+    target.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:transfer,clientY:1}))
+ }`)
+  await wait("document.querySelector('.workspace').classList.contains('active')")
+  await js("document.querySelectorAll('.ws-target')[1].click()")
+  await count('.pane', 3)
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
+  )
+  await count('dialog.palette', 1)
+  await wait("document.activeElement.nodeName==='INPUT'")
+  await js('document.querySelector("dialog").dispatchEvent(new Event("cancel"))')
+  await count('dialog', 0)
+  const cancel = async () => {
+    await js(
+      'document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))',
+    )
+    await count('dialog', 0)
+  }
+  const press = async (key) =>
+    js(
+      'document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:' +
+        JSON.stringify(key) +
+        ',cancelable:true,bubbles:true}))',
+    )
+  const items = () =>
+    js("Array.from(document.querySelectorAll('[role=menuitem]'),b=>b.firstChild.textContent)")
+  const pick = async (text) =>
+    js(
+      "Array.from(document.querySelectorAll('dialog button')).find(b=>b.firstChild.textContent===" +
+        JSON.stringify(text) +
+        ').click()',
+    )
+  // Terminal menus must target the pane directly beneath the pointer.
+  const enterText = async (selector, value) =>
+    js(`{
+    const field=document.querySelector(${JSON.stringify(selector)})
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,${JSON.stringify(value)})
+    field.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,shiftKey:true,bubbles:true}))",
+  )
+  await count('.find-bar', 1)
+  await enterText('.find-bar input', '[')
+  await js('document.querySelector(\'.find-bar button[title="Regular expression"]\').click()')
+  await wait('document.querySelector(".find-bar input").getAttribute("aria-invalid")==="true"')
+  await click('Close search (Esc)')
+  await count('.find-bar', 0)
+  await context('.focused .screen')
+  await count('[role=menuitem]', 9)
+  assert.deepEqual(await items(), [
+    'Copy',
+    'Paste',
+    'Fork session',
+    'View session flow',
+    'Split Right',
+    'Split Down',
+    'Copy path',
+    'Copy session ID',
+    'Close Pane',
+  ])
+  await cancel()
+  await context('.tab')
+  await count('[role=menuitem]', 4)
+  await press('End')
+  await wait('document.activeElement.innerText.includes("Move")')
+  await press('ArrowRight')
+  await count('[role=menuitem]', 2)
+  assert.match((await items())[1], /^1\. /)
+  await wait('document.activeElement.innerText==="Back"')
+  await press('ArrowLeft')
+  await wait('document.activeElement.innerText.includes("Move")')
+  await cancel()
+  // Exercise real xterm OSC parsing, the original Rust title detector and
+  // the in-window UI without starting external agents.
+  const ids = await js("Array.from(document.querySelectorAll('.tab'),t=>t.dataset.surface)")
+  assert.equal(new Set(ids).size, 4)
+  const vt = (id, text) => post({ id, bytes: Buffer.from(text), fixture: 'rows' })
+  // Use the detached tab, whose contents won't be repainted by a shell resize.
+  vt(ids[0], '\r\nFlowmux 시험 기록 310582\r\n')
+  await click('Search all terminals')
+  await count('dialog.output', 1)
+  await enterText('dialog.output input', '시험 기록 310582')
+  await count('.output-list button', 1)
+  vt(ids[0], '\x1b[2J\x1b[3J\x1b[H')
+  await delay(120)
+  await js("document.querySelector('.output-list button').click()")
+  await wait(
+    "document.querySelector('dialog.output [role=status]').innerText.includes('no longer searchable')",
+  )
+  vt(ids[0], '\r\nFlowmux 시험 기록 310582\r\n')
+  await click('Search current output again')
+  await count('.output-list button', 1)
+  await js("document.querySelector('.output-list button').click()")
+  await wait(
+    "document.querySelector('.focused .tab.is-active').dataset.surface===" + JSON.stringify(ids[0]),
+  )
+  await count('dialog', 0)
+  // Keep the Unix shells in a foreground read while the fixture is active.
+  // Otherwise readline can redraw PS1 (including an OSC title) on each
+  // SIGWINCH and remove an agent halfway through a layout capture.
+  const shellLine = (id, line) =>
+    js('window.flowmux.send(' + JSON.stringify({ op: 'input', id, data: line + '\r' }) + ')')
+  const titles = ['codex working', 'claude needs input']
+  for (const [i, title] of titles.entries()) {
+    if (process.platform === 'win32') vt(ids[i], '\x1b]2;' + title + '\x07')
+    else await shellLine(ids[i], "printf '\\033]2;" + title + "\\007'; read -r flowmux_fixture")
+  }
+  const checkAgents = async () => {
+    await count('.agent-entry', 2)
+    assert.deepEqual(
+      await js(
+        "Array.from(document.querySelectorAll('.agent-entry strong'),e=>e.innerText).sort()",
+      ),
+      ['claude', 'codex'],
+    )
+  }
+  await checkAgents()
+  await wait("document.querySelector('.agent-entry strong').innerText==='claude'")
+  await click('Sort: input, failures, results, then activity')
+  await wait("document.querySelector('.agent-entry strong').innerText==='codex'")
+  await js("document.querySelector('.agent-entry').click()")
+  await wait(
+    "document.querySelector('.focused .tab.is-active').dataset.surface===" + JSON.stringify(ids[0]),
+  )
+  await click('Agents bar')
+  await count('.agents-bar .agent-entry', 2)
+  await count('.agents', 0)
+  await click('Agents bar')
+  await checkAgents()
+  await count('.agents .agent-entry', 2)
+  // A title alone is not proof of a session. Never copy an inferred ID
+  // without showing the exact value and getting an explicit response.
+  const statusId = 'abcdef00-aaaa-4444-8888-000000000001'
+  const { ipcMain } = require('electron')
+  const listeners = ipcMain.listeners('desktop:copy')
+  const copied = []
+  const observe = (_e, text) => copied.push(text)
+  for (const handler of listeners) ipcMain.off('desktop:copy', handler)
+  ipcMain.on('desktop:copy', observe)
+  try {
+    const copyId = async () => {
+      await context('.focused .screen')
+      await count('dialog.menu', 1)
+      await pick('Copy session ID')
+    }
+    await copyId()
+    await wait("document.querySelector('[role=alert]')?.innerText.includes('Run /status')")
+    if (process.platform === 'win32') {
+      // ConPTY can repaint its entire grid after a pane change. Have
+      // PowerShell print the card and acknowledge it with an OSC title.
+      const title = 'codex working · status ready'
+      let ready = false
+      const seen = (_e, m) => {
+        if (m.op === 'titleSignal' && m.id === ids[0] && m.title === title) ready = true
+      }
+      ipcMain.on('desktop:command', seen)
+      try {
+        await shellLine(
+          ids[0],
+          "Write-Output 'Model: GPT','Directory: /work','Session: " +
+            statusId +
+            "'; $Host.UI.RawUI.WindowTitle='" +
+            title +
+            "'",
+        )
+        for (let n = 0; !ready && n < 120; n++) await delay(50)
+        assert.ok(ready, 'PowerShell status fixture reached the terminal')
+      } finally {
+        ipcMain.off('desktop:command', seen)
+      }
+    } else {
+      await js('delete document.documentElement.dataset.rows')
+      post({
+        id: ids[0],
+        bytes: Buffer.from('\r\nModel: GPT\r\nDirectory: /work\r\nSession: ' + statusId + '\r\n'),
+        fixture: 'last',
+      })
+      await wait('document.documentElement.dataset.rows !== undefined')
+    }
+    await copyId()
+    await count('dialog.alert', 1)
+    assert.ok(
+      await js(
+        'document.querySelector("dialog").innerText.includes(' + JSON.stringify(statusId) + ')',
+      ),
+    )
+    await capture('codex-status-copy')
+    await cancel()
+    assert.deepEqual(copied, [])
+    await copyId()
+    await count('dialog.alert', 1)
+    await pick('Copy displayed ID')
+    await count('dialog', 0)
+    assert.deepEqual(copied, [statusId])
+    console.log('Visible Codex status offered a specific ID and copied it only after confirmation')
+  } finally {
+    ipcMain.off('desktop:copy', observe)
+    for (const handler of listeners) ipcMain.on('desktop:copy', handler)
+  }
+  vt(ids[1], '\x1b]9;테스트 알림\x07')
+  await count('.notice-dot', 1)
+  await click('Notifications')
+  await count('.notice-list button', 1)
+  await wait("document.querySelector('.notice-list').innerText.includes('테스트 알림')")
+  await capture('notifications')
+  await js("document.querySelector('.filters button:last-child').click()")
+  await pick('Mark all read')
+  await count('.notice-dot', 0)
+  await count('.notice-list button', 0)
+  await wait("document.querySelector('.notice-list').innerText.includes('No notifications match')")
+  await js("document.querySelector('.filters button:first-child').click()")
+  await count('.notice-list button', 1)
+  await click('Notification actions')
+  await pick('Delete read notifications')
+  await count('.notice-list button', 0)
+  await cancel()
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
+  )
+  await count('dialog.palette', 1)
+  await wait("document.querySelector('dialog.palette').innerText.includes('Tab: ')")
+  await capture('palette')
+  await enterText('dialog.palette input', 'rename tab')
+  await press('Enter')
+  await count('dialog.edit', 1)
+  await cancel()
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
+  )
+  await wait("document.querySelector('dialog.palette .choices button')?.innerText==='Rename tab'")
+  await cancel()
+  // Drag a live tab into a new pane and preserve the session identifier.
+  const drag = async (event, from, to, x, y) =>
+    js(
+      '(' +
+        ((event, from, to, x, y) => {
+          const src = document.querySelector(from),
+            target = document.querySelector(to)
+          if (event === 'dragover') {
+            window.dragTransfer = new DataTransfer()
+            src.dispatchEvent(
+              new DragEvent('dragstart', { bubbles: true, dataTransfer: window.dragTransfer }),
+            )
+          }
+          const r = target.getBoundingClientRect()
+          target.dispatchEvent(
+            new DragEvent(event, {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: window.dragTransfer,
+              clientX: r.x + r.width * x,
+              clientY: r.y + r.height * y,
+            }),
+          )
+          if (event === 'drop')
+            src.dispatchEvent(
+              new DragEvent('dragend', { bubbles: true, dataTransfer: window.dragTransfer }),
+            )
+        }).toString() +
+        ')(...' +
+        JSON.stringify([event, from, to, x, y]) +
+        ')',
+    )
+  const target = '.vertical>.pane'
+  const from = '.tab[data-surface="' + ids[1] + '"]'
+  await drag('dragover', from, target, 0.2, 0.85)
+  await count('[data-drop=horizontal] .drop-zone', 1)
+  await capture('drag')
+  await count('[data-drop=horizontal] .drop-zone', 1)
+  await drag('drop', from, target, 0.2, 0.85)
+  await count('.pane', 4)
+  await count('.drop-zone', 0)
+  await wait(
+    "document.querySelector('.focused .tab.is-active').dataset.surface===" + JSON.stringify(ids[1]),
+  )
+  await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  await context('.focused .tab')
+  await count('[role=menuitem]', 4)
+  await checkAgents()
+  await capture('agents')
+  await pick('Move')
+  await count('[role=menuitem]', 2)
+  await js("document.querySelectorAll('[role=menuitem]')[1].click()")
+  await count('.pane', 1)
+  await count('.tab', 2)
+  assert.equal(await js("document.querySelector('.tab.is-active').dataset.surface"), ids[1])
+  await js("document.querySelectorAll('.ws-target')[1].click()")
+  await count('.pane', 3)
+  win.setSize(660, 610)
+  await wait("document.querySelector('.pane').clientWidth<=245")
+  await click('Pane actions')
+  await count('[role=menuitem]', 8)
+  assert.deepEqual(await items(), [
+    'Toggle Pane Zoom',
+    'Split Right',
+    'Split Down',
+    'Add Tab',
+    'Add Chat',
+    'Add Browser Tab',
+    'Code Review',
+    'Close Pane',
+  ])
+  await wait('document.querySelector("dialog").getBoundingClientRect().right<=innerWidth')
+  await checkAgents()
+  await capture('compact')
+  await cancel()
+  await count('dialog', 0)
+  await click('Options')
+  await count('.opt-fields', 1)
+  await js(
+    "document.querySelector('input[name=cursor_blink_interval_ms]').scrollIntoView({block:'end'})",
+  )
+  assert(
+    await js(`['.opt-header','.opt-fields','.options>.option-buttons'].every(selector=>{
+    const element=document.querySelector(selector)
+    return element.scrollWidth<=element.clientWidth&&element.getBoundingClientRect().bottom<=innerHeight
+  })`),
+  )
+  await capture('compact-preferences')
+  {
+    // Text fields in the app get the native edit menu.
+    const contextMenu = require('../context-menu.cjs')
+    const before = contextMenu.last()
+    const [x, y] = await js(
+      "(r=>[Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)])(document.querySelector('input[name=cursor_blink_interval_ms]').getBoundingClientRect())",
+    )
+    for (const type of ['mouseDown', 'mouseUp'])
+      wc.sendInputEvent({ type, x, y, button: 'right', clickCount: 1 })
+    await wait('true')
+    for (let i = 0; contextMenu.last() === before; i++) {
+      assert(i < 100, 'No edit menu for a preference field')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    assert.deepEqual(contextMenu.last().labels, [
+      ['Undo', 'Redo'],
+      ['Cut', 'Copy', 'Paste', 'Select All'],
+    ])
+    await count('.opt-fields', 1)
+  }
+  await cancel()
+  await count('dialog', 0)
+  for (const id of ids.slice(0, 2)) {
+    if (process.platform !== 'win32') await shellLine(id, '')
+    vt(id, '\x1b]2;Shell\x07')
+  }
+  await count('.agents', 0)
+  await context('.focused .screen')
+  await count('[role=menuitem]', 9)
+  await pick('Copy session ID')
+  await wait('document.querySelector("[role=alert]")?.innerText==="No agent"')
+  await count('dialog', 0)
+  // Icons stay centered in their buttons; layout classes must not reach them.
+  assert.deepEqual(
+    await js(`[...document.querySelectorAll('button')].filter(b=>!b.innerText.trim()&&b.querySelector(':scope>svg')&&b.offsetWidth).map(b=>{
+      const r=b.getBoundingClientRect(),q=b.querySelector('svg').getBoundingClientRect()
+      return [b.getAttribute('aria-label'),Math.round(q.x+q.width/2-r.x-r.width/2),Math.round(q.y+q.height/2-r.y-r.height/2)]
+    }).filter(([,x,y])=>Math.abs(x)>1||Math.abs(y)>1)`),
+    [],
+  )
+  // The sidebar's empty area offers workspace creation, as in GTK.
+  await context('.workspaces')
+  assert.deepEqual(await items(), [
+    'New workspace',
+    'New SSH Workspace',
+    'New Agent…',
+    'New Team Workspace',
+  ])
+  await cancel()
+  await context('.workspace')
+  // Workspace rows add their own actions after the creation items, as in GTK.
+  assert.ok((await items()).includes('Rename workspace…'))
+  await cancel()
+  await require('./windows.cjs')(win, paths, post, capture)
+  // New Agent > Chat from the workspace creation menu opens a workspace with
+  // only the chat (GTK's New Chat).
+  const send = (message) => js('window.flowmux.send(' + JSON.stringify(message) + ')')
+  const before = await js("document.querySelectorAll('.workspace').length")
+  const origin = await js("document.querySelector('.workspace.active').dataset.workspace")
+  await js(`{const el=document.querySelector('.workspaces'),r=el.getBoundingClientRect()
+    el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:r.x+r.width/2,clientY:r.bottom-4}))}`)
+  await wait(
+    "[...document.querySelectorAll('[role=menuitem]')].some(x=>x.innerText.trim()==='New Agent…')",
+  )
+  await js(
+    "[...document.querySelectorAll('[role=menuitem]')].find(x=>x.innerText.trim()==='New Agent…').click()",
+  )
+  await wait("document.querySelector('dialog p')?.innerText.includes('in a new workspace')")
+  // Chat is the default response, as in GTK's new_agent.rs.
+  assert.equal(await js('document.activeElement.innerText'), 'Chat')
+  await js("[...document.querySelectorAll('dialog button')].find(b=>b.innerText==='Chat').click()")
+  await wait("document.querySelector('dialog h2')?.innerText==='New Chat'")
+  await wait("document.querySelectorAll('dialog #chat-effort option').length===3")
+  await js(`{const s=document.querySelector('#chat-effort')
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,'low')
+    s.dispatchEvent(new Event('change',{bubbles:true}))}`)
+  await wait("document.querySelector('dialog button.ok')?.disabled===false")
+  await js("document.querySelector('dialog button.ok').click()")
+  await count('.workspace', before + 1)
+  await count('.pane', 1)
+  await count('.focused .tab', 1)
+  await wait("document.querySelector('.focused .compose textarea')!=null")
+  await send({
+    op: 'closeWorkspace',
+    workspace: await js("document.querySelector('.workspace.active').dataset.workspace"),
+  })
+  await count('.workspace', before)
+  await send({ op: 'select', workspace: origin })
+  await wait(
+    `document.querySelector('.workspace.active')?.dataset.workspace===${JSON.stringify(origin)}`,
+  )
+  if (process.platform !== 'win32') {
+    // A shell killed by a signal keeps its tab and output and says why, as in GTK.
+    const known = new Set(Object.keys(state().pids))
+    await click('New workspace')
+    await count('.workspace', before + 1)
+    let id
+    for (let n = 0; n < 100 && !id; n++) {
+      id = Object.keys(state().pids).find((x) => !known.has(x))
+      if (!id) await new Promise((r) => setTimeout(r, 50))
+    }
+    process.kill(state().pids[id], 'SIGKILL')
+    await wait('document.querySelector("dialog")?.innerText.includes("terminated by SIGKILL")')
+    await js(
+      '[...document.querySelectorAll("dialog button")].find(b=>b.innerText==="Keep tab").click()',
+    )
+    await count('dialog', 0)
+    await count('.workspace', before + 1)
+    await count('.focused .xterm', 1)
+    await send({
+      op: 'closeWorkspace',
+      workspace: await js("document.querySelector('.workspace.active').dataset.workspace"),
+    })
+    await count('.workspace', before)
+    await send({ op: 'select', workspace: origin })
+  }
+  if (process.env.FLOWMUX_CAPTURE)
+    require('node:fs').writeFileSync(
+      require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'bounds.json'),
+      JSON.stringify(dimensions, null, 2),
+    )
+  console.log('Phase 2 menus, session routing, drag zones, OSC, filters and narrow layout passed')
+  console.log('Live desktop integration passed')
+}

@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const crypto = require('node:crypto')
+function read(file, fallback = {}, preserve = false) {
+  try {
+    if (fs.statSync(file).size > 8 * 1024 * 1024) throw Error('Profile file exceeds 8 MiB')
+    const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+    throw Error('Expected a JSON object')
+  } catch (error) {
+    if (error.code === 'ENOENT') return fallback
+    if (preserve) {
+      if (error.code) throw error
+      // Only quarantine private profile data, never a GTK source file.
+      const backup = file + '.invalid-' + crypto.randomUUID()
+      fs.renameSync(file, backup)
+      console.warn('Preserved invalid desktop state at', backup)
+    } else console.warn('Invalid desktop state', error.message)
+  }
+  return fallback
+}
+function save(file, data, replacer) {
+  const tmp = file + '.' + crypto.randomUUID()
+  const json = JSON.stringify(data, replacer)
+  if (path.basename(file) === 'layout.json' && Buffer.byteLength(json) > 8 * 1024 * 1024)
+    throw Error('Layout exceeds 8 MiB. The previous layout was kept.')
+  try {
+    fs.writeFileSync(tmp, json, { mode: 0o600, flag: 'wx' })
+    fs.renameSync(tmp, file)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
+}
+// Reset only controls exposed by General. Keep theme, shortcuts, native-only
+// fields and future preferences from an imported options.json intact.
+const generalFields = [
+  'zoom_percent',
+  'font_family',
+  'font_size',
+  'chat_text_percent',
+  'chat_line_height_percent',
+  'focus_border_auto',
+  'focus_border_color',
+  'focus_border_opacity',
+  'persist_browser_session',
+  'auto_resume_agent_sessions',
+  'restore_terminal_scrollback',
+  'scrollback_lines',
+  'terminal_wheel_scroll_multiplier',
+  'terminal_minimap_enabled',
+  'terminal_minimap_width',
+  'terminal_minimap_opacity',
+  'default_shell',
+  'system_notifications_enabled',
+  'agent_bar_mode',
+  'usage_bar_enabled',
+  'editor_minimap_enabled',
+  'cursor_blink',
+  'cursor_blink_interval_ms',
+  'chat_auto_allow',
+  'chat_auto_allow_agents',
+  'desktop_chat_auto_allow_opt_in',
+]
+function applyChanges(options, changes, resetGeneral) {
+  if (resetGeneral) {
+    const next = { ...options }
+    for (const field of generalFields) delete next[field]
+    // Override the legacy localStorage fallback on reopen.
+    next.agent_bar_mode = false
+    return next
+  }
+  if (Object.hasOwn(changes, 'chat_auto_allow') && typeof changes.chat_auto_allow !== 'boolean')
+    throw Error('Invalid chat auto-allow setting')
+  if (Object.hasOwn(changes, 'chat_auto_allow_agents')) {
+    const agents = changes.chat_auto_allow_agents
+    if (
+      !Array.isArray(agents) ||
+      !agents.every((name) => typeof name === 'string' && name.length > 0 && name.length <= 128)
+    )
+      throw Error('Invalid chat agent list')
+  }
+  const next = { ...options, ...changes }
+  if (Object.hasOwn(changes, 'chat_auto_allow'))
+    next.desktop_chat_auto_allow_opt_in = changes.chat_auto_allow
+  for (const field of ['keybindings', 'theme_overrides']) {
+    const edits = changes[field]
+    if (!edits || !Object.keys(edits).length) continue
+    next[field] = { ...options[field], ...edits }
+    for (const [key, value] of Object.entries(edits)) if (value === null) delete next[field][key]
+  }
+  return next
+}
+function question(turn) {
+  const row = { body: turn.prompt, own: true }
+  const ids = turn.imageIds
+  if (
+    Array.isArray(ids) &&
+    ids.length &&
+    ids.length <= 4 &&
+    ids.every(require('./attachments.cjs').valid)
+  )
+    row.files = ids
+  if (turn.automatic) row.automatic = true
+  return row
+}
+function savedBrowserUrl(value) {
+  if (/^flowmux-ssh-preview:\/\/[a-f0-9-]{36}\/$/.test(value)) return value
+  try {
+    const url = new URL(value)
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
+      url.search = ''
+      url.hash = ''
+      return url.href
+    }
+  } catch {}
+  return 'about:blank'
+}
+function cleanFlowView(value) {
+  if (!value || typeof value !== 'object') return null
+  const limit = (n, low, high, otherwise = 0) =>
+    Number.isFinite(n) ? Math.min(high, Math.max(low, n)) : otherwise
+  const coord = (n) => limit(n, -100000, 100000)
+  const offsets = {}
+  for (const [key, point] of Object.entries(value.offsets || {}).slice(-256)) {
+    if (/^(chat|terminal):[a-z]+:[\w.:-]{1,128}$/.test(key) && point)
+      offsets[key] = { x: coord(point.x), y: coord(point.y) }
+  }
+  return {
+    open: value.open === true,
+    height: value.height ? limit(value.height, 180, 8192) : 0,
+    scale: limit(value.scale, 0.25, 5, 1),
+    x: coord(value.x),
+    y: coord(value.y),
+    offsets,
+  }
+}
+
+function profile(dir, test, screen) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = (name) => path.join(dir, name + '.json')
+  const load = (name) => read(file(name), {}, true)
+  let flowViews
+  const optionsFile = file('options'),
+    layoutFile = file('layout')
+  const original = path.join(
+    process.env.XDG_CONFIG_HOME ||
+      (process.platform === 'win32'
+        ? process.env.APPDATA
+        : process.platform === 'darwin'
+          ? path.join(os.homedir(), 'Library/Application Support')
+          : path.join(os.homedir(), '.config')),
+    'flowmux',
+    'options.json',
+  )
+  if (!test && !fs.existsSync(optionsFile) && fs.existsSync(original))
+    save(optionsFile, read(original))
+  function readOptions() {
+    const value = load('options')
+    // Earlier versions copied GTK preferences verbatim before desktop chat
+    // supported this feature. Require an explicit opt-in on this desktop.
+    if (
+      value.chat_auto_allow !== false &&
+      (value.desktop_chat_auto_allow_opt_in !== true || value.chat_auto_allow !== true)
+    )
+      delete value.chat_auto_allow
+    return value
+  }
+  let options = readOptions()
+  const bounds = read(file('window'))
+  const restored = !test && screen && require('./display.cjs').fitWindow(
+    bounds, screen.getAllDisplays(), screen.getPrimaryDisplay?.(),
+  )
+  const drafts = new Map(Object.entries(load('chat-recovery')))
+  let draftTimer, draftsDirty
+  function writeDrafts() {
+    if (!draftsDirty) return
+    clearTimeout(draftTimer)
+    draftTimer = undefined
+    // A cold restart needs the new chat tab before it can match its draft.
+    if (drafts.size && timer) flush()
+    if (!drafts.size) fs.rmSync(file('chat-recovery'), { force: true })
+    else save(file('chat-recovery'), Object.fromEntries(drafts))
+    draftsDirty = false
+  }
+  function dirtyDrafts() {
+    draftsDirty = true
+    draftTimer ??= setTimeout(() => {
+      try {
+        writeDrafts()
+      } catch (e) {
+        console.error('Cannot save recovered chat text', e.message)
+      }
+    }, 200)
+  }
+  let timer, layout
+  function flush() {
+    clearTimeout(timer)
+    timer = undefined
+    if (!layout) return
+    if (layout.spaces.length)
+      save(
+        layoutFile,
+        { spaces: layout.spaces, current: layout.current, ssh: layout.ssh },
+        function (key, value) {
+          // The first layout can be saved before Chromium commits a navigation.
+          const keep = options.persist_browser_session !== false
+          if (key === 'initial_url' && this.type === 'browser')
+            return keep ? savedBrowserUrl(value) : 'about:blank'
+          if (!keep && key === 'title' && this.kind?.type === 'browser' && !this.title_locked)
+            return 'Browser'
+          return value
+        },
+      )
+    else fs.rmSync(layoutFile, { force: true })
+  }
+  // Opening the profile can precede a failed host launch. Consume the snapshot
+  // only once the renderer has attached the first layout to its terminals.
+  const history = options.restore_terminal_scrollback === false ? {} : load('history')
+  let pendingHistory = options.restore_terminal_scrollback !== false
+  if (!pendingHistory) fs.rmSync(file('history'), { force: true })
+  return {
+    history,
+    historyApplied() {
+      if (!pendingHistory) return
+      fs.rmSync(file('history'), { force: true })
+      pendingHistory = false
+    },
+    ignoredRelease(version) {
+      const target = file('ignored-update')
+      if (version === undefined) return read(target)?.version
+      save(target, { version })
+    },
+    flowView(workspace, value) {
+      if (!/^[0-9a-f-]{36}$/i.test(workspace)) throw Error('Invalid workspace')
+      const path = file('session-views')
+      flowViews ??= read(path)
+      if (value === undefined) return cleanFlowView(flowViews[workspace])
+      const next = cleanFlowView(value)
+      if (!next) throw Error('Invalid session view')
+      delete flowViews[workspace]
+      flowViews[workspace] = next
+      flowViews = Object.fromEntries(Object.entries(flowViews).slice(-64))
+      save(path, flowViews)
+    },
+    bookmarks(change) {
+      const path = file('bookmarks')
+      let items = []
+      if (fs.existsSync(path)) {
+        if (fs.statSync(path).size > 8 * 1024 * 1024) throw Error('Bookmarks file is too large')
+        items = JSON.parse(fs.readFileSync(path, 'utf8'))
+        if (
+          !Array.isArray(items) ||
+          items.some((b) => typeof b?.title !== 'string' || typeof b?.url !== 'string')
+        )
+          throw Error('Invalid bookmarks file')
+      }
+      if (change) {
+        items = items.filter((item) => item.url !== change.url)
+        if (!change.remove) items.unshift({ title: change.title || change.url, url: change.url })
+        if (Buffer.byteLength(JSON.stringify(items)) > 8 * 1024 * 1024)
+          throw Error('Bookmarks file is too large')
+        save(path, items)
+      }
+      return items
+    },
+    recover(tabs) {
+      const rows = []
+      for (const [id, value] of drafts) {
+        if (
+          tabs.get(id)?.kind.type !== 'chat' ||
+          typeof value?.draft !== 'string' ||
+          !Array.isArray(value.pending) ||
+          value.pending.some((p) => typeof p !== 'string')
+        ) {
+          drafts.delete(id)
+          dirtyDrafts()
+        } else rows.push({ chat: id, recovery: value })
+      }
+      return rows
+    },
+    saveDraft(id, value) {
+      if (!value.draft && !value.pending.length) {
+        if (drafts.delete(id)) dirtyDrafts()
+        return
+      }
+      const next = new Map(drafts).set(id, value)
+      if (Buffer.byteLength(JSON.stringify(Object.fromEntries(next))) > 8 * 1024 * 1024)
+        throw Error('Chat recovery is full. The last saved draft was kept.')
+      drafts.set(id, value)
+      dirtyDrafts()
+    },
+    sessions: load('sessions'),
+    accountUsage() {
+      return Object.values(load('account-usage')).map(
+        ({ provider, account, input, output, cost, missing }) => ({
+          provider,
+          account,
+          input,
+          output,
+          cost,
+          missing,
+        }),
+      )
+    },
+    detachChat(id) {
+      for (const session of Object.values(this.sessions))
+        if (session.surface === id) delete session.surface
+      save(file('sessions'), this.sessions)
+    },
+    chatSummaries(provider) {
+      const history = load('chat-history')
+      return Object.values(this.sessions)
+        .filter((s) => !provider || s.provider === provider)
+        .map(({ provider, sessionId, cwd, updated, title, surface, terminal }) => {
+          const first = history[sessionId]?.find((m) => m.own)?.body
+          return {
+            provider,
+            sessionId,
+            cwd,
+            updated,
+            surface,
+            terminal,
+            saved: true,
+            title: title || first?.trim().split('\n')[0].slice(0, 120) || sessionId,
+          }
+        })
+    },
+    transcript(sessionId, through) {
+      const rows = load('chat-history')[sessionId] || []
+      if (through === undefined) return rows
+      const i = rows.findIndex((row) => row.own && row.checkpoint === through)
+      let end = i + 1
+      while (end < rows.length && (!rows[end].own || rows[end].steered)) end++
+      if (!through || i < 0 || !rows.slice(i + 1, end).some((row) => !row.own))
+        throw Error('This turn is no longer available.')
+      return rows.slice(0, end)
+    },
+    rewind(sessionId, checkpoint) {
+      if (!checkpoint) throw Error('A saved turn is required to rewind.')
+      const rows = this.transcript(sessionId, checkpoint)
+      const index = rows.findIndex((m) => m.own && !m.steered && m.checkpoint === checkpoint)
+      if (index < 0) throw Error('This turn is no longer available.')
+      const prompt = rows[index]
+      const before = rows.slice(0, index)
+      const at = before.findLast((m) => m.own && !m.steered)?.checkpoint
+      if (before.length && !at) throw Error('The preceding turn has no saved checkpoint.')
+      const plan = { rows: before, at, draft: prompt.body, files: prompt.files || [] }
+      // A branch copies visible messages, not the original session's backups.
+      if (prompt.fileSession === sessionId && prompt.filesFrom) plan.filesFrom = prompt.filesFrom
+      return plan
+    },
+    remember(session, turn, forkRows) {
+      const previous = this.sessions[session.sessionId]
+      session = { ...previous, ...session }
+      if (turn?.stats?.usageTotal) session.usageTotal = turn.stats.usageTotal
+      if (turn?.stats?.usage) {
+        const ledger = load('account-usage')
+        const archive = path.join(dir, 'usage-receipts.sqlite')
+        if (require('./usage.cjs').record(ledger, session, turn, archive))
+          save(file('account-usage'), ledger)
+      }
+      if (turn || ((session.parentId || forkRows) && !previous)) {
+        // Keep just the visible exchange, only image IDs, never file paths or tool calls.
+        const history = load('chat-history')
+        const exchange = []
+        if (turn) {
+          exchange.push({
+            ...question(turn),
+            checkpoint: turn.checkpoint,
+            ...(session.provider === 'claude' && turn.filesFrom
+              ? { fileSession: session.sessionId, filesFrom: turn.filesFrom }
+              : {}),
+            ...(turn.receipts?.length ? { receipts: turn.receipts } : {}),
+          })
+          // Steers belong to the initial checkpoint, even when the provider
+          // accepted one after a partial response.
+          const parts = turn.parts || [turn.answer]
+          let next = 0
+          for (let i = 0; i <= parts.length; i++) {
+            while (turn.steers?.[next]?.after === i)
+              exchange.push({ ...question(turn.steers[next++]), steered: true })
+            if (i < parts.length)
+              exchange.push({
+                body: parts[i],
+                stats: i === parts.length - 1 ? turn.stats : undefined,
+                ...(i === parts.length - 1 && turn.pulls?.length ? { pulls: turn.pulls } : {}),
+              })
+          }
+        }
+        const rows = [
+          ...(history[session.sessionId] ||
+            forkRows ||
+            (!previous && history[session.parentId]) ||
+            []),
+          ...exchange,
+        ]
+        const recent = []
+        let size = 0
+        // One oversized answer must not push every earlier row out of the budget.
+        // The user's own rows stay whole, since a retry resends them; chat.cjs
+        // caps a prompt at 100000 characters, well inside the total budget.
+        const fit = (row) =>
+          !row.own && typeof row.body === 'string' && Buffer.byteLength(row.body) > 128 * 1024
+            ? {
+                ...row,
+                body:
+                  Buffer.from(row.body).subarray(0, 128 * 1024).toString().replace(/\uFFFD$/, '') +
+                  '\n\n… (truncated in saved history)',
+              }
+            : row
+        for (const row of rows.reverse().map(fit)) {
+          size += Buffer.byteLength(JSON.stringify(row)) + 1
+          if (size > 512 * 1024 || recent.length === 200) break
+          recent.push(row)
+        }
+        const keep = { [session.sessionId]: recent.reverse() }
+        for (const [key, messages] of Object.entries(history)) {
+          if (key === session.sessionId) continue
+          size += Buffer.byteLength(JSON.stringify(messages)) + key.length + 8
+          if (size > 4 * 1024 * 1024) break
+          keep[key] = messages
+        }
+        save(file('chat-history'), keep)
+      }
+      for (const s of Object.values(this.sessions))
+        if (session.surface && s.surface === session.surface) delete s.surface
+      const next = { ...this.sessions, [session.sessionId]: session }
+      this.sessions = Object.fromEntries(
+        Object.entries(next)
+          .sort((a, b) => b[1].updated - a[1].updated)
+          .slice(0, 100),
+      )
+      save(file('sessions'), this.sessions)
+    },
+    snapshot(value) {
+      if (options.restore_terminal_scrollback !== false) save(file('history'), value)
+      pendingHistory = false
+    },
+    bounds: restored || {},
+    maximized: !!restored && bounds.maximized === true,
+    get options() {
+      return options
+    },
+    configure(changes, resetGeneral = false) {
+      if (changes || resetGeneral) {
+        const value = applyChanges(options, changes, resetGeneral)
+        if (changes?.restore_terminal_scrollback === false)
+          fs.rmSync(file('history'), { force: true })
+        save(optionsFile, value)
+        options = value
+      } else options = readOptions()
+      return options
+    },
+    update(event) {
+      layout = event
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        try {
+          flush()
+        } catch (e) {
+          console.error('Could not save layout', e.message)
+        }
+      }, 500)
+    },
+    finish(win) {
+      flush()
+      writeDrafts()
+      if (!win.isDestroyed())
+        save(file('window'), { ...win.getNormalBounds(), maximized: win.isMaximized() })
+    },
+    layoutFile: fs.existsSync(layoutFile) ? layoutFile : undefined,
+  }
+}
+module.exports = { profile, read, save, savedBrowserUrl }

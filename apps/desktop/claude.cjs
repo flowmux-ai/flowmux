@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const { randomUUID } = require('node:crypto')
+const { claudeWork } = require('./work.cjs')
+const { questions, promptQueue } = require('./prompts.cjs')
+const { createsPull, createdPulls } = require('./github-links.cjs')
+function permission(request) {
+  const { tool_name: name, input, permission_suggestions: rules } = request
+  if (
+    request.subtype !== 'can_use_tool' ||
+    typeof name !== 'string' ||
+    !name ||
+    !input ||
+    typeof input !== 'object' ||
+    Array.isArray(input)
+  )
+    return
+  const detail = JSON.stringify(input, null, 2)
+  if (name === 'AskUserQuestion') return questions('claude', input.questions, input)
+  const allow = { behavior: 'allow', updatedInput: input }
+  const deny = { behavior: 'deny', message: 'The user declined the request.' }
+  if (name === 'ExitPlanMode') {
+    if (typeof input.plan !== 'string' || !input.plan.trim()) return
+    return {
+      title: "Approve Claude's plan?",
+      detail: input.plan,
+      markdown: true,
+      choices: [
+        ['Approve plan', allow],
+        ['Keep planning', deny],
+      ],
+    }
+  }
+  const choices = [['Allow once', allow]]
+  let text = detail
+  if (Array.isArray(rules) && rules.length) {
+    const info = JSON.stringify(rules, null, 2)
+    if (detail.length + info.length <= 32768) {
+      text += '\n\nAlways allow\n' + info
+      choices.push(['Always allow', { ...allow, updatedPermissions: rules }])
+    }
+  }
+  choices.push(['Deny', deny])
+  const ordinary = [
+    'Bash',
+    'Read',
+    'Write',
+    'Edit',
+    'MultiEdit',
+    'Glob',
+    'Grep',
+    'NotebookEdit',
+  ].includes(name)
+  const once =
+    ordinary && !input.dangerouslyDisableSandbox && request.blocked_path == null ? allow : undefined
+  return { title: 'Allow ' + name, detail: text, choices, once }
+}
+function content(text, images = []) {
+  const items = images.map((data) => ({
+    type: 'image',
+    source: { type: 'base64', media_type: 'image/png', data },
+  }))
+  if (text.trim() || !items.length) items.unshift({ type: 'text', text })
+  return items
+}
+function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish, parse) {
+  let used,
+    thread = resume
+  const start = randomUUID()
+  const pendingPulls = new Set()
+  const visibleTools = new Set()
+  let ready = false,
+    done = false
+  const send = (data) => {
+    if (!done && child.stdin.writable) child.stdin.write(JSON.stringify(data) + '\n')
+  }
+  const reply = (id, fields) =>
+    send({ type: 'control_response', response: { request_id: id, ...fields } })
+  const queue = promptQueue(
+    'claude',
+    emit,
+    (id, response) => reply(id, { subtype: 'success', response }),
+    autoAllow,
+  )
+  const timer = setTimeout(() => end('Claude did not initialize'), 30000)
+  function dispose() {
+    done = true
+    clearTimeout(timer)
+    queue.clear()
+  }
+  function end(reason) {
+    if (done) return
+    dispose()
+    finish(reason)
+  }
+  function steer(text, images, reply) {
+    if (!ready || !thread || done || !child.stdin.writable)
+      throw Error('Claude is not ready for more input.')
+    const packet = {
+      type: 'user',
+      message: { role: 'user', content: content(text, images) },
+      parent_tool_use_id: null,
+      session_id: thread,
+    }
+    // Claude stream-json has no turn/steer acknowledgement. As in the GTK
+    // runtime, a successful stdin write means dispatched, not completed.
+    child.stdin.write(JSON.stringify(packet) + '\n', (err) => reply(err ? 'unknown' : 'accepted'))
+  }
+  function receive(event) {
+    if (done || !event) return
+    const { type, request_id: id, request, response } = event
+    if (!ready && type === 'control_response' && response?.request_id === start) {
+      if (response.subtype !== 'success')
+        return end(response.error || 'Claude initialization failed')
+      ready = true
+      clearTimeout(timer)
+      if (Array.isArray(response.response?.commands))
+        emit({ commands: require('./chat-commands.cjs').catalog(response.response.commands) })
+      send({
+        type: 'user',
+        message: { role: 'user', content: content(input, settings.images) },
+        parent_tool_use_id: null,
+        session_id: resume || '',
+      })
+      // Release base64 data while the answer streams.
+      delete settings.images
+      return
+    }
+    if (type === 'rate_limit_event') {
+      emit({ limit: require('./chat-limit.cjs').claudeLimit(event.rate_limit_info) })
+      return
+    }
+    if (type === 'control_cancel_request') return queue.remove(id)
+    if (type === 'control_request') {
+      if (typeof id !== 'string' || !id || queue.has(id)) return end('Invalid Claude request ID')
+      const prompt = ready && request && permission(request)
+      if (!prompt)
+        return reply(id, { subtype: 'error', error: 'Request unavailable in Flowmux Chat' })
+      return queue.add(id, prompt)
+    }
+    if (!ready) return
+    if (type === 'user' && event.isReplay === true && event.parent_tool_use_id == null) {
+      if (require('./fork.cjs').uuid.test(event.uuid)) emit({ filesFrom: event.uuid })
+      return
+    }
+    if (Array.isArray(event.message?.content)) {
+      for (const part of event.message.content) {
+        const work = claudeWork(type, part, event.parent_tool_use_id)
+        if (work?.running) visibleTools.add(work.id)
+        if (work && (work.running || visibleTools.delete(work.id))) emit({ work })
+        if (
+          type === 'assistant' &&
+          part?.type === 'tool_use' &&
+          part.name === 'Bash' &&
+          part.id &&
+          createsPull(part.input?.command)
+        )
+          pendingPulls.add(part.id)
+        if (
+          type === 'user' &&
+          part?.type === 'tool_result' &&
+          pendingPulls.delete(part.tool_use_id) &&
+          !part.is_error
+        ) {
+          const output = Array.isArray(part.content)
+            ? part.content
+                .filter((b) => b?.type === 'text')
+                .map((b) => b.text)
+                .join('\n')
+            : part.content
+          const pulls = createdPulls(output)
+          if (pulls.length) emit({ pulls })
+        }
+      }
+    }
+    if (type === 'assistant' && !event.parent_tool_use_id && event.uuid)
+      emit({ checkpoint: event.uuid })
+    const msg = parse('claude', event)
+    if (msg?.used) {
+      used = msg.used
+      return
+    }
+    if (type === 'result' && used) {
+      const window = Object.values(event.modelUsage || {}).reduce(
+        (max, m) => (Number.isSafeInteger(m?.contextWindow) ? Math.max(max, m.contextWindow) : max),
+        0,
+      )
+      if (window) emit({ context: { used, window } })
+    }
+    if (msg?.sessionId && type === 'system') {
+      thread = msg.sessionId
+      emit({ ...msg, steerReady: true })
+    } else if (msg) emit(msg)
+    if (type === 'result')
+      end(event.is_error ? event.result || event.errors?.join('\n') || 'Claude turn failed' : null)
+  }
+  send({
+    type: 'control_request',
+    request_id: start,
+    request: { subtype: 'initialize', hooks: {} },
+  })
+  return {
+    receive,
+    steer,
+    answer: queue.answer,
+    refreshPermissions: queue.refreshPermissions,
+    dispose,
+  }
+}
+module.exports = { claude, permission }

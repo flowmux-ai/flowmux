@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const assert = require('node:assert/strict')
+const { test } = require('node:test')
+const { randomUUID } = require('node:crypto')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const os = require('node:os')
+const { project } = require('../project.cjs')
+
+async function fixture(t) {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-files-')))
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 4 }))
+  const dir = path.join(root, '프로젝트')
+  const child = path.join(dir, 'file.md')
+  const sibling = path.join(root, 'file.md')
+  await fs.mkdir(dir)
+  await fs.writeFile(child, 'one')
+  await fs.writeFile(sibling, 'two')
+  const run = (action, paths, target = root, job = randomUUID()) =>
+    project(root, { op: 'fileOperation', id: 'test', job, action, paths, path: target })
+  return { root, dir, child, sibling, run }
+}
+
+test('Copy keeps extensions, dot files, nested selections and occupied names intact', async (t) => {
+  const { root, dir, child, sibling, run } = await fixture(t)
+  const dot = path.join(root, '.env')
+  await fs.writeFile(dot, 'local')
+  for (let i = 1; i <= 2; i++) {
+    const result = await run('copy', [dir, child, sibling, dot], sibling)
+    assert.equal(result.error, '')
+    assert.equal(result.done.length, 4)
+    const suffix = i === 1 ? ' copy' : ' copy 2'
+    assert.equal(await fs.readFile(path.join(root, '프로젝트' + suffix, 'file.md'), 'utf8'), 'one')
+    assert.equal(await fs.readFile(path.join(root, 'file' + suffix + '.md'), 'utf8'), 'two')
+    assert.equal(await fs.readFile(dot + suffix, 'utf8'), 'local')
+  }
+  assert.equal(await fs.readFile(sibling, 'utf8'), 'two')
+  assert.equal((await fs.readdir(root)).length, 9)
+})
+
+test('Copy preserves the extension of a directory bundle on every collision', async (t) => {
+  const { root, run } = await fixture(t)
+  const bundle = path.join(root, 'Example.app')
+  await fs.mkdir(bundle)
+  await fs.writeFile(path.join(bundle, 'Info'), 'bundle')
+  for (const name of ['Example copy.app', 'Example copy 2.app']) {
+    assert.equal((await run('copy', [bundle])).error, '')
+    assert.equal(await fs.readFile(path.join(root, name, 'Info'), 'utf8'), 'bundle')
+  }
+})
+
+test('Copy keeps the full name of a dotted directory that is not a bundle', async (t) => {
+  const { root, run } = await fixture(t)
+  const folder = path.join(root, 'app.v1')
+  await fs.mkdir(folder)
+  await fs.writeFile(path.join(folder, 'main.rs'), 'source')
+  for (const name of ['app.v1 copy', 'app.v1 copy 2']) {
+    assert.equal((await run('copy', [folder])).error, '')
+    assert.equal(await fs.readFile(path.join(root, name, 'main.rs'), 'utf8'), 'source')
+  }
+  await assert.rejects(fs.stat(path.join(root, 'app copy.v1')), { code: 'ENOENT' })
+})
+
+test('File rows follow GTK folder-first lowercase UTF-8 order independently of locale', async (t) => {
+  const { root } = await fixture(t)
+  for (const file of ['문서.md', 'z', 'B', 'alpha', 'A.md', '🌟', '字', '\uE000'])
+    await fs.writeFile(path.join(root, file), '')
+  const rows = await project(root, { op: 'files' })
+  assert.deepEqual(
+    rows.map((row) => row.name),
+    ['프로젝트', 'A.md', 'alpha', 'B', 'file.md', 'z', '字', '문서.md', '\uE000', '🌟'],
+  )
+})
+
+test('Partial cut reports the completed prefix and leaves the rest available to retry', async (t) => {
+  const { root, dir, child, sibling, run } = await fixture(t)
+  const leftover = path.join(root, 'other.md')
+  await fs.writeFile(leftover, 'three')
+  const files = [sibling, dir, leftover]
+  const first = await run('cut', files, dir)
+  assert.match(first.error, /into itself/)
+  assert.deepEqual(first.done, [sibling])
+  assert.deepEqual(first.moved, [[sibling, path.join(dir, 'file copy.md')]])
+  assert.equal(await fs.readFile(first.moved[0][1], 'utf8'), 'two')
+  assert.equal(await fs.readFile(child, 'utf8'), 'one')
+  assert.equal(await fs.readFile(leftover, 'utf8'), 'three')
+  await assert.rejects(fs.stat(sibling), { code: 'ENOENT' })
+  const retry = await run('cut', files.slice(1), root)
+  assert.equal(retry.error, '')
+  assert.deepEqual(retry.moved, [])
+  assert.deepEqual(retry.done, [dir, leftover])
+})
+
+test('Moving a directory does not separately move its selected descendants', async (t) => {
+  const { root, dir, child, run } = await fixture(t)
+  const target = path.join(root, 'target')
+  await fs.mkdir(target)
+  const result = await run('cut', [dir, child], target)
+  assert.equal(result.error, '')
+  assert.equal(await fs.readFile(path.join(target, '프로젝트', 'file.md'), 'utf8'), 'one')
+  assert.deepEqual(await fs.readdir(target), ['프로젝트'])
+  await assert.rejects(fs.stat(dir), { code: 'ENOENT' })
+})
+
+test('Workspace root, external paths and linked targets cannot be removed or used as escapes', async (t) => {
+  const { root, dir, child, sibling, run } = await fixture(t)
+  const outside = await fixture(t)
+  for (const file of [root, path.join(root, 'a', '..'), outside.sibling]) {
+    const result = await run('delete', [sibling, file])
+    assert.match(result.error, /workspace root/)
+    assert.deepEqual(result.done, [])
+  }
+  const link = path.join(root, 'outside')
+  await fs.symlink(outside.dir, link, 'junction')
+  for (const file of [link, path.join(link, 'file.md')])
+    assert.match((await run('delete', [file])).error, /linked path|Outside workspace/)
+  assert.match((await run('copy', [dir], link)).error, /Outside workspace/)
+  assert.match((await run('cut', [dir], child)).error, /into itself/)
+  assert.equal(await fs.readFile(outside.child, 'utf8'), 'one')
+  assert.equal(await fs.readFile(sibling, 'utf8'), 'two')
+})
+
+test('Cancelling an active recursive paste cleans up only its partial copy', async (t) => {
+  const { root, dir, child, run } = await fixture(t)
+  const previous = dir + ' copy'
+  await fs.mkdir(previous)
+  const dest = dir + ' copy 2'
+  const job = randomUUID()
+  const query = (op, id = 'test') => project(root, { op, job, id })
+  const original = fs.opendir
+  const hook = t.mock.method(fs, 'opendir', async (name, ...args) => {
+    if (name === dir) {
+      assert.ok((await fs.stat(dest)).isDirectory())
+      assert.equal(await query('cancelFiles', 'another-tab'), undefined)
+      assert.equal(await query('fileProgress'), 0)
+      assert.equal(await query('cancelFiles'), 0)
+    }
+    return original(name, ...args)
+  })
+  const stopped = await run('copy', [dir], root, job)
+  hook.mock.restore()
+  assert.equal(stopped.error, 'Operation cancelled')
+  assert.deepEqual(stopped.done, [])
+  assert.equal(await query('fileProgress'), undefined)
+  await assert.rejects(fs.stat(dest), { code: 'ENOENT' })
+  assert.equal(await fs.readFile(child, 'utf8'), 'one')
+  assert.deepEqual(await fs.readdir(previous), [])
+})
+
+test('Cancel before resolving the root prevents any file changes', async (t) => {
+  const { root, child, run } = await fixture(t)
+  const job = randomUUID()
+  const active = run('delete', [child], root, job)
+  assert.equal(await project(root, { op: 'cancelFiles', job, id: 'test' }), 0)
+  assert.equal((await active).error, 'Operation cancelled')
+  assert.equal(await fs.readFile(child, 'utf8'), 'one')
+})
+
+test('Closing the tab or changing workspace stops its outstanding file jobs', async (t) => {
+  const { root, dir, child, run } = await fixture(t)
+  const { pruneFileJobs } = require('../file-operations.cjs')
+  for (const paths of [new Map(), new Map([['test', dir]])]) {
+    const active = run('delete', [child], root)
+    pruneFileJobs(paths)
+    assert.equal((await active).error, 'Operation cancelled')
+    assert.equal(await fs.readFile(child, 'utf8'), 'one')
+  }
+})
+
+test('Cross-volume cut copies the full tree before removing any original', async (t) => {
+  const { root, child, dir, run } = await fixture(t)
+  const target = path.join(root, 'other')
+  await fs.mkdir(target)
+  const rename = t.mock.method(fs, 'rename', async () => {
+    throw Object.assign(Error('Cross-device'), { code: 'EXDEV' })
+  })
+  const result = await run('cut', [dir], target)
+  rename.mock.restore()
+  assert.equal(result.error, '')
+  assert.equal(await fs.readFile(path.join(target, '프로젝트', 'file.md'), 'utf8'), 'one')
+  await assert.rejects(fs.stat(child), { code: 'ENOENT' })
+})
+
+test(
+  'Recursive paste preserves symbolic links without walking cycles',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { dir, run } = await fixture(t)
+    await fs.symlink('.', path.join(dir, 'loop'))
+    assert.equal((await run('copy', [dir])).error, '')
+    assert.equal(await fs.readlink(path.join(dir + ' copy', 'loop')), '.')
+  },
+)

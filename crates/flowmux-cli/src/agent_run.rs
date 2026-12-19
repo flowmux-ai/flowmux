@@ -100,15 +100,17 @@ pub(crate) async fn run(
     Ok(())
 }
 
-pub(crate) async fn list(json: bool) -> anyhow::Result<()> {
-    let socket = paths::agent_host_socket();
+pub(super) async fn snapshot(
+    socket: &Path,
+    all_terminals: bool,
+) -> anyhow::Result<Vec<flowmux_ipc::agent_host::AgentInstance>> {
     // A missing endpoint is an empty list, and must never start a Host.
     let agents = if !socket.try_exists()? {
         Vec::new()
     } else {
         let host = tokio::time::timeout(
             Duration::from_secs(2),
-            HostClient::connect(&socket, ClientRole::Observer),
+            HostClient::connect(socket, ClientRole::Observer),
         )
         .await??;
         let HostResponse::List {
@@ -123,10 +125,55 @@ pub(crate) async fn list(json: bool) -> anyhow::Result<()> {
         agents.extend(
             terminals
                 .into_iter()
-                .filter(|terminal| terminal.presence.is_some()),
+                .filter(|terminal| all_terminals || terminal.presence.is_some()),
         );
         agents
     };
+    Ok(agents)
+}
+
+pub(crate) async fn handoff(
+    socket: &Path,
+    instance: flowmux_core::AgentInstanceId,
+    transfer: bool,
+) -> anyhow::Result<()> {
+    use std::io::IsTerminal;
+    anyhow::ensure!(
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        "Run handoff in a terminal"
+    );
+    anyhow::ensure!(
+        std::env::var("FLOWMUX_AGENT_INSTANCE_ID").ok().as_deref()
+            != Some(instance.to_string().as_str()),
+        "Cannot attach a terminal to itself"
+    );
+    let agent = snapshot(socket, true)
+        .await?
+        .into_iter()
+        .find(|a| a.instance == instance && a.state == ProcessState::Running)
+        .context("No running execution on this Host")?;
+    let replace = match agent.attachment {
+        Some(attachment) => {
+            anyhow::ensure!(
+                transfer,
+                "Already displayed. Use --move to transfer the live view"
+            );
+            anyhow::ensure!(attachment.ready, "The previous view is still attaching");
+            Some(attachment.key)
+        }
+        None => None,
+    };
+    // The Host fences both epoch and lease. The old view keeps input until
+    // the destination has drawn and acknowledged its first frame.
+    crate::agent_relay::run(socket, instance, agent.epoch, false, replace, None, None).await
+}
+
+pub(crate) async fn list(json: bool, handoff: Option<&Path>) -> anyhow::Result<()> {
+    let default = paths::agent_host_socket();
+    let mut agents = snapshot(handoff.unwrap_or(&default), handoff.is_some()).await?;
+    if handoff.is_some() {
+        agents.retain(|a| a.state == ProcessState::Running);
+    }
     if json {
         println!("{}", serde_json::to_string(&agents)?);
     } else {
@@ -203,6 +250,18 @@ pub(crate) async fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_handoff_requires_an_exact_target_to_move() {
+        let id = flowmux_core::AgentInstanceId::new();
+        let instance = id.to_string();
+        assert!(Cli::try_parse_from(["flowmuxctl", "agent", "handoff", "--move"]).is_err());
+        assert!(Cli::try_parse_from(["flowmuxctl", "agent", "handoff", "bad"]).is_err());
+        let cli = Cli::try_parse_from(["flowmuxctl", "agent", "handoff", &instance]).unwrap();
+        assert!(
+            matches!(cli.cmd, Cmd::Agent { op: AgentOp::Handoff { instance: Some(actual), r#move: false, .. }} if actual == id)
+        );
+    }
 
     #[test]
     fn control_parser_requires_exact_instance_and_explicit_force() {

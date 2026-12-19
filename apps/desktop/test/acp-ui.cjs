@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Chat mode with ACP agents, through the isolated ACP fixture.
+const assert = require('node:assert/strict')
+module.exports = async ({ js, wait, click, count, capture, connection }) => {
+  const button = async (text) => {
+    const q = `[...document.querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(text)}&&!b.disabled)`
+    await wait(q + '!=null')
+    await js(q + '.click()')
+  }
+  const compose = (text) =>
+    js(`{
+      const field=document.querySelector('.compose textarea')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(text)})
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+  for (const [provider, label] of [
+    ['gemini', 'Gemini'],
+    ['agy', 'Antigravity'],
+    ['opencode', 'OpenCode'],
+  ]) {
+    if (process.env.FLOWMUX_TEST_ORCHESTRATOR && provider !== 'agy') continue
+    const before = await js("document.querySelectorAll('.tab').length")
+    await click('Add chat')
+    await wait("!!document.querySelector('dialog select#provider')")
+    assert.ok(
+      await js(
+        `!![...document.querySelectorAll('select#provider option')].find(o=>o.value===${JSON.stringify(provider)})`,
+      ),
+    )
+    await js(
+      `{const s=document.querySelector('select#provider');s.value=${JSON.stringify(provider)};s.dispatchEvent(new Event('change',{bubbles:true}))}`,
+    )
+    // Start Chat waits for the working directory check, as in GTK.
+    await wait("document.querySelector('dialog button.ok')?.disabled===false")
+    // Antigravity reports its models in session/new; Full Access is its own flag (acp.rs).
+    if (provider === 'agy') {
+      const labels = (select) =>
+        js(`Array.from(document.querySelectorAll('dialog ${select} option'), o=>o.textContent)`)
+      if (process.env.FLOWMUX_TEST_ORCHESTRATOR) {
+        assert.equal(
+          await js("document.querySelector('#chat-model').value"),
+          'gemini-pro-orchestrator-neon',
+        )
+        await count('#chat-effort', 0)
+        const value = (id) => js("document.querySelector('#chat-" + id + "').value")
+        const choose = async (id, option) => {
+          await js(`{const s=document.querySelector('#chat-${id}');s.value=${JSON.stringify(option)};
+            s.dispatchEvent(new Event('change',{bubbles:true}))}`)
+          assert.equal(await value(id), option)
+        }
+        assert.equal(await value('planner-effort'), 'Gemini 4 Neon (Low)')
+        assert.equal(await value('executor-effort'), 'Gemini 4 Hydrogen (Low)')
+        await choose('planner', 'gemini-pro-orchestrator')
+        await choose('planner-effort', 'Gemini 4 Carbon (Low)')
+        await choose('executor', 'gemini-4-neon')
+        await choose('executor-effort', 'Gemini 4 Neon (High)')
+        assert.equal(await value('planner-effort'), 'Gemini 4 Carbon (Low)')
+      } else assert.deepEqual(await labels('#chat-model'), ['M1', 'M2'])
+      assert.deepEqual(await labels('#chat-access'), ['Default', 'Full Access'])
+    }
+    await button('Start Chat')
+    await wait("document.querySelectorAll('.tab').length===" + (before + 1))
+    await wait("!!document.querySelector('.compose textarea')")
+    await click('Chat settings')
+    await count('dialog.menu', 1)
+    assert.ok(
+      !(await js(
+        "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]'), el=>el.textContent.trim()).includes('Plan')",
+      )),
+    )
+    await js(
+      "document.querySelector('dialog.menu').dispatchEvent(new Event('cancel',{cancelable:true}))",
+    )
+    await count('dialog.menu', 0)
+    await compose('oversized permission')
+    await button('Send')
+    await count('.chat-approval', 1)
+    await wait("document.querySelector('.chat-approval')?.innerText.includes('a.txt')")
+    await wait("document.querySelector('.chat-approval')?.innerText.includes('(truncated)')")
+    if (provider === 'gemini') await capture('acp-approval')
+    await button('Allow once')
+    await wait("document.querySelector('.transcript')?.innerText.includes('Allowed')")
+    await compose('hi')
+    await button('Send')
+    await wait("document.querySelector('.transcript')?.innerText.includes('Hello ACP')")
+    assert.match(
+      await js("document.querySelector('.transcript').innerText"),
+      new RegExp(label + '|Hello'),
+    )
+    if (provider === 'agy' && process.env.FLOWMUX_TEST_ORCHESTRATOR) {
+      await click('Agent sessions')
+      await click('Antigravity sessions')
+      await count('[data-session-id="acp.session:1"]', 1)
+      await js(`document.querySelector('[data-session-id="acp.session:1"]').click()`)
+      await wait("document.querySelector('.session-preview')?.innerText.includes('Hello ACP')")
+      await click('Close Agent sessions')
+      console.log('Saved Antigravity chat found through its own filter')
+    }
+    if (provider === 'gemini') {
+      await capture('acp-chat')
+      await compose('revised plan')
+      await button('Send')
+      await wait("document.querySelector('.transcript')?.innerText.includes('Plan updated')")
+      await js(
+        "[...document.querySelectorAll('.chat-work summary')].find(s=>s.innerText==='Plan').click()",
+      )
+      await wait("document.querySelector('.transcript')?.innerText.includes('✓ Read files')")
+      assert.ok(
+        !(await js("document.querySelector('.transcript').innerText.includes('· Read files')")),
+      )
+      console.log('Updated ACP plan replaced the first snapshot')
+    }
+  }
+  if (process.env.FLOWMUX_TEST_ORCHESTRATOR)
+    return console.log(
+      'Antigravity restored both roles and sent independent model and effort settings',
+    )
+  console.log('Gemini, Antigravity and OpenCode chats answered, asked permission and continued')
+  const windows = process.platform === 'win32'
+  const cli =
+    process.env.FLOWMUX_TEST_CLI || (windows && require('node:path').resolve('bin/cli/flowmux.exe'))
+  if (!cli) return
+  // `flowmux chat` drives the visible chat with GTK's replies.
+  const env = {
+    ...process.env,
+    FLOWMUX_SOCKET_PATH: windows
+      ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
+      : require('node:path').join(require('node:path').dirname(connection.control), 'origin'),
+  }
+  const run = (...args) =>
+    require('node:util')
+      .promisify(require('node:child_process').execFile)(cli, args, {
+        env,
+        windowsHide: true,
+        timeout: 30000,
+      })
+      .then((r) => r.stdout)
+  if (windows) {
+    delete env.FLOWMUX_CLI_TOKEN
+    await assert.rejects(run('chat', 'list'), /Run inside a Flowmux terminal/)
+    env.FLOWMUX_CLI_TOKEN = 'wrong'
+    await assert.rejects(run('chat', 'list'), /Run inside a Flowmux terminal/)
+    env.FLOWMUX_CLI_TOKEN = connection.token
+  }
+  const chats = JSON.parse(await run('--json', 'chat', 'list'))
+  assert.deepEqual(chats.map((c) => c.agent).sort(), ['Antigravity', 'Gemini', 'OpenCode'])
+  const pane = chats.find((c) => c.agent === 'OpenCode').pane
+  assert.equal((await run('chat', 'send', '--pane', pane, 'from cli')).trim(), 'sent')
+  assert.match(
+    await run('chat', 'wait', '--timeout', '20', '--pane', pane),
+    /> from cli\nHello ACP .*\n\[Completed\]/,
+  )
+  await wait("document.querySelector('.transcript')?.innerText.includes('from cli')")
+  const status = JSON.parse(await run('--json', 'chat', 'status', '--pane', pane))
+  assert.deepEqual(JSON.parse(await run('--json', 'chat', 'wait', '--pane', pane)), status)
+  assert.equal(status.state, 'ready')
+  assert.equal(status.context.window, 1000)
+  await assert.rejects(run('chat', 'stop', '--pane', pane), /No turn is running/)
+  const surface = status.surface
+  const other = require('node:crypto').randomUUID()
+  await assert.rejects(
+    run('chat', 'status', '--surface', surface, '--pane', other),
+    /not in pane/,
+  )
+  await assert.rejects(run('chat', 'status', '--surface', other), /chat tab not found/)
+  const checks = await Promise.all(
+    chats.map((c) => run('--json', 'chat', 'status', '--surface', c.surface)),
+  )
+  assert.deepEqual(checks.map((s) => JSON.parse(s).surface), chats.map((c) => c.surface))
+  const expectExit = async (code, state) => {
+    await assert.rejects(
+      run('--json', 'chat', 'wait', '--pane', pane, '--timeout', '1'),
+      (error) => {
+        assert.equal(error.code, code)
+        const data = JSON.parse(error.stdout)
+        assert.equal(data.surface, surface)
+        assert.equal(data.state, state)
+        return true
+      },
+    )
+  }
+  await run('chat', 'send', '--pane', pane, 'permission')
+  await count('.chat-approval', 1)
+  await expectExit(2, 'waiting_input')
+  await button('Allow once')
+  await run('chat', 'wait', '--timeout', '10', '--pane', pane)
+  await run('chat', 'send', '--pane', pane, 'slow')
+  await expectExit(124, 'working')
+  await run('chat', 'stop', '--pane', pane)
+  await run('chat', 'wait', '--timeout', '10', '--pane', pane)
+  console.log('Chat CLI wait 0/2/124, conflicting targets and concurrent reads passed')
+  // The host explains agents in GTK's shape; chat tabs are not terminal agents.
+  assert.deepEqual(JSON.parse(await run('--json', 'agents', '--explain')), [])
+  console.log('flowmux chat listed, sent, waited for and read the visible chat')
+}

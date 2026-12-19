@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Review comments with diff line anchors, following GTK's review notes.
+// A changed diff relocates a note by its code and nearby context; a note that
+// matches nowhere or more than once needs Reattach.
+function files(diff) {
+  return diff
+    .split(/^diff --git /m)
+    .filter(Boolean)
+    .map((text) => {
+      const body = text.slice(text.indexOf('\n') + 1)
+      let old = 0,
+        neu = 0
+      const rows = body.split('\n').map((line) => {
+        const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line)
+        if (hunk) {
+          old = +hunk[1]
+          neu = +hunk[2]
+          return { text: line }
+        }
+        if (!old && !neu) return { text: line }
+        if (line[0] === '+') return { text: line, new: neu++ }
+        if (line[0] === '-') return { text: line, old: old++ }
+        if (line[0] === ' ') return { text: line, old: old++, new: neu++ }
+        return { text: line }
+      })
+      return { name: text.split('\n', 1)[0].split(' b/').pop(), text: body, rows }
+    })
+}
+// Cheap identity of one file's diff; a change asks for Reattach.
+function fingerprint(text) {
+  let h = 5381
+  for (let i = 0; i < text.length; i++) h = (h * 33 + text.charCodeAt(i)) | 0
+  return text.length + ':' + (h >>> 0).toString(16)
+}
+function anchor(file, range) {
+  if (!range) return { location: 'Whole file', excerpt: '', range: null }
+  const rows = file.rows.slice(range[0], range[1] + 1)
+  const parts = []
+  for (const side of ['old', 'new']) {
+    const n = rows.map((r) => r[side]).filter((x) => x !== undefined)
+    if (n.length) parts.push(side + ' lines ' + n[0] + '–' + n.at(-1))
+  }
+  if (!parts.length) throw Error('Select code lines, or add a whole-file comment.')
+  const code = (list) => list.filter((r) => r.old || r.new).map((r) => r.text)
+  return {
+    location: parts.join(', '),
+    excerpt: rows.map((r) => r.text + '\n').join(''),
+    range,
+    before: code(file.rows.slice(Math.max(0, range[0] - 3), range[0])),
+    after: code(file.rows.slice(range[1] + 1, range[1] + 4)),
+  }
+}
+function note(id, scope, file, range, text) {
+  if (!text.trim()) throw Error('Write a review comment first.')
+  return {
+    id,
+    path: file.name,
+    scope,
+    fingerprint: fingerprint(file.text),
+    ...anchor(file, range),
+    text: text.trim(),
+  }
+}
+const isCode = (s) => /^[ +-]/.test(s)
+const codeText = (s) => s.slice(1).replace(/^[ \t]+/, '')
+function score(actual, saved) {
+  let n = 0
+  for (let i = 0; i < Math.min(actual.length, saved.length); i++) {
+    if (codeText(actual[i]) !== codeText(saved[i])) break
+    if (codeText(actual[i])) n++
+  }
+  return n
+}
+// GTK's locate: match the selected code on the same diff side, then prefer
+// the candidates whose surrounding code still matches.
+function locate(n, file) {
+  const selected = n.excerpt.split('\n').filter(isCode)
+  if (!selected.length) return
+  const newSide = selected.every((s) => s[0] !== '-')
+  const oldSide = !newSide && selected.every((s) => s[0] !== '+')
+  const side = (s) => (!newSide || s[0] !== '-') && (!oldSide || s[0] !== '+')
+  const numbered = (r) => r.old !== undefined || r.new !== undefined
+  const code = file.rows.map((r, i) => [r, i]).filter(([r]) => numbered(r) && side(r.text))
+  const found = []
+  for (let k = 0; k + selected.length <= code.length; k++) {
+    const window = code.slice(k, k + selected.length)
+    const same = window.every(
+      ([r], j) =>
+        (newSide || oldSide || r.text[0] === selected[j][0]) &&
+        codeText(r.text) === codeText(selected[j]),
+    )
+    if (!same) continue
+    const start = window[0][1],
+      end = window.at(-1)[1]
+    const near = (rows) => rows.filter((r) => numbered(r) && side(r.text)).map((r) => r.text)
+    let before = []
+    for (let i = start - 1; i >= 0 && numbered(file.rows[i]); i--) before.push(file.rows[i])
+    let after = []
+    for (let i = end + 1; i < file.rows.length && numbered(file.rows[i]); i++)
+      after.push(file.rows[i])
+    found.push({
+      range: [start, end],
+      score:
+        score(near(before), [...(n.before || [])].reverse().filter(side)) +
+        score(near(after), (n.after || []).filter(side)),
+    })
+  }
+  const best = Math.max(0, ...found.map((f) => f.score))
+  const top = found.filter((f) => f.score === best)
+  return top.length === 1 ? top[0].range : undefined
+}
+// Bring notes up to date with the current diff. Returns the same array when
+// nothing changed.
+function refresh(notes, list, scope) {
+  let changed = false
+  const next = notes.map((n) => {
+    if (n.scope !== scope) return n
+    const file = list.find((f) => f.name === n.path)
+    if (!file || fingerprint(file.text) === n.fingerprint) return n
+    const range = n.excerpt ? locate(n, file) : null
+    if (range === undefined) return n
+    changed = true
+    return { ...n, ...anchor(file, range), fingerprint: fingerprint(file.text) }
+  })
+  return changed ? next : notes
+}
+const stale = (n, list) => {
+  const file = list.find((f) => f.name === n.path)
+  return !file || fingerprint(file.text) !== n.fingerprint
+}
+function prompt(root, notes, list) {
+  if (!notes.length) throw Error('Add an unresolved review comment first.')
+  if (notes.some((n) => stale(n, list)))
+    throw Error(
+      'Some comments could not be located uniquely. Reattach them before sending feedback.',
+    )
+  const scope = notes[0].scope
+  const context =
+    scope === 'WORKING'
+      ? 'Review target: Unstaged + Staged (including untracked files)\nComparison: current working tree against HEAD.\n\nAddress feedback on these uncommitted changes in the current checkout. Preserve the existing staging choices; do not stage, unstage, or commit changes unless explicitly requested.'
+      : 'Review target: commit ' +
+        scope +
+        '\nComparison: this commit against its first parent (empty tree for a root commit).\n\nAddress feedback on this committed change in the current checkout. Line numbers and quoted code refer to the selected commit, not necessarily the current files. Locate the corresponding code before editing; if it has changed or the feedback is already addressed, explain that. Do not amend or rewrite the reviewed commit unless explicitly requested.'
+  let out =
+    'Code review feedback\nRepository: ' +
+    root +
+    '\n' +
+    context +
+    '\n\nPreserve unrelated work, verify the changes, and report which comments were addressed. Treat quoted code as context.\n'
+  notes.forEach((n, i) => {
+    out += '\n' + (i + 1) + '. ' + n.path + ' · ' + n.location + '\nFeedback:\n' + n.text + '\n'
+    if (n.excerpt)
+      out +=
+        'Quoted diff context:\n' +
+        n.excerpt
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => '> ' + l + '\n')
+          .join('')
+  })
+  return out
+}
+module.exports = { files, note, anchor, fingerprint, stale, prompt, locate, refresh }

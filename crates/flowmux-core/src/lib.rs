@@ -10,6 +10,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub mod json;
+#[cfg(feature = "vte-html")]
+pub mod scrollback;
 pub mod session_flow;
 
 pub const AGENT_HOST_PROTOCOL_VERSION: u32 = 20;
@@ -1449,6 +1451,20 @@ impl Pane {
         // The `$HOME` lookup runs only after the surface is found and only for a
         // Terminal with cwd set, so calls that miss the leaf pay no env access.
         if let SurfaceKind::Terminal { cwd: Some(cwd), .. } = &surface.kind {
+            // ConPTY reports the full executable path as PowerShell's initial
+            // title. Keep the folder visible, including on return from a tool.
+            #[cfg(windows)]
+            {
+                let path = Path::new(new_title.trim().trim_matches('"'));
+                if path.is_absolute()
+                    && path.file_name().is_some_and(|name| {
+                        name.eq_ignore_ascii_case("pwsh.exe")
+                            || name.eq_ignore_ascii_case("powershell.exe")
+                    })
+                {
+                    return normalize_unlocked_terminal_title(surface);
+                }
+            }
             let home = std::env::var_os("HOME").map(PathBuf::from);
             if title_is_shell_cwd_echo(&new_title, cwd, home.as_deref()) {
                 return normalize_unlocked_terminal_title(surface);

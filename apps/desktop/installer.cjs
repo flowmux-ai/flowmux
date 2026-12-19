@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Trust the public key shipped in this build. Neither release metadata nor a
+// user-selected file can supply a different key, application or target OS.
+const fs = require('node:fs')
+const fsp = require('node:fs/promises')
+const path = require('node:path')
+const crypto = require('node:crypto')
+const { pipeline } = require('node:stream/promises')
+const { Readable, Transform } = require('node:stream')
+const { version, newer } = require('./updates.cjs')
+const max = 512 * 1024 * 1024
+const pattern = /^flowmux-desktop_(\d+\.\d+\.\d+)_(amd64|arm64)\.(deb|pkg|msi)$/
+function filename(target) {
+  const arch = { x64: 'amd64', arm64: 'arm64' }[process.arch]
+  const ext = { linux: 'deb', darwin: 'pkg', win32: 'msi' }[process.platform]
+  if (!arch || !ext || version(target) !== target) throw Error('Unsupported update target')
+  return 'flowmux-desktop_' + target + '_' + arch + '.' + ext
+}
+async function payload(file) {
+  const name = path.basename(file)
+  const matched = pattern.exec(name)
+  if (!matched || version(matched[1]) !== matched[1])
+    throw Error('Invalid Flowmux Desktop installer name')
+  const info = await fsp.lstat(file)
+  if (!info.isFile() || !info.size || info.size > max) throw Error('Invalid installer size or type')
+  const hash = crypto.createHash('sha256')
+  for await (const bytes of fs.createReadStream(file)) hash.update(bytes)
+  return Buffer.from(name + '\n' + hash.digest('hex') + '\n')
+}
+function installer({ publicKey, running, fetch, directory, confirm, choose, open }) {
+  const key = crypto.createPublicKey(publicKey)
+  if (key.asymmetricKeyType !== 'ed25519') throw Error('Expected an Ed25519 update key')
+  const current = version(running)
+  async function download(tag, name, size, file) {
+    const url = 'https://github.com/flowmux-ai/flowmux/releases/download/' + tag + '/' + name
+    const response = await fetch(url, {
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(180000),
+    })
+    if (!response.ok || !response.body) throw Error('Installer download failed')
+    let received = 0
+    await pipeline(
+      Readable.fromWeb(response.body),
+      new Transform({
+        transform(bytes, encoding, done) {
+          received += bytes.length
+          if (received > size) return done(Error('Installer download exceeds expected size'))
+          done(null, bytes)
+        },
+      }),
+      fs.createWriteStream(file, { flags: 'wx', mode: 0o600 }),
+    )
+    if (received !== size) throw Error('Incomplete installer download')
+  }
+  function assets({ tag, target, assets }) {
+    if (
+      !current ||
+      !version(tag) ||
+      version(tag) !== target ||
+      !newer(target, current) ||
+      !Array.isArray(assets)
+    )
+      return
+    const name = filename(target)
+    const size = assets.find((a) => a?.name === name)?.size
+    if (
+      !Number.isSafeInteger(size) ||
+      size <= 0 ||
+      size > max ||
+      !assets.some((a) => a?.name === name + '.sig' && a.size === 64)
+    )
+      return
+    return { name, size }
+  }
+  let busy = false
+  return {
+    available: (release) => !!assets(release),
+    async run(release) {
+      if (busy) throw Error('An installer is already in progress')
+      busy = true
+      let temp
+      try {
+        let target, name, source, size
+        if (release) {
+          const candidate = assets(release)
+          if (!candidate) throw Error('No signed installer for this platform')
+          ;({ name, size } = candidate)
+          target = release.target
+        } else {
+          source = await choose()
+          if (!source) return
+          name = path.basename(source)
+          target = pattern.exec(name)?.[1]
+          if (!target || name !== filename(target) || !current || !newer(current, target))
+            throw Error('Choose an older Flowmux Desktop package for this platform')
+        }
+        if (!(await confirm(target, !!source))) return
+        await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+        temp = await fsp.mkdtemp(path.join(directory, 'flowmux-install-'))
+        const file = path.join(temp, name)
+        if (source) {
+          for (const suffix of ['', '.sig']) {
+            const stat = await fsp.lstat(source + suffix)
+            if (!stat.isFile() || (suffix ? stat.size !== 64 : stat.size > max))
+              throw Error('Invalid rollback package or signature')
+            await fsp.copyFile(source + suffix, file + suffix, fs.constants.COPYFILE_EXCL)
+          }
+        } else {
+          await download(release.tag, name + '.sig', 64, file + '.sig')
+          await download(release.tag, name, size, file)
+        }
+        if (!crypto.verify(null, await payload(file), key, await fsp.readFile(file + '.sig')))
+          throw Error('Flowmux Desktop installer signature verification failed')
+        const error = await open(file)
+        if (error) throw Error(error)
+        // The native installer reads the package asynchronously. Keep it with
+        // its signature for later rollback, even after the desktop exits.
+        temp = null
+        return file
+      } finally {
+        busy = false
+        if (temp) await fsp.rm(temp, { recursive: true, force: true })
+      }
+    },
+  }
+}
+module.exports = { filename, payload, installer }

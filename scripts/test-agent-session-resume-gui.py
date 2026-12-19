@@ -181,6 +181,11 @@ int main(int argc, char **argv) {
             fprintf(file, "%d", child); fclose(file);
         }
     }
+    // The harness reads progress while this process is still writing.
+    // A per-process temporary also handles overlapping agent lifetimes.
+    char progress[4096], pending[4096];
+    snprintf(progress, sizeof progress, "%s/progress", getenv("FIXTURE_ROOT"));
+    snprintf(pending, sizeof pending, "%s/progress.%d.tmp", getenv("FIXTURE_ROOT"), getpid());
     unsigned count = 0;
     for (;;) {
         snprintf(path, sizeof path, "%s/context-request", getenv("FIXTURE_ROOT"));
@@ -199,9 +204,8 @@ int main(int argc, char **argv) {
             snprintf(path, sizeof path, "%s/resist-term", getenv("FIXTURE_ROOT"));
             if (access(path, F_OK)) return 0;
         }
-        snprintf(path, sizeof path, "%s/progress", getenv("FIXTURE_ROOT"));
-        file = fopen(path, "w"); if (!file) return 1;
-        fprintf(file, "%u", ++count); fclose(file);
+        file = fopen(pending, "w"); if (!file) return 1;
+        if (fprintf(file, "%u", ++count) < 0 || fclose(file) || rename(pending, progress)) return 1;
         fd_set fds; FD_ZERO(&fds); FD_SET(0, &fds);
         struct timeval timeout = {0, 100000};
         if (select(1, &fds, NULL, NULL, &timeout) > 0) {

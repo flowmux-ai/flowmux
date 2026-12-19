@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const assert = require('node:assert/strict')
+const { setTimeout: delay } = require('node:timers/promises')
+module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
+  await js(
+    "window.flowmux.send({op:'surface',kind:'chat',value:'codex',pane:document.querySelector('.focused[data-pane]').dataset.pane})",
+  )
+  await count('.tab', 2)
+  await count('.conversation', 1)
+  const id = await js("document.querySelector('.tab.is-active').dataset.surface")
+  const png = JSON.stringify(Array.from(require('./local-image.cjs').png))
+  const image = await js(
+    '(async()=>{const bytes=new Uint8Array(' +
+      png +
+      ");return window.flowmux.service({op:'pasteImage',id:" +
+      JSON.stringify(id) +
+      ',files:[],bytes,preview:bytes})})()',
+  )
+  const rows = []
+  for (let i = 1; i <= 80; i++) {
+    rows.push({
+      own: true,
+      body: i === 1 ? '첫 번째 질문\n  다음 줄' : i === 3 ? '' : 'Inspect workspace ' + i,
+      ...(i === 3 ? { files: [image] } : {}),
+    })
+    if (i === 2) rows.push({ own: true, steered: true, body: '추가 지시' })
+    rows.push({
+      body:
+        i === 1
+          ? 'Only in the reply · 첫 답변'
+          : i === 2
+            ? 'Earlier reply'
+            : i === 80
+              ? 'The command stopped before it finished.'
+              : 'Result ' + i + '\n\n```sh\npwd\n```',
+      ...(i === 80 ? { outcome: 'Failed', error: true } : {}),
+    })
+  }
+  post({ chat: id, branch: { sessionId: 'fixture', rows } })
+  await count('.chat-rail button', 30)
+  await count('.chat-turn', 24)
+  await count('.chat-rail .current.failed', 1)
+  const rail = "document.querySelector('.chat-rail')"
+  const history = "document.querySelector('.transcript')"
+  const first = "document.querySelector('.chat-rail button')"
+  const state = () =>
+    js('[' + history + '.scrollTop,' + history + '.scrollHeight,' + history + '.clientHeight]')
+  const tap = async (key) =>
+    js(
+      "document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:" +
+        JSON.stringify(key) +
+        ',bubbles:true,cancelable:true}))',
+    )
+  const input = async (text) =>
+    js(
+      "{const input=document.activeElement;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input," +
+        JSON.stringify(text) +
+        ");input.dispatchEvent(new Event('input',{bubbles:true}))}",
+    )
+  await wait(history + '.scrollTop>0')
+  await count('.chat-earlier', 1)
+  await count('.chat-rail-gap', 29)
+  const metrics = []
+  async function sample(name) {
+    await delay(120)
+    const counts = await js(
+      "({nodes:document.querySelectorAll('.transcript *').length,turns:document.querySelectorAll('.chat-turn').length,composer:document.querySelector('.compose').offsetWidth,pane:document.querySelector('.conversation').clientWidth})",
+    )
+    const { clampWidth } = require('../chat-navigation.cjs')
+    assert.ok(
+      Math.abs(counts.composer - Math.min(counts.pane - 32, clampWidth(counts.pane) - 16)) <= 1,
+      JSON.stringify(counts),
+    )
+    if (process.env.FLOWMUX_CAPTURE) {
+      await wc.debugger.sendCommand('HeapProfiler.collectGarbage')
+      counts.heap = (await wc.debugger.sendCommand('Runtime.getHeapUsage')).usedSize
+    }
+    metrics.push({ name, ...counts })
+  }
+  await sample('initial')
+  assert.ok(await js(rail + ".querySelectorAll('.in-view').length>0"))
+  await js(first + '.focus()')
+  await tap('End')
+  assert.equal(await js('document.activeElement.dataset.index'), '79')
+  await tap('Home')
+  await tap('ArrowDown')
+  assert.equal(await js('document.activeElement.dataset.index'), '2')
+  assert.match(await js("document.activeElement.getAttribute('aria-label')"), /Image$/)
+  await tap('ArrowUp')
+  assert.equal(await js('document.activeElement.dataset.index'), '0')
+  await js(first + ".dispatchEvent(new MouseEvent('mouseover',{bubbles:true}))")
+  await count('.chat-rail-preview', 1)
+  const preview = await js("document.querySelector('.chat-rail-preview').innerText")
+  assert.equal(preview, '첫 번째 질문 다음 줄')
+  await capture('rail-preview')
+  await js(first + '.click()')
+  await count('.chat-turn', 80)
+  await wait("document.querySelector('.chat-thumbnail')?.naturalWidth>0")
+  await sample('all')
+  await wait(history + '.scrollTop<24')
+  await count('.chat-latest', 1)
+  await js(
+    rail + ".dispatchEvent(new WheelEvent('wheel',{deltaY:80,bubbles:true,cancelable:true}))",
+  )
+  await wait(rail + ".querySelector('.current').dataset.index==='1'")
+  await wait(history + '.scrollTop>30')
+  console.log('Rail sampling, keyboard, prompt preview and wheel navigation passed')
+  await click('Jump to latest')
+  await count('.chat-turn', 24)
+  await sample('returned')
+  assert.equal(metrics[2].nodes, metrics[0].nodes)
+  assert.ok(metrics[2].nodes < metrics[1].nodes / 2)
+  await count('.chat-latest', 0)
+  await js("document.querySelector('.chat-earlier').click()")
+  await count('.chat-turn', 48)
+  const y = await js(
+    'document.querySelector(\'[data-turn="56"]\').getBoundingClientRect().top-' +
+      history +
+      '.getBoundingClientRect().top',
+  )
+  assert.ok(Math.abs(y) <= 2, 'Next page displaced the old first prompt by ' + y)
+  await click('Jump to latest')
+  await click('Conversation outline')
+  await count('.chat-outline-list button', 80)
+  await wait("document.activeElement.matches('.chat-outline-popup input')")
+  await capture('rail-outline')
+  await input('ONLY IN THE REPLY')
+  await count('.chat-outline-list button', 1)
+  await tap('Enter')
+  await count('.chat-outline-popup', 0)
+  await wait(rail + ".querySelector('.current').dataset.index==='0'")
+  await click('Jump to latest')
+  await click('Conversation outline')
+  await input('추가 지시')
+  await count('.chat-outline-list button', 1)
+  assert.match(await js("document.querySelector('.chat-outline-list button').innerText"), /^2\./)
+  await tap('Escape')
+  await count('.chat-outline-popup', 0)
+  await js(
+    "document.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true}))",
+  )
+  await count('.chat-find input', 1)
+  await input('Earlier reply')
+  await wait("document.querySelector('.transcript .match')?.innerText.includes('Earlier reply')")
+  await click('Close search')
+  await click('Jump to latest')
+  await count('.chat-turn', 24)
+  const top = await state()
+  assert.ok(Math.abs(top[0] + top[2] - top[1]) < 2)
+  console.log('Search, earlier page anchoring, turns grouped and 24-turn collapse passed')
+  await js(history + '.scrollTop-=120')
+  await count('.chat-latest', 1)
+  const old = (await state())[0]
+  post({ chat: id, automatic: 'Next task', status: 'working' })
+  await wait("document.querySelector('.chat-latest')?.innerText.includes('New messages')")
+  assert.ok(Math.abs((await state())[0] - old) < 2)
+  post({ chat: id, approval: { key: 'fixture', title: 'Allow command', labels: ['Deny'] } })
+  await count('.chat-rail .waiting', 1)
+  await capture('rail-unread')
+  await click('Jump to latest')
+  await count('.chat-rail .waiting.current', 1)
+  post({ chat: id, approval: null, status: 'done', text: 'Finished' })
+  await count('.chat-rail .waiting', 0)
+  await count('.chat-turn', 24)
+  const pane = "document.querySelector('.conversation').clientWidth"
+  const frame = win.getContentSize()[0] - (await js(pane))
+  win.setContentSize(frame + 512, 720)
+  await wait(
+    pane +
+      "===512 && document.querySelector('.compose').offsetWidth===480 && document.querySelector('.chat-rail-track').offsetWidth>0",
+  )
+  win.setContentSize(frame + 511, 720)
+  await wait(pane + '===511')
+  await wait("document.querySelector('.chat-rail-track').offsetWidth===0")
+  await sample('narrow')
+  console.log('RAIL_METRICS ' + JSON.stringify(metrics))
+  await click('Conversation outline')
+  await count('.chat-outline-list button', 81)
+  await capture('rail-narrow')
+  assert.ok(
+    await js("document.querySelector('.compose').getBoundingClientRect().bottom<=innerHeight"),
+  )
+  assert.ok(await js(history + '.scrollWidth<=' + history + '.clientWidth'))
+  await tap('Escape')
+  console.log('Unread marker, pending approval, follow and narrow outline passed')
+}

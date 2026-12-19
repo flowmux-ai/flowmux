@@ -1,0 +1,722 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
+import { beginDrag, endDrag, acceptDrop } from './windows'
+import { Browser, Editor, Chat, reviewDrafts, prepareReview } from './surfaces'
+import { FindBar } from './search'
+import { Icon, Tool } from './icons'
+import { mount, focusTerminal, pasteToAgent } from './terminal'
+import { files, note, anchor, fingerprint, stale, prompt, refresh } from '../review-notes.cjs'
+const { send } = window.flowmux
+export const leaves = (n) => (n.kind === 'leaf' ? [n] : [...leaves(n.first), ...leaves(n.second)])
+export const activeTab = (p) => p.content.surfaces.find((t) => t.id === p.content.active)
+export const activate = (id) => send({ op: 'activate', id })
+export const move = (id, pane, index) => send({ op: 'move', id, pane, index })
+function Terminal({ id, menu, suspended }) {
+  const ref = useRef(null),
+    map = useRef(null)
+  useLayoutEffect(
+    () => (suspended ? undefined : mount(id, ref.current, map.current)),
+    [id, suspended],
+  )
+  return (
+    <div
+      className="screen"
+      ref={ref}
+      onMouseDownCapture={(e) => {
+        // Claim the press before a mouse-aware TUI can also paste or open a menu.
+        if (window.flowmux.platform !== 'win32' || e.button !== 2) return
+        e.preventDefault()
+        e.stopPropagation()
+        focusTerminal(id)
+      }}
+      onContextMenuCapture={window.flowmux.platform === 'win32' ? menu : undefined}
+      onContextMenu={window.flowmux.platform === 'win32' ? undefined : menu}
+    >
+      <canvas width="40" ref={map} className="minimap" aria-hidden="true" />
+    </div>
+  )
+}
+// Comments are shared by repository, not keyed by tab ID. Keep the cache
+// while a review of this repository is mounted in any desktop window.
+const repositories = new Map()
+function Review({ id, back, ui }) {
+  const draft = reviewDrafts.get(id)
+  const setDraft = (next) => {
+    if (next) reviewDrafts.set(id, next)
+    else reviewDrafts.delete(id)
+    redraw((n) => n + 1)
+  }
+  const [history, setHistory] = useState([]),
+    [commit, setCommit] = useState(draft?.commit || '')
+  const [target, setTarget] = useState(''),
+    [, redraw] = useState(0)
+  useEffect(() => {
+    window.flowmux
+      .service({ op: 'history', id })
+      .then(setHistory)
+      .catch(() => setHistory([]))
+  }, [id])
+  const [file, setFile] = useState(draft?.file || 0),
+    [query, setQuery] = useState(''),
+    [revision, bump] = useState(0)
+  const [result, setResult] = useState(draft?.result || null)
+  // Comments belong to the repository and are saved, as in GTK.
+  const [saved, setSaved] = useState(null)
+  const root = result?.root
+  const ready = root && saved?.root === root
+  const all = ready ? saved.list : []
+  const scope = commit || 'WORKING'
+  const notes = all.filter((n) => n.scope === scope)
+  const [selection, select] = useState(draft?.selection || null),
+    [listing, list] = useState(false),
+    [status, setStatus] = useState('')
+  useEffect(() => {
+    // Keep the diff and line anchors the writer actually saw on tab switches.
+    if (reviewDrafts.has(id)) return
+    let live = true
+    window.flowmux
+      .review(id, commit)
+      .then((r) => {
+        if (live) setResult(r.error ? { error: r.error } : { files: files(r.diff), root: r.root })
+      })
+      .catch((err) => {
+        if (live) setResult({ error: err.message })
+      })
+    return () => {
+      live = false
+    }
+  }, [id, revision, commit])
+  const current = result?.files?.[file]
+  const range = selection && [Math.min(...selection), Math.max(...selection)]
+  const save = (next, message) => {
+    // Never replace saved comments before they have loaded.
+    if (!ready || saved.saving)
+      return setStatus('Wait for the comments to finish loading or saving.')
+    saved.saving = true
+    if (draft) setDraft({ ...draft, saving: true })
+    for (const update of saved.views) update()
+    window.flowmux
+      .service({ op: 'saveReviewNotes', root, notes: next })
+      .then(() => {
+        saved.list = next
+        if (draft) setDraft(null)
+        setStatus(message)
+      })
+      .catch((e) => {
+        if (draft) setDraft({ ...draft, saving: false })
+        setStatus('Could not save comments: ' + e.message)
+      })
+      .finally(() => {
+        saved.saving = false
+        if (!saved.views.size) repositories.delete(root)
+        for (const update of saved.views) update()
+      })
+  }
+  useEffect(() => {
+    if (!root || !result.files) return
+    let live = true
+    if (!repositories.has(root)) repositories.set(root, { root, views: new Set() })
+    const cache = repositories.get(root)
+    const update = () => redraw((n) => n + 1)
+    cache.views.add(update)
+    const loaded = cache.list
+      ? Promise.resolve(cache.list)
+      : window.flowmux.service({ op: 'reviewNotes', root })
+    loaded
+      .then((list) => {
+        if (!live) return
+        // Follow code that moved since the comments were written.
+        const current = cache.list || list
+        const next =
+          cache.saving || reviewDrafts.has(id) ? current : refresh(current, result.files, scope)
+        cache.list = next
+        if (next !== current)
+          window.flowmux
+            .service({ op: 'saveReviewNotes', root, notes: next })
+            .catch((e) => setStatus('Could not update comments: ' + e.message))
+        setSaved(cache)
+        update()
+      })
+      .catch((e) => setStatus('Cannot load comments: ' + e.message))
+    return () => {
+      live = false
+      cache.views.delete(update)
+      if (!cache.views.size && !cache.saving) repositories.delete(root)
+    }
+  }, [result])
+  function begin(whole) {
+    if (draft || !ready || saved.saving) return
+    list(false)
+    setDraft({ whole, text: '', commit, result, file, selection })
+    setStatus('')
+  }
+  function commitDraft() {
+    try {
+      if (draft.id) {
+        const old = all.find((n) => n.id === draft.id)
+        if (!old) throw Error('This comment was deleted. Copy your draft before cancelling.')
+        if (!draft.text.trim()) throw Error('Write a review comment first.')
+        save(
+          all.map((n) => (n === old ? { ...n, text: draft.text.trim() } : n)),
+          'Comment saved',
+        )
+      } else
+        save(
+          [
+            ...all,
+            note(crypto.randomUUID(), scope, current, draft.whole ? null : range, draft.text),
+          ],
+          'Comment saved',
+        )
+    } catch (e) {
+      setStatus(e.message)
+    }
+  }
+  function jump(n) {
+    const index = result.files.findIndex((f) => f.name === n.path)
+    const next = index >= 0 ? index : file
+    const lines = n.range && !stale(n, result.files) ? n.range : null
+    setFile(next)
+    select(lines)
+    list(false)
+    return { file: next, selection: lines }
+  }
+  function reattach(n) {
+    try {
+      const at = anchor(current, range)
+      save(
+        all.map((x) => (x === n ? { ...x, ...at, fingerprint: fingerprint(current.text) } : x)),
+        'Comment reattached',
+      )
+    } catch (e) {
+      setStatus(e.message)
+    }
+  }
+  function send() {
+    try {
+      const body = prompt(result.root, notes, result.files)
+      const agent = target.startsWith('term:') && ui.agents.find((x) => 'term:' + x.t.id === target)
+      if (target.startsWith('term:')) {
+        if (!agent || agent.w !== ui.w)
+          throw Error('This agent ended or restarted. Select its current session and try again.')
+        if (!['idle', 'done'].includes(agent.agent.status))
+          throw Error('This agent is busy or waiting for approval. Send again when it is ready.')
+        return pasteToAgent(agent.t.id, agent.agent.name, body).then(
+          () => {
+            setStatus('Feedback sent to agent')
+            if (agent.t.id !== id) ui.jump(agent.t.id)
+          },
+          (e) => setStatus(e.message),
+        )
+      }
+      if (!target) window.flowmux.copy(body)
+      else {
+        prepareReview(target, body)
+        ui.jump(target)
+      }
+      setStatus(target ? 'Feedback added to the chat draft' : 'Feedback copied')
+    } catch (e) {
+      setStatus(e.message)
+    }
+  }
+  return (
+    <div className="review">
+      <div className="row review-head">
+        <Tool label="Back to previous tab" name="back" run={back} />
+        <strong>Code Review</strong>
+        <select
+          className="grow"
+          aria-label="History"
+          disabled={!!draft || saved?.saving}
+          value={commit}
+          onChange={(e) => {
+            setFile(0)
+            select(null)
+            setResult(null)
+            setCommit(e.target.value)
+          }}
+        >
+          <option value="">Unstaged + Staged</option>
+          {history.map((line) => (
+            <option key={line} value={line.slice(0, line.indexOf('\t'))}>
+              {line.slice(0, 7) + ' ' + line.slice(line.indexOf('\t') + 1)}
+            </option>
+          ))}
+        </select>
+        <button
+          disabled={!!draft || saved?.saving}
+          aria-expanded={listing}
+          onClick={() => list(!listing)}
+        >
+          Comments · {notes.length}
+        </button>
+        <Tool
+          label="Refresh changes"
+          name="reset"
+          run={() => {
+            if (draft || saved?.saving) return
+            setFile(0)
+            select(null)
+            bump((x) => x + 1)
+          }}
+        />
+      </div>
+      {listing && (
+        <div className="review-list" role="list" aria-label="Comments">
+          {notes.map((n) => (
+            <div key={n.id} role="listitem">
+              <button className="grow" onClick={() => jump(n)}>
+                {n.path} · {n.location}
+                <small>{n.text.split('\n')[0]}</small>
+              </button>
+              {result?.files && stale(n, result.files) && (
+                <button
+                  title="Attach to selected lines"
+                  disabled={!range || current?.name !== n.path}
+                  onClick={() => reattach(n)}
+                >
+                  Reattach
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  if (!ready || saved.saving) return
+                  setDraft({ id: n.id, text: n.text, original: n.text, commit, result, ...jump(n) })
+                }}
+              >
+                Edit
+              </button>
+              <button
+                onClick={() =>
+                  save(
+                    all.filter((x) => x !== n),
+                    'Comment deleted',
+                  )
+                }
+              >
+                Delete
+              </button>
+            </div>
+          ))}
+          <button
+            disabled={!notes.length}
+            onClick={() =>
+              save(
+                all.filter((x) => x.scope !== scope),
+                'All comments removed',
+              )
+            }
+          >
+            Remove all comments
+          </button>
+        </div>
+      )}
+      {result?.files?.length ? (
+        <div className="review-body">
+          <div className="file-list">
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter files"
+            />
+            {result.files.map(
+              (x, i) =>
+                x.name.toLowerCase().includes(query.toLowerCase()) && (
+                  <button
+                    key={i}
+                    disabled={!!draft}
+                    className={i === file ? 'highlight' : ''}
+                    onClick={() => {
+                      setFile(i)
+                      select(null)
+                    }}
+                  >
+                    {x.name}
+                    {notes.some((n) => n.path === x.name) ? ' ●' : ''}
+                  </button>
+                ),
+            )}
+          </div>
+          <pre
+            className="diff"
+            tabIndex={0}
+            aria-label="Diff with old and new line numbers"
+            onKeyDown={(e) => {
+              if (e.key === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey && range) {
+                e.preventDefault()
+                begin(false)
+              }
+            }}
+          >
+            {current?.rows.map((row, i) => (
+              <div
+                key={i}
+                className={
+                  (row.text[0] === '+' && row.new
+                    ? 'add'
+                    : row.text[0] === '-' && row.old
+                      ? 'del'
+                      : '') + (range && i >= range[0] && i <= range[1] ? ' selected' : '')
+                }
+                onClick={(e) =>
+                  !draft && select(e.shiftKey && selection ? [selection[0], i] : [i, i])
+                }
+              >
+                <span className="ln">{row.old ?? ''}</span>
+                <span className="ln">{row.new ?? ''}</span>
+                {row.text || ' '}
+              </div>
+            ))}
+          </pre>
+        </div>
+      ) : (
+        <p>{result?.error || (!result ? 'Loading…' : 'No changes')}</p>
+      )}
+      {current && (
+        <div className="row review-notes">
+          {draft ? (
+            <>
+              <textarea
+                autoFocus
+                className="comment grow"
+                placeholder={
+                  draft.whole ? 'Comment on the whole file' : 'Comment on selected lines'
+                }
+                aria-label="Review comment"
+                disabled={draft.saving}
+                value={draft.text}
+                onChange={(e) => setDraft({ ...draft, text: e.target.value })}
+              />
+              {status && <span role="status">{status}</span>}
+              <button disabled={!ready || saved.saving || !draft.text.trim()} onClick={commitDraft}>
+                {draft.id ? 'Save comment' : 'Add comment'}
+              </button>
+              <button
+                disabled={draft.saving}
+                onClick={() => {
+                  setDraft(null)
+                  setStatus('Comment cancelled')
+                }}
+              >
+                Cancel
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                disabled={!range}
+                title="Comment on selected lines (C)"
+                onClick={() => begin(false)}
+              >
+                Line comment
+              </button>
+              <button title="Comment on whole file" onClick={() => begin(true)}>
+                File comment
+              </button>
+              <span className="grow" role="status">
+                {status}
+              </span>
+              <select
+                aria-label="Send to"
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+              >
+                <option value="">Copy feedback</option>
+                {ui.chats.map(({ w, t }) => (
+                  <option key={t.id} value={t.id}>
+                    {w.name} · {t.title}
+                  </option>
+                ))}
+                {ui.agents
+                  .filter((x) => x.t.kind.type === 'terminal' && x.w === ui.w)
+                  .map(({ t, agent }) => (
+                    <option key={t.id} value={'term:' + t.id}>
+                      {agent.name} · {t.title}
+                    </option>
+                  ))}
+              </select>
+              <button disabled={!notes.length} onClick={send}>
+                Send · {notes.length}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+function Split({ node, ui }) {
+  const horizontal = node.direction === 'vertical'
+  const ref = useRef(null)
+  const prop = horizontal ? 'width' : 'height'
+  const [drag, setDrag] = useState(null)
+  const clamp = (box, ratio) => {
+    const min = Math.min(0.45, (horizontal ? 130 : 85) / box[prop])
+    return Math.max(min, Math.min(1 - min, ratio))
+  }
+  function start(e) {
+    const handle = e.currentTarget
+    handle.setPointerCapture(e.pointerId)
+    const box = ref.current.getBoundingClientRect()
+    let ratio = node.ratio
+    handle.onpointermove = (event) => {
+      const offset = horizontal ? event.clientX - box.x : event.clientY - box.y
+      ratio = clamp(box, offset / box[prop])
+      setDrag(ratio)
+    }
+    handle.onlostpointercapture = () => {
+      handle.onpointermove = null
+      send({ op: 'ratio', pane: node.id, ratio })
+      setDrag(null)
+    }
+  }
+  // As gtk::Paned, the arrow keys move a focused handle.
+  function key(e) {
+    const [back, forward] = horizontal ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown']
+    const step = { [back]: -0.05, [forward]: 0.05, Home: -1, End: 1 }[e.key]
+    if (!step || e.altKey || e.ctrlKey || e.metaKey) return
+    e.preventDefault()
+    const ratio = clamp(ref.current.getBoundingClientRect(), node.ratio + step)
+    if (ratio !== node.ratio) send({ op: 'ratio', pane: node.id, ratio })
+  }
+  return (
+    <div ref={ref} className={'split ' + node.direction}>
+      <div className="split-first" style={{ flexBasis: (drag ?? node.ratio) * 100 + '%' }}>
+        <Tree node={node.first} ui={ui} />
+      </div>
+      <div
+        role="separator"
+        className="divider"
+        tabIndex={0}
+        aria-label="Resize panes"
+        aria-orientation={node.direction}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round((drag ?? node.ratio) * 100)}
+        onPointerDown={start}
+        onKeyDown={key}
+      />
+      <Tree node={node.second} ui={ui} />
+    </div>
+  )
+}
+export function Tree({ node, ui }) {
+  return node.kind === 'leaf' ? <Pane pane={node} ui={ui} /> : <Split node={node} ui={ui} />
+}
+const compactTools = [
+  'Toggle Pane Zoom',
+  'Split Right',
+  'Split Down',
+  'Add Tab',
+  'Add Chat',
+  'Add Browser Tab',
+]
+const tabType = 'application/x-flowmux-tab'
+const agentType = 'application/x-flowmux-agent'
+
+// Match GTK's three drop regions. The tab strip always reorders, even
+// when its pointer is over the right half of the pane.
+function zone(e) {
+  const r = e.currentTarget.getBoundingClientRect()
+  if (e.clientY - r.top >= r.height / 2) return 'horizontal'
+  return e.clientX - r.left >= r.width / 2 ? 'vertical' : 'tab'
+}
+function Pane({ pane: p, ui }) {
+  const root = useRef(null)
+  const tab = activeTab(p)
+  const focusTab = useRef(null)
+  const document = ui.document
+  const selected = ui.w.focus === p.id
+  const tools = ui.tools(p)
+  const review = ui.review === tab.id
+  function more(e) {
+    const compact = root.current.clientWidth <= 245
+    ui.menu(e, [
+      ...(compact ? tools.map(([, , run], i) => [compactTools[i], run]) : []),
+      ['Code Review', () => ui.toggleReview(p)],
+      ['Close Pane', () => ui.closePane(p)],
+    ])
+  }
+  useLayoutEffect(() => {
+    root.current
+      .querySelector('.tab.is-active')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    if (focusTab.current === tab.id) {
+      focusTab.current = null
+      root.current.querySelector('.tab.is-active [role=tab]')?.focus()
+      return
+    }
+    if (selected && !review && !ui.popup && ui.find !== tab.id) focusTerminal(tab.id)
+  }, [selected, tab.id, review, ui.popup])
+  const [preview, setPreview] = useState(null)
+  function drag(e, at) {
+    if (e.dataTransfer.types.includes(agentType)) at = 'tab'
+    else if (!e.dataTransfer.types.includes(tabType)) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = 'move'
+    setPreview(at)
+  }
+  function insertion(e, i) {
+    const r = e.currentTarget.getBoundingClientRect()
+    return i + Number(e.clientX >= r.x + r.width / 2)
+  }
+  function drop(e, at) {
+    e.preventDefault()
+    e.stopPropagation()
+    setPreview(null)
+    const key = e.dataTransfer.getData(agentType)
+    if (key)
+      return ui.openHosted(
+        ui.managed.find((row) => row.key === key),
+        p.id,
+      )
+    const id = e.dataTransfer.getData(tabType)
+    if (!id) return
+    acceptDrop(id)
+    if (at === 'vertical' || at === 'horizontal')
+      return send({ op: 'splitTab', id, pane: p.id, direction: at })
+    const from = p.content.surfaces.findIndex((t) => t.id === id)
+    const index = typeof at === 'number' ? at : p.content.surfaces.length
+    if (from !== -1 && at === 'tab') return
+    move(id, p.id, index - Number(from >= 0 && from < index))
+  }
+  useLayoutEffect(() => {
+    if (preview === null) return
+    const reset = () => setPreview(null)
+    document.addEventListener('dragend', reset)
+    document.addEventListener('drop', reset, true)
+    return () => {
+      document.removeEventListener('dragend', reset)
+      document.removeEventListener('drop', reset, true)
+    }
+  }, [preview !== null])
+  return (
+    <div
+      className={'pane' + (selected ? ' focused' : '')}
+      ref={root}
+      data-pane={p.id}
+      data-drop={typeof preview === 'string' ? preview : undefined}
+      onDragOver={(e) => drag(e, zone(e))}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setPreview(null)
+      }}
+      onDrop={(e) => drop(e, zone(e))}
+      onPointerDown={(e) => {
+        if (!selected && !e.target.closest('.tab')) activate(tab.id)
+      }}
+    >
+      <div className="tabbar">
+        <div
+          role="tablist"
+          className="strip"
+          aria-label="Pane tabs"
+          onWheel={(e) => {
+            if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY
+          }}
+          onDragOver={(e) => drag(e, p.content.surfaces.length)}
+          onDrop={(e) => drop(e, p.content.surfaces.length)}
+        >
+          {p.content.surfaces.map((t, i) => (
+            <div
+              key={t.id}
+              data-surface={t.id}
+              data-marker={
+                preview === i
+                  ? 'before'
+                  : preview === i + 1 && preview === p.content.surfaces.length
+                    ? 'after'
+                    : undefined
+              }
+              className={'tab' + (t.id === tab.id ? ' is-active' : '')}
+              draggable
+              onDragStart={(e) => {
+                beginDrag(e, t.id)
+                e.dataTransfer.setData(tabType, t.id)
+                e.dataTransfer.setDragImage(e.currentTarget, 12, 12)
+                e.currentTarget.classList.add('dragging')
+                e.dataTransfer.effectAllowed = 'move'
+              }}
+              onDragEnd={(e) => {
+                e.currentTarget.classList.remove('dragging')
+                endDrag(e, t.id)
+              }}
+              onDragOver={(e) => drag(e, insertion(e, i))}
+              onDrop={(e) => drop(e, insertion(e, i))}
+              onContextMenu={(e) => ui.tabMenu(e, t)}
+              onAuxClick={(e) => {
+                if (e.button === 1) ui.closeTab(p, t)
+              }}
+            >
+              <button
+                role="tab"
+                title={t.title}
+                aria-selected={t.id === tab.id}
+                tabIndex={t.id === tab.id ? 0 : -1}
+                onKeyDown={(e) => {
+                  if (e.altKey || e.ctrlKey || e.metaKey || composing(e)) return
+                  const n = p.content.surfaces.length
+                  const dest = {
+                    ArrowLeft: (i + n - 1) % n,
+                    ArrowRight: (i + 1) % n,
+                    Home: 0,
+                    End: n - 1,
+                  }[e.key]
+                  if (dest === undefined) return
+                  e.preventDefault()
+                  if (dest !== i) {
+                    focusTab.current = p.content.surfaces[dest].id
+                    activate(focusTab.current)
+                  }
+                }}
+                onClick={() => {
+                  ui.leaveReview()
+                  activate(t.id)
+                  focusTerminal(t.id)
+                }}
+                onDoubleClick={() => ui.renameTab(t)}
+              >
+                <Icon
+                  name={{ browser: 'web', editor: 'diff', chat: 'chat' }[t.kind.type] || 'term'}
+                />
+                <span>{t.title}</span>
+              </button>
+              <Tool label="Close tab" name="x" run={() => ui.closeTab(p, t)} />
+            </div>
+          ))}
+        </div>
+        {ui.zoom === p.id && <span className="zoom-badge">Zoomed</span>}
+        <div className="controls">
+          {tools.map(([label, icon, run]) => (
+            <Tool key={label} label={label} name={icon} run={run} />
+          ))}
+          <Tool label="Pane actions" name="more" run={more} />
+        </div>
+      </div>
+      {typeof preview === 'string' && <div className="drop-zone" aria-hidden="true" />}
+      {ui.find === tab.id && !review && <FindBar key={tab.id} id={tab.id} close={ui.closeFind} />}
+      {review ? (
+        <Review ui={ui} key={tab.id} id={tab.id} back={ui.leaveReview} />
+      ) : tab.kind.type === 'browser' ? (
+        <Browser key={tab.id} ui={ui} tab={tab} pane={p} covered={ui.covered || !!preview} />
+      ) : tab.kind.type === 'editor' ? (
+        <Editor key={tab.id} tab={tab} ui={ui} />
+      ) : tab.kind.type === 'chat' ? (
+        <Chat key={tab.id} tab={tab} pane={p} ui={ui} />
+      ) : ui.offlineSsh(tab.id) ? (
+        <>
+          <div className="row">
+            <span>SSH disconnected · {ui.offlineSsh(tab.id)}</span>
+            <button className="ok" onClick={() => send({ op: 'reconnectSsh', id: tab.id })}>
+              Reconnect
+            </button>
+          </div>
+          <Terminal suspended={ui.suspended} id={tab.id} menu={(e) => ui.terminalMenu(e, p)} />
+        </>
+      ) : (
+        <Terminal suspended={ui.suspended} id={tab.id} menu={(e) => ui.terminalMenu(e, p)} />
+      )}
+    </div>
+  )
+}

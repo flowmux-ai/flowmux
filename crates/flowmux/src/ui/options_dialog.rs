@@ -1415,60 +1415,7 @@ fn build_font_widgets(
     }
 }
 
-/// Preferred installed developer-font families, in display order.
-/// Matching is by lowercase prefix, so foundry variants ("Fira Code Retina",
-/// "Iosevka Term", "JetBrains Mono NL", "Cascadia Code PL") are kept.
-const CURATED_DEV_FONTS: &[&str] = &[
-    // Mainstream coding fonts.
-    "JetBrains Mono",
-    "Fira Code",
-    "Cascadia Code",
-    "Cascadia Mono",
-    "Maple Mono",
-    "Monaspace",
-    "Geist Mono",
-    "Commit Mono",
-    "Source Code Pro",
-    "Hack",
-    "IBM Plex Mono",
-    "Iosevka",
-    "Intel One Mono",
-    "0xProto",
-    "Recursive Mono",
-    "Inconsolata",
-    "Roboto Mono",
-    "Ubuntu Mono",
-    "Red Hat Mono",
-    "Victor Mono",
-    "Fantasque Sans Mono",
-    "Hasklig",
-    "Mononoki",
-    "Hermit",
-    "Martian Mono",
-    "Spline Sans Mono",
-    "Overpass Mono",
-    "B612 Mono",
-    "Azeret Mono",
-    "Anonymous Pro",
-    "Space Mono",
-    "Go Mono",
-    "Departure Mono",
-    "Sometype Mono",
-    // CJK / Korean developer fonts (OFL) — useful for mixed Hangul + code.
-    "Sarasa Mono",
-    "Sarasa Term",
-    "Sarasa Fixed",
-    "D2Coding",
-    "Nanum Gothic Coding",
-    "NanumGothicCoding",
-    // Common Linux defaults / fallbacks.
-    "Noto Sans Mono",
-    "DejaVu Sans Mono",
-    "Liberation Mono",
-    "Cousine",
-    "Fira Mono",
-    "PT Mono",
-];
+include!("../../../../shared/fonts.rs");
 
 /// Filter installed monospace families down to the curated developer fonts,
 /// returned in [`CURATED_DEV_FONTS`] popularity order (variants grouped under

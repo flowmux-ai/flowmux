@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Anchor work to the preceding message. Work never counts as a user message,
+// a fork point or assistant text when building a handoff.
+const kinds = ['read', 'command', 'file change', 'agent', 'tool call']
+function summary(rows) {
+  const parts = []
+  for (const kind of kinds) {
+    const count = rows.filter((row) => row.kind === kind).length
+    if (count) parts.push(count + ' ' + kind + (count === 1 ? '' : 's'))
+  }
+  const failed = rows.filter((row) => row.failed).length
+  if (failed) parts.push(failed + ' failed')
+  for (const state of ['Stopped', 'Incomplete']) {
+    const count = rows.filter((row) => row.interrupted === state).length
+    if (count) parts.push(count + ' ' + state.toLowerCase())
+  }
+  const running = rows.findLast((row) => row.running)
+  if (running) parts.push('Running · ' + running.title)
+  return parts.join(' · ')
+}
+function updateWork(chat, change) {
+  const { messages } = chat
+  if (!messages.length) return
+  const turn = (chat.workTurn ??= 0)
+  // An update can arrive after another message or a steering input.
+  const owns = (id) =>
+    id && messages.findLast((m) => m.workTurn === turn && m.work.some((row) => row.id === id))
+  const owner = owns(change.id) || owns(change.parent) || messages.at(-1)
+  const rows = owner.workTurn === turn ? owner.work : []
+  const at = rows.findIndex((row) => row.id === change.id)
+  if (at < 0 && !change.title) return
+  const old = rows[at]
+  // ACP sends a replacement plan snapshot each time a step changes.
+  if (old && !old.running && !(old.kind === 'plan' && change.kind === 'plan')) return
+  const row = { ...old, ...change }
+  if (change.detail !== undefined) delete row.omitted
+  if (change.output !== undefined) {
+    row.detail = [old.detail, change.output].filter(Boolean).join('\n\n')
+    delete row.output
+  }
+  owner.workTurn = turn
+  owner.work = at < 0 ? [...rows, row] : rows.with(at, row)
+  chat.workVersion = (chat.workVersion || 0) + 1
+  trimWork(messages)
+}
+function mergeWork(chat, restored) {
+  const byCheckpoint = new Map(restored.map((row) => [row.checkpoint, row.work]))
+  for (const message of chat.messages) {
+    if (!message.own || message.steered || message.work || !byCheckpoint.has(message.checkpoint))
+      continue
+    message.work = byCheckpoint.get(message.checkpoint)
+    message.workTurn = -1
+  }
+  trimWork(chat.messages)
+  chat.workVersion = (chat.workVersion || 0) + 1
+}
+function trimWork(messages) {
+  // Keep the most recent items even for long, output-heavy conversations.
+  let left = 128,
+    budget = 256 * 1024
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (!m.work) continue
+    if (m.work.length > left) m.work = left ? m.work.slice(-left) : []
+    left -= m.work.length
+    for (let j = m.work.length - 1; j >= 0; j--) {
+      const entry = m.work[j]
+      if (entry.detail.length > budget)
+        m.work = m.work.with(j, { ...entry, detail: '', omitted: true })
+      budget = Math.max(0, budget - entry.detail.length)
+    }
+  }
+}
+function finishWork(chat, status) {
+  if (chat.workTurn == null) return
+  for (const message of chat.messages) {
+    if (message.workTurn !== chat.workTurn) continue
+    message.work = message.work.map((row) =>
+      row.running
+        ? { ...row, running: false, interrupted: status === 'idle' ? 'Stopped' : 'Incomplete' }
+        : row,
+    )
+  }
+  chat.workTurn++
+}
+const matchesWork = (row, query) =>
+  query && (row.title.toLowerCase().includes(query) || row.detail.toLowerCase().includes(query))
+module.exports = { summary, updateWork, finishWork, matchesWork, mergeWork }

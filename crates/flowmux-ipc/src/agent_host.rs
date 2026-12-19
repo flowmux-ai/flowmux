@@ -15,6 +15,46 @@ pub const ATTACH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 /// Includes completed GUI operations whose responses are still being sent.
 pub const MAX_FORWARDED_GUI_RESPONSES: usize = 7;
 
+/// Managed hooks run in separate CLI processes. Keep their ordering on one
+/// monotonic clock, anchored once per execution for epoch-nanosecond clients.
+pub const HOOK_TIMEBASE_ENV: &str = "FLOWMUX_AGENT_HOOK_TIMEBASE_NS";
+
+/// A shared anchor keeps hook order comparable across short-lived CLI processes.
+#[cfg(unix)]
+pub fn hook_sequence_ns() -> Option<u64> {
+    std::env::var(HOOK_TIMEBASE_ENV)
+        .ok()?
+        .parse::<u64>()
+        .ok()?
+        .checked_add(hook_monotonic_ns()?)
+}
+
+#[cfg(unix)]
+pub fn hook_monotonic_ns() -> Option<u64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: ts points to a writable timespec and is read only on success.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
+        return None;
+    }
+    u64::try_from(ts.tv_sec)
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(u64::try_from(ts.tv_nsec).ok()?)
+}
+
+#[cfg(unix)]
+pub fn hook_timebase_ns() -> Option<u64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    u64::try_from(now.as_nanos())
+        .ok()?
+        .checked_sub(hook_monotonic_ns()?)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum NativeSessionEvent {
@@ -108,6 +148,15 @@ pub struct ForkSource {
     pub instance: AgentInstanceId,
     pub epoch: Uuid,
     pub session_id: String,
+}
+
+impl LaunchAgent {
+    /// Generate once per launch and keep the ID for retries. The Host checks
+    /// wall time. Uuid::now_v7 would keep using a future timestamp across
+    /// launches after the system clock is corrected backwards.
+    pub fn new_request_id() -> Uuid {
+        Uuid::new_v7(uuid::Timestamp::now(uuid::NoContext))
+    }
 }
 
 impl std::fmt::Debug for LaunchAgent {
@@ -859,7 +908,7 @@ mod tests {
         ] {
             assert!(decode(malformed.clone()).is_err());
             let mut launch = serde_json::json!({"op": "launch", "launch": {
-                "request_id": Uuid::now_v7(), "provider": "fixture", "label": "fixture",
+                "request_id": LaunchAgent::new_request_id(), "provider": "fixture", "label": "fixture",
                 "argv": ["/bin/true"], "cwd": "/", "env": []}});
             assert!(matches!(
                 serde_json::from_value(launch.clone()),

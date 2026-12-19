@@ -1,0 +1,1877 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { composing } from '../accelerators.cjs'
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  acceptDrop,
+  openWindow,
+  createWorkspace,
+  launchWorkspace,
+  project,
+  commitWindows,
+  returnToMain,
+  windowLost,
+  failedWindowRequest,
+} from './windows'
+import { createRoot } from 'react-dom/client'
+import { Tree, leaves, activeTab, activate } from './panes'
+import {
+  syncSessions,
+  observeAgent,
+  terminalRequest,
+  visibleCodexSession,
+  receive,
+  focusTerminal,
+  getSession,
+  onNotice,
+} from './terminal'
+import { OutputSearch } from './search'
+import { Inbox } from './notifications'
+import {
+  kinds as notificationKinds,
+  level as notificationLevel,
+  suppressed,
+  terminalTransition,
+} from '../notifications.cjs'
+import { SessionFlow } from './flow'
+import { Office } from './office'
+import { Agents, presence } from './agents'
+import { Destination, destinations } from './handoff'
+import Sidebar from './sidebar'
+import { Bookmarks, Downloads, browserUrl, controlChat, readerFiles } from './surfaces'
+import { Popup } from './popups'
+import { SshBar, SshPorts } from './ssh'
+import { Tool, Icon, KeyHints } from './icons'
+import '@fontsource-variable/inter'
+import '@fontsource-variable/jetbrains-mono'
+import '@fontsource-variable/noto-sans-kr'
+import { focusColor, focusOpacity, lightTheme, palette as terminalPalette } from './themes'
+import { Options, shortcut, hints, appKeys } from './options'
+import { AgentPicker, Panel, People, PinnedLimits, UsagePopover, chatProviders, hasPins } from './panels'
+import { Welcome } from './welcome'
+import { TerminalPreview } from './terminal-preview'
+import {
+  viewEvent,
+  thread,
+  editorPreview,
+  pruneViews,
+  reviewDrafts,
+  finishEditors,
+  dirty,
+  editorEvent,
+  insertSnippet,
+} from './surfaces'
+import { configure, snapshot, notice } from './terminal'
+import './style.css'
+import './desktop.css'
+
+const { send, copy, platform } = window.flowmux
+const mac = platform === 'darwin'
+if (mac) document.body.className = 'mac'
+const sidebar = localStorage.getItem('sidebar')
+if (sidebar) document.documentElement.style.setProperty('--side', sidebar)
+
+// Terminal tabs whose termination was already reported.
+const terminated = new Set()
+// Numbers that macOS and Linux share; GTK's signal_name.
+const signalNames = {
+  1: 'SIGHUP',
+  2: 'SIGINT',
+  3: 'SIGQUIT',
+  4: 'SIGILL',
+  5: 'SIGTRAP',
+  6: 'SIGABRT',
+  8: 'SIGFPE',
+  9: 'SIGKILL',
+  11: 'SIGSEGV',
+  13: 'SIGPIPE',
+  14: 'SIGALRM',
+  15: 'SIGTERM',
+}
+const unsentChat = (t) => {
+  if (t.kind.type !== 'chat') return false
+  const c = thread(t.id)
+  return c?.draft || c?.queue.length || c?.recovered?.length || c?.files.length
+}
+const statusHint = 'Run /status in this Codex tab, then copy the session ID again.'
+function focusDirection(document, w, p, direction) {
+  const rect = (id) => document.querySelector('[data-pane="' + id + '"]')?.getBoundingClientRect()
+  const here = rect(p.id)
+  if (!here) return
+  const target = leaves(w.root)
+    .filter((x) => x !== p && rect(x.id))
+    .map((x) => {
+      const r = rect(x.id)
+      const dx = r.x + r.width / 2 - here.x - here.width / 2,
+        dy = r.y + r.height / 2 - here.y - here.height / 2
+      const dist = { left: -dx, right: dx, up: -dy, down: dy }[direction]
+      return {
+        x,
+        dist,
+        score:
+          Math.hypot(dx, dy) +
+          (['left', 'right'].includes(direction) ? Math.abs(dy) : Math.abs(dx)),
+      }
+    })
+    .filter((y) => y.dist > 1)
+    .sort((a, b) => a.score - b.score)[0]
+  if (target) activate(target.x.content.active)
+}
+// Files to open in the focused pane of the main window once a layout exists.
+const readerQueue = []
+function openReader(views) {
+  const v = views.find((x) => !x.target.key)
+  const w = v?.spaces.find((x) => x.id === v.current)
+  if (!w) return
+  for (const file of readerQueue.splice(0)) {
+    readerFiles.add(file)
+    send({ op: 'surface', kind: 'editor', pane: w.focus, value: file })
+  }
+}
+function Desktop() {
+  const [options, setOptions] = useState({})
+  const [release, setRelease] = useState({})
+  const [layout, setLayout] = useState(null)
+  const [pageDialogs, setPageDialogs] = useState({})
+  const [suspended, suspend] = useState(false)
+  const [request, setRequest] = useState(null)
+  const [signals, setSignals] = useState({})
+  const [liveAgents, setLiveAgents] = useState(() => new Set())
+  const [teamTasks, setTeamTasks] = useState({ agents: {}, jobs: [] })
+  const [hosted, setHosted] = useState([])
+  const [bar, setBar] = useState(() => localStorage.getItem('agentBar') === 'true')
+  const [welcome, setWelcome] = useState(false)
+  const [notices, setNotices] = useState([])
+  const noticesRef = useRef(notices)
+  noticesRef.current = notices
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
+  const viewsRef = useRef([])
+  // Like the GTK app, showing a tab acknowledges the notifications it raised.
+  const focused = layout?.spaces.find((w) => w.id === layout.current)
+  const shown = focused && leaves(focused.root).find((p) => p.id === focused.focus)?.content.active
+  useEffect(() => {
+    if (shown)
+      setNotices((old) =>
+        old.some((n) => !n.read && n.id === shown)
+          ? old.map((n) => (n.id === shown ? { ...n, read: true } : n))
+          : old,
+      )
+  }, [shown])
+  useEffect(() => send({ op: 'shortcuts', keys: appKeys(options) }), [options])
+  const unread = notices.filter((n) => !n.read).length
+  useEffect(() => send({ op: 'badge', count: unread }), [unread])
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let history
+    let sequence = 0
+    const sources = new Map()
+    const turns = new Map()
+    // Like GTK's is_source_focused: the tab is active in the focused pane of a
+    // focused window.
+    const sourceFocused = (id) =>
+      viewsRef.current.some((v) => {
+        const w = v.spaces.find((x) => x.id === v.current)
+        const pane = w && leaves(w.root).find((p) => p.id === w.focus)
+        return pane?.content.active === id && v.target.doc.hasFocus()
+      })
+    onNotice((id, message, detail, given) => {
+      const source = sources.get(id)
+      if (!source) return
+      const level = notificationKinds[detail?.level ?? given]
+        ? (detail?.level ?? given)
+        : notificationLevel(message)
+      // GTK marks a suppressed notification read at once.
+      const quiet = suppressed(level, sourceFocused(id))
+      if (!quiet) send({ op: 'notify', id, message, level })
+      const notice = {
+        ...source,
+        id,
+        message,
+        level,
+        kind: notificationKinds[level],
+        time: Date.now(),
+        uid: ++sequence,
+        nid: crypto.randomUUID(),
+        read: quiet,
+        detail,
+      }
+      setNotices((old) => [notice, ...old].slice(0, 50))
+    })
+    // CLI notification requests use the GTK reply shapes.
+    function inbox({ request, verb, unread_only, notification_id }) {
+      const list = noticesRef.current
+      const reply = (value) => send({ op: 'noticesResult', request, value })
+      const state = (changed) => reply({ notification_state: { changed } })
+      const unread = list.filter((n) => !n.read)
+      if (verb === 'notifications_list')
+        return reply({
+          notifications: {
+            // The inbox keeps the newest first. The CLI lists the oldest first.
+            entries: (unread_only ? unread : list)
+              .slice()
+              .reverse()
+              .map((n) => ({
+                id: n.nid,
+                title: n.detail?.title ?? n.message,
+                body: n.detail?.body ?? '',
+                level: n.detail?.level ?? n.level,
+                created_at: new Date(n.time).toISOString(),
+                read: n.read,
+                pane: n.detail?.pane ?? null,
+                surface: n.detail ? n.detail.surface : n.id,
+                workspace: n.workspace ?? null,
+              })),
+            unread_count: unread.length,
+          },
+        })
+      if (verb === 'notifications_clear') {
+        setNotices([])
+        return state(list.length > 0)
+      }
+      const target =
+        verb === 'notification_jump_to_unread'
+          ? unread.at(-1)
+          : list.find((n) => n.nid === notification_id)
+      if (!target)
+        return verb === 'notification_jump_to_unread'
+          ? state(false)
+          : reply({ error: { code: 'not_found', message: 'No such notification' } })
+      const read = (x) =>
+        verb === 'notification_mark_read' ? x.nid === target.nid : x.id === target.id
+      setNotices((old) => old.map((x) => (read(x) ? { ...x, read: true } : x)))
+      if (verb !== 'notification_mark_read' && sources.has(target.id))
+        send({ op: 'activate', id: target.id })
+      // Opening reports whether its tab could be shown, read or not.
+      state(verb === 'notification_open' ? sources.has(target.id) : !target.read)
+    }
+    window.flowmux.start((event) => {
+      if (typeof event.suspended === 'boolean') {
+        suspend(event.suspended)
+        return
+      }
+      if (event.history) {
+        history = event.history
+        for (const s of event.sessions || [])
+          if (s.surface)
+            viewEvent({ chat: s.surface, sessionId: s.sessionId, preferences: s.settings })
+        return
+      }
+      if (event.release) {
+        setRelease(event.release)
+        return
+      }
+      if (event.welcome) return setWelcome(true)
+      if (event.openFiles) {
+        readerQueue.push(...event.openFiles)
+        return openReader(viewsRef.current)
+      }
+      if (event.settings) {
+        setOptions(event.settings)
+        configure(event.settings)
+        if (typeof event.settings.agent_bar_mode === 'boolean')
+          setBar(event.settings.agent_bar_mode)
+        return
+      }
+      if (event.sshPortsChanged) {
+        window.dispatchEvent(
+          new CustomEvent('ssh-ports-changed', { detail: event.sshPortsChanged }),
+        )
+        return
+      }
+      if (event.hosted) return setHosted(event.hosted)
+      if (event.teamTasks) return setTeamTasks(event.teamTasks)
+      if (event.focusSurface) {
+        send({ op: 'activate', id: event.focusSurface })
+        return
+      }
+      if (event.notice) return notice(event.notice, event.message, event.detail)
+      if (event.browser && event.pageDialog !== undefined) {
+        setPageDialogs((old) => {
+          const next = { ...old }
+          if (event.pageDialog) next[event.browser] = event.pageDialog
+          else delete next[event.browser]
+          return next
+        })
+        return
+      }
+      if (event.shortcutKey) {
+        // Replay a key the browser page took as the window shortcut it is.
+        const doc =
+          viewsRef.current
+            .map((v) => v.target.doc)
+            .find((d) => d.querySelector(`[data-surface="${event.browser}"]`)) || document
+        doc.dispatchEvent(
+          new KeyboardEvent('keydown', { ...event.shortcutKey, bubbles: true, cancelable: true }),
+        )
+        return
+      }
+      if (event.chat || event.browser) {
+        viewEvent(event)
+        if (event.approval !== undefined) {
+          setSignals((old) =>
+            presence(old, {
+              presence: event.chat,
+              name: event.name,
+              status: event.approval ? 'blocked' : 'working',
+            }),
+          )
+          if (event.approval) notice(event.chat, event.approval.title, undefined, 'needs_input')
+        }
+        if (event.chat && event.status) {
+          setSignals((old) => presence(old, { ...event, presence: event.chat }))
+          if (event.status !== 'working' && event.status !== 'idle')
+            notice(
+              event.chat,
+              event.error || event.name + ' · Response completed',
+              undefined,
+              event.error ? 'error' : 'turn_completed',
+            )
+        }
+        return
+      }
+      if (event.editor) return editorEvent(event)
+      if (event.expireClose)
+        return window.dispatchEvent(new CustomEvent('expire-close', { detail: event.expireClose }))
+      if (event.checkClose) {
+        const message = new CustomEvent('cli-close', { detail: event.checkClose, cancelable: true })
+        if (window.dispatchEvent(message))
+          send({
+            op: 'confirmCliClose',
+            request: event.checkClose.request,
+            failure: 'No such pane',
+          })
+        return
+      }
+      if (event.terminal) return terminalRequest(event.terminal)
+      if (event.notices) return inbox(event.notices)
+      if (event.chatControl) {
+        const { id, request } = event.chatControl
+        return controlChat(request, () => layoutRef.current).then(
+          (value) => send({ op: 'chatResult', request: id, value }),
+          (e) => send({ op: 'chatResult', request: id, failure: e.message }),
+        )
+      }
+      if (event.bytes || event.written) return receive(event)
+      // Titles and restored conversation IDs can outlive the agent process.
+      if (event.chatConnection || (event.presence && event.process)) {
+        const id = event.chatConnection || event.presence
+        const live = event.chatConnection ? event.connected : !!event.name
+        setLiveAgents((old) => {
+          if (old.has(id) === live) return old
+          const next = new Set(old)
+          if (live) next.add(id)
+          else next.delete(id)
+          return next
+        })
+        if (event.chatConnection) return
+      }
+      if (event.presence) {
+        if (event.process) {
+          observeAgent(event)
+          const level = terminalTransition(turns, event)
+          if (level) {
+            const text = level === 'needs_input' ? 'Needs your input' : 'Response completed'
+            notice(event.presence, event.name + ' · ' + text, undefined, level)
+          }
+        }
+        return setSignals((old) => presence(old, event))
+      }
+      if (event.error) {
+        failedWindowRequest(event.failedWorkspace)
+        return setError(event.error)
+      }
+      if (event.confirmQuit || event.closeWindow) return setRequest(event)
+      if (event.lostWindow) {
+        windowLost(event.lostWindow)
+        setLayout((old) => (old ? { ...old } : old))
+        return
+      }
+      sources.clear()
+      for (const w of event.spaces)
+        for (const pane of leaves(w.root))
+          for (const t of pane.content.surfaces)
+            sources.set(t.id, { workspace: w.id, source: w.name + ' / ' + t.title, title: t.title })
+      const ids = new Set(sources.keys())
+      for (const id of turns.keys()) if (!event.pids[id]) turns.delete(id)
+      pruneViews(ids)
+      setLiveAgents((old) => {
+        const keep = (id) => ids.has(id) && !event.exited?.[id]
+        return [...old].every(keep) ? old : new Set([...old].filter(keep))
+      })
+      setPageDialogs((old) =>
+        Object.keys(old).some((id) => !ids.has(id))
+          ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
+          : old,
+      )
+      setSignals((old) =>
+        Object.keys(old).some((id) => !ids.has(id))
+          ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
+          : old,
+      )
+      syncSessions(event.pids, history, event.exited, event.ssh)
+      if (history) {
+        history = undefined
+        send({ op: 'historyApplied' })
+      }
+      for (const id of terminated) if (!ids.has(id)) terminated.delete(id)
+      for (const [id, exit] of Object.entries(event.exited || {}))
+        if (exit.signal != null && sources.has(id) && !terminated.has(id)) {
+          terminated.add(id)
+          setRequest({ terminated: id, signal: exit.signal })
+        }
+      setLayout(event)
+    })
+  }, [])
+  useEffect(() => {
+    if (!error || !layout) return
+    const timeout = setTimeout(() => setError(''), 4500)
+    return () => clearTimeout(timeout)
+  }, [error, Boolean(layout)])
+  const views = React.useMemo(() => (layout ? project(layout) : []), [layout])
+  viewsRef.current = views
+  useEffect(() => openReader(views), [views])
+  useLayoutEffect(() => {
+    if (layout) commitWindows(views)
+  }, [views])
+  const labels = React.useMemo(() => hints(options), [options])
+  if (!layout) return <p>{error}</p>
+  return views.map((view) => {
+    const { key, root } = view.target
+    const app = (
+      <KeyHints.Provider value={labels}>
+        <App
+          options={options}
+          release={release}
+          layout={view}
+          pageDialogs={pageDialogs}
+          suspended={suspended}
+          views={views}
+          liveAgents={liveAgents}
+          signals={signals}
+          setSignals={setSignals}
+          hosted={hosted}
+          teamTasks={teamTasks}
+          bar={bar}
+          setBar={setBar}
+          notices={notices}
+          setNotices={setNotices}
+          error={error}
+          request={request}
+          welcome={!key && welcome}
+          endWelcome={() => setWelcome(false)}
+        />
+      </KeyHints.Provider>
+    )
+    return key ? createPortal(app, root, key) : <React.Fragment key="main">{app}</React.Fragment>
+  })
+}
+function App({
+  pageDialogs,
+  release,
+  options,
+  layout,
+  views,
+  suspended,
+  liveAgents,
+  signals,
+  setSignals,
+  hosted,
+  teamTasks,
+  bar,
+  setBar,
+  notices,
+  setNotices,
+  error,
+  request,
+  welcome,
+  endWelcome,
+}) {
+  const labels = React.useContext(KeyHints)
+  const { key, doc: document } = layout.target
+  const newWorkspace = () => createWorkspace(key)
+  const launch = (params) => launchWorkspace(key, params)
+  const [panels, setPanels] = useState([])
+  const flow = React.useRef(null)
+  const toggle = (name) =>
+    name === 'Session Flow'
+      ? flow.current?.toggle()
+      : setPanels((old) => (old.includes(name) ? old.filter((x) => x !== name) : [...old, name]))
+  const ask = (title, value, accept) => setPopup({ kind: 'edit', title, value, accept })
+  const confirm = (title, body, accept, action = 'Remove', alternative) =>
+    setPopup({ kind: 'alert', title, body, accept, action, alternative, destructive: true })
+  const show = (name) => {
+    if (name === 'AI usage') {
+      setPopup((old) => (old?.kind === 'usage' ? null : { kind: 'usage' }))
+      return
+    }
+    setPopup({ kind: name === 'AgentOffice' ? 'office' : 'feature', title: name })
+  }
+  // GTK's Add Chat starts in the pane's folder, or the workspace's for a browser tab.
+  const chatFolder = (node, workspace) => {
+    const t = node && activeTab(node)
+    return (t?.kind.type !== 'browser' && t?.kind.cwd) || workspace?.cwd || ''
+  }
+  // Settings picked in Add Chat apply to the new tab once it appears (see pendingChat).
+  const startChat = (provider, cwd, preferences, request) => {
+    expectChat({ provider, cwd, preferences })
+    send(request)
+  }
+  const chatIn = (pane) => (value, cwd, preferences) =>
+    startChat(value, cwd, preferences, { op: 'surface', pane, kind: 'chat', value, cwd })
+  const addChat = (node, workspace, extra = {}) =>
+    setPopup((old) =>
+      old?.kind === 'agent'
+        ? old
+        : {
+            kind: 'agent',
+            title: 'Add Chat',
+            mode: 'chat',
+            cwd: chatFolder(node, workspace),
+            open: chatIn(node.id),
+            ...extra,
+          },
+    )
+  // From a workspace creation menu, Chat opens a workspace with only the chat
+  // (GTK's New Chat); from Agents it joins the focused local pane.
+  const newAgent = (creation) =>
+    setPopup({
+      kind: 'agent',
+      title: 'New Agent',
+      mode: 'ask',
+      open: (program) => launch({ program, cwd: tab?.kind.cwd }),
+      ...(creation === true
+        ? {
+            workspace: true,
+            chatTitle: 'New Chat',
+            cwd: (w?.ssh ? '' : chatFolder(p, w)) || '~',
+            openChat: (agent, cwd, preferences) =>
+              startChat(agent, cwd, preferences, {
+                op: 'chatWorkspace',
+                workspace: crypto.randomUUID(),
+                agent,
+                cwd,
+              }),
+          }
+        : p && !w?.ssh
+          ? { cwd: chatFolder(p, w), openChat: chatIn(p.id) }
+          : {}),
+    })
+  const ssh = () => setPopup({ kind: 'ssh', title: 'New SSH Workspace', accept: launch })
+  const newTeam = () => launch({ team: true, cwd: tab?.kind.cwd })
+  const creationItems = [
+    ['New workspace', newWorkspace],
+    ['New SSH Workspace', ssh],
+    ['New Agent…', () => newAgent(true)],
+    ['New Team Workspace', newTeam],
+  ]
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.classList.toggle('light', lightTheme(options))
+    const opacity = focusOpacity(options)
+    root.style.setProperty(
+      '--pane-focus',
+      focusColor(options) +
+        Math.round((opacity * 255) / 100)
+          .toString(16)
+          .padStart(2, '0'),
+    )
+    const colors = terminalPalette(options)
+    root.style.setProperty('--term-bg', colors.background)
+    root.style.setProperty('--term-fg', colors.foreground)
+    root.style.setProperty(
+      '--map-width',
+      (options.terminal_minimap_enabled === false ? 0 : (options.terminal_minimap_width ?? 40)) +
+        'px',
+    )
+    root.style.setProperty('--map-alpha', (options.terminal_minimap_opacity ?? 50) / 100)
+    root.dataset.minimap = options.terminal_minimap_enabled === false ? 'off' : 'on'
+  }, [options, document])
+  const [overlay, setPopup] = useState(null)
+  useEffect(() => {
+    if (!welcome) return
+    endWelcome()
+    setPopup({ kind: 'welcome', title: 'Welcome to Flowmux' })
+  }, [welcome])
+  const menuFocus = React.useRef(null)
+  const [toast, showToast] = useState(null)
+  const setToast = (message) => showToast({ message, duration: 2400 })
+  const clipboardToast = (message) =>
+    showToast({ message, duration: message === statusHint ? 5000 : 1400, clipboard: true })
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => showToast(null), toast.duration)
+    return () => clearTimeout(timer)
+  }, [toast])
+  const [zoom, setZoom] = useState(null)
+  const [find, setFind] = useState(null)
+  const [review, setReview] = useState(null)
+  const [overview, setOverview] = useState(false)
+  const toggleOverview = () => setOverview((o) => !o)
+  const { spaces, current } = layout
+  const w = spaces.find((x) => x.id === current)
+  const panes = w ? leaves(w.root) : [],
+    p = panes.find((x) => x.id === w?.focus),
+    tab = p && activeTab(p)
+  const windowTitle = tab?.title?.trim() ? 'flowmux - ' + tab.title.trim() : 'Flowmux'
+  // A hidden tab must never cover another workspace. Keep this dialog
+  // queued while another popup, review, or application close sheet is open.
+  const dialogTab =
+    !overlay &&
+    !suspended &&
+    !overview &&
+    panes.find(
+      (n) =>
+        (!zoom || n.id === zoom) && review !== n.content.active && pageDialogs[n.content.active],
+    )?.content.active
+  const page = pageDialogs[dialogTab]
+  const pagePopup = React.useMemo(() => {
+    if (!page) return null
+    const respond = (op, text) =>
+      window.flowmux
+        .service({
+          op: 'browser',
+          window: key,
+          id: dialogTab,
+          action: 'answerDialog',
+          answer: { op, id: page.id, text },
+        })
+        .catch((e) => setToast(e.message))
+    return {
+      kind: 'page-dialog',
+      title: page.heading,
+      body: page.message,
+      value: page.kind === 'prompt' ? page.default_text : undefined,
+      // A site permission offers Deny and Allow, with Deny as the default (GTK).
+      primary: page.kind !== 'prompt' && !page.permission,
+      alert: page.kind === 'alert',
+      ...(page.permission && { action: 'Allow', cancelLabel: 'Deny' }),
+      accept: (text) => respond('accept', text),
+      cancel: () => respond('dismiss'),
+    }
+  }, [page, dialogTab, key])
+  const popup = overlay || pagePopup
+  // Read the chat agents' settings for the focused folder once at startup, as
+  // GTK's preload_chat_agents does, so the first Add Chat opens with them.
+  const preloaded = React.useRef(false)
+  useEffect(() => {
+    if (preloaded.current || !layout.spaces.length) return
+    preloaded.current = true
+    window.flowmux
+      .service({ op: 'chatAgents' })
+      .then((labels) =>
+        window.flowmux.service({
+          op: 'warmChatCatalogs',
+          cwd: (p && !w?.ssh && chatFolder(p, w)) || '~',
+          providers: chatProviders(labels),
+        }),
+      )
+      .catch(() => {})
+  }, [layout.spaces.length])
+  const recentPanes = React.useRef([])
+  useLayoutEffect(() => {
+    if (!p) return
+    recentPanes.current = [p.id, ...recentPanes.current.filter((id) => id !== p.id)].slice(0, 128)
+  }, [p?.id])
+  const workspaceTabs = (spaces) =>
+    spaces.flatMap((x) => leaves(x.root).flatMap((p) => p.content.surfaces))
+  const protectTabs =
+    (tabs, close, pending, checked) =>
+    async (choice = 'check') => {
+      try {
+        const unsaved = tabs.find((t) => {
+          const draft = reviewDrafts.get(t.id)
+          return draft && (draft.saving || draft.text.trim() !== (draft.original || ''))
+        })
+        if (unsaved) {
+          const message = 'Save or cancel your review comment before closing this tab.'
+          pending?.finish(message)
+          jump(unsaved.id)
+          setReview(unsaved.id)
+          setToast(message)
+          return
+        }
+        const browsers = tabs.filter((t) => t.kind.type === 'browser')
+        const review = async (t, confirmed) => {
+          const result = await window.flowmux.service({
+            op: 'checkBrowserClose',
+            id: t.id,
+            confirmed,
+          })
+          if (result.problem) throw Error(result.problem)
+          return result
+        }
+        const verify = () => Promise.all(browsers.map((t, i) => review(t, checked[i].key)))
+        if (browsers.length && !checked) {
+          checked = await Promise.all(browsers.map((t) => review(t)))
+          if (pending && pending !== externalClose.current) return
+          const sites = checked.map((row) => row.site).filter(Boolean)
+          if (sites.length) {
+            const hosts = [...new Set(sites)]
+            return setPopup({
+              kind: 'alert',
+              title: sites.length === 1 ? 'Leave site?' : 'Leave ' + sites.length + ' tabs?',
+              body:
+                'Changes you made on ' +
+                hosts.slice(0, 8).join(', ') +
+                (hosts.length > 8 ? ' and ' + (hosts.length - 8) + ' more sites' : '') +
+                ' may not be saved.',
+              action: 'Leave',
+              destructive: true,
+              pending,
+              accept: protectTabs(tabs, close, pending, checked),
+            })
+          }
+        }
+        if (checked && choice !== 'check') await verify()
+        if (pending && pending !== externalClose.current) return
+        const files = await finishEditors(tabs, choice)
+        if (pending && pending !== externalClose.current) return
+        if (!files.length) {
+          if (checked) await verify()
+          if (!pending || pending === externalClose.current) return close()
+          return
+        }
+        const body =
+          files.length === 1
+            ? '“' + files[0] + '” has unsaved changes.'
+            : files.length +
+              ' files have unsaved changes.\n\n' +
+              files
+                .slice(0, 8)
+                .map((path) => '• ' + path)
+                .join('\n') +
+              (files.length > 8 ? '\n• … and ' + (files.length - 8) + ' more' : '')
+        setPopup({
+          kind: 'alert',
+          title: 'Save changes before closing?',
+          body,
+          primary: true,
+          action: 'Save',
+          pending,
+          accept: () => protectTabs(tabs, close, pending, checked)('save'),
+          discard: () => protectTabs(tabs, close, pending, checked)('discard'),
+        })
+      } catch (e) {
+        pending?.finish(e.message)
+        setToast(e.message)
+      }
+    }
+  const externalClose = React.useRef(null)
+  useLayoutEffect(() => {
+    const check = (e) => {
+      const { pane, expected, request } = e.detail
+      const node = [...spaces, ...layout.background]
+        .flatMap((w) => leaves(w.root))
+        .find((p) => p.id === pane)
+      if (!node || e.defaultPrevented) return
+      e.preventDefault()
+      const reply = (failure) => send({ op: 'confirmCliClose', request, failure })
+      const tabs = node.content.surfaces.filter((t) => expected.includes(t.id))
+      if (tabs.length !== expected.length || popup || suspended || externalClose.current)
+        return reply('The desktop is busy or the pane changed')
+      const pending = {
+        request,
+        finish(failure) {
+          if (externalClose.current !== pending) return
+          externalClose.current = null
+          reply(failure)
+        },
+      }
+      externalClose.current = pending
+      const proceed = () => protectTabs(tabs, () => pending.finish(), pending)()
+      const busy = tabs.find(
+        (t) => t.kind.type === 'chat' && (thread(t.id)?.status === 'working' || unsentChat(t)),
+      )
+      if (busy)
+        setPopup({
+          kind: 'alert',
+          pending,
+          closeTabs: tabs,
+          chatTab: !!e.detail.surface,
+          title: e.detail.surface ? 'Close chat tab?' : 'Close pane?',
+          body: e.detail.surface
+            ? 'This will close “' + busy.title + '”.'
+            : 'This will close all tabs in this pane, including “' + busy.title + '”.',
+          destructive: true,
+          accept: proceed,
+        })
+      else proceed()
+    }
+    const expire = (e) => {
+      if (externalClose.current?.request !== e.detail) return
+      externalClose.current = null
+      setPopup((old) => (old?.pending?.request === e.detail ? null : old))
+    }
+    window.addEventListener('cli-close', check)
+    window.addEventListener('expire-close', expire)
+    return () => {
+      window.removeEventListener('cli-close', check)
+      window.removeEventListener('expire-close', expire)
+    }
+  })
+  useLayoutEffect(() => () => externalClose.current?.finish('Window closed'), [])
+  const confirmClose = (tabs, close, model) =>
+    setPopup({
+      kind: 'alert',
+      destructive: true,
+      closeTabs: tabs,
+      accept: protectTabs(tabs, close),
+      ...model,
+    })
+  const confirmWindow = () => {
+    if (key) return closeSpaces(true)
+    const tabs = workspaceTabs(views.flatMap((v) => [...v.spaces, ...v.background]))
+    confirmClose(tabs, () => send({ op: 'quit', history: snapshot() }), {
+      title: 'Quit Flowmux?',
+      body: layout.background.length
+        ? 'This will close all windows and end local sessions, including those in Background.'
+        : 'This will close all windows and end local sessions.',
+      action: 'Quit',
+      keep: () => send({ op: 'keepRunning' }),
+      keepHint: 'Keep running hides all windows. Reopen Flowmux to return.',
+    })
+  }
+  const closeSpaces = (closingWindow = false) => {
+    if (!spaces.length) return
+    const each = (op) => () => spaces.forEach((x) => send({ op, workspace: x.id }))
+    confirmClose(workspaceTabs(spaces), each('closeWorkspace'), {
+      title: closingWindow ? 'Close window?' : 'Close all workspaces?',
+      body:
+        spaces.length === 1
+          ? 'This will close “' + spaces[0].name + '” and all its tabs.'
+          : 'This will close all ' + spaces.length + ' workspaces in this window and their tabs.',
+      action: closingWindow ? 'Close window' : 'Close all',
+      keep: each('backgroundWorkspace'),
+    })
+  }
+  useEffect(() => {
+    if (request && (key ? request.closeWindow === key : request.confirmQuit)) confirmWindow()
+    const found = request?.terminated && all.find((x) => x.t.id === request.terminated)
+    if (!found) return
+    // GTK's termination report: the tab keeps its output until closed.
+    const signal = signalNames[request.signal] || 'signal ' + request.signal
+    setPopup({
+      kind: 'alert',
+      title: "This tab's process was terminated by " + signal,
+      body: [
+        'Workspace: ' + found.w.name,
+        'Tab: ' + found.t.title,
+        'Signal: ' + signal + ' (' + request.signal + ')',
+        'Keep tab preserves its output; it does not restart the terminated process.',
+      ].join('\n'),
+      cancelLabel: 'Keep tab',
+      // GTK's default response is Close tab.
+      primary: true,
+      action: 'Close tab',
+      accept: () => send({ op: 'close', id: found.t.id }),
+    })
+  }, [request])
+  useLayoutEffect(() => {
+    document.title = overview ? 'Workspace overview mode' : windowTitle
+    for (const id of running) if (!layout.pids[id]) running.delete(id)
+    setZoom((old) => (old === p?.id ? old : null))
+    setFind((old) => (old === tab?.id ? old : null))
+    setReview((old) => (all.some((x) => x.t.id === old) ? old : null))
+  }, [layout, overview])
+  useLayoutEffect(() => {
+    const previous = menuFocus.current
+    menuFocus.current = null
+    if (!layout?.current) return
+    const w = layout.spaces.find((w) => w.id === layout.current)
+    if (overview || popup || suspended) return
+    // Pane effects focus xterm after dismissal. Escape should leave keyboard
+    // navigation at the control that had focus when the menu opened.
+    if (previous?.isConnected && previous !== document.body) {
+      previous.focus({ preventScroll: true })
+      if (document.activeElement === previous) return
+    }
+    focusTerminal(leaves(w.root).find((p) => p.id === w.focus).content.active)
+  }, [popup, overview, layout?.current, zoom, suspended])
+  const all = [...spaces, ...layout.background].flatMap((x) =>
+    leaves(x.root).flatMap((n) => n.content.surfaces.map((t) => ({ w: x, p: n, t }))),
+  )
+  const running = React.useRef(new Set()).current
+  const pendingChat = React.useRef(null)
+  const expectChat = (s) => {
+    pendingChat.current = { ...s, known: new Set(all.map((x) => x.t.id)), at: performance.now() }
+  }
+  useLayoutEffect(() => {
+    // A tab that failed to open must not hand its session or settings to a later chat.
+    if (performance.now() - pendingChat.current?.at > 10000) pendingChat.current = null
+    const pending = pendingChat.current
+    if (
+      pending &&
+      tab?.kind.type === 'chat' &&
+      tab.kind.agent === pending.provider &&
+      (!pending.cwd || pending.cwd === tab.kind.cwd) &&
+      !pending.known.has(tab.id)
+    ) {
+      viewEvent({
+        chat: tab.id,
+        sessionId: pending.sessionId,
+        draft: pending.draft,
+        preferences: pending.preferences,
+      })
+      pendingChat.current = null
+    }
+  }, [tab])
+  useEffect(() => {
+    const update = ({ detail }) => {
+      if (detail.running) running.add(detail.id)
+      else running.delete(detail.id)
+    }
+    window.addEventListener('shell-state', update)
+    return () => window.removeEventListener('shell-state', update)
+  }, [])
+  // Re-evaluate while the dialog is open. A turn can finish or an agent can exit.
+  const closeDialog = (model) => {
+    const tabs = model.closeTabs
+    const terminal = (t) => t.kind.type === 'terminal' && layout.pids[t.id]
+    const agent = tabs.some((t) => (t.kind.type === 'chat' || terminal(t)) && liveAgents.has(t.id))
+    const attached = tabs.some((t) => terminal(t) && managed.some((row) => row.local === t.id))
+    const keep = (agent || attached) && model.keep
+    let body = model.body
+    if (agent)
+      body +=
+        tabs.length === 1
+          ? ' Closing stops the agent and may interrupt work in progress.'
+          : ' Closing stops local agents and may interrupt work in progress.'
+    if (attached) body += ' Hosted agents will stay on the Agent Host.'
+    if (!agent && !attached && tabs.some((t) => terminal(t) && running.has(t.id)))
+      body += ' A running command will be stopped.'
+    if (tabs.some(unsentChat)) body += ' Unsent messages may be lost.'
+    if (keep)
+      body += ' ' + (model.keepHint || 'Keep running lets you return to these tabs from Agents.')
+    const action = model.chatTab && agent ? 'Terminate agent' : model.action || 'Close'
+    return { ...model, keep, body, action }
+  }
+  const select = (space) => {
+    setOverview(false)
+    // Picking the current workspace keeps its zoomed pane, as in GTK.
+    if (space.id === layout.current) return
+    setZoom(null)
+    send({ op: 'select', workspace: space.id })
+  }
+  const menu = (e, items, kind = 'menu', browser) => {
+    e.preventDefault()
+    const r = e.currentTarget.getBoundingClientRect(),
+      atPointer = e.type === 'contextmenu'
+    const surface = ['workspace', 'tab', 'screen', 'transcript'].find((name) =>
+      e.currentTarget.classList.contains(name),
+    )
+    setPopup({
+      kind,
+      browser,
+      surface,
+      fromPointer: atPointer && e.button === 2,
+      previousFocus: kind === 'menu' ? document.activeElement : null,
+      above: atPointer ? 0 : r.top - 3,
+      x: atPointer ? e.clientX : r.left,
+      y: atPointer ? e.clientY : r.bottom + 3,
+      items,
+    })
+  }
+  const closeWorkspace = (x) =>
+    confirmClose(workspaceTabs([x]), () => send({ op: 'closeWorkspace', workspace: x.id }), {
+      title: 'Close workspace?',
+      body: 'This will close “' + x.name + '” and all its tabs.',
+      keep: () => send({ op: 'backgroundWorkspace', workspace: x.id }),
+      keepHint: 'Keep running lets you reopen this workspace from Agents.',
+    })
+  const closePane = (node) => {
+    if (panes.length === 1) return closeWorkspace(w)
+    const tabs = node.content.surfaces
+    const parkable = tabs.every((t) => ['terminal', 'chat'].includes(t.kind.type))
+    confirmClose(tabs, () => send({ op: 'closePane', pane: node.id }), {
+      title: 'Close pane?',
+      body: 'This will close all tabs in this pane.',
+      keep: parkable ? () => tabs.forEach((t) => send({ op: 'background', id: t.id })) : null,
+    })
+  }
+  const closeTab = (node, t) => {
+    const last = node.content.surfaces.length === 1
+    if (last && panes.length === 1) return closeWorkspace(w)
+    const close = () => send({ op: 'close', id: t.id })
+    // The save/discard dialog already confirms closing a modified file.
+    if (t.kind.type === 'editor' && dirty(t.id)) return protectTabs([t], close)()
+    const chatTab = t.kind.type === 'chat'
+    confirmClose([t], close, {
+      chatTab,
+      title: chatTab ? 'Close chat tab?' : 'Close tab?',
+      body: 'This will close “' + t.title + '”' + (last ? ' and remove this pane.' : '.'),
+      keep: () => send({ op: 'background', id: t.id }),
+      keepHint: 'Keep running lets you reopen this tab from Agents.',
+    })
+  }
+  const renameWorkspace = (x) =>
+    setPopup({
+      kind: 'edit',
+      title: 'Rename workspace',
+      body: 'Leave empty and click OK to return to automatic mode.',
+      value: x.name,
+      accept: (name) => send({ op: 'name', workspace: x.id, name }),
+    })
+  const renameTab = (t) =>
+    setPopup({
+      kind: 'edit',
+      title: 'Rename tab',
+      value: t.title,
+      accept: (title) => send({ op: 'rename', id: t.id, title }),
+    })
+  const copied = (kind, value) => {
+    if (!value) return clipboardToast('Nothing to copy')
+    copy(value)
+    clipboardToast('Copied ' + kind + ': ' + value)
+  }
+  const copyLocation = (t, workspace) => {
+    const remote = layout.ssh?.[t.id]
+    const browser = t.kind.type === 'browser'
+    const value = browser ? browserUrl(t) : remote ? remote.cwd : t.kind.cwd
+    if (!value && workspace)
+      return copied('location', workspace.ssh?.host || workspace.ssh || workspace.cwd)
+    copied(browser ? 'URL' : remote ? 'remote path' : 'path', value)
+  }
+  const fileItems = (t, workspace) => [
+    ['Show in folder', () => send({ op: 'reveal', id: t.id })],
+    ['Copy path', () => copyLocation(t, workspace)],
+  ]
+  const workspaceMenu = (e, x) => {
+    if (e.target.closest('.tool, input, [contenteditable=true]')) return
+    const nodes = leaves(x.root)
+    const first = activeTab((x.id === current && nodes.find((p) => p.id === x.focus)) || nodes[0])
+    const files = fileItems(first, x)
+    menu(e, [
+      ...creationItems,
+      ['Rename workspace…', () => renameWorkspace(x), 'separator'],
+      [
+        'Change color…',
+        () =>
+          setPopup({
+            kind: 'color',
+            title: 'Workspace color',
+            action: 'Select',
+            value: x.color,
+            accept: (color) => send({ op: 'color', workspace: x.id, color }),
+          }),
+      ],
+      ['Close workspace', () => closeWorkspace(x), 'separator'],
+      ['Close all workspaces', () => closeSpaces()],
+      [...files[0], 'separator'],
+      files[1],
+    ])
+  }
+  const copySession = (t) => {
+    // A tab's layout UUID is never the native agent session ID.
+    const agent = signals[t.id]
+    const chat = t.kind.type === 'chat'
+    const session = chat ? thread(t.id)?.sessionId : agent?.sessionId
+    if (session?.trim()) return copied('session ID', session)
+    if (!chat && agent?.name?.toLowerCase() === 'codex') {
+      const id = visibleCodexSession(t.id, document)
+      if (!id) return clipboardToast(statusHint)
+      return setPopup({
+        kind: 'alert',
+        title: 'Copy session ID from /status?',
+        body:
+          id +
+          '\n\nThis ID is visible in this tab. If you switched conversations, run /status again to see the current ID.',
+        primary: true,
+        action: 'Copy displayed ID',
+        accept: () => copied('session ID from /status', id),
+      })
+    }
+    clipboardToast(chat || agent ? 'Session ID unavailable' : 'No agent')
+  }
+  const paneMenu = (e, pane, items) => {
+    const t = activeTab(pane)
+    const actions = tools(pane)
+    menu(e, [
+      ...items,
+      ['View session flow', () => flow.current?.toggle(true)],
+      ['Split Right', actions[1][2], t.kind.type === 'chat' ? 'separator' : undefined],
+      ['Split Down', actions[2][2]],
+      ['Copy path', () => copyLocation(t), 'separator'],
+      ['Copy session ID', () => copySession(t)],
+      ['Close Pane', () => closePane(pane), 'separator'],
+    ])
+  }
+  const terminalMenu = (e, pane) => {
+    const t = activeTab(pane)
+    const term = getSession(t.id)?.term
+    if (!term) return
+    const selection = term.getSelection()
+    if (platform === 'win32') {
+      e.preventDefault()
+      e.stopPropagation()
+      // Preserve keyboard menu access and Ctrl+right-click, including in TUIs.
+      if (e.button === 2 && !e.ctrlKey) {
+        term.focus()
+        if (selection) {
+          copy(selection)
+          term.clearSelection()
+        } else window.flowmux.paste()
+        return
+      }
+    } else if (term.modes.mouseTrackingMode !== 'none' && !e.shiftKey) return
+    paneMenu(e, pane, [
+      [
+        'Copy',
+        () => {
+          if (selection) copy(selection)
+        },
+      ],
+      [
+        'Paste',
+        () =>
+          requestAnimationFrame(() => {
+            if (
+              getSession(t.id)?.term === term &&
+              term.element?.isConnected &&
+              !document.querySelector('dialog[open]')
+            ) {
+              term.focus()
+              window.flowmux.paste()
+            }
+          }),
+      ],
+      [
+        'Fork session',
+        signals[t.id]?.forkable
+          ? () => {
+              if ((document.querySelector('[data-pane="' + pane.id + '"]')?.clientWidth || 0) < 480)
+                return setToast(
+                  'Not enough space for a right split. Enlarge this pane before opening the session.',
+                )
+              send({
+                op: 'forkTerminal',
+                id: t.id,
+                pane: pane.id,
+                session: signals[t.id].sessionId,
+              })
+            }
+          : null,
+        'separator',
+      ],
+    ])
+  }
+  const tabMenu = (e, t) => {
+    const targets = spaces.flatMap((x, i) =>
+      x.id === current || w.ssh || x.ssh
+        ? []
+        : [
+            [
+              String(i + 1) + '. ' + x.name,
+              () =>
+                send({
+                  op: 'move',
+                  id: t.id,
+                  pane: x.focus,
+                  index: leaves(x.root).find((n) => n.id === x.focus).content.surfaces.length,
+                }),
+            ],
+          ],
+    )
+    menu(e, [
+      // GTK gives only terminal tabs the folder and session items (workspace_view.rs).
+      ...(t.kind.type === 'terminal'
+        ? [...fileItems(t), ['Copy session ID', () => copySession(t)]]
+        : [['Copy URL', () => copyLocation(t)]]),
+      ...(key ? [['Move to main window', () => returnToMain(t.id, views, w.ssh)]] : []),
+      ['Move', targets.length ? targets : null, targets.length ? '›' : ''],
+    ])
+  }
+  const toggleReview = (node) =>
+    setReview((old) => (old === node.content.active ? null : node.content.active))
+  const tools = (node) => [
+    [
+      zoom ? 'Restore pane' : 'Maximize pane',
+      zoom ? 'restore' : 'focus',
+      () => {
+        if (node.id !== w.focus) activate(node.content.active)
+        setZoom(zoom ? null : node.id)
+      },
+    ],
+    ['Split right', 'split', () => send({ op: 'split', pane: node.id, direction: 'vertical' })],
+    ['Split down', 'vsplit', () => send({ op: 'split', pane: node.id, direction: 'horizontal' })],
+    ['Add tab', 'newtab', () => send({ op: 'new', pane: node.id })],
+    [
+      'Add chat',
+      'chat',
+      w.ssh ? null : () => addChat(node, w),
+    ],
+    [
+      'Add browser tab',
+      'web',
+      () => send({ op: 'surface', pane: node.id, kind: 'browser', value: 'about:blank' }),
+    ],
+  ]
+  const jump = (id) => {
+    setZoom(null)
+    setReview(null)
+    const dest = views.find((view) =>
+      view.spaces.some((w) =>
+        leaves(w.root).some((p) => p.content.surfaces.some((t) => t.id === id)),
+      ),
+    )
+    const parked = layout.background.find((space) =>
+      leaves(space.root).some((p) => p.content.active === id),
+    )
+    const owner =
+      parked &&
+      views.find((v) =>
+        v.spaces.some((space) => leaves(space.root).some((p) => p.id === parked.background)),
+      )
+    activate(id)
+    if (owner?.target.key) send({ op: 'showWindow', workspace: owner.target.key })
+    if (dest && dest.target.key !== key) send({ op: 'showWindow', workspace: dest.target.key })
+  }
+  const unread = notices.filter((n) => !n.read)
+  const openNotice = (n) => {
+    setNotices((old) => old.map((x) => (x.id === n.id ? { ...x, read: true } : x)))
+    setPopup(null)
+    if (
+      views.some((v) =>
+        v.spaces.some((w) =>
+          leaves(w.root).some((p) => p.content.surfaces.some((t) => t.id === n.id)),
+        ),
+      )
+    )
+      jump(n.id)
+  }
+  const notifications = (e) => menu(e, null, 'notifications')
+  const search = () => setPopup({ kind: 'output', title: 'Search all terminals', sources: all })
+  // GTK's terminal-search opens the focused tab's own search: a terminal's,
+  // a page's find bar, or the editor's search across files.
+  const findHere = () => {
+    if (!tab || review === tab.id) return
+    if (tab.kind.type === 'browser')
+      return window.dispatchEvent(
+        new CustomEvent('browser-key', { detail: { browser: tab.id, command: 'search' } }),
+      )
+    if (tab.kind.type === 'editor')
+      return document
+        .querySelector(`[data-surface="${tab.id}"] iframe.editor:not(.markdown)`)
+        ?.contentWindow?.flowmuxEditorHost?.receive({
+          protocolVersion: 1,
+          surfaceId: tab.id,
+          type: 'show_workspace_search',
+        })
+    if (!layout.pids[tab.id]) return
+    setFind(tab.id)
+    requestAnimationFrame(() => document.querySelector('.focused .find-bar input')?.select())
+  }
+  // GTK's project commands: a terminal folder's cmux.json, typed into a terminal.
+  const runProject = (id, c) => {
+    const run = () =>
+      window.flowmux
+        .service({ op: 'runProjectCommand', id, command: c.id })
+        .catch((e) => setToast(e.message))
+    if (!c.confirm) return run()
+    setPopup({
+      kind: 'alert',
+      title: 'Run command?',
+      body: c.label + ': ' + c.run.join(' '),
+      action: 'Run',
+      primary: true,
+      accept: run,
+    })
+  }
+  const palette = async () => {
+    const id = tab?.kind.type === 'terminal' && tab.id
+    const commands = id
+      ? await window.flowmux.service({ op: 'projectCommands', id }).catch(() => [])
+      : []
+    setPopup({
+      kind: 'palette',
+      title: 'Command Palette',
+      items: [
+        ['New Team Workspace', newTeam],
+        ['New SSH Workspace', ssh],
+        ['Open browser', tools(p)[5][2], labels['new-browser-surface']],
+        ['Add Chat', tools(p)[4][2], labels['new-chat-surface']],
+        ['New Agent…', newAgent],
+        ['Options', () => show('Options')],
+        ['File browser', () => toggle('File browser'), labels['toggle-file-browser']],
+        ['Worktrees', () => toggle('Worktrees'), labels['toggle-worktree-panel']],
+        ['Agent sessions', () => toggle('Agent sessions'), labels['toggle-session-panel']],
+        ['Rename tab', () => renameWorkspace(w)],
+        ['Reload config', () => window.flowmux.service({ op: 'options' })],
+        ['Open unread notification', unread.length ? () => openNotice(unread[0]) : null],
+        [
+          'Workspace template: Agent + tests + browser',
+          () =>
+            setPopup({
+              kind: 'alert',
+              title: 'Create workspace from template?',
+              body: '• agent: terminal\n• browser: browser — about:blank\n• tests: terminal',
+              action: 'Create',
+              primary: true,
+              accept: () => launch({ template: true, cwd: tab?.kind.cwd }),
+            }),
+        ],
+        ...spaces.flatMap((x) => [
+          ['Workspace: ' + x.name, () => select(x)],
+          ...leaves(x.root).flatMap((n) => {
+            const name = x.name + ' / ' + activeTab(n).title
+            return [
+              ['Pane: ' + name, () => jump(n.content.active)],
+              ...n.content.surfaces.map((t) => [
+                'Tab: ' + name + ' / ' + t.title,
+                () => jump(t.id),
+              ]),
+            ]
+          }),
+        ]),
+        ['New workspace', newWorkspace, labels['new-workspace']],
+        ['New window', () => openWindow(), labels['new-window']],
+        ['New terminal tab', tools(p)[3][2], labels['new-surface']],
+        ['Close tab', () => closeTab(p, tab), labels['close-surface']],
+        ['Split pane right', tools(p)[1][2], labels['split-right']],
+        ['Split pane down', tools(p)[2][2], labels['split-down']],
+        ['Toggle pane zoom', tools(p)[0][2], labels['toggle-pane-zoom']],
+        ['Copy pane path', () => copyLocation(tab, w), labels['copy-pane-path']],
+        ['Find in terminal or page', findHere, labels['terminal-search']],
+        ['Search all terminals', search, labels['search-all-terminals']],
+        ['Toggle workspace overview', toggleOverview, labels['toggle-workspace-overview']],
+        ['Open diff review', () => toggleReview(p), labels['open-diff-review']],
+        ...commands.map((c) => [c.label, () => runProject(id, c)]),
+      ],
+    })
+  }
+  // The relay can exit before the Agent Host publishes its next lease.
+  const available = hosted.filter((row) => !row.local || layout.pids[row.local])
+  const managed = available.filter((row) => !row.shell)
+  const ui = {
+    release,
+    managed,
+    hosted: available,
+    openHosted(row, pane) {
+      if (!row || !row.ready)
+        return setToast("The agent's view changed. Choose its destination again.")
+      if (row.local) return ui.focusAgent(row.local)
+      const choices = destinations(views, layout.ssh)
+      if (pane) {
+        const dest = choices.find((d) => d.pane === pane)
+        if (!dest) return setToast('Choose a local terminal pane.')
+        return ui.attach(row.key, dest).catch((e) => setToast(e.message))
+      }
+      setPopup({
+        kind: 'handoff',
+        title: row.moving ? 'Move agent to…' : 'Open agent in…',
+        row,
+        choices,
+        previousFocus: document.activeElement,
+      })
+    },
+    async attach(key, dest) {
+      const destination = dest ? { workspace: dest.workspace, pane: dest.pane } : null
+      const id = await window.flowmux.service({ op: 'attachHosted', key, destination })
+      if (id) jump(id)
+    },
+    document,
+    windowKey: key,
+    recentPanes: recentPanes.current,
+    ssh: layout.ssh,
+    offlineSsh: (id) => {
+      const connection = layout.ssh?.[id]
+      return !layout.pids[id] && (connection?.host ?? connection)
+    },
+    addSnippet(id, text) {
+      const source = all.find((x) => x.t.id === id)
+      if (!source || source.w !== w) return
+      const rank = (x) => {
+        const index = recentPanes.current.indexOf(x.p.id)
+        return (x.p.content.active === x.t.id ? 0 : 1000) + (index < 0 ? 999 : index)
+      }
+      const target = all
+        .filter((x) => x.w === w && x.t.kind.type === 'chat')
+        .sort((a, b) => rank(a) - rank(b))[0]
+      if (!target) return setToast('Open a chat in this workspace to add text to it.')
+      jump(target.t.id)
+      insertSnippet(target.t.id, text)
+    },
+    closeEditor(id) {
+      const x = all.find((x) => x.t.id === id && x.w === w)
+      if (x) closeTab(x.p, x.t)
+    },
+    focusDirection(direction, id) {
+      const source = panes.find((x) => x.content.active === id)
+      if (source && !zoom) focusDirection(document, w, source, direction)
+    },
+    terminals: all
+      .filter((x) => x.t.kind.type === 'terminal' && signals[x.t.id]?.sessionId && x.w === w)
+      .map(({ t }) => ({
+        terminalSurface: t.id,
+        sessionId: signals[t.id].sessionId,
+        parentId: signals[t.id].parentId,
+        provider: signals[t.id].name,
+      })),
+    resume: (s) => {
+      if (s.terminalSurface) {
+        const live = ui.terminals.find((t) => t.terminalSurface === s.terminalSurface)
+        if (live?.provider === s.provider && live.sessionId === s.sessionId) jump(s.terminalSurface)
+        return
+      }
+      const existing =
+        s.sessionId &&
+        workspaceTabs(views.flatMap((v) => [...v.spaces, ...v.background])).find(
+          (t) => t.kind.agent === s.provider && thread(t.id)?.sessionId === s.sessionId,
+        )
+      if (existing) return jump(existing.id)
+      expectChat(s)
+      send({ op: 'surface', kind: 'chat', pane: p.id, value: s.provider, cwd: s.cwd })
+    },
+    freshChat: (id) => setSignals((old) => presence(old, { presence: id })),
+    panels,
+    toggle,
+    show,
+    ask,
+    renameFile(value, save) {
+      setPopup({
+        kind: 'edit',
+        title: 'Rename',
+        action: 'Rename',
+        fieldLabel: 'Name',
+        previousFocus: document.activeElement,
+        value,
+        save,
+      })
+    },
+    confirm,
+    options,
+    launch,
+    newAgent,
+    suspended,
+    covered: suspended || !!popup || overview,
+    dialogOpen: !!popup && !suspended && !overview,
+    focusAgent: (id) => {
+      setPopup(null)
+      jump(id)
+    },
+    positions: layout.positions,
+    newWindow: () => openWindow(),
+    toast: setToast,
+    copied,
+    teamTasks,
+    recipients: all.filter(
+      (x) => x.t.kind.type === 'chat' || (w?.team && x.w === w && teamTasks.agents[x.t.id]),
+    ),
+    chats: all.filter((x) => x.t.kind.type === 'chat'),
+    agents: all
+      .filter(({ t }) => !managed.some((row) => row.local === t.id))
+      .filter(
+        ({ t, w, p }) =>
+          signals[t.id] ||
+          (w.background &&
+            (['terminal', 'chat'].includes(t.kind.type) ||
+              (w.focus === p.id && p.content.active === t.id))),
+      )
+      .map((x) => ({
+        ...x,
+        agent: signals[x.t.id] || {
+          name: x.t.kind.agent || x.t.title,
+          status: 'idle',
+          since: Date.now(),
+        },
+      })),
+    bar,
+    toggleBar: () => {
+      localStorage.setItem('agentBar', String(!bar))
+      setBar(!bar)
+      window.flowmux.service({ op: 'options', options: { agent_bar_mode: !bar } })
+    },
+    w,
+    p,
+    spaces,
+    popup,
+    review,
+    zoom,
+    tools,
+    menu,
+    closeWorkspace,
+    closePane,
+    closeTab,
+    select,
+    renameTab,
+    paneMenu,
+    terminalMenu,
+    tabMenu,
+    workspaceMenu,
+    toggleReview,
+    newWorkspace,
+    search,
+    find,
+    findHere,
+    closeFind: () => setFind(null),
+    notifications,
+    notices: unread,
+    creationItems,
+    jump,
+    quit: confirmWindow,
+    leaveReview: () => setReview(null),
+    overview: toggleOverview,
+  }
+  return (
+    <>
+      <Keyboard
+        ui={ui}
+        palette={palette}
+        tab={tab}
+        overview={overview}
+        reset={() => setOverview(false)}
+        rename={() => renameWorkspace(w)}
+      />
+      <Sidebar ui={ui} />
+      <main>
+        <header>{overview ? 'Workspace overview mode' : windowTitle}</header>
+        {w?.ssh && (
+          <SshBar
+            layout={layout}
+            w={w}
+            panes={panes}
+            jump={jump}
+            open={() =>
+              setPopup({
+                kind: 'ssh-ports',
+                title: 'SSH Ports — local browser preview',
+                workspace: w.id,
+              })
+            }
+          />
+        )}
+        {w && <SessionFlow ref={flow} key={w.id} ui={ui} tab={tab} />}
+        <div className="work-area">
+          <div className="stage">
+            {w ? (
+              <Tree node={panes.find((node) => node.id === zoom) ?? w.root} ui={ui} />
+            ) : (
+              <div
+                className="empty-workspaces"
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('application/x-flowmux-tab')) {
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
+                  }
+                }}
+                onDrop={(e) => {
+                  const id = e.dataTransfer.getData('application/x-flowmux-tab')
+                  if (!id) return
+                  e.preventDefault()
+                  acceptDrop(id)
+                  returnToMain(id, views)
+                }}
+              >
+                <Icon name="term" />
+                <h2>Flowmux</h2>
+                <span>No workspaces yet</span>
+              </div>
+            )}
+          </div>
+          {tab &&
+            ['Worktrees', 'Agent sessions', 'File browser'].map(
+              (name) => panels.includes(name) && <Panel key={name} name={name} tab={tab} ui={ui} />,
+            )}
+        </div>
+        {bar && ui.agents.length + managed.length > 0 && <Agents ui={ui} bar />}
+        {options.usage_bar_enabled !== false &&
+          (hasPins(options) || ui.agents.some((x) => thread(x.t.id)?.tokens)) && (
+            <div className="usage-strip">
+              {hasPins(options) && <PinnedLimits options={options} />}
+              {ui.agents.some((x) => thread(x.t.id)?.tokens) && <People ui={ui} usage />}
+            </div>
+          )}
+      </main>
+      {overview && (
+        <Overview
+          document={document}
+          windowKey={key}
+          spaces={spaces}
+          current={layout.current}
+          select={select}
+          close={closeWorkspace}
+          exit={() => setOverview(false)}
+        />
+      )}
+      {popup?.kind === 'usage' && <UsagePopover options={options} close={() => setPopup(null)} />}
+      {popup && popup.kind !== 'usage' && (
+        <Popup
+          key={page?.id ?? popup.kind}
+          model={popup.closeTabs ? closeDialog(popup) : popup}
+          close={() => setPopup(null)}
+          onCancel={() => {
+            if (pagePopup) return pagePopup.cancel()
+            menuFocus.current = popup.previousFocus
+            setPopup(null)
+          }}
+        >
+          {popup.kind === 'handoff' ? (
+            <Destination ui={ui} model={popup} close={() => setPopup(null)} />
+          ) : popup.kind === 'ssh-ports' ? (
+            <SshPorts workspace={popup.workspace} close={() => setPopup(null)} />
+          ) : popup.kind === 'office' ? (
+            <Office ui={ui} close={() => setPopup(null)} />
+          ) : popup.kind === 'agent' ? (
+            <AgentPicker
+              mode={popup.mode}
+              open={popup.open}
+              openChat={popup.openChat}
+              cwd={popup.cwd}
+              workspace={popup.workspace}
+              retitle={
+                popup.chatTitle && (() => setPopup((o) => o && { ...o, title: o.chatTitle }))
+              }
+              toast={ui.toast}
+              fail={(title, body) =>
+                setPopup({ kind: 'alert', title, body, alert: true, accept: () => {} })
+              }
+              close={() => setPopup(null)}
+            />
+          ) : popup.kind === 'feature' ? (
+            popup.title === 'Options' ? (
+              <Options options={options} release={release} close={() => setPopup(null)} />
+            ) : (
+              <People ui={ui} />
+            )
+          ) : popup.kind === 'output' ? (
+            <OutputSearch sources={popup.sources} jump={jump} close={() => setPopup(null)} />
+          ) : popup.kind === 'downloads' ? (
+            <Downloads {...popup.browser} />
+          ) : popup.kind === 'bookmarks' ? (
+            <Bookmarks {...popup.browser} close={() => setPopup(null)} />
+          ) : popup.kind === 'welcome' ? (
+            <Welcome labels={labels} close={() => setPopup(null)} />
+          ) : popup.kind === 'notifications' ? (
+            <Inbox items={notices} spaces={spaces} update={setNotices} open={openNotice} />
+          ) : null}
+        </Popup>
+      )}
+      {(error || toast) && (
+        <div role="alert" className={!error && toast?.clipboard ? 'clipboard-toast' : undefined}>
+          {error || toast.message}
+        </div>
+      )}
+    </>
+  )
+}
+// GTK workspace_overview.rs: one card per workspace, arrow keys between
+// cards, Enter opens, Escape returns focus to where it was.
+function BrowserPreview({ tab, windowKey }) {
+  const ref = React.useRef(null)
+  const [src, setSrc] = useState()
+  useEffect(() => {
+    const target = ref.current
+    let active = true
+    const observer = new target.ownerDocument.defaultView.IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return
+      observer.disconnect()
+      window.flowmux.service({ op: 'browser', id: tab.id, window: windowKey, action: 'thumbnail' })
+        .then((image) => {
+          if (!active || !image?.length) return
+          setSrc(image)
+        }).catch(() => {})
+    })
+    observer.observe(target)
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+  }, [tab.id, windowKey])
+  return <div className="mini-browser" ref={ref}>{src ? <img src={src} alt="" /> : browserUrl(tab)}</div>
+}
+function Miniature({ node, windowKey }) {
+  if (node.kind === 'leaf') {
+    const t = activeTab(node)
+    const chat = t.kind.type === 'chat' && thread(t.id)
+    return (
+      <div className="mini-pane" data-kind={t.kind.type}>
+        <span>{t.title}</span>
+        {t.kind.type === 'terminal' && <TerminalPreview key={t.id} id={t.id} />}
+        {chat && (
+          <div className="mini-chat">
+            {chat.messages.slice(-6).map((m, i) => (
+              <div key={i} className={m.own ? 'question' : ''}>{m.body?.slice(-350)}</div>
+            ))}
+            {chat.partial && <div>{chat.partial.slice(-350)}</div>}
+          </div>
+        )}
+        {t.kind.type === 'browser' && <BrowserPreview key={t.id} tab={t} windowKey={windowKey} />}
+        {t.kind.type === 'editor' && <pre>{editorPreview(t.id)}</pre>}
+      </div>
+    )
+  }
+  const share = (r) => ({ flex: r + ' 1 0' })
+  return (
+    <div className={'mini-split ' + (node.direction === 'vertical' ? 'row' : 'column')}>
+      <div style={share(node.ratio)}>
+        <Miniature node={node.first} windowKey={windowKey} />
+      </div>
+      <div style={share(1 - node.ratio)}>
+        <Miniature node={node.second} windowKey={windowKey} />
+      </div>
+    </div>
+  )
+}
+// A detached window renders the overview into its own document.
+function Overview({ document, windowKey, spaces, current, select, close, exit }) {
+  const grid = React.useRef(null)
+  const before = React.useRef(document.activeElement)
+  useLayoutEffect(() => {
+    const cards = [...(grid.current?.querySelectorAll('.card > button:first-child') ?? [])]
+    ;(cards[spaces.findIndex((x) => x.id === current)] ?? cards[0])?.focus()
+    const previous = before.current
+    return () => {
+      if (previous?.isConnected && previous !== document.body) previous.focus({ preventScroll: true })
+    }
+  }, [])
+  useEffect(() => {
+    if (!spaces.length) exit()
+  }, [spaces.length])
+  const move = (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+    const columns = document.defaultView
+      .getComputedStyle(grid.current)
+      .gridTemplateColumns.split(' ').length
+    const delta = step ?? { ArrowUp: -columns, ArrowDown: columns }[e.key]
+    if (!delta) return
+    const cards = [...grid.current.querySelectorAll('.card > button:first-child')]
+    const i = cards.indexOf(document.activeElement)
+    const next = cards[Math.max(0, Math.min(cards.length - 1, (i < 0 ? 0 : i) + delta))]
+    e.preventDefault()
+    next?.focus()
+  }
+  return (
+    <div className="overview" role="dialog" aria-label="Workspace overview">
+      <h2>
+        {spaces.length} Workspace{spaces.length === 1 ? '' : 's'}
+      </h2>
+      <Tool name="x" label="Close" run={exit} />
+      {spaces.length ? (
+        <div ref={grid} onKeyDown={move}>
+          {spaces.map((x) => (
+            <div key={x.id} className={'card' + (x.id === current ? ' active' : '')}>
+              <button onClick={() => select(x)} title={x.name}>
+                <div className="mini" aria-hidden="true">
+                  <Miniature node={x.root} windowKey={windowKey} />
+                </div>
+                <span>{x.name.length > 36 ? x.name.slice(0, 17) + '…' + x.name.slice(-18) : x.name}</span>
+              </button>
+              <Tool name="x" label={'Close ' + x.name} run={() => close(x)} />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p>No workspaces</p>
+      )}
+    </div>
+  )
+}
+function Keyboard({ ui, tab, palette, overview, reset, rename }) {
+  useLayoutEffect(() => {
+    const { p, w, spaces, document } = ui
+    function key(e) {
+      if (ui.popup?.kind === 'usage' && shortcut(e, ui.options) === 'toggle-usage-popover') {
+        e.preventDefault()
+        ui.show('AI usage')
+        return
+      }
+      if (ui.popup || composing(e)) return
+      if (
+        e.target.closest?.('.file-row') &&
+        e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        (['c', 'x', 'v'].includes(e.key.toLowerCase()) ||
+          (e.shiftKey && e.key.toLowerCase() === 'k'))
+      )
+        return
+      const id = shortcut(e, ui.options)
+      // Shortcuts keep working in the overview, as in GTK; most leave it first.
+      if (overview) {
+        if (e.key === 'Escape' || id === 'toggle-workspace-overview') {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          reset()
+          return
+        }
+        if (!id) return
+        reset()
+      }
+      if (!id) return
+      if (id === 'toggle-workspace-overview') {
+        e.preventDefault()
+        ui.overview()
+        return
+      }
+      if (!p) {
+        if (id === 'new-workspace' || id === 'new-window') {
+          e.preventDefault()
+          ;(id === 'new-window' ? ui.newWindow : ui.newWorkspace)()
+        }
+        return
+      }
+      const tabs = p.content.surfaces
+      const tools = ui.tools(p)
+      const actions = {
+        'new-window': ui.newWindow,
+        'new-workspace': ui.newWorkspace,
+        'new-surface': tools[3][2],
+        'new-browser-surface': tools[5][2],
+        'new-chat-surface': tools[4][2],
+        'split-right': tools[1][2],
+        'split-down': tools[2][2],
+        'toggle-pane-zoom': tools[0][2],
+        'toggle-workspace-overview': ui.overview,
+        'command-palette': palette,
+        'terminal-search': ui.findHere,
+        'open-diff-review': () => ui.toggleReview(p),
+        'open-tig': () => send({ op: 'launch', pane: p.id, cwd: tab.kind.cwd, program: 'tig' }),
+        'rename-active-workspace': rename,
+        'search-all-terminals': ui.search,
+        'copy-pane-path': () => copyLocation(tab, w),
+        'quit-app': ui.quit,
+        'close-surface': () => ui.closeTab(p, tab),
+        'toggle-worktree-panel': () => ui.toggle('Worktrees'),
+        'toggle-file-browser': () => ui.toggle('File browser'),
+        'toggle-session-panel': () => ui.toggle('Agent sessions'),
+        'toggle-session-flow': () => ui.toggle('Session Flow'),
+        'toggle-agent-office': () => ui.show('AgentOffice'),
+        'toggle-usage-popover': () => ui.show('AI usage'),
+      }
+      let run = actions[id]
+      if (id === 'next-workspace' || id === 'prev-workspace')
+        run = () =>
+          ui.select(
+            spaces[
+              (spaces.indexOf(w) + (id === 'prev-workspace' ? -1 : 1) + spaces.length) %
+                spaces.length
+            ],
+          )
+      if (id === 'next-surface' || id === 'prev-surface')
+        run = () =>
+          activate(
+            tabs[(tabs.indexOf(tab) + (id === 'prev-surface' ? -1 : 1) + tabs.length) % tabs.length]
+              .id,
+          )
+      if (id.startsWith('workspace-')) {
+        const target = spaces[Number(id.slice(10)) - 1]
+        if (target) run = () => ui.select(target)
+      }
+      if (id.startsWith('focus-') && !ui.zoom)
+        run = () => focusDirection(document, w, p, id.slice(6))
+      if (run) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        run()
+      }
+    }
+    document.addEventListener('keydown', key, true)
+    return () => document.removeEventListener('keydown', key, true)
+  })
+  return null
+}
+// xterm measures a cell once at open. Make sure this uses the bundled font.
+Promise.allSettled([
+  document.fonts.load('14px "JetBrains Mono Variable"', 'W'),
+  document.fonts.load('13px "Inter Variable"', 'Flowmux'),
+]).then(() => createRoot(document.getElementById('root')).render(<Desktop />))

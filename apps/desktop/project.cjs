@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const { execFile } = require('node:child_process')
+const { promisify } = require('node:util')
+const limit = 4 * 1024 * 1024
+const imageTypes = {
+  '.png': 'png',
+  '.jpg': 'jpeg',
+  '.jpeg': 'jpeg',
+  '.gif': 'gif',
+  '.webp': 'webp',
+  '.bmp': 'bmp',
+  // An SVG in <img> runs no scripts and loads nothing external.
+  '.svg': 'svg+xml',
+}
+// GTK's image viewer reads at most 16 MiB of Lottie JSON.
+const lottieLimit = 16 * 1024 * 1024
+// The JSON animation of a .lottie archive: the first under animations/, else
+// the last other JSON file, as GTK's image viewer selects it.
+async function dotLottie(zip) {
+  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]))
+  if (end < 0) throw Error('Not a .lottie archive')
+  let at = zip.readUInt32LE(end + 16),
+    selected
+  for (let i = zip.readUInt16LE(end + 10); i > 0; i--) {
+    if (zip.readUInt32LE(at) !== 0x02014b50) throw Error('Damaged .lottie archive')
+    const n = zip.readUInt16LE(at + 28)
+    const entry = {
+      method: zip.readUInt16LE(at + 10),
+      packed: zip.readUInt32LE(at + 20),
+      size: zip.readUInt32LE(at + 24),
+      offset: zip.readUInt32LE(at + 42),
+    }
+    const name = zip.toString('utf8', at + 46, at + 46 + n)
+    at += 46 + n + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32)
+    if (!name.endsWith('.json') || name.endsWith('manifest.json')) continue
+    selected = entry
+    if (name.startsWith('animations/')) break
+  }
+  if (!selected) throw Error('No Lottie JSON found in the .lottie archive')
+  const { method, packed, size, offset } = selected
+  if (size > lottieLimit) throw Error('Lottie JSON exceeds the 16 MiB limit')
+  if (offset + 30 > zip.length || zip.readUInt32LE(offset) !== 0x04034b50)
+    throw Error('Damaged .lottie archive')
+  const start = offset + 30 + zip.readUInt16LE(offset + 26) + zip.readUInt16LE(offset + 28)
+  if (start + packed > zip.length || zip.readUInt16LE(offset + 8) !== method)
+    throw Error('Damaged .lottie archive')
+  const data = zip.subarray(start, start + packed)
+  if (method !== 0 && method !== 8) throw Error('Unsupported .lottie compression')
+  const json =
+    method === 0
+      ? data
+      : await promisify(require('node:zlib').inflateRaw)(data, { maxOutputLength: lottieLimit })
+  if (json.length !== size) throw Error('Damaged .lottie archive')
+  return json
+}
+// GTK's image viewer test for a Lottie animation saved as .json.
+function isLottie(value) {
+  const positive = (key) => typeof value?.[key] === 'number' && value[key] > 0
+  return (
+    typeof value?.v === 'string' &&
+    Array.isArray(value.layers) &&
+    ['w', 'h', 'fr'].every(positive) &&
+    typeof value.ip === 'number' &&
+    typeof value.op === 'number' &&
+    value.op > value.ip
+  )
+}
+// Check the open file before allocating and cap the read even if it grows.
+async function previewBytes(name, maximum, message) {
+  const f = await fs.open(name, 'r')
+  try {
+    const s = await f.stat()
+    if (!s.isFile() || s.size > maximum) throw Error(message)
+    const bytes = Buffer.allocUnsafe(s.size)
+    for (let offset = 0; offset < bytes.length; ) {
+      const { bytesRead } = await f.read(bytes, offset, bytes.length - offset)
+      if (!bytesRead) throw Error('File changed while loading the preview')
+      offset += bytesRead
+    }
+    return bytes
+  } finally {
+    await f.close()
+  }
+}
+async function imageData(name) {
+  const ext = path.extname(name).toLowerCase()
+  if (ext === '.json') {
+    const bytes = await previewBytes(name, lottieLimit, 'Not a Lottie animation')
+    let value
+    try {
+      value = JSON.parse(bytes.toString('utf8'))
+    } catch {}
+    if (!isLottie(value)) throw Error('Not a Lottie animation')
+    return 'data:application/json;base64,' + bytes.toString('base64')
+  }
+  if (ext === '.lottie') {
+    const zip = await previewBytes(name, lottieLimit, 'Open a .lottie archive up to 16 MiB.')
+    return 'data:application/json;base64,' + (await dotLottie(zip)).toString('base64')
+  }
+  const type = imageTypes[ext]
+  if (!type) throw Error('Not an image')
+  const bytes = await previewBytes(name, limit, 'Open a regular image up to 4 MiB.')
+  return 'data:image/' + type + ';base64,' + bytes.toString('base64')
+}
+async function git(cwd, ...args) {
+  const { stdout } = await promisify(execFile)(
+    'git',
+    ['--no-pager', '-c', 'core.quotepath=false', ...args],
+    { cwd, maxBuffer: limit, timeout: 20000, windowsHide: true },
+  )
+  return stdout
+}
+// Read untracked paths without staging them, running Git filters, or following
+// symlinks. Keep large repositories from producing unbounded renderer messages.
+async function workingDiff(cwd, opts) {
+  const base = (await git(cwd, 'rev-parse', '--show-toplevel')).trimEnd()
+  const head = await git(base, 'rev-parse', '--verify', '--quiet', 'HEAD').catch((e) => {
+    if (e.code === 1) return ''
+    throw e
+  })
+  const tracked = await git(base, 'diff', ...opts, ...(head ? ['HEAD'] : []), '--')
+  const staged = head ? '' : await git(base, 'diff', '--cached', ...opts, '--')
+  const parts = [tracked, staged]
+  let bytes = Buffer.byteLength(tracked) + Buffer.byteLength(staged)
+  if (bytes > limit) throw Error('Diff exceeds 4 MiB')
+  const files = (await git(base, 'ls-files', '-z', '--others', '--exclude-standard'))
+    .split('\0')
+    .filter(Boolean)
+  if (files.length > 500)
+    throw Error('More than 500 untracked files. Narrow the review or update .gitignore.')
+  for (const name of files) {
+    const file = path.join(base, name)
+    const safe = name.replace(/[\r\n\t]/g, (c) => JSON.stringify(c).slice(1, -1))
+    const header = 'diff --git a/' + safe + ' b/' + safe + '\n'
+    let body
+    try {
+      const stat = await fs.lstat(file)
+      if (!stat.isFile()) body = 'Untracked link or directory\n'
+      else if (stat.size > Math.min(512 * 1024, limit - bytes))
+        body = 'Untracked file too large for inline preview\n'
+      else {
+        const data = await fs.readFile(file)
+        if (data.includes(0)) body = 'Binary file\n'
+        else {
+          const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
+          const lines = text.split('\n')
+          if (!lines.at(-1)) lines.pop()
+          body = 'new file mode ' + (stat.mode & 0o111 ? '100755' : '100644') + '\n'
+          if (lines.length)
+            body +=
+              '--- /dev/null\n+++ b/' +
+              safe +
+              '\n@@ -0,0 +1,' +
+              lines.length +
+              ' @@\n+' +
+              lines.join('\n+') +
+              '\n' +
+              (text.endsWith('\n') ? '' : '\\\\ No newline at end of file\n')
+        }
+      }
+    } catch (e) {
+      if (e.code === 'ENOENT') continue
+      body = 'Cannot preview this file\n'
+    }
+    bytes += Buffer.byteLength(header + body)
+    if (bytes > limit) throw Error('Diff exceeds 4 MiB')
+    parts.push(header + body)
+  }
+  return parts.join('')
+}
+async function worktrees(cwd) {
+  const text = await git(cwd, 'worktree', 'list', '--porcelain', '-z')
+  return text
+    .split('\0\0')
+    .filter(Boolean)
+    .map((block, i) => {
+      const fields = block.split('\0'),
+        branch = fields.find((x) => x.startsWith('branch '))
+      return {
+        path: fields[0].slice(9),
+        branch: branch?.replace('branch refs/heads/', '') || 'Detached HEAD',
+        locked: i === 0 || fields.some((x) => x.startsWith('locked')),
+      }
+    })
+}
+function worktreeInUse(tree, spaces) {
+  const inside = (dir) => {
+    if (!dir) return false
+    const rel = path.relative(tree, dir)
+    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)
+  }
+  const used = (node) =>
+    node.kind === 'leaf'
+      ? node.content.surfaces.some(({ kind }) => inside(kind.cwd) || inside(kind.workspace_root))
+      : used(node.first) || used(node.second)
+  return spaces.some((w) => inside(w.cwd) || used(w.root))
+}
+async function project(cwd, q, spaces) {
+  if (q.op === 'cancelFiles' || q.op === 'fileProgress')
+    return require('./file-operations.cjs').fileControl(q)
+  if (!cwd) throw Error('Select a local workspace')
+  if (q.op === 'fileOperation') return require('./file-operations.cjs').fileOperation(cwd, q)
+  const root = await fs.realpath(cwd)
+  const checked = async (file) => {
+    const target = await fs.realpath(file || root)
+    const relative = path.relative(root, target)
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+      throw Error('Outside workspace')
+    return target
+  }
+  switch (q.op) {
+    case 'mentions':
+      return require('./mentions.cjs').mentions(root, q.query, git)
+    case 'reveal': {
+      const file = await checked(q.path)
+      return require('electron').shell.showItemInFolder(file)
+    }
+    case 'openExternally': {
+      const file = await checked(q.path)
+      const failure = await require('electron').shell.openPath(file)
+      if (failure) throw Error(failure)
+      return
+    }
+    case 'files': {
+      const folder = await checked(q.path)
+      // GTK groups folders first, then compares lowercase UTF-8 names.
+      // The system locale can otherwise change Shift-selection ranges.
+      return (await fs.readdir(folder, { withFileTypes: true }))
+        .filter((e) => e.isDirectory() || e.isFile())
+        .map((e) => ({
+          name: e.name,
+          folder: e.isDirectory(),
+          key: Buffer.from(e.name.toLowerCase()),
+        }))
+        .sort((a, b) => Number(b.folder) - Number(a.folder) || a.key.compare(b.key))
+        .map(({ name, folder: isDir }) => ({ name, folder: isDir, path: path.join(folder, name) }))
+    }
+    case 'create':
+    case 'rename':
+    case 'trash': {
+      const file = await checked(q.path)
+      if (q.op !== 'create' && file === root) throw Error('Cannot modify the workspace root')
+      if (q.op === 'trash') return require('electron').shell.trashItem(file)
+      if (!q.name || /[\\/:*?"<>|\x00-\x1f]/.test(q.name) || /^\.+$/.test(q.name))
+        throw Error('Invalid file name')
+      const dest = path.join(q.op === 'create' ? file : path.dirname(file), q.name)
+      if (q.op === 'create')
+        return q.folder ? fs.mkdir(dest) : fs.writeFile(dest, '', { flag: 'wx' })
+      if (
+        await fs.lstat(dest).then(
+          () => true,
+          (e) => {
+            if (e.code !== 'ENOENT') throw e
+            return false
+          },
+        )
+      )
+        throw Error('Already exists')
+      return fs.rename(file, dest)
+    }
+    case 'worktrees':
+      return worktrees(root)
+    case 'addTree': {
+      const base = (await git(root, 'rev-parse', '--show-toplevel')).trim()
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(q.branch))
+        throw Error('Use a simple branch name')
+      const dir = base + '-' + q.branch
+      await git(root, 'worktree', 'add', '-b', q.branch, '--', dir, 'HEAD')
+      return dir
+    }
+    case 'checkTree':
+    case 'removeTree': {
+      const found = (await worktrees(root)).find((x) => x.path === q.path && !x.locked)
+      if (!found || path.resolve(found.path) === root)
+        throw Error('Cannot remove active or locked worktree')
+      // Recheck the live layout after confirmation, including forced removal.
+      if (worktreeInUse(found.path, spaces()))
+        throw Error(
+          'Cannot remove worktree. Close tabs and workspaces using this worktree before removal.',
+        )
+      if (q.op === 'checkTree') return
+      // Force only after the user confirmed GTK's "Force remove dirty worktree?".
+      return git(
+        root,
+        'worktree',
+        'remove',
+        ...(q.force === true ? ['--force'] : []),
+        '--',
+        found.path,
+      )
+    }
+    case 'status': {
+      const status = await git(root, 'status', '--short', '--branch')
+      // Match only fetched PR head refs. Opening the panel must never contact a remote.
+      const refs = await git(
+        root,
+        'for-each-ref',
+        '--points-at=HEAD',
+        '--format=%(refname)',
+        'refs/pull',
+        'refs/remotes',
+      ).catch(() => '')
+      const pulls = new Set()
+      for (const ref of refs.split('\n')) {
+        const match = /^refs\/(?:remotes\/[^/]+\/)?pull\/(\d+)\/head$/.exec(ref)
+        if (match) pulls.add('PR #' + match[1])
+      }
+      return pulls.size ? [...pulls].join(' · ') + '\n' + status : status
+    }
+    case 'history':
+      return (await git(root, 'log', '-30', '--format=%H%x09%s')).trim().split('\n')
+    case 'review': {
+      const opts = ['--no-ext-diff', '--no-textconv', '--no-color']
+      // Compare a commit with its first parent, as GTK does, so a merge shows its changes.
+      // `-m --first-parent` predates Git 2.31's --diff-merges; pin what -m means there.
+      if (q.commit && /^[0-9a-f]{40,64}$/.test(q.commit))
+        return git(
+          root,
+          '-c',
+          'log.diffMerges=separate',
+          'show',
+          '--format=',
+          '-m',
+          '--first-parent',
+          ...opts,
+          q.commit,
+          '--',
+        )
+      return workingDiff(root, opts)
+    }
+    default:
+      throw Error('Unsupported project operation')
+  }
+}
+module.exports = { project, imageData, git }

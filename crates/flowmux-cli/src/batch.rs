@@ -5,47 +5,12 @@
 
 use super::*;
 
-/// Steps that only observe the page; they need no settle check afterwards.
-const QUERIES: &[&str] = &[
-    "snapshot",
-    "find",
-    "read",
-    "links",
-    "grep",
-    "query",
-    "options",
-    "text",
-    "value",
-    "attr",
-    "url",
-    "title",
-    "is-visible",
-    "is-enabled",
-    "is-checked",
-    "count",
-    "wait",
-    "screenshot",
-    "diagnose",
-];
-/// Input steps run with a receipt, which reports document changes, dialogs,
-/// popups and errors without failing the request.
-const RECEIPT_ACTIONS: &[&str] = &[
-    "click", "dblclick", "hover", "focus", "blur", "fill", "select", "check", "uncheck", "type",
-    "press", "scroll", "pointer", "drag", "form",
-];
-const LOADS: &[&str] = &["navigate", "back", "forward", "reload"];
-const REJECTED: &[&str] = &["run", "record", "open", "control", "task"];
-const MAX_STEPS: usize = 20;
-
-pub(crate) struct Step {
-    argv: Vec<String>,
-    verb: String,
-    request: Request,
-    compact: bool,
-}
+#[path = "batch_steps.rs"]
+mod steps;
+use steps::{Step, RECEIPT_ACTIONS, REJECTED};
 
 #[cfg(test)]
-impl Step {
+impl Step<Request> {
     pub(crate) fn request(self) -> Request {
         self.request
     }
@@ -57,7 +22,7 @@ pub(crate) fn parse_step(
     surface: Option<SurfaceId>,
     task: Option<uuid::Uuid>,
     pane: PaneId,
-) -> anyhow::Result<Step> {
+) -> anyhow::Result<Step<Request>> {
     let verb = step.first().context("a run step cannot be empty")?;
     anyhow::ensure!(
         !REJECTED.contains(&verb.as_str()),
@@ -172,118 +137,17 @@ pub(crate) async fn run(
     pane: PaneId,
     steps: &str,
 ) -> anyhow::Result<serde_json::Value> {
-    let steps: Vec<Vec<String>> = serde_json::from_str(steps).context(
-        "steps must be a JSON array of argument arrays without the pane, e.g. [[\"fill\",\"REF\",\"text\"],[\"press\",\"Enter\"]]",
-    )?;
-    anyhow::ensure!(
-        (1..=MAX_STEPS).contains(&steps.len()),
-        "run accepts 1 to {MAX_STEPS} steps"
-    );
-    // Parse every step first so a typo cannot leave a half-run batch.
-    let steps = steps
-        .iter()
-        .map(|step| parse_step(step, surface, task, pane))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let total = steps.len();
-    let (mut generation, _) = observe(client, pane, surface, task).await?;
-    let mut rows = Vec::new();
-    let mut stopped = serde_json::Value::Null;
-    for (index, step) in steps.into_iter().enumerate() {
-        if !stopped.is_null() {
-            rows.push(serde_json::json!({"step": step.argv, "status": "not_run"}));
-            continue;
-        }
-        let verb = step.verb.as_str();
-        // Earlier steps already ran, so a lost connection is reported as a row
-        // instead of discarding their results. This step may or may not have run.
-        let mut response = match client.call(step.request).await {
-            Ok(response) => response,
-            Err(error) => {
-                rows.push(serde_json::json!({"step": step.argv, "status": "unknown",
-                    "error": format!("no response: {error:#}")}));
-                stopped = serde_json::json!({"index": index, "reason": "no_response"});
-                continue;
+    steps::run(
+        steps,
+        |step| parse_step(step, surface, task, pane),
+        || observe(client, pane, surface, task),
+        |request| client.call(request),
+        |response, compact| {
+            if compact {
+                output::compact_browser_snapshot(response)?;
             }
-        };
-        if step.compact {
-            output::compact_browser_snapshot(&mut response)?;
-        }
-        let (row, reason) = match result_value(&response) {
-            Err(error) => (
-                serde_json::json!({"status": "failed", "error": error}),
-                Some("error"),
-            ),
-            Ok(receipt) if RECEIPT_ACTIONS.contains(&verb) => {
-                let reason = if !receipt["error"].is_null() {
-                    Some("error")
-                } else if receipt["status"] == "dialog_pending" {
-                    Some("dialog_pending")
-                } else if receipt["status"] == "control_changed" {
-                    Some("control_changed")
-                } else if receipt["status"] == "popup_created" {
-                    Some("popup_created")
-                } else if receipt["document_after"] != generation {
-                    Some("document_changed")
-                } else {
-                    None
-                };
-                generation = receipt["document_after"].clone();
-                let status = if receipt["error"].is_null() {
-                    "ok"
-                } else {
-                    "failed"
-                };
-                let mut row = serde_json::json!({"status": status,
-                    "receipt": receipt["status"], "value": receipt["value"]});
-                if !receipt["error"].is_null() {
-                    row["error"] = receipt["error"].clone();
-                }
-                (row, reason)
-            }
-            Ok(load) if LOADS.contains(&verb) => {
-                // Without --wait the new document has not loaded yet.
-                let reason = if load.get("loaded").is_none() {
-                    Some("navigation_started")
-                } else if load["loaded"] != true {
-                    Some("not_loaded")
-                } else {
-                    generation = load["document_generation"].clone();
-                    None
-                };
-                (serde_json::json!({"status": "ok", "result": load}), reason)
-            }
-            Ok(serde_json::Value::Bool(false)) if verb == "wait" => (
-                serde_json::json!({"status": "not_met", "result": false}),
-                Some("condition_not_met"),
-            ),
-            Ok(result) => (serde_json::json!({"status": "ok", "result": result}), None),
-        };
-        let mut reason = reason.map(str::to_string);
-        // Page effects such as navigation can follow an input slightly later.
-        if reason.is_none() && !QUERIES.contains(&verb) && index + 1 < total {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            match observe(client, pane, surface, task).await {
-                Ok((_, true)) => reason = Some("dialog_pending".into()),
-                Ok((now, false)) => {
-                    if now != generation {
-                        reason = Some("document_changed".into());
-                    }
-                    generation = now;
-                }
-                // The step itself succeeded; the tab is gone or unreachable now.
-                Err(_) => reason = Some("tab_unavailable".into()),
-            }
-        }
-        let mut row = row;
-        row["step"] = serde_json::json!(step.argv);
-        rows.push(row);
-        if let Some(reason) = reason {
-            stopped = serde_json::json!({"index": index, "reason": reason});
-        }
-    }
-    let completed = rows.iter().filter(|row| row["status"] == "ok").count();
-    Ok(
-        serde_json::json!({"steps": rows, "completed": completed, "stopped": stopped,
-        "automatic_retry": false}),
+            Ok(result_value(response))
+        },
     )
+    .await
 }

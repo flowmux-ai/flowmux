@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Permit Chromium's namespace sandbox for the app that ./install.sh places in a
+# user's data directory, without changing the host-wide userns policy.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile flowmux-desktop-user /home/*/.local/share/flowmux/app/flowmux-desktop flags=(unconfined) {
+    userns,
+}

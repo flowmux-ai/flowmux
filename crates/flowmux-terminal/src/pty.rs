@@ -559,6 +559,7 @@ fn reap_process_group(pid: libc::pid_t, grace: Duration, external_child_watch: b
     // External watchers consume the status even after the pane is destroyed.
     // In that case only monitor/terminate the group here; never call waitpid.
     let mut child_reaped = external_child_watch;
+    let mut retry_hangup = false;
     loop {
         if !child_reaped {
             let mut status = 0;
@@ -572,7 +573,17 @@ fn reap_process_group(pid: libc::pid_t, grace: Duration, external_child_watch: b
             }
         }
         if child_reaped && !process_group_exists(pid) {
-            return;
+            // forkpty may return to the parent before the child calls
+            // setsid. VTE still owns a live child in our process group,
+            // and the first group SIGHUP missed it. Poll without reaping
+            // or signalling the inherited group (or a bare PID).
+            if !external_child_watch || unsafe { libc::getpgid(pid) } < 0 {
+                return;
+            }
+            retry_hangup = true;
+        } else if retry_hangup {
+            signal_process_group(pid, libc::SIGHUP);
+            retry_hangup = false;
         }
         if Instant::now() >= deadline {
             break;
@@ -937,6 +948,36 @@ mod tests {
             row.contains("30") && row.contains("100"),
             "stty size output was {row:?}"
         );
+    }
+
+    #[test]
+    fn external_watcher_close_before_child_creates_process_group() {
+        // Reproduce forkpty's window between fork and login_tty/setsid.
+        // Only async-signal-safe calls are allowed in the forked child.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0);
+        if child == 0 {
+            unsafe {
+                libc::usleep(100_000);
+                if libc::setsid() < 0 {
+                    libc::_exit(1);
+                }
+                libc::sleep(10);
+                libc::_exit(2);
+            }
+        }
+        // The watcher owns the status even when close races with setsid.
+        reap_process_group(child, Duration::from_secs(1), true);
+        let mut status = 0;
+        let rc = unsafe { libc::waitpid(child, &mut status, libc::WNOHANG) };
+        if rc == 0 {
+            unsafe {
+                libc::kill(child, libc::SIGKILL);
+                libc::waitpid(child, &mut status, 0);
+            }
+        }
+        assert_eq!(rc, child, "reaper abandoned a starting child");
+        assert!(libc::WIFSIGNALED(status));
     }
 
     #[test]

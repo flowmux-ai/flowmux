@@ -22,8 +22,10 @@ use std::str::FromStr;
 use flowmux_cli::{agent, doctor, hook_install};
 mod agent_relay;
 mod agent_run;
+mod app;
 mod batch;
 mod chat;
+mod chat_output;
 mod cmd_hooks;
 mod cmd_ops;
 mod hooks;
@@ -33,6 +35,7 @@ mod program_status;
 mod pty_tee;
 mod recording;
 mod request;
+mod session_name;
 use cmd_hooks::*;
 use cmd_ops::*;
 use hooks::pane_from_env;
@@ -67,8 +70,8 @@ fn resolve_workspace(workspace: Option<WorkspaceId>) -> anyhow::Result<Workspace
 #[command(
     name = "flowmux",
     version,
-    about = "Linux/GTK4 terminal for AI coding agents",
-    after_help = "Launch the GUI welcome tour with: flowmux --first-screen"
+    about = "Terminal workspaces for AI coding agents",
+    after_help = "Open the app with `flowmux`, or its welcome tour with: flowmux --first-screen"
 )]
 struct Cli {
     /// Override the daemon socket path. Defaults to `FLOWMUX_SOCKET_PATH`
@@ -949,6 +952,17 @@ enum MediaAction {
 enum AgentOp {
     /// Start an agent in the background Host and open its live view.
     Run(agent_run::AgentRunArgs),
+    /// List live Host PTYs or attach one to this terminal without restarting it.
+    Handoff {
+        /// Host instance ID. Omit to list both agents and ordinary hosted shells.
+        instance: Option<flowmux_core::AgentInstanceId>,
+        /// Explicitly transfer input from an existing view after the first frame.
+        #[arg(long, requires = "instance")]
+        r#move: bool,
+        /// Use this existing Agent Host only. Never starts or stops a daemon.
+        #[arg(long)]
+        host_socket: Option<PathBuf>,
+    },
     /// List Host executions, including agents without an open tab.
     Ls,
     /// Send Ctrl+C to an existing execution; the provider may interrupt work or exit.
@@ -1320,6 +1334,12 @@ fn main() -> anyhow::Result<()> {
         panic!("FLOWMUX_DEBUG_PANIC requested");
     }
 
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some((argv0, args)) = argv.split_first() {
+        if app::requested(std::path::Path::new(argv0), args) {
+            app::launch(args)?;
+        }
+    }
     let cli = Cli::parse();
     // PTY helpers use their IPC worker's runtime; do not retain a second one.
     if let Cmd::PtyTee {
@@ -1398,7 +1418,22 @@ async fn run_cli(mut cli: Cli) -> anyhow::Result<()> {
         Cmd::Agent {
             op: AgentOp::Run(args),
         } => return agent_run::run(args, cli.socket.clone(), cli.json).await,
-        Cmd::Agent { op: AgentOp::Ls } => return agent_run::list(cli.json).await,
+        Cmd::Agent { op: AgentOp::Ls } => return agent_run::list(cli.json, None).await,
+        Cmd::Agent {
+            op:
+                AgentOp::Handoff {
+                    instance,
+                    r#move,
+                    host_socket,
+                },
+        } => {
+            let socket = host_socket.clone().unwrap_or_else(paths::agent_host_socket);
+            return if let Some(instance) = instance {
+                agent_run::handoff(&socket, *instance, *r#move).await
+            } else {
+                agent_run::list(cli.json, Some(&socket)).await
+            };
+        }
         Cmd::Agent {
             op: AgentOp::Interrupt { instance },
         } => {

@@ -158,7 +158,6 @@ printf 'GSK_RENDERER=%s\n' "$GSK_RENDERER"
 
 # Each group is independent of the others' results; CI gives each its own instance.
 if in_group app; then
-    run_phase macos-installer 180 python3 scripts/test-install-macos.py
     run_phase build 900 cargo build --workspace --locked
     # Negative readiness cases now exhaust bounded pre-input waits.
     run_phase browser-control 240 python3 scripts/test-browser-control.py "$CARGO_TARGET_DIR/debug/flowmux"

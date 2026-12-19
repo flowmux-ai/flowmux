@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Build and install Flowmux on macOS or apt-based Linux (Ubuntu 24.04+).
-# macOS delegates to scripts/install-macos.sh with all arguments unchanged.
-# Linux installs the binaries, .desktop entries and app icons below.
-#
-# Linux uses the system GTK4/libadwaita/WebKitGTK/VTE libraries. The image
-# viewer discovers ThorVG at runtime with libloading, so the core app builds
-# without it and enables image rendering when the shared library is present.
+# Build and install the Flowmux desktop app on macOS or apt-based Linux
+# (Ubuntu 24.04+). macOS delegates to scripts/install-macos.sh with all
+# arguments unchanged. Linux installs the app under ~/.local/share/flowmux,
+# links its CLI into ~/.local/bin and adds a launcher entry and icons.
 #
 # Usage: ./install.sh [--check] [--yes]
 set -euo pipefail
@@ -24,14 +21,20 @@ esac
 # Prefer rustup over an older distro Rust when both are installed.
 if [ -d "$HOME/.cargo/bin" ]; then
     PATH="$HOME/.cargo/bin:$PATH"
-    export PATH
 fi
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+NODE_MAJOR=24
+NODE_DIR="$DATA_DIR/flowmux/node"
+if [ -x "$NODE_DIR/bin/node" ]; then
+    PATH="$NODE_DIR/bin:$PATH"
+fi
+export PATH
 
 CHECK_ONLY=false
 ASSUME_YES=false
 
 usage() {
-    sed -n '3,12p' "$0" >&2
+    sed -n '3,9p' "$0" >&2
 }
 
 while [ "$#" -gt 0 ]; do
@@ -82,15 +85,13 @@ if [ -r /etc/os-release ]; then
     if [ "${ID:-}" = ubuntu ] \
         && dpkg --compare-versions "${VERSION_ID:-0}" lt 24.04; then
         echo "error: Ubuntu ${VERSION_ID:-unknown} is below flowmux's native-build floor (24.04)." >&2
-        echo "       Use the Flatpak build on Ubuntu 22.04." >&2
         exit 1
     fi
 fi
 
 REQUIRED_APT_PACKAGES=(
-    ca-certificates curl git build-essential pkg-config
-    libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev
-    libwebkitgtk-6.0-dev libssl-dev libdbus-1-dev libsecret-1-dev
+    ca-certificates curl git xz-utils build-essential pkg-config libdbus-1-dev
+    libgtk-3-0t64 libnss3 libasound2t64 libgbm1 xdg-utils
 )
 MISSING_APT_PACKAGES=()
 for package in "${REQUIRED_APT_PACKAGES[@]}"; do
@@ -111,9 +112,15 @@ rust_is_ready() {
             || return 1
     done
 }
+node_is_ready() {
+    command -v npm >/dev/null 2>&1 \
+        && [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -ge "$NODE_MAJOR" ]
+}
 
 RUST_READY=true
 rust_is_ready || RUST_READY=false
+NODE_READY=true
+node_is_ready || NODE_READY=false
 
 if [ "$CHECK_ONLY" = true ]; then
     status=0
@@ -123,6 +130,10 @@ if [ "$CHECK_ONLY" = true ]; then
     fi
     if [ "$RUST_READY" = false ]; then
         echo "missing Rust toolchain: rustc/cargo $MSRV or newer" >&2
+        status=1
+    fi
+    if [ "$NODE_READY" = false ]; then
+        echo "missing Node.js $NODE_MAJOR or newer" >&2
         status=1
     fi
     if [ "$status" -eq 0 ]; then
@@ -148,25 +159,6 @@ if [ "${#MISSING_APT_PACKAGES[@]}" -gt 0 ]; then
     "${APT[@]}" install -y --no-install-recommends "${MISSING_APT_PACKAGES[@]}"
 fi
 
-check_module() {
-    local module="$1"
-    local minimum="${2:-}"
-    if ! pkg-config --exists "$module" \
-        || { [ -n "$minimum" ] && ! pkg-config --atleast-version="$minimum" "$module"; }; then
-        echo "error: required pkg-config module '$module${minimum:+ >= $minimum}' is unavailable." >&2
-        echo "       Your distribution may be below flowmux's native-build floor." >&2
-        exit 1
-    fi
-}
-
-check_module gtk4 4.12
-check_module libadwaita-1 1.5
-check_module vte-2.91-gtk4 0.76
-check_module webkitgtk-6.0
-check_module openssl
-check_module dbus-1
-check_module libsecret-1
-
 if [ "$RUST_READY" = false ]; then
     confirm "Install or update Rust $MSRV+ with rustup now?"
     if command -v rustup >/dev/null 2>&1; then
@@ -185,83 +177,100 @@ if [ "$RUST_READY" = false ]; then
     }
 fi
 
-# ThorVG is an optional runtime dependency: flowmux builds and installs without
-# it. If it is missing, everything works except the inline image viewer, which
-# shows a "ThorVG is not installed" message until the library is present.
-if ! ldconfig -p 2>/dev/null | grep -q 'libthorvg-1\.so' \
-    && ! pkg-config --exists thorvg-1 2>/dev/null; then
-    echo "note: ThorVG not detected — the image viewer will be disabled until" >&2
-    echo "      you install it:" >&2
-    echo "        sudo apt install libthorvg-dev   # where packaged (e.g. Debian)" >&2
-    echo "        scripts/install-thorvg.sh        # build from source (Ubuntu)" >&2
+# Distribution Node.js packages are older than the app's build requires.
+# Use the official release after checking it against the published digest.
+if [ "$NODE_READY" = false ]; then
+    case "$(uname -m)" in
+        x86_64) node_arch=x64 ;;
+        aarch64) node_arch=arm64 ;;
+        *) echo "error: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+    esac
+    confirm "Download Node.js $NODE_MAJOR to $NODE_DIR?"
+    node_work=$(mktemp -d)
+    trap 'rm -rf "$node_work"' EXIT
+    base="https://nodejs.org/dist/latest-v$NODE_MAJOR.x"
+    curl --proto '=https' --tlsv1.2 -fsSL "$base/SHASUMS256.txt" -o "$node_work/SHASUMS256.txt"
+    archive=$(awk -v arch="$node_arch" '$2 ~ "^node-v[0-9.]+-linux-" arch "\\.tar\\.xz$" { print $2; exit }' "$node_work/SHASUMS256.txt")
+    [ -n "$archive" ] || { echo "error: no Node.js $NODE_MAJOR release for $node_arch" >&2; exit 1; }
+    curl --proto '=https' --tlsv1.2 -fsSL "$base/$archive" -o "$node_work/$archive"
+    (cd "$node_work" && grep -F "  $archive" SHASUMS256.txt | sha256sum -c -)
+    mkdir -p "$node_work/node"
+    tar -xJf "$node_work/$archive" -C "$node_work/node" --strip-components=1
+    rm -rf "$NODE_DIR"
+    mkdir -p "$(dirname "$NODE_DIR")"
+    mv "$node_work/node" "$NODE_DIR"
+    PATH="$NODE_DIR/bin:$PATH"
+    node_is_ready || { echo "error: Node.js $NODE_MAJOR is unavailable" >&2; exit 1; }
 fi
 
-echo "==> building flowmux (fast profile)"
-cargo build --profile fast -p flowmux -p flowmux-cli -p flowmux-md-viewer -p flowmux-daemon
+echo "==> building flowmux (release)"
+cargo build --release --locked -p flowmux-desktop-host -p flowmux-cli -p flowmux-daemon
+work=$(mktemp -d)
+trap 'rm -rf "$work" "${node_work:-}"' EXIT
+(
+    cd apps/desktop
+    npm ci --no-audit --no-fund
+    FLOWMUX_PACKAGE_OUT="$work/out" npm run package
+)
+packaged=$(find "$work/out" -mindepth 1 -maxdepth 1 -type d -name 'Flowmux-linux-*' | head -n 1)
+[ -x "$packaged/flowmux-desktop" ] || { echo "error: packaging produced no app" >&2; exit 1; }
 
-# The desktop entry uses the first installation directory.
-install -d "$HOME/.local/bin"
-PRIMARY_BIN_DIR=""
-for dir in "$HOME/.local/bin" "$HOME/.cargo/bin"; do
-    if [ -d "$dir" ]; then
-        install -m755 \
-            target/fast/flowmux \
-            target/fast/flowmuxctl \
-            target/fast/flowmux-md-viewer \
-            target/fast/flowmux-daemon \
-            "$dir/"
-        echo "==> installed to $dir"
-        [ -n "$PRIMARY_BIN_DIR" ] || PRIMARY_BIN_DIR="$dir"
-    fi
+APP_ROOT="$DATA_DIR/flowmux"
+APP_DIR="$APP_ROOT/app"
+echo "==> installing app to $APP_DIR"
+mkdir -p "$APP_ROOT"
+pending=$(mktemp -d "$APP_ROOT/.app.pending.XXXXXX")
+cp -a "$packaged/." "$pending/"
+# Running windows keep their files in the retained copy; the next launch uses the new one.
+for previous in "$APP_ROOT"/.app.previous.*; do
+    [ -d "$previous" ] && rm -rf "$previous"
 done
+if [ -d "$APP_DIR" ]; then
+    mv "$APP_DIR" "$(mktemp -d "$APP_ROOT/.app.previous.XXXXXX")/app"
+fi
+mv "$pending" "$APP_DIR"
 
-# Restricted user namespaces need a scoped AppArmor permission for WebKit.
+# Link the CLI from the app so a bare flowmux finds and opens it.
+BIN_DIR="$HOME/.local/bin"
+install -d "$BIN_DIR"
+for binary in flowmux flowmuxctl flowmux-daemon; do
+    ln -sfn "$APP_DIR/resources/app/bin/cli/$binary" "$BIN_DIR/$binary"
+done
+ln -sfn "$APP_DIR/flowmux-desktop" "$BIN_DIR/flowmux-desktop"
+# The Markdown reader is part of the app now.
+rm -f "$BIN_DIR/flowmux-md-viewer" "$DATA_DIR/applications/com.flowmux.App.Markdown.desktop" \
+    "$DATA_DIR/icons/hicolor/scalable/apps/com.flowmux.App.Markdown.svg"
+echo "==> installed to $BIN_DIR"
+
+# Ubuntu restricts unprivileged user namespaces, which Chromium's sandbox needs.
 # An existing profile is managed by the administrator and AppArmor service.
 if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] \
     && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ] \
-    && [ ! -e /etc/apparmor.d/flowmux-webkit ]; then
-    confirm "Install the Flowmux AppArmor profile to enable WebKit's sandbox?"
-    sudo install -m644 packaging/apparmor/flowmux-webkit /etc/apparmor.d/flowmux-webkit
-    sudo sh packaging/debian/postinst configure
+    && [ ! -e /etc/apparmor.d/flowmux-desktop-user ]; then
+    confirm "Install the Flowmux AppArmor profile to enable Chromium's sandbox?"
+    sudo install -m644 packaging/apparmor/flowmux-desktop-user /etc/apparmor.d/flowmux-desktop-user
+    sudo apparmor_parser -r /etc/apparmor.d/flowmux-desktop-user
 fi
 
-# Desktop entry + icons. A .desktop file alone is not enough — the launcher
-# resolves `Icon=com.flowmux.App` through the hicolor theme, so the PNG/SVG have
-# to land under the matching per-size apps/ directories with that basename.
-DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+# A .desktop file alone is not enough: the launcher resolves
+# `Icon=com.flowmux.App` through the hicolor theme.
 APP_ID="com.flowmux.App"
-
-# Launcher sessions may omit the user bin directories from PATH. Use an
-# absolute executable path in the desktop entry.
 install -d "$DATA_DIR/applications"
-DESKTOP_EXEC="$PRIMARY_BIN_DIR/flowmux"
+DESKTOP_EXEC="$APP_DIR/flowmux-desktop"
 DESKTOP_EXEC=${DESKTOP_EXEC//\\/\\\\\\\\}
 DESKTOP_EXEC=${DESKTOP_EXEC//\"/\\\"}
 DESKTOP_EXEC=${DESKTOP_EXEC//\`/\\\`}
 DESKTOP_EXEC=${DESKTOP_EXEC//\$/\\\$}
 while IFS= read -r line || [ -n "$line" ]; do
-    if [ "$line" = "Exec=flowmux" ]; then
-        printf 'Exec="%s"\n' "$DESKTOP_EXEC"
+    if [ "$line" = "Exec=flowmux-desktop %F" ]; then
+        printf 'Exec="%s" %%F\n' "$DESKTOP_EXEC"
     else
         printf '%s\n' "$line"
     fi
-done < "resources/desktop/$APP_ID.desktop" \
+done < packaging/desktop/flowmux-desktop.desktop \
     > "$DATA_DIR/applications/$APP_ID.desktop"
 chmod 644 "$DATA_DIR/applications/$APP_ID.desktop"
 echo "==> installed desktop entry to $DATA_DIR/applications/$APP_ID.desktop"
-
-MD_APP_ID="com.flowmux.App.Markdown"
-while IFS= read -r line || [ -n "$line" ]; do
-    if [ "$line" = "Exec=flowmux-md-viewer %f" ]; then
-        printf 'Exec="%s-md-viewer" %%f\n' "$DESKTOP_EXEC"
-    else
-        printf '%s\n' "$line"
-    fi
-done < "resources/desktop/$MD_APP_ID.desktop" \
-    > "$DATA_DIR/applications/$MD_APP_ID.desktop"
-chmod 644 "$DATA_DIR/applications/$MD_APP_ID.desktop"
-install -Dm644 resources/icons/flowmux-markdown.svg \
-    "$DATA_DIR/icons/hicolor/scalable/apps/$MD_APP_ID.svg"
 
 install -Dm644 resources/icons/flowmux.svg \
     "$DATA_DIR/icons/hicolor/scalable/apps/$APP_ID.svg"
@@ -280,8 +289,8 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -qtf "$DATA_DIR/icons/hicolor" 2>/dev/null || true
 fi
 
-"$PRIMARY_BIN_DIR/flowmuxctl" hooks refresh-shims
+"$BIN_DIR/flowmuxctl" hooks refresh-shims
 echo "==> existing agent wrappers refreshed; provider settings and hooks unchanged"
-echo "    Run '$PRIMARY_BIN_DIR/flowmuxctl fix' to enable or repair other integrations."
+echo "    Run '$BIN_DIR/flowmuxctl fix' to enable or repair other integrations."
 
-echo "==> done. Fully restart the running flowmux GUI to pick up the new binary."
+echo "==> done. Fully restart the running flowmux app to pick up the new version."

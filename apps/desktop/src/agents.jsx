@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import React, { useState, useEffect, useRef, useLayoutEffect } from 'react'
+import { Icon, Tool } from './icons'
+import { priority, elapsed, nextAgentTick } from '../sidebar-details.cjs'
+const lastScroll = { bar: 0, list: 0 }
+const modes = ['attention', 'workspace', 'recently_finished', 'oldest_finished']
+const sorts = [
+  'Sort: input, failures, results, then activity',
+  'Sort: workspace order',
+  'Sort: recently finished first',
+  'Sort: longest finished first',
+]
+// GTK's agent_notification_target: where an unread agent result blinks.
+export function highlights(options, place) {
+  const target = ['workspace', 'both'].includes(options?.agent_notification_target)
+    ? options.agent_notification_target
+    : 'agent_bar'
+  return target === 'both' || target === place
+}
+export const statusText = {
+  blocked: '응답 대기',
+  done: '응답 완료',
+  working: '작업 중',
+  idle: '유휴',
+  unknown: '상태 미확인',
+  running: '실행 중',
+}
+export function presence(old, event) {
+  const { presence: id, name } = event
+  const status = event.process && event.status === 'unknown' ? 'running' : event.status
+  const last = old[id]
+  const { sessionId, parentId, forkable } = event
+  if (
+    (!name && !last) ||
+    (last?.name === name &&
+      last.status === (status || 'unknown') &&
+      last.sessionId === sessionId &&
+      last.parentId === parentId &&
+      last.forkable === forkable)
+  )
+    return old
+  const next = { ...old }
+  if (name)
+    next[id] = {
+      name,
+      status: status || 'unknown',
+      since: Date.now(),
+      sessionId,
+      parentId,
+      forkable,
+    }
+  else delete next[id]
+  return next
+}
+function compare(a, b, order) {
+  const left = a.agent,
+    right = b.agent
+  if (order === 1) return 0
+  if (order === 0) return priority[left.status] - priority[right.status]
+  const finished = (x) => ['idle', 'done'].includes(x.status)
+  if (finished(left) && finished(right)) return (order === 2 ? -1 : 1) * (left.since - right.since)
+  return Number(finished(right)) - Number(finished(left))
+}
+function State({ agent }) {
+  return (
+    <span className="agent-state" data-state={agent.status}>
+      <Icon name={['working', 'running'].includes(agent.status) ? 'play' : 'pause'} />
+    </span>
+  )
+}
+export function Emblem({ name }) {
+  if (name === 'codex') return <span className="emblem blossom" aria-hidden="true" />
+  if (name === 'claude')
+    return (
+      <svg className="emblem crab" aria-hidden="true" viewBox="0 0 18 15">
+        <path
+          fillRule="evenodd"
+          d="M2 2H16V6H18V10H16V13H14V10H12V13H10V10H8V13H6V10H4V13H2V10H0V6H2ZM5 4V7H6V4ZM12 4V7H13V4Z"
+        />
+      </svg>
+    )
+  return <Icon name="term" />
+}
+export function AgentLabel({ agent, overflow = 0 }) {
+  return (
+    <span className="agent-label">
+      <State agent={agent} />
+      <Emblem name={agent.name} />
+      {agent.name}
+      {overflow > 0 && ' +' + overflow + (overflow === 1 ? ' agent' : ' agents')}
+    </span>
+  )
+}
+export function Agents({ ui, bar = false }) {
+  const order = modes.includes(ui.options.agent_sort_mode)
+    ? modes.indexOf(ui.options.agent_sort_mode)
+    : Number(localStorage.getItem('agentSort')) || 0
+  const [revision, tick] = useState(0)
+  const now = Date.now()
+  const next = nextAgentTick(ui.agents, now)
+  const root = useRef()
+  const active = ui.p?.content.active
+  useLayoutEffect(() => {
+    const list = root.current.querySelector('.agent-list')
+    if (bar) list.scrollLeft = lastScroll.bar
+    else list.scrollTop = lastScroll.list
+    return () => {
+      if (bar) lastScroll.bar = list.scrollLeft
+      else lastScroll.list = list.scrollTop
+    }
+  }, [bar])
+  useEffect(() => {
+    if (!Number.isFinite(next)) return
+    const timer = setTimeout(() => tick((n) => n + 1), Math.max(1, next - Date.now()))
+    return () => clearTimeout(timer)
+  }, [next, revision])
+  useEffect(() => {
+    root.current
+      .querySelector('[aria-current=true]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [active, order])
+  function height(grip, next) {
+    const box = root.current
+    const max = Math.max(
+      90,
+      Math.floor(
+        Math.min(
+          box.parentElement.clientHeight * 0.65,
+          box.ownerDocument.defaultView.innerHeight - 180,
+        ),
+      ),
+    )
+    if (next != null) {
+      box.style.height = Math.round(Math.max(90, Math.min(max, next))) + 'px'
+    }
+    grip.setAttribute('aria-valuemax', max)
+    grip.setAttribute('aria-valuenow', box.offsetHeight)
+  }
+  useLayoutEffect(() => {
+    if (bar) return
+    const box = root.current
+    const grip = box.querySelector('.agent-divider')
+    const observer = new ResizeObserver(() => height(grip))
+    observer.observe(box)
+    observer.observe(box.parentElement)
+    height(grip)
+    return () => observer.disconnect()
+  }, [bar])
+  function resizeKey(e) {
+    const values = {
+      ArrowUp: root.current.offsetHeight + 12,
+      ArrowDown: root.current.offsetHeight - 12,
+      Home: 90,
+      End: Infinity,
+    }
+    if (!Object.hasOwn(values, e.key)) return
+    e.preventDefault()
+    height(e.currentTarget, values[e.key])
+    localStorage.setItem('agentsHeight', root.current.style.height)
+  }
+  function adjust(e) {
+    const handle = e.currentTarget
+    handle.setPointerCapture(e.pointerId)
+    handle.onpointermove = (event) =>
+      height(handle, root.current.getBoundingClientRect().bottom - event.clientY)
+    handle.onlostpointercapture = () => {
+      handle.onpointermove = null
+      localStorage.setItem('agentsHeight', root.current.style.height)
+    }
+  }
+  return (
+    <section
+      ref={root}
+      className={bar ? 'agents-bar' : 'agents'}
+      style={bar ? undefined : { height: localStorage.getItem('agentsHeight') || undefined }}
+    >
+      {!bar && (
+        <>
+          <div
+            role="separator"
+            aria-label="Resize Agents"
+            tabIndex={0}
+            aria-orientation="horizontal"
+            aria-valuemin={90}
+            onFocus={(e) => height(e.currentTarget)}
+            onKeyDown={resizeKey}
+            className="agent-divider"
+            onPointerDown={adjust}
+          />
+          <div className="row">
+            <strong className="grow">Agents</strong>
+            <Tool label="AgentOffice" name="home" run={() => ui.show('AgentOffice')} />
+            <Tool
+              label={sorts[order]}
+              name={['alert', 'list', 'down', 'up'][order]}
+              run={() => {
+                const next = (order + 1) % 4
+                localStorage.setItem('agentSort', String(next))
+                window.flowmux.service({
+                  op: 'options',
+                  options: { agent_sort_mode: modes[next] },
+                })
+              }}
+            />
+            <Tool label="New Agent…" name="plus" run={ui.newAgent} />
+          </div>
+        </>
+      )}
+      <div
+        className="agent-list"
+        onWheel={(e) => {
+          if (bar) e.currentTarget.scrollLeft += e.deltaY
+        }}
+      >
+        {ui.managed.map((row) => (
+          <button
+            key={row.instance}
+            className="agent-entry"
+            disabled={!row.ready}
+            title={[row.label, row.cwd, row.instance].join('\n')}
+            aria-current={row.local === active}
+            onClick={() => ui.openHosted(row)}
+            draggable={row.ready}
+            onDragStart={(e) => {
+              e.dataTransfer.setData(
+                row.local ? 'application/x-flowmux-tab' : 'application/x-flowmux-agent',
+                row.local || row.key,
+              )
+              e.dataTransfer.effectAllowed = 'move'
+            }}
+          >
+            <State agent={{ status: 'working' }} />
+            <span className="grow">
+              <span className="agent-label">
+                <Emblem name={row.provider} />
+                <strong>
+                  {row.provider} · {row.label}
+                </strong>
+              </span>
+              <span className="agent-desc">{row.status}</span>
+            </span>
+          </button>
+        ))}
+        {[...ui.agents]
+          .sort((a, b) => compare(a, b, order))
+          .map(({ t, w, agent }) => (
+            <button
+              key={t.id}
+              draggable={!w.background}
+              onDragStart={(e) => {
+                e.dataTransfer.setData('application/x-flowmux-tab', t.id)
+                e.dataTransfer.effectAllowed = 'move'
+              }}
+              className={
+                'agent-entry' +
+                (highlights(ui.options, 'agent_bar') && ui.notices.some((n) => n.id === t.id)
+                  ? ' attention'
+                  : '')
+              }
+              aria-current={t.id === active}
+              title={agent.name + ' · ' + w.name + ' / ' + t.title}
+              style={{ '--stripe': w.color }}
+              onClick={() => ui.jump(t.id)}
+            >
+              <State agent={agent} />
+              <span className="grow">
+                <span className="agent-label">
+                  <Emblem name={agent.name} />
+                  <strong>{agent.name}</strong>
+                  <time>{elapsed(agent.since, now)}</time>
+                </span>
+                <span className="agent-desc">
+                  {statusText[agent.status]} · {w.background ? 'Background' : w.name}
+                </span>
+              </span>
+            </button>
+          ))}
+      </div>
+    </section>
+  )
+}
