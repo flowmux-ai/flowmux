@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Import a large synthetic GTK v5 profile and open it.
 // FLOWMUX_TEST_LARGE=SPACESxTERMINALSxCHATS, 15x8x2 by default.
+// Use --offline for the migration and snapshot checks without spawning PTYs.
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
@@ -99,10 +100,18 @@ assert.equal(history.length, spaces * terminals)
 // Every terminal retains recent rows, even when the total budget is full.
 const kept = history.filter((h) => h.text)
 assert.equal(kept.length, history.length)
-assert.ok(
-  kept.every((h) => h.text.includes('row ' + (rows - 1) + ' ') && !h.text.includes('row 0 ')),
-)
+const trimmed = kept.filter((h) => !h.text.includes('row 0 '))
+assert.ok(kept.every((h) => h.text.includes('row ' + (rows - 1) + ' ')))
+assert.ok(trimmed.every((h) => h.text.startsWith('[Earlier terminal output was trimmed]')))
+if (history.length >= 120) assert.equal(trimmed.length, history.length)
+if (history.length <= 4) assert.equal(trimmed.length, 0)
+assert.equal(result.warnings.some((w) => w.includes('newest output')), trimmed.length > 0)
 assert.ok(fs.statSync(path.join(profile, 'history.json')).size <= 8 * 1024 * 1024)
+if (process.argv.includes('--offline')) {
+  console.log('Checked histories without launching shells:', history.length, 'trimmed:', trimmed.length)
+  fs.rmSync(source, { recursive: true, force: true, maxRetries: 5 })
+  return
+}
 const run = spawnSync(require('electron'), ['.', '--integration-test'], {
   cwd: path.resolve(__dirname, '..'),
   stdio: 'inherit',
