@@ -826,6 +826,8 @@ impl GhosttyPane {
         term.set_vexpand(true);
         term.set_scrollback_lines(i64::from(scrollback_lines));
         term.set_audible_bell(false);
+        // VTE's word characters plus the separator in URL schemes and ports.
+        term.set_word_char_exceptions(r"-#%&+,./:=?@\_~·");
         {
             let dirty = scrollback_dirty.clone();
             let refresh_throttle = Rc::new(AgentContentRefreshThrottle::default());
@@ -1724,14 +1726,20 @@ fn terminal_file_path(raw: &str, cwd: Option<&std::path::Path>) -> Option<PathBu
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TerminalFileKind {
     Browser,
+    External,
     Image,
     Markdown,
     Editor,
 }
 
 fn terminal_file_kind(path: &std::path::Path) -> Option<TerminalFileKind> {
-    let viewer = if is_supported_image_path(path) {
+    let viewer = if crate::ui::image_viewer::supports_path(path) {
         Some(TerminalFileKind::Image)
+    } else if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+    {
+        Some(TerminalFileKind::External)
     } else if path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -1807,21 +1815,6 @@ fn validated_terminal_file_click(
     let path = terminal_file_path(matched, cwd)?;
     let kind = terminal_file_kind(&path)?;
     Some((path, kind))
-}
-
-fn is_supported_image_path(path: &std::path::Path) -> bool {
-    #[cfg(target_os = "macos")]
-    if crate::ui::image_viewer::supports_path(path) {
-        return true;
-    }
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "gif" | "svg" | "png" | "jpg" | "jpeg" | "web" | "webp" | "lottie"
-            )
-        })
 }
 
 fn is_supported_markdown_path(path: &std::path::Path) -> bool {
@@ -2403,6 +2396,7 @@ fn install_url_link_handling(
                         return;
                     }
                     let callback = match kind {
+                        TerminalFileKind::External => return crate::ui::file_browser::open_file(&path),
                         TerminalFileKind::Image => on_open_image,
                         TerminalFileKind::Markdown if pending.shift_pressed => on_open_markdown,
                         TerminalFileKind::Browser | TerminalFileKind::Markdown | TerminalFileKind::Editor => on_open_editor,
@@ -4354,6 +4348,7 @@ mod tests {
         for (name, kind) in [
             ("README.md", TerminalFileKind::Markdown),
             ("render.png", TerminalFileKind::Image),
+            ("animated.GIF", TerminalFileKind::External),
             ("anim.lottie", TerminalFileKind::Image),
         ] {
             let path = root.path().join(name);

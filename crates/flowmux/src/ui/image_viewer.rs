@@ -109,6 +109,7 @@ pub fn open_image_viewer(parent: &adw::ApplicationWindow, path: PathBuf) {
 fn set_viewer_content<W: IsA<gtk::Widget>>(window: &adw::ApplicationWindow, content: &W) {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
+    content.set_size_request(320, 240);
     toolbar.set_content(Some(content));
     window.set_content(Some(&toolbar));
 }
