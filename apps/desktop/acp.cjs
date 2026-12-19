@@ -8,6 +8,13 @@ const { promptQueue } = require('./prompts.cjs')
 const maxDetail = 32768
 const names = { gemini: 'Gemini', opencode: 'OpenCode', agy: 'Antigravity' }
 const programs = { gemini: 'gemini', opencode: 'opencode', agy: 'agy' }
+// ACP carries the identifier in JSON. CLI providers also use it as an argument.
+function validSession(provider, id, clineAcp = false) {
+  if (typeof id !== 'string' || Object.hasOwn(Object.prototype, id)) return false
+  return Object.hasOwn(names, provider) || (provider === 'cline' && clineAcp)
+    ? /^[\w.:-]{1,128}$/.test(id)
+    : /^\w[\w-]{0,127}$/.test(id)
+}
 const clip = (s, n = maxDetail) => (s.length > n ? s.slice(0, n) + '\n…' : s)
 const str = (v) => (typeof v === 'string' ? v : '')
 // GTK's check for modes that skip permission prompts.
@@ -161,7 +168,7 @@ function acp(child, provider) {
       } else {
         result = await rpc('session/new', { cwd, mcpServers: [] })
         key = result?.sessionId
-        if (typeof key !== 'string' || !/^[\w.:-]{1,128}$/.test(key))
+        if (!validSession(provider, key, true))
           throw Error('Missing ACP session ID')
       }
       if (Array.isArray(result?.configOptions)) options = result.configOptions
@@ -392,4 +399,4 @@ function acp(child, provider) {
     },
   }
 }
-module.exports = { acp, acpArguments, names, programs, elevated }
+module.exports = { acp, acpArguments, names, programs, elevated, validSession }

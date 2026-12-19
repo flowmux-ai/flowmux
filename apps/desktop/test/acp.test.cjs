@@ -78,6 +78,34 @@ for (const input of ['oversized permission', 'fallback permission', 'empty permi
   }
 }
 
+test('ACP punctuation stays confined to JSON session IDs', () => {
+  const { validSession } = require('../acp.cjs')
+  for (const provider of ['agy', 'gemini', 'opencode']) {
+    assert.ok(validSession(provider, 'acp.session:1'))
+    for (const id of ['a'.repeat(129), '', 'x/y', 'id\n', 'id test', '__proto__', {}, null])
+      assert.equal(validSession(provider, id), false)
+  }
+  assert.ok(validSession('cline', 'acp.session:1', true))
+  for (const provider of ['claude', 'codex', 'cline'])
+    assert.equal(validSession(provider, 'acp.session:1'), false)
+})
+
+test('ACP opaque session IDs survive continuation and loading in a new process', async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-opaque-'))
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }))
+  const { c, posts, done } = harness()
+  t.after(() => c.prune(new Set()))
+  c.start('a', 'gemini', cwd, 'hi')
+  assert.equal((await done('a')).status, 'done')
+  const id = posts.find((m) => m.turn).sessionId
+  assert.equal(id, 'acp.session:1')
+  for (const tab of ['a', 'b']) {
+    c.start(tab, 'gemini', cwd, 'again', id)
+    assert.equal((await done(tab)).status, 'done')
+    assert.equal(posts.findLast((m) => m.chat === tab && m.turn).sessionId, id)
+  }
+})
+
 test('ACP chats run, keep one agent process, ask permission, stop and resume', async (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-'))
   const { c, posts, next, done, programs } = harness()

@@ -124,7 +124,7 @@ function cleanFlowView(value) {
   const coord = (n) => limit(n, -100000, 100000)
   const offsets = {}
   for (const [key, point] of Object.entries(value.offsets || {}).slice(-256)) {
-    if (/^(chat|terminal):[a-z]+:[a-zA-Z0-9_-]{1,128}$/.test(key) && point)
+    if (/^(chat|terminal):[a-z]+:[\w.:-]{1,128}$/.test(key) && point)
       offsets[key] = { x: coord(point.x), y: coord(point.y) }
   }
   return {

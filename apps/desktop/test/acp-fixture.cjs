@@ -62,7 +62,10 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     return write({
       id,
       result: {
-        sessionId: 'acp-session-1',
+        sessionId:
+          process.env.FLOWMUX_TEST_ORCHESTRATOR || path.basename(params.cwd).startsWith('acp-opaque-')
+            ? 'acp.session:1'
+            : 'acp-session-1',
         ...(process.env.FLOWMUX_TEST_ORCHESTRATOR
           ? {
               models: {

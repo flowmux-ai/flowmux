@@ -621,14 +621,13 @@ app.whenReady().then(async () => {
     if (event.presence && event.sessionId && event.process) observedHooks.add(event.name)
     if (event.created) return ctl.complete(event)
     if (win.isDestroyed()) return
-    if (
-      event.chat &&
-      event.sessionId &&
-      tabs.has(event.chat) &&
-      /^[a-zA-Z0-9_-]{1,128}$/.test(event.sessionId)
-    ) {
+    if (event.chat && event.sessionId && tabs.has(event.chat)) {
       const t = tabs.get(event.chat)
-      if (t.kind.type === 'chat') {
+      // Legacy Cline validates its stricter CLI IDs before emitting them.
+      if (
+        t.kind.type === 'chat' &&
+        require('./acp.cjs').validSession(t.kind.agent, event.sessionId, true)
+      ) {
         try {
           settings.remember(
             {

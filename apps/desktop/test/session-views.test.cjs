@@ -20,7 +20,10 @@ test('Session Flow restores each workspace independently and bounds the saved ge
     y: 24,
     height: 238,
     scale: 2.5,
-    offsets: { 'terminal:claude:child': { x: 17, y: 26 } },
+    offsets: {
+      'terminal:claude:child': { x: 17, y: 26 },
+      'chat:gemini:acp.session:1': { x: 35, y: 22 },
+    },
   }
   assert.equal(app.flowView(a), null)
   app.flowView(a, view)

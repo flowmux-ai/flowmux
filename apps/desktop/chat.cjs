@@ -60,9 +60,9 @@ function argumentsFor(
   resume,
   { model, effort, speed, plan, access, forkFrom, forkAt, acpArgs, clineAcp, orchestrator } = {},
 ) {
-  if (resume && !/^[a-zA-Z0-9_][\w-]{0,127}$/.test(resume)) throw Error('Invalid session')
+  if (resume && !acpChat.validSession(provider, resume, clineAcp)) throw Error('Invalid session')
   if (provider === 'cline') {
-    if (resume && !clineChat.validSession(resume)) throw Error('Invalid Cline session')
+    if (resume && !clineAcp && !clineChat.validSession(resume)) throw Error('Invalid Cline session')
     if (model || effort || speed || plan || access || forkFrom || forkAt)
       throw Error(
         'Cline chat uses the CLI settings; model, access, plan and forks are unavailable.',

@@ -90,8 +90,8 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     if (provider === 'agy' && process.env.FLOWMUX_TEST_ORCHESTRATOR) {
       await click('Agent sessions')
       await click('Antigravity sessions')
-      await count('[data-session-id="acp-session-1"]', 1)
-      await js(`document.querySelector('[data-session-id="acp-session-1"]').click()`)
+      await count('[data-session-id="acp.session:1"]', 1)
+      await js(`document.querySelector('[data-session-id="acp.session:1"]').click()`)
       await wait("document.querySelector('.session-preview')?.innerText.includes('Hello ACP')")
       await click('Close Agent sessions')
       console.log('Saved Antigravity chat found through its own filter')
