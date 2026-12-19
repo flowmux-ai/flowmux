@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Used both to label queued messages and at the trusted IPC boundary.
+// Every 128 KiB CLI message must fit, including an all-ASCII prompt.
+const maxPromptLength = 128 * 1024
 function compatible(active, message) {
   if (!active || (!message?.prompt?.trim() && !message?.files?.length)) return false
   // An absolute path with a slash after its first component is not a command.
@@ -14,4 +16,4 @@ function compatible(active, message) {
     !!active.plan === !!message.plan
   )
 }
-module.exports = { compatible }
+module.exports = { compatible, maxPromptLength }

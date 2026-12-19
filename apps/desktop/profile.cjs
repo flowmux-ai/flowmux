@@ -404,8 +404,6 @@ function profile(dir, test, screen) {
         const recent = []
         let size = 0
         // One oversized answer must not push every earlier row out of the budget.
-        // The user's own rows stay whole, since a retry resends them; chat.cjs
-        // caps a prompt at 100000 characters, well inside the total budget.
         const fit = (row) =>
           !row.own && typeof row.body === 'string' && Buffer.byteLength(row.body) > 128 * 1024
             ? {
@@ -415,10 +413,23 @@ function profile(dir, test, screen) {
                   '\n\n… (truncated in saved history)',
               }
             : row
-        for (const row of rows.reverse().map(fit)) {
-          size += Buffer.byteLength(JSON.stringify(row)) + 1
-          if (size > 512 * 1024 || recent.length === 200) break
-          recent.push(row)
+        // Retry needs the entire prompt, including steers. JSON escaping can
+        // push the newest exchange past the usual 512 KiB window.
+        const batch = []
+        let bytes = 0
+        for (const original of rows.reverse()) {
+          const row = fit(original)
+          batch.push(row)
+          bytes += Buffer.byteLength(JSON.stringify(row)) + 1
+          if (!row.own || row.steered) continue
+          if (recent.length && (size + bytes > 512 * 1024 || recent.length + batch.length > 200))
+            break
+          if (bytes > 2 * 1024 * 1024 || batch.length > 200)
+            throw Error('Chat turn too large to save. The previous history was kept.')
+          recent.push(...batch)
+          size += bytes
+          batch.length = 0
+          bytes = 0
         }
         const keep = { [session.sessionId]: recent.reverse() }
         for (const [key, messages] of Object.entries(history)) {

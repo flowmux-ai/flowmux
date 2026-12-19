@@ -38,7 +38,7 @@ import { Office } from './office'
 import { Agents, presence } from './agents'
 import { Destination, destinations } from './handoff'
 import Sidebar from './sidebar'
-import { Bookmarks, Downloads, browserUrl, controlChat, readerFiles } from './surfaces'
+import { Bookmarks, Downloads, browserUrl, controlChat, openChat, readerFiles } from './surfaces'
 import { Popup } from './popups'
 import { SshBar, SshPorts } from './ssh'
 import { Tool, Icon, KeyHints } from './icons'
@@ -145,7 +145,6 @@ function Desktop() {
   const noticesRef = useRef(notices)
   noticesRef.current = notices
   const layoutRef = useRef(layout)
-  layoutRef.current = layout
   const viewsRef = useRef([])
   // Like the GTK app, showing a tab acknowledges the notifications it raised.
   const focused = layout?.spaces.find((w) => w.id === layout.current)
@@ -420,6 +419,7 @@ function Desktop() {
           terminated.add(id)
           setRequest({ terminated: id, signal: exit.signal })
         }
+      layoutRef.current = event
       setLayout(event)
     })
   }, [])
@@ -512,13 +512,16 @@ function App({
     const t = node && activeTab(node)
     return (t?.kind.type !== 'browser' && t?.kind.cwd) || workspace?.cwd || ''
   }
-  // Settings picked in Add Chat apply to the new tab once it appears (see pendingChat).
-  const startChat = (provider, cwd, preferences, request) => {
-    expectChat({ provider, cwd, preferences })
-    send(request)
+  const startChat = async ({ provider, cwd, preferences, sessionId, draft }, destination) => {
+    try {
+      const chat = await openChat({ agent: provider, cwd, ...destination })
+      viewEvent({ chat, sessionId, draft, preferences })
+    } catch (e) {
+      setToast(e.message)
+    }
   }
-  const chatIn = (pane) => (value, cwd, preferences) =>
-    startChat(value, cwd, preferences, { op: 'surface', pane, kind: 'chat', value, cwd })
+  const chatIn = (pane) => (provider, cwd, preferences) =>
+    startChat({ provider, cwd, preferences }, { pane })
   const addChat = (node, workspace, extra = {}) =>
     setPopup((old) =>
       old?.kind === 'agent'
@@ -545,13 +548,8 @@ function App({
             workspace: true,
             chatTitle: 'New Chat',
             cwd: (w?.ssh ? '' : chatFolder(p, w)) || '~',
-            openChat: (agent, cwd, preferences) =>
-              startChat(agent, cwd, preferences, {
-                op: 'chatWorkspace',
-                workspace: crypto.randomUUID(),
-                agent,
-                cwd,
-              }),
+            openChat: (provider, cwd, preferences) =>
+              startChat({ provider, cwd, preferences }, { workspace: crypto.randomUUID() }),
           }
         : p && !w?.ssh
           ? { cwd: chatFolder(p, w), openChat: chatIn(p.id) }
@@ -892,30 +890,6 @@ function App({
     leaves(x.root).flatMap((n) => n.content.surfaces.map((t) => ({ w: x, p: n, t }))),
   )
   const running = React.useRef(new Set()).current
-  const pendingChat = React.useRef(null)
-  const expectChat = (s) => {
-    pendingChat.current = { ...s, known: new Set(all.map((x) => x.t.id)), at: performance.now() }
-  }
-  useLayoutEffect(() => {
-    // A tab that failed to open must not hand its session or settings to a later chat.
-    if (performance.now() - pendingChat.current?.at > 10000) pendingChat.current = null
-    const pending = pendingChat.current
-    if (
-      pending &&
-      tab?.kind.type === 'chat' &&
-      tab.kind.agent === pending.provider &&
-      (!pending.cwd || pending.cwd === tab.kind.cwd) &&
-      !pending.known.has(tab.id)
-    ) {
-      viewEvent({
-        chat: tab.id,
-        sessionId: pending.sessionId,
-        draft: pending.draft,
-        preferences: pending.preferences,
-      })
-      pendingChat.current = null
-    }
-  }, [tab])
   useEffect(() => {
     const update = ({ detail }) => {
       if (detail.running) running.add(detail.id)
@@ -1419,8 +1393,7 @@ function App({
           (t) => t.kind.agent === s.provider && thread(t.id)?.sessionId === s.sessionId,
         )
       if (existing) return jump(existing.id)
-      expectChat(s)
-      send({ op: 'surface', kind: 'chat', pane: p.id, value: s.provider, cwd: s.cwd })
+      startChat(s, { pane: p.id })
     },
     freshChat: (id) => setSignals((old) => presence(old, { presence: id })),
     panels,

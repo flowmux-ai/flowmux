@@ -85,7 +85,12 @@ module.exports = async ({ win, js, wait, count, context, state, capture, connect
     const [forward] = added.forwards
     assert.equal(forward.remote_port, remote)
     assert.ok(forward.active && forward.local_port > 0)
-    const preview = await call('preview', forward.id, '--workspace', workspace)
+    const [preview, other] = await Promise.all([
+      call('preview', forward.id, '--workspace', workspace),
+      call('preview', forward.id, '--workspace', workspace),
+    ])
+    assert.equal(other.url, preview.url)
+    assert.notEqual(other.surface, preview.surface)
     assert.equal(preview.url, 'http://127.0.0.1:' + forward.local_port)
     assert.match(preview.surface, /^[0-9a-f-]{36}$/)
     assert.match(await (await fetch(preview.url)).text(), /Flowmux SSH preview/)

@@ -482,18 +482,22 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, 
   }
   const server = net.createServer((socket) => {
     let buffer = ''
+    let bytes = 0
     socket.setTimeout(15000, () => socket.destroy())
     socket
       .setEncoding('utf8')
       .on('error', () => {})
       .on('data', async (chunk) => {
+        bytes += Buffer.byteLength(chunk)
+        if (bytes > 1024 * 1024) return socket.destroy()
         buffer += chunk
-        if (buffer.length > 65536) return socket.destroy()
         const end = buffer.indexOf('\n')
         if (end < 0) return
         socket.pause()
         try {
           const { id, kind, ...q } = JSON.parse(buffer.slice(0, end))
+          if (bytes > 65536 && !(q.verb === 'chat' && q.request?.op === 'send'))
+            return socket.destroy()
           if (kind !== 'request' || !Number.isSafeInteger(id)) return socket.destroy()
           if (
             win &&
@@ -557,6 +561,11 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, 
       wait(
         (event) => event.value,
         (request) => send({ op: 'assignTeam', request, source, tasks }),
+      ),
+    openTab: (command) =>
+      wait(
+        (e) => e.value,
+        (request) => send({ ...command, request }),
       ),
     branchChat: (source) =>
       wait(

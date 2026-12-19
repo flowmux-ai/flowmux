@@ -10,7 +10,7 @@ import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
 import { Thumbnail, isImage, encode } from './chat-images'
 import { showUnderlay } from './underlay'
 import { CookieImport, ElementFeedback } from './browser-tools'
-import { compatible } from '../steer.cjs'
+import { compatible, maxPromptLength } from '../steer.cjs'
 import { notice as limitNotice, afterReset } from '../chat-limit.cjs'
 import * as composer from '../composer.cjs'
 import { ChatWork } from './chat-work'
@@ -25,7 +25,9 @@ const { service, send } = window.flowmux
 const docs = new Map(),
   browserState = new Map(),
   chats = new Map()
+let liveIds = new Set()
 export function pruneViews(ids) {
+  liveIds = ids
   for (const [id, c] of chats) if (!ids.has(id)) c.cancelContinue?.()
   for (const cache of [docs, browserState, chats, reviewDrafts])
     for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id)
@@ -442,9 +444,9 @@ async function steer(id, c, entry) {
   if (next && c.queue.includes(next) && !c.editing && canSteer(c, next)) steer(id, c, next)
   else sendNext(id, c)
 }
-async function sendTurn(id, c, turn) {
+async function sendTurn(id, c, turn, fromCli = false) {
   const question = sideQuestion(turn.prompt, c.agent)
-  if (question === null) return startTurn(id, c, turn)
+  if (question === null) return startTurn(id, c, turn, fromCli)
   c.branching = true
   c.branchError = ''
   viewEvent({ chat: id })
@@ -460,6 +462,7 @@ async function sendTurn(id, c, turn) {
     })
   } catch (e) {
     c.branchError = e.message
+    if (fromCli) throw e
     if (!c.draft && !c.files.length && !c.editing) {
       c.draft = turn.prompt
       c.files = turn.files
@@ -472,14 +475,14 @@ async function sendTurn(id, c, turn) {
     }
   }
 }
-function startTurn(id, c, turn) {
+function startTurn(id, c, turn, fromCli = false) {
   c.inFlight = turn
   const { model, effort, speed, access, plan, orchestrator } = turn
   c.activeSettings = { model, effort, speed, access, plan, orchestrator }
   c.steerKey = null
   c.messages.push({ body: turn.prompt, own: true, files: turn.files })
   viewEvent({ chat: id, status: 'working' })
-  service({
+  return service({
     op: 'chat',
     id,
     ...c.activeSettings,
@@ -487,7 +490,9 @@ function startTurn(id, c, turn) {
     files: turn.files,
     resume: c.sessionId,
   }).catch((e) => {
-    viewEvent({ chat: id, status: 'blocked', error: e.message })
+    if (chats.get(id) === c) viewEvent({ chat: id, status: 'blocked', error: e.message })
+    if (fromCli) throw e
+    if (chats.get(id) !== c) return
     if (!c.draft && !c.files.length && !c.editing && !c.pasting) {
       c.files = turn.files
       viewEvent({ chat: id, draft: turn.prompt })
@@ -536,6 +541,14 @@ function chatTurns(c, last) {
     .map((t) => ({ ...t, answer: t.answer.join('\n\n'), detail: t.detail ?? null }))
 }
 const leaves = (n) => (n.kind === 'leaf' ? [n] : [...leaves(n.first), ...leaves(n.second)])
+export async function openChat(options) {
+  const id = await service({ op: 'openChat', ...options })
+  // Electron can deliver the invoke reply before the host's layout event.
+  for (let i = 0; i < 100 && !liveIds.has(id); i++)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  if (!liveIds.has(id)) throw Error('The chat tab could not be opened.')
+  return id
+}
 export async function controlChat(q, layout) {
   const spaces = layout()?.spaces || []
   const tabs = spaces.flatMap((w) =>
@@ -589,6 +602,7 @@ export async function controlChat(q, layout) {
     case 'send': {
       const { t } = target()
       const c = conversation(t.id)
+      c.agent = t.kind.agent
       const text = typeof q.text === 'string' ? q.text : ''
       if (!text.trim()) throw Error('The message is empty.')
       if (new Blob([text]).size > 128 * 1024)
@@ -606,7 +620,7 @@ export async function controlChat(q, layout) {
         viewEvent({ chat: t.id })
         return { surface: t.id, result: 'queued' }
       }
-      sendTurn(t.id, c, turn)
+      await sendTurn(t.id, c, turn, true)
       return { surface: t.id, result: 'sent' }
     }
     case 'stop': {
@@ -639,15 +653,9 @@ export async function controlChat(q, layout) {
       if (w.ssh) throw Error('Chats open in local panes only.')
       if (!(await service({ op: 'chatAgents' })).includes(chatLabels[key]))
         throw Error(chatLabels[key] + ' is not installed or does not support chat on this machine.')
-      const before = new Set(tabs.map(({ t }) => t.id))
-      send({ op: 'surface', pane: q.pane, kind: 'chat', value: key, cwd: q.cwd ?? undefined })
-      for (let i = 0; i < 100; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 50))
-        const created = (await controlChat({ op: 'list' }, layout)).find(
-          (c) => !before.has(c.surface) && c.pane === q.pane,
-        )
-        if (created) return created
-      }
+      const surface = await openChat({ pane: q.pane, agent: key, cwd: q.cwd })
+      const created = (await controlChat({ op: 'list' }, layout)).find((c) => c.surface === surface)
+      if (created) return created
       throw Error('The chat tab could not be opened.')
     }
   }
@@ -1180,7 +1188,8 @@ export function Chat({ tab, pane, ui }) {
     c.branchError = ''
     fail('')
     const prompt = composer.expand(c)
-    if (prompt.length > 100000) return fail('Message exceeds 100,000 characters.')
+    if (prompt.length > maxPromptLength)
+      return fail('Message exceeds ' + maxPromptLength + ' characters.')
     const question = sideQuestion(prompt, kind.agent)
     if (question === '')
       return fail('Add a question after the command to open a side conversation.')
@@ -1283,7 +1292,8 @@ export function Chat({ tab, pane, ui }) {
     const resume = (entry) => {
       if (disabled || chats.get(id) !== c || c.status === 'working' || c.messages[index] !== m)
         return
-      if (entry.prompt.length > 100000) return fail('Message exceeds 100,000 characters.')
+      if (entry.prompt.length > maxPromptLength)
+        return fail('Message exceeds ' + maxPromptLength + ' characters.')
       if (entry.files.length > 4) return fail('This turn has more than four images.')
       fail('')
       if (needsConfirmation(c, preferences())) return authorize(() => resume(entry))

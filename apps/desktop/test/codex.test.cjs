@@ -297,7 +297,7 @@ test(
     for (const options of [{ model: 'another' }, { effort: 'high' }, { plan: true }])
       assert.throws(() => send('hello', options))
     assert.throws(() => send('/compact'))
-    assert.throws(() => send('x'.repeat(100001)))
+    assert.throws(() => send('x'.repeat(128 * 1024 + 1)))
     assert.equal((await send('reject steer')).status, 'rejected')
     assert.equal((await send('/tmp/app.log')).status, 'accepted')
     let ticket

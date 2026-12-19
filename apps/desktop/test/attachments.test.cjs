@@ -126,3 +126,18 @@ test("A long prompt is saved whole so a retry after restart resends the user's o
   assert.equal(rows[0].body, prompt)
   assert.equal(require('../composer.cjs').retryMessage(rows, 1).prompt, prompt)
 })
+test('History trims whole exchanges and preserves a prompt expanded by JSON escaping', (t) => {
+  const dir = folder(t)
+  const p = profile(dir, true, {})
+  const session = { sessionId: 'escaped', provider: 'codex' }
+  const prompt = '\x01'.repeat(128 * 1024)
+  p.remember(session, { prompt, answer: 'done', checkpoint: 'one' })
+  assert.ok(profile(dir, true, {}).transcript('escaped')[0].body === prompt)
+  p.remember(session, { prompt: 'next', answer: 'ok', checkpoint: 'two' })
+  assert.deepEqual(p.transcript('escaped').map((m) => m.body), ['next', 'ok'])
+  assert.throws(
+    () => p.remember(session, { prompt, parts: [prompt, prompt], checkpoint: 'three' }),
+    /too large to save/,
+  )
+  assert.deepEqual(p.transcript('escaped').map((m) => m.body), ['next', 'ok'])
+})

@@ -141,7 +141,8 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let idle = Duration::from_secs(15);
     loop {
         let mut line = String::new();
-        let n = timeout(idle, (&mut reader).take(65536).read_line(&mut line)).await??;
+        // Match GTK's frame budget for a 128 KiB chat message after JSON escaping.
+        let n = timeout(idle, (&mut reader).take(1024 * 1024).read_line(&mut line)).await??;
         if n == 0 {
             return Ok(());
         }
@@ -152,6 +153,10 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             .as_u64()
             .ok_or_else(|| anyhow!("No request identifier"))?;
         let verb = packet["verb"].as_str().unwrap_or_default();
+        ensure!(
+            n <= 65536 || (verb == "chat" && packet["request"]["op"] == "send"),
+            "CLI request too large"
+        );
         let _input = if verb == "pane_send_keys" {
             Some(INPUT_REPLIES.read().await)
         } else {
@@ -602,6 +607,20 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn large_frames_are_reserved_for_chat_send() {
+        let (mut client, server) = tokio::io::duplex(100000);
+        let (events, _rx) = std::sync::mpsc::sync_channel(1);
+        let packet = json!({"kind":"request","id":1,"verb":"chat",
+            "request":{"op":"new","agent":"a".repeat(65536)}});
+        client
+            .write_all(format!("{packet}\n").as_bytes())
+            .await
+            .unwrap();
+        drop(client);
+        let error = serve(server, 1, events, "/unused").await.unwrap_err();
+        assert_eq!(error.to_string(), "CLI request too large");
+    }
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_waits_for_last_input_reply_but_not_an_idle_connection() {

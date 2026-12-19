@@ -284,6 +284,42 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     'chat-history.json',
   )
   assert.doesNotMatch(await read(history, 'utf8'), /cancel before upload/)
+  // Use stdin so the OS argument limit cannot mask Flowmux's 128 KiB boundary.
+  const sendText = (text) => {
+    const sent = require('node:util').promisify(require('node:child_process').execFile)(
+      cli,
+      ['chat', 'send', '--pane', pane, '-'],
+      { env, windowsHide: true, timeout: 30000 },
+    )
+    sent.child.stdin.end(text)
+    return sent
+  }
+  const large = '한글' + '\x01'.repeat(128 * 1024 - 6)
+  await assert.rejects(sendText(large + 'b'), /128 KiB/)
+  assert.equal((await sendText(large)).stdout.trim(), 'sent')
+  const delivered = JSON.parse(
+    await run('--json', 'chat', 'wait', '--timeout', '10', '--pane', pane),
+  )
+  assert.equal(delivered.last_turn.status, 'Completed')
+  assert.ok(delivered.last_turn.prompt === large, 'The 128 KiB message changed in transit')
+  assert.match(delivered.last_turn.answer, /^Hello ACP/)
+  const saved = JSON.parse(await read(history, 'utf8'))['acp-session-1']
+  assert.ok(saved.at(-2)?.body === large, 'The latest prompt was lost from saved history')
+  const createChat = async (agent) =>
+    JSON.parse(await run('--json', 'chat', 'new', '--pane', pane, '--agent', agent))
+  const [first, second, third] = await Promise.all([
+    createChat('claude'),
+    createChat('codex'),
+    createChat('claude'),
+  ])
+  assert.equal(new Set([first.surface, second.surface, third.surface]).size, 3)
+  assert.equal(first.agent, 'Claude')
+  assert.equal(second.agent, 'Codex')
+  assert.equal(third.agent, 'Claude')
+  await assert.rejects(
+    run('chat', 'send', '--surface', first.surface, '/side test'),
+    /Send a message in this Claude chat/,
+  )
   // The host explains agents in GTK's shape; chat tabs are not terminal agents.
   assert.deepEqual(JSON.parse(await run('--json', 'agents', '--explain')), [])
   console.log('flowmux chat listed, sent, waited for and read the visible chat')

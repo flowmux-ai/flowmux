@@ -4,7 +4,7 @@ const { spawn, execFile } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
-const { compatible } = require('./steer.cjs')
+const { compatible, maxPromptLength } = require('./steer.cjs')
 const { appendReceipt } = require('./receipts.cjs')
 const { createInterface } = require('node:readline')
 const acpChat = require('./acp.cjs')
@@ -365,7 +365,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       session?.turn ||
       typeof prompt !== 'string' ||
       (!prompt.trim() && !settings.files?.length) ||
-      prompt.length > 100000
+      prompt.length > maxPromptLength
     )
       throw Error('Invalid chat turn')
     const args = argumentsFor(provider, resume, settings)
@@ -540,7 +540,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         turn.finished ||
         turn.pending ||
         typeof message?.prompt !== 'string' ||
-        message.prompt.length > 100000 ||
+        message.prompt.length > maxPromptLength ||
         !compatible(turn.settings, message)
       )
         throw Error('The running turn cannot take this message.')

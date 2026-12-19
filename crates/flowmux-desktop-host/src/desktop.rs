@@ -107,7 +107,7 @@ impl Layout {
         kind: &str,
         value: String,
         folder: Option<PathBuf>,
-    ) -> Result<()> {
+    ) -> Result<SurfaceId> {
         let i = self.pane(pane)?;
         let cwd = if let Some(path) = folder {
             ensure!(kind == "chat", "Only a chat can supply a saved project");
@@ -154,7 +154,8 @@ impl Layout {
         let id = tab.id;
         root.add_surface_to_leaf(pane, tab)
             .ok_or_else(|| anyhow!("Invalid pane"))?;
-        self.activate(id)
+        self.activate(id)?;
+        Ok(id)
     }
     pub fn load_layout(file: &Path) -> Result<(Self, Vec<Launch>)> {
         let file = File::open(file)?;

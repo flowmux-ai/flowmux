@@ -49,6 +49,7 @@ const { pruneFileJobs } = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
 const { savedBrowserUrl, read, save } = require('./profile.cjs')
 const { planLimits, coreLimits } = require('./plan-limits.cjs')
+const { maxPromptLength } = require('./steer.cjs')
 const contextMenu = require('./context-menu.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
 // Prefer smaller V8 heaps for the long-lived UI and its Chromium views.
@@ -445,24 +446,6 @@ app.whenReady().then(async () => {
       teamTimer.unref()
     }
   }
-  const layoutWaiters = new Set()
-  // The host does not answer the requests that add a tab; wait for the layout
-  // to show what `find` returns.
-  const untilLayout = (find, error) =>
-    new Promise((resolve, reject) => {
-      const check = () => {
-        const found = find()
-        if (!found) return
-        layoutWaiters.delete(check)
-        clearTimeout(timer)
-        resolve(found)
-      }
-      const timer = setTimeout(() => {
-        layoutWaiters.delete(check)
-        reject(Error(error))
-      }, 10000)
-      layoutWaiters.add(check)
-    })
   const paneOf = (id) => {
     const find = (node) =>
       node.kind === 'leaf'
@@ -523,19 +506,24 @@ app.whenReady().then(async () => {
       Object.keys(layout.exited || {}).filter((id) => layout.exited[id].code === 255),
     )
   }
-  function sshPorts(q) {
+  async function openTab(command) {
+    const id = await ctl.openTab(command)
+    if (id?.error) throw Error(id.error.message)
+    if (!tabs.has(id)) throw Error('The tab closed while opening.')
+    return id
+  }
+  async function sshPorts(q) {
     const w = latest?.spaces.find((w) => w.id === q.workspace && w.ssh)
     if (!w) throw Error('Unknown SSH workspace')
     if (q.action === 'preview') {
       const url = tunnels.resolve(w.id, q.id)
-      const known = new Set(tabs.keys())
-      host.send({ op: 'surface', pane: w.focus, kind: 'browser', value: binding(q.id) })
-      // GTK's reply names the new tab.
-      return untilLayout(
-        () =>
-          [...tabs.values()].find((t) => !known.has(t.id) && t.kind.initial_url === binding(q.id)),
-        'The preview tab did not open',
-      ).then((t) => ({ pane: w.focus, surface: t.id, url }))
+      const surface = await openTab({
+        op: 'surface',
+        pane: w.focus,
+        kind: 'browser',
+        value: binding(q.id),
+      })
+      return { pane: w.focus, surface, url }
     }
     return tunnels.request(w.id, q)
   }
@@ -698,7 +686,6 @@ app.whenReady().then(async () => {
       tabs.clear()
       for (const w of event.spaces) collect(w.root, w.cwd)
       tunnels.update(event)
-      for (const waiter of layoutWaiters) waiter()
       reportSsh(event)
       for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
       pruneFileJobs(paths)
@@ -1052,6 +1039,14 @@ app.whenReady().then(async () => {
         )
       return
     }
+    if (q.op === 'openChat') {
+      const { workspace, pane, agent, cwd } = q
+      return openTab(
+        workspace
+          ? { op: 'chatWorkspace', workspace, agent, cwd }
+          : { op: 'surface', pane, kind: 'chat', value: agent, cwd },
+      )
+    }
     if (q.op === 'chatAgents') {
       const { names: acpNames, programs } = require('./acp.cjs')
       const names = ['Codex', 'Claude', ...Object.values(acpNames), 'Cline']
@@ -1180,7 +1175,7 @@ app.whenReady().then(async () => {
         const files = question?.files ?? []
         await attachments.resolve(q.id, files)
         if (!tabs.has(q.id)) throw Error('Chat closed')
-        if (question && (!question.prompt?.trim() || question.prompt.length > 100000))
+        if (question && (!question.prompt?.trim() || question.prompt.length > maxPromptLength))
           throw Error('Invalid side question')
         if (!q.sessionId && question && agent === 'claude')
           throw Error('Send a message in this Claude chat before asking a side question.')

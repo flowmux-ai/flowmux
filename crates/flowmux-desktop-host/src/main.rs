@@ -421,6 +421,7 @@ enum Command {
         program: Option<String>,
     },
     Surface {
+        request: Option<String>,
         pane: PaneId,
         kind: String,
         value: String,
@@ -454,6 +455,7 @@ enum Command {
     },
     // GTK's New Agent > Chat from the creation menu opens a workspace with only the chat.
     ChatWorkspace {
+        request: Option<String>,
         workspace: WorkspaceId,
         agent: String,
         cwd: PathBuf,
@@ -635,7 +637,7 @@ impl Layout {
         workspace: WorkspaceId,
         agent: String,
         cwd: PathBuf,
-    ) -> Result<()> {
+    ) -> Result<SurfaceId> {
         self.check_new(workspace)?;
         ensure!(
             matches!(
@@ -646,8 +648,9 @@ impl Layout {
         );
         desktop::check_dir(&cwd)?;
         let tab = PaneSurface::chat(agent, cwd.clone());
+        let id = tab.id;
         self.adopt(workspace, tab, cwd, None);
-        Ok(())
+        Ok(id)
     }
     fn check_new(&self, workspace: WorkspaceId) -> Result<()> {
         ensure!(
@@ -1100,6 +1103,13 @@ impl Host {
         }
         Ok(ctx)
     }
+    fn opened(&mut self, request: Option<String>, result: Result<SurfaceId>) -> Result<()> {
+        let result = result.and_then(|id| self.publish().map(|()| id));
+        match request {
+            Some(key) => self.cli_reply(key, result.map(|id| serde_json::json!(id))),
+            None => result.map(|_| ()),
+        }
+    }
     fn cli_reply(&self, request: String, result: Result<serde_json::Value>) -> Result<()> {
         self.out.json(&match result {
             Ok(value) => serde_json::json!({"created":request,"value":value}),
@@ -1322,11 +1332,15 @@ impl Host {
                 }
             }
             Surface {
+                request,
                 pane,
                 kind,
                 value,
                 cwd,
-            } => s.surface(pane, &kind, value, cwd)?,
+            } => {
+                let result = s.surface(pane, &kind, value, cwd);
+                return self.opened(request, result);
+            }
             ResumeSession {
                 mut storage,
                 pane,
@@ -1388,10 +1402,14 @@ impl Host {
             }
             Extract { id, workspace } => s.extract(id, workspace)?,
             ChatWorkspace {
+                request,
                 workspace,
                 agent,
                 cwd,
-            } => s.chat_workspace(workspace, agent, cwd)?,
+            } => {
+                let result = s.chat_workspace(workspace, agent, cwd);
+                return self.opened(request, result);
+            }
             Reorder { workspace, index } => {
                 if let Some(from) = s.spaces.iter().position(|w| w.id == workspace) {
                     let item = s.spaces.remove(from);
