@@ -483,28 +483,24 @@ app.whenReady().then(async () => {
   }
   // `ssh status` reports what the host saw: a new login clears a failure, and
   // OpenSSH exiting with 255 while no SSH tab of the workspace runs is GTK's failed.
-  const sshSeen = { ready: new Set(), failed: new Set() }
-  function reportSsh(layout) {
+  function reportSsh(previous, layout) {
     const ids = (node) =>
       node.kind === 'leaf'
         ? node.content.surfaces.map((t) => t.id)
         : [...ids(node.first), ...ids(node.second)]
-    const ready = new Set(layout.ssh_ready || [])
     for (const w of layout.spaces) {
       const tabs = ids(w.root).filter((id) => layout.ssh?.[id])
       if (!w.ssh || !tabs.length) continue
-      if (tabs.some((id) => ready.has(id) && !sshSeen.ready.has(id))) ctl.sshState(w.id, null)
-      const lost = tabs.find((id) => layout.exited?.[id]?.code === 255)
-      if (lost && !tabs.some((id) => layout.pids[id]) && !sshSeen.failed.has(lost))
+      if (tabs.some((id) => layout.pids[id])) {
+        if (!tabs.some((id) => previous?.pids?.[id])) ctl.sshState(w.id, null)
+      } else if (
+        tabs.some((id) => layout.exited?.[id]?.code === 255 && previous?.exited?.[id]?.code !== 255)
+      )
         ctl.sshState(w.id, {
           state: 'failed',
           error: 'SSH connection failed or was lost (exit status 255)',
         })
     }
-    sshSeen.ready = ready
-    sshSeen.failed = new Set(
-      Object.keys(layout.exited || {}).filter((id) => layout.exited[id].code === 255),
-    )
   }
   async function openTab(command) {
     const id = await ctl.openTab(command)
@@ -679,6 +675,7 @@ app.whenReady().then(async () => {
           })
       }
       history.update(latest, event)
+      reportSsh(latest, event)
       latest = event
       trackTeamUsage(event.spaces)
       handoff?.reconcile(event.pids)
@@ -686,7 +683,6 @@ app.whenReady().then(async () => {
       tabs.clear()
       for (const w of event.spaces) collect(w.root, w.cwd)
       tunnels.update(event)
-      reportSsh(event)
       for (const id of paths.keys()) if (!tabs.has(id)) paths.delete(id)
       pruneFileJobs(paths)
       for (const entry of settings.recover(tabs)) {

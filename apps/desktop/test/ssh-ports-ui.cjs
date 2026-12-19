@@ -28,22 +28,8 @@ module.exports = async ({ win, js, wait, count, context, state, capture, connect
     )
   // `flowmuxctl ssh …` against the same server, as GTK's CLI drives it.
   async function verifyCli(ssh, remote) {
-    const cli = process.env.FLOWMUX_TEST_CLI
-    if (!cli || process.platform === 'win32') return
-    const endpoint = path.join(path.dirname(connection.control), 'origin')
-    const call = async (...args) =>
-      JSON.parse(
-        (
-          await require('node:util').promisify(require('node:child_process').execFile)(
-            cli,
-            ['--json', 'ssh', ...args],
-            {
-              env: { ...process.env, FLOWMUX_SOCKET_PATH: endpoint },
-              timeout: 30000,
-            },
-          )
-        ).stdout,
-      ).ssh.value
+    const call = require('./ssh-cli.cjs')(connection)
+    if (!call) return
     const marker = path.join(ssh.cwd, 'cli-marker')
     const { workspace } = await call(
       'connect',
@@ -68,7 +54,7 @@ module.exports = async ({ win, js, wait, count, context, state, capture, connect
       if (status.state === 'connected') break
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
-    assert.equal(status.state, 'connected')
+    assert.equal(status.state, 'connected', JSON.stringify(status))
     assert.equal(state().spaces.find((w) => w.id === workspace).name, 'From CLI')
     await wait('document.querySelector(".workspace.active")?.innerText.includes("From CLI")')
     // The start command ran once in the remote directory before the login shell.

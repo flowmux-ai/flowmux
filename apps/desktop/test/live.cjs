@@ -608,14 +608,23 @@ module.exports = async (win, paths, post, state, connection) => {
         assert.equal(local.attempts.length, n)
         assert.match(local.attempts[n - 1].banner, /^SSH-2\.0-OpenSSH/)
       }
+      const ssh = require('./ssh-cli.cjs')(connection)
+      const expectStatus = async (expected) => {
+        if (!ssh) return
+        const status = await ssh('status', '--workspace', state().spaces[1].id)
+        assert.equal(status.state, expected, JSON.stringify(status))
+        assert.equal(!!status.error, expected === 'failed')
+      }
       for (let n = 1; n <= 2; n++) {
         if (n === 2)
           await js(
             '[...document.querySelectorAll("button")].find(x=>x.innerText==="Reconnect").click()',
           )
         await expectClient(n)
+        await expectStatus('connecting')
         local.attempts[n - 1].socket.destroy()
         await wait('document.body.innerText.includes("SSH disconnected · 127.0.0.1")')
+        await expectStatus('failed')
         await count('.terminal .xterm', 1)
         await click('Search all terminals')
         await count('dialog.output', 1)
@@ -630,6 +639,7 @@ module.exports = async (win, paths, post, state, connection) => {
       }
       await click('Add tab')
       await expectClient(3)
+      await expectStatus('connecting')
       await context('.tab.is-active')
       await wait(
         '[...document.querySelectorAll("[role=menuitem]")].some(x=>x.innerText.trim()==="Move" && x.disabled)',
@@ -655,6 +665,13 @@ module.exports = async (win, paths, post, state, connection) => {
       await capture('ssh-disabled-chat')
       await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
       await count('dialog', 0)
+      for (const n of [2, 3]) {
+        local.attempts[n].socket.destroy()
+        const live = () => Object.keys(state().ssh).filter((id) => state().pids[id]).length
+        for (let i = 0; i < 100 && live() !== 3 - n; i++) await delay(40)
+        assert.equal(live(), 3 - n)
+        await expectStatus(n === 2 ? 'connecting' : 'failed')
+      }
       console.log('SSH dialog, validation, reconnect, tab inheritance, Move menu and split passed')
       return
     } finally {
