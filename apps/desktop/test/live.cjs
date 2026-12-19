@@ -407,6 +407,19 @@ module.exports = async (win, paths, post, state, connection) => {
       )
       await wait("document.activeElement.matches('dialog.menu .highlight')")
       assert.equal(await js('document.activeElement.innerText'), frame.rows[1][0])
+      if (name === 'workspace') {
+        const before = state().pids
+        await js(
+          "Array.from(document.querySelectorAll('[role=menuitem]')).find(x=>x.innerText.trim()==='Close all workspaces').click()",
+        )
+        await wait("document.querySelector('dialog h2')?.innerText==='Close all workspaces?'")
+        assert.equal(await js('document.activeElement.innerText'), 'Cancel')
+        await js('document.activeElement.click()')
+        await count('dialog', 0)
+        await count('.workspace', 1)
+        assert.deepEqual(state().pids, before)
+        continue
+      }
       await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
       await count('dialog', 0)
     }

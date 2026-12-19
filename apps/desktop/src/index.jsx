@@ -1040,7 +1040,7 @@ function App({
           }),
       ],
       ['Close workspace', () => closeWorkspace(x), 'separator'],
-      ...(spaces.length > 1 ? [['Close all workspaces', () => closeSpaces()]] : []),
+      ['Close all workspaces', () => closeSpaces()],
       [...files[0], 'separator'],
       files[1],
     ])
