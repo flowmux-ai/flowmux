@@ -127,6 +127,39 @@ function historyTail(count, lineAt, limit, separator = '\r\n') {
   }
   return { text: rows.reverse().join(separator), size: used, trimmed: false }
 }
+// Output search walks newest to oldest. Carry a reverse KMP match across
+// soft wraps, so a long pasted query never rescans each continuation row
+// for every potential start. Keep only the prefix table between time slices.
+function outputScanner(needle, matchCase) {
+  const last = needle.length - 1
+  const prefix = new Uint32Array(needle.length)
+  const advance = (n, ch) => {
+    while (n > 0 && needle[last - n] !== ch) n = prefix[n - 1]
+    return n + Number(needle[last - n] === ch)
+  }
+  for (let i = 1; i <= last; i++) prefix[i] = advance(prefix[i - 1], needle[last - i])
+  let next, carry = 0
+  return (buffer, line) => {
+    const row = buffer.getLine(line)
+    if (!row) return false
+    const wrapped = line + 1 === next && buffer.getLine(next)?.isWrapped
+    if (!wrapped) carry = 0
+    next = line
+    const text = row.translateToString(!wrapped)
+    const value = matchCase ? text : text.toLowerCase()
+    if (!row.isWrapped && !carry) return value.includes(needle)
+    let found = false
+    for (let i = value.length - 1; i >= 0; i--) {
+      carry = advance(carry, value[i])
+      if (carry === needle.length) {
+        found = true
+        carry = prefix[last]
+      }
+    }
+    return found
+  }
+}
+
 // Match a physical row plus only the continuation needed to finish the
 // query. Never join hard newlines or retain an entire wrapped transcript.
 function outputMatch(buffer, line, needle, matchCase) {
@@ -150,4 +183,4 @@ function outputMatch(buffer, line, needle, matchCase) {
     if (at !== -1) return at < startLength ? { text, end } : undefined
   }
 }
-module.exports = { lineText, restore, displayedCodexSession, historyBudget, historyTail, outputMatch }
+module.exports = { lineText, restore, displayedCodexSession, historyBudget, historyTail, outputMatch, outputScanner }

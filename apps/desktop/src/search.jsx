@@ -2,7 +2,7 @@
 import { composing } from '../accelerators.cjs'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { SearchAddon } from '@xterm/addon-search'
-import { outputMatch } from '../scrollback.cjs'
+import { outputMatch, outputScanner } from '../scrollback.cjs'
 import { Tool } from './icons'
 import { getSession, focusTerminal } from './terminal'
 
@@ -107,6 +107,7 @@ export function OutputSearch({ sources, jump, close }) {
     }
     setStatus('Searching…')
     const needle = match ? query : query.toLowerCase()
+    const matches = outputScanner(needle, match)
     const rows = []
     let surface = 0,
       line = -1,
@@ -126,11 +127,12 @@ export function OutputSearch({ sources, jump, close }) {
         if (b) {
           if (line === -1) line = b.length - 1
           while (line >= 0) {
-            const hit = outputMatch(b, line, needle, match)
-            if (hit) {
+            if (matches(b, line)) {
               total++
-              if (rows.length < limit)
-                rows.push({ id: t.id, line, ...hit, source: w.name + ' / ' + t.title })
+              if (rows.length < limit) {
+                const hit = outputMatch(b, line, needle, match)
+                if (hit) rows.push({ id: t.id, line, ...hit, source: w.name + ' / ' + t.title })
+              }
             }
             line--
             if (line >= 0 && line % 64 === 0 && performance.now() - start >= 5) {
