@@ -94,6 +94,10 @@ module.exports = async (win, paths, post, state) => {
       windows
         ? "$global:proof='Flow'+'Continued';New-Item ready -ItemType File | Out-Null;while(!(Test-Path go)){Start-Sleep -Milliseconds 50};" +
             tree +
+            (process.env.FLOWMUX_TEST_CUT_TAIL
+              ? "[Console]::Write((('older output 한글 ' + ('0123456789' * 4) + [Environment]::NewLine) * 24000));" +
+                "[Console]::Write(([char]27 + ']9;NoReplayNotice' + [char]7));"
+              : '') +
             "Write-Host ($proof+'After') -ForegroundColor Green;New-Item done -ItemType File | Out-Null"
         : "proof=Flow'Continued';touch ready;while [ ! -f go ];do sleep .05;done;" +
             tree +
