@@ -47,7 +47,7 @@ import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
 import { focusColor, focusOpacity, lightTheme, palette as terminalPalette } from './themes'
 import { Options, shortcut, hints, appKeys } from './options'
-import { AgentPicker, Panel, People, PinnedLimits, chatProviders, hasPins } from './panels'
+import { AgentPicker, Panel, People, PinnedLimits, UsagePopover, chatProviders, hasPins } from './panels'
 import { Welcome } from './welcome'
 import {
   viewEvent,
@@ -498,8 +498,13 @@ function App({
   const ask = (title, value, accept) => setPopup({ kind: 'edit', title, value, accept })
   const confirm = (title, body, accept, action = 'Remove', alternative) =>
     setPopup({ kind: 'alert', title, body, accept, action, alternative, destructive: true })
-  const show = (name) =>
+  const show = (name) => {
+    if (name === 'AI usage') {
+      setPopup((old) => (old?.kind === 'usage' ? null : { kind: 'usage' }))
+      return
+    }
     setPopup({ kind: name === 'AgentOffice' ? 'office' : 'feature', title: name })
+  }
   // GTK's Add Chat starts in the pane's folder, or the workspace's for a browser tab.
   const chatFolder = (node, workspace) => {
     const t = node && activeTab(node)
@@ -1585,7 +1590,8 @@ function App({
           exit={() => setOverview(false)}
         />
       )}
-      {popup && (
+      {popup?.kind === 'usage' && <UsagePopover options={options} close={() => setPopup(null)} />}
+      {popup && popup.kind !== 'usage' && (
         <Popup
           key={page?.id ?? popup.kind}
           model={popup.closeTabs ? closeDialog(popup) : popup}
@@ -1622,11 +1628,7 @@ function App({
             popup.title === 'Options' ? (
               <Options options={options} release={release} close={() => setPopup(null)} />
             ) : (
-              <People
-                ui={ui}
-                usage={popup.title === 'AI usage'}
-                accounts={popup.title === 'AI usage'}
-              />
+              <People ui={ui} />
             )
           ) : popup.kind === 'output' ? (
             <OutputSearch sources={popup.sources} jump={jump} close={() => setPopup(null)} />
@@ -1733,6 +1735,11 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
   useLayoutEffect(() => {
     const { p, w, spaces, document } = ui
     function key(e) {
+      if (ui.popup?.kind === 'usage' && shortcut(e, ui.options) === 'toggle-usage-popover') {
+        e.preventDefault()
+        ui.show('AI usage')
+        return
+      }
       if (ui.popup || composing(e)) return
       if (
         e.target.closest?.('.file-row') &&

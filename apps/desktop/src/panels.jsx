@@ -84,9 +84,34 @@ export function PinnedLimits({ options }) {
       }),
   )
 }
-function PlanLimits({ options = {} }) {
+export function UsagePopover({ options, close }) {
+  const ref = useRef(null)
+  React.useLayoutEffect(() => {
+    const panel = ref.current
+    const doc = panel.ownerDocument
+    const win = doc.defaultView
+    const anchor = doc.querySelector('button[aria-label="AI usage"]')
+    const position = () => {
+      const bounds = anchor?.getBoundingClientRect()
+      const bottom = Math.max(8, win.innerHeight - (bounds?.top || win.innerHeight) + 5)
+      panel.style.bottom = bottom + 'px'
+      panel.style.maxHeight = Math.max(80, win.innerHeight - bottom - 8) + 'px'
+      panel.style.left =
+        Math.max(6, Math.min(bounds?.left || 6, win.innerWidth - panel.offsetWidth - 6)) + 'px'
+    }
+    panel.showPopover()
+    position()
+    const observer = new ResizeObserver(position)
+    if (anchor) observer.observe(anchor)
+    win.addEventListener('resize', position)
+    return () => {
+      observer.disconnect()
+      win.removeEventListener('resize', position)
+    }
+  }, [])
   const [plans, setPlans] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [, tick] = useState(0)
   const live = useRef(true)
   // As in GTK, a failed provider is read again only when the user asks.
   const load = (refresh) => {
@@ -99,22 +124,44 @@ function PlanLimits({ options = {} }) {
   useEffect(() => {
     live.current = true
     load(false)
+    const clock = setInterval(() => tick((n) => n + 1), 15000)
     return () => {
+      clearInterval(clock)
       live.current = false
     }
   }, [])
   return (
-    plans && (
-      <div className="account-usage plan-limits">
-        <div className="row">
-          <strong className="grow">Provider usage</strong>
-          <Tool name="refresh" label="Refresh usage" run={busy ? null : () => load(true)} />
-        </div>
-        {Object.entries(plans)
+    <div
+      ref={ref}
+      popover="auto"
+      className="usage-popover"
+      role="dialog"
+      aria-label="AI Usage"
+      onToggle={(e) => {
+        if (e.newState === 'closed') close()
+      }}
+    >
+      <div className="row">
+        <strong className="grow">AI Usage</strong>
+        <Tool
+          name="bottom"
+          label="Show bar"
+          pressed={options.usage_bar_enabled !== false}
+          run={() =>
+            service({
+              op: 'options',
+              options: { usage_bar_enabled: options.usage_bar_enabled === false },
+            })
+          }
+        />
+        <Tool name="refresh" label="Refresh usage" run={busy ? null : () => load(true)} />
+      </div>
+      <div className="plan-limits" aria-busy={busy}>
+        {Object.entries(plans || {})
           .filter(([, p]) => p && typeof p === 'object')
           .map(([name, p]) => (
             <div key={name} data-provider={name}>
-              {name}
+              <strong>{name}</strong>
               {(p.today !== undefined || p.lifetime !== undefined) && (
                 <small>
                   {[
@@ -134,30 +181,34 @@ function PlanLimits({ options = {} }) {
               {p.error && <small>{p.error}</small>}
               {p.windows?.map((w) => (
                 <small key={w.id}>
-                  {[w.label, w.scope].filter(Boolean).join(' · ')} · {Math.round(w.used)}% used
-                  {w.resets ? ' · ' + resets(w.resets) : ''}
+                  <span className="row">
+                    <span className="grow">{[w.label, w.scope].filter(Boolean).join(' · ')}</span>
+                    <b>{Math.round(w.used * 10) / 10}%</b>
+                    {pinKeys[name] && (
+                      <Tool
+                        name="pin"
+                        label="Pin to usage bar"
+                        pressed={pinned(options.usage_bar_pins?.[pinKeys[name]], w)}
+                        run={(e) =>
+                          togglePin(options, name, w, e.currentTarget.ariaPressed !== 'true')
+                        }
+                      />
+                    )}
+                  </span>
                   <progress
                     max="100"
                     value={w.used}
                     aria-label={[name, w.label, w.scope].filter(Boolean).join(' · ')}
                   />
-                  {pinKeys[name] && (
-                    <label className="option-toggle">
-                      <input
-                        type="checkbox"
-                        checked={pinned(options.usage_bar_pins?.[pinKeys[name]], w)}
-                        onChange={(e) => togglePin(options, name, w, e.target.checked)}
-                      />
-                      Pin to usage bar
-                    </label>
-                  )}
+                  {w.resets ? <span>Resets in {resets(w.resets)}</span> : null}
                 </small>
               ))}
               {p.windows && !p.windows.length && <small>No limits reported</small>}
             </div>
           ))}
+        <AccountUsage />
       </div>
-    )
+    </div>
   )
 }
 function AccountUsage() {
@@ -196,11 +247,9 @@ function AccountUsage() {
     )
   )
 }
-export function People({ ui, usage = false, accounts = false }) {
+export function People({ ui, usage = false }) {
   return (
     <div className="people">
-      {accounts && <AccountUsage />}
-      {accounts && <PlanLimits options={ui.options} />}
       {!usage &&
         ui.hosted.map((row) => (
           <button

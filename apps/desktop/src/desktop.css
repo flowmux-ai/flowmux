@@ -1620,6 +1620,50 @@ select {
   color: white;
 }
 
+.usage-popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(360px, 100vw - 12px);
+  background: var(--popup);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px #0004;
+  padding: 12px;
+}
+.usage-popover:popover-open,
+.plan-limits {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.usage-popover .tool[aria-pressed='true'] {
+  color: var(--accent, #ec8657);
+  background: var(--hover);
+}
+.plan-limits {
+  min-height: min(180px, 100vh - 128px);
+  max-height: 520px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.plan-limits > div {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px;
+  background: var(--hover);
+}
+.plan-limits small {
+  display: block;
+  margin-top: 4px;
+  color: var(--dim);
+}
+.plan-limits small .row {
+  color: var(--ink);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
 .plan-limits progress {
   display: block;
   width: 100%;

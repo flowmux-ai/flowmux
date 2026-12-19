@@ -1261,24 +1261,36 @@ module.exports = async ({
   await wait("document.querySelector('.account-usage')?.innerText.includes('claude')")
   assert.match(await js("document.querySelector('.account-usage').innerText"), /codex/)
   assert.doesNotMatch(await js("document.querySelector('.account-usage').innerText"), /replayed/)
-  await wait("document.querySelector('.plan-limits')?.innerText.includes('Weekly · 7% used')")
+  await wait("document.querySelector('.plan-limits')?.innerText.includes('Weekly')")
+  await wait(`(() => {
+    const panel = document.querySelector('.usage-popover:popover-open')?.getBoundingClientRect()
+    const anchor = document.querySelector('[aria-label="AI usage"]').getBoundingClientRect()
+    return panel && panel.width === 360 && panel.bottom <= anchor.top && panel.top >= 0
+  })()`)
+  await capture('usage-popover')
   await wait("document.querySelector('.plan-limits [data-provider=Codex] progress')?.value===40")
   const usage = await js("document.querySelector('.plan-limits').innerText")
-  assert.match(usage, /Claude\s+Today 1\.6K tokens\s+5 hours · 12% used · 3h \d\dm/)
-  assert.match(usage, /Codex\s+Today 1\.3K tokens · Lifetime 2\.5M\s+5 hours · 40% used · 3h \d\dm/)
+  assert.match(usage, /Claude\s+Today 1\.6K tokens\s+5 hours\s*12\.4%\s*Resets in 3h \d\dm/)
+  assert.match(usage, /Codex\s+Today 1\.3K tokens · Lifetime 2\.5M\s+5 hours\s*40%\s*Resets in 3h \d\dm/)
+  assert.match(usage, /Weekly\s*7%/)
   assert.match(usage, /Gemini CLI\s+Today 900 tokens\s+gemini-pro · 900/)
   if (process.platform !== 'win32') {
-    assert.match(usage, /Antigravity\s+Weekly · Gemini Models · 75% used/)
-    assert.match(usage, /Model quota · Pro · 30% used/)
+    assert.match(usage, /Antigravity\s+Weekly · Gemini Models\s*75%/)
+    assert.match(usage, /Model quota · Pro\s*30%/)
   }
   // GTK usage_bar_pins: a pinned window shows in the usage bar until unpinned.
-  const pin = "document.querySelector('.plan-limits [data-provider=Codex] .option-toggle input')"
+  const pin = "document.querySelector('.plan-limits [data-provider=Codex] .tool')"
   await js(pin + '.click()')
   await wait("document.querySelector('.usage-strip .pinned-limit')?.innerText.startsWith('40%')")
+  await click('Show bar')
+  await count('.usage-strip', 0)
+  await click('Show bar')
+  await count('.usage-strip .pinned-limit', 1)
   await js(pin + '.click()')
   await count('.usage-strip .pinned-limit', 0)
   console.log('Pinned a Codex window to the usage bar and removed it')
-  await cancel()
+  await js("document.querySelector('.usage-popover').hidePopover()")
+  await count('.usage-popover', 0)
   await command({ op: 'close', id: await id() })
   await command({ op: 'activate', id: chat })
   await count('.tab', 3)
