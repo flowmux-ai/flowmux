@@ -505,6 +505,49 @@ fn build_window(app: &adw::Application, args: Args) {
         .build();
     window.add_css_class("flowmux-md-viewer");
     install_viewer_keys(&window, &state, &navigation);
+    let parent = window.downgrade();
+    let linked = args.clone();
+    web_view.connect_decide_policy(move |view, decision, _| {
+        let Some(mut action) = decision
+            .downcast_ref::<webkit6::NavigationPolicyDecision>()
+            .and_then(|policy| policy.navigation_action())
+        else {
+            return false;
+        };
+        if action.navigation_type() != webkit6::NavigationType::LinkClicked
+            || !action.is_user_gesture()
+        {
+            return false;
+        }
+        let Some(uri) = action.request().and_then(|request| request.uri()) else {
+            return false;
+        };
+        let Some(window) = parent.upgrade() else {
+            return false;
+        };
+        if uri.starts_with("https://") || uri.starts_with("http://") {
+            decision.ignore();
+            gtk::UriLauncher::new(&uri).launch(Some(&window), gio::Cancellable::NONE, |result| {
+                if let Err(error) = result {
+                    eprintln!("Could not open web link: {error}");
+                }
+            });
+            return true;
+        }
+        let Some(path) = linked_markdown_path(&uri) else {
+            return false;
+        };
+        let Some(app) = window.application().and_downcast::<adw::Application>() else {
+            return false;
+        };
+        decision.ignore();
+        let mut next = linked.clone();
+        next.path = path;
+        next.options.zoom = view.zoom_level() as f32;
+        next.options.base_dir = None;
+        build_window(&app, next);
+        true
+    });
     state.borrow_mut().render();
 
     if args.watch {
@@ -517,6 +560,17 @@ fn build_window(app: &adw::Application, args: Args) {
     }
 
     window.present();
+}
+
+#[cfg(target_os = "linux")]
+fn linked_markdown_path(uri: &str) -> Option<PathBuf> {
+    let path = gio::File::for_uri(uri).path()?;
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    (matches!(
+        extension.as_str(),
+        "md" | "markdown" | "mdown" | "mkd" | "mkdn"
+    ) && path.is_file())
+    .then_some(path)
 }
 
 #[cfg(target_os = "linux")]
@@ -733,16 +787,53 @@ fn install_live_reload(state: &Rc<RefCell<ViewerState>>) -> Option<gio::FileMoni
     let monitor = file
         .monitor_file(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)
         .ok()?;
-    let state = Rc::clone(state);
+    let scroll = Rc::new(Cell::new(None::<i32>));
+    let restore = scroll.clone();
+    state
+        .borrow()
+        .web_view
+        .connect_load_changed(move |view, event| {
+            if event == webkit6::LoadEvent::Finished {
+                if let Some(y) = restore.take() {
+                    view.evaluate_javascript(
+                        &format!("window.scrollTo(0, {y})"),
+                        Some(MARKDOWN_SCRIPT_WORLD),
+                        None,
+                        gio::Cancellable::NONE,
+                        |_| {},
+                    );
+                }
+            }
+        });
+    let watched = Rc::clone(state);
     monitor.connect_changed(move |_, _, _, event| {
         if !should_reload_for_event(event) {
             return;
         }
-        let mut state = state.borrow_mut();
+        let mut state = watched.borrow_mut();
         let signature = file_signature(&state.path);
         if signature != state.last_signature {
             state.last_signature = signature;
-            state.render();
+            let view = state.web_view.clone();
+            drop(state);
+            let state = Rc::clone(&watched);
+            let scroll = scroll.clone();
+            view.evaluate_javascript(
+                "window.scrollY",
+                Some(MARKDOWN_SCRIPT_WORLD),
+                None,
+                gio::Cancellable::NONE,
+                move |result| {
+                    let mut state = state.borrow_mut();
+                    if state.last_signature != signature {
+                        return;
+                    }
+                    if scroll.get().is_none() {
+                        scroll.set(result.ok().map(|offset| offset.to_int32()));
+                    }
+                    state.render();
+                },
+            );
         }
     });
     Some(monitor)

@@ -145,6 +145,17 @@ async fn diagrams_errors_security_live_reload_and_zoom() {
         .await,
         "0"
     );
+    let long = "paragraph\n\n".repeat(150);
+    std::fs::write(&path, format!("# Long\n\n{long}")).unwrap();
+    wait(&view, "document.body.scrollHeight > 2000").await;
+    eval(&view, "window.scrollTo(0, 820); 'scrolled'").await;
+    std::fs::write(&path, format!("# Revised\n\n{long}")).unwrap();
+    wait(&view, "document.querySelector('h1')?.textContent.includes('Revised') && Math.abs(window.scrollY - 820) < 2").await;
+    assert_eq!(
+        linked_markdown_path(&gio::File::for_path(&path).uri()),
+        Some(path)
+    );
+    assert!(linked_markdown_path("https://example.org/file.md").is_none());
     monitor.cancel();
     window.close();
 }
