@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { spawn } = require('node:child_process')
-const { join, resolve } = require('node:path')
+const { dirname, join, resolve } = require('node:path')
 const { existsSync } = require('node:fs')
 function binary() {
   const file = 'flowmux-desktop-host' + (process.platform === 'win32' ? '.exe' : '')
@@ -47,10 +47,18 @@ function decode(onMessage) {
     }
   }
 }
+// A development host can live outside bin/. Its sibling CLI understands the
+// same commands and IPC envelope, even if an older preview is still installed.
+function cliDirectory(file = binary()) {
+  const sibling = file && join(dirname(file), 'cli')
+  return sibling && existsSync(join(sibling, 'flowmux.exe')) && existsSync(join(sibling, 'flowmuxctl.exe'))
+    ? sibling
+    : join(__dirname, 'bin', 'cli')
+}
 function launch(cwd, env, detached = false) {
   const file = binary()
   if (!file) throw Error('Build flowmux-desktop-host first. See apps/desktop/README.md.')
-  const cli = join(__dirname, 'bin', 'cli')
+  const cli = cliDirectory(file)
   if (process.platform === 'win32') {
     env = {
       ...env,
@@ -60,7 +68,11 @@ function launch(cwd, env, detached = false) {
   }
   if (process.platform === 'win32' && existsSync(join(cli, 'flowmux.exe'))) {
     const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'Path'
-    env = { ...env, [key]: [cli, env[key]].filter(Boolean).join(';') }
+    env = {
+      ...env,
+      FLOWMUX_DESKTOP_BUNDLED_CLI: join(cli, 'flowmux.exe'),
+      [key]: [cli, env[key]].filter(Boolean).join(';'),
+    }
   }
   return spawn(file, [], {
     cwd,
@@ -96,4 +108,4 @@ function connect(cwd, onMessage, onExit, env = process.env) {
     },
   }
 }
-module.exports = { connect, decode, launch, binary }
+module.exports = { connect, decode, launch, binary, cliDirectory }

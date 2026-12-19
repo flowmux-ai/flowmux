@@ -83,6 +83,10 @@ impl Launch {
         if let Ok(token) = std::env::var("FLOWMUX_DESKTOP_CLI_TOKEN") {
             vars.push(("FLOWMUX_CLI_TOKEN", token));
         }
+        #[cfg(windows)]
+        if let Ok(cli) = std::env::var("FLOWMUX_DESKTOP_BUNDLED_CLI") {
+            vars.push(("FLOWMUX_BUNDLED_CLI_PATH", cli));
+        }
         if let Ok(endpoint) = std::env::var("FLOWMUX_DESKTOP_SOCKET") {
             let socket = if std::env::var_os("FLOWMUX_DESKTOP_ENDPOINT").is_some() {
                 gateway::path(&endpoint)

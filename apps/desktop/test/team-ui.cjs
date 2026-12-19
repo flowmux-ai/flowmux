@@ -69,6 +69,33 @@ module.exports = async ({ js, wait, click, count, connection, state, capture }) 
   await count('.workspace:not(.active) .ws-team + strong', 1)
   await count('.workspace.active .ws-team', 0)
   const pane = state().spaces.find((w) => w.id === team).focus
+  if (windows && agent === 'codex') {
+    const helper = path.resolve('../../.agents/skills/flowmux-team/scripts/team.py')
+    const python = process.env.FLOWMUX_TEST_PYTHON || 'python.exe'
+    const probe = async (workspace, ...flags) => {
+      const surface = workspace.panes[0].tabs[0].id
+      const child = {
+        ...env,
+        FLOWMUX_BUNDLED_CLI_PATH: cli,
+        FLOWMUX_SURFACE_ID: surface,
+        FLOWMUX_PANE_ID: workspace.panes[0].id,
+      }
+      for (const key of ['CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'FLOWMUX_AGENT_NAME'])
+        delete child[key]
+      const opts = { env: child, windowsHide: true, timeout: 15000 }
+      const identity = JSON.parse((await exec(cli, ['--json', 'identify'], opts)).stdout)
+      assert.equal(identity.surface, surface)
+      assert.equal(identity.workspace, workspace.id)
+      const result = await exec(python, [helper, 'context', ...flags], opts)
+      return JSON.parse(result.stdout).mode
+    }
+    const workspaces = (await run('tree')).tree.workspaces
+    const work = workspaces.find((w) => w.id === team)
+    assert.equal(await probe(workspaces.find((w) => w.id === original.id)), 'inline')
+    assert.equal(await probe(work), 'team')
+    await assert.rejects(probe(work, '--socket', 'other'), /differs from the originating window/)
+    console.log('Windows identify and team.py resolved both inline and Team contexts')
+  }
   await assert.rejects(spawn(pane, 'missing-flowmux-worker', 'Review'), /not executable/)
   await assert.rejects(spawn(pane, agent, ' '), /role/)
   await assert.rejects(spawn(pane, agent, 'Review', 'missing-directory'), /local folder/)

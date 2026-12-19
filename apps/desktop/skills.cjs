@@ -205,7 +205,7 @@ function manager(home, env = {}) {
       const target = env.CARGO_TARGET_DIR || path.resolve(__dirname, '../../target')
       const windows = process.platform === 'win32'
       const name = windows ? bundledName || 'flowmuxctl.exe' : 'flowmuxctl'
-      const cli = path.join(__dirname, 'bin', 'cli', name)
+      const cli = path.join(require('./transport.cjs').cliDirectory(), name)
       let executable = cli
       if (!windows && !(await inspect(cli))) {
         const release = path.join(target, 'release', name)
@@ -289,7 +289,7 @@ function manager(home, env = {}) {
         ].includes(action)
       )
         throw Error('Unknown integration operation')
-      const bin = path.join(__dirname, 'bin', 'cli')
+      const bin = require('./transport.cjs').cliDirectory()
       let name = 'flowmuxctl.exe'
       if (flowmuxBin != null) {
         if (action !== 'hooks-setup' || !path.isAbsolute(flowmuxBin))

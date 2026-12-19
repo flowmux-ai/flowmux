@@ -274,6 +274,13 @@ async function main() {
         const tree = JSON.parse(
           fs.readFileSync(file('offline.json'), 'utf8').replace(/^\uFEFF/, ''),
         ).tree
+        if (process.platform === 'win32') {
+          const identity = JSON.parse(fs.readFileSync(file('identity.json'), 'utf8').replace(/^\uFEFF/, ''))
+          assert.equal(identity.workspace, tree.workspaces[0].id)
+          assert.equal(identity.pane, tree.workspaces[0].panes[0].id)
+          assert.equal(identity.surface, tree.workspaces[0].panes[0].tabs[0].id)
+          console.log('The host-matched bundled CLI identified its actual PowerShell pane')
+        }
         assert.equal(
           tree.workspaces[0].panes[0].tabs[0].id,
           JSON.parse(fs.readFileSync(file('armed'))).id,

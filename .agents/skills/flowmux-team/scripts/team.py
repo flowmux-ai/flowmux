@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run and continue bounded provider tasks in visible Flowmux panes."""
 import argparse
-import fcntl
 import hashlib
 import json
 import math
@@ -17,6 +16,9 @@ import sys
 import tempfile
 import time
 import uuid
+
+if os.name != "nt":
+    import fcntl
 
 
 TASK_OUTCOMES = ("completed", "blocked", "failed")
@@ -124,7 +126,7 @@ def usage_status(route, env=None, *, release_hold=True):
         status = {"status": "stale", "reason": "Usage observation is older than five minutes", "collected_at": collected}
     quota_path = state_directory() / "team-quota" / (key + ".json")
     cooldown = observation(quota_path, agent, profile)
-    if (release_hold and status["status"] == "available" and finite_number(cooldown.get("recorded_at"))
+    if (os.name != "nt" and release_hold and status["status"] == "available" and finite_number(cooldown.get("recorded_at"))
             and collected > cooldown["recorded_at"]):
         with quota_path.with_suffix(".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -244,8 +246,14 @@ def write_json(path, value):
 
 
 def flowmux(cli, socket, *args):
+    if os.name == "nt":
+        # Windows authenticates the inherited named pipe with a separate
+        # capability. Never redirect that capability to a caller-supplied pipe.
+        if socket and socket != os.environ.get("FLOWMUX_SOCKET_PATH"):
+            raise ValueError("--socket differs from the originating window; do not redirect this task")
+        socket = None
     result = subprocess.run([cli, *(["--socket", socket] if socket else []), "--json", *args],
-                            capture_output=True, text=True, timeout=15)
+                            capture_output=True, encoding="utf-8", timeout=15)
     if result.returncode:
         raise RuntimeError(f"Flowmux {args[0]} failed: {result.stderr.strip() or result.stdout.strip()}")
     value = json.loads(result.stdout)
@@ -274,14 +282,16 @@ def source_context(args, cli):
         socket, pane = origin["socket"], origin["pane"]
     else:
         socket, pane = os.environ.get("FLOWMUX_SOCKET_PATH"), os.environ.get("FLOWMUX_PANE_ID")
-    if socket and args.socket and Path(socket).resolve() != Path(args.socket).resolve():
+    def endpoint(value):
+        return value if os.name == "nt" else str(Path(value).resolve())
+    if socket and args.socket and endpoint(socket) != endpoint(args.socket):
         raise ValueError("--socket differs from the originating window; do not redirect this task")
     if pane and args.pane and pane.removeprefix("pane:") != args.pane.removeprefix("pane:"):
         raise ValueError("--pane differs from the originating pane; do not redirect this task")
     socket, pane = socket or args.socket, pane or args.pane
     if not socket or not pane:
         raise ValueError("Supply the user's --socket and --pane, or run inside a Flowmux pane")
-    return str(Path(socket).resolve(strict=True)), pane.removeprefix("pane:")
+    return (socket if os.name == "nt" else str(Path(socket).resolve(strict=True))), pane.removeprefix("pane:")
 
 
 def context(args):
@@ -1635,6 +1645,9 @@ def main():
             command.add_argument("--generation", type=positive, default=1)
     args = parser.parse_args()
     try:
+        if os.name == "nt" and args.command not in ("context", "route"):
+            raise ValueError("The supervised worker requires POSIX process groups and /bin/sh. "
+                             "For an interactive Team split use flowmux team-spawn.")
         if args.command == "route":
             routes, usage = select_routes(args)
             print(json.dumps({"complexity": args.complexity, **routes[0], "alternatives": routes[1:], "usage": usage}))

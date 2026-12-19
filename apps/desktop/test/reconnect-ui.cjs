@@ -85,7 +85,8 @@ module.exports = async (win, paths, post, state) => {
       process.env.FLOWMUX_TEST_CLI || (windows && path.resolve(__dirname, '../bin/cli/flowmux.exe'))
     const tree = cli
       ? windows
-        ? "& '" +
+        ? "& $env:FLOWMUX_BUNDLED_CLI_PATH --json identify | Out-File -Encoding utf8 identity.json;" +
+          "& '" +
           cli.replaceAll("'", "''") +
           "' --json tree | Out-File -Encoding utf8 offline.json;"
         : "'" + cli.replaceAll("'", "'\\''") + "' --json tree >offline.json;"
