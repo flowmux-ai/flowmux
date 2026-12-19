@@ -20,9 +20,9 @@ module.exports = async (win, paths, post, state) => {
     const send = (q) => js('window.flowmux.send(' + JSON.stringify(q) + ')')
     const url = process.env.FLOWMUX_TEST_RECONNECT_PAGE
     const page = (address) =>
-      win.contentView.children.some(
+      win.contentView.children.find(
         (v) => v.webContents?.getURL() === address && v.webContents.getTitle() === 'Recovery page',
-      )
+      )?.webContents
     const recovery = path.join(profile, 'chat-recovery.json')
     if (process.env.FLOWMUX_TEST_RECONNECT === 'start') {
       await wait(() => js('!!document.querySelector(".xterm")'))
@@ -61,6 +61,7 @@ module.exports = async (win, paths, post, state) => {
       const address = url + '?private=1#secret'
       await send({ op: 'surface', pane: space.focus, kind: 'browser', value: address })
       await wait(() => page(address))
+      await page(address).session.cookies.flushStore()
       const layout = () => fs.readFileSync(path.join(profile, 'layout.json'), 'utf8')
       await wait(() => layout().includes(url))
       assert.doesNotMatch(layout(), /private=1|#secret/)
@@ -71,6 +72,7 @@ module.exports = async (win, paths, post, state) => {
     }
     const { chat, pid } = JSON.parse(fs.readFileSync(proof, 'utf8'))
     await wait(() => page(url))
+    assert.equal(await page(url).executeJavaScript('document.body.textContent'), 'member')
     if (!process.env.FLOWMUX_TEST_HOST_LOSS) assert.ok(Object.values(state().pids).includes(pid))
     await send({ op: 'activate', id: chat })
     await wait(() => js(field + "?.value==='미전송 초안'"))
@@ -102,6 +104,12 @@ module.exports = async (win, paths, post, state) => {
       js('window.flowmux.service(' + JSON.stringify(foreign) + ')'),
       /unavailable/,
     )
+    await js("window.flowmux.service({op:'options', options:{persist_browser_session:false}})")
+    const guest = url + '/guest'
+    await send({ op: 'surface', pane: state().spaces[0].focus, kind: 'browser', value: guest })
+    await wait(() => page(guest))
+    assert.equal(await page(guest).executeJavaScript('document.body.textContent'), 'guest')
+    console.log('Restored the persisted browser login and isolated the new private tab')
     console.log(
       'Recovered the draft, interrupted prompt, image-only turn and queue without resubmitting',
     )

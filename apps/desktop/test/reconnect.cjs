@@ -251,9 +251,12 @@ async function offlineTerminal(workspace, host, shell, profile) {
 async function main() {
   let server
   if (process.env.FLOWMUX_TEST_CHAT_RECOVERY) {
-    server = require('node:http').createServer((_req, res) => {
+    server = require('node:http').createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html')
-      res.end('<title>Recovery page</title>')
+      res.setHeader('Cache-Control', 'no-store')
+      if (req.url === '/account?private=1')
+        res.setHeader('Set-Cookie', 'sid=fixture; Path=/; Max-Age=600; HttpOnly; SameSite=Lax')
+      res.end('<title>Recovery page</title>' + (req.headers.cookie === 'sid=fixture' ? 'member' : 'guest'))
     })
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
     process.env.FLOWMUX_TEST_RECONNECT_PAGE =
