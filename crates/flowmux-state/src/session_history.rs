@@ -571,6 +571,17 @@ fn message(record: &Value, agent: SessionAgent) -> Option<(&'static str, String)
         || text.starts_with("# AGENTS.md instructions")
         || text.starts_with("<environment_context>")
         || text.starts_with("<system-reminder>")
+        || (agent == SessionAgent::Claude
+            && role == "You"
+            && [
+                "<command-name>",
+                "<command-message>",
+                "<command-args>",
+                "<local-command-stdout>",
+                "<local-command-stderr>",
+            ]
+            .iter()
+            .any(|tag| text.trim_start().starts_with(tag)))
     {
         return None;
     }
@@ -1197,6 +1208,18 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn claude_command_records_do_not_hide_the_first_prompt() {
+        let home = tempfile::tempdir().unwrap();
+        let values = ["<command-name>/model</command-name>\n <command-message>model</command-message>",
+            "<local-command-stdout>Set model to opus</local-command-stdout>", "real question"]
+            .map(|content| json!({"type":"user","sessionId":ID,"cwd":"/repo","message":{"role":"user","content":content}}));
+        write(&home.path().join("projects/-repo/session.jsonl"), &values);
+        let items = list_sessions(SessionAgent::Claude, home.path()).unwrap();
+        assert_eq!(items[0].title, "real question");
+        assert_eq!(items[0].preview().unwrap(), "You\nreal question\n\n");
     }
 
     #[test]
