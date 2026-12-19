@@ -464,7 +464,15 @@ impl ReviewWindow {
         self.status.set_text("Comment cancelled");
     }
 
-    pub(super) fn focus_comment(self: &Rc<Self>) {
+    pub(super) fn refresh_with_draft(self: &Rc<Self>) {
+        if let Some(note) = self.comments.anchor.borrow().clone() {
+            self.jump_to_note(&note);
+        } else {
+            self.reload();
+        }
+    }
+
+    pub fn focus_comment(self: &Rc<Self>) {
         let note = self.comments.anchor.borrow().clone();
         if let Some(note) = note {
             if self.comments.writer.is_mapped() {

@@ -268,7 +268,7 @@ impl ReviewWindow {
         let weak = Rc::downgrade(&this);
         this.refresh.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
-                this.reload();
+                this.refresh_with_draft();
             }
         });
         let weak = Rc::downgrade(&this);
