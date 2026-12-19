@@ -80,7 +80,9 @@ class PageDialogs {
       for (const interrupt of this.waiters) interrupt()
     })
     wc.on('did-start-navigation', (_event, _url, sameDocument, main) => {
-      if (main && !sameDocument) this.cancel()
+      // A SPA route may replace the visible action without loading a new
+      // document. Never carry its unanswered permission into the next route.
+      if (main && (!sameDocument || this.current?.permission)) this.cancel()
     })
     wc.on('render-process-gone', () => this.cancel())
     wc.once('destroyed', () => this.close())

@@ -276,13 +276,20 @@ module.exports = async ({ win, js, count, capture, base, open, cmd, p, releaseSc
   const second = win.contentView.children.find(
     (v) => v.webContents?.getURL() === base + '/b',
   ).webContents
+  const saveRef = async () =>
+    Object.keys(
+      JSON.parse(await cmd('find', p, '--dense', '--role', 'button', '--name', 'Save', '--exact'))
+        .refs,
+    )[0]
+  const prior = await saveRef()
+  assert.equal(await cmd('text', p, prior), 'Save')
+  await second.executeJavaScript("history.pushState({}, '', '/b#settings')")
+  await assert.rejects(cmd('text', p, prior), /stale/i)
+  console.log('Same-document navigation invalidated the previous CLI reference')
   await second.executeJavaScript(
     "document.querySelector('button').onclick=()=>window.open('/during-load'); true",
   )
-  const button = Object.keys(
-    JSON.parse(await cmd('find', p, '--dense', '--role', 'button', '--name', 'Save', '--exact'))
-      .refs,
-  )[0]
+  const button = await saveRef()
   const popup = JSON.parse(await cmd('click', p, button, '--receipt'))
   assert.equal(popup.status, 'popup_created', JSON.stringify(popup))
   await count('.tab', 3)
@@ -320,4 +327,12 @@ module.exports = async ({ win, js, count, capture, base, open, cmd, p, releaseSc
   assert.equal(await denied, 'denied')
   await closed()
   console.log('Site permission requests waited for the user and refused CLI approval')
+  const abandoned = child.executeJavaScript('Notification.requestPermission()', true)
+  await count('dialog.page-dialog', 1)
+  const request = await status()
+  await child.executeJavaScript("history.pushState({}, '', '#other-page')")
+  await closed()
+  assert.equal(await abandoned, 'denied')
+  await assert.rejects(answer('accept', request.id), /stale/i)
+  console.log('Changing the active page revoked its pending permission request')
 }
