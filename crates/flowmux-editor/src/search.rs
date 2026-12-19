@@ -149,7 +149,10 @@ pub fn search_workspace(
         // The open buffer always wins over its disk copy, even when the buffer
         // itself is too large to search: the disk copy is stale and its match
         // ranges would highlight the wrong text.
-        overridden_paths.insert(document_identity.clone());
+        // Both roots are normalized above. The walker does not follow links,
+        // so its relative paths match these even through a workspace alias.
+        // Canonicalizing every disk entry is particularly costly on Windows.
+        overridden_paths.insert(relative.to_owned());
         if document.content.len() as u64 > options.max_file_bytes {
             continue;
         }
@@ -177,16 +180,15 @@ pub fn search_workspace(
         let Ok(entry) = entry else {
             continue;
         };
-        if !is_searchable_file(&entry)
-            || (!overridden_paths.is_empty()
-                && overridden_paths.contains(&normalized_identity(entry.path())))
-        {
+        if !is_searchable_file(&entry) {
             continue;
         }
         let Some(relative) = relative_path(root, entry.path()) else {
             continue;
         };
-        if !path_is_included(relative, include.as_ref(), exclude.as_ref()) {
+        if overridden_paths.contains(relative)
+            || !path_is_included(relative, include.as_ref(), exclude.as_ref())
+        {
             continue;
         }
         let Ok(metadata) = entry.metadata() else {
@@ -389,6 +391,55 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    #[ignore = "manual large project benchmark; run with --ignored --nocapture"]
+    fn benchmark_dirty_project_search() {
+        let workspace = tempdir().unwrap();
+        let mut open = Vec::new();
+        for folder in 0..32 {
+            let dir = workspace.path().join(format!("group-{folder}"));
+            fs::create_dir(&dir).unwrap();
+            for index in 0..64 {
+                let path = dir.join(format!("file-{index}.txt"));
+                fs::write(
+                    &path,
+                    if index == 0 {
+                        "stale needle"
+                    } else {
+                        "no match"
+                    },
+                )
+                .unwrap();
+                if index == 0 {
+                    open.push(SearchDocument {
+                        path,
+                        content: "한글 🙂 live needle".into(),
+                    });
+                }
+            }
+        }
+        let mut samples = Vec::new();
+        for _ in 0..7 {
+            let started = std::time::Instant::now();
+            let result = search_workspace(
+                workspace.path(),
+                "needle",
+                &SearchOptions::default(),
+                &open,
+                &SearchCancellation::default(),
+            )
+            .unwrap();
+            samples.push(started.elapsed());
+            assert_eq!(result.matches.len(), open.len());
+            assert!(result
+                .matches
+                .iter()
+                .all(|m| m.preview == "한글 🙂 live needle"));
+        }
+        samples.sort();
+        eprintln!("2048 files, 32 open buffers, median {:?}", samples[3]);
+    }
 
     #[test]
     #[ignore = "manual long-line benchmark; run with --profile fast --ignored --nocapture"]
