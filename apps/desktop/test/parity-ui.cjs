@@ -5,6 +5,7 @@ const fs = require('node:fs'),
   path = require('node:path'),
   zlib = require('node:zlib')
 const assert = require('node:assert/strict')
+const { setTimeout: delay } = require('node:timers/promises')
 module.exports = async ({ win, js, wait, count, post, state, capture }) => {
   const profile = process.env.FLOWMUX_DESKTOP_PROFILE
   const service = (q) => js('window.flowmux.service(' + JSON.stringify(q) + ')')
@@ -62,7 +63,27 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
   console.log('All six welcome pages fit the dialog at five sizes and zoom levels')
 
   const id = Object.keys(state().pids)[0]
+  // ConPTY can repaint the grid after startup or a resize. Wait for this
+  // shell's title to make the round trip before injecting test rows.
+  const ready = async (title) => {
+    if (process.platform !== 'win32') return
+    const { ipcMain } = require('electron')
+    let seen = false
+    const listener = (_, m) => {
+      if (m.op === 'titleSignal' && m.id === id && m.title === title) seen = true
+    }
+    ipcMain.on('desktop:command', listener)
+    try {
+      const data = "$Host.UI.RawUI.WindowTitle='" + title + "'\r"
+      await js('window.flowmux.send(' + JSON.stringify({ op: 'input', id, data }) + ')')
+      for (let i = 0; !seen && i < 200; i++) await delay(50)
+      assert.ok(seen, 'PowerShell acknowledged ' + title)
+    } finally {
+      ipcMain.off('desktop:command', listener)
+    }
+  }
   if (process.platform === 'win32') {
+    await ready('flowmux-selection-ready')
     // This process belongs to the isolated window. Never touch the real clipboard.
     const { ipcMain } = require('electron')
     const actions = []
@@ -96,12 +117,19 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
     assert.deepEqual(actions, ['paste'])
     post({ id, bytes: Buffer.from('\x1b[?1000l\x1b[?1006l\x1b[2J\x1b[Hcopytest'), fixture: 'rows' })
     await wait("!document.querySelector('.xterm').classList.contains('enable-mouse-events')")
-    const point = await js(
-      "(() => { const r=document.querySelector('.xterm-screen').getBoundingClientRect();return {x:Math.round(r.left+4), y:Math.round(r.top+6)} })()",
-    )
-    for (const clickCount of [1, 2])
-      for (const type of ['mouseDown', 'mouseUp'])
-        win.webContents.sendInputEvent({ type, button: 'left', clickCount, ...point })
+    // Send both buttons through the same DOM surface. Native hit testing
+    // can still use the previous zoom in a hidden window without captures.
+    await js(`(() => {
+      const screen = document.querySelector('.xterm-screen')
+      const r = screen.getBoundingClientRect()
+      for (const detail of [1, 2])
+        for (const type of ['mousedown', 'mouseup'])
+          screen.dispatchEvent(new MouseEvent(type, {
+            detail, bubbles: true, cancelable: true, button: 0,
+            buttons: type === 'mousedown' ? 1 : 0,
+            clientX: r.left + 4, clientY: r.top + 6,
+          }))
+    })()`)
     await mouse(false)
     await mouse(false)
     await count('dialog.menu', 0)
@@ -120,8 +148,7 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
   const print = (s) => post({ id, bytes: Buffer.from(s), fixture: 'rows' })
   win.webContents.setZoomFactor(0.4)
   await wait("document.querySelector('.xterm-screen').clientWidth > 2500")
-  // Allow ConPTY to finish its resize repaint before injecting the fixture.
-  await new Promise((resolve) => setTimeout(resolve, 450))
+  await ready('flowmux-overview-ready')
   print('\x1b[?1049h\x1b[2J\x1b[1;245H\x1b[48;2;12;208;64m\x1b[K\x1b[0m')
   const overview = () =>
     js(
