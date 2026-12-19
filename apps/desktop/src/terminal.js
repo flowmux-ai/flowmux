@@ -269,13 +269,18 @@ export function syncSessions(pids, history = {}, exited = {}, ssh = {}) {
         // ConPTY opens with ED 2 and cursor home. Move the restored lines
         // into scrollback before it redraws the entire visible console.
         const text = restore(history[id])
-        if (text)
+        if (text) {
+          s.restoring = true
           s.term.write(
             text +
               (window.flowmux.platform === 'win32'
                 ? '\r\n'.repeat(s.term.rows) + '\x1b[H'
                 : '\r\n'),
+            () => {
+              s.restoring = false
+            },
           )
+        }
       }
     }
 }

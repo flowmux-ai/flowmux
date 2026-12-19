@@ -22,6 +22,22 @@ test('Restored xterm retains ANSI, 256-color and truecolor attributes without re
   assert.equal(restore('plain'), 'plain')
   t.dispose()
 })
+test('Output search crosses soft wraps only and selects all matching rows once', async () => {
+  const { outputMatch } = require('../scrollback.cjs')
+  const term = new Terminal({ cols: 6, rows: 8 })
+  await new Promise((resolve) => term.write('한글Remote output\r\nRemote\r\noutput', resolve))
+  const b = term.buffer.normal
+  assert.deepEqual(outputMatch(b, 0, 'remote output', false), {
+    text: '한글Remote output',
+    end: 2,
+  })
+  assert.equal(outputMatch(b, 0, 'remote output', true), undefined)
+  assert.equal(outputMatch(b, 0, 'output', false), undefined)
+  assert.equal(outputMatch(b, 3, 'Remoteoutput', true), undefined)
+  assert.equal(outputMatch(b, 3, 'Remote', true).end, 3)
+  term.dispose()
+})
+
 test('History keeps whole UTF-8 characters and SGR, including an oversized last row', () => {
   const row = '\x1b[0;38;2;30;40;50m한글🌊"\\'.repeat(24) + '\x1b[0mEND'
   for (let limit = 88; limit <= 160; limit++) {

@@ -127,4 +127,27 @@ function historyTail(count, lineAt, limit, separator = '\r\n') {
   }
   return { text: rows.reverse().join(separator), size: used, trimmed: false }
 }
-module.exports = { lineText, restore, displayedCodexSession, historyBudget, historyTail }
+// Match a physical row plus only the continuation needed to finish the
+// query. Never join hard newlines or retain an entire wrapped transcript.
+function outputMatch(buffer, line, needle, matchCase) {
+  const row = buffer.getLine(line)
+  if (!row) return
+  let end = line
+  let text = row.translateToString(!buffer.getLine(line + 1)?.isWrapped)
+  const fold = (s) => (matchCase ? s : s.toLowerCase())
+  let candidate = fold(text)
+  if (candidate.includes(needle)) return { text, end }
+  const startLength = candidate.length
+  if (!candidate.includes(needle[0], Math.max(0, startLength - needle.length + 1))) return
+  while (candidate.length < startLength + needle.length - 1) {
+    const next = buffer.getLine(end + 1)
+    if (!next?.isWrapped) break
+    end++
+    const more = next.translateToString(!buffer.getLine(end + 1)?.isWrapped)
+    text += more
+    candidate += fold(more)
+    const at = candidate.indexOf(needle)
+    if (at !== -1) return at < startLength ? { text, end } : undefined
+  }
+}
+module.exports = { lineText, restore, displayedCodexSession, historyBudget, historyTail, outputMatch }

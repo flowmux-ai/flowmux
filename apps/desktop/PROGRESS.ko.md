@@ -5,6 +5,8 @@
 
 ## 2026-12-19 KST · 개발 9개 항목 후속 검증
 
+**Ubuntu 회귀 수정** · `eb524f09`에서 Windows와 macOS가 통과한 뒤 [Ubuntu 검사](https://github.com/flowmux-ai/flowmux/actions/runs/50480066403/job/155759992089)가 긴 SSH 기록의 마지막 문구를 찾지 못했다. WSL의 Xvfb에서 같은 실패를 확인했다. 이제 전체 터미널 검색은 복원 중인 버퍼의 쓰기가 끝날 때까지 기다리고, 자동 줄바꿈 경계를 넘는 일치 항목을 한 번만 표시한다. 실제 개행은 구분한다. 수정 후 같은 GTK 이관 검사가 Linux와 Windows에서 모두 통과했다.
+
 `134c7576`의 [공통 검사](https://github.com/flowmux-ai/flowmux/actions/runs/50478484261)와 [Desktop 회귀](https://github.com/flowmux-ai/flowmux/actions/runs/50478498045)가 통과했다. 뒤이은 `fe9ab509`부터 `adf3eb48`까지의 로컬 Windows Node 검사는 286개 통과, 10개 제외, 실패 0개다. 아래는 이번에 확인한 부분과 남은 범위다. 최종 판정은 [최신 PR 검사](https://github.com/flowmux-ai/flowmux/pull/32/checks)에서 커밋별로 확인한다.
 
 | 번호 | 재현과 수정 또는 검사 | 남은 검증 |

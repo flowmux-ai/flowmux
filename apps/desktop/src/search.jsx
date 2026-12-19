@@ -2,6 +2,7 @@
 import { composing } from '../accelerators.cjs'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { SearchAddon } from '@xterm/addon-search'
+import { outputMatch } from '../scrollback.cjs'
 import { Tool } from './icons'
 import { getSession, focusTerminal } from './terminal'
 
@@ -116,15 +117,20 @@ export function OutputSearch({ sources, jump, close }) {
       const start = performance.now()
       while (surface < sources.length) {
         const { t, w } = sources[surface]
-        const b = getSession(t.id)?.term.buffer.active
+        const session = getSession(t.id)
+        if (session?.restoring) {
+          timer = setTimeout(scan, 16)
+          return
+        }
+        const b = session?.term.buffer.active
         if (b) {
           if (line === -1) line = b.length - 1
           while (line >= 0) {
-            const text = b.getLine(line)?.translateToString(true)
-            if (text && (match ? text : text.toLowerCase()).includes(needle)) {
+            const hit = outputMatch(b, line, needle, match)
+            if (hit) {
               total++
               if (rows.length < limit)
-                rows.push({ id: t.id, line, text, source: w.name + ' / ' + t.title })
+                rows.push({ id: t.id, line, ...hit, source: w.name + ' / ' + t.title })
             }
             line--
             if (line >= 0 && line % 64 === 0 && performance.now() - start >= 5) {
@@ -146,12 +152,13 @@ export function OutputSearch({ sources, jump, close }) {
     if (!row) return
     const term = getSession(row.id)?.term
     if (!term) return setStatus('This tab is no longer available. Refresh the search.')
-    if (term.buffer.active.getLine(row.line)?.translateToString(true) !== row.text)
+    const hit = outputMatch(term.buffer.active, row.line, match ? query : query.toLowerCase(), match)
+    if (hit?.text !== row.text || hit.end !== row.end)
       return setStatus('This output is no longer searchable. Refresh the search.')
     close()
     jump(row.id)
     term.scrollToLine(Math.max(0, row.line - Math.floor(term.rows / 2)))
-    term.selectLines(row.line, row.line)
+    term.selectLines(row.line, row.end)
   }
   return (
     <>
