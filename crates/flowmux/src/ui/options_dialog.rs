@@ -1667,7 +1667,7 @@ fn build_default_shell_entry(initial: Option<&str>) -> gtk::Entry {
     let entry = gtk::Entry::new();
     crate::ui::popover_pos::keep_text_menu_clicks(&entry);
     entry.set_text(initial.unwrap_or_default());
-    entry.set_placeholder_text(Some("$SHELL 사용"));
+    entry.set_placeholder_text(Some("Use $SHELL"));
     entry.set_tooltip_text(Some("Applies to newly created terminal tabs."));
     entry
 }

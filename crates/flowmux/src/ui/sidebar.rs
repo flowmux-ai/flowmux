@@ -1433,10 +1433,12 @@ fn activity_row_content(entry: &ActivityNowEntry) -> (gtk::Box, gtk::Label, gtk:
     let agent = gtk::Label::new(Some(&entry.agent));
     agent.set_halign(gtk::Align::Start);
     agent.set_hexpand(true);
+    agent.set_ellipsize(gtk::pango::EllipsizeMode::End);
     agent.add_css_class("caption-heading");
     heading.append(&agent);
     heading.append(&super::tab_bound_agent_label(entry.surface));
     let when = gtk::Label::new(None);
+    when.set_ellipsize(gtk::pango::EllipsizeMode::End);
     when.add_css_class("caption");
     when.add_css_class("dim-label");
     heading.append(&when);

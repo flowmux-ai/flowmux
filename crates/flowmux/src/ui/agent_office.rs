@@ -987,7 +987,22 @@ fn place_bubbles(stage: &gtk::Fixed, residents: &HashMap<SurfaceId, Resident>, r
         )
     });
     let scale = label_scale(room);
-    let mut occupied: Vec<Rect> = Vec::new();
+    let mut occupied: Vec<Rect> = candidates
+        .iter()
+        .map(|r| {
+            // The visible tag is centered inside the wider nameplate container.
+            let tag = r.nameplate.first_child().expect("resident heading");
+            let (_, width, _, _) = tag.measure(gtk::Orientation::Horizontal, -1);
+            let (_, height, _, _) = tag.measure(gtk::Orientation::Vertical, width);
+            let w = width as f64 * scale;
+            Rect {
+                x: room.origin.0 + r.actor.position.0 * room.scale - w / 2.0,
+                y: room.origin.1 + (r.actor.position.1 + 2.0) * room.scale,
+                w,
+                h: height as f64 * scale,
+            }
+        })
+        .collect();
     for r in candidates {
         let focus =
             r.button.has_focus() || r.button.state_flags().contains(gtk::StateFlags::PRELIGHT);

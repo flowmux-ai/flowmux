@@ -46,7 +46,7 @@ def main():
         shell.chmod(0o755)
         config = h.root / "config/flowmux"
         config.mkdir()
-        (config / "options.json").write_text(json.dumps({"default_shell": str(shell)}))
+        (config / "options.json").write_text(json.dumps({"default_shell": str(shell), "agent_sort_mode": "workspace"}))
         h.start_display()
         os.environ["DBUS_SESSION_BUS_ADDRESS"] = h.env["DBUS_SESSION_BUS_ADDRESS"]
         import gi
@@ -397,6 +397,16 @@ def main():
                    and node.get_state_set().contains(Atspi.StateType.SHOWING)
                    for node in office_nodes()), "working speech must remain visible after its former timeout"
         screenshot("coffee-break")
+        labels = [n for n in office_nodes() if n.get_role() == Atspi.Role.LABEL
+                  and n.get_state_set().contains(Atspi.StateType.SHOWING)]
+        tags = [n.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                for n in labels if n.get_name() in ("codex", "claude", "gemini")]
+        assert len(tags) == 3
+        for n in labels:
+            if n.get_name().startswith(("Working", "Need your input")):
+                b = n.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                assert all(t.x + t.width <= b.x or b.x + b.width <= t.x or
+                           t.y + t.height <= b.y or b.y + b.height <= t.y for t in tags), "name overlaps speech"
         h.pass_check("live workspaces, three agent providers, working / blocked / completed scenes")
 
         target = gui.wait_for(lambda: next((node for node in nodes()
