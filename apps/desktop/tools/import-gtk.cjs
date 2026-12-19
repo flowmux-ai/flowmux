@@ -8,7 +8,7 @@ const { pathToFileURL } = require('node:url')
 const { randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const { save, savedBrowserUrl } = require('../profile.cjs')
-const { restore, historyBudget } = require('../scrollback.cjs')
+const { restore, historyBudget, historyTail } = require('../scrollback.cjs')
 const { importAssets } = require('./import-assets.cjs')
 const { receipt, appendReceipt } = require('../receipts.cjs')
 const limit = 8 * 1024 * 1024
@@ -232,20 +232,12 @@ function budget(history) {
     trimmed = 0
   for (const [id, value] of entries.sort((a, b) => length(a[1]) - length(b[1]))) {
     const text = typeof value === 'string' ? value : value.text
-    const lines = text.split('\n'),
-      kept = []
-    const allowance = allocate(size)
-    size = 0
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const bytes = 4 * (lines[i].length + 2) + 2 * (lines[i].match(/\x1b/g)?.length || 0)
-      if (size + bytes > allowance) break
-      size += bytes
-      kept.push(lines[i])
-    }
-    if (kept.length === lines.length) continue
+    const lines = text.split('\n')
+    const tail = historyTail(lines.length, (i) => lines[i], allocate(size), '\n')
+    size = tail.size
+    if (!tail.trimmed) continue
     trimmed++
-    const next = kept.reverse().join('\n')
-    history[id] = typeof value === 'string' ? next : { ...value, text: next }
+    history[id] = typeof value === 'string' ? tail.text : { ...value, text: tail.text }
   }
   return trimmed
 }

@@ -3,7 +3,7 @@ require('./fixture-path.cjs')
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Terminal } = require('@xterm/xterm')
-const { restore, lineText } = require('../scrollback.cjs')
+const { restore, lineText, historyTail, historyBudget } = require('../scrollback.cjs')
 const { chat, argumentsFor } = require('../chat.cjs')
 test('Restored xterm retains ANSI, 256-color and truecolor attributes without replaying commands', async () => {
   const t = new Terminal({ cols: 30, rows: 4 })
@@ -22,6 +22,35 @@ test('Restored xterm retains ANSI, 256-color and truecolor attributes without re
   assert.equal(restore('plain'), 'plain')
   t.dispose()
 })
+test('History keeps whole UTF-8 characters and SGR, including an oversized last row', () => {
+  const row = '\x1b[0;38;2;30;40;50m한글🌊"\\'.repeat(24) + '\x1b[0mEND'
+  for (let limit = 88; limit <= 160; limit++) {
+    const tail = historyTail(2, (i) => (i ? '' : row), limit)
+    assert.ok(tail.trimmed)
+    assert.ok(tail.text.endsWith('END'))
+    assert.ok(tail.text.isWellFormed())
+    assert.ok(Buffer.byteLength(JSON.stringify(tail.text)) <= limit)
+    const kept = tail.text.split('\r\n').at(-1)
+    assert.doesNotMatch(kept.replace(/\x1b\[[\d;]+m/g, ''), /[0-9;m\x1b]/)
+  }
+})
+
+test('120 saved histories stay within 8 MiB without dropping newer rows', () => {
+  const allocate = historyBudget(120)
+  const history = {}
+  let size = 0
+  for (let n = 0; n < 120; n++) {
+    const row = '한글🌊"\\'.repeat(500)
+    const tail = historyTail(3000, (i) => row + i, allocate(size))
+    assert.ok(tail.text.startsWith('[Earlier terminal output was trimmed]'))
+    assert.ok(tail.text.endsWith('2999'))
+    size = tail.size
+    history[require('node:crypto').randomUUID()] = { version: 2, text: tail.text }
+  }
+  const bytes = Buffer.byteLength(JSON.stringify(history))
+  assert.ok(bytes > 7 * 1024 * 1024 && bytes <= 8 * 1024 * 1024)
+})
+
 test('Provider flags keep model, effort, session and images separate from stdin', () => {
   const args = argumentsFor('codex', 'id', {
     model: 'my-model',

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { composing } from '../accelerators.cjs'
 import { palette } from './themes'
-import { lineText, restore, displayedCodexSession, historyBudget } from '../scrollback.cjs'
+import { lineText, restore, displayedCodexSession, historyBudget, historyTail } from '../scrollback.cjs'
 import { compactRows } from '../compact.cjs'
 import { minimap } from '../minimap.cjs'
 import { terminalFont, terminalPixels } from '../display.cjs'
@@ -80,19 +80,15 @@ export function snapshot() {
     (a, b) => a[1].term.buffer.normal.length - b[1].term.buffer.normal.length,
   )
   for (const [id, s] of ordered) {
-    const buffer = s.term.buffer.normal,
-      cell = buffer.getNullCell(),
-      lines = []
-    const limit = allocate(size)
-    size = 0
-    for (let i = buffer.length - 1; i >= 0; i--) {
-      const line = lineText(buffer.getLine(i), s.term.cols, cell)
-      const bytes = 4 * (line.length + 2) + 2 * (line.match(/\x1b/g)?.length || 0)
-      if (size + bytes > limit) break
-      size += bytes
-      lines.push(line)
-    }
-    saved[id] = { version: 2, text: lines.reverse().join('\r\n').trimEnd() }
+    const buffer = s.term.buffer.normal
+    const cell = buffer.getNullCell()
+    const tail = historyTail(
+      buffer.length,
+      (i) => lineText(buffer.getLine(i), s.term.cols, cell),
+      allocate(size),
+    )
+    size = tail.size
+    saved[id] = { version: 2, text: tail.text.trimEnd() }
   }
   return saved
 }

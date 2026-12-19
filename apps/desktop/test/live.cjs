@@ -188,6 +188,12 @@ module.exports = async (win, paths, post, state, connection) => {
       field.dispatchEvent(new Event('input',{bubbles:true}))
     }`)
     await wait('document.querySelector(".output-list")?.innerText.includes("Remote output")')
+    await js(`{
+      const field=document.querySelector('dialog.output input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'Earlier terminal output')
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`)
+    await wait('document.querySelector(".output-list")?.innerText.includes("Earlier terminal output")')
     assert.ok(!state().pids[Object.keys(state().ssh)[0]])
     console.log('Imported SSH output is searchable before connecting')
     if (process.platform !== 'win32') {

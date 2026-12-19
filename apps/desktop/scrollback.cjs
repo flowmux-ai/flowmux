@@ -84,4 +84,47 @@ function historyBudget(count) {
     return Math.min(256 * 1024, Math.floor(remaining / count--))
   }
 }
-module.exports = { lineText, restore, displayedCodexSession, historyBudget }
+const encoder = new TextEncoder()
+const encodedSize = (text) => encoder.encode(JSON.stringify(text)).length - 2
+const marker = '[Earlier terminal output was trimmed]'
+
+// Read backwards so a long-lived terminal only visits the rows that fit.
+// Count the on-disk JSON bytes, including escaped SGR, quotes and newlines.
+function historyTail(count, lineAt, limit, separator = '\r\n') {
+  const rows = []
+  const newline = separator.length * 2
+  const budget = limit - marker.length - newline - 2
+  let used = 0
+  for (let i = count - 1; i >= 0; --i) {
+    const line = lineAt(i)
+    const bytes = encodedSize(line) + (rows.length ? newline : 0)
+    if (used + bytes <= budget) {
+      rows.push(line)
+      used += bytes
+      continue
+    }
+    // A single imported line (possibly followed by blank lines) may
+    // exceed the entire allocation. Keep its suffix on a character boundary.
+    if (!rows.some(Boolean)) {
+      let low = Math.max(0, line.length - budget),
+        high = line.length
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2)
+        if (encodedSize(line.slice(mid)) <= budget) high = mid
+        else low = mid + 1
+      }
+      if (/[\uDC00-\uDFFF]/.test(line[low])) low++
+      // restore() has already restricted escapes to complete SGR sequences.
+      const escape = line.lastIndexOf('\x1b', low - 1)
+      if (escape >= 0 && escape < low && line.indexOf('m', escape) >= low)
+        low = line.indexOf('m', escape) + 1
+      rows.length = 0
+      rows.push(line.slice(low))
+    }
+    rows.push(marker)
+    const text = rows.reverse().join(separator)
+    return { text, size: encodedSize(text), trimmed: true }
+  }
+  return { text: rows.reverse().join(separator), size: used, trimmed: false }
+}
+module.exports = { lineText, restore, displayedCodexSession, historyBudget, historyTail }

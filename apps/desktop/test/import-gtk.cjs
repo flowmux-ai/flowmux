@@ -178,7 +178,9 @@ extra.workspaces.push({
   ],
 })
 extra.active_workspace = extra.workspaces[1].id
-extra.workspaces[1].surfaces[0].root_pane.content.surfaces[0].scrollback = 'Remote output'
+// One unbroken line can exceed the profile budget after JSON escaping.
+extra.workspaces[1].surfaces[0].root_pane.content.surfaces[0].scrollback =
+  'oldest' + '"\\'.repeat(63 * 1024) + '한글🌊'.repeat(900) + 'Remote output'
 fs.writeFileSync(snapshot, JSON.stringify(extra))
 const report = migrate(snapshot, profile, source)
 assert.equal(report.sessions, 8)
@@ -199,7 +201,12 @@ const layout = read(path.join(profile, 'layout.json'))
 assert.equal(layout.current, layout.spaces[1].id)
 assert.notEqual(layout.current, extra.active_workspace)
 assert.deepEqual(read(path.join(profile, 'ssh-ports.json'))[layout.current], config.forwards)
-assert.match(read(path.join(profile, 'history.json'))[remote], /Remote output/)
+const remoteHistory = read(path.join(profile, 'history.json'))[remote]
+assert.ok(remoteHistory.endsWith('한글🌊Remote output'), 'Missing newest remote output')
+assert.match(remoteHistory, /^\[Earlier terminal output was trimmed\]/)
+assert.doesNotMatch(remoteHistory, /oldest|�/)
+assert.ok(Buffer.byteLength(JSON.stringify(remoteHistory)) <= 256 * 1024)
+assert.match(report.warnings.join(' '), /newest output/)
 assert.deepEqual(layout.spaces[1].ssh, {
   host: 'dev@example.invalid',
   identity_file: file,
