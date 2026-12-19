@@ -3,7 +3,43 @@
 
 [GTK에서 Electron으로 전환하기 위한 50개 기능군과 배포·복구 기준](CUTOVER.ko.md)에서 최신 전환 계획을 관리한다. 아래 날짜별 수치는 각 시험 당시의 기록이다.
 
-2026-12-15 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · Linux에서 GTK 동작 대조
+## 2026-12-19 KST · Windows 백그라운드 검증
+
+[PR #32](https://github.com/flowmux-ai/flowmux/pull/32)의 `536faf78`을 main `8932779d` 위에 리베이스했다. 이번 작업 중 재현된 문제를 고치고 영향을 받는 검사를 반복했다. 아래는 중복 실행을 제외한 마지막 결과다. 서명된 단일 출시 빌드의 최종 검증은 남았다.
+
+| 범위 | 결과 | 확인한 동작 |
+|---|---:|---|
+| Windows Node | 283 통과, 10 제외 | 293개 중 96.6% 실행. 제외에는 Unix SSH·tmux, 심볼릭 링크, 공급자별 환경 검사가 포함된다. |
+| Windows Rust | 118 통과, 1 제외 | 호스트, CLI, 세션 기록. 잠금 해제된 자격 증명 저장소 검사는 제외했다. |
+| Windows 숨김 창 | 33/33 통과 | UI 25개, 재연결 4개, 에이전트 복원·Team 2개, GTK 이관 2개. 에이전트는 모의 프로세스를 썼다. |
+| WSL Linux | Rust 319 통과, 2 제외 | core, session-history, desktop-host. Xvfb에서 GTK 에이전트 제어 검사 13개도 통과했다. |
+
+### 수정과 재현
+
+- 점과 콜론이 있는 ACP 세션 ID로 두 번째 전송이 실패하던 문제를 수정했다. 기존 프로세스, 새 프로세스, 저장 대화 필터와 Session Flow 위치를 확인했다. 설치된 Windows 명령이 모의 테스트 인자를 바꾸지 않게 격리했다.
+- 워크스페이스 하나에서도 전체 닫기 항목을 제공한다. 100% 배율에서 워크스페이스 200×353, 탭 156×146, 터미널 183×333 CSS 픽셀과 키보드 이동, 취소 후 PID 유지를 확인했다. PowerShell 실행 경로가 자동 제목에 남던 문제도 수정했다.
+- 화면만 종료하면 기존 셸과 오프라인 출력이 유지됐다. 호스트까지 종료하면 새 셸과 경고가 나타났다. 채팅 초안·중단된 요청·대기열은 자동 전송 없이 복구됐다.
+- GTK 대형 이관은 워크스페이스 15개, 터미널 120개, 대화 30개로 확인했다. 8 MiB 안에서 모든 터미널의 최신 한글·색상 기록을 유지했다. 이관 5.98초, 앱과 대화 열기 9.31초로 각각 1회 측정했다.
+- Linux CI의 진행값 빈 문자열 오류는 모의 프로세스가 파일을 비운 직후 읽는 경합이었다. 임시 파일을 닫은 뒤 교체하도록 수정했다.
+
+### 재실행 범위
+
+`apps/desktop`에서 Node 24, 같은 소스의 Windows 호스트와 CLI를 사용한다. `FLOWMUX_DESKTOP_HOST`와 `FLOWMUX_TEST_CLI`로 경로를 지정하고 `FLOWMUX_TEST_VISIBLE=0`에서 `npm run build`, `node --test --test-concurrency=3 test/*.test.cjs`를 실행한다.
+
+- `node test/run-ui.cjs`에서 PowerShell 5.1과 7 각각 기본·CWD 검사 4개. 추가로 `FLOWMUX_TEST_` 접두사의 ACP, ACP+ORCHESTRATOR, CLINE=1, CLINE=acp, BROWSER, BROWSER+RETURN, BROWSER+DIALOG, UNLOAD, RAIL, WORK, SESSIONS, FEATURES, UPDATES, REWIND, SIDE, LIMITS, PARITY, MENU_REFERENCE, FONTS, OFFICE, FILES를 분리 실행했다. 더하기 표시는 두 변수를 함께 설정한다.
+- `node test/reconnect.cjs`에서 HOST_LOSS와 CHAT_RECOVERY의 네 조합, `node test/run-native.cjs`의 복원과 TEAM, `node test/import-gtk.cjs`, `node test/import-large.cjs`를 실행했다. 정확한 플래그와 실행 파일 인자는 [Desktop 워크플로](../../.github/workflows/desktop.yml)를 따른다.
+
+### Windows 메모리
+
+`test/memory.ps1 -DisableGpu`와 `-Mixed -DisableGpu`로 PowerShell 7과 자식 프로세스를 포함한 전용 작업 집합을 단계별 3회 측정했다. 중앙값 단위는 MiB다.
+
+| 실행 | 시작 | 1개 탭 | 4개 탭 | 12개 탭 |
+|---|---:|---:|---:|---:|
+| 터미널 | 127.3 | 142.5 | 263.9 | 518.4 |
+
+12개 탭의 두 번째 표본에서 pwsh 292.0, Electron 212.1, conhost 11.7, Rust 호스트 2.6이었다. 혼합 시험에서는 시작 129.5, 셸 2개 250.1, 편집기 277.0, 채팅 241.0, 브라우저 265.4였다. 다른 앱이 실행 중인 개발 PC에서 GPU를 끈 단기 측정이다. 유휴 환경의 GPU 활성화 결과와 장시간 증가량은 별도로 측정해야 한다.
+
+## 2026-12-15 KST · [feat/shared-desktop-parity](https://github.com/flowmux-ai/flowmux/tree/feat/shared-desktop-parity) · Linux에서 GTK 동작 대조
 
 ## 2026-12-15 · 리베이스 후 구현과 검증
 
