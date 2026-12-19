@@ -9,16 +9,15 @@ let serial = 0
 const value = (text) => ({ browser_result: { value: String(text) } })
 const bool = (value) => ({ browser_bool_result: { value } })
 const takeRef = (ref) => String(ref).replace(/^@/, '')
-async function run(wc, code) {
-  const result = await whileReady(wc, () =>
-    wc.executeJavaScriptInIsolatedWorld(world, [
-      {
-        code:
-          '(async()=>{try{return {ok:await (' +
-          code +
-          '\n)}}catch(e){return {failure:String(e.message||e)}}})()',
-      },
-    ]),
+async function run(wc, code, signal) {
+  const script =
+    '(async()=>{try{return {ok:await (' +
+    code +
+    '\n)}}catch(e){return {failure:String(e.message||e)}}})()'
+  const result = await whileReady(
+    wc,
+    () => wc.executeJavaScriptInIsolatedWorld(world, [{ code: script }]),
+    signal,
   )
   if (!result || result.failure)
     throw Error(result?.failure || 'Page changed during browser action')
@@ -244,6 +243,7 @@ function pagePredicate(source) {
 async function waitFor(ctx) {
   const { tabs, id, valid, query: q } = ctx
   const signal = tabs.get(id)?.control.changed.signal
+  if (!signal) throw Error('Browser target changed')
   let script
   const scripted = Object.hasOwn(q.condition ?? {}, 'Js')
   if (scripted) {
@@ -260,8 +260,11 @@ async function waitFor(ctx) {
     q.poll_ms <= 0
   )
     throw Error('Expected positive timeouts')
-  const deadline = performance.now() + Math.min(120000, q.timeout_ms) // Limit long-lived CLI connections.
-  do {
+  const limit = Math.min(120000, q.timeout_ms) // Limit long-lived CLI connections.
+  const deadline = performance.now() + limit
+  const timeout = AbortSignal.timeout(limit)
+  const probeSignal = AbortSignal.any([signal, timeout])
+  while (performance.now() < deadline) {
     if (!valid()) throw Error('Browser target changed')
     const wc = tabs.get(id)?.view.webContents
     if (download != null) {
@@ -282,12 +285,16 @@ async function waitFor(ctx) {
         )
           return bool(true)
       }
-    } else if (wc?.getURL()) {
+    } else if (tabs.get(id)?.dialogs?.current) {
+      throw new DialogPending()
+    } else if (wc?.getURL() && !wc.isLoadingMainFrame()) {
+      // Chromium queues scripts during navigation, even past a timeout or handoff.
       try {
         script ??= probe(tabs.get(id), q.condition)
         const result = scripted
-          ? await whileReady(wc, () => wc.executeJavaScript(script), signal)
-          : await run(wc, script)
+          ? await whileReady(wc, () => wc.executeJavaScript(script), probeSignal)
+          : await run(wc, script, probeSignal)
+        if (performance.now() >= deadline) return bool(false)
         if (typeof result?.baseline === 'string') {
           const pair = q.condition.Element?.expect || q.condition
           Object.values(pair)[0].before = result.baseline
@@ -297,15 +304,18 @@ async function waitFor(ctx) {
           return bool(true)
         }
       } catch (e) {
+        signal.throwIfAborted()
+        if (timeout.aborted) return bool(false)
         if (e instanceof DialogPending || wc.isDestroyed() || !wc.isLoadingMainFrame()) throw e
       }
     }
     const left = deadline - performance.now()
     if (left <= 0) return bool(false)
     await delay(Math.min(left, Math.max(20, q.poll_ms)), undefined, { signal }).catch((e) => {
-      throw signal?.reason ?? e
+      throw signal.reason ?? e
     })
-  } while (true)
+  }
+  return bool(false)
 }
 function checked(result) {
   if (typeof result !== 'string') throw Error('Missing browser result')
@@ -981,7 +991,9 @@ async function remote(ctx) {
     const popup = c.events.find((e) => e.sequence > sequence && e.kind === 'popup')
     return ctx.valid(popup?.identifier) && tabs.get(id) === tab && c.revision === revision
   }
-  const native = ['type', 'press', 'click', 'dbl_click', 'hover', 'pointer', 'drag'].includes(action)
+  const native = ['type', 'press', 'click', 'dbl_click', 'hover', 'pointer', 'drag'].includes(
+    action,
+  )
   const release = readOnly ? null : c.admit(task, native)
   const before = tab.generation,
     sequence = c.sequence,

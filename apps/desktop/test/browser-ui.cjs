@@ -875,6 +875,25 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     const privateTab = await open(privateUrl)
     assert.equal(await cmd('wait', 'pane:' + privateTab.pane, '--url', privateUrl), 'true')
     assert.equal(await cmd('url', 'pane:' + privateTab.pane), privateUrl)
+    // A stalled resource must not let a wait succeed after its deadline or
+    // leave a predicate queued to run when Chromium finishes loading.
+    await cmd('navigate', p, base + '/frame-loading')
+    for (let i = 0; !stalledScript && i < 100; i++) await delay(50)
+    assert.ok(stalledScript)
+    try {
+      const waits = Promise.all([
+        cmd('wait', p, '--ready-state', 'complete', '--timeout-ms', '120'),
+        cmd('wait', p, '--js', 'window.lateProbe = true', '--timeout-ms', '120'),
+      ])
+      assert.deepEqual(await Promise.race([waits, delay(3000, null, { ref: false })]), [
+        'false',
+        'false',
+      ])
+    } finally {
+      stalledScript.end('')
+    }
+    assert.equal(await cmd('wait', p, '--ready-state', 'complete'), 'true')
+    assert.equal(await cmd('eval', p, 'window.lateProbe'), 'undefined')
     const loadingTask = JSON.parse(await cmd('control', p, 'start'))
     const script = cmd(
       '--task',

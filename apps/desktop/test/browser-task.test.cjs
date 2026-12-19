@@ -82,7 +82,11 @@ test(
   async () => {
     const control = make()
     const { task_id: task } = control.control(null, 'start')
-    const wc = { getURL: () => 'about:blank', executeJavaScript: () => false }
+    const wc = {
+      getURL: () => 'about:blank',
+      isLoadingMainFrame: () => false,
+      executeJavaScript: () => false,
+    }
     const pending = remote({
       id: 'A',
       task,
@@ -104,6 +108,27 @@ test(
     make().admit(null, true)()
   },
 )
+test('Wait deadlines include probes sent to an unresponsive renderer', async () => {
+  const control = make()
+  const stalled = () => require('node:timers/promises').setTimeout(500, true)
+  const wc = {
+    getURL: () => 'about:blank',
+    isLoadingMainFrame: () => false,
+    executeJavaScript: stalled,
+    executeJavaScriptInIsolatedWorld: async () => ({ ok: await stalled() }),
+  }
+  for (const condition of [{ Js: 'true' }, { Text: 'ready' }]) {
+    const response = await remote({
+      id: 'A',
+      task: null,
+      tabs: new Map([['A', { control, view: { webContents: wc } }]]),
+      query: { verb: 'browser_wait', condition, timeout_ms: 50, poll_ms: 20 },
+      valid: () => true,
+    })
+    assert.equal(response.browser_bool_result.value, false)
+    assert.equal(control.busy, false)
+  }
+})
 test('Finishing a receipt cannot release the native input held by a different tab', () => {
   const c = make()
   const finish = c.admit(null, true)
