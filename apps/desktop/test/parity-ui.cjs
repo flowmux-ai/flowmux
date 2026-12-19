@@ -68,7 +68,9 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
     const actions = []
     for (const verb of ['paste', 'copy']) {
       ipcMain.removeAllListeners('desktop:' + verb)
-      ipcMain.on('desktop:' + verb, () => actions.push(verb))
+      ipcMain.on('desktop:' + verb, (_, text) =>
+        actions.push(verb === 'copy' ? [verb, text] : verb),
+      )
     }
     const mouse = (ctrlKey) =>
       js(`(() => {
@@ -92,7 +94,18 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
     await js("document.querySelector('dialog.menu').dispatchEvent(new Event('cancel'))")
     await count('dialog.menu', 0)
     assert.deepEqual(actions, ['paste'])
-    post({ id, bytes: Buffer.from('\x1b[?1000l\x1b[?1006l'), fixture: 'rows' })
+    post({ id, bytes: Buffer.from('\x1b[?1000l\x1b[?1006l\x1b[2J\x1b[Hcopytest'), fixture: 'rows' })
+    await wait("!document.querySelector('.xterm').classList.contains('enable-mouse-events')")
+    const point = await js(
+      "(() => { const r=document.querySelector('.xterm-screen').getBoundingClientRect();return {x:Math.round(r.left+4), y:Math.round(r.top+6)} })()",
+    )
+    for (const clickCount of [1, 2])
+      for (const type of ['mouseDown', 'mouseUp'])
+        win.webContents.sendInputEvent({ type, button: 'left', clickCount, ...point })
+    await mouse(false)
+    await mouse(false)
+    await count('dialog.menu', 0)
+    assert.deepEqual(actions, ['paste', ['copy', 'copytest'], 'paste'])
     console.log('Windows right click and Ctrl+right click each used a single destination')
   }
   await service({ op: 'options', options: { agent_notification_target: 'workspace' } })

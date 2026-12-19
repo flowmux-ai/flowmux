@@ -161,6 +161,37 @@ module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen
   await capture('editor-search')
   await inside("d.querySelector('.search-result').click()")
   await until("d.querySelector('.view-lines')?.textContent.includes('Third')")
+  // Use Monaco's real find widget. Only the in-memory buffer should change,
+  // and workspace search must see the replacement without a manual save.
+  await focus()
+  press('H')
+  await until("d.querySelector('.find-widget.visible .replace-part textarea')")
+  for (const [part, text] of [
+    ['find', '검색 결과'],
+    ['replace', '교체 완료'],
+  ]) {
+    await inside(
+      "const input=d.querySelector('.find-widget ." +
+        part +
+        "-part textarea');input.value=" +
+        JSON.stringify(text) +
+        ";input.dispatchEvent(new Event('input',{bubbles:true}))",
+    )
+  }
+  await until("d.querySelector('.find-widget .matchesCount')?.textContent.includes('1 of 1')")
+  await inside("d.querySelector('.find-widget .codicon-find-replace-all').click()")
+  await until("d.querySelector('.view-lines')?.textContent.includes('교체')")
+  await capture('editor-replace')
+  press('Escape', false, false)
+  await until("!d.querySelector('.find-widget.visible')")
+  await search('교체 완료', true)
+  await until("d.querySelector('.search-result mark')?.textContent==='교체 완료'")
+  await inside("d.querySelector('.search-result').click()")
+  await focus()
+  press('Z')
+  await until("d.querySelector('.view-lines')?.textContent.includes('검색')")
+  assert.equal(fs.readFileSync(sample, 'utf8'), 'First line\nFlowmux 검색 결과\nThird line\n')
+  console.log('Monaco Replace All, dirty-buffer search and undo preserved the original file')
   await replace('Unsaved revision')
   await delay(300)
   fs.writeFileSync(sample, 'External revision')
