@@ -60,21 +60,37 @@ function filters(accept) {
 function fileChooser(wc, show, report) {
   const driver = wc.debugger
   let current = null
+  let opening
+  function clear() {
+    opening = undefined
+    if (current) report(current, 'cancelled')
+    current = null
+  }
   const call = (method, params) => driver.sendCommand(method, params)
   async function finish(chooser, files) {
     if (current !== chooser) return
     current = null
-    report(chooser, files ? 'selected' : 'cancelled', files)
-    if (wc.isDestroyed() || !driver.isAttached()) return
-    if (files) return call('DOM.setFileInputFiles', { files, backendNodeId: chooser.node })
-    const { object } = await call('DOM.resolveNode', { backendNodeId: chooser.node })
-    await call('Runtime.callFunctionOn', {
-      objectId: object.objectId,
-      functionDeclaration: "function(){this.dispatchEvent(new Event('cancel',{bubbles:true}))}",
-    })
+    try {
+      if (wc.isDestroyed() || !driver.isAttached()) throw Error('File chooser closed')
+      if (files) await call('DOM.setFileInputFiles', { files, backendNodeId: chooser.node })
+      else {
+        const { object } = await call('DOM.resolveNode', { backendNodeId: chooser.node })
+        await call('Runtime.callFunctionOn', {
+          objectId: object.objectId,
+          functionDeclaration: "function(){this.dispatchEvent(new Event('cancel',{bubbles:true}))}",
+        })
+      }
+      report(chooser, files ? 'selected' : 'cancelled', files)
+    } catch (e) {
+      report(chooser, 'failed')
+      throw e
+    }
   }
-  async function opened({ mode, backendNodeId }) {
+  async function opened(request) {
+    clear()
+    const { mode, backendNodeId } = request
     if (backendNodeId == null) return
+    opening = request
     const { object } = await call('DOM.resolveNode', { backendNodeId })
     const { result } = await call('Runtime.callFunctionOn', {
       objectId: object.objectId,
@@ -91,6 +107,7 @@ function fileChooser(wc, show, report) {
       if (selected.result?.objectId)
         file = (await call('DOM.getFileInfo', { objectId: selected.result.objectId })).path
     } catch {}
+    if (opening !== request) return
     let origin = 'Unknown'
     try {
       origin = new URL(wc.getURL()).origin
@@ -108,8 +125,13 @@ function fileChooser(wc, show, report) {
     current = chooser
     report(chooser, 'waiting')
     // null: the user cancelled the native picker. undefined: leave it for the CLI.
-    const files = await show(chooser)
-    if (files !== undefined) await finish(chooser, files)
+    try {
+      const files = await show(chooser)
+      if (files !== undefined) await finish(chooser, files)
+    } catch (error) {
+      if (current === chooser) clear()
+      throw error
+    }
   }
   try {
     driver.attach('1.3')
@@ -117,8 +139,16 @@ function fileChooser(wc, show, report) {
     // Another client owns the protocol. Chromium keeps its native chooser.
     return null
   }
+  driver.on('detach', clear)
   driver.on('message', (_event, method, params) => {
-    if (method === 'Page.fileChooserOpened') opened(params).catch((e) => console.warn('file chooser:', e.message))
+    if (method === 'Page.fileChooserOpened')
+      opened(params).catch((e) => console.warn('file chooser:', e.message))
+    if (
+      method === 'Page.frameNavigated' &&
+      (!params.frame.parentId || params.frame.id === opening?.frameId)
+    )
+      clear()
+    if (method === 'Page.frameDetached' && params.frameId === opening?.frameId) clear()
   })
   call('Page.enable')
     .then(() => call('Page.setInterceptFileChooserDialog', { enabled: true }))

@@ -574,15 +574,28 @@ async function screenshot(ctx, tab, guard) {
   let png
   // A hidden window may retain an old compositor surface. Request a
   // single pixel first, avoiding a second viewport-sized bitmap.
-  const wake = () =>
-    wc.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true, stayAwake: true })
+  const captureFrame = async (bounds) => {
+    const copy = () => wc.capturePage(bounds, { stayHidden: true, stayAwake: true })
+    try {
+      return await copy()
+    } catch (error) {
+      // A navigation can discard Chromium's compositor surface between frames.
+      if (error.message !== 'UnknownVizError') throw error
+      guard()
+      wc.invalidate()
+      await delay(16)
+      guard()
+      return copy()
+    }
+  }
+  const wake = () => captureFrame({ x: 0, y: 0, width: 1, height: 1 })
   await wake()
   guard()
   if (viewport) {
     wc.invalidate()
     await delay(110)
     guard()
-    let image = await wc.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    let image = await captureFrame()
     if (clip) {
       const size = image.getSize()
       const x = Math.floor((rect.x * size.width) / width),
@@ -968,7 +981,8 @@ async function remote(ctx) {
     const popup = c.events.find((e) => e.sequence > sequence && e.kind === 'popup')
     return ctx.valid(popup?.identifier) && tabs.get(id) === tab && c.revision === revision
   }
-  const release = readOnly ? null : c.admit(task, !snapshot && action !== 'load')
+  const native = ['type', 'press', 'click', 'dbl_click', 'hover', 'pointer', 'drag'].includes(action)
+  const release = readOnly ? null : c.admit(task, native)
   const before = tab.generation,
     sequence = c.sequence,
     start = performance.now()
@@ -996,6 +1010,8 @@ async function remote(ctx) {
       }
     }
     if (receipt?.condition && !error && !tab.dialogs?.current && !tab.popupClosed) {
+      // Keep this tab busy, but let other tabs receive input during the outcome wait.
+      if (native) c.releaseInput()
       try {
         const waited = await waitFor({
           ...ctx,

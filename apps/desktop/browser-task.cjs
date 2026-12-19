@@ -2,7 +2,7 @@
 // Runtime-only ownership per WebContentsView. Task IDs coordinate trusted IPC
 // clients. Only the app UI can resume a paused task or clear an ended task.
 const { randomUUID } = require('node:crypto')
-let nativeBusy = false
+let nativeOwner = null
 const fields = ['name', 'step', 'waiting', 'user_action']
 class BrowserTask {
   constructor(surface, notify) {
@@ -112,15 +112,18 @@ class BrowserTask {
       throw Error(
         'Browser control is not held by this task. Check control status and wait for the user.',
       )
-    if (this.busy || (native && nativeBusy)) throw Error('Another browser action is in progress')
+    if (this.busy || (native && nativeOwner)) throw Error('Another browser action is in progress')
     this.busy = true
-    if (native) nativeBusy = true
+    if (native) nativeOwner = this
     if (this.id) this.publish()
     return () => {
-      if (native) nativeBusy = false
+      this.releaseInput()
       this.busy = false
       if (this.id) this.publish()
     }
+  }
+  releaseInput() {
+    if (nativeOwner === this) nativeOwner = null
   }
   record(kind, generation, identifier = null) {
     this.events.push({

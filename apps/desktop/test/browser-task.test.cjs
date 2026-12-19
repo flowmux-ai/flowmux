@@ -77,7 +77,7 @@ test('Handoff during script preparation cancels the mutation before Chromium rec
   other.admit(null, true)()
 })
 test(
-  'Taking control interrupts a long browser poll and releases native input',
+  'A long browser poll blocks only its own tab until interrupted',
   { timeout: 2000 },
   async () => {
     const control = make()
@@ -96,12 +96,50 @@ test(
       valid: () => true,
     })
     await new Promise((resolve) => setImmediate(resolve))
+    assert.throws(() => control.admit(task, true), /progress/)
+    make().admit(null, true)()
     control.user(task, control.revision, 'pause')
     await assert.rejects(pending, /target changed/)
     assert.equal(control.busy, false)
     make().admit(null, true)()
   },
 )
+test('Finishing a receipt cannot release the native input held by a different tab', () => {
+  const c = make()
+  const finish = c.admit(null, true)
+  c.releaseInput()
+  assert.throws(() => c.admit(null, false), /progress/)
+  const release = make().admit(null, true)
+  finish()
+  assert.throws(() => make().admit(null, true), /progress/)
+  release()
+})
+test('Capture retries a discarded compositor surface once and only on the same page', async () => {
+  let copies = 0
+  const wc = {
+    isDestroyed: () => false,
+    getBackgroundThrottling: () => false,
+    executeJavaScriptInIsolatedWorld: () => ({ ok: { width: 10, height: 10, scale: 1 } }),
+    invalidate() {},
+    capturePage() {
+      copies++
+      throw Error('UnknownVizError')
+    },
+  }
+  const tab = { control: make(), generation: 1, view: { webContents: wc } }
+  const capture = () =>
+    remote({
+      id: 'A',
+      tabs: new Map([['A', tab]]),
+      query: { verb: 'browser_screenshot', path: require('node:path').resolve('unused.png') },
+      valid: () => true,
+    })
+  await assert.rejects(capture(), /UnknownVizError/)
+  assert.equal(copies, 2)
+  wc.invalidate = () => tab.generation++
+  await assert.rejects(capture(), /target changed/)
+  assert.equal(copies, 3)
+})
 test('Invalid receipt conditions and raw scripts fail before dispatch', async () => {
   const control = make()
   const tab = { control, generation: 1, view: { webContents: {} } }

@@ -182,7 +182,14 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     picker = await chooser()
     await cmd('file-chooser', p, 'cancel', picker.id)
     assert.equal(await titled('Upload'), 'Upload cancelled')
-    await cmd('eval', p, "upload.remove(); document.title = 'Project A'; scrollTo(0, 0)")
+    picker = await chooser()
+    await cmd('navigate', p, base + '/a', '--wait')
+    assert.equal(JSON.parse(await cmd('file-chooser', p, 'status')).file_chooser, null)
+    await assert.rejects(
+      cmd('file-chooser', p, 'select', picker.id, ...picked, '--root', uploads),
+      /stale/,
+    )
+    await cmd('eval', p, 'scrollTo(0, 0)')
     console.log('Eval in the page world and scoped file chooser selection and cancel passed')
     const encoder = require('node:child_process').spawnSync('ffmpeg', ['-hide_banner', '-encoders'])
     if (String(encoder.stdout).includes('libx264')) {
@@ -667,7 +674,22 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     const old = Object.keys(fresh.refs)[0]
     await assert.rejects(cmd('text', p, old), /stale/i)
     assert.equal(await cmd('--surface', surface, 'text', p, old), 'Save')
+    // A poll pinned to the background tab must not monopolize native input.
+    const saveB = JSON.parse(await cmd('find', p, '--dense', '--role', 'button', '--name', 'Save'))
+    const background = (...args) => cmd('--surface', surface, ...args)
+    const interrupted = assert.rejects(
+      background('wait', p, '--js', 'false', '--timeout-ms', '10000'),
+      /changed|closed/i,
+    )
+    for (let i = 0; i < 50; i++) {
+      if (JSON.parse(await background('control', p, 'status')).action_in_progress) break
+      await delay(20)
+    }
+    assert.equal(JSON.parse(await background('control', p, 'status')).action_in_progress, true)
+    await cmd('click', p, Object.keys(saveB.refs)[0])
+    assert.equal(await cmd('eval', p, 'document.getElementById("status").innerText'), 'Saved')
     await js('window.flowmux.send(' + JSON.stringify({ op: 'close', id: surface }) + ')')
+    await interrupted
     await count('.tab', 2)
     await assert.rejects(cmd('--surface', surface, 'title', p))
     assert.equal(await cmd('title', p), 'Project B')

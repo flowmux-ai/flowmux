@@ -5,11 +5,11 @@ const fileChooser = require('../file-chooser.cjs')
 
 function page(answer) {
   const calls = []
-  let listener
+  const listeners = {}
   const driver = {
     attach() {},
     isAttached: () => true,
-    on: (_name, fn) => (listener = fn),
+    on: (name, fn) => (listeners[name] = fn),
     async sendCommand(method, params) {
       calls.push([method, params])
       if (method === 'DOM.resolveNode') return { object: { objectId: 'node' } }
@@ -20,11 +20,12 @@ function page(answer) {
   const wc = { debugger: driver, isDestroyed: () => false, getURL: () => 'https://example.test/' }
   const reports = []
   const files = fileChooser(wc, async () => answer, (_c, status) => reports.push(status))
+  const listener = listeners.message
   const open = async () => {
-    listener({}, 'Page.fileChooserOpened', { mode: 'selectSingle', backendNodeId: 7 })
+    listener({}, 'Page.fileChooserOpened', { mode: 'selectSingle', backendNodeId: 7, frameId: 'f' })
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
-  return { files, calls, reports, open }
+  return { files, calls, reports, open, driver, listener, detach: listeners.detach }
 }
 
 test('Cancelling the native picker cancels the page chooser', async () => {
@@ -40,6 +41,35 @@ test('A chooser left for the CLI stays pending', async () => {
   await p.open()
   assert.deepEqual(p.reports, ['waiting'])
   assert.ok((await p.files.control({ op: 'status' })).file_chooser)
+  p.detach()
+  assert.equal((await p.files.control({ op: 'status' })).file_chooser, null)
+  assert.deepEqual(p.reports, ['waiting', 'cancelled'])
+})
+
+test('Replacing a frame discards its pending native file selection', async () => {
+  let resolve
+  const p = page(new Promise((done) => (resolve = done)))
+  await p.open()
+  p.listener({}, 'Page.frameNavigated', { frame: { parentId: 'top', id: 'sibling' } })
+  assert.ok((await p.files.control({ op: 'status' })).file_chooser)
+  p.listener({}, 'Page.frameDetached', { frameId: 'f' })
+  resolve([__filename])
+  await new Promise((done) => setImmediate(done))
+  assert.equal((await p.files.control({ op: 'status' })).file_chooser, null)
+  assert.deepEqual(p.reports, ['waiting', 'cancelled'])
+  assert.ok(!p.calls.some(([method]) => method === 'DOM.setFileInputFiles'))
+})
+
+test('A closed file input cannot report a successful selection', async () => {
+  const p = page()
+  await p.open()
+  const { file_chooser } = await p.files.control({ op: 'status' })
+  p.driver.isAttached = () => false
+  await assert.rejects(
+    p.files.control({ op: 'select', id: file_chooser.id, paths: [__filename], root: __dirname }),
+    /closed/,
+  )
+  assert.deepEqual(p.reports, ['waiting', 'failed'])
 })
 
 test('The native picker gets the accept filter and the input current file', async () => {

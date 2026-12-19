@@ -546,7 +546,8 @@ module.exports = function browsers(post, settings, send, desktop) {
           return picked.canceled ? null : picked.filePaths
         },
         (chooser, status, files) => {
-          if (tabs.get(id) !== tab || !tab.control.id) return
+          if (status === 'waiting') chooser.task = tab.control.id
+          if (tabs.get(id) !== tab || !chooser.task || chooser.task !== tab.control.id) return
           const names = (files || []).slice(0, 20).map((file) => path.basename(file))
           tab.control.result({
             key: 'upload:' + chooser.id,
@@ -554,6 +555,7 @@ module.exports = function browsers(post, settings, send, desktop) {
               waiting: 'Waiting for file selection',
               selected: 'Files selected — upload unconfirmed',
               cancelled: 'File selection cancelled',
+              failed: 'File selection failed',
             }[status],
             detail: [chooser.source, names.join(', ')].filter(Boolean).join('\n'),
             chooser_id: chooser.id,
