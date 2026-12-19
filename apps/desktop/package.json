@@ -8,6 +8,7 @@
     "build": "node build.cjs",
     "start": "npm run build && electron .",
     "test": "npm run build && node --test test/*.test.cjs",
+    "test:cline-local": "python3 ../../scripts/ci-phase.py ../../target/ci/desktop cline-local 120 node test/cline-local.cjs",
     "test:reconnect": "npm run build && node test/reconnect.cjs",
     "test:ui": "npm run build && node test/run-ui.cjs",
     "package": "npm run build && node tools/package.mjs",
