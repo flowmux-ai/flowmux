@@ -137,7 +137,8 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
     console.log('Windows right click and Ctrl+right click each used a single destination')
   }
   await service({ op: 'options', options: { agent_notification_target: 'workspace' } })
-  post({ id, bytes: Buffer.from('\x1b]9;Parity notice\x07'), fixture: 'rows' })
+  // An approval request stays unread even when the test window has focus.
+  post({ id, bytes: Buffer.from('\x1b]9;Approval required\x07'), fixture: 'rows' })
   await wait("!!document.querySelector('.ws-target.attention')")
   await service({ op: 'options', options: { agent_notification_target: 'agent_bar' } })
   await count('.ws-target.attention', 0)
