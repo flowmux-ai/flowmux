@@ -297,6 +297,10 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
       ['chat', 'send', '--pane', pane, '-'],
       { env, windowsHide: true, timeout: 30000 },
     )
+    // An oversized stream can outlive the CLI's bounded read.
+    sent.child.stdin.on('error', (e) => {
+      assert.ok(Buffer.byteLength(text) > 128 * 1024 && ['EPIPE', 'ECONNRESET'].includes(e.code))
+    })
     sent.child.stdin.end(text)
     return sent
   }
@@ -315,6 +319,11 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   const totals = await usage()
   assert.equal(totals.input - beforeSend.input, 111)
   assert.equal(totals.output - beforeSend.output, 22)
+  const idle = JSON.parse(
+    await run('--json', 'chat', 'wait', '--timeout', '18446744073709551615', '--pane', pane),
+  )
+  assert.equal(idle.state, 'ready')
+  await assert.rejects(sendText('\x01'.repeat(200 * 1024)), /128 KiB/)
   const createChat = async (agent) =>
     JSON.parse(await run('--json', 'chat', 'new', '--pane', pane, '--agent', agent))
   const [first, second, third] = await Promise.all([

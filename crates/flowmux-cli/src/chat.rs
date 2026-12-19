@@ -2,14 +2,13 @@
 //! `flowmux chat …`: drive a window's chat tabs. Messages go through the
 //! visible chat so the user sees them; reads come from the saved history.
 
-use crate::chat_output::print;
+use crate::chat_io::print;
 use anyhow::bail;
 use clap::{Args, Subcommand};
 use flowmux_core::{PaneId, SurfaceId, WorkspaceId};
 use flowmux_ipc::client::Client;
 use flowmux_ipc::protocol::{ChatRequest, ChatTarget, Request, Response};
 use serde_json::Value;
-use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -107,13 +106,7 @@ pub(crate) async fn run(
         },
         ChatOp::Send { target, text } => ChatRequest::Send {
             target: target.into(),
-            text: if text == "-" {
-                let mut text = String::new();
-                std::io::stdin().read_to_string(&mut text)?;
-                text
-            } else {
-                text
-            },
+            text: crate::chat_io::message(text)?,
         },
         ChatOp::Status { target } => ChatRequest::Status {
             target: target.into(),
@@ -153,7 +146,7 @@ async fn wait(
     timeout: Duration,
     json: bool,
 ) -> anyhow::Result<()> {
-    let deadline = Instant::now() + timeout;
+    let start = Instant::now();
     loop {
         let status = call(client, ChatRequest::Status { target }).await?;
         let state = status["state"].as_str().unwrap_or_default();
@@ -167,7 +160,7 @@ async fn wait(
             }
             return Ok(());
         }
-        if Instant::now() >= deadline {
+        if start.elapsed() >= timeout {
             print(&status, json)?;
             std::process::exit(124);
         }

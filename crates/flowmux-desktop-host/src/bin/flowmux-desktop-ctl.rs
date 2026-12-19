@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CLI for the desktop named pipe. Unix builds continue using flowmuxctl.
 // Use the original CLI's key names and escape sequences.
-#[path = "../../../flowmux-cli/src/chat_output.rs"]
-mod chat_output;
+#[path = "../../../flowmux-cli/src/chat_io.rs"]
+mod chat_io;
 #[path = "../cli_context.rs"]
 mod cli_context;
 #[path = "../cli_hooks.rs"]
@@ -542,11 +542,7 @@ fn chat(op: Chat) -> Result<Value> {
             json!({"op":"new","pane":key(&pane),"agent":agent,"cwd":cwd.map(std::path::absolute).transpose()?})
         }
         Chat::Send { target, text } => {
-            let text = if text == "-" {
-                std::io::read_to_string(std::io::stdin())?
-            } else {
-                text
-            };
+            let text = chat_io::message(text)?;
             json!({"op":"send","target":target.json(),"text":text})
         }
         Chat::Status { target } | Chat::Wait { target, .. } => {
@@ -561,7 +557,7 @@ fn chat(op: Chat) -> Result<Value> {
 /// As the original CLI: done once no turn runs and nothing is queued, or the
 /// chat is offline or its queue paused.
 fn chat_wait(status: &Value, timeout: u64, json: bool) -> Result<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+    let start = std::time::Instant::now();
     loop {
         let reply = exchange(status.clone())?;
         if let Some(error) = reply["error"]["message"].as_str() {
@@ -576,13 +572,13 @@ fn chat_wait(status: &Value, timeout: u64, json: bool) -> Result<()> {
             0
         } else if state == "waiting_input" {
             2
-        } else if std::time::Instant::now() >= deadline {
+        } else if start.elapsed().as_secs() >= timeout {
             124
         } else {
             std::thread::sleep(std::time::Duration::from_millis(500));
             continue;
         };
-        chat_output::print(value, json)?;
+        chat_io::print(value, json)?;
         std::process::exit(code);
     }
 }
@@ -987,7 +983,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if let Some(reply) = result.get("chat") {
-        return chat_output::print(&reply["value"], args.json);
+        return chat_io::print(&reply["value"], args.json);
     }
     if let Some(reply) = result.get("ssh") {
         println!("{}", reply["value"]);

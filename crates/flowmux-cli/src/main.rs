@@ -25,7 +25,7 @@ mod agent_run;
 mod app;
 mod batch;
 mod chat;
-mod chat_output;
+mod chat_io;
 mod cmd_hooks;
 mod cmd_ops;
 mod hooks;

@@ -1,5 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use serde_json::Value;
+use std::io::Read;
+
+pub(crate) fn message(text: String) -> anyhow::Result<String> {
+    const LIMIT: usize = 128 * 1024;
+    let bytes = if text == "-" {
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        bytes
+    } else {
+        text.into_bytes()
+    };
+    anyhow::ensure!(
+        bytes.len() <= LIMIT,
+        "The message is too long. Limit messages to 128 KiB."
+    );
+    Ok(String::from_utf8(bytes)?)
+}
 
 pub(crate) fn print(value: &Value, json: bool) -> anyhow::Result<()> {
     if json {
