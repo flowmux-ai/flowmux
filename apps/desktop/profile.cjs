@@ -215,12 +215,18 @@ function profile(dir, test, screen) {
       )
     else fs.rmSync(layoutFile, { force: true })
   }
-  // Scrollback is saved on a clean quit only. Read it once so that a later crash
-  // does not replay this older output into the tabs of a newer layout.
+  // Opening the profile can precede a failed host launch. Consume the snapshot
+  // only once the renderer has attached the first layout to its terminals.
   const history = options.restore_terminal_scrollback === false ? {} : load('history')
-  fs.rmSync(file('history'), { force: true })
+  let pendingHistory = options.restore_terminal_scrollback !== false
+  if (!pendingHistory) fs.rmSync(file('history'), { force: true })
   return {
     history,
+    historyApplied() {
+      if (!pendingHistory) return
+      fs.rmSync(file('history'), { force: true })
+      pendingHistory = false
+    },
     ignoredRelease(version) {
       const target = file('ignored-update')
       if (version === undefined) return read(target)?.version
@@ -429,6 +435,7 @@ function profile(dir, test, screen) {
     },
     snapshot(value) {
       if (options.restore_terminal_scrollback !== false) save(file('history'), value)
+      pendingHistory = false
     },
     bounds: restored || {},
     maximized: !!restored && bounds.maximized === true,

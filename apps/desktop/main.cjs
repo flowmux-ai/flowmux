@@ -837,6 +837,16 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('desktop:command', (e, m) => {
     if (!trusted(e) || !m) return
+    if (m.op === 'historyApplied') {
+      if (!firstLayout) {
+        try {
+          settings.historyApplied()
+        } catch (err) {
+          post({ error: 'Could not clear restored terminal history. ' + err.message })
+        }
+      }
+      return
+    }
     if (m.op === 'recoverChat' && tabs.get(m.id)?.kind.type === 'chat') {
       try {
         settings.saveDraft(m.id, m.value)

@@ -427,6 +427,9 @@ function verifyHistory() {
   assert.doesNotMatch(saved.text, /\x07|<pre>|<font/)
 }
 verifyHistory()
+// Simulate a launch aborted before the host could deliver the initial layout.
+require('../profile.cjs').profile(profile, true, {})
+verifyHistory()
 const initial = get('layout')
 const edited = structuredClone(initial)
 edited.spaces[0].name = 'Desktop 변경'

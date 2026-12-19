@@ -159,7 +159,7 @@ function Desktop() {
   useEffect(() => send({ op: 'badge', count: unread }), [unread])
   const [error, setError] = useState('')
   useEffect(() => {
-    let history = {}
+    let history
     let sequence = 0
     const sources = new Map()
     // Like GTK's is_source_focused: the tab is active in the focused pane of a
@@ -402,7 +402,10 @@ function Desktop() {
           : old,
       )
       syncSessions(event.pids, history, event.exited, event.ssh)
-      history = {}
+      if (history) {
+        history = undefined
+        send({ op: 'historyApplied' })
+      }
       for (const id of terminated) if (!ids.has(id)) terminated.delete(id)
       for (const [id, exit] of Object.entries(event.exited || {}))
         if (exit.signal != null && sources.has(id) && !terminated.has(id)) {
