@@ -265,8 +265,14 @@ async function main() {
     await wait(() => fs.existsSync(file('armed')) || app.child.exitCode !== null)
     host = JSON.parse(fs.readFileSync(file('desktop-host.json'))).pid
     shell = JSON.parse(fs.readFileSync(file('armed'))).pid
-    assert.ok(app.child.kill('SIGKILL'))
-    await app.exited
+    if (process.env.FLOWMUX_TEST_CHAT_RECOVERY === 'renderer') {
+      await wait(() => app.child.exitCode !== null || app.child.signalCode !== null)
+      assert.equal(await app.exited, 0)
+      console.log('Shell renderer crashed while chat approval was pending')
+    } else {
+      assert.ok(app.child.kill('SIGKILL'))
+      await app.exited
+    }
     assert.ok(!dead(host) && !dead(shell))
     if (process.env.FLOWMUX_TEST_HOST_LOSS) {
       process.kill(host, 'SIGKILL')

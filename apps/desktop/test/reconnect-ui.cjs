@@ -65,10 +65,13 @@ module.exports = async (win, paths, post, state) => {
       await wait(() => layout().includes(url))
       assert.doesNotMatch(layout(), /private=1|#secret/)
       fs.writeFileSync(proof, JSON.stringify({ pid, chat }))
+      if (process.env.FLOWMUX_TEST_CHAT_RECOVERY === 'renderer')
+        return { quit: () => win.webContents.forcefullyCrashRenderer() }
       return new Promise(() => {})
     }
-    const { chat } = JSON.parse(fs.readFileSync(proof, 'utf8'))
+    const { chat, pid } = JSON.parse(fs.readFileSync(proof, 'utf8'))
     await wait(() => page(url))
+    if (!process.env.FLOWMUX_TEST_HOST_LOSS) assert.ok(Object.values(state().pids).includes(pid))
     await send({ op: 'activate', id: chat })
     await wait(() => js(field + "?.value==='미전송 초안'"))
     await wait(() => js("!!document.querySelector('.queued')"))
