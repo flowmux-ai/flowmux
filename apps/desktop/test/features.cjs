@@ -1310,7 +1310,7 @@ module.exports = async ({
   await count('.usage-popover', 0)
   const toggleUsage = () =>
     js(
-      "document.dispatchEvent(new KeyboardEvent('keydown',{key:'u',code:'KeyU',altKey:true,ctrlKey:true,cancelable:true,bubbles:true}))",
+      "document.dispatchEvent(new KeyboardEvent('keydown',{key:'u',code:'KeyU',altKey:true,ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',cancelable:true,bubbles:true}))",
     )
   await toggleUsage()
   await count('.usage-popover:popover-open', 1)
