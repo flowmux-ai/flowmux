@@ -70,6 +70,9 @@ def main():
                         pending.settimeout(3)
                         pending.connect(str(path))
                         pending.sendall(ping)
+                    # The control listener can accept the probe before regular peers fill the FD table.
+                    gui.wait_for(lambda: "IPC accept failed; retrying" in log.read_text()[offset:],
+                                 "regular listener FD exhaustion", timeout=3)
                     pending = connections.enter_context(socket.socket(socket.AF_UNIX))
                     pending.settimeout(3)
                     pending.connect(str(endpoint))
