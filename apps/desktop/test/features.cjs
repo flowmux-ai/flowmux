@@ -1382,6 +1382,7 @@ module.exports = async ({
   await count('.office-room', 0)
   await click('Close Agent sessions')
   await click('Session Flow')
+  const previousViews = new Set(win.contentView.children)
   await click('Add browser tab')
   await count('.web-pane', 1)
   await wait("document.querySelector('.blank-page img')?.naturalWidth>0")
@@ -1408,6 +1409,13 @@ module.exports = async ({
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   try {
     const url = 'http://127.0.0.1:' + server.address().port + '/'
+    // The blank-page UI can appear before the native view is attached.
+    // Enable painting before the first navigation in this hidden window.
+    const child = () => win.contentView.children.find((c) => c.webContents && !previousViews.has(c))
+    for (let i = 0; !child() && i < 220; i++) await delay(50)
+    const target = child()?.webContents
+    assert.ok(target, 'New browser child attached to the window')
+    target.setBackgroundThrottling(false)
     // Typed without a scheme, a loopback address opens over HTTP as in GTK.
     await js(
       "document.querySelector('.web-pane input').value=" +
@@ -1415,17 +1423,15 @@ module.exports = async ({
         ";document.querySelector('.web-pane form').requestSubmit()",
     )
     const page = () => win.contentView.children.find((c) => c.webContents?.getURL() === url)
-    for (let n = 0; n < 100 && page()?.webContents.getTitle() !== 'Local Flowmux fixture'; n++)
-      await delay(70)
+    for (let n = 0; n < 220 && page()?.webContents.getTitle() !== 'Local Flowmux fixture'; n++)
+      await delay(50)
+    assert.equal(target.getURL(), url, 'Loopback navigation committed')
     assert.equal(page()?.webContents.getTitle(), 'Local Flowmux fixture')
     assert.equal(
       await page().webContents.executeJavaScript('typeof window.flowmux+typeof require'),
       'undefinedundefined',
     )
     await wait("!document.querySelector('.blank-page')")
-    // This integration window is never shown. Enable painting so that its
-    // native child produces real pixels for the two popup checks.
-    page().webContents.setBackgroundThrottling(false)
     page().webContents.invalidate()
     await delay(300)
     assert.ok(page().getVisible())
