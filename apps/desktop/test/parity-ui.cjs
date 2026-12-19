@@ -86,6 +86,12 @@ module.exports = async ({ js, wait, count, post, state }) => {
       },
     ],
   })
+  const broken = zip('animations/a.json', animation)
+  broken.writeUInt32LE(animation.length + 1, broken.readUInt32LE(broken.length - 6) + 24)
+  fs.writeFileSync(path.join(profile, 'broken.lottie'), broken)
+  await open(path.join(profile, 'broken.lottie'))
+  await wait("document.body.innerText.includes('Damaged .lottie archive')")
+  await count('.image-view .lottie svg', 0)
   fs.writeFileSync(path.join(profile, 'spin.lottie'), zip('animations/a.json', animation))
   await open(path.join(profile, 'spin.lottie'))
   await wait("document.querySelector('.tab.is-active')?.innerText.includes('spin.lottie')")

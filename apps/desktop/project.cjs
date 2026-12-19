@@ -18,7 +18,7 @@ const imageTypes = {
 const lottieLimit = 16 * 1024 * 1024
 // The JSON animation of a .lottie archive: the first under animations/, else
 // the last other JSON file, as GTK's image viewer selects it.
-function dotLottie(zip) {
+async function dotLottie(zip) {
   const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]))
   if (end < 0) throw Error('Not a .lottie archive')
   let at = zip.readUInt32LE(end + 16),
@@ -41,11 +41,19 @@ function dotLottie(zip) {
   if (!selected) throw Error('No Lottie JSON found in the .lottie archive')
   const { method, packed, size, offset } = selected
   if (size > lottieLimit) throw Error('Lottie JSON exceeds the 16 MiB limit')
+  if (offset + 30 > zip.length || zip.readUInt32LE(offset) !== 0x04034b50)
+    throw Error('Damaged .lottie archive')
   const start = offset + 30 + zip.readUInt16LE(offset + 26) + zip.readUInt16LE(offset + 28)
+  if (start + packed > zip.length || zip.readUInt16LE(offset + 8) !== method)
+    throw Error('Damaged .lottie archive')
   const data = zip.subarray(start, start + packed)
-  if (method === 0) return data
-  if (method !== 8) throw Error('Unsupported .lottie compression')
-  return require('node:zlib').inflateRawSync(data, { maxOutputLength: lottieLimit })
+  if (method !== 0 && method !== 8) throw Error('Unsupported .lottie compression')
+  const json =
+    method === 0
+      ? data
+      : await promisify(require('node:zlib').inflateRaw)(data, { maxOutputLength: lottieLimit })
+  if (json.length !== size) throw Error('Damaged .lottie archive')
+  return json
 }
 // GTK's image viewer test for a Lottie animation saved as .json.
 function isLottie(value) {
@@ -59,39 +67,42 @@ function isLottie(value) {
     value.op > value.ip
   )
 }
-async function imageData(name) {
-  const ext = path.extname(name).toLowerCase()
-  if (ext === '.json') {
-    const f = await fs.open(name, 'r')
-    try {
-      if ((await f.stat()).size > lottieLimit) throw Error('Not a Lottie animation')
-      const text = await f.readFile('utf8')
-      let value
-      try {
-        value = JSON.parse(text)
-      } catch {}
-      if (!isLottie(value)) throw Error('Not a Lottie animation')
-      return 'data:application/json;base64,' + Buffer.from(text).toString('base64')
-    } finally {
-      await f.close()
-    }
-  }
-  if (ext === '.lottie') {
-    const zip = await fs.readFile(name)
-    if (zip.length > lottieLimit) throw Error('Open a .lottie archive up to 16 MiB.')
-    return 'data:application/json;base64,' + dotLottie(zip).toString('base64')
-  }
-  const type = imageTypes[ext]
-  if (!type) throw Error('Not an image')
+// Check the open file before allocating and cap the read even if it grows.
+async function previewBytes(name, maximum, message) {
   const f = await fs.open(name, 'r')
   try {
     const s = await f.stat()
-    if (!s.isFile() || s.size > limit) throw Error('Open a regular image up to 4 MiB.')
-    const bytes = await f.readFile()
-    return 'data:image/' + type + ';base64,' + bytes.toString('base64')
+    if (!s.isFile() || s.size > maximum) throw Error(message)
+    const bytes = Buffer.allocUnsafe(s.size)
+    for (let offset = 0; offset < bytes.length; ) {
+      const { bytesRead } = await f.read(bytes, offset, bytes.length - offset)
+      if (!bytesRead) throw Error('File changed while loading the preview')
+      offset += bytesRead
+    }
+    return bytes
   } finally {
     await f.close()
   }
+}
+async function imageData(name) {
+  const ext = path.extname(name).toLowerCase()
+  if (ext === '.json') {
+    const bytes = await previewBytes(name, lottieLimit, 'Not a Lottie animation')
+    let value
+    try {
+      value = JSON.parse(bytes.toString('utf8'))
+    } catch {}
+    if (!isLottie(value)) throw Error('Not a Lottie animation')
+    return 'data:application/json;base64,' + bytes.toString('base64')
+  }
+  if (ext === '.lottie') {
+    const zip = await previewBytes(name, lottieLimit, 'Open a .lottie archive up to 16 MiB.')
+    return 'data:application/json;base64,' + (await dotLottie(zip)).toString('base64')
+  }
+  const type = imageTypes[ext]
+  if (!type) throw Error('Not an image')
+  const bytes = await previewBytes(name, limit, 'Open a regular image up to 4 MiB.')
+  return 'data:image/' + type + ';base64,' + bytes.toString('base64')
 }
 async function git(cwd, ...args) {
   const { stdout } = await promisify(execFile)(

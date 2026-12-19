@@ -121,6 +121,15 @@ test('Image preview reads SVG and the animation JSON of a .lottie archive', asyn
     ]),
   )
   assert.equal(json(await imageData(anim)), '{"v":1}')
+  for (const deflate of [true, false]) {
+    const inconsistent = zip([['animations/a.json', '{"v":1}', deflate]])
+    const directory = inconsistent.readUInt32LE(inconsistent.length - 6)
+    inconsistent.writeUInt32LE(123, directory + 24)
+    await fs.writeFile(anim, inconsistent)
+    await assert.rejects(imageData(anim), /Damaged .lottie/)
+  }
+  await fs.truncate(anim, 16 * 1024 * 1024 + 1)
+  await assert.rejects(imageData(anim), /16 MiB/)
   await fs.writeFile(anim, zip([['manifest.json', '{}']]))
   await assert.rejects(imageData(anim), /No Lottie JSON/)
   const plain = path.join(cwd, 'package.json')
