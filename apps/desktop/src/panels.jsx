@@ -84,8 +84,19 @@ export function PinnedLimits({ options }) {
       }),
   )
 }
+const two = (n) => String(n).padStart(2, '0')
+const hours = (d) => two(d.getHours()) + ':' + two(d.getMinutes())
+function resetDetail(at) {
+  const d = new Date(at)
+  const date =
+    d.toDateString() === new Date().toDateString()
+      ? 'today at '
+      : 'at ' + two(d.getMonth() + 1) + '/' + two(d.getDate()) + ' '
+  return resets(at) + ' · Resets ' + date + hours(d)
+}
 export function UsagePopover({ options, close }) {
   const ref = useRef(null)
+  const accounts = useAccountDetails()
   React.useLayoutEffect(() => {
     const panel = ref.current
     const doc = panel.ownerDocument
@@ -99,12 +110,18 @@ export function UsagePopover({ options, close }) {
       panel.style.left =
         Math.max(6, Math.min(bounds?.left || 6, win.innerWidth - panel.offsetWidth - 6)) + 'px'
     }
+    // Associate the invoker so a second press doesn't light-dismiss the
+    // popover on pointerdown and reopen it on click.
+    if (anchor) anchor.popoverTargetElement = panel
+    const previous = doc.activeElement
     panel.showPopover()
     position()
     const observer = new ResizeObserver(position)
     if (anchor) observer.observe(anchor)
     win.addEventListener('resize', position)
     return () => {
+      if (anchor) anchor.popoverTargetElement = null
+      if (panel.contains(doc.activeElement)) previous?.focus({ preventScroll: true })
       observer.disconnect()
       win.removeEventListener('resize', position)
     }
@@ -142,7 +159,9 @@ export function UsagePopover({ options, close }) {
       }}
     >
       <div className="row">
-        <strong className="grow">AI Usage</strong>
+        <strong className="grow" title={accounts} aria-description={accounts}>
+          AI Usage
+        </strong>
         <Tool
           name="bottom"
           label="Show bar"
@@ -155,34 +174,39 @@ export function UsagePopover({ options, close }) {
           }
         />
         <Tool name="refresh" label="Refresh usage" run={busy ? null : () => load(true)} />
+        {busy && <span className="usage-spinner" role="status" aria-label="Refreshing usage" />}
       </div>
       <div className="plan-limits" aria-busy={busy}>
         {Object.entries(plans || {})
           .filter(([, p]) => p && typeof p === 'object')
           .map(([name, p]) => (
             <div key={name} data-provider={name}>
-              <strong>{name}</strong>
-              {(p.today !== undefined || p.lifetime !== undefined) && (
-                <small>
-                  {[
-                    p.today !== undefined && 'Today ' + compact(p.today) + ' tokens',
-                    p.lifetime !== undefined && 'Lifetime ' + compact(p.lifetime),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </small>
-              )}
+              <div className="row">
+                <strong className="grow">{name}</strong>
+                {plans.at && (p.windows || p.today != null || p.lifetime != null || p.byModel) && (
+                  <small>Updated {hours(new Date(plans.at))}</small>
+                )}
+              </div>
+              {p.today != null && <div>Tokens today {compact(p.today)}</div>}
+              {p.lifetime != null && <div>Lifetime tokens {compact(p.lifetime)}</div>}
               {Object.entries(p.byModel || {}).map(([model, n]) => (
-                <small key={model}>
-                  {model} · {compact(n)}
-                </small>
+                <div key={model}>
+                  {model} · {compact(n)} tokens today
+                </div>
               ))}
               {p.tokenError && <small>{p.tokenError}</small>}
-              {p.error && <small>{p.error}</small>}
+              {p.error && p.error !== p.tokenError && <small>{p.error}</small>}
               {p.windows?.map((w) => (
                 <small key={w.id}>
                   <span className="row">
-                    <span className="grow">{[w.label, w.scope].filter(Boolean).join(' · ')}</span>
+                    <span className="grow">
+                      {[
+                        w.label,
+                        w.scope || (name === 'Claude' && w.label === 'Weekly' && 'All models'),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
                     <b>{Math.round(w.used * 10) / 10}%</b>
                     {pinKeys[name] && (
                       <Tool
@@ -200,18 +224,25 @@ export function UsagePopover({ options, close }) {
                     value={w.used}
                     aria-label={[name, w.label, w.scope].filter(Boolean).join(' · ')}
                   />
-                  {w.resets ? <span>Resets in {resets(w.resets)}</span> : null}
+                  {w.resets ? <span>{resetDetail(w.resets)}</span> : null}
                 </small>
               ))}
-              {p.windows && !p.windows.length && <small>No limits reported</small>}
+              {p.windows && !p.windows.length && <small>No rate limit data</small>}
+              {!p.windows &&
+                p.today == null &&
+                p.lifetime == null &&
+                !p.byModel &&
+                !p.error &&
+                !p.tokenError && <small>{busy ? 'Loading usage…' : 'No usage data'}</small>}
             </div>
           ))}
-        <AccountUsage />
+        {!plans && <small>{busy ? 'Loading usage…' : 'No usage data'}</small>}
       </div>
     </div>
   )
 }
-function AccountUsage() {
+// Keep the account breakdown accessible without adding a desktop-only card.
+function useAccountDetails() {
   const [rows, setRows] = useState([])
   useEffect(() => {
     let live = true
@@ -228,24 +259,23 @@ function AccountUsage() {
       clearInterval(timer)
     }
   }, [])
-  return (
-    rows.length > 0 && (
-      <div className="account-usage">
-        <strong>Desktop chat usage by account</strong>
-        {rows.map((row) => (
-          <div key={row.provider + row.account}>
-            {row.provider} · {row.account} · {(row.input + row.output).toLocaleString()} tokens
-            <small>
-              {row.input.toLocaleString()} in · {row.output.toLocaleString()} out ·{' '}
-              {row.missing && !row.cost
-                ? 'Cost unavailable'
-                : '$' + row.cost.toFixed(4) + (row.missing ? ' (partial)' : '')}
-            </small>
-          </div>
-        ))}
-      </div>
-    )
-  )
+  if (!rows.length) return
+  return rows
+    .map((row) => {
+      const price =
+        row.missing && !row.cost
+          ? 'Cost unavailable'
+          : '$' + row.cost.toFixed(4) + (row.missing ? ' (partial)' : '')
+      return [
+        row.provider,
+        row.account,
+        (row.input + row.output).toLocaleString() + ' tokens',
+        row.input.toLocaleString() + ' in',
+        row.output.toLocaleString() + ' out',
+        price,
+      ].join(' · ')
+    })
+    .join('\n')
 }
 export function People({ ui, usage = false }) {
   return (

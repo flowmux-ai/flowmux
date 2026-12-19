@@ -1082,15 +1082,6 @@ dialog.bookmarks > button {
   flex-wrap: wrap;
   padding: 8px;
 }
-.account-usage {
-  width: 100%;
-  line-height: 1.6;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--line);
-}
-.account-usage small {
-  display: block;
-}
 .people button {
   border: 1px solid var(--line);
 }
@@ -1653,6 +1644,9 @@ select {
   overflow-wrap: anywhere;
 }
 .plan-limits > div {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 12px;
@@ -1660,8 +1654,25 @@ select {
 }
 .plan-limits small {
   display: block;
-  margin-top: 4px;
   color: var(--dim);
+}
+.usage-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--dim);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: usage-spin 0.8s linear infinite;
+}
+@keyframes usage-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-spinner {
+    animation: none;
+  }
 }
 .plan-limits small .row {
   color: var(--ink);

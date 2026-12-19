@@ -201,7 +201,14 @@ export default function Sidebar({ ui }) {
         <div className="nav-items" onWheel={(e) => (e.currentTarget.scrollLeft += e.deltaY)}>
           <Tool label="Agents bar" name="list" run={ui.toggleBar} pressed={ui.bar} />
           <Tool label="Session Flow" name="flow" run={() => ui.toggle('Session Flow')} />
-          <Tool label="AI usage" name="usage" run={() => ui.show('AI usage')} />
+          <Tool
+            label="AI usage"
+            name="usage"
+            run={(e) => {
+              e.preventDefault()
+              ui.show('AI usage')
+            }}
+          />
           <Tool
             label="Toggle Code Review"
             name="diff"
