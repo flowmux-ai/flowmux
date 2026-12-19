@@ -18,17 +18,24 @@ module.exports = async ({ win, js, count, context, base }) => {
     win.on('enter-full-screen', () => (nativeFullscreen = true))
     win.on('leave-full-screen', () => (nativeFullscreen = false))
   }
-  const fullBounds = () => {
+  const fillsWindow = () => {
     const [width, height] = win.getContentSize()
-    assert.deepEqual(view.getBounds(), { x: 0, y: 0, width, height })
+    const rect = view.getBounds()
+    return (
+      view.getVisible() &&
+      rect.x === 0 &&
+      rect.y === 0 &&
+      rect.width === width &&
+      rect.height === height
+    )
   }
+  const fullBounds = () => until(fillsWindow, 'visible fullscreen page fills its window')
   const enter = async () => {
     await wc.executeJavaScript('document.documentElement.requestFullscreen().then(()=>true)', true)
     await until(() => wc.executeJavaScript('!!document.fullscreenElement'), 'entered fullscreen')
     if (process.platform === 'darwin')
       await until(() => nativeFullscreen, 'native window entered fullscreen')
-    else await delay(150)
-    fullBounds()
+    await fullBounds()
   }
   const menu = async () => {
     await context('.pane:has(.web-pane) .tab.is-active')
@@ -55,32 +62,22 @@ module.exports = async ({ win, js, count, context, base }) => {
   await enter()
   await menu()
   await close()
-  fullBounds()
+  await fullBounds()
   await input()
   await js("document.querySelector('button[aria-label=Options]').click()")
   await count('dialog .options', 1)
   await until(() => !view.getVisible(), 'options cover fullscreen view')
   assert.ok(view.getBounds().y >= 40)
   await close()
-  fullBounds()
+  await fullBounds()
   const [width, height] = win.getSize()
   win.setSize(width - 80, height - 60)
   // Resizing can temporarily cover the page while the renderer recomputes
   // pane bounds. Wait for the native view and the document to agree.
   await js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
   await until(async () => {
-    const [w, h] = win.getContentSize()
-    const rect = view.getBounds()
-    return (
-      view.getVisible() &&
-      rect.x === 0 &&
-      rect.y === 0 &&
-      rect.width === w &&
-      rect.height === h &&
-      (await wc.executeJavaScript('!!document.fullscreenElement'))
-    )
+    return fillsWindow() && (await wc.executeJavaScript('!!document.fullscreenElement'))
   }, 'visible HTML fullscreen view fills the resized window')
-  fullBounds()
   const bounds =
     await js(`(()=>{const r=document.querySelector('.web-content').getBoundingClientRect();
     return {x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)}})()`)
@@ -116,8 +113,10 @@ module.exports = async ({ win, js, count, context, base }) => {
   wc.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' })
   await until(() => wc.executeJavaScript('!document.fullscreenElement'), 'Escape exits fullscreen')
   await until(() => !nativeFullscreen && !win.isFullScreen(), 'Escape exits native fullscreen')
-  await until(() => view.getBounds().y >= 40, 'Escape restores pane bounds')
-  assert.ok(view.getVisible())
+  await until(
+    () => view.getVisible() && view.getBounds().y >= 40,
+    'Escape restores the visible pane',
+  )
   await input()
   console.log(
     'Fullscreen cover/uncover, covered exit and late entry preserve visibility, bounds and input',
