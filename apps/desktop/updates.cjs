@@ -38,6 +38,7 @@ function updates({ running, fetch, open, settings, notify, installer }) {
   const current = version(running)
   let ignored = version(settings.ignoredRelease())
   let release,
+    stale = false,
     pending,
     timer,
     stopped = false
@@ -46,7 +47,7 @@ function updates({ running, fetch, open, settings, notify, installer }) {
     notify({
       running,
       checked: !!release,
-      canInstall: !!(available && installer?.available(release)),
+      canInstall: !!(!stale && available && installer?.available(release)),
       canRollback: !!installer,
       checking: !!pending,
       available,
@@ -59,6 +60,12 @@ function updates({ running, fetch, open, settings, notify, installer }) {
       pending = latest(fetch)
         .then((result) => {
           release = result
+          stale = false
+        })
+        .catch((error) => {
+          // Keep the last release page, but require a fresh manifest for installation.
+          stale = true
+          throw error
         })
         .finally(() => {
           pending = null
@@ -88,7 +95,10 @@ function updates({ running, fetch, open, settings, notify, installer }) {
       if (!pending && !stopped && installer && action === 'rollback') return installer.run()
       if (pending || stopped || !release || target !== release.target || !newer(target, current))
         throw Error('Release changed. Check for updates again.')
-      if (action === 'install' && installer) return installer.run(release)
+      if (action === 'install' && installer) {
+        if (stale) throw Error('Check for updates again before installing.')
+        return installer.run(release)
+      }
       if (action === 'open') return open(tags + release.tag)
       if (action !== 'ignore') throw Error('Unknown update action')
       if (!ignored || newer(target, ignored)) {

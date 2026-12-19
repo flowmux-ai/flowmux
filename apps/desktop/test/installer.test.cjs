@@ -34,9 +34,11 @@ test('verify a pinned Desktop package, reject replay or tampering and recheck th
       { name: name + '.sig', size: 64 },
     ],
   }
+  let offline = false
   const fetch = async (url, options) => {
     assert.equal(options.credentials, 'omit')
-    if (url.endsWith('releases/latest')) return Response.json(data)
+    if (url.endsWith('releases/latest'))
+      return offline ? new Response(null, { status: 503 }) : Response.json(data)
     requests++
     const base = 'https://github.com/flowmux-ai/flowmux/releases/download/v1.1.0/' + name
     assert.ok([base, base + '.sig'].includes(url))
@@ -61,6 +63,14 @@ test('verify a pinned Desktop package, reject replay or tampering and recheck th
     notify: (value) => (state = value),
     installer: install,
   })
+  await manager.check()
+  assert.equal(state.canInstall, true)
+  offline = true
+  await assert.rejects(manager.check(), /503/)
+  assert.equal(state.canInstall, false)
+  assert.equal(state.canRollback, true)
+  assert.throws(() => manager.act('install', '1.1.0'), /again/)
+  offline = false
   await manager.check()
   assert.equal(state.canInstall, true)
   assert.throws(() => manager.act('install', '1.0.1'), /changed/)
