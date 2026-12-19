@@ -166,6 +166,19 @@ pub(crate) async fn check() {
     wait("page address", || address.text().starts_with("file://")).await;
     #[cfg(target_os = "macos")]
     pane.check_native_chrome_focus(&address);
+    #[cfg(target_os = "linux")]
+    {
+        eval(&pane, "history.pushState({}, '', '#step'); 'ok'").await;
+        wait("same-document history", || {
+            button(&toolbar, "Back").is_sensitive()
+        })
+        .await;
+        button(&toolbar, "Back").emit_clicked();
+        wait("same-document forward", || {
+            button(&toolbar, "Forward").is_sensitive()
+        })
+        .await;
+    }
     // A redirect/state refresh must not replace text being edited in the omnibox.
     address.grab_focus();
     address.set_text("https://example.test/작성중");

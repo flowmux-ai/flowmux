@@ -637,14 +637,20 @@ impl BrowserPane {
         {
             let back = back.downgrade();
             let forward = forward.downgrade();
-            web_view.connect_load_changed(move |view, _| {
-                if let Some(back) = back.upgrade() {
-                    back.set_sensitive(view.can_go_back());
-                }
-                if let Some(forward) = forward.upgrade() {
-                    forward.set_sensitive(view.can_go_forward());
-                }
-            });
+            if let Some(history) = web_view.back_forward_list() {
+                // Same-document history changes do not emit load-changed.
+                let view = web_view.downgrade();
+                history.connect_local("changed", false, move |_| {
+                    let view = view.upgrade()?;
+                    if let Some(back) = back.upgrade() {
+                        back.set_sensitive(view.can_go_back());
+                    }
+                    if let Some(forward) = forward.upgrade() {
+                        forward.set_sensitive(view.can_go_forward());
+                    }
+                    None
+                });
+            }
         }
         // Wire chrome buttons.
         {
@@ -832,10 +838,11 @@ impl BrowserPane {
             let title_cb = callbacks.on_browser_title_changed.clone();
             let pane_id = pane_id.clone();
             web_view.connect_title_notify(move |w| {
-                let title = w.title().map(|t| t.to_string()).unwrap_or_default();
-                if !title.trim().is_empty() {
-                    (title_cb.borrow_mut())(pane_id.get(), surface_id, title);
-                }
+                let title = w
+                    .title()
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or_else(|| "Browser".into());
+                (title_cb.borrow_mut())(pane_id.get(), surface_id, title.to_string());
             });
         }
 
