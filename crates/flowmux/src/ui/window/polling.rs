@@ -176,9 +176,12 @@ impl WindowController {
                                 .take_dirty_scrollback_html()
                                 .map(|html| (terminal.id(), html))
                         });
-                    if let Some((pane, html)) = raw {
+                    if let Some((pane, (html, trimmed_prompt))) = raw {
                         let parsed = gtk::gio::spawn_blocking(move || {
-                            crate::ui::ghostty_pane::GhosttyPane::parse_scrollback_html(&html)
+                            crate::ui::terminal_scrollback::snapshot_from_vte_html(
+                                &html,
+                                trimmed_prompt,
+                            )
                         })
                         .await;
                         let snapshot = match parsed {

@@ -96,7 +96,10 @@ pub(crate) fn normalize_plain_text_snapshot(text: &str) -> String {
 /// Validate, trim, and bound VTE's styled export while retaining complete HTML
 /// lines. VTE closes formatting spans before every newline, which makes a
 /// line-aligned suffix independently valid markup.
-pub(crate) fn snapshot_from_vte_html(html: &str) -> Result<TerminalScrollback, String> {
+pub(crate) fn snapshot_from_vte_html(
+    html: &str,
+    trimmed_prompt: bool,
+) -> Result<TerminalScrollback, String> {
     let body = html
         .strip_prefix(PRE_OPEN)
         .and_then(|value| value.strip_suffix(PRE_CLOSE))
@@ -109,16 +112,20 @@ pub(crate) fn snapshot_from_vte_html(html: &str) -> Result<TerminalScrollback, S
             .strip_prefix(PRE_OPEN)
             .and_then(|value| value.strip_suffix(PRE_CLOSE))
             .expect("bounded VTE HTML retains its pre root");
-        let snapshot = snapshot_from_complete_vte_html(&bounded_html, tail)?;
+        let snapshot = snapshot_from_complete_vte_html(&bounded_html, tail, trimmed_prompt)?;
         return (!snapshot.content().is_empty())
             .then_some(snapshot)
             .ok_or_else(|| "bounded VTE HTML contained too little meaningful history".to_string());
     }
 
-    snapshot_from_complete_vte_html(html, body)
+    snapshot_from_complete_vte_html(html, body, trimmed_prompt)
 }
 
-fn snapshot_from_complete_vte_html(html: &str, body: &str) -> Result<TerminalScrollback, String> {
+fn snapshot_from_complete_vte_html(
+    html: &str,
+    body: &str,
+    trimmed_prompt: bool,
+) -> Result<TerminalScrollback, String> {
     let parsed = parse_vte_html(html)?;
     let plain = parsed.plain_text();
     let html_lines: Vec<_> = body.split('\n').collect();
@@ -134,11 +141,13 @@ fn snapshot_from_complete_vte_html(html: &str, body: &str) -> Result<TerminalScr
         .iter()
         .rposition(|line| !line.trim().is_empty())
         .unwrap_or(first);
-    if plain_lines[first..=last]
-        .iter()
-        .filter(|line| !line.trim().is_empty())
-        .count()
-        <= 1
+    // After removing an idle prompt, even a single remaining command is real history.
+    if !trimmed_prompt
+        && plain_lines[first..=last]
+            .iter()
+            .filter(|line| !line.trim().is_empty())
+            .count()
+            <= 1
     {
         return Ok(TerminalScrollback::vte_html(""));
     }
@@ -544,6 +553,7 @@ mod tests {
     fn styled_snapshot_trims_viewport_padding_without_losing_markup() {
         let snapshot = snapshot_from_vte_html(
             "<pre>\n<b><font color=\"#112233\">colored &amp; bold</font></b>\nplain\n\n</pre>",
+            false,
         )
         .unwrap();
         assert_eq!(snapshot.format(), TerminalScrollbackFormat::VteHtml);
@@ -602,7 +612,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         );
-        let snapshot = snapshot_from_vte_html(&html).unwrap();
+        let snapshot = snapshot_from_vte_html(&html, false).unwrap();
         assert!(snapshot.content().len() <= TERMINAL_SCROLLBACK_MAX_BYTES);
         assert!(snapshot.content().ends_with("recent\nprompt</pre>"));
     }
@@ -610,7 +620,7 @@ mod tests {
     #[test]
     fn oversized_single_html_line_uses_plain_text_fallback() {
         let html = format!("<pre>{}</pre>", "x".repeat(TERMINAL_SCROLLBACK_MAX_BYTES));
-        assert!(snapshot_from_vte_html(&html).is_err());
+        assert!(snapshot_from_vte_html(&html, false).is_err());
     }
 
     #[test]
@@ -662,7 +672,7 @@ mod tests {
 
     #[test]
     fn malformed_styled_snapshot_is_rejected() {
-        assert!(snapshot_from_vte_html("<pre><b>broken</pre>").is_err());
+        assert!(snapshot_from_vte_html("<pre><b>broken</pre>", false).is_err());
     }
 
     #[gtk::test]
@@ -684,6 +694,20 @@ mod tests {
         window.set_child(Some(&pane.container));
         window.present();
         // Supply terminal output directly so shell startup cannot affect the export.
+        pane.widget.feed(b"root@vm:~# true\r\nroot@vm:~# ");
+        gtk::glib::future_with_timeout(Duration::from_secs(5), async {
+            while pane.widget.cursor_position() != (11, 1) {
+                gtk::glib::timeout_future(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("VTE did not display the idle prompt");
+        let snapshot = pane.scrollback_snapshot().unwrap();
+        assert_eq!(
+            replay_bytes(&snapshot).unwrap().as_deref(),
+            Some(b"root@vm:~# true\r\n".as_slice())
+        );
+        pane.widget.feed(b"\r\n");
         pane.widget
             .feed(b"\x1b[1;38;2;17;34;51;48;2;68;85;102mFLOWMUX_STYLED\x1b[0m\r\nplain\r\n");
         gtk::glib::future_with_timeout(Duration::from_secs(5), async {

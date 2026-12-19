@@ -8,7 +8,7 @@
 use crate::ui::pane_terminal::{ChildExit, ChildSpawned, PaneCallbacks};
 use crate::ui::terminal_minimap::TerminalMinimap;
 use crate::ui::terminal_scrollback::{
-    normalize_plain_text_snapshot, replay_bytes, snapshot_from_vte_html,
+    normalize_plain_text_snapshot, replay_bytes, snapshot_from_vte_html, terminal_cell_width,
 };
 use flowmux_core::{PaneId, SurfaceId, TerminalScrollback};
 use gtk::glib;
@@ -96,6 +96,19 @@ pub struct GhosttyPane {
     /// the shell survives; pane close starts bounded off-thread group reaping.
     /// VTE renders/IOs a dup of the same master.
     _pty: Rc<RefCell<Option<flowmux_terminal::pty::Pty>>>,
+}
+
+fn idle_shell_prompt(tail: &str, column: i64, history: &str) -> bool {
+    let line = tail.trim_end_matches('\n');
+    let prompt = line.trim_end();
+    line.ends_with(' ')
+        && prompt.ends_with(['$', '#', '%', '❯'])
+        && !prompt.contains(char::is_whitespace)
+        && line.chars().map(terminal_cell_width).sum::<usize>() == column as usize
+        && (history.lines().any(|previous| previous.starts_with(line))
+            || prompt
+                .split_once('@')
+                .is_some_and(|(_, host)| host.contains(':')))
 }
 
 struct ForkMenu {
@@ -1483,8 +1496,26 @@ impl GhosttyPane {
 
     /// Styled terminal history for persistence. VTE exposes cell attributes
     /// only through its HTML format; `read-screen` continues to use plain text.
-    fn extract_scrollback_html(&self) -> Option<(String, i64, i64)> {
-        let (lower, last) = self.output_search_range();
+    fn extract_scrollback_html(&self) -> Option<(String, i64, i64, bool)> {
+        let (lower, mut last) = self.output_search_range();
+        let mut trimmed_prompt = false;
+        // Only the live cursor row can be a redundant shell prompt. Never
+        // trim a completed output line, a TUI screen or partially typed input.
+        if !self.terminal_alternate_screen.get() {
+            let (column, row) = self.widget.cursor_position();
+            if column > 0
+                && row > lower
+                && self.output_search_text(row, last).is_some_and(|tail| {
+                    tail.trim_end_matches('\n').ends_with(' ')
+                        && self
+                            .output_search_text((row - 64).max(lower), row)
+                            .is_some_and(|history| idle_shell_prompt(&tail, column, &history))
+                })
+            {
+                last = row;
+                trimmed_prompt = true;
+            }
+        }
         let mut first = last;
         let html = if self.terminal_alternate_screen.get() {
             self.widget.text_format(vte::Format::Html)?.to_string()
@@ -1513,12 +1544,12 @@ impl GhosttyPane {
             html.push_str("</pre>");
             html
         };
-        Some((html, first, last))
+        Some((html, first, last, trimmed_prompt))
     }
 
     pub fn scrollback_snapshot(&self) -> Option<TerminalScrollback> {
-        let (html, first, last) = self.extract_scrollback_html()?;
-        match snapshot_from_vte_html(&html) {
+        let (html, first, last, trimmed_prompt) = self.extract_scrollback_html()?;
+        match snapshot_from_vte_html(&html, trimmed_prompt) {
             Ok(snapshot) => Some(snapshot),
             Err(error) => {
                 tracing::warn!(%error, "failed to parse VTE styled scrollback; saving plain text");
@@ -1536,19 +1567,17 @@ impl GhosttyPane {
 
     /// Extracts raw VTE HTML on the GTK main thread when dirty so HTML parsing can
     /// run off the UI thread.
-    pub fn take_dirty_scrollback_html(&self) -> Option<String> {
+    pub fn take_dirty_scrollback_html(&self) -> Option<(String, bool)> {
         if !self.scrollback_dirty.replace(false) {
             return None;
         }
-        let html = self.extract_scrollback_html().map(|(html, _, _)| html);
+        let html = self
+            .extract_scrollback_html()
+            .map(|(html, _, _, trimmed_prompt)| (html, trimmed_prompt));
         if html.is_none() {
             self.scrollback_dirty.set(true);
         }
         html
-    }
-
-    pub fn parse_scrollback_html(html: &str) -> Result<TerminalScrollback, String> {
-        snapshot_from_vte_html(html)
     }
 
     /// Extract the terminal buffer only after VTE reported a content change.
@@ -3786,6 +3815,17 @@ pub(crate) async fn check_normal_agent_status_below_cursor() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn idle_prompt_must_end_at_the_cursor_and_have_no_input_or_output_below() {
+        let history = "shell$ ls\nusr\nshell$ echo $ \n";
+        assert!(idle_shell_prompt("shell$ \n\n", 7, history));
+        assert!(idle_shell_prompt("root@vm:~# ", 11, history));
+        assert!(!idle_shell_prompt("shell$ ", 3, history));
+        assert!(!idle_shell_prompt("other# ", 7, history));
+        assert!(!idle_shell_prompt("shell$ echo $ ", 14, history));
+        assert!(!idle_shell_prompt("shell$ \nmore", 7, history));
+    }
+
     async fn wait_for_exit(slot: &Rc<RefCell<Option<ChildExit>>>) -> ChildExit {
         glib::future_with_timeout(std::time::Duration::from_secs(10), async {
             loop {
