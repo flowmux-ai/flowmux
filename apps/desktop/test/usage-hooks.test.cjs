@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { profile } = require('../profile.cjs')
-const { owner } = require('../usage.cjs')
+const { owner, record } = require('../usage.cjs')
 const { codex } = require('../codex.cjs')
 const { manager } = require('../skills.cjs')
 const { windowsHooks, trust } = require('../hook-setup.cjs')
@@ -97,6 +97,34 @@ test('An account lookup timeout across restarts does not double bill a checkpoin
   const rows = profile(root, true, {}).accountUsage()
   assert.equal(rows.length, 4)
   for (const row of rows) assert.deepEqual([row.input, row.output, row.cost], [8, 2, 0.03])
+})
+
+test('Older receipts survive rotation, restart and a changed account lookup', (t) => {
+  const root = dir(t)
+  const session = { sessionId: 'sensitive-session', provider: 'claude', cwd: root }
+  const usage = { input_tokens: 1, output_tokens: 2, cost: 0.01 }
+  const ledger = {}
+  const archive = path.join(root, 'usage-receipts.sqlite')
+  for (let i = 0; i < 1050; i++) {
+    const turn = { checkpoint: 'private-' + i, stats: { usage } }
+    assert.equal(record(ledger, session, turn, archive), true)
+  }
+  const file = path.join(root, 'account-usage.json')
+  fs.writeFileSync(file, JSON.stringify(ledger))
+  const settings = profile(root, true, {})
+  for (const i of [0, 255, 256, 512, 1049]) {
+    settings.remember(session, {
+      prompt: 'test',
+      answer: 'ok',
+      checkpoint: 'private-' + i,
+      stats: { owner: 'identified', usage },
+    })
+  }
+  assert.equal(settings.accountUsage().length, 1)
+  assert.equal(settings.accountUsage()[0].input, 1050)
+  assert.ok(ledger['claude-unknown'].recent.length <= 512)
+  const data = fs.readFileSync(archive)
+  assert.ok(!data.includes('sensitive-session') && !data.includes('private-'))
 })
 
 test('registration does not imply trust and Windows setup preserves other commands', () => {

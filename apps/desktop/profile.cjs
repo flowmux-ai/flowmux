@@ -357,7 +357,8 @@ function profile(dir, test, screen) {
       if (turn?.stats?.usageTotal) session.usageTotal = turn.stats.usageTotal
       if (turn?.stats?.usage) {
         const ledger = load('account-usage')
-        if (require('./usage.cjs').record(ledger, session, turn))
+        const archive = path.join(dir, 'usage-receipts.sqlite')
+        if (require('./usage.cjs').record(ledger, session, turn, archive))
           save(file('account-usage'), ledger)
       }
       if (turn || ((session.parentId || forkRows) && !previous)) {

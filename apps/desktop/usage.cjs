@@ -30,7 +30,31 @@ function claudeOwner() {
     )
   })
 }
-function record(ledger, session, turn) {
+// Archive only receipts already accounted for in the previous JSON ledger.
+// A crash between the archive commit and JSON rename leaves harmless overlap.
+// A new charge stays in the same atomic write as its receipt.
+function archived(file, provider, receipt, recent) {
+  const { DatabaseSync } = require('node:sqlite')
+  const db = new DatabaseSync(file)
+  try {
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS receipts (provider TEXT, id TEXT, PRIMARY KEY(provider,id)) WITHOUT ROWID',
+    )
+    if (db.prepare('SELECT 1 FROM receipts WHERE provider=? AND id=?').get(provider, receipt))
+      return true
+    if (recent?.length >= 512) {
+      db.exec('BEGIN')
+      const insert = db.prepare('INSERT OR IGNORE INTO receipts VALUES (?,?)')
+      for (const id of recent.slice(0, 256)) insert.run(provider, id)
+      db.exec('COMMIT')
+      recent.splice(0, 256)
+    }
+    return false
+  } finally {
+    db.close()
+  }
+}
+function record(ledger, session, turn, archive) {
   const { provider, sessionId } = session
   const { input_tokens: input, output_tokens: output, cost } = turn.stats.usage
   if (![input, output].every((n) => Number.isSafeInteger(n) && n >= 0)) return false
@@ -47,6 +71,14 @@ function record(ledger, session, turn) {
     )
   )
     return false
+  if (receipt && archive) {
+    const recent = ledger[key]?.recent
+    if (
+      (recent?.length >= 512 || require('node:fs').existsSync(archive)) &&
+      archived(archive, provider, receipt, recent)
+    )
+      return false
+  }
   const row = (ledger[key] ||= {
     provider,
     account: id.slice(0, 8),
@@ -58,7 +90,7 @@ function record(ledger, session, turn) {
   })
   if (receipt) {
     row.recent.push(receipt)
-    if (row.recent.length > 512) row.recent.shift()
+    if (!archive && row.recent.length > 512) row.recent.shift()
   }
   row.input += input
   row.output += output
