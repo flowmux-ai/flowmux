@@ -518,6 +518,11 @@ enum Command {
         id: SurfaceId,
         title: String,
     },
+    AgentScreen {
+        id: SurfaceId,
+        pid: u32,
+        text: String,
+    },
     Resize {
         id: SurfaceId,
         cols: u16,
@@ -828,6 +833,8 @@ struct Host {
     out: Output,
     events: Events,
     detected: HashMap<SurfaceId, activity::Provider>,
+    // Store only the classification, never the text of an agent's prompt.
+    screens: HashMap<SurfaceId, flowmux_core::AgentStatus>,
     // Last OSC title per terminal. ConPTY repeats it when it repaints.
     titles: HashMap<SurfaceId, String>,
     bindings: HashMap<SurfaceId, native::Binding>,
@@ -856,6 +863,7 @@ impl Host {
         self.bindings.retain(|id, _| self.sessions.contains_key(id));
         self.forks.retain(|id, _| self.sessions.contains_key(id));
         self.detected.retain(|id, _| self.sessions.contains_key(id));
+        self.screens.retain(|id, _| self.detected.contains_key(id));
         self.titles.retain(|id, _| self.sessions.contains_key(id));
         self.out.layout(&self.state)?;
         self.update_team(false)
@@ -1482,6 +1490,7 @@ impl Host {
                     }
                 }
             }
+            AgentScreen { id, pid, text } => return self.agent_screen(id, pid, &text),
             TitleSignal { id, title } => {
                 if !self.sessions.contains_key(&id) {
                     if browser::title(s, id, title) {
@@ -1505,10 +1514,12 @@ impl Host {
                 {
                     self.out.layout(s)?;
                 }
-                if !self.bindings.get(&id).is_some_and(native::Binding::live) {
-                    let name = self.detected.get(&id).map(|p| p.name.as_str()).or_else(|| {
-                        flowmux_core::detect_agent_name_from_signals(None, Some(&title))
-                    });
+                if self.detected.contains_key(&id) {
+                    if !self.screens.contains_key(&id) && self.needs_screen(id) {
+                        self.emit_presence(id)?;
+                    }
+                } else {
+                    let name = flowmux_core::detect_agent_name_from_signals(None, Some(&title));
                     let status = name.and_then(|_| {
                         flowmux_core::detect_agent_status_from_signals(None, Some(&title))
                     });
@@ -1695,6 +1706,7 @@ fn main() -> Result<()> {
         out: Output(Arc::new(Mutex::new(sink))),
         events: tx.clone(),
         detected: HashMap::new(),
+        screens: HashMap::new(),
         titles: HashMap::new(),
         bindings: HashMap::new(),
         forks: HashMap::new(),
@@ -1749,18 +1761,14 @@ fn main() -> Result<()> {
                 // A new frontend replays titles from scratch.
                 host.titles.clear();
                 host.refresh_agents()?;
-                for (id, proc) in &host.detected {
-                    if let Some(b) = host.bindings.get(id) {
-                        host.out.json(&b.event(*id))?;
-                    } else {
-                        host.out.json(
-                            &serde_json::json!({"presence":id,"name":proc.name,"process":true}),
-                        )?;
-                    }
+                for id in host.detected.keys() {
+                    host.emit_presence(*id)?;
                 }
                 host.update_team(true)?;
             }
             Event::Detach => {
+                host.screens.clear();
+                host.titles.clear();
                 host.out.0.lock().unwrap().client = None;
                 for s in host.sessions.values() {
                     for _ in 0..32 {

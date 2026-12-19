@@ -37,6 +37,27 @@ fn main() -> Result<()> {
     );
     let agent = bin.file_stem().unwrap().to_str().unwrap();
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args == ["--screen-only"] {
+        for (step, frame) in [
+            ("idle", "› Ask Codex to do anything"),
+            ("working", "• Working (2s • esc to interrupt)"),
+            ("blocked", "Do you want to approve this command?"),
+            ("resumed", "• Working (3s • esc to interrupt)"),
+            (
+                "done",
+                "─ Worked for 6m 15s ─────\r\n› Ask Codex to do anything\r\ngpt-6-astra",
+            ),
+            (
+                "repeat",
+                "─ Worked for 6m 15s ─────\r\n› Ask Codex to do anything\r\ngpt-6-astra",
+            ),
+        ] {
+            print!("\x1b[2J\x1b[H{frame}");
+            std::io::stdout().flush()?;
+            wait(step)?;
+        }
+        return Ok(());
+    }
     let team = args.is_empty() && root.join("team.ok").is_file();
     let parent = team || args == ["--fixture"];
     let (parent_id, child_id, flag) = match agent {

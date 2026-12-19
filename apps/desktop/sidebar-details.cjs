@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Match workspace_row_details and collect_subtitle_lines_excluding in the GTK window.
-const priority = { blocked: 0, done: 1, working: 2, idle: 3, unknown: 4 }
+const priority = { blocked: 0, done: 1, working: 2, idle: 3, running: 4, unknown: 4 }
 function shorten(path) {
   if (!path) return path
   const parts = path

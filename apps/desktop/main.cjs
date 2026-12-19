@@ -136,6 +136,7 @@ const actions = new Set([
   'move',
   'splitTab',
   'titleSignal',
+  'agentScreen',
   'forkTerminal',
   'reorder',
   'ratio',

@@ -566,26 +566,93 @@ impl Host {
             self.team.started(id);
         }
         self.detected.insert(id, proc);
-        self.out.json(&b.event(id))
+        self.screens.remove(&id);
+        self.emit_presence(id)
+    }
+
+    // A grid or title may explain activity. Neither can bind a session,
+    // authorize a Team submission or unlock fork/resume.
+    pub fn needs_screen(&self, id: SurfaceId) -> bool {
+        self.bindings
+            .get(&id)
+            .is_none_or(|b| b.status() == "unknown")
+    }
+
+    pub fn apply_activity(&self, id: SurfaceId, agent: &mut Value) {
+        use flowmux_core::AgentStatus;
+        if !self.needs_screen(id) {
+            agent["status_source"] = json!("hook");
+            return;
+        }
+        let (status, source) = if let Some(status) = self.screens.get(&id) {
+            (*status, "screen")
+        } else if let Some(status) = self
+            .titles
+            .get(&id)
+            .and_then(|title| flowmux_core::detect_agent_status_from_signals(None, Some(title)))
+        {
+            (status, "title")
+        } else {
+            (AgentStatus::Unknown, "process")
+        };
+        agent["status"] = json!(status);
+        agent["activity"] = json!(status.to_activity());
+        agent["status_source"] = json!(source);
+    }
+
+    pub fn emit_presence(&self, id: SurfaceId) -> Result<()> {
+        let Some(proc) = self.detected.get(&id) else {
+            return self
+                .out
+                .json(&json!({"presence":id,"name":null,"process":true}));
+        };
+        let mut event = self
+            .bindings
+            .get(&id)
+            .map(|b| b.event(id))
+            .unwrap_or_else(|| json!({"presence":id,"name":proc.name,"process":true}));
+        self.apply_activity(id, &mut event);
+        event["pid"] = json!(proc.pid);
+        self.out.json(&event)
+    }
+
+    pub fn agent_screen(&mut self, id: SurfaceId, pid: u32, text: &str) -> Result<()> {
+        if text.len() > 64 * 1024
+            || !self.needs_screen(id)
+            || self.detected.get(&id).is_none_or(|proc| proc.pid != pid)
+        {
+            return Ok(());
+        }
+        let status = screen_activity(text);
+        if self.screens.get(&id).copied() == status {
+            return Ok(());
+        }
+        if let Some(status) = status {
+            self.screens.insert(id, status);
+        } else {
+            self.screens.remove(&id);
+        }
+        self.emit_presence(id)
     }
 
     pub fn refresh_agents(&mut self) -> Result<()> {
-        let detected = activity::scan(&self.state.pids);
+        let previous = std::mem::replace(&mut self.detected, activity::scan(&self.state.pids));
         for id in self.state.pids.keys().copied() {
-            let new = detected.get(&id);
-            if self.detected.get(&id) != new {
+            if previous.get(&id) != self.detected.get(&id) {
                 self.bindings.remove(&id);
-                self.out
-                    .json(&json!({"presence":id,"name":new.map(|p|&p.name),"process":true}))?;
+                self.screens.remove(&id);
+                if previous.contains_key(&id) {
+                    self.titles.remove(&id);
+                }
+                self.emit_presence(id)?;
             } else if let Some(b) = self.bindings.get_mut(&id) {
                 let before = b.status();
                 b.turn.settle(Instant::now());
                 if b.status() != before {
-                    self.out.json(&b.event(id))?;
+                    self.emit_presence(id)?;
                 }
             }
         }
-        self.detected = detected;
         Ok(())
     }
 
@@ -628,8 +695,43 @@ impl Host {
 
 // Native event order matters even when the tab is hidden. Never treat an
 // unrelated tool finishing as resolution of another request.
+fn screen_activity(text: &str) -> Option<flowmux_core::AgentStatus> {
+    use flowmux_core::AgentStatus::*;
+    match flowmux_core::detect_agent_status_from_signals(Some(text), None) {
+        Some(Idle) if flowmux_core::detect_agent_completion(Some(text)).is_some() => Some(Done),
+        status => status,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn screen_activity_distinguishes_a_prompt_from_a_completed_turn() {
+        use flowmux_core::AgentStatus::*;
+        assert_eq!(super::screen_activity("normal output"), None);
+        assert_eq!(
+            super::screen_activity("› Ask Codex to do anything"),
+            Some(Idle)
+        );
+        assert_eq!(
+            super::screen_activity("• Working (2s • esc to interrupt)"),
+            Some(Working)
+        );
+        assert_eq!(
+            super::screen_activity("Do you want to approve this command?"),
+            Some(Blocked)
+        );
+        assert_eq!(
+            super::screen_activity("✻ Cooked for 3m 12s\n────────\n❯\n? for shortcuts"),
+            Some(Done)
+        );
+        assert_eq!(
+            super::screen_activity(
+                "─ Worked for 6m 15s ─────\n› Ask Codex to do anything\ngpt-6-astra"
+            ),
+            Some(Done)
+        );
+    }
     use super::*;
     fn event(name: &str) -> Hook {
         Hook {

@@ -23,4 +23,19 @@ function osc99(payload) {
   const at = payload.indexOf(';')
   return at < 0 ? payload : payload.slice(at + 1)
 }
-module.exports = { kinds, level, suppressed, osc99 }
+// Keep transitions outside React state updaters. Never replay a completed
+// turn just because its terminal was reattached or repainted.
+function terminalTransition(turns, { presence: id, name, pid, sessionId, status }) {
+  if (!name) {
+    turns.delete(id)
+    return
+  }
+  const previous = turns.get(id)
+  const same = previous?.pid === pid && previous?.name === name && previous?.sessionId === sessionId
+  if (same && (previous.status === status || status === 'unknown')) return
+  turns.set(id, { pid, name, sessionId, status })
+  if (!same) return
+  if (status === 'blocked') return 'needs_input'
+  if (status === 'done' && ['working', 'blocked'].includes(previous.status)) return 'turn_completed'
+}
+module.exports = { kinds, level, suppressed, osc99, terminalTransition }

@@ -23,9 +23,11 @@ export const statusText = {
   working: '작업 중',
   idle: '유휴',
   unknown: '상태 미확인',
+  running: '실행 중',
 }
 export function presence(old, event) {
-  const { presence: id, name, status } = event
+  const { presence: id, name } = event
+  const status = event.process && event.status === 'unknown' ? 'running' : event.status
   const last = old[id]
   const { sessionId, parentId, forkable } = event
   if (
@@ -62,7 +64,7 @@ function compare(a, b, order) {
 function State({ agent }) {
   return (
     <span className="agent-state" data-state={agent.status}>
-      <Icon name={agent.status === 'working' ? 'play' : 'pause'} />
+      <Icon name={['working', 'running'].includes(agent.status) ? 'play' : 'pause'} />
     </span>
   )
 }

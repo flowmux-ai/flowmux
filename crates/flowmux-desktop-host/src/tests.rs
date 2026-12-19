@@ -190,6 +190,7 @@ pub(crate) fn test_host() -> (Host, mpsc::Receiver<Event>) {
         out: Output(Arc::new(Mutex::new(daemon::Sink::default()))),
         events,
         detected: HashMap::new(),
+        screens: HashMap::new(),
         titles: HashMap::new(),
         bindings: HashMap::new(),
         forks: HashMap::new(),

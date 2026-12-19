@@ -156,15 +156,8 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
       provider +
       ' --fixture }'
     : './' + provider + ' --fixture'
-  await send({ op: 'input', id: source, data: cmd + '\r' })
-  await ready('waiting')
   const state = (status) =>
     wait("!!document.querySelector('.agent-state[data-state=" + status + "]')")
-  const waiting = provider === 'codex' ? 'working' : 'blocked'
-  await state(waiting)
-  await send({ op: 'titleSignal', id: source, title: 'Gemini • Done' })
-  await delay(3400)
-  await state(waiting)
   const inspect = async (...extra) =>
     JSON.parse(
       (
@@ -181,6 +174,36 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
         })
       ).stdout,
     )
+  if (!mode && provider === 'codex') {
+    await send({ op: 'input', id: source, data: cmd.replace('--fixture', '--screen-only') + '\r' })
+    for (const step of ['idle', 'working', 'blocked', 'resumed', 'done']) {
+      const status = step === 'resumed' ? 'working' : step
+      await state(status)
+      const [row] = await inspect('--explain', '--surface', source)
+      assert.equal(row.status, status)
+      assert.equal(row.status_source, 'screen')
+      assert.equal(row.identity_source, 'process')
+      signal(step)
+    }
+    await delay(650)
+    await click('Notifications')
+    await count('.notice-list button', 2)
+    assert.deepEqual(
+      await js("Array.from(document.querySelectorAll('.notice-list b'), b => b.innerText)"),
+      ['Completed', 'Input request'],
+    )
+    await cancel()
+    signal('repeat')
+    await count('.agent-entry', 0)
+    console.log('Without hooks, the live grid, CLI and two unique inbox events agree')
+  }
+  await send({ op: 'input', id: source, data: cmd + '\r' })
+  await ready('waiting')
+  const waiting = provider === 'codex' ? 'working' : 'blocked'
+  await state(waiting)
+  await send({ op: 'titleSignal', id: source, title: 'Gemini • Done' })
+  await delay(3400)
+  await state(waiting)
   const [evidence] = await inspect('--explain', '--surface', source)
   assert.equal(evidence.status, waiting)
   if (provider === 'codex') {
@@ -200,6 +223,10 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
   signal('settle')
   await ready('parent-ready')
   await state('done')
+  await click('Notifications')
+  await wait("document.querySelector('.notice-list b')?.innerText==='Completed'")
+  await cancel()
+  await count('dialog', 0)
   // The original CLI lists the hook-verified agent from the desktop tree.
   const agents = await inspect()
   assert.deepEqual(agents.find((a) => a.tab === source)?.pending_waits, [])

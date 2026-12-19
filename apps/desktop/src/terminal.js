@@ -96,6 +96,42 @@ export const onNotice = (fn) => {
   notify = fn
 }
 export const getSession = (id) => sessions.get(id)
+// Read only live rows of a verified provider without a definitive hook state.
+// No polling, no scrollback, and at most one sample per 300 ms of output.
+export function observeAgent({ presence: id, pid, status_source: source }) {
+  const s = sessions.get(id)
+  if (!s) return
+  const probe = source === 'hook' ? undefined : pid
+  if (s.probe === probe) return
+  s.stopProbe?.()
+  if (!probe) return
+  s.probe = probe
+  let timer, last
+  const sample = () => {
+    timer = null
+    const b = s.term.buffer.active
+    const rows = []
+    for (let i = b.baseY + s.term.rows - 1; i >= b.baseY && rows.length < 24; i--) {
+      const line = b.getLine(i)?.translateToString(true).trim()
+      if (line) rows.push(line.slice(0, 640).toWellFormed())
+    }
+    const text = rows.reverse().join('\n')
+    if (text === last) return
+    last = text
+    send({ op: 'agentScreen', id, pid, text })
+  }
+  const schedule = () => {
+    if (!timer) timer = setTimeout(sample, 300)
+  }
+  const listener = s.term.onWriteParsed(schedule)
+  s.stopProbe = () => {
+    clearTimeout(timer)
+    listener.dispose()
+    s.stopProbe = null
+    s.probe = undefined
+  }
+  schedule()
+}
 export const focusTerminal = (id) => sessions.get(id)?.term.focus()
 
 function make(id) {
@@ -251,8 +287,10 @@ export function syncSessions(pids, history = {}, exited = {}, ssh = {}) {
   for (const [id, s] of sessions)
     // Keep exit diagnostics read-only until close or a fresh SSH process.
     if (Object.hasOwn(exited, id) || offline(id)) {
+      s.stopProbe?.()
       s.term.options.disableStdin = true
     } else if (!Object.hasOwn(pids, id) || s.term.options.disableStdin) {
+      s.stopProbe?.()
       s.detach?.()
       if (s.compaction != null) cancelIdleCallback(s.compaction)
       s.term.dispose()

@@ -17,6 +17,7 @@ import { createRoot } from 'react-dom/client'
 import { Tree, leaves, activeTab, activate } from './panes'
 import {
   syncSessions,
+  observeAgent,
   terminalRequest,
   visibleCodexSession,
   receive,
@@ -30,6 +31,7 @@ import {
   kinds as notificationKinds,
   level as notificationLevel,
   suppressed,
+  terminalTransition,
 } from '../notifications.cjs'
 import { SessionFlow } from './flow'
 import { Office } from './office'
@@ -162,6 +164,7 @@ function Desktop() {
     let history
     let sequence = 0
     const sources = new Map()
+    const turns = new Map()
     // Like GTK's is_source_focused: the tab is active in the focused pane of a
     // focused window.
     const sourceFocused = (id) =>
@@ -361,15 +364,17 @@ function Desktop() {
         })
         if (event.chatConnection) return
       }
-      if (event.presence)
-        return setSignals((old) =>
-          event.process &&
-          !old[event.presence]?.sessionId &&
-          event.sessionId === undefined &&
-          old[event.presence]?.name === event.name
-            ? old
-            : presence(old, event),
-        )
+      if (event.presence) {
+        if (event.process) {
+          observeAgent(event)
+          const level = terminalTransition(turns, event)
+          if (level) {
+            const text = level === 'needs_input' ? 'Needs your input' : 'Response completed'
+            notice(event.presence, event.name + ' · ' + text, undefined, level)
+          }
+        }
+        return setSignals((old) => presence(old, event))
+      }
       if (event.error) {
         failedWindowRequest(event.failedWorkspace)
         return setError(event.error)
@@ -386,6 +391,7 @@ function Desktop() {
           for (const t of pane.content.surfaces)
             sources.set(t.id, { workspace: w.id, source: w.name + ' / ' + t.title, title: t.title })
       const ids = new Set(sources.keys())
+      for (const id of turns.keys()) if (!event.pids[id]) turns.delete(id)
       pruneViews(ids)
       setLiveAgents((old) => {
         const keep = (id) => ids.has(id) && !event.exited?.[id]

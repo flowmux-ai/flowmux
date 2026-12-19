@@ -277,7 +277,7 @@ impl Host {
                     agents.push(json!({"workspace":w["id"],"pane":p["id"],"surface":t["id"],
                         "agent":a["name"],"status":status,"seen":seen,
                         "attention":flowmux_core::agent_attention(status, seen, None, &waits),
-                        "identity_source":a["source"],"sequence":a["seq"],"pending_waits":waits,"children":children}));
+                        "identity_source":a["source"],"status_source":a["status_source"],"sequence":a["seq"],"pending_waits":waits,"children":children}));
                 }
             }
         }
@@ -317,10 +317,14 @@ impl Host {
                     let Ok(id) = serde_json::from_value::<SurfaceId>(tab["id"].clone()) else {
                         continue;
                     };
-                    if let Some(binding) = self.bindings.get(&id) {
-                        tab["agent"] = binding.tree_agent();
-                    } else if let Some(found) = self.detected.get(&id) {
-                        tab["agent"] = json!({"name":found.name,"status":"unknown","activity":"idle","source":"process"});
+                    if let Some(found) = self.detected.get(&id) {
+                        let mut agent = self
+                            .bindings
+                            .get(&id)
+                            .map(native::Binding::tree_agent)
+                            .unwrap_or_else(|| json!({"name":found.name,"source":"process"}));
+                        self.apply_activity(id, &mut agent);
+                        tab["agent"] = agent;
                     }
                 }
                 return Ok(tree);

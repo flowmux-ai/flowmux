@@ -1,7 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { kinds, level, suppressed, osc99 } = require('../notifications.cjs')
+const { kinds, level, suppressed, osc99, terminalTransition } = require('../notifications.cjs')
+
+test('Terminal activity notifies once per transition and never replays a previous session', () => {
+  const turns = new Map()
+  const post = (status, pid = 10, sessionId) =>
+    terminalTransition(turns, { presence: 'a', name: 'codex', pid, sessionId, status })
+  assert.equal(post('done'), undefined)
+  assert.equal(post('working'), undefined)
+  assert.equal(post('blocked'), 'needs_input')
+  assert.equal(post('blocked'), undefined)
+  assert.equal(post('unknown'), undefined)
+  assert.equal(post('done'), 'turn_completed')
+  assert.equal(post('done'), undefined)
+  post('working')
+  assert.equal(post('done', 20), undefined)
+  post('working', 20)
+  assert.equal(post('done', 20, 'next'), undefined)
+  terminalTransition(turns, { presence: 'a' })
+  assert.equal(turns.size, 0)
+})
 
 test('Levels follow the GTK infer_level wording and map to inbox filters', () => {
   assert.equal(level('Build complete'), 'info')
