@@ -1122,6 +1122,21 @@ module.exports = async ({
       .readFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'chat-history.json'), 'utf8')
       .includes('local-only-test'),
   )
+  // A replay of the same turn after account lookup recovers must not
+  // create a second charge in the account panel.
+  const ledger = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'account-usage.json')
+  const beforeReplay = fs.readFileSync(ledger, 'utf8')
+  post({
+    chat: await id(),
+    sessionId: 'aaaa0000-aaaa-4444-8888-dddddddddddd',
+    turn: {
+      usageId: 'a84f2bae-241c-432f-8898-410d3033d459',
+      prompt: 'Replay',
+      answer: '한글 응답',
+    },
+    stats: { owner: 'replayed', usage: { input_tokens: 3, output_tokens: 2, cost: 0.003 } },
+  })
+  assert.equal(fs.readFileSync(ledger, 'utf8'), beforeReplay)
   // Provider usage reads only these fixtures: no keychain, login or network.
   const plans = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'plan-limits')
   const put = (name, text, mode) => {
@@ -1245,6 +1260,7 @@ module.exports = async ({
   await click('AI usage')
   await wait("document.querySelector('.account-usage')?.innerText.includes('claude')")
   assert.match(await js("document.querySelector('.account-usage').innerText"), /codex/)
+  assert.doesNotMatch(await js("document.querySelector('.account-usage').innerText"), /replayed/)
   await wait("document.querySelector('.plan-limits')?.innerText.includes('Weekly · 7% used')")
   await wait("document.querySelector('.plan-limits [data-provider=Codex] progress')?.value===40")
   const usage = await js("document.querySelector('.plan-limits').innerText")

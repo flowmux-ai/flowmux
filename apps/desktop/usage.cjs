@@ -36,6 +36,17 @@ function record(ledger, session, turn) {
   if (![input, output].every((n) => Number.isSafeInteger(n) && n >= 0)) return false
   const id = turn.stats.owner || 'unknown'
   const key = provider + '-' + id
+  // An account lookup may time out on just one delivery. A provider's
+  // session and checkpoint still identify the same billable turn.
+  const identity = turn.checkpoint || turn.usageId
+  const receipt = identity && fingerprint(JSON.stringify([sessionId, identity]))
+  if (
+    receipt &&
+    Object.values(ledger).some(
+      (entry) => entry.provider === provider && entry.recent?.includes(receipt),
+    )
+  )
+    return false
   const row = (ledger[key] ||= {
     provider,
     account: id.slice(0, 8),
@@ -45,9 +56,7 @@ function record(ledger, session, turn) {
     missing: 0,
     recent: [],
   })
-  if (turn.checkpoint) {
-    const receipt = fingerprint(JSON.stringify([sessionId, turn.checkpoint]))
-    if (row.recent.includes(receipt)) return false
+  if (receipt) {
     row.recent.push(receipt)
     if (row.recent.length > 512) row.recent.shift()
   }

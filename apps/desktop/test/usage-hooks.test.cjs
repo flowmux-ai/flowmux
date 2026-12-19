@@ -80,6 +80,25 @@ test('provider and account totals survive reload without charging forks or dupli
   assert.notEqual(owner('claude', { email }), owner('claude', { email: 'new@example.invalid' }))
   assert.ok(!fs.readFileSync(path.join(root, 'account-usage.json'), 'utf8').includes(email))
 })
+test('An account lookup timeout across restarts does not double bill a checkpoint', (t) => {
+  const root = dir(t)
+  const usage = { input_tokens: 8, output_tokens: 2, cost: 0.03 }
+  const save = (provider, sessionId, account, checkpoint = 'turn') =>
+    profile(root, true, {}).remember(
+      { provider, sessionId, cwd: root },
+      { prompt: 'test', answer: 'ok', checkpoint, stats: { owner: account, usage } },
+    )
+  save('codex', 'one', 'account1')
+  save('codex', 'one', undefined)
+  save('codex', 'two', undefined)
+  save('codex', 'two', 'account2')
+  save('codex', 'one', 'account2', 'next')
+  save('claude', 'one', 'account1')
+  const rows = profile(root, true, {}).accountUsage()
+  assert.equal(rows.length, 4)
+  for (const row of rows) assert.deepEqual([row.input, row.output, row.cost], [8, 2, 0.03])
+})
+
 test('registration does not imply trust and Windows setup preserves other commands', () => {
   const hook = { type: 'command', command: 'ordinary' }
   const doc = { hooks: { Stop: [{ hooks: [hook] }] } }

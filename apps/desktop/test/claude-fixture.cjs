@@ -16,9 +16,10 @@ const request = (request_id, tool_name, input) =>
     request_id,
     request: { subtype: 'can_use_tool', tool_name, input },
   })
-const result = () =>
+const result = (uuid) =>
   send({
     type: 'result',
+    uuid,
     session_id,
     result: '한글 응답',
     usage: { input_tokens: 3, output_tokens: 2 },
@@ -209,6 +210,6 @@ require('node:readline')
           r?.updatedInput.command === 'pwd' &&
           !r.updatedPermissions)
       if (!valid || !waiting.delete(request_id)) process.exit(3)
-      if (!waiting.size) result()
+      if (!waiting.size) result('a84f2bae-241c-432f-8898-410d3033d459')
     }
   })

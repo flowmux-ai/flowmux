@@ -37,6 +37,10 @@ function parse(provider, event) {
     return {
       sessionId: event.session_id,
       usage: claudeUsage(event.usage, event.total_cost_usd),
+      // A result UUID identifies a charge, not a rewindable assistant message.
+      ...(typeof event.uuid === 'string' && require('./fork.cjs').uuid.test(event.uuid)
+        ? { usageId: event.uuid }
+        : {}),
       ...(event.is_error ? { error: event.result } : { text: event.result }),
     }
   }
@@ -255,6 +259,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
           answer: turn.transcript.join('\n\n'),
           ...(turn.steers.length ? { steers: turn.steers, parts: turn.transcript } : {}),
           ...(turn.checkpoint ? { checkpoint: turn.checkpoint } : {}),
+          ...(turn.usageId ? { usageId: turn.usageId } : {}),
           ...(turn.filesFrom ? { filesFrom: turn.filesFrom } : {}),
           ...(turn.pulls?.size ? { pulls: [...turn.pulls] } : {}),
         },
@@ -459,6 +464,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         return
       }
       if (msg.usageTotal) turn.usageTotal = msg.usageTotal
+      if (msg.usageId) turn.usageId = msg.usageId
       if (msg.usage) turn.usage = msg.usage
       if (msg.context) turn.context = msg.context
       if (msg.sessionId) session.thread = msg.sessionId
