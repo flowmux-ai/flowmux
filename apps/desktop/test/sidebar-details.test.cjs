@@ -1,7 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { sidebarDetails, shorten } = require('../sidebar-details.cjs')
+const { sidebarDetails, shorten, elapsed, nextAgentTick } = require('../sidebar-details.cjs')
+
+test('Agent clocks skip unchanged minutes and hours and resume seconds on a new status', () => {
+  const list = [{ agent: { since: 0 } }]
+  let ticks = 0
+  for (let now = 0; now < 7_200_000; ticks++) {
+    const next = nextAgentTick(list, now)
+    assert.ok(next > now)
+    assert.equal(elapsed(0, now), elapsed(0, next - 1))
+    assert.notEqual(elapsed(0, now), elapsed(0, next))
+    now = next
+  }
+  assert.equal(ticks, 120)
+  assert.equal(elapsed(0, 7_200_000), '2h')
+  assert.equal(nextAgentTick([], 0), Infinity)
+  list.push({ agent: { since: 7_200_100 } }, { agent: { since: 7_200_900 } })
+  assert.equal(nextAgentTick(list, 7_200_999), 7_202_000)
+  assert.equal(nextAgentTick(list, 7_202_000), 7_203_000)
+  assert.equal(elapsed(7_200_100, 7_202_000), '1s')
+})
 function pane(id, type) {
   return {
     id,

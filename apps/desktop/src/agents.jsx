@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import { Icon, Tool } from './icons'
-import { priority } from '../sidebar-details.cjs'
+import { priority, elapsed, nextAgentTick } from '../sidebar-details.cjs'
 const lastScroll = { bar: 0, list: 0 }
 const modes = ['attention', 'workspace', 'recently_finished', 'oldest_finished']
 const sorts = [
@@ -91,17 +91,13 @@ export function AgentLabel({ agent, overflow = 0 }) {
     </span>
   )
 }
-function elapsed(since, now) {
-  const seconds = Math.floor(Math.max(0, now - since) / 1000)
-  if (seconds < 60) return seconds + 's'
-  if (seconds < 3600) return Math.floor(seconds / 60) + 'm'
-  return Math.floor(seconds / 3600) + 'h'
-}
 export function Agents({ ui, bar = false }) {
   const order = modes.includes(ui.options.agent_sort_mode)
     ? modes.indexOf(ui.options.agent_sort_mode)
     : Number(localStorage.getItem('agentSort')) || 0
-  const [now, setNow] = useState(Date.now)
+  const [revision, tick] = useState(0)
+  const now = Date.now()
+  const next = nextAgentTick(ui.agents, now)
   const root = useRef()
   const active = ui.p?.content.active
   useLayoutEffect(() => {
@@ -113,13 +109,11 @@ export function Agents({ ui, bar = false }) {
       else lastScroll.list = list.scrollTop
     }
   }, [bar])
-  const ticking = ui.agents.length > 0
   useEffect(() => {
-    if (!ticking) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [ticking])
+    if (!Number.isFinite(next)) return
+    const timer = setTimeout(() => tick((n) => n + 1), Math.max(1, next - Date.now()))
+    return () => clearTimeout(timer)
+  }, [next, revision])
   useEffect(() => {
     root.current
       .querySelector('[aria-current=true]')

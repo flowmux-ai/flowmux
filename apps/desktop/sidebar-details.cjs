@@ -41,4 +41,23 @@ function sidebarDetails(panes, agents, rank, ssh) {
   }
   return { entries, overflow: agents.length - entries.length, paths }
 }
-module.exports = { sidebarDetails, shorten, priority }
+function timeUnit(age) {
+  return age < 60_000 ? 1000 : age < 3_600_000 ? 60_000 : 3_600_000
+}
+function elapsed(since, now) {
+  const age = Math.max(0, now - since)
+  const unit = timeUnit(age)
+  return Math.floor(age / unit) + (unit === 1000 ? 's' : unit === 60_000 ? 'm' : 'h')
+}
+// Wake only when a visible label can change. Batch different start times
+// within the same second so a long list never ticks faster than once a second.
+function nextAgentTick(agents, now) {
+  let next = Infinity
+  for (const { agent } of agents) {
+    const age = Math.max(0, now - agent.since)
+    const unit = timeUnit(age)
+    next = Math.min(next, now + unit - (age % unit))
+  }
+  return Math.ceil(next / 1000) * 1000
+}
+module.exports = { sidebarDetails, shorten, priority, elapsed, nextAgentTick }
