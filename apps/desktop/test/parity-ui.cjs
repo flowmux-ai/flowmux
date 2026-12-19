@@ -115,6 +115,41 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
   await count('.ws-target.attention', 0)
   console.log('Unread notices highlight the workspace only when chosen')
 
+  // A wide alternate screen used to lose columns beyond 240. Change its
+  // right edge while the overview stays open and check the painted pixels.
+  const print = (s) => post({ id, bytes: Buffer.from(s), fixture: 'rows' })
+  win.webContents.setZoomFactor(0.4)
+  await wait("document.querySelector('.xterm-screen').clientWidth > 2500")
+  // Allow ConPTY to finish its resize repaint before injecting the fixture.
+  await new Promise((resolve) => setTimeout(resolve, 450))
+  print('\x1b[?1049h\x1b[2J\x1b[1;245H\x1b[48;2;12;208;64m\x1b[K\x1b[0m')
+  const overview = () =>
+    js(
+      "document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,altKey:true,bubbles:true}))",
+    )
+  await overview()
+  const colorAt = (r, g, b) =>
+    wait(
+      '(() => {const c=document.querySelector(".mini-pane canvas");' +
+        'if(!c?.width || c.width>720 || !c.height || c.height>480)return false;' +
+        'const p=c.getContext("2d").getImageData(c.width-3,1,1,1).data;return ' +
+        'p[0]===' +
+        r +
+        '&&p[1]===' +
+        g +
+        '&&p[2]===' +
+        b +
+        '})()',
+    )
+  await colorAt(12, 208, 64)
+  print('\x1b[1;245H\x1b[48;2;68;112;176m\x1b[K\x1b[0m')
+  await colorAt(68, 112, 176)
+  await overview()
+  await count('.overview', 0)
+  print('\x1b[?1049l')
+  win.webContents.setZoomFactor(zoom)
+  console.log('Wide alternate screen kept both edges and live colors in the overview')
+
   const md = path.join(profile, 'notes.md')
   fs.writeFileSync(md, '# Reader check\n\nOpened from the system.\n')
   const tabs = await js("document.querySelectorAll('.tab').length")
