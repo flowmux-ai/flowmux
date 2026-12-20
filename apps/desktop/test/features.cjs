@@ -509,7 +509,7 @@ module.exports = async ({
     const keys = 'a'.repeat(2047) + '🐈한글'.repeat(24000)
     const bytes = Buffer.byteLength(keys)
     commands.push(
-      { id: 'noop', label: 'No-op', run: ['true'] },
+      { id: 'mark', label: 'Mark', run: ['sh', '-c', 'printf x >> completed'] },
       {
         id: 'slow',
         label: 'Slow reader',
@@ -525,18 +525,25 @@ module.exports = async ({
       const request = { op: 'runProjectCommand', id: initial, command }
       return js('window.flowmux.service(' + JSON.stringify(request) + ')')
     }
-    for (let i = 0; i < 40; i++) await run('noop')
-    await run('slow')
+    const waitForSize = async (file, expected) => {
+      const size = () => fs.statSync(file, { throwIfNoEntry: false })?.size
+      for (let i = 0; i < 500 && size() !== expected; i++) await delay(10)
+      assert.equal(size(), expected, path.basename(file))
+    }
+    const completed = path.join(dir, 'completed')
     const ready = path.join(dir, 'ready')
     const received = path.join(dir, 'received')
-    for (let i = 0; i < 100 && !fs.existsSync(ready); i++) await delay(50)
-    assert.ok(fs.existsSync(ready))
+    // The service acknowledges queueing, before the interactive shell reads the line.
+    for (let i = 1; i <= 40; i++) {
+      await run('mark')
+      await waitForSize(completed, i)
+    }
+    await run('slow')
+    await waitForSize(ready, 0)
     post({ terminal: { id: initial, keys, request: 'large-paste' } })
-    const size = () => fs.statSync(received, { throwIfNoEntry: false })?.size
-    for (let i = 0; i < 100 && size() !== bytes; i++) await delay(50)
-    assert.equal(size(), bytes)
+    await waitForSize(received, bytes)
     assert.ok(fs.readFileSync(received, 'utf8') === keys)
-    for (const file of [ready, received]) fs.unlinkSync(file)
+    for (const file of [completed, ready, received]) fs.unlinkSync(file)
     console.log('Large terminal input reached a slow reader intact after 40 project commands')
     await js(
       'Promise.all(' +
