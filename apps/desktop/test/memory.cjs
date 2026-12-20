@@ -2,7 +2,7 @@
 // Isolated benchmark. Real PTYs, synthetic VT records to avoid mutating shell history.
 const measure = require('./measure.cjs')
 const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async (win, paths, post, state) => {
+module.exports = async (win, paths, post, state, connection) => {
   const js = (s) => win.webContents.executeJavaScript(s)
   async function wait(check) {
     for (let i = 0; i < 500; i++) {
@@ -130,6 +130,23 @@ module.exports = async (win, paths, post, state) => {
       }
     }
     await delay(1200)
+    // Keep parser progress separate from paint. A transferred DOM renderer
+    // can be covered or scrolled away even when the live grid has updated.
+    const cli = process.env.FLOWMUX_TEST_CLI
+    const pane = await other("document.querySelector('.tab.is-active').closest('[data-pane]').dataset.pane")
+    const exec = require('node:util').promisify(require('node:child_process').execFile)
+    const readGrid = async () => {
+      const { stdout } = await exec(cli, ['--json', 'read-screen', pane], {
+        env: {
+          ...process.env,
+          FLOWMUX_SOCKET_PATH: connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-'),
+          FLOWMUX_CLI_TOKEN: connection.token,
+        },
+        windowsHide: true,
+        timeout: 10000,
+      })
+      return JSON.parse(stdout).screen_contents.text
+    }
     const start = Date.now()
     for (let minute = 0; minute <= Number(process.env.FLOWMUX_BENCH_MINUTES); minute++) {
       await delay(Math.max(0, start + minute * 60000 - Date.now()))
@@ -140,9 +157,23 @@ module.exports = async (win, paths, post, state) => {
       for (const tab of paths.keys()) await fill(tab)
       const marker = 'WindowMinute-' + minute
       post({ id, bytes: Buffer.from('\r\n' + marker + '\r\n'), fixture: 'rows' })
-      await wait(() =>
-        other("document.querySelector('.xterm-rows')?.textContent.includes(" + JSON.stringify(marker) + ')'),
-      )
+      if (cli && process.platform === 'win32') {
+        assert.ok((await readGrid()).includes(marker), 'Live terminal grid missing ' + marker)
+        console.log('Live grid verified', marker)
+      }
+      try {
+        await wait(() =>
+          other("document.querySelector('.xterm-rows')?.textContent.includes(" + JSON.stringify(marker) + ')'),
+        )
+      } catch (error) {
+        console.error('Detached window', marker, await other(`({
+          visibility: document.visibilityState,
+          rows: document.querySelector('.xterm-rows')?.childElementCount,
+          scrollTop: document.querySelector('.xterm-viewport')?.scrollTop,
+          focused: document.hasFocus()
+        })`))
+        throw error
+      }
       assert.deepEqual({ ...state().pids }, shells)
       await sample('minute' + minute)
     }
