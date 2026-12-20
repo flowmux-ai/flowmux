@@ -185,17 +185,42 @@ async function worktrees(cwd) {
       }
     })
 }
-function worktreeInUse(tree, spaces) {
-  const inside = (dir) => {
-    if (!dir) return false
-    const rel = path.relative(tree, dir)
+// Saved roots can still refer to a removed subfolder of a linked checkout.
+async function resolvedRoot(dir) {
+  try {
+    return await fs.realpath(dir)
+  } catch (error) {
+    const parent = path.dirname(dir)
+    if (error.code !== 'ENOENT' || parent === dir) throw error
+    return path.join(await resolvedRoot(parent), path.basename(dir))
+  }
+}
+async function worktreeInUse(tree, spaces) {
+  const roots = new Set()
+  function collect(node) {
+    if (node.kind === 'leaf') {
+      for (const { kind } of node.content.surfaces) {
+        roots.add(kind.cwd)
+        roots.add(kind.workspace_root)
+      }
+    } else {
+      collect(node.first)
+      collect(node.second)
+    }
+  }
+  for (const w of spaces) {
+    roots.add(w.cwd)
+    collect(w.root)
+  }
+  const inside = (base, dir) => {
+    const rel = path.relative(base, dir)
     return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)
   }
-  const used = (node) =>
-    node.kind === 'leaf'
-      ? node.content.surfaces.some(({ kind }) => inside(kind.cwd) || inside(kind.workspace_root))
-      : used(node.first) || used(node.second)
-  return spaces.some((w) => inside(w.cwd) || used(w.root))
+  const target = await resolvedRoot(tree)
+  for (const dir of roots) {
+    if (dir && (inside(tree, dir) || inside(target, await resolvedRoot(dir)))) return true
+  }
+  return false
 }
 async function project(cwd, q, spaces) {
   if (q.op === 'cancelFiles' || q.op === 'fileProgress')
@@ -276,7 +301,7 @@ async function project(cwd, q, spaces) {
       if (!found || path.resolve(found.path) === root)
         throw Error('Cannot remove active or locked worktree')
       // Recheck the live layout after confirmation, including forced removal.
-      if (worktreeInUse(found.path, spaces()))
+      if (await worktreeInUse(found.path, spaces()))
         throw Error(
           'Cannot remove worktree. Close tabs and workspaces using this worktree before removal.',
         )

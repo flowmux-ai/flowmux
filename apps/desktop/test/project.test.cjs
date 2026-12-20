@@ -199,7 +199,23 @@ test('Git history, diff, worktree create, dirty refusal and clean removal', asyn
     project(cwd, { ...remove, force: true }, () => [{ cwd, root: split }]),
     /Close tabs/,
   )
+  const alias = path.join(root, 'linked-checkout')
+  await fs.symlink(tree, alias, 'junction')
+  await fs.mkdir(path.join(tree, 'src'))
+  const linked = leaf({ type: 'editor', workspace_root: path.join(alias, 'src') })
+  await assert.rejects(
+    project(cwd, { ...remove, op: 'checkTree' }, () => [{ cwd: alias, root: shell }]),
+    /Close tabs/,
+  )
+  await assert.rejects(project(cwd, remove, () => [{ cwd, root: linked }]), /Close tabs/)
+  assert.equal((await fs.readFile(path.join(alias, 'sample.md'), 'utf8')).trimEnd(), 'original')
+  await fs.rmdir(path.join(tree, 'src'))
   await fs.writeFile(path.join(tree, 'unsaved'), 'test')
+  await assert.rejects(
+    project(cwd, { ...remove, force: true }, () => [{ cwd, root: linked }]),
+    /Close tabs/,
+  )
+  assert.equal(await fs.readFile(path.join(alias, 'unsaved'), 'utf8'), 'test')
   const unused = () => [{ cwd: tree + '-other', root: shell }]
   await project(cwd, { ...remove, op: 'checkTree' }, unused)
   await assert.rejects(project(cwd, remove, unused), /--force/)
