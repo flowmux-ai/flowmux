@@ -2,6 +2,7 @@
 // xterm 6 stores [content, foreground, background] as three u32s per cell.
 // Keep widths and combining flags losslessly. Never replay text into the parser.
 const packed = Symbol('scrollback')
+const offset = Symbol('start')
 // A tail of identical triples (usually right padding) needs only one content word.
 const repeat = 0x80000000
 // In ordinary command output the width and flag bits are identical.
@@ -9,7 +10,7 @@ const repeat = 0x80000000
 const byteFlag = 0x40000000
 const singleWidth = 1 << 22
 
-function unpack(words, cells) {
+function unpack(words, cells, start) {
   if (typeof words === 'string') {
     for (let i = 0, j = 0; i < words.length; i++) {
       cells[j++] = singleWidth | words.charCodeAt(i)
@@ -18,7 +19,8 @@ function unpack(words, cells) {
     }
     return cells
   }
-  for (let i = 1, pos = 0; i < words.length;) {
+  const limit = start + words[start]
+  for (let i = start + 1, pos = 0; i < limit;) {
     const bound = words[i++]
     const end = bound & ~(repeat | byteFlag)
     const fg = words[i++]
@@ -56,11 +58,11 @@ function rowReader() {
     }
     const line = view._line
     if (line.length !== source.length) line._data = new Uint32Array(source.length * 3)
-    unpack(words, line._data)
+    unpack(words, line._data, source[offset])
     line.length = source.length
     line.isWrapped = source.isWrapped
-    line._combined = source._combined
-    line._extendedAttrs = source._extendedAttrs
+    line._combined = existingTable(source, '_combined')
+    line._extendedAttrs = existingTable(source, '_extendedAttrs')
     return view
   }
 }
@@ -75,18 +77,19 @@ function searchText(row, read) {
     while (end && !words.charCodeAt(end - 1)) end--
     return words.slice(0, end).replaceAll('\0', ' ')
   }
-  if (!(words[1] & byteFlag)) return read(row).translateToString(true)
+  const start = row._line[offset]
+  if (!(words[start + 1] & byteFlag)) return read(row).translateToString(true)
   let text = ''
   let end = 0
-  for (let i = 1; i < words.length;) {
+  for (let i = start + 1, limit = start + words[start]; i < limit;) {
     const bound = words[i]
     i += 3
     if (bound & repeat) {
       if (words[i] === singleWidth) break
       return read(row).translateToString(true)
     }
-    const limit = (bound & ~byteFlag) / 3
-    const count = limit - text.length
+    if (!(bound & byteFlag)) return read(row).translateToString(true)
+    const count = (bound & ~byteFlag) / 3 - text.length
     for (let j = 0; j < count; j++) {
       const code = (words[i + (j >>> 2)] >>> (8 * (j & 3))) & 255
       text += String.fromCharCode(code || 32)
@@ -101,7 +104,7 @@ const lazy = {
   configurable: true,
   enumerable: true,
   get() {
-    const cells = unpack(this[packed], new Uint32Array(this.length * 3))
+    const cells = unpack(this[packed], new Uint32Array(this.length * 3), this[offset])
     this._data = cells
     return cells
   },
@@ -117,12 +120,41 @@ const lazy = {
   },
 }
 
+// Most lines never need either xterm side table. A recycled line can
+// receive a combined glyph or underline before xterm touches _data, so
+// materialize each table independently on the first read or assignment.
+function existingTable(row, key) {
+  return Object.prototype.propertyIsEnumerable.call(row, key) ? row[key] : undefined
+}
+
+function table(key) {
+  return {
+    configurable: true,
+    get() {
+      this[key] = {}
+      return this[key]
+    },
+    set(value) {
+      Object.defineProperty(this, key, { configurable: true, enumerable: true, writable: true, value })
+    },
+  }
+}
+const emptyTables = { _combined: table('_combined'), _extendedAttrs: table('_extendedAttrs') }
+
 // A fresh row avoids V8's per-row property dictionary when changing
 // an existing _data property from a typed array to an accessor.
-function store(lines, i, row, words) {
+function store(lines, i, row, words, start = 0) {
   const copy = Object.create(Object.getPrototypeOf(row))
-  for (const key of Object.keys(row)) if (key !== '_data') copy[key] = row[key]
+  for (const key of Object.keys(row)) {
+    if (key !== '_data' && key !== '_combined' && key !== '_extendedAttrs') copy[key] = row[key]
+  }
+  for (const key of ['_combined', '_extendedAttrs']) {
+    const data = existingTable(row, key)
+    if (data && Object.keys(data).length) copy[key] = data
+    else Object.defineProperty(copy, key, emptyTables[key])
+  }
   copy[packed] = words
+  copy[offset] = start
   Object.defineProperty(copy, '_data', lazy)
   lines.set(i, copy)
   // Release the retired line's private backing store before the next major GC.
@@ -134,8 +166,10 @@ function compactRows(term, start, end) {
   const buffer = term._core?.buffers?.normal
   if (!buffer?.lines?.get || typeof buffer.lines.set !== 'function') return 0
   let saved = 0
-  let bytes
-  for (let i = start; i < Math.min(end, buffer.ybase); i++) {
+  let bytes, block
+  let used = 0
+  const limit = Math.min(end, buffer.ybase)
+  for (let i = start; i < limit; i++) {
     const row = buffer.lines.get(i)
     if (!row || row[packed] || row.length < 48) continue
     const cells = row._data
@@ -163,23 +197,38 @@ function compactRows(term, start, end) {
     )
       tail -= 3
     if (cells.length - tail < 15) tail = cells.length
-    let runs = 0
-    let byteWords = 0
+    // A wide glyph in a path should not expand the entire command line.
+    // Count both formats first so alternating widths never cost extra runs.
+    let raw = tail / 3
+    let mixed = 0
     let runLength = 0
-    let latin = true
+    let wasByte = false
     for (let j = 0; j < tail; j += 3) {
-      if (!j || cells[j + 1] !== cells[j - 2] || cells[j + 2] !== cells[j - 1]) {
-        runs++
+      const color = !j || cells[j + 1] !== cells[j - 2] || cells[j + 2] !== cells[j - 1]
+      const byte = (cells[j] & ~255) === singleWidth
+      if (color) raw += 3
+      if (color || byte !== wasByte) {
+        mixed += 3
         runLength = 0
       }
-      if ((cells[j] & ~255) !== singleWidth) latin = false
-      if (runLength++ % 4 === 0) byteWords++
+      if (!byte || runLength++ % 4 === 0) mixed++
+      wasByte = byte
     }
-    const size = 1 + (latin ? byteWords : tail / 3) + 3 * runs + (tail < cells.length ? 4 : 0)
+    const split = mixed < raw
+    const size = 1 + Math.min(mixed, raw) + (tail < cells.length ? 4 : 0)
     if (size * 2 > cells.length) continue
-    const words = new Uint32Array(size)
-    words[0] = cells.length
-    for (let j = 0, k = 1; j < tail;) {
+    // Bound retention on circular trims. A row owns an offset into a small
+    // immutable block instead of a typed array and backing store of its own.
+    if (!block || used + size > block.length) {
+      block = new Uint32Array(Math.max(size, Math.min(2048, size * (limit - i))))
+      used = 0
+    }
+    const words = block
+    const startWord = used
+    used += size
+    words[startWord] = size
+    for (let j = 0, k = startWord + 1; j < tail;) {
+      const latin = split && (cells[j] & ~255) === singleWidth
       const mark = k++
       const fg = (words[k++] = cells[j + 1])
       const bg = (words[k++] = cells[j + 2])
@@ -194,18 +243,21 @@ function compactRows(term, start, end) {
           }
         } else words[k++] = cells[j]
         j += 3
-      } while (j < tail && cells[j + 1] === fg && cells[j + 2] === bg)
+      } while (
+        j < tail && cells[j + 1] === fg && cells[j + 2] === bg &&
+        (!split || ((cells[j] & ~255) === singleWidth) === latin)
+      )
       if (shift) k++
       words[mark] = latin ? j | byteFlag : j
     }
     if (tail < cells.length) {
-      words[size - 4] = cells.length | repeat
-      words[size - 3] = cells[tail + 1]
-      words[size - 2] = cells[tail + 2]
-      words[size - 1] = cells[tail]
+      words[used - 4] = cells.length | repeat
+      words[used - 3] = cells[tail + 1]
+      words[used - 2] = cells[tail + 2]
+      words[used - 1] = cells[tail]
     }
-    saved += cells.byteLength - words.byteLength
-    store(buffer.lines, i, row, words)
+    saved += cells.byteLength - size * 4
+    store(buffer.lines, i, row, words, startWord)
   }
   return saved
 }

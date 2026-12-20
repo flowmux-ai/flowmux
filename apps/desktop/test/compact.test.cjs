@@ -221,3 +221,40 @@ test('visible history compacts only while idle at the bottom and keeps recent li
   stop()
   assert.equal(idle, undefined)
 })
+
+test('mixed-width records stay independent through scans, edits, repacking and reflow', async (t) => {
+  const terms = [0, 1].map(() => new Terminal({ cols: 120, rows: 5, scrollback: 420 }))
+  t.after(() => terms.forEach((term) => term.dispose()))
+  const [control, compact] = terms
+  const text = Array.from({ length: 417 }, (_, i) => {
+    const glyph = ['한글🐈', 'e\u0301', '\x1b[4:3m界\x1b[0m', 'plain'][i % 4]
+    return '\x1b[36m' + i + '\x1b[0m' + 'x'.repeat(i % 32) + glyph + 'abc'.repeat(20) + '\r\n'
+  }).join('')
+  for (const term of terms) await write(term, text)
+  const b = compact.buffer.normal
+  const lines = compact._core.buffers.normal.lines
+  assert.ok(compactRows(compact, 0, 420) > 400 * 120 * 9)
+  const read = rowReader()
+  for (let i = b.baseY - 1; i >= 0; i--) {
+    const expected = control.buffer.normal.getLine(i).translateToString(true)
+    assert.equal(searchText(b.getLine(i), read), expected)
+  }
+  const plain = lines.get(3)
+  assert.ok(Object.getOwnPropertyDescriptor(plain, '_combined').get)
+  assert.ok(Object.getOwnPropertyDescriptor(plain, '_extendedAttrs').get)
+  // A recycled line can acquire side data before its first cell write.
+  plain._combined[4] = 'e\u0301'
+  assert.equal(lines.get(7)._combined[4], undefined)
+  delete plain._combined[4]
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = pass; i < b.baseY; i += 3)
+      assert.deepEqual(lines.get(i)._data, control._core.buffers.normal.lines.get(i)._data)
+    assert.ok(compactRows(compact, 0, b.baseY) > 0)
+  }
+  for (const term of terms) {
+    term.resize(73, 8)
+    await write(term, text.slice(0, 1700))
+    term.resize(144, 6)
+  }
+  assert.deepEqual(content(compact), content(control))
+})

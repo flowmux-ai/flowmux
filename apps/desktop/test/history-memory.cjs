@@ -6,10 +6,14 @@ const { Terminal } = require('@xterm/xterm')
 const { compactRows } = require('../compact.cjs')
 const { outputScanner } = require('../scrollback.cjs')
 
-function arrayBuffersMiB() {
+function retainedMiB() {
   global.gc()
   global.gc()
-  return (process.memoryUsage().arrayBuffers / 1048576).toFixed(2)
+  const { heapUsed, arrayBuffers } = process.memoryUsage()
+  return {
+    arrayBuffersMiB: (arrayBuffers / 1048576).toFixed(2),
+    heapAndBuffersMiB: ((heapUsed + arrayBuffers) / 1048576).toFixed(2),
+  }
 }
 
 async function run() {
@@ -25,7 +29,7 @@ async function run() {
       await new Promise((done) => term.write(text, done))
       assert.ok(compactRows(term, 0, 5000) > 0)
     }
-    console.log('Packed MiB', arrayBuffersMiB())
+    console.log('Packed history', retainedMiB())
     for (let pass = 1; pass <= 5; pass++) {
       const match = outputScanner('flowmux  3817', false)
       let hits = 0
@@ -35,7 +39,7 @@ async function run() {
         for (let i = buffer.length - 1; i >= 0; i--) if (match(buffer, i)) hits++
       }
       const ms = performance.now() - start
-      console.log({ pass, hits, ms: ms.toFixed(1), arrayBuffersMiB: arrayBuffersMiB() })
+      console.log({ pass, hits, ms: ms.toFixed(1), ...retainedMiB() })
       assert.equal(hits, terms.length)
     }
     for (const term of terms) assert.equal(compactRows(term, 0, 5000), 0)
