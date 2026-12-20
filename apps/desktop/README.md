@@ -278,6 +278,25 @@ For an isolated Windows test with a real window, run the following from this dir
 
 The first command samples idle, 5,000 retained rows, a hidden cursor, an updating progress line and the settled window. The second replaces the history once a minute with 5,200 synthetic rows. Both search for a known record before exit. Compare the same visibility and focus conditions. The process tree includes PowerShell. In `activity.csv`, difference the cumulative CPU and GPU 3D engine times between samples of the same stage. The 3D counter covers the Electron GPU process only. Check the PID and leave unavailable counters unreported. Dedicated GPU memory is in bytes. The renderer log in `out.txt` records focus, visibility and the presence of a WebGL canvas.
 
+Run `.\test\memory.ps1 -Visible -MultiWindow -Minutes 32` to keep 12 tabs in the main window and one detached tab in a second window. The timer starts after detaching. Each minute (including minute zero) the test switches main-window tabs, injects 5,200 synthetic VT rows into each terminal, checks a fresh marker in the other window and verifies all 13 PowerShell PIDs. It then returns the detached tab, waits 15 seconds without forcing GC and searches all 13 histories. Memory samples follow the output burst. These samples do not measure peak rendering cost.
+
+For timed runs use `python test/windows-metrics.py <measurement-folder>` with the directory printed by the PowerShell script. Give multiple folders for medians across repetitions of one workload on one revision. The tool reports the median of three memory samples per stage, including Electron separately, and differences CPU and GPU counters over the same stage. Empty GPU fields indicate missing counters or a changed GPU PID. A single long run also reports the first and last five minute samples.
+
+**Optional Windows Codex GPU benchmark**
+
+This uses an installed Codex CLI, a private temporary home, a real visible PowerShell PTY and a local, CPU-only GGUF model. It does not need an account. A loopback Responses adapter generates one fixed answer at temperature zero with up to 500 tokens, paces chunks at 38 ms and returns a fixed title. It does not forward the CLI's context or run model tools. The CLI's model label is for protocol compatibility. Inference runs outside the measured Electron tree.
+
+Use Node 24 and PowerShell 7. From a built desktop checkout, put the optional runtime in a separate scratch directory and supply local paths for the executable and model. The Windows comparison used Codex CLI 0.179.0 and SmolLM2-135M-Instruct Q8_0 (GGUF SHA-256 `5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83`).
+
+```powershell
+$bench = New-Item -ItemType Directory -Path (Join-Path $env:TEMP (New-Guid))
+npm install --prefix $bench.FullName node-llama-cpp@3.22.4
+Copy-Item test/local-inference.mjs $bench.FullName
+node "$bench/local-inference.mjs" "C:\path\to\codex.exe" "C:\path\to\model.gguf"
+```
+
+Keep the terminal in focus. Compare identical response hashes. `out.txt` in each measurement directory reports instanced WebGL draw calls per second during the streaming sample. That is a submission count, not a frame rate or total device utilization. Compare it with the `agent` stage's GPU 3D engine ms/s. For a baseline predating the benchmark, copy the same `test/memory.cjs`, `test/memory.ps1`, and `test/codex-gpu.cjs` into its unpackaged checkout without changing its app bundle.
+
 Set `FLOWMUX_TEST_VISIBLE=1` and run `node test/run-ui.cjs` with either `FLOWMUX_TEST_GPU=1` to check hardware rendering, cursor drawing and timer cleanup, or `FLOWMUX_TEST_COMPOSITION=1` to check Korean composition, cancellation and accessible terminal rows. Chromium composition tests do not exercise a physical keyboard, Microsoft IME candidate windows or an external screen reader.
 
 On Windows, run `npm run build` followed by `.\test\memory.ps1`. Repeat with `$env:FLOWMUX_BENCH_LAYOUT='grid'` to keep four panes on screen. Set `$env:FLOWMUX_BENCH_LAYOUT='windows'` to detach and restore one of 12 tabs ten times and sample the first and tenth cycles. Use `.\test\memory.ps1 -Soak` to extend this test to 30 cycles. The additional samples cover cycles 20 and 30 and an idle period of at least 15 seconds after the last window closes, without forcing garbage collection. This uses real PowerShell processes and injects synthetic VT rows at the renderer IPC boundary. Each terminal must reach 5,000 history rows. The script samples the process tree three times per stage and records private working set and private bytes in a temporary folder. The role column in raw.csv uses Electron process IDs and types at each stage so a GPU process can be identified across runs. External processes such as PowerShell have no Electron role. This hidden-window test measures memory only. It cannot establish displayed frame rate, typing latency, long-term stability or parity with GTK.

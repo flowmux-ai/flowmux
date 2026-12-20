@@ -48,6 +48,8 @@ module.exports = async (win, paths, post, state) => {
         )),
     )
     if (n === 1) await sample('idle')
+    if (process.env.FLOWMUX_BENCH_LAYOUT === 'single' && process.env.FLOWMUX_BENCH_CODEX)
+      return require('./codex-gpu.cjs')(win, paths.keys().next().value, state, wait)
     await delay(800)
     const id = Array.from(paths.keys()).find((id) => !previous.has(id))
     if (split)
