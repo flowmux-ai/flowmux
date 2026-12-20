@@ -787,7 +787,7 @@ app.whenReady().then(async () => {
             filters: [
               {
                 name: 'Desktop installer',
-                extensions: [{ linux: 'deb', darwin: 'pkg', win32: 'msi' }[process.platform]],
+                extensions: [{ linux: 'deb', darwin: 'dmg', win32: 'exe' }[process.platform]],
               },
             ],
           })
@@ -798,7 +798,7 @@ app.whenReady().then(async () => {
             type: 'question',
             message: (rollback ? 'Roll back to' : 'Download') + ' Flowmux Desktop ' + target + '?',
             detail:
-              'Save your work and back up the profile. Flowmux will verify the signature and open the system installer. Quit Flowmux before completing installation.',
+              'Save your work and back up the profile. Flowmux will verify the package signature. Quit all windows before installing. On macOS drag the app to Applications. On Windows, portable copies stay in their original folders.',
             buttons: ['Cancel', rollback ? 'Verify and open' : 'Download and verify'],
             cancelId: 0,
             defaultId: 0,

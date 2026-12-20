@@ -179,7 +179,7 @@ module.exports = async ({
   assert.deepEqual(preferences().chat_auto_allow_agents, ['Claude'])
   await js("document.querySelector('.opt-fields').scrollTop=0")
   await button('About')
-  await wait("document.querySelector('.option-modal')?.innerText.includes('Desktop preview v0.')")
+  await wait("document.querySelector('.option-modal')?.innerText.includes('Flowmux v0.')")
   await button('OK')
   await count('dialog', 1)
   const pick = (name, value) =>

@@ -9,17 +9,25 @@ const { pipeline } = require('node:stream/promises')
 const { Readable, Transform } = require('node:stream')
 const { version, newer } = require('./updates.cjs')
 const max = 512 * 1024 * 1024
-const pattern = /^flowmux-desktop_(\d+\.\d+\.\d+)_(amd64|arm64)\.(deb|pkg|msi)$/
-function filename(target) {
-  const arch = { x64: 'amd64', arm64: 'arm64' }[process.arch]
-  const ext = { linux: 'deb', darwin: 'pkg', win32: 'msi' }[process.platform]
-  if (!arch || !ext || version(target) !== target) throw Error('Unsupported update target')
-  return 'flowmux-desktop_' + target + '_' + arch + '.' + ext
+const pattern = /^(?:flowmux-desktop_(\d+\.\d+\.\d+)_(?:amd64\.exe|(?:amd64|arm64)\.deb)|flowmux-(\d+\.\d+\.\d+)-aarch64-apple-darwin\.dmg)$/
+function packageVersion(name) {
+  const match = pattern.exec(name)
+  return match?.[1] || match?.[2]
+}
+function filename(target, platform = process.platform, machine = process.arch) {
+  const arch = { x64: 'amd64', arm64: 'arm64' }[machine]
+  if (arch && version(target) === target) {
+    if (platform === 'linux') return 'flowmux-desktop_' + target + '_' + arch + '.deb'
+    if (platform === 'darwin' && machine === 'arm64')
+      return 'flowmux-' + target + '-aarch64-apple-darwin.dmg'
+    if (platform === 'win32' && machine === 'x64') return 'flowmux-desktop_' + target + '_amd64.exe'
+  }
+  throw Error('Unsupported update target')
 }
 async function payload(file) {
   const name = path.basename(file)
-  const matched = pattern.exec(name)
-  if (!matched || version(matched[1]) !== matched[1])
+  const matched = packageVersion(name)
+  if (!matched || version(matched) !== matched)
     throw Error('Invalid Flowmux Desktop installer name')
   const info = await fsp.lstat(file)
   if (!info.isFile() || !info.size || info.size > max) throw Error('Invalid installer size or type')
@@ -91,7 +99,7 @@ function installer({ publicKey, running, fetch, directory, confirm, choose, open
           source = await choose()
           if (!source) return
           name = path.basename(source)
-          target = pattern.exec(name)?.[1]
+          target = packageVersion(name)
           if (!target || name !== filename(target) || !current || !newer(current, target))
             throw Error('Choose an older Flowmux Desktop package for this platform')
         }

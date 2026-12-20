@@ -90,7 +90,7 @@ function About({ close }) {
           https://github.com/flowmux-ai/flowmux
         </button>
       </p>
-      <p>Desktop preview v{version}</p>
+      <p>Flowmux v{version}</p>
       <div className="actions">
         <button className="ok" onClick={close}>
           OK
@@ -381,7 +381,7 @@ function SystemSettings({ section, release }) {
           <p>
             {release.canInstall
               ? 'Download a signed Desktop installer and complete installation in your system installer.'
-              : 'Check release notes for a compatible Flowmux Desktop build. GTK packages cannot update this app.'}
+              : 'Use the release page for manual updates. Save your work and quit Flowmux before replacing the app.'}
           </p>
           <div className="update-rows">
             <div>

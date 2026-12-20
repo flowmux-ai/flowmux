@@ -102,3 +102,11 @@ test('verify a pinned Desktop package, reject replay or tampering and recheck th
   assert.equal(state.canInstall, false)
   await assert.rejects(manager.act('install', '1.1.0'), /No signed/)
 })
+
+test('release names match the actual desktop packages', () => {
+  assert.equal(filename('1.2.0', 'win32', 'x64'), 'flowmux-desktop_1.2.0_amd64.exe')
+  assert.equal(filename('1.2.0', 'darwin', 'arm64'), 'flowmux-1.2.0-aarch64-apple-darwin.dmg')
+  assert.equal(filename('1.2.0', 'linux', 'arm64'), 'flowmux-desktop_1.2.0_arm64.deb')
+  assert.throws(() => filename('1.2.0', 'darwin', 'x64'))
+  assert.throws(() => filename('1.2.0', 'win32', 'arm64'))
+})

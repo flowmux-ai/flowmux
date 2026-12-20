@@ -40,8 +40,8 @@ try {
   mkdirSync(dir)
   const { name, version, main, license } = info
   let updateKey
-  if (process.env.FLOWMUX_UPDATE_PUBLIC_KEY) {
-    const pem = readFileSync(process.env.FLOWMUX_UPDATE_PUBLIC_KEY, 'utf8')
+  if (process.env.FLOWMUX_UPDATE_PUBLIC_KEY || process.env.UPDATE_PUBLIC_KEY) {
+    const pem = process.env.UPDATE_PUBLIC_KEY || readFileSync(process.env.FLOWMUX_UPDATE_PUBLIC_KEY, 'utf8')
     if (!pem.trimStart().startsWith('-----BEGIN PUBLIC KEY-----'))
       throw Error('Expected a public update key')
     const key = createPublicKey(pem)

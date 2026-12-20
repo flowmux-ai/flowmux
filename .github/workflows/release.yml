@@ -10,6 +10,10 @@ on:
       - 'install.sh'
       - 'scripts/*macos*'
       - 'apps/desktop/tools/package*'
+      - 'apps/desktop/tools/release-signatures.cjs'
+      - 'apps/desktop/installer.cjs'
+      - 'scripts/package-windows.ps1'
+      - 'packaging/windows/**'
       - 'packaging/desktop/**'
       - '.github/workflows/release.yml'
   push:
@@ -29,6 +33,9 @@ on:
 permissions:
   contents: read
 
+env:
+  UPDATE_PUBLIC_KEY: ${{ vars.FLOWMUX_UPDATE_PUBLIC_KEY }}
+
 jobs:
   license-audit:
     name: License audit
@@ -39,6 +46,7 @@ jobs:
   build-linux:
     name: Build linux-${{ matrix.arch }}
     needs: license-audit
+    if: github.event_name != 'workflow_dispatch' || inputs.build_only || (startsWith(github.ref, 'refs/tags/v') && inputs.tag == github.ref_name)
     # Build on the oldest Ubuntu release the package supports.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -133,6 +141,7 @@ jobs:
   build-macos:
     name: Build macos-aarch64
     needs: license-audit
+    if: github.event_name != 'workflow_dispatch' || inputs.build_only || (startsWith(github.ref, 'refs/tags/v') && inputs.tag == github.ref_name)
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -162,6 +171,19 @@ jobs:
             || { echo "apps/desktop/package.json must match the workspace version" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Import Developer ID on tagged releases
+        if: startsWith(github.ref, 'refs/tags/v') && !inputs.build_only
+        env:
+          MAC_P12: ${{ secrets.FLOWMUX_MAC_P12 }}
+          MAC_P12_PASSWORD: ${{ secrets.FLOWMUX_MAC_P12_PASSWORD }}
+          MAC_IDENTITY: ${{ vars.FLOWMUX_MAC_SIGN_IDENTITY }}
+        run: |
+          if [[ -n "$MAC_P12" || -n "$MAC_IDENTITY" ]]; then
+            bash scripts/macos-signing.sh prepare
+          else
+            echo "::warning::No Developer ID configured. This DMG will be ad-hoc signed."
+          fi
+
       - name: Build release app bundle without installing
         run: |
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET_TRIPLE"
@@ -185,6 +207,20 @@ jobs:
             rm -f "$image"
             sleep 5
           done
+      - name: Notarize final DMG before computing the release digest
+        if: startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && env.FLOWMUX_MAC_SIGN_IDENTITY
+        env:
+          NOTARY_ID: ${{ vars.FLOWMUX_NOTARY_ID }}
+          NOTARY_ISSUER: ${{ vars.FLOWMUX_NOTARY_ISSUER }}
+          NOTARY_KEY: ${{ secrets.FLOWMUX_NOTARY_KEY }}
+        run: bash scripts/macos-signing.sh notarize "dist/flowmux-${{ steps.ver.outputs.version }}-${TARGET_TRIPLE}.dmg"
+
+      - name: Mount the final disk image and exercise the GTK updater
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          image="dist/flowmux-${VERSION}-${TARGET_TRIPLE}.dmg"
           mount="$RUNNER_TEMP/flowmux-macos-mounted"
           hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount"
           trap 'hdiutil detach "$mount"' EXIT
@@ -225,6 +261,7 @@ jobs:
   build-windows:
     name: Build windows-x64
     needs: license-audit
+    if: github.event_name != 'workflow_dispatch' || inputs.build_only || (startsWith(github.ref, 'refs/tags/v') && inputs.tag == github.ref_name)
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -268,24 +305,61 @@ jobs:
           npm ci
           npm run package
           node test/package.cjs
-          mkdir -p ../../dist
+      - name: Build, reinstall and remove the per-user Windows installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          WINDOWS_PFX: ${{ startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && secrets.FLOWMUX_WINDOWS_PFX || '' }}
+          WINDOWS_PFX_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && secrets.FLOWMUX_WINDOWS_PFX_PASSWORD || '' }}
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install Inno Setup' }
+          }
+          ./scripts/package-windows.ps1
+
+      - name: Archive the portable copy and checksum both packages
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
           archive="flowmux-desktop_${VERSION}_amd64.zip"
           (cd "$FLOWMUX_PACKAGE_OUT" && 7z a -tzip "$GITHUB_WORKSPACE/dist/$archive" Flowmux-win32-x64 >/dev/null)
-          (cd ../../dist && sha256sum "$archive" > "$archive.sha256")
+          (cd ../../dist && for file in *.exe "$archive"; do sha256sum "$file" > "$file.sha256"; done)
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
           name: flowmux-windows-x64
           path: |
+            dist/*.exe
+            dist/*.exe.sha256
             dist/*.zip
             dist/*.zip.sha256
           if-no-files-found: error
 
+  verify-signatures:
+    name: Verify native update packages with a disposable key
+    runs-on: ubuntu-latest
+    needs: [build-linux, build-macos, build-windows]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: flowmux-*
+          merge-multiple: true
+      - run: node apps/desktop/tools/release-signatures.cjs --check
+
   release:
     name: Publish GitHub Release
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.build_only)
-    needs: [build-linux, build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.build_only))
+    needs: verify-signatures
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -308,6 +382,16 @@ jobs:
           path: dist
           pattern: flowmux-*
           merge-multiple: true
+
+      - name: Sign verified update packages for the pinned desktop key
+        env:
+          UPDATE_PRIVATE_KEY: ${{ secrets.FLOWMUX_UPDATE_PRIVATE_KEY }}
+        run: |
+          if [[ -n "$UPDATE_PUBLIC_KEY" || -n "$UPDATE_PRIVATE_KEY" ]]; then
+            node apps/desktop/tools/release-signatures.cjs
+          else
+            echo "::warning::Manual updates only. No release signing key configured."
+          fi
 
       - name: Resolve tag
         id: ver
@@ -428,14 +512,14 @@ jobs:
           out.append("")
           out.append(
               "- macOS: open the Apple Silicon DMG and drag Flowmux.app to Applications. "
-              "It is ad-hoc signed, not Developer ID signed or notarized, so Gatekeeper "
+              "If the app is ad-hoc signed, Gatekeeper "
               "may block it. See the README inside the DMG."
           )
           out.append(
               "- Ubuntu 22.04 or newer: `sudo apt install ./flowmux-desktop_VERSION_ARCH.deb`. "
               "The package replaces the earlier GTK `flowmux` package."
           )
-          out.append("- Windows: extract the zip and run `Flowmux.exe`.")
+          out.append("- Windows x64: quit Flowmux and run the per-user setup EXE, or extract the entire ZIP into a fresh folder.")
 
           print("\n".join(out).rstrip() + "\n")
           PY
@@ -460,5 +544,8 @@ jobs:
             dist/*.tar.gz.sha256
             dist/*.dmg
             dist/*.dmg.sha256
+            dist/*.exe
+            dist/*.exe.sha256
             dist/*.zip
             dist/*.zip.sha256
+            dist/*.sig
