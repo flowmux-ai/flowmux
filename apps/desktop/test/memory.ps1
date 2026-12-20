@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-param([switch]$Mixed, [switch]$Soak, [switch]$DisableGpu)
-if ($Mixed -and $Soak) { throw 'Select one benchmark at a time' }
+param([switch]$Mixed, [switch]$Soak, [switch]$DisableGpu, [switch]$BackgroundOutput)
+if ([int]$Mixed.IsPresent + [int]$Soak.IsPresent + [int]$BackgroundOutput.IsPresent -gt 1) { throw 'Select one benchmark at a time' }
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 node -e "require(process.argv[1])" "$root\node_modules\electron"
@@ -29,6 +29,10 @@ if ($Mixed) {
     $lastStage = 'browser'
 }
 try {
+    if ($BackgroundOutput) {
+        $env:FLOWMUX_BENCH_LAYOUT = 'background'
+        $lastStage = 'searched'
+    }
     $env:FLOWMUX_DESKTOP_PROFILE = $folder
     if ($Soak) {
         $env:FLOWMUX_BENCH_SOAK = '1'

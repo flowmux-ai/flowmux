@@ -13,6 +13,23 @@ module.exports = async (win, paths, post, state) => {
   }
   const sample = (name) => measure(name, paths.size, 2600, state)
   const split = process.env.FLOWMUX_BENCH_LAYOUT === 'grid'
+  const background = process.env.FLOWMUX_BENCH_LAYOUT === 'background'
+  async function fill(id) {
+    await js('delete document.documentElement.dataset.rows')
+    for (let block = 0; block < 52; block++) {
+      let text = ''
+      for (let i = 0; i < 100; i++)
+        text +=
+          '\x1b[32mFlowmux\x1b[0m  ' +
+          (block * 100 + i) +
+          '  ' +
+          'abcdef0123456789'.repeat(4) +
+          '\r\n'
+      post({ id, bytes: Buffer.from(text), fixture: block === 51 ? 'last' : 'rows' })
+      await delay(4)
+    }
+    await wait(() => js('document.documentElement.dataset.rows==="5000"'))
+  }
   for (let n = 1; n <= 12; n++) {
     const previous = new Set(paths.keys())
     const action = split && n <= 4 ? (n === 2 ? 'Split right' : 'Split down') : 'Add tab'
@@ -33,21 +50,23 @@ module.exports = async (win, paths, post, state) => {
     const id = Array.from(paths.keys()).find((id) => !previous.has(id))
     if (split)
       await wait(() => js('document.querySelectorAll(".xterm").length===' + Math.min(4, n)))
-    await js('delete document.documentElement.dataset.rows')
-    for (let block = 0; block < 52; block++) {
-      let text = ''
-      for (let i = 0; i < 100; i++)
-        text +=
-          '\x1b[32mFlowmux\x1b[0m  ' +
-          (block * 100 + i) +
-          '  ' +
-          'abcdef0123456789'.repeat(4) +
-          '\r\n'
-      post({ id, bytes: Buffer.from(text), fixture: block === 51 ? 'last' : 'rows' })
-      await delay(4)
-    }
-    await wait(() => js('document.documentElement.dataset.rows==="5000"'))
-    if ([1, 4, 12].includes(n)) await sample('full' + n)
+    if (!background) await fill(id)
+    else if (n === 12) for (const tab of paths.keys()) await fill(tab)
+    if ([1, 4, 12].includes(n)) await sample((background && n < 12 ? 'empty' : 'full') + n)
+  }
+  async function searchAll() {
+    await js(`document.querySelector('button[aria-label="Search all terminals"]').click()`)
+    await wait(() => js("!!document.querySelector('dialog.output input')"))
+    await js(`{
+      const field = document.querySelector('dialog.output input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'Flowmux  3817')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }`)
+    await wait(() => js("document.querySelectorAll('.output-list button').length === 12"))
+  }
+  if (background) {
+    await searchAll()
+    await sample('searched')
   }
   if (process.env.FLOWMUX_BENCH_LAYOUT === 'windows') {
     const { detach } = require('./windows.cjs')
@@ -74,16 +93,7 @@ module.exports = async (win, paths, post, state) => {
       // separately from the transients just after the last window closes.
       await delay(15000)
       await sample('settled')
-      // Exercise the retained buffers after sampling. Searching must expand
-      // compacted cells in every tab without losing text or duplicating hits.
-      await js(`document.querySelector('button[aria-label="Search all terminals"]').click()`)
-      await wait(() => js("!!document.querySelector('dialog.output input')"))
-      await js(`{
-        const field = document.querySelector('dialog.output input')
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'Flowmux  3817')
-        field.dispatchEvent(new Event('input', { bubbles: true }))
-      }`)
-      await wait(() => js("document.querySelectorAll('.output-list button').length === 12"))
+      await searchAll()
       await js("document.querySelector('.output-list button').click()")
       await wait(() => js("!document.querySelector('dialog.output')"))
       console.log('Retained output found in all 12 terminals after 30 moves')
