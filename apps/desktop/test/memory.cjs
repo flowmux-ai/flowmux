@@ -185,7 +185,10 @@ module.exports = async (win, paths, post, state, connection) => {
   }
   if (process.env.FLOWMUX_BENCH_LAYOUT === 'windows') {
     const { detach } = require('./windows.cjs')
-    const rounds = process.env.FLOWMUX_BENCH_SOAK === '1' ? 30 : 10
+    const long = process.env.FLOWMUX_BENCH_ENDURANCE === '1'
+    const rounds = long ? 100 : process.env.FLOWMUX_BENCH_SOAK === '1' ? 30 : 10
+    const started = Date.now()
+    const pids = Object.values(state().pids).sort()
     for (let i = 1; i <= rounds; i++) {
       const { id, other, restore } = await detach(win, paths)
       // ConPTY can repaint the viewport on resize. Verify fresh output on each move.
@@ -202,6 +205,13 @@ module.exports = async (win, paths, post, state, connection) => {
       if (i === 1 || i === 10) await sample('detached' + i)
       await restore()
       if (i === 1 || i % 10 === 0) await sample('restored' + i)
+      if (long && i % 10 === 0) {
+        // Ten bursts over at least 30 minutes. Separate idle retention
+        // from window creation and verify that no PTY was replaced.
+        await delay(Math.max(0, started + i * 18000 - Date.now()))
+        await sample('quiet' + i)
+        require('node:assert/strict').deepEqual(Object.values(state().pids).sort(), pids)
+      }
     }
     if (rounds > 10) {
       // Leave V8 and Chromium idle without forcing a collection. Measure
@@ -211,7 +221,7 @@ module.exports = async (win, paths, post, state, connection) => {
       await searchAll()
       await js("document.querySelector('.output-list button').click()")
       await wait(() => js("!document.querySelector('dialog.output')"))
-      console.log('Retained output found in all 12 terminals after 30 moves')
+      console.log('Retained output found in all 12 terminals after ' + rounds + ' moves')
     }
   }
 }

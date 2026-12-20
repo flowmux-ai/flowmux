@@ -6,7 +6,7 @@ on:
       suite:
         description: Run regression, two-hour recovery, measurements, candidate packages, or all extended checks
         type: choice
-        options: [regression, recovery, measurements, package, extended]
+        options: [regression, recovery, measurements, mac-endurance, package, extended]
         default: regression
   push:
     branches: [main]
@@ -35,10 +35,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2025, macos-15]
-        probe: ${{ fromJSON(inputs.suite == 'extended' && '["team","reconnect","memory"]' || inputs.suite == 'recovery' && '["team","reconnect"]' || inputs.suite == 'measurements' && '["memory"]' || '["regression"]') }}
+        os: ${{ fromJSON(inputs.suite == 'mac-endurance' && '["macos-15"]' || '["ubuntu-22.04","windows-2025","macos-15"]') }}
+        probe: ${{ fromJSON(inputs.suite == 'extended' && '["team","reconnect","memory"]' || inputs.suite == 'recovery' && '["team","reconnect"]' || (inputs.suite == 'measurements' || inputs.suite == 'mac-endurance') && '["memory"]' || '["regression"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ (matrix.probe == 'team' || matrix.probe == 'reconnect') && 160 || 30 }}
+    timeout-minutes: ${{ (matrix.probe == 'team' || matrix.probe == 'reconnect') && 160 || inputs.suite == 'mac-endurance' && 60 || 30 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
@@ -113,7 +113,9 @@ jobs:
         working-directory: apps/desktop
         shell: bash
         run: |
-          if [[ "$RUNNER_OS" = Windows ]]; then
+          if [[ "${{ inputs.suite }}" = mac-endurance ]]; then
+            python3 test/memory.py --endurance
+          elif [[ "$RUNNER_OS" = Windows ]]; then
             export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
             pwsh -File test/memory.ps1 -Soak
             pwsh -File test/memory.ps1 -Mixed

@@ -440,7 +440,8 @@ export function mount(id, host, canvas) {
   }
   // WebGL canvases created in the opener do not reliably composite in
   // another native window. Keep the transferable DOM renderer there.
-  if (host.ownerDocument === document && webglAvailable && accelerated < 4) {
+  function accelerate() {
+    if (host.ownerDocument !== document || !webglAvailable || accelerated >= 4 || gpu) return
     try {
       const addon = new WebglAddon()
       term.loadAddon(addon)
@@ -453,6 +454,24 @@ export function mount(id, host, canvas) {
       release()
     }
   }
+  // Metal can keep a texture atlas alive after a window transfer. Reuse
+  // the already painted DOM grid for an idle tab returning to the Mac
+  // window. Promote it on a burst of output, not on each ConPTY/PTY resize.
+  let writes
+  if (changingWindows && host.ownerDocument === document && window.flowmux.platform === 'darwin') {
+    let start = -Infinity, count = 0
+    writes = term.onWriteParsed(() => {
+      const now = performance.now()
+      if (now - start > 500) {
+        start = now
+        count = 0
+      }
+      if (++count < 3) return
+      writes.dispose()
+      writes = null
+      accelerate()
+    })
+  } else accelerate()
   const view = host.ownerDocument.defaultView
   let frame
   const map = minimap(term, host, canvas, () => options.terminal_minimap_enabled !== false)
@@ -474,6 +493,7 @@ export function mount(id, host, canvas) {
   const detach = () => {
     if (s.detach !== detach) return
     s.detach = null
+    writes?.dispose()
     observer.disconnect()
     view.cancelAnimationFrame(frame)
     map.dispose()

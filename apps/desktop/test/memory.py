@@ -29,6 +29,7 @@ def tree(root, roles):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mixed", action="store_true")
+    parser.add_argument("--endurance", action="store_true")
     parser.add_argument("--disable-gpu", action="store_true")
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parents[1])
@@ -56,13 +57,17 @@ def main():
         env.update(FLOWMUX_BENCH_SOAK="1", FLOWMUX_BENCH_LAYOUT="windows")
         cmd.append("--memory-test")
         last = "settled"
+    if args.endurance:
+        if args.mixed:
+            parser.error("endurance requires the terminal workload")
+        env["FLOWMUX_BENCH_ENDURANCE"] = "1"
     seen = set()
     start = time.monotonic()
     child = subprocess.Popen(cmd, env=env)
     try:
         with (profile / "raw.jsonl").open("w") as log:
             while child.poll() is None:
-                if time.monotonic() - start > 420:
+                if time.monotonic() - start > (2700 if args.endurance else 420):
                     raise TimeoutError("Benchmark did not exit")
                 for stage in profile.glob("*.stage"):
                     ack = stage.with_suffix(".ok")
