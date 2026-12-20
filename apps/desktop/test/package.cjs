@@ -71,6 +71,14 @@ async function smoke() {
       ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
       : '/bin/bash',
   })
+  // A terminal-only launch must not start any installed chat runtimes.
+  const probe = path.join(cwd, 'catalog-started')
+  if (win) {
+    const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'Path'
+    env[key] = cwd + path.delimiter + env[key]
+    for (const name of ['codex', 'claude', 'gemini', 'opencode', 'agy', 'cline'])
+      fs.writeFileSync(path.join(cwd, name + '.cmd'), '@echo ' + name + '>>"%~dp0catalog-started"\r\n')
+  }
   await checkHelp(cwd, env)
   if (!win) await checkUnixCli(cwd, { ...env, FLOWMUX_RUNTIME_DIR: cwd })
   const { randomUUID } = require('node:crypto')
@@ -230,6 +238,7 @@ async function smoke() {
     for (let i = 0; i < 100 && child.exitCode === null; i++) await delay(100)
     assert.equal(child.exitCode, 0)
     assert.ok(!fs.existsSync(marker))
+    if (win) assert.ok(!fs.existsSync(probe), 'Unexpected chat CLI during terminal startup')
     assert.ok(!fs.existsSync(path.join(profile, 'layout.json')), 'Closed shell would reopen')
     assert.equal(
       fs.realpathSync.native(fs.readFileSync(found, 'utf8').trim()),

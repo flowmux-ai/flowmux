@@ -547,7 +547,7 @@ function ChatPicker({ open, close, cwd, fail }) {
           .service({ op: 'chatDirectory', path, initial: cwd })
           .then((dir) => live && setDirectory(dir))
           .catch(() => live && setDirectory(null)),
-      300,
+      window.flowmux.platform === 'win32' && path === (cwd || '') ? 0 : 300,
     )
     return () => {
       live = false
@@ -575,7 +575,8 @@ function ChatPicker({ open, close, cwd, fail }) {
         setFields((old) =>
           old && sameChoices(old.catalog, catalog) ? old : setupFields(catalog, old),
         )
-        // Then read the other agents for this folder, as GTK warms them.
+        // On Windows only query the selected CLI. Keep GTK's preload on Unix.
+        if (window.flowmux.platform === 'win32') return
         window.flowmux.service({
           op: 'warmChatCatalogs',
           cwd: directory,

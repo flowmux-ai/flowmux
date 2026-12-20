@@ -649,11 +649,11 @@ function App({
     }
   }, [page, dialogTab, key])
   const popup = overlay || pagePopup
-  // Read the chat agents' settings for the focused folder once at startup, as
-  // GTK's preload_chat_agents does, so the first Add Chat opens with them.
+  // GTK preloads settings for the first Add Chat. On Windows CLI shims can
+  // start large process trees that outlive a terminal-only session.
   const preloaded = React.useRef(false)
   useEffect(() => {
-    if (preloaded.current || !layout.spaces.length) return
+    if (platform === 'win32' || preloaded.current || !layout.spaces.length) return
     preloaded.current = true
     window.flowmux
       .service({ op: 'chatAgents' })
