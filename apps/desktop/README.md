@@ -24,6 +24,8 @@ npm ci
 npm start
 ```
 
+On Windows, use **Options → General → Default shell** to select PowerShell, Command Prompt (`cmd.exe`), or a custom executable. Changing the selection affects new terminals. Existing tabs keep their running shell. The cmd preset uses the system executable and reports directory changes through its prompt. Agent commands that require PowerShell syntax still use PowerShell.
+
 If npm disabled install scripts, run `node node_modules/electron/install.js` before starting. On Windows the desktop uses the configured shell first, then `FLOWMUX_DESKTOP_SHELL`, then a PowerShell 7 installation in Program Files or a matching PowerShell directory on PATH, with Windows PowerShell 5.1 as fallback. This changes the default for new shells on machines with both installations. PowerShell 7 and 5.1 use different profiles and modules. Running sessions are left intact. Unix keeps its login shell from `$SHELL`. Set `FLOWMUX_DESKTOP_CWD` to an absolute start directory or `FLOWMUX_DESKTOP_SHELL` to an executable path to override the defaults. The host lookup order is `FLOWMUX_DESKTOP_HOST`, a staged binary in `apps/desktop/bin`, then release and debug Cargo targets. When cross-compiling, stage the executable for the OS where Electron runs. Keep a staged binary in sync with the checked-out sources.
 
 On Windows, `npm run build` stages [Microsoft's ConPTY package](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001) in `bin/conpty` using the system tar.exe. The first build downloads the pinned NuGet archive. For an offline build, set `FLOWMUX_CONPTY_NUPKG` to the local archive path. The archive and per-architecture SHA-256 values are in `crates/flowmux-desktop-host/conpty.json`. A complete verified pair is reused without network access. Distribute conpty.dll, OpenConsole.exe and LICENSE.txt together. Rebuild the host and desktop together after changing the pin.
@@ -280,7 +282,9 @@ The first command samples idle, 5,000 retained rows, a hidden cursor, an updatin
 
 Run `.\test\memory.ps1 -Visible -MultiWindow -Minutes 32` to keep 12 tabs in the main window and one detached tab in a second window. The timer starts after detaching. Each minute (including minute zero) the test switches main-window tabs, injects 5,200 synthetic VT rows into each terminal, checks a fresh marker in the other window and verifies all 13 PowerShell PIDs. It then returns the detached tab, waits 15 seconds without forcing GC and searches all 13 histories. Memory samples follow the output burst. These samples do not measure peak rendering cost.
 
-For timed runs use `python test/windows-metrics.py <measurement-folder>` with the directory printed by the PowerShell script. Give multiple folders for medians across repetitions of one workload on one revision. The tool reports the median of three memory samples per stage, including Electron separately, and differences CPU and GPU counters over the same stage. Empty GPU fields indicate missing counters or a changed GPU PID. A single long run also reports the first and last five minute samples.
+To repeat the terminal memory test with Command Prompt, set `$env:FLOWMUX_DESKTOP_SHELL = "$env:SystemRoot\System32\cmd.exe"` in a separate test console before running the same command. The CLI inference benchmark needs PowerShell. Compare the same shell, tab count and output before attributing memory changes to the app.
+
+For timed runs use `python test/windows-metrics.py <measurement-folder>` with the directory printed by the PowerShell script. Give multiple folders for medians across repetitions of one workload on one revision. The tool reports the median of three memory samples per stage, including separate Electron, renderer and non-Electron totals, and differences CPU and GPU counters over the same stage. Empty GPU fields indicate missing counters or a changed GPU PID. A single long run also reports the first and last five minute samples.
 
 **Optional Windows Codex GPU benchmark**
 
@@ -295,7 +299,7 @@ Copy-Item test/local-inference.mjs $bench.FullName
 node "$bench/local-inference.mjs" "C:\path\to\codex.exe" "C:\path\to\model.gguf"
 ```
 
-Keep the terminal in focus. Compare identical response hashes. `out.txt` in each measurement directory reports instanced WebGL draw calls per second during the streaming sample. That is a submission count, not a frame rate or total device utilization. Compare it with the `agent` stage's GPU 3D engine ms/s. For a baseline predating the benchmark, copy the same `test/memory.cjs`, `test/memory.ps1`, and `test/codex-gpu.cjs` into its unpackaged checkout without changing its app bundle.
+Keep the terminal in focus. Compare identical response hashes. `out.txt` in each measurement directory reports instanced WebGL draw calls per second during the streaming sample. The same log records glyph texture uploads, mipmap builds, vertex bytes submitted and clears. The draw metric is a submission count, not a frame rate or total device utilization. Compare it with the `agent` stage's GPU 3D engine ms/s. For a baseline predating the benchmark, copy the same `test/memory.cjs`, `test/memory.ps1`, and `test/codex-gpu.cjs` into its unpackaged checkout without changing its app bundle.
 
 Set `FLOWMUX_TEST_VISIBLE=1` and run `node test/run-ui.cjs` with either `FLOWMUX_TEST_GPU=1` to check hardware rendering, cursor drawing and timer cleanup, or `FLOWMUX_TEST_COMPOSITION=1` to check Korean composition, cancellation and accessible terminal rows. Chromium composition tests do not exercise a physical keyboard, Microsoft IME candidate windows or an external screen reader.
 

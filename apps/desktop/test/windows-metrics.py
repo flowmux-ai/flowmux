@@ -27,9 +27,10 @@ def summarize(folder):
         if [r["sample"] for r in rows] != ["1", "2", "3"] or set(samples) != {"1", "2", "3"}:
             raise ValueError(f"Expected three samples for {folder} {stage}")
 
-        def mib(field="WorkingSetPrivate", electron=False):
+        def mib(field="WorkingSetPrivate", electron=False, role=None):
             return median(
-                sum(int(r[field]) for r in group if not electron or r["role"])
+                sum(int(r[field]) for r in group
+                    if (not electron or r["role"]) and (role is None or r["role"] == role))
                 for group in samples.values()
             ) / 2**20
 
@@ -48,7 +49,7 @@ def summarize(folder):
         if gpu and all(r["dedicated"] for r in rows):
             dedicated = median(int(r["dedicated"]) for r in rows) / 2**20
         yield stage, (mib(), mib(electron=True), mib("PrivateBytes"), dedicated,
-                      rate("cpuMs"), rate("gpu3DMs") if gpu else None)
+                      rate("cpuMs"), rate("gpu3DMs") if gpu else None, mib(role="Tab"), mib(role=""))
 
 
 def main():
@@ -57,7 +58,8 @@ def main():
     runs = [dict(summarize(folder)) for folder in parser.parse_args().folders]
     if any(run.keys() != runs[0].keys() for run in runs):
         parser.error("Compare runs with matching stages")
-    print("stage,treeWSMiB,electronWSMiB,treePrivateMiB,dedicatedMiB,cpuMsPerSec,gpu3DMsPerSec")
+    print("stage,treeWSMiB,electronWSMiB,treePrivateMiB,dedicatedMiB,cpuMsPerSec,gpu3DMsPerSec,"
+          "rendererWSMiB,nonElectronWSMiB")
 
     def report(name, rows):
         values = ("" if None in col else f"{median(col):.2f}" for col in zip(*rows))

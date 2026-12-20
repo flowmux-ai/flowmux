@@ -49,20 +49,46 @@ module.exports = async (win, id, state, wait) => {
   await delay(1500)
   await js('(' + (() => {
     const gl = document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)').getContext('webgl2')
+    const stats = window.drawStats = { draws: 0, instances: 0, uploads: 0, pixels: 0, mipmaps: 0, bytes: 0, clears: 0 }
     const draw = gl.drawElementsInstanced.bind(gl)
-    window.draws = 0
     gl.drawElementsInstanced = (...args) => {
-      window.draws++
+      stats.draws++
+      stats.instances += args[4]
       return draw(...args)
+    }
+    const transfer = gl.bufferData.bind(gl)
+    gl.bufferData = (...args) => {
+      stats.bytes += args[1]?.byteLength || 0
+      return transfer(...args)
+    }
+    const clear = gl.clear.bind(gl)
+    gl.clear = (...args) => {
+      stats.clears++
+      return clear(...args)
+    }
+    const upload = gl.texImage2D.bind(gl)
+    gl.texImage2D = (...args) => {
+      stats.uploads++
+      const source = args[5]
+      stats.pixels += args.length === 6 ? source.width * source.height : args[3] * args[4]
+      return upload(...args)
+    }
+    const mipmap = gl.generateMipmap.bind(gl)
+    gl.generateMipmap = (...args) => {
+      stats.mipmaps++
+      return mipmap(...args)
     }
   }).toString() + ')()')
   const start = Date.now()
   await take('agent')
   const ms = Date.now() - start
-  const draws = await js('window.draws')
+  const stats = await js('window.drawStats')
+  const { draws } = stats
+  console.log('WebGL streaming', JSON.stringify(stats))
   if (!draws || (await status()) !== 'streaming') throw Error('Invalid streaming sample')
   console.log('Codex streaming', { focused: win.isFocused(), ms, draws, perSecond: draws * 1000 / ms })
   await wait(async () => (await status()) === 'done')
   await delay(2500)
+  console.log('WebGL through reply', JSON.stringify(await js('window.drawStats')))
   await take('settled')
 }

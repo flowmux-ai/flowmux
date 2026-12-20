@@ -25,7 +25,8 @@ $shellName = if ($env:FLOWMUX_DESKTOP_SHELL) {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve default shell' }
     [IO.Path]::GetFileNameWithoutExtension($resolved)
 }
-if ($shellName -notin 'powershell', 'pwsh') { throw 'Benchmark requires PowerShell' }
+if ($shellName -notin 'powershell', 'pwsh', 'cmd') { throw 'Benchmark requires PowerShell or cmd.exe' }
+if ($env:FLOWMUX_BENCH_CODEX -and $shellName -eq 'cmd') { throw 'Codex benchmark requires PowerShell' }
 Write-Output "Expected shell $shellName"
 $mode = '--memory-test'
 $lastStage = 'full12'
@@ -90,7 +91,7 @@ while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
             } while ($more.Count)
             $rows = @($all | Where-Object {$_.IDProcess -in $ids})
             $shells = @($rows | Where-Object { $_.IDProcess -in $meta.shells -and ($_.Name -split '#')[0] -eq $shellName })
-            if ($shells.Count -ne $meta.tabs) { throw "$tag expected $($meta.tabs) PowerShell PTYs, observed $($shells.Count)" }
+            if ($shells.Count -ne $meta.tabs) { throw "$tag expected $($meta.tabs) $shellName PTYs, observed $($shells.Count)" }
             if ($timed) {
                 $gpuId = ($rows | Where-Object { $meta.roles.([string]$_.IDProcess) -eq 'GPU' }).IDProcess
                 $filter = "Name LIKE 'pid_${gpuId}_%'"
@@ -105,6 +106,7 @@ while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
                     stage = $tag
                     sample = $sample
                     elapsedMs = $watch.ElapsedMilliseconds
+                    utcMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                     cpuMs = (Get-Process -Id $ids -ErrorAction SilentlyContinue | Measure-Object CPU -Sum).Sum * 1000
                     gpuPid = $gpuId
                     gpu3DMs = if ($engine) { ($engine | Measure-Object RunningTime -Sum).Sum / 10000 }
