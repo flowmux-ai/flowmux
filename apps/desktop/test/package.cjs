@@ -25,7 +25,30 @@ const exe = installed
   ? '/usr/bin/flowmux-desktop'
   : path.join(folder, mac ? 'MacOS/FlowmuxDesktop' : win ? 'Flowmux.exe' : 'flowmux-desktop')
 const cli = path.join(app, 'bin', 'cli', 'flowmux' + ext)
+async function checkIcons() {
+  const source = (size) => fs.readFileSync(path.join(__dirname, '../../../resources/icons/flowmux-' + size + '.png'))
+  assert.deepEqual(fs.readFileSync(path.join(app, 'dist/flowmux.png')), source(256))
+  if (win) {
+    // Only in this package test. Explorer uses the EXE resource, not the
+    // BrowserWindow's icon, and packaging may silently omit a missing ICO.
+    const binary = fs.readFileSync(exe)
+    for (const size of [16, 24, 32, 48, 64, 96, 128, 256])
+      assert.ok(binary.includes(source(size)), 'Missing embedded Windows icon ' + size)
+  } else if (mac) {
+    const file = path.join(folder, 'Resources', 'Flowmux.icns')
+    assert.equal(fs.readFileSync(file).toString('ascii', 0, 4), 'icns')
+  } else if (installed) {
+    const desktop = fs.readFileSync('/usr/share/applications/com.flowmux.App.desktop', 'utf8')
+    assert.match(desktop, /^Icon=com\.flowmux\.App$/m)
+    assert.match(desktop, /^StartupWMClass=com\.flowmux\.App$/m)
+    for (const size of [16, 24, 32, 48, 64, 96, 128, 256, 512])
+      assert.deepEqual(fs.readFileSync('/usr/share/icons/hicolor/' + size + 'x' + size + '/apps/com.flowmux.App.png'), source(size))
+  }
+  console.log('Verified packaged Flowmux icons on ' + process.platform)
+}
+
 async function smoke() {
+  await checkIcons()
   assert.equal(require(path.join(app, 'package.json')).version, version)
   for (const file of [
     'bin/flowmux-desktop-host' + ext,
@@ -154,6 +177,18 @@ async function smoke() {
   let pane
   try {
     await wait(() => fs.existsSync(marker))
+    if (installed && process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+      await wait(async () => {
+        const { stdout } = await exec('xwininfo', ['-root', '-tree'])
+        for (const line of stdout.split('\n')) {
+          const xid = line.match(/^\s*(0x[0-9a-f]+).*"com\.flowmux\.App"\)/)?.[1]
+          if (!xid) continue
+          const result = await exec('xprop', ['-id', xid, '-len', '64', '-f', '_NET_WM_ICON', '32c', '_NET_WM_PID', '_NET_WM_ICON'])
+          if (result.stdout.includes('= ' + child.pid + '\n') && result.stdout.includes('= 256, 256')) return true
+        }
+      })
+      console.log('Running window matched the desktop entry and advertised its icon')
+    }
     // Read only. profileHost() is the single-writer entry point and clears the UI socket.
     const { id, key } = JSON.parse(fs.readFileSync(marker))
     env.FLOWMUX_SOCKET_PATH = win

@@ -13,6 +13,32 @@ const {
 const path = require('node:path')
 const { protocol, net } = require('electron')
 const args = process.argv.slice(process.defaultApp ? 2 : 1)
+const appId = 'com.flowmux.App'
+const appIcon = path.join(__dirname, 'dist', 'flowmux.png')
+app.setName('Flowmux')
+if (process.platform === 'linux') {
+  app.setDesktopName(appId + '.desktop')
+  app.commandLine.appendSwitch('class', appId)
+}
+if (process.platform === 'win32') app.setAppUserModelId(appId)
+if (process.platform === 'darwin') {
+  // Finder and the packaged Dock use the signed bundle's ICNS.
+  if (!app.isPackaged) app.whenReady().then(() => app.dock?.setIcon(appIcon))
+} else {
+  // Includes detached windows, the standalone reader and automation windows.
+  const windows = process.platform === 'win32'
+  const icon = windows ? path.join(__dirname, 'dist', 'flowmux.ico') : appIcon
+  app.on('browser-window-created', (_, window) => {
+    window.setIcon(icon)
+    if (windows && app.isPackaged)
+      window.setAppDetails({
+        appId,
+        appIconPath: process.execPath,
+        relaunchCommand: '"' + process.execPath + '"',
+        relaunchDisplayName: 'Flowmux',
+      })
+  })
+}
 // An opt-in automation process with its own windows and profile, as on GTK.
 if (process.env.FLOWMUX_WEBDRIVER_SERVER) {
   require('./webdriver.cjs').run(process.env.FLOWMUX_WEBDRIVER_SERVER)
@@ -183,7 +209,6 @@ app.whenReady().then(async () => {
     }
     return
   }
-  if (process.platform === 'win32') app.setAppUserModelId('com.flowmux.App')
   // Users moving from the GTK app start with an empty profile.
   if (!test && !process.env.FLOWMUX_DESKTOP_PROFILE)
     await require('./tools/desktop-import.cjs').firstLaunch(app, dialog)
@@ -912,6 +937,7 @@ app.whenReady().then(async () => {
       ) {
         const notification = new Notification({
           title: 'Flowmux',
+          ...(process.platform !== 'darwin' && { icon: appIcon }),
           body: String(m.message).slice(0, 300),
         })
         notification.on('click', () => {

@@ -79,7 +79,7 @@ jobs:
       - name: Build release host and command line tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
+          sudo apt-get install -y xvfb xauth x11-utils libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
           cargo build --release --locked -p flowmux-desktop-host -p flowmux-cli -p flowmux-daemon
 
       - name: Package, install and launch the desktop app
@@ -195,6 +195,9 @@ jobs:
           codesign --verify --deep --strict "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.flowmux.App
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Contents/Info.plist")" = Flowmux
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/Contents/Info.plist")" = Flowmux.icns
+          test -s "$app/Contents/Resources/Flowmux.icns"
           test "$(lipo -archs "$app/Contents/MacOS/FlowmuxDesktop")" = arm64
           for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
             test "$(lipo -archs "$app/Contents/MacOS/$binary")" = arm64

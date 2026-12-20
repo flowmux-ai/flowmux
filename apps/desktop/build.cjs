@@ -283,6 +283,28 @@ for (const [name, manifest] of require('./skills.cjs').files) {
   }
 }
 copyFileSync('../../resources/icons/flowmux.svg', 'dist/flowmux.svg')
+copyFileSync('../../resources/icons/flowmux-256.png', 'dist/flowmux.png')
+if (process.platform === 'win32') {
+  // ICO supports PNG frames. Preserve the original artwork at each size
+  // so Windows can select the right frame at different desktop scales.
+  const sizes = [16, 24, 32, 48, 64, 96, 128, 256]
+  const header = Buffer.alloc(6 + sizes.length * 16)
+  header.writeUInt16LE(1, 2)
+  header.writeUInt16LE(sizes.length, 4)
+  let offset = header.length
+  const frames = sizes.map((size, index) => {
+    const frame = fs.readFileSync('../../resources/icons/flowmux-' + size + '.png')
+    const entry = 6 + 16 * index
+    header[entry] = header[entry + 1] = size === 256 ? 0 : size
+    header.writeUInt16LE(1, entry + 4)
+    header.writeUInt16LE(32, entry + 6)
+    header.writeUInt32LE(frame.length, entry + 8)
+    header.writeUInt32LE(offset, entry + 12)
+    offset += frame.length
+    return frame
+  })
+  fs.writeFileSync('dist/flowmux.ico', Buffer.concat([header, ...frames]))
+}
 copyFileSync('../../shared/browser_feedback_pick.js', 'dist/browser-feedback-pick.js')
 // Remove baked rooms left by older incremental builds before packaging.
 fs.rmSync('dist/office', { recursive: true, force: true })

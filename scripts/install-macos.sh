@@ -187,6 +187,9 @@ echo "==> creating $bundle_work"
 rm -rf "$bundle_work"
 mkdir -p "$(dirname "$bundle_work")"
 ditto "$packaged" "$bundle_work"
+# Keep the Finder and Dock name independent of the executable used to
+# avoid colliding with the old lowercase CLI. Sign the final plist below.
+/usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName Flowmux' "$bundle_work/Contents/Info.plist"
 macos="$bundle_work/Contents/MacOS"
 cli="$bundle_work/Contents/Resources/app/bin/cli"
 # The GTK app's disk image updater requires these executables before it

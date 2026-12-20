@@ -92,7 +92,7 @@ try {
   }
   if (win) await require('./build-conpty.cjs')(join(dir, 'bin', 'conpty'))
 
-  let icon
+  let icon = win ? resolve('dist/flowmux.ico') : undefined
   if (mac) {
     const icons = join(temp, 'Flowmux.iconset')
     mkdirSync(icons)
@@ -113,6 +113,7 @@ try {
     appBundleId: 'com.flowmux.App',
     // Open Markdown files, as GTK's flowmux-md-viewer did.
     extendInfo: {
+      CFBundleIconFile: 'Flowmux.icns',
       CFBundleDocumentTypes: [
         {
           CFBundleTypeName: 'Markdown document',
@@ -127,6 +128,7 @@ try {
     // on case-sensitive APFS. Use a distinct CFBundleExecutable on macOS.
     executableName: mac ? 'FlowmuxDesktop' : win ? 'Flowmux' : 'flowmux-desktop',
     electronVersion: info.devDependencies.electron,
+    ...(win && { win32metadata: { CompanyName: 'The Flowmux Authors' } }),
     ...(identity && { osxSign: { identity, type: 'distribution' } }),
     ...(thumbprint && {
       windowsSign: {
@@ -142,6 +144,9 @@ try {
   if (!folder) throw Error('Use a new target directory for each candidate')
   if (mac) {
     const bundle = join(folder, 'Flowmux.app')
+    const contents = join(bundle, 'Contents')
+    const bundledIcon = join(contents, 'Resources', 'Flowmux.icns')
+    if (!readFileSync(bundledIcon).equals(readFileSync(icon))) throw Error('Incorrect macOS app icon')
     if (!identity) execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle])
     execFileSync('codesign', ['--verify', '--deep', '--strict', bundle])
     if (identity) {

@@ -7,6 +7,7 @@ GenericName=Terminal
 Comment=Terminal workspaces for coding agents
 Exec=flowmux-desktop %F
 Icon=com.flowmux.App
+StartupWMClass=com.flowmux.App
 Terminal=false
 Categories=System;TerminalEmulator;Development;
 Keywords=terminal;agent;workspace;codex;claude;

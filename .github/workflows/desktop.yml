@@ -63,7 +63,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
+          sudo apt-get install -y xvfb xauth x11-utils libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
           rustup target add wasm32-wasip1
           bash apps/desktop/office-engine/build.sh
           cargo build --locked -p flowmux-desktop-host -p flowmux-cli
@@ -301,7 +301,7 @@ jobs:
           extra=()
           if [[ "$RUNNER_OS" = Linux ]]; then
             sudo apt-get update
-            sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
+            sudo apt-get install -y xvfb xauth x11-utils libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
           fi
           if [[ "$RUNNER_OS" != Windows ]]; then extra=(-p flowmux-cli -p flowmux-daemon); fi
           cargo build --release --locked -p flowmux-desktop-host "${extra[@]}"
