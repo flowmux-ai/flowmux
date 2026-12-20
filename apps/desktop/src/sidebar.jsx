@@ -51,7 +51,7 @@ export default function Sidebar({ ui }) {
       <header>
         <Tool name="plus" label="New workspace" run={ui.newWorkspace} />
         <Tool
-          name="down"
+          name="dropdown"
           label="Workspace creation options"
           run={(e) => ui.menu(e, ui.creationItems)}
         />

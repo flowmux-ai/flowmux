@@ -12,7 +12,7 @@
   --focus: #f3e9bb;
   --popup: #363536;
   --radius: 6px;
-  --selected: #393e47;
+  --selected: #373b43;
   --hover: #ffffff13;
   font:
     13px/1.45 'Inter Variable',
@@ -142,7 +142,7 @@ header {
   align-items: center;
   justify-content: center;
   font-weight: 600;
-  background: #2c2c2c;
+  background: #242424;
   -webkit-app-region: drag;
   border-bottom: 1px solid #ffffff14;
 }
@@ -151,6 +151,8 @@ main header {
   display: block;
   line-height: 39px;
   font-size: 14px;
+  letter-spacing: 0.012em;
+  font-weight: 700;
   text-align: center;
   overflow: hidden;
   white-space: nowrap;
@@ -166,7 +168,7 @@ aside header {
   background: transparent;
   justify-content: flex-start;
   padding-inline: 6px;
-  border-bottom: 1px solid #39383a;
+  border-bottom-color: transparent;
 }
 aside header strong {
   position: absolute;
@@ -174,10 +176,27 @@ aside header strong {
   transform: translateX(-50%);
   font-size: 16px;
   font-weight: 700;
+  letter-spacing: 0.02em;
   pointer-events: none;
 }
 aside header .tool:nth-child(2) {
+  width: 20px;
+}
+aside header .icon-plus {
   width: 18px;
+  height: 18px;
+  stroke-width: 2.6;
+  stroke-linecap: square;
+}
+aside header .icon-dropdown,
+aside header .icon-bell,
+nav :is(.icon-grid, .icon-usage, .icon-gear) {
+  fill: currentColor;
+  fill-rule: evenodd;
+}
+aside header .icon-bell {
+  width: 14px;
+  height: 14px;
 }
 aside header .tool.bell {
   margin-left: auto;
@@ -331,15 +350,18 @@ aside header .tool.bell {
 }
 nav {
   gap: 2px;
-  border-top: 1px solid #4b494b;
-  padding: 4px;
+  padding: 2px 4px 4px;
+}
+nav .tool {
+  width: 34px;
+  height: 34px;
 }
 .nav-items {
   overflow-x: auto;
   scrollbar-width: none;
 }
 nav svg {
-  width: 15px;
+  width: 16px;
   stroke-width: 2;
 }
 .sidebar-grip {
@@ -398,28 +420,29 @@ nav svg {
   container-type: inline-size;
 }
 .tabbar {
-  height: 35px;
+  height: 39px;
   align-items: center;
-  background: #2f333b;
+  background: #2e323a;
+  border-top: 2px solid transparent;
   border-bottom: 1px solid var(--line);
   color: #c5c7ce;
-  gap: 3px;
-  padding: 0 4px;
+  gap: 4px;
+  padding: 0 2px;
   flex: none;
 }
-.focused .tabbar {
-  box-shadow: inset 0 1px var(--pane-focus);
+.split .focused .tabbar {
+  border-top-color: var(--pane-focus);
 }
-.split .pane.focused {
+.pane:has(> .tabbar > .zoom-badge) {
   position: relative;
 }
-.split .pane.focused::after {
+.pane:has(> .tabbar > .zoom-badge)::after {
   content: '';
   pointer-events: none;
   position: absolute;
   inset: 0;
   z-index: 4;
-  box-shadow: inset 0 0 0 1px var(--pane-focus);
+  box-shadow: inset 0 0 0 2px var(--pane-focus-full, var(--focus));
 }
 .strip {
   scrollbar-width: none;
@@ -436,32 +459,39 @@ nav svg {
   border-top: 2px solid transparent;
 }
 .tab.is-active {
-  box-shadow: inset 1px 0 #ffffff0a, inset -1px 0 #ffffff0a;
   background: var(--selected);
   color: var(--ink);
 }
 .strip:has(.tab:nth-child(2)) .is-active {
-  border-top-color: #e3dbac88;
+  border-top-color: var(--pane-focus);
 }
 .tab button[role='tab'] {
-  letter-spacing: -0.032em;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 650;
   gap: 4px;
-  height: 26px;
-  padding: 0 7px;
+  height: 28px;
+  padding: 0 8px;
   min-width: 0;
 }
 .tab .tool {
-  width: 24px;
-  opacity: 0.76;
+  width: 32px;
+  opacity: 0.66;
 }
 .tab .tool svg {
-  width: 13px;
-  stroke-width: 2.5;
+  width: 14px;
+  stroke-width: 3;
+}
+.controls {
+  margin: 2px 2px 0 0;
 }
 .controls .tool {
   width: 25px;
   height: 26px;
+  color: var(--ink);
+  opacity: 0.76;
+}
+.controls .tool:disabled {
+  opacity: 0.35;
 }
 .controls .tool:hover:enabled,
 .tab .tool:hover {
@@ -487,7 +517,8 @@ aside nav svg,
 /* xterm also adds .terminal to its root. Reserve space for the minimap once. */
 .screen > .terminal {
   position: absolute;
-  inset: 8px var(--map-width, 40px) 1px 6px;
+  /* Keep the first row and the PTY grid stable with the taller GTK tab bar. */
+  inset: 4px var(--map-width, 40px) 1px 6px;
 }
 .xterm {
   height: 100%;
@@ -1024,8 +1055,8 @@ dialog.menu:is([data-surface-menu='tab'], [data-surface-menu='workspace']) {
   background: #79baf527;
 }
 .zoom-badge {
-  color: #f3e9bb;
-  border: 1px solid #f3e9bb70;
+  color: var(--pane-focus-full, var(--focus));
+  border: 1px solid var(--pane-focus);
   border-radius: 4px;
   padding: 0 4px;
   font-size: 12px;
@@ -1474,26 +1505,27 @@ dialog.output[open] {
 /* Match the GTK row for a single path. Keep agent lists compact. */
 @media (min-width: 661px) {
   .workspace:not(:has(.ws-agent, .ws-team)):has(.ws-path:only-of-type) {
-    padding-block: 14px;
+    padding-block: 17px 18px;
     &.active {
       padding-left: 44px;
       background: transparent;
     }
     &.active::before {
       left: 12px;
-      top: 9px;
-      bottom: 9px;
+      top: 6px;
+      bottom: 6px;
       width: 4px;
       border-radius: 5px 0 0 5px;
     }
     &.active::after {
       left: 28px;
-      top: 16px;
-      bottom: 16px;
+      top: 17px;
+      bottom: 17px;
       width: 4px;
     }
     & strong {
       font-size: 16px;
+      font-weight: 700;
     }
     & .ws-path {
       font-size: 13px;
@@ -1526,7 +1558,11 @@ dialog.output[open] {
   :root {
     --side: 180px;
   }
+  .tab .tool {
+    width: 24px;
+  }
   .tab button[role='tab'] {
+    font-size: 13px;
     padding-inline: 4px;
   }
   .workspace.active {

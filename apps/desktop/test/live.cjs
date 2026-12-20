@@ -954,7 +954,7 @@ module.exports = async (win, paths, post, state, connection) => {
       const rect=document.querySelector(sel).getBoundingClientRect()
       return Math.round(i ? rect.height : rect.width)
     })`),
-    [260, 64],
+    [260, 71],
     'GTK sidebar and ungrouped workspace row',
   )
   assert.deepEqual(
@@ -966,6 +966,12 @@ module.exports = async (win, paths, post, state, connection) => {
     [6, 40],
     'Terminal gutters and minimap width must be applied once',
   )
+  assert.equal(
+    await js("getComputedStyle(document.querySelector('.tabbar')).borderTopColor"),
+    'rgba(0, 0, 0, 0)',
+    'A solo pane has no focus stripe',
+  )
+  assert.equal(await js("document.querySelector('.screen .xterm').getBoundingClientRect().top"), 83)
   await capture('startup')
   post({ confirmQuit: true })
   await wait("document.querySelector('dialog h2')?.innerText==='Quit Flowmux?'")
@@ -975,7 +981,15 @@ module.exports = async (win, paths, post, state, connection) => {
   )
   await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
   await count('dialog', 0)
+  const hasCanvas = "!!document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')"
+  const testMacRemount = process.platform === 'darwin' && (await js(hasCanvas))
   await require('./windows.cjs')(win, paths, post, capture, true)
+  if (testMacRemount) {
+    // A quiet remount can use the DOM until the first interactive scroll.
+    await js("document.querySelector('.xterm').dispatchEvent(new WheelEvent('wheel', { bubbles: true }))")
+    await wait(hasCanvas)
+    console.log('Mac terminal accelerated on scroll after a window transfer')
+  }
   // A display notification must not shrink the hidden 1280 × 820 reference scene.
   if (!win.isVisible()) require('electron').screen.emit('display-metrics-changed')
   await require('./design.cjs')({ js, post, click, count, capture, wait, context })

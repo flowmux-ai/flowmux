@@ -91,6 +91,23 @@ module.exports = async (win, paths, post, capture, onlyTab = false) => {
     console.log('Final tab detach and drop back onto empty main window passed')
     return
   }
+  // Route the OS click to the current owner. The hidden test must never
+  // focus a real desktop window, so inspect the actual IPC before show().
+  const { ipcMain } = require('electron')
+  const shown = []
+  const record = (_, m) => {
+    if (m.op === 'showWindow') shown.push(m.workspace)
+  }
+  const owner = await other("window.name.slice('flowmux-workspace-'.length)")
+  assert.ok(owner)
+  ipcMain.on('desktop:command', record)
+  try {
+    post({ notificationClick: id })
+    await until(() => shown.includes(owner))
+    assert.ok(!shown.includes(null))
+  } finally {
+    ipcMain.off('desktop:command', record)
+  }
   // A ConPTY resize can repaint its whole screen over renderer-only
   // fixture bytes. Put the marker in the actual PTY before checking paint.
   if (process.platform === 'win32') {

@@ -269,7 +269,7 @@ app.whenReady().then(async () => {
     titleBarStyle: 'hidden',
     ...(process.platform === 'darwin'
       ? { trafficLightPosition: { x: 10, y: 12 } }
-      : { titleBarOverlay: { color: '#2c2c2c', symbolColor: '#eeeef2', height: 38 } }),
+      : { titleBarOverlay: { color: '#242424', symbolColor: '#eeeef2', height: 38 } }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
@@ -945,8 +945,8 @@ app.whenReady().then(async () => {
         })
         notification.on('click', () => {
           if (!win.isDestroyed()) {
-            resume()
-            post({ focusSurface: m.id })
+            if (sleeping || !tabs.has(m.id)) resume()
+            post({ notificationClick: m.id })
           }
         })
         notification.show()
@@ -971,6 +971,7 @@ app.whenReady().then(async () => {
     } else if (m.op === 'showWindow') {
       if (showWindows && !sleeping) {
         const target = m.workspace ? children.get(m.workspace) : win
+        if (target?.isMinimized()) target.restore()
         target?.show()
         target?.focus()
       }

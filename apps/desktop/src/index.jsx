@@ -100,6 +100,18 @@ function focusDirection(document, w, p, direction) {
     .sort((a, b) => a.score - b.score)[0]
   if (target) activate(target.x.content.active)
 }
+// Resolve ownership at click time. A notification can outlive a tab move.
+// A parked tab belongs to the window containing its original pane.
+function surfaceWindow(views, id) {
+  const hasTab = (pane) => pane.content.surfaces.some((t) => t.id === id)
+  const parked = views[0]?.background.find((w) => leaves(w.root).some(hasTab))
+  return views.find((view) =>
+    view.spaces.some((w) =>
+      leaves(w.root).some((p) => (parked ? p.id === parked.background : hasTab(p))),
+    ),
+  )?.target
+}
+
 // Files to open in the focused pane of the main window once a layout exists.
 const readerQueue = []
 function openReader(views) {
@@ -180,6 +192,12 @@ function Desktop() {
       }
       setNotices((old) => [notice, ...old].slice(0, 50))
     })
+    function revealNotification(id) {
+      if (!sources.has(id)) return
+      activate(id)
+      const target = surfaceWindow(viewsRef.current, id)
+      send({ op: 'showWindow', workspace: target?.key })
+    }
     // CLI notification requests use the GTK reply shapes.
     function inbox({ request, verb, unread_only, notification_id }) {
       const list = noticesRef.current
@@ -222,8 +240,7 @@ function Desktop() {
       const read = (x) =>
         verb === 'notification_mark_read' ? x.nid === target.nid : x.id === target.id
       setNotices((old) => old.map((x) => (read(x) ? { ...x, read: true } : x)))
-      if (verb !== 'notification_mark_read' && sources.has(target.id))
-        send({ op: 'activate', id: target.id })
+      if (verb !== 'notification_mark_read') revealNotification(target.id)
       // Opening reports whether its tab could be shown, read or not.
       state(verb === 'notification_open' ? sources.has(target.id) : !target.read)
     }
@@ -263,6 +280,11 @@ function Desktop() {
       }
       if (event.hosted) return setHosted(event.hosted)
       if (event.teamTasks) return setTeamTasks(event.teamTasks)
+      if (event.notificationClick) {
+        const id = event.notificationClick
+        setNotices((old) => old.map((n) => (n.id === id ? { ...n, read: true } : n)))
+        return revealNotification(id)
+      }
       if (event.focusSurface) {
         send({ op: 'activate', id: event.focusSurface })
         return
@@ -544,6 +566,7 @@ function App({
     const root = document.documentElement
     root.classList.toggle('light', lightTheme(options))
     const opacity = focusOpacity(options)
+    root.style.setProperty('--pane-focus-full', focusColor(options))
     root.style.setProperty(
       '--pane-focus',
       focusColor(options) +
@@ -1151,35 +1174,15 @@ function App({
   const jump = (id) => {
     setZoom(null)
     setReview(null)
-    const dest = views.find((view) =>
-      view.spaces.some((w) =>
-        leaves(w.root).some((p) => p.content.surfaces.some((t) => t.id === id)),
-      ),
-    )
-    const parked = layout.background.find((space) =>
-      leaves(space.root).some((p) => p.content.active === id),
-    )
-    const owner =
-      parked &&
-      views.find((v) =>
-        v.spaces.some((space) => leaves(space.root).some((p) => p.id === parked.background)),
-      )
+    const target = surfaceWindow(views, id)
     activate(id)
-    if (owner?.target.key) send({ op: 'showWindow', workspace: owner.target.key })
-    if (dest && dest.target.key !== key) send({ op: 'showWindow', workspace: dest.target.key })
+    if (target && target.key !== key) send({ op: 'showWindow', workspace: target.key })
   }
   const unread = notices.filter((n) => !n.read)
   const openNotice = (n) => {
     setNotices((old) => old.map((x) => (x.id === n.id ? { ...x, read: true } : x)))
     setPopup(null)
-    if (
-      views.some((v) =>
-        v.spaces.some((w) =>
-          leaves(w.root).some((p) => p.content.surfaces.some((t) => t.id === n.id)),
-        ),
-      )
-    )
-      jump(n.id)
+    if (surfaceWindow(views, n.id)) jump(n.id)
   }
   const notifications = (e) => menu(e, null, 'notifications')
   const search = () => setPopup({ kind: 'output', title: 'Search all terminals', sources: all })

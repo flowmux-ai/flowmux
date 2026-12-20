@@ -120,14 +120,14 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
     ['.ws-target', 38, 48, 211, 20],
     ['.ws-agent', 45, 68, 204, 48],
     ['.ws-agent .path', 63, 84, 186, 16],
-    ['.agents', 0, 531, 259, 252],
-    ['.agents>.row', 0, 531, 259, 33],
-    ['.agent-entry', 6, 564, 247, 40],
-    ['aside nav', 0, 783, 259, 37],
-    ['.tabbar', 260, 40, 1020, 35],
-    ['.controls', 1101, 44, 175, 26],
-    ['.tab.is-active', 264, 42, 109, 32],
-    ['.screen', 260, 75, 1020, 745],
+    ['.agents', 0, 528, 259, 252],
+    ['.agents>.row', 0, 528, 259, 33],
+    ['.agent-entry', 6, 561, 247, 40],
+    ['aside nav', 0, 780, 259, 40],
+    ['.tabbar', 260, 40, 1020, 39],
+    ['.controls', 1101, 48, 175, 26],
+    ['.tab.is-active', 262, 44, 127, 34],
+    ['.screen', 260, 79, 1020, 741],
   ]
   const actual = await js(`${JSON.stringify(expected.map((row) => row[0]))}.map(selector=>{
     const rect=document.querySelector(selector).getBoundingClientRect()
@@ -135,6 +135,11 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   })`)
   assert.deepEqual(actual, expected)
   await wait("getComputedStyle(document.querySelector('.blossom')).maskImage !== 'none'")
+  assert.ok(await js(`(() => {
+    const button = document.querySelector('.tab.is-active')
+    const style = getComputedStyle(button)
+    return style.borderTopWidth === '2px' && style.borderTopColor !== 'rgba(0, 0, 0, 0)'
+  })()`), 'The active tab in a multi-tab pane has a stripe')
   await capture('reference')
   const heights = await js(`(() => {
     const grip = document.querySelector('.agent-divider')
@@ -149,6 +154,8 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   assert.deepEqual(heights, [252, 264, 252])
   await click('Split right')
   await count('.pane', 2)
+  assert.equal(await js(`Array.from(document.querySelectorAll('.pane .tabbar'))
+    .filter(bar => getComputedStyle(bar).borderTopColor !== 'rgba(0, 0, 0, 0)').length`), 1)
   await count('.workspace.active .ws-path', 1)
   assert.deepEqual(
     await js(

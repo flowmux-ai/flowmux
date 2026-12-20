@@ -63,7 +63,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth x11-utils libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
+          sudo apt-get install -y xvfb xauth x11-utils libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config python3-dbus python3-gi libnotify4 dbus-daemon
           rustup target add wasm32-wasip1
           bash apps/desktop/office-engine/build.sh
           cargo build --locked -p flowmux-desktop-host -p flowmux-cli
@@ -151,6 +151,9 @@ jobs:
             reconnect) FLOWMUX_TEST_RECONNECT_SOAK_SECONDS=7200 "${run[@]}" node test/reconnect.cjs; exit ;;
           esac
           "${run[@]}" node test/run-ui.cjs
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            FLOWMUX_DESKTOP_HOST="$GITHUB_WORKSPACE/target/debug/flowmux-desktop-host" /usr/bin/python3 test/notification-bus.py
+          fi
           # Windows runs the cwd case through PowerShell and OSC 9;9.
           FLOWMUX_TEST_CWD=1 "${run[@]}" node test/run-ui.cjs
           if [[ "$RUNNER_OS" = Windows ]]; then
