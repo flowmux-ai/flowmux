@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-const { rowReader } = require('./compact.cjs')
+const { rowReader, searchText } = require('./compact.cjs')
 // Encode only the visual attributes of normal-buffer cells. Never replay OSC,
 // input requests, hyperlinks, cursor movement or arbitrary terminal output.
 function lineText(line, cols, cell) {
@@ -163,7 +163,7 @@ function outputScanner(needle, matchCase) {
 }
 
 function outputRow(row, next, read) {
-  if (!next?.isWrapped) return read(row).translateToString(true)
+  if (!next?.isWrapped) return searchText(row, read)
   // xterm leaves a null cell when a wide glyph cannot fit in the last column.
   const wide = read(next).getCell(0)?.getWidth() === 2
   const current = read(row)

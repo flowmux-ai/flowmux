@@ -65,6 +65,38 @@ function rowReader() {
   }
 }
 
+// Unwrapped single-width rows need only their character bytes for search.
+// Preserve explicit spaces, and trim null padding as xterm does.
+function searchText(row, read) {
+  const words = row?._line?.[packed]
+  if (!words) return row.translateToString(true)
+  if (typeof words === 'string') {
+    let end = words.length
+    while (end && !words.charCodeAt(end - 1)) end--
+    return words.slice(0, end).replaceAll('\0', ' ')
+  }
+  if (!(words[1] & byteFlag)) return read(row).translateToString(true)
+  let text = ''
+  let end = 0
+  for (let i = 1; i < words.length;) {
+    const bound = words[i]
+    i += 3
+    if (bound & repeat) {
+      if (words[i] === singleWidth) break
+      return read(row).translateToString(true)
+    }
+    const limit = (bound & ~byteFlag) / 3
+    const count = limit - text.length
+    for (let j = 0; j < count; j++) {
+      const code = (words[i + (j >>> 2)] >>> (8 * (j & 3))) & 255
+      text += String.fromCharCode(code || 32)
+      if (code) end = text.length
+    }
+    i += Math.ceil(count / 4)
+  }
+  return text.slice(0, end)
+}
+
 const lazy = {
   configurable: true,
   enumerable: true,
@@ -209,4 +241,4 @@ function compactHidden(term) {
     if (idle != null) cancelIdleCallback(idle)
   }
 }
-module.exports = { compactRows, compactHidden, rowReader }
+module.exports = { compactRows, compactHidden, rowReader, searchText }

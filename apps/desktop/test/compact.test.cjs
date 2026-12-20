@@ -2,7 +2,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Terminal } = require('@xterm/xterm')
-const { compactRows, compactHidden, rowReader } = require('../compact.cjs')
+const { compactRows, compactHidden, rowReader, searchText } = require('../compact.cjs')
 const { lineText, outputScanner, outputMatch } = require('../scrollback.cjs')
 
 const write = (term, data) => new Promise((done) => term.write(data, done))
@@ -148,4 +148,29 @@ test('Search and colored snapshots do not unpack the whole hidden history', asyn
   assert.equal(hits, 64)
   assert.equal(compactRows(term, 0, 128), 0)
   assert.deepEqual(content(term), before)
+})
+
+test('single-width search matches xterm across attribute runs, holes and repeated tails', async (t) => {
+  const term = new Terminal({ cols: 96, rows: 3, scrollback: 500 })
+  t.after(() => term.dispose())
+  const text = []
+  for (let i = 1; i <= 64; i++) {
+    const prefix = 'x'.repeat(i)
+    text.push(prefix + '\x1b[3Cÿ ', '\x1b[31m' + prefix + '\x1b[0m\x1b[4Cÿ  ')
+    text.push('\x1b[33m' + prefix + 'é'.repeat(96 - i) + '\x1b[0m')
+    text.push(prefix + '界ü', '')
+  }
+  await write(term, text.join('\r\n') + '\r\nend\r\n\r\n')
+  const b = term.buffer.normal
+  const expected = text.map((_, i) => b.getLine(i).translateToString(true))
+  const cells = content(term)
+  assert.ok(compactRows(term, 0, text.length) > 0)
+  const read = rowReader()
+  const cell = b.getNullCell()
+  for (const [i, value] of expected.entries()) {
+    const row = b.getLine(i)
+    assert.equal(searchText(row, read), value)
+    assert.equal(lineText(read(row), term.cols, cell), cells[i][2])
+  }
+  assert.equal(compactRows(term, 0, text.length), 0)
 })
