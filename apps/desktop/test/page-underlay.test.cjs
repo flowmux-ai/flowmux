@@ -59,6 +59,10 @@ test('An uncovered, blocked, detached or closed page cannot start a stream', () 
   assert.equal(tab.view.webContents.throttled, false)
   underlay.revoke(tab)
   assert.equal(tab.view.webContents.throttled, true)
+  const handles = (securityOrigin) =>
+    underlay.handles(tab.view.webContents, 'display-capture', { securityOrigin })
+  assert.equal(handles('file:///'), true)
+  assert.equal(handles('https://example.org'), false)
   assert.equal(ask(), false)
   start()
   tab.covered = false

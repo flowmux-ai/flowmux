@@ -116,6 +116,36 @@ module.exports = async ({ win, state, connection, js, wait, count, capture }) =>
     assert.match(options.detail, /127\.0\.0\.1/)
     assert.doesNotMatch(options.detail, /do not display/)
     assert.equal(await draft(), 'first edit')
+    // Deliver the shell's tab stream request after the close sheet has gone away.
+    await js(`{
+      const devices = navigator.mediaDevices
+      const get = devices.getUserMedia
+      devices.getUserMedia = async options => {
+        devices.getUserMedia = get
+        await new Promise(resolve => { window.requestLateStream = resolve })
+        try {
+          const stream = await get.call(devices, options)
+          window.streamResult = 'allowed'
+          return stream
+        } catch (error) {
+          window.streamResult = 'denied'
+          throw error
+        }
+      }
+      true
+    }`)
+    await close()
+    await heading('Close tab?')
+    await wait('!!window.requestLateStream')
+    await button('Cancel')
+    await count('dialog', 0)
+    await js('window.requestLateStream()')
+    await wait("window.streamResult || document.querySelector('dialog h2')?.textContent")
+    assert.equal(
+      await js("window.streamResult || document.querySelector('dialog h2').textContent"),
+      'denied',
+    )
+    console.log('Dismissed close sheet rejected late tab capture without a site permission dialog')
     await close()
     await heading('Close tab?')
     await button('Close')

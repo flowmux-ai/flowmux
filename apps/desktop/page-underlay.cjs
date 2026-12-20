@@ -37,6 +37,14 @@ function start(tab, desktop, scale) {
   }
 }
 
+const shellCapture = (kind, details) =>
+  kind === 'display-capture' && details?.securityOrigin === 'file:///'
+
+// Chromium can ask after the dialog closed. Never show that request as a site prompt.
+function handles(page, kind, details) {
+  return pending.has(page) || shellCapture(kind, details)
+}
+
 // Electron routes a tab stream request to the source tab's partition.
 // No screen/window sources are issued. Browsing origins, subframes, audio,
 // camera, microphone and requests outside this handoff remain denied.
@@ -44,9 +52,8 @@ function permission(page, kind, reply, details) {
   const ticket = pending.get(page)
   if (
     !ticket ||
-    kind !== 'display-capture' ||
-    !details?.isMainFrame ||
-    details.securityOrigin !== 'file:///' ||
+    !shellCapture(kind, details) ||
+    !details.isMainFrame ||
     details.mediaTypes?.length !== 1 ||
     details.mediaTypes[0] !== 'video'
   )
@@ -64,4 +71,4 @@ function permission(page, kind, reply, details) {
     ),
   )
 }
-module.exports = { start, revoke, permission, owns: (page) => pending.has(page) }
+module.exports = { start, revoke, permission, handles }

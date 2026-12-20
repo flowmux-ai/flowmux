@@ -308,7 +308,8 @@ module.exports = function browsers(post, settings, send, desktop) {
       if (!partitions.has(partition)) {
         partitions.add(partition)
         ses.setPermissionRequestHandler((page, kind, grant, details) => {
-          if (underlay.owns(page)) return underlay.permission(page, kind, grant, details)
+          if (underlay.handles(page, kind, details))
+            return underlay.permission(page, kind, grant, details)
           const owner = Array.from(tabs.values()).find((t) => t.view.webContents === page)
           // GTK enables HTML fullscreen; the visible tab then fills its window.
           if (kind === 'fullscreen') {
