@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 param([switch]$Mixed, [switch]$Soak, [switch]$DisableGpu, [switch]$BackgroundOutput,
-    [switch]$SingleTab, [switch]$Visible, [ValidateRange(0,1440)][int]$Minutes = 0)
-if ($Minutes -and !$SingleTab) { throw 'Use -Minutes with -SingleTab' }
-if ([int]$Mixed.IsPresent + [int]$Soak.IsPresent + [int]$BackgroundOutput.IsPresent + [int]$SingleTab.IsPresent -gt 1) { throw 'Select one benchmark at a time' }
+    [switch]$SingleTab, [switch]$MultiWindow, [switch]$Visible, [ValidateRange(0,1440)][int]$Minutes = 0)
+$timed = $SingleTab -or $MultiWindow
+if ($Minutes -and !$timed) { throw 'Use -Minutes with -SingleTab or -MultiWindow' }
+if (@($Mixed, $Soak, $BackgroundOutput, $SingleTab, $MultiWindow).Where({ $_.IsPresent }).Count -gt 1) { throw 'Select one benchmark at a time' }
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 node -e "require(process.argv[1])" "$root\node_modules\electron"
@@ -38,8 +39,8 @@ try {
         $env:FLOWMUX_TEST_VISIBLE = '1'
         $window = 'Normal'
     }
-    if ($SingleTab) {
-        $env:FLOWMUX_BENCH_LAYOUT = 'single'
+    if ($timed) {
+        $env:FLOWMUX_BENCH_LAYOUT = if ($MultiWindow) { 'multi' } else { 'single' }
         $env:FLOWMUX_BENCH_MINUTES = $Minutes
         $lastStage = 'settled'
     }
@@ -90,7 +91,7 @@ while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
             $rows = @($all | Where-Object {$_.IDProcess -in $ids})
             $shells = @($rows | Where-Object { $_.IDProcess -in $meta.shells -and ($_.Name -split '#')[0] -eq $shellName })
             if ($shells.Count -ne $meta.tabs) { throw "$tag expected $($meta.tabs) PowerShell PTYs, observed $($shells.Count)" }
-            if ($SingleTab) {
+            if ($timed) {
                 $gpuId = ($rows | Where-Object { $meta.roles.([string]$_.IDProcess) -eq 'GPU' }).IDProcess
                 $filter = "Name LIKE 'pid_${gpuId}_%'"
                 $engines = if ($gpuId) {
@@ -112,7 +113,7 @@ while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
             }
             $rows | Select-Object @{n='stage';e={$tag}},@{n='sample';e={$sample}},@{n='role';e={$meta.roles.([string]$_.IDProcess)}},* | Export-Csv "$folder\raw.csv" -Append
             [math]::Round(($rows | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB, 1)
-            if ($SingleTab -and $sample -lt 3) { Start-Sleep -Seconds 2 } else { Start-Sleep -Milliseconds 300 }
+            if ($timed -and $sample -lt 3) { Start-Sleep -Seconds 2 } else { Start-Sleep -Milliseconds 300 }
         }
         Write-Output "$tag $(@($samples | Sort-Object)[1]) MiB private working set"
         New-Item -ItemType File "$folder\$tag.ok" | Out-Null

@@ -13,6 +13,8 @@ module.exports = async (win, paths, post, state) => {
   }
   const sample = (name) => measure(name, paths.size, 2600, state)
   const split = process.env.FLOWMUX_BENCH_LAYOUT === 'grid'
+  const multi = process.env.FLOWMUX_BENCH_LAYOUT === 'multi'
+  const tabs = multi ? 13 : 12
   const background = process.env.FLOWMUX_BENCH_LAYOUT === 'background'
   async function fill(id) {
     await js('delete document.documentElement.dataset.rows')
@@ -30,7 +32,7 @@ module.exports = async (win, paths, post, state) => {
     }
     await wait(() => js('document.documentElement.dataset.rows==="5000"'))
   }
-  for (let n = 1; n <= 12; n++) {
+  for (let n = 1; n <= tabs; n++) {
     const previous = new Set(paths.keys())
     const action = split && n <= 4 ? (n === 2 ? 'Split right' : 'Split down') : 'Add tab'
     const pane = split && n >= 4 ? (n === 4 ? 2 : 3) : 0
@@ -109,6 +111,44 @@ module.exports = async (win, paths, post, state) => {
   if (background) {
     await searchAll()
     await sample('searched')
+  }
+  if (multi) {
+    const assert = require('node:assert/strict')
+    const { detach } = require('./windows.cjs')
+    const shells = { ...state().pids }
+    const { id, child, other, restore } = await detach(win, paths)
+    const visible = process.env.FLOWMUX_TEST_VISIBLE === '1'
+    if (visible) {
+      await wait(() => win.isVisible() && child().isVisible())
+      const { workArea } = require('electron').screen.getDisplayMatching(win.getBounds())
+      const width = Math.floor(workArea.width / 2)
+      if (width >= 1050) {
+        win.setBounds({ ...workArea, width })
+        child().setBounds({ ...workArea, width, x: workArea.x + width })
+      }
+    }
+    await delay(1200)
+    const start = Date.now()
+    for (let minute = 0; minute <= Number(process.env.FLOWMUX_BENCH_MINUTES); minute++) {
+      await delay(Math.max(0, start + minute * 60000 - Date.now()))
+      assert.equal(await js("document.querySelectorAll('.tab').length"), tabs - 1)
+      assert.equal(await other("document.querySelectorAll('.tab').length"), 1)
+      if (visible) assert.ok(win.isVisible() && child().isVisible())
+      await js("document.querySelectorAll('.tab')[" + (minute % (tabs - 1)) + '].click()')
+      for (const tab of paths.keys()) await fill(tab)
+      const marker = 'WindowMinute-' + minute
+      post({ id, bytes: Buffer.from('\r\n' + marker + '\r\n'), fixture: 'rows' })
+      await wait(() =>
+        other("document.querySelector('.xterm-rows')?.textContent.includes(" + JSON.stringify(marker) + ')'),
+      )
+      assert.deepEqual({ ...state().pids }, shells)
+      await sample('minute' + minute)
+    }
+    await restore()
+    await delay(15000)
+    await sample('settled')
+    await searchAll(tabs)
+    console.log('Retained output found in all 13 terminals after multi-window soak')
   }
   if (process.env.FLOWMUX_BENCH_LAYOUT === 'windows') {
     const { detach } = require('./windows.cjs')
