@@ -506,7 +506,38 @@ module.exports = async ({
       target,
       run: ['sh', '-c', 'printf %s "$FLOWMUX_SURFACE_ID" > ' + target],
     }))
+    const keys = 'a'.repeat(2047) + '🐈한글'.repeat(24000)
+    const bytes = Buffer.byteLength(keys)
+    commands.push(
+      { id: 'noop', label: 'No-op', run: ['true'] },
+      {
+        id: 'slow',
+        label: 'Slow reader',
+        run: [
+          'sh',
+          '-c',
+          `stty raw -echo; touch ready; sleep 1; head -c ${bytes} > received; stty sane`,
+        ],
+      },
+    )
     fs.writeFileSync(path.join(dir, 'cmux.json'), JSON.stringify({ commands }), { flag: 'wx' })
+    const run = (command) => {
+      const request = { op: 'runProjectCommand', id: initial, command }
+      return js('window.flowmux.service(' + JSON.stringify(request) + ')')
+    }
+    for (let i = 0; i < 40; i++) await run('noop')
+    await run('slow')
+    const ready = path.join(dir, 'ready')
+    const received = path.join(dir, 'received')
+    for (let i = 0; i < 100 && !fs.existsSync(ready); i++) await delay(50)
+    assert.ok(fs.existsSync(ready))
+    post({ terminal: { id: initial, keys, request: 'large-paste' } })
+    const size = () => fs.statSync(received, { throwIfNoEntry: false })?.size
+    for (let i = 0; i < 100 && size() !== bytes; i++) await delay(50)
+    assert.equal(size(), bytes)
+    assert.ok(fs.readFileSync(received, 'utf8') === keys)
+    for (const file of [ready, received]) fs.unlinkSync(file)
+    console.log('Large terminal input reached a slow reader intact after 40 project commands')
     await js(
       'Promise.all(' +
         JSON.stringify(targets) +

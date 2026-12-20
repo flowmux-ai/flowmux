@@ -47,12 +47,14 @@ test(
     }
     let state,
       failure,
+      written = 0,
       detached = false
     const host = profile.connect(
       folder,
       (event) => {
         if (event.spaces) state = event
         if (event.error) failure = event.error
+        if (event.written) written++
         if (event.bytes) host.send({ op: 'ack', id: event.id })
       },
       () => {},
@@ -80,8 +82,6 @@ test(
     }
     await until(() => state)
     const original = state.current
-    host.detach()
-    detached = true
     const invoke = async (...args) =>
       (
         await run(cli, ['--socket', env.FLOWMUX_SOCKET_PATH, 'tmux-compat', '--', ...args], {
@@ -117,6 +117,9 @@ test(
       'Enter',
     )
     await until(async () => (await tmux('capture-pane', '-p', '-t', pane)).includes('WRAPPER_OK'))
+    assert.equal(written, 0, 'tmux writes must not release renderer input credits')
+    host.detach()
+    detached = true
     await assert.rejects(tmux('new-session', '-s', 'claude-swarm'), /duplicate session/)
     assert.equal(
       await tmux('list-windows', '-t', 'claude-swarm', '-F', '#{window_name}'),

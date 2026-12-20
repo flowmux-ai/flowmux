@@ -279,7 +279,7 @@ impl Host {
         self.sessions[&id]
             .input
             .try_send(InputChunk {
-                team: false,
+                renderer: false,
                 bytes: keys.into_bytes(),
                 receipt: None,
             })

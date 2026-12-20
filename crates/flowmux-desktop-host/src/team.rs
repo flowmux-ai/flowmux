@@ -411,7 +411,7 @@ impl Host {
                     .try_send(InputChunk {
                         bytes,
                         receipt: None,
-                        team: true,
+                        renderer: false,
                     })
                     .is_err()
             {

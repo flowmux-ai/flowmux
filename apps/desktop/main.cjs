@@ -481,7 +481,8 @@ app.whenReady().then(async () => {
       if (id?.error) throw Error(id.error.message)
       if (!projectFolder(id) || !latest.pids[id]) throw Error('The command terminal did not open')
     }
-    host.send({ op: 'input', id, data: command.line + '\r' })
+    const result = await ctl.sendKeys(id, command.line + '\r')
+    if (result?.error) throw Error(result.error.message)
   }
   // `ssh status` reports what the host saw: a new login clears a failure, and
   // OpenSSH exiting with 255 while no SSH tab of the workspace runs is GTK's failed.

@@ -130,7 +130,8 @@ impl Output {
     }
 }
 struct InputChunk {
-    team: bool,
+    // Only renderer input consumes a slot in the terminal paste queue.
+    renderer: bool,
     bytes: Vec<u8>,
     // CLI writes have no renderer credit to release.
     receipt: Option<tokio::sync::oneshot::Sender<io::Result<()>>>,
@@ -224,7 +225,7 @@ impl Spawned {
                 let failed = result.is_err();
                 if let Some(receipt) = chunk.receipt {
                     let _ = receipt.send(result);
-                } else if !chunk.team
+                } else if chunk.renderer
                     && !failed
                     && written.json(&serde_json::json!({"written":id})).is_err()
                 {
@@ -1563,7 +1564,7 @@ impl Host {
                     ensure!(data.len() <= 8192, "Input chunk too large");
                     term.input
                         .try_send(InputChunk {
-                            team: false,
+                            renderer: true,
                             bytes: data.into_bytes(),
                             receipt: None,
                         })

@@ -13,7 +13,7 @@ impl Session {
     fn interrupt_managed(&self) -> Result<()> {
         self.input
             .try_send(InputChunk {
-                team: false,
+                renderer: false,
                 bytes: vec![3],
                 receipt: None,
             })

@@ -81,7 +81,7 @@ impl Host {
                 session
                     .input
                     .try_send(InputChunk {
-                        team: false,
+                        renderer: false,
                         bytes: keys.as_bytes().to_vec(),
                         receipt: Some(tx),
                     })

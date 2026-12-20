@@ -275,6 +275,7 @@ function make(id) {
       })
     },
     written() {
+      if (!inflight) return
       inflight--
       flush()
     },
