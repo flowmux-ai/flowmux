@@ -87,6 +87,9 @@ module.exports = async (win, paths, post, state, connection) => {
         window.clearInterval = timer => { active.delete(timer); stop(timer) }
         const gl = window.oldContext
         const draw = gl.drawElementsInstanced.bind(gl)
+        const clear = gl.clear.bind(gl)
+        window.clears = 0
+        gl.clear = (...args) => { window.clears++; return clear(...args) }
         window.draws = 0
         gl.drawElementsInstanced = (...args) => { window.draws++; draw(...args) }
         document.querySelector('.xterm-helper-textarea').focus()
@@ -100,16 +103,27 @@ module.exports = async (win, paths, post, state, connection) => {
       await delay(1400)
       hiddenDraws = await js('window.draws')
       const statusLine = '\x1b[H\x1b[32mstatus\x1b[0m'
+      const pixels = async () => {
+        const bounds = await js(`(() => {
+          const {x,y}=document.querySelector('.xterm-screen').getBoundingClientRect()
+          return {x:Math.round(x),y:Math.round(y),width:90,height:32}
+        })()`)
+        return (await wc.capturePage(bounds)).toBitmap()
+      }
       print(statusLine)
       await delay(300)
-      await js('window.draws = 0')
+      const green = await pixels()
+      await js('window.draws = window.clears = 0')
       for (let i = 0; i < 5; i++) {
         print(statusLine)
         await delay(80)
       }
-      assert.equal(await js('window.draws'), 0, 'Identical TUI frames should reuse the canvas')
+      assert.equal(await js('window.draws + window.clears'), 0, 'Identical TUI frames should reuse the canvas')
+      assert.ok(green.equals(await pixels()), 'A skipped frame must preserve the terminal pixels')
       print('\x1b[H\x1b[31mstatus\x1b[0m')
-      await wait('window.draws > 0')
+      await wait('window.draws > 0 && window.clears > 0')
+      await delay(200)
+      assert.ok(!green.equals(await pixels()), 'An ANSI color change must repaint the same glyphs')
       print('\x1b[?25h')
       await delay(500)
       await js('window.draws = 0')

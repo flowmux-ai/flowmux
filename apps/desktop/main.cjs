@@ -48,7 +48,6 @@ const { project, imageData, git } = require('./project.cjs')
 const { pruneFileJobs } = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
 const { savedBrowserUrl, read, save } = require('./profile.cjs')
-const { planLimits, coreLimits } = require('./plan-limits.cjs')
 const { maxPromptLength } = require('./steer.cjs')
 const contextMenu = require('./context-menu.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
@@ -414,6 +413,7 @@ app.whenReady().then(async () => {
   // Claude limits, even for a background workspace with the usage bar hidden.
   let limits, teamTimer
   function usage(refresh, coreOnly = false) {
+    const { planLimits, coreLimits } = require('./plan-limits.cjs')
     const fixture = test && process.env.FLOWMUX_TEST_PLAN_LIMITS
     if (test && !fixture) return null
     if (!limits || refresh || Date.now() - limits.started > 60000) {
@@ -535,18 +535,16 @@ app.whenReady().then(async () => {
     return tunnels.request(w.id, q)
   }
   let editors
-  const catalogs = require('./chat-catalog.cjs').catalogCache((provider, cwd) =>
-    require('./chat-catalog.cjs').chatCatalog(
-      provider,
-      cwd,
-      test ? require('./test/chat-fixture.cjs') : undefined,
-    ),
-  )
-  const chat = require('./chat.cjs').chat(
-    post,
-    test ? require('./test/chat-fixture.cjs') : undefined,
-    () => settings.options,
-  )
+  // A terminal-only session needs neither provider adapters nor the model cache.
+  let catalogs, chat
+  function chatCatalogs() {
+    if (!catalogs) {
+      const { catalogCache, chatCatalog } = require('./chat-catalog.cjs')
+      const fixture = test ? require('./test/chat-fixture.cjs') : undefined
+      catalogs = catalogCache((provider, cwd) => chatCatalog(provider, cwd, fixture))
+    }
+    return catalogs
+  }
   const attachments = require('./attachments.cjs').attachments(app.getPath('userData'))
   const preparing = new Map()
   const branching = new Set()
@@ -597,7 +595,7 @@ app.whenReady().then(async () => {
     pages?.prune(new Set())
     tunnels.close()
     preparing.clear()
-    chat.prune(new Set())
+    chat?.prune(new Set())
   })
   function collect(p, workspaceRoot) {
     if (p.kind === 'leaf') {
@@ -705,7 +703,7 @@ app.whenReady().then(async () => {
       editors?.prune()
       pages?.prune(tabs)
       for (const id of preparing.keys()) if (!tabs.has(id)) preparing.delete(id)
-      chat.prune(tabs)
+      chat?.prune(tabs)
       attachments.prune(tabs)
       for (const id of urls.keys()) if (!tabs.has(id)) urls.delete(id)
       for (const t of tabs.values()) {
@@ -1039,13 +1037,14 @@ app.whenReady().then(async () => {
       if (typeof q.provider !== 'string' || typeof q.cwd !== 'string' || !path.isAbsolute(q.cwd))
         throw Error('Invalid chat settings request')
       // A cached catalog shows at once while the agent is asked again.
-      return q.cached ? catalogs.peek(q.provider, q.cwd) : catalogs.probe(q.provider, q.cwd)
+      const cache = chatCatalogs()
+      return q.cached ? cache.peek(q.provider, q.cwd) : cache.probe(q.provider, q.cwd)
     }
     if (q.op === 'warmChatCatalogs') {
       if (test || !Array.isArray(q.providers) || typeof q.cwd !== 'string') return
       const dir = await require('./chat-directory.cjs').chatDirectory(q.cwd, null)
       if (dir)
-        catalogs.warm(
+        chatCatalogs().warm(
           dir,
           q.providers.filter((p) => typeof p === 'string'),
           q.since,
@@ -1110,7 +1109,7 @@ app.whenReady().then(async () => {
         next.chat_auto_allow !== before.chat_auto_allow ||
         next.chat_auto_allow_agents !== before.chat_auto_allow_agents
       )
-        chat.refreshPermissions()
+        chat?.refreshPermissions()
       return next
     }
     const tab = tabs.get(q.id)
@@ -1137,6 +1136,11 @@ app.whenReady().then(async () => {
       return browser().call(q.window ? children.get(q.window) : win, q)
     }
     if (tab.kind.type === 'chat') {
+      chat ??= require('./chat.cjs').chat(
+        post,
+        test ? require('./test/chat-fixture.cjs') : undefined,
+        () => settings.options,
+      )
       if (preparing.has(q.id)) {
         if (q.op === 'stopChat') {
           preparing.delete(q.id)
@@ -1371,12 +1375,12 @@ app.whenReady().then(async () => {
       // JSON + approval files for cline-sr, which does not implement ACP.
       const clineAcp =
         tab.kind.agent === 'cline' &&
-        (catalogs.peek('cline', tab.kind.cwd) || (await catalogs.probe('cline', tab.kind.cwd)))
+        (chatCatalogs().peek('cline', tab.kind.cwd) || (await chatCatalogs().probe('cline', tab.kind.cwd)))
           .clineAcp === true
       let orchestrator
       if (tab.kind.agent === 'agy' && q.orchestrator) {
         const catalog =
-          catalogs.peek('agy', tab.kind.cwd) || (await catalogs.probe('agy', tab.kind.cwd))
+          chatCatalogs().peek('agy', tab.kind.cwd) || (await chatCatalogs().probe('agy', tab.kind.cwd))
         orchestrator = require('./chat-catalog.cjs').checkedRoles(catalog, q.model, q.orchestrator)
       }
       if (preparing.get(q.id) !== q) return
@@ -1424,8 +1428,8 @@ app.whenReady().then(async () => {
       }
       return
     }
-    if (q.op === 'stopChat') return chat.stop(q.id)
-    if (q.op === 'endChat') return chat.detach(q.id)
+    if (q.op === 'stopChat') return chat?.stop(q.id)
+    if (q.op === 'endChat') return chat?.detach(q.id)
     // GTK's continue_in_terminal: one process at a time writes the session, so
     // the terminal tab opens once the chat's own process has ended.
     if (q.op === 'continueInTerminal' && tab.kind.type === 'chat') {

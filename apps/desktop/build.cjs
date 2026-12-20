@@ -141,7 +141,40 @@ const desktop = esbuild.build({
           for (const marker of [frame, begin, end, reset, resize, init]) {
             if (patched.split(marker).length !== 2) throw Error('Review xterm WebGL frame invalidation')
           }
+          // xterm rasterizes its atlas at the terminal's device pixel size. Use the
+          // native level directly instead of rebuilding a pyramid for each new glyph.
+          const mipmap = 't.generateMipmap(t.TEXTURE_2D)'
+          if (patched.split(mipmap).length !== 2) throw Error('Review xterm atlas filtering')
+          // A 256px page quarters the upload for a newly seen glyph at
+          // typical terminal sizes. Keep the larger page for zoom and HiDPI.
+          const atlasSize = 'this._textureSize=512'
+          if (patched.split(atlasSize).length !== 2) throw Error('Review xterm atlas dimensions')
+          // RectangleRenderer reserves enough capacity for a busy screen. Upload
+          // only the active eight-float rectangles. The first background quad
+          // covers the entire viewport and can use the GPU's native clear.
+          const rect = '_renderVertices(t){let n=this._gl;'
+          const sendRects =
+            'n.bufferData(n.ARRAY_BUFFER,t.attributes,n.DYNAMIC_DRAW),' +
+            'n.drawElementsInstanced(this._gl.TRIANGLE_STRIP,4,n.UNSIGNED_BYTE,0,t.count)'
+          for (const marker of [rect, sendRects]) {
+            if (patched.split(marker).length !== 2) throw Error('Review xterm rectangle layout')
+          }
           const renderer = patched
+            .replace(rect, rect + `
+              const a=t.attributes
+              let first=0
+              if(t===this._vertices && t.count && a[0]===0 && a[1]===0 &&
+                  a[2]===1 && a[3]===1 && a[7]===1) {
+                n.clearColor(a[4],a[5],a[6],1)
+                n.clear(n.COLOR_BUFFER_BIT)
+                first=1
+              }
+              if (t.count<=first) return
+            `)
+            .replace(sendRects, sendRects.replace('t.attributes', 'a.subarray(first*8,t.count*8)')
+              .replace('t.count)', 't.count-first)'))
+            .replace(atlasSize, 'this._textureSize=this._config.deviceCellHeight<=28&&this._config.deviceCellWidth<=16?256:512')
+            .replace(mipmap, 't.texParameteri(t.TEXTURE_2D,t.TEXTURE_MIN_FILTER,t.LINEAR)')
             .replace(init, init + 'this._frameReady=false;')
             .replace(resize, resize + 'this._frameReady=false;')
             .replace(reset, '_clearModel(t){this._frameReady=false;this._model.clear()')
