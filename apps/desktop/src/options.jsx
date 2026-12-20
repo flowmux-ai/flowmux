@@ -270,6 +270,45 @@ function Entry({ name, value, field, ...props }) {
     />
   )
 }
+function WindowsShell({ value, field }) {
+  const cmd = window.flowmux.commandPrompt
+  const [editing, edit] = useState(false)
+  const preset = !value
+    ? 'powershell'
+    : String(value).toLowerCase() === cmd.toLowerCase() ? 'cmd' : 'custom'
+  const custom = editing || preset === 'custom'
+  return (
+    <>
+      <label>
+        Default shell
+        <select
+          name="shell_preset"
+          value={custom ? 'custom' : preset}
+          onChange={(e) => {
+            const next = e.target.value
+            edit(next === 'custom')
+            if (next !== 'custom') field('default_shell', next === 'cmd' ? cmd : null)
+          }}
+        >
+          <option value="powershell">PowerShell (default)</option>
+          <option value="cmd">Command Prompt (cmd.exe)</option>
+          <option value="custom">Custom executable…</option>
+        </select>
+      </label>
+      {custom && (
+        <label>
+          Shell path
+          <Entry
+            name="default_shell"
+            placeholder="C:\path\to\shell.exe"
+            value={value || ''}
+            field={field}
+          />
+        </label>
+      )}
+    </>
+  )
+}
 function SystemSettings({ section, release }) {
   const [skills, setSkills] = useState([]),
     [team, setTeam] = useState({}),
@@ -895,15 +934,14 @@ export function Options({ options: draft, close, release }) {
             {flag('Terminal minimap', 'terminal_minimap_enabled')}
             {number('Terminal minimap width (px)', 'terminal_minimap_width', 40, 12, 96)}
             {number('Terminal minimap opacity (%)', 'terminal_minimap_opacity', 50, 0, 100)}
-            <label>
-              Default shell
-              <Entry
-                name="default_shell"
-                placeholder={window.flowmux.platform === 'win32' ? 'PowerShell' : 'Login shell'}
-                value={draft.default_shell || ''}
-                field={field}
-              />
-            </label>
+            {window.flowmux.platform === 'win32' ? (
+              <WindowsShell key={draft.default_shell} value={draft.default_shell} field={field} />
+            ) : (
+              <label>
+                Default shell
+                <Entry name="default_shell" placeholder="Login shell" value={draft.default_shell || ''} field={field} />
+              </label>
+            )}
             <h4>Notifications and activity</h4>
             {flag('System notifications', 'system_notifications_enabled')}
             {flag('Agents bar mode', 'agent_bar_mode', false)}

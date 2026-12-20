@@ -125,6 +125,18 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         "Shell executable not found: {}",
         shell.display()
     );
+    // A cmd default applies to interactive terminals. Agent launches below
+    // use PowerShell syntax and must never pass those arguments through cmd.
+    let cmd = !ctx.direct
+        && shell
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("cmd.exe"));
+    let shell = if cmd && ctx.program.is_some() {
+        system.join(r"WindowsPowerShell\v1.0\powershell.exe")
+    } else {
+        shell
+    };
+    let command_prompt = cmd && ctx.program.is_none();
     let exe = wide(&shell);
     let api = conpty::for_shell(&shell)?;
     let mut command = format!("\"{}\"", shell.display());
@@ -191,10 +203,18 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
                     .storage
                     .as_ref()
                     .is_some_and(|s| s.clears(&name) || s.environment.contains_key(&name))
+                || (command_prompt && name == "PROMPT")
                 || (dumb && name == "NO_COLOR")
                 || overrides.iter().any(|(key, _)| *key == name))
         })
         .collect();
+    if command_prompt {
+        // Report directory changes via the same OSC 9;9 as PowerShell.
+        // Use cmd's prompt expansion so paths are never parsed as commands.
+        let mut prompt = std::ffi::OsString::from(r"$E]9;9;$P$E\");
+        prompt.push(std::env::var_os("PROMPT").unwrap_or_else(|| "$P$G".into()));
+        env.push(("PROMPT".into(), prompt));
+    }
     env.extend(overrides.into_iter().map(|(k, v)| (k.into(), v.into())));
     if let Some(storage) = &ctx.storage {
         env.extend(

@@ -2,6 +2,9 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 contextBridge.exposeInMainWorld('flowmux', {
   platform: process.platform,
+  commandPrompt: process.platform === 'win32'
+    ? (process.env.SystemRoot || 'C:\\Windows') + '\\System32\\cmd.exe'
+    : undefined,
   pathForFile(file) {
     return webUtils.getPathForFile(file)
   },

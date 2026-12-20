@@ -255,15 +255,16 @@ module.exports = async ({
   assert.equal(preferences().focus_border_opacity, 64)
   await js(automatic + '.click()')
   await wait("document.querySelector('.opacity-picker input').disabled")
+  if (windows) {
+    assert.equal(await js("document.querySelector('select[name=shell_preset]').value"), 'powershell')
+    await pick('shell_preset', 'custom')
+    await count('input[name=default_shell]', 1)
+  }
   await option('default_shell', 'unknown.exe')
   await wait("document.querySelector('[role=alert]')?.innerText.includes('absolute path')")
   assert.equal(preferences().default_shell, undefined)
-  await option(
-    'default_shell',
-    process.platform === 'win32'
-      ? path.join(process.env.SystemRoot, 'System32', 'cmd.exe')
-      : '/bin/sh',
-  )
+  if (windows) await pick('shell_preset', 'cmd')
+  else await option('default_shell', '/bin/sh')
   await option('terminal_wheel_scroll_multiplier', 1.5)
   await button('Theme')
   await count('.color-preview span', 16)
@@ -323,10 +324,31 @@ module.exports = async ({
   assert(Math.abs(win.webContents.getZoomFactor() - 1.08) < 0.001)
   await wait("document.documentElement.style.getPropertyValue('--pane-focus')==='#175cd3ff'")
   await wait("document.documentElement.style.getPropertyValue('--term-bg')==='#fbfbfa'")
+  if (windows && !process.env.FLOWMUX_MIXED_BENCH) {
+    const original = state().pids[initial]
+    await click('Add tab')
+    await count('.tab', 2)
+    const cmd = await id()
+    const folder = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'cmd folder')
+    fs.mkdirSync(folder)
+    await delay(500)
+    await command({ op: 'input', id: cmd, data: 'if /i "%COMSPEC:~-7%"=="cmd.exe" cd /d "' + folder + '"\r' })
+    for (let i = 0; i < 120 && paths.get(cmd) !== folder; i++) await delay(60)
+    assert.equal(paths.get(cmd), folder)
+    await command({ op: 'input', id: cmd, data: 'exit\r' })
+    await count('.tab', 1)
+    assert.equal(state().pids[initial], original)
+    console.log('New cmd tab reported its directory and preserved the running PowerShell')
+  }
   await click('Options')
   await wait("document.querySelector('.opacity-picker input').value==='100'")
   await capture('options-light')
-  await option('default_shell', '')
+  if (windows) {
+    assert.equal(await js("document.querySelector('select[name=shell_preset]').value"), 'cmd')
+    await pick('shell_preset', 'powershell')
+    await wait("document.querySelector('select[name=shell_preset]').value==='powershell'")
+    assert.ok(!preferences().default_shell)
+  } else await option('default_shell', '')
   await pick('zoom_percent', 100)
   await button('Skills')
   await count('.skill', 2)
