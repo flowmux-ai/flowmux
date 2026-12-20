@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const fs = require('node:fs')
 const path = require('node:path')
-const os = require('node:os')
 const crypto = require('node:crypto')
 function read(file, fallback = {}, preserve = false) {
   try {
@@ -147,18 +146,6 @@ function profile(dir, test, screen) {
   let flowViews
   const optionsFile = file('options'),
     layoutFile = file('layout')
-  const original = path.join(
-    process.env.XDG_CONFIG_HOME ||
-      (process.platform === 'win32'
-        ? process.env.APPDATA
-        : process.platform === 'darwin'
-          ? path.join(os.homedir(), 'Library/Application Support')
-          : path.join(os.homedir(), '.config')),
-    'flowmux',
-    'options.json',
-  )
-  if (!test && !fs.existsSync(optionsFile) && fs.existsSync(original))
-    save(optionsFile, read(original))
   function readOptions() {
     const value = load('options')
     // Earlier versions copied GTK preferences verbatim before desktop chat

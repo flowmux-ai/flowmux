@@ -514,6 +514,10 @@ for (const pass of ['first', 'reopen']) {
     showErrorBox: (title, message) => assert.fail(title + ': ' + message),
   })
   const env = { ...process.env }
+  process.env.XDG_CONFIG_HOME = path.join(state, 'config')
+  const config = path.join(process.env.XDG_CONFIG_HOME, 'flowmux')
+  fs.mkdirSync(config, { recursive: true })
+  fs.writeFileSync(path.join(config, 'options.json'), '{"font_size":15,"chat_auto_allow":true}')
   process.env.XDG_STATE_HOME = state
   process.env.XDG_DATA_HOME = path.join(state, 'data')
   const agents = path.join(process.env.XDG_DATA_HOME, 'flowmux', 'agent-sessions')
@@ -524,6 +528,8 @@ for (const pass of ['first', 'reopen']) {
       assert.equal(await importer.firstLaunch(app, answer(0)), undefined)
       assert.ok(!fs.existsSync(path.join(fresh, 'layout.json')))
       assert.equal(await importer.firstLaunch(app, answer(1)), undefined, 'asked only once')
+      assert.ok(!fs.existsSync(path.join(fresh, 'options.json')))
+      assert.ok(!fs.existsSync(path.join(fresh, 'gtk-backup')))
       // The default state and session index can live under different XDG roots.
       const pick = (file) => importer.pickProfile(app, {
         showOpenDialog: async () => ({ filePaths: [file] }),
@@ -579,6 +585,9 @@ for (const pass of ['first', 'reopen']) {
       fs.rmSync(marker)
       assert.equal((await importer.firstLaunch(app, answer(1))).sessions, 2)
       assert.ok(read(sessions)[shellSession])
+      assert.deepEqual(read(path.join(fresh, 'options.json')), { font_size: 15 })
+      assert.deepEqual(fs.readFileSync(path.join(fresh, 'gtk-backup/state.json')),
+        fs.readFileSync(path.join(source, 'state.json')))
       assert.ok(fs.existsSync(path.join(fresh, 'layout.json')))
       assert.ok(!fs.readdirSync(fresh).some((name) => name.startsWith('.flowmux-import-')))
       assert.equal(prompts.length, 4)

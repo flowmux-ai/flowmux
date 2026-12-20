@@ -326,7 +326,10 @@ app.whenReady().then(async () => {
       win.focus()
     }
   }
-  app.on('second-instance', resume)
+  app.on('second-instance', (_event, argv) => {
+    resume()
+    if (argv.includes('--first-screen')) post({ welcome: true })
+  })
   app.on('activate', resume)
   app.on('before-quit', () => {
     if (sleeping) resume()

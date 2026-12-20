@@ -16,6 +16,7 @@ function question(file, target, report) {
       'Destination: ' + target,
       'Workspaces: ' + report.workspaces + ' · Sessions: ' + report.sessions,
       'Images: ' + report.images + ' · Recovered documents: ' + report.recoveries,
+      'A private copy of the original layout and scrollback is kept in gtk-backup/state.json. Keep the GTK chat database and attachments separately.',
       'Only import trusted snapshots. Running processes, active approvals and browser logins will not transfer.',
       ...report.warnings,
     ].join('\n'),
@@ -108,7 +109,9 @@ async function firstLaunch(app, dialog) {
       message: 'Import your workspaces from the Flowmux GTK app?',
       detail: [
         source.file,
-        'Quit the GTK app first. Its files stay unchanged.',
+        'Quit GTK first. Import copies your settings and workspaces. Not now starts without either.',
+        'Keep a backup of the GTK profile. The original state.json is also saved under gtk-backup in this profile.',
+        'Live history keeps up to 256 KiB per terminal and 8 MiB overall.',
         'Running processes, active approvals and browser logins will not transfer.',
         'You can import later in Options → General → GTK migration.',
       ].join('\n'),
@@ -127,6 +130,18 @@ async function firstLaunch(app, dialog) {
         buttons: ['Cancel', 'Import'],
       })
       if (review.response !== 1) return
+    }
+    // Only the default first-launch import may inherit local preferences.
+    // Do not read executable settings from a manually selected snapshot.
+    const config = process.env.XDG_CONFIG_HOME || (process.platform === 'darwin'
+      ? app.getPath('appData') : path.join(require('node:os').homedir(), '.config'))
+    const original = path.join(config, 'flowmux', 'options.json')
+    if (!fs.existsSync(path.join(dir, 'options.json')) && fs.existsSync(original)) {
+      const { read, save } = require('../profile.cjs')
+      const options = read(original)
+      delete options.chat_auto_allow
+      delete options.desktop_chat_auto_allow_opt_in
+      save(path.join(ready, 'options.json'), options)
     }
     // Publish the layout last and never pair it with another profile's history.
     const names = fs

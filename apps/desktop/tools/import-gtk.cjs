@@ -265,7 +265,20 @@ function migrate(stateFile, destination, agentDir, checkOnly = false, confirm) {
   }
 }
 function buildProfile(stateFile, destination, agentDir) {
-  const state = json(stateFile)
+  // Parse a private snapshot. This also preserves the full original GTK
+  // scrollback before conversion and the bounded live history discard rows.
+  const stat = fs.lstatSync(stateFile)
+  if (!stat.isFile()) throw Error('Expected a regular GTK state file')
+  if (stat.size > 64 * 1024 * 1024) throw Error('GTK snapshot too large')
+  const backup = path.join(destination, 'gtk-backup')
+  fs.mkdirSync(backup, { mode: 0o700 })
+  const snapshot = path.join(backup, 'state.json')
+  fs.copyFileSync(stateFile, snapshot, fs.constants.COPYFILE_EXCL)
+  fs.chmodSync(snapshot, 0o600)
+  const after = fs.lstatSync(stateFile)
+  if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ino !== stat.ino)
+    throw Error('GTK state changed. Quit GTK and try again.')
+  const state = json(snapshot)
   if (state.schema_version !== 5 || !state.workspaces?.length)
     throw Error('Expected a saved GTK v5 workspace')
   const spaces = [],

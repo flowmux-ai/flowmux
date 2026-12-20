@@ -149,6 +149,7 @@ async function smoke() {
     true,
   )
   assert.equal(path.dirname(profile), path.join(initial, 'gtk-profiles'))
+  assert.equal(fs.readFileSync(path.join(profile, 'gtk-backup/state.json'), 'utf8'), data)
   env.FLOWMUX_DESKTOP_PROFILE = profile
   const back = path.join(cwd, 'back')
   await exec(exe, ['--export-gtk', profile, back], { cwd, env, windowsHide: true, timeout: 30000 })
@@ -203,6 +204,16 @@ async function smoke() {
       async () => (await run('tree').catch(() => null))?.tree?.workspaces[0]?.panes[0]?.id,
     )
     assert.equal(pane, paneRoot.id)
+    const endpoint = env.FLOWMUX_SOCKET_PATH
+    const selected = await run('--socket', endpoint, 'tree')
+    assert.equal(selected.tree.workspaces[0].panes[0].id, pane)
+    if (win) {
+      await assert.rejects(run('--socket', endpoint + '-other', 'tree'), /Cannot forward/)
+      const isolated = { ...env }
+      delete isolated.FLOWMUX_SOCKET_PATH
+      const direct = await exec(cli, ['--socket', endpoint, '--json', 'tree'], { cwd, env: isolated, timeout: 5000 })
+      assert.equal(JSON.parse(direct.stdout).tree.workspaces[0].panes[0].id, pane)
+    }
     assert.equal(fs.readFileSync(snapshot, 'utf8'), data)
     assert.ok(!fs.existsSync(path.join(initial, 'desktop-host.json')))
     console.log('Packaged desktop opened the imported GTK pane in a separate profile')

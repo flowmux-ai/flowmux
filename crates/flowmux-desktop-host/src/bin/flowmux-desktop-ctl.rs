@@ -35,8 +35,16 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(name = "flowmux", version, about = "Control the local Flowmux desktop")]
+#[command(
+    name = "flowmux",
+    version,
+    about = "Control the local Flowmux desktop",
+    after_help = "Run flowmux without arguments to open the app, or flowmux --first-screen for the welcome tour."
+)]
 struct Cli {
+    /// Override FLOWMUX_SOCKET_PATH for this command (local desktop pipe on Windows).
+    #[arg(long)]
+    socket: Option<String>,
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -864,8 +872,43 @@ fn connect(endpoint: &str) -> Result<std::fs::File> {
 fn connect(endpoint: &str) -> Result<std::os::unix::net::UnixStream> {
     Ok(std::os::unix::net::UnixStream::connect(endpoint)?)
 }
+#[cfg(windows)]
+fn start_desktop() -> Result<bool> {
+    let mut args = std::env::args_os().skip(1);
+    let arg = args.next();
+    if args.next().is_some() || arg.as_deref().is_some_and(|s| s != "--first-screen") {
+        return Ok(false);
+    }
+    let cli = std::env::current_exe()?;
+    if !cli.ends_with("resources/app/bin/cli/flowmux.exe") {
+        return Ok(false);
+    }
+    let mut app = std::process::Command::new(cli.ancestors().nth(5).unwrap().join("Flowmux.exe"));
+    app.args(arg)
+        .spawn()
+        .context("Start the installed Flowmux desktop")?;
+    Ok(true)
+}
+
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    if start_desktop()? {
+        return Ok(());
+    }
     let args = Cli::parse();
+    // Resolve the override once before starting any readers or dispatching
+    // identify, hooks or batch operations. All use the same authenticated IPC.
+    if let Some(endpoint) = args.socket {
+        if std::env::var_os("FLOWMUX_CLI_TOKEN").is_some() {
+            if let Ok(inherited) = std::env::var("FLOWMUX_SOCKET_PATH") {
+                ensure!(
+                    endpoint == inherited,
+                    "Cannot forward a terminal token to another desktop"
+                );
+            }
+        }
+        std::env::set_var("FLOWMUX_SOCKET_PATH", endpoint);
+    }
     match &args.command {
         Action::NotifyStream { pane } => return cli_local::notify_stream(pane.as_deref()),
         Action::ListBrowsers => {

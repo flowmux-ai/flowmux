@@ -91,6 +91,7 @@ fs.writeFileSync(
 )
 const started = Date.now()
 const result = migrate(state, profile)
+assert.deepEqual(fs.readFileSync(path.join(profile, 'gtk-backup/state.json')), fs.readFileSync(state))
 console.log('Imported', fs.statSync(state).size, 'bytes in', Date.now() - started, 'ms', result)
 assert.equal(result.workspaces, spaces)
 assert.equal(result.sessions, spaces * chats)
