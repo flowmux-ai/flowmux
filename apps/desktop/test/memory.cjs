@@ -186,6 +186,23 @@ module.exports = async (win, paths, post, state, connection) => {
   if (process.env.FLOWMUX_BENCH_LAYOUT === 'windows') {
     const { detach } = require('./windows.cjs')
     const long = process.env.FLOWMUX_BENCH_ENDURANCE === '1'
+    // Count distinct real xterm canvases in the main window without
+    // retaining any of them. A move can expose another previously idle tab.
+    const probe = await js(`(()=>{
+      const seen = new WeakSet()
+      let allocations = 0
+      const inspect = () => {
+        for (const canvas of document.querySelectorAll('.xterm-screen > canvas:not(.xterm-link-layer)')) {
+          if (!seen.has(canvas)) {
+            seen.add(canvas)
+            allocations++
+          }
+        }
+        return allocations
+      }
+      window.countTerminalCanvases = inspect
+      return inspect()
+    })()`)
     const rounds = long ? 100 : process.env.FLOWMUX_BENCH_SOAK === '1' ? 30 : 10
     const started = Date.now()
     const pids = Object.values(state().pids).sort()
@@ -203,8 +220,11 @@ module.exports = async (win, paths, post, state, connection) => {
         ),
       )
       if (i === 1 || i === 10) await sample('detached' + i)
+      await js('window.countTerminalCanvases()')
       await restore()
       if (i === 1 || i % 10 === 0) await sample('restored' + i)
+      const canvases = await js('window.countTerminalCanvases()')
+      if (i % 10 === 0) console.log('Terminal canvases', { moves: i, initial: probe, added: canvases - probe })
       if (long && i % 10 === 0) {
         // Ten bursts over at least 30 minutes. Separate idle retention
         // from window creation and verify that no PTY was replaced.
@@ -213,11 +233,27 @@ module.exports = async (win, paths, post, state, connection) => {
         require('node:assert/strict').deepEqual(Object.values(state().pids).sort(), pids)
       }
     }
+    await js('delete window.countTerminalCanvases')
     if (rounds > 10) {
       // Leave V8 and Chromium idle without forcing a collection. Measure
       // separately from the transients just after the last window closes.
       await delay(15000)
       await sample('settled')
+      // Inspect only after the last natural RSS sample. Never force GC
+      // during the timed workload or ship a debugger in the actual app.
+      if (long) {
+        const debug = win.webContents.debugger
+        debug.attach('1.3')
+        try {
+          await debug.sendCommand('HeapProfiler.collectGarbage')
+          const counts = await debug.sendCommand('Memory.getDOMCounters')
+          const heap = await debug.sendCommand('Runtime.getHeapUsage')
+          console.log('After collection', JSON.stringify({ ...counts, ...heap }))
+          require('node:assert/strict').ok(counts.documents <= 3, 'Detached windows retained')
+        } finally {
+          debug.detach()
+        }
+      }
       await searchAll()
       await js("document.querySelector('.output-list button').click()")
       await wait(() => js("!document.querySelector('dialog.output')"))
