@@ -6,12 +6,10 @@ Apple Silicon build, tested on macOS 15.
 
 ## Install or update
 
-Drag **Flowmux.app → Applications** from the disk image. The app is
-self-contained; no Homebrew libraries are needed. An earlier Flowmux.app
-replaced by this one keeps its Dock position and privacy permissions.
+Quit Flowmux and drag **Flowmux.app** from the disk image into **Applications**.
+The app includes its runtime. macOS may request permissions again after replacement.
 
-An installed app checks for updates in **Options → Update**. Running windows
-keep their current version and the next launch uses the new release.
+Check **Options → Update** and follow the [update and recovery guide](../../docs/setup.md#update-or-roll-back-electron).
 [Build from source](../../docs/setup.md#build-from-source) with `./install.sh`
 to install into `~/Applications` with CLI links in `~/.local/bin`.
 
@@ -43,5 +41,5 @@ To remove Flowmux, quit it and move the app to Trash; remove the
 `~/.local/bin/flowmux-daemon` links if installed. Your profile stays in
 `~/Library/Application Support/flowmux-desktop`.
 
-The build is ad-hoc signed and not notarized, so Gatekeeper may block the first
-launch. Intel Macs and older macOS releases are not validated.
+Builds without Developer ID credentials use ad hoc signing. Gatekeeper may
+block them. Check the release notes for signing and notarization status. Intel Macs and older macOS releases are not validated.

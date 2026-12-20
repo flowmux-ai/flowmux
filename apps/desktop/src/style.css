@@ -172,7 +172,8 @@ aside header strong {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  font-size: 15px;
+  font-size: 16px;
+  font-weight: 700;
   pointer-events: none;
 }
 aside header .tool:nth-child(2) {
@@ -435,6 +436,7 @@ nav svg {
   border-top: 2px solid transparent;
 }
 .tab.is-active {
+  box-shadow: inset 1px 0 #ffffff0a, inset -1px 0 #ffffff0a;
   background: var(--selected);
   color: var(--ink);
 }
@@ -1473,8 +1475,25 @@ dialog.output[open] {
 @media (min-width: 661px) {
   .workspace:not(:has(.ws-agent, .ws-team)):has(.ws-path:only-of-type) {
     padding-block: 14px;
+    &.active {
+      padding-left: 44px;
+      background: transparent;
+    }
+    &.active::before {
+      left: 12px;
+      top: 9px;
+      bottom: 9px;
+      width: 4px;
+      border-radius: 5px 0 0 5px;
+    }
+    &.active::after {
+      left: 28px;
+      top: 16px;
+      bottom: 16px;
+      width: 4px;
+    }
     & strong {
-      font-size: 15px;
+      font-size: 16px;
     }
     & .ws-path {
       font-size: 13px;

@@ -193,68 +193,12 @@ hook trust, authentication and the lead's permissions are unchanged. Remaining
 authentication, trust or permission failures are still blockers.
 
 Run the account-free regression checks with `python3 scripts/test-agent-team.py`.
-After building, run `cargo test -p flowmux-cli --lib codex_shim_first_tool_gui -- --ignored --nocapture`
-on Linux to verify first-tool discovery through the generated shim in two
-same-directory Team workspaces, without pre-registering session bindings.
-After building current binaries, `python3 scripts/test-team-pingpong-gui.py` runs
-all three cookbook cases with both provider fixtures in isolated real GUI PTYs.
-Append `--real-agent claude` or `--real-agent codex` to test the same examples with
-an installed, authenticated native CLI. These live-account checks consume quota
-and can stop on trust, permissions, missing hooks or unavailable models. Fixtures
-alone do not prove native CLI behavior or model quality.
-Run the sample to verify actual pane creation, provider execution and handoff;
-mocked agent checks alone do not establish that authentication or a model works.
-On Linux, `python3 scripts/test-skills-gui.py` checks the actual Settings controls,
-bundle repair/removal, the installed sample's handoff, profile inheritance,
-session restoration and interrupted workers with fixture agents in an isolated
-GUI. It requires the accessibility and Xvfb dependencies listed in
-the script and preserves screenshots and logs in its printed artifact directory.
-`python3 scripts/test-team-recovery-gui.py` checks bounded model replacement,
-owned process shutdown, failed-pane cleanup and native foreground input in the
-same isolated GUI harness. The GTK regression additionally checks the visible
-workspace, actual focused widget and zoom during background splits and closes.
-
-## Delegation policy checks
-
-`python3 scripts/test-team-activation-gui.py` uses a real signed-in Claude lead
-and workers in isolated GUI PTYs. `--cases ordinary direct sequential review
-parallel` selects cases: ordinary execution, a Team edit with no workers,
-dependent calculations, a lead artifact reviewed by one fresh worker followed
-by same-session correction, and overlapping independent investigations. The
-review includes constraints present only in the user request. It checks actual
-reports and session identity as well as pane counts. Native input/trust waits
-are blockers, never automatically approved.
-
-For a limited before/after comparison, retain the previous GUI/CLI binaries and
-run the same cases with `--gui OLD_GUI --cli OLD_CLI --baseline`; use current
-binaries without `--baseline` for the policy assertions. `measurements.json`
-retains elapsed time, worker counts, native lead usage and worker transcript
-usage. Worker usage is cumulative within a case; do not add it again for each
-follow-up row. Missing usage is unknown, not zero. Reports, raw logs and transcript
-paths remain available for assessing acceptance and correction turns. These
-small runs are behavioral checks, not statistical proof of savings; account load,
-caches and native model versions affect time and cost.
-
-The account-free helper tests and `test-team-recovery-gui.py` separately verify
-that task failures do not substitute a model, valid failed reports can receive
-explicit corrections, malformed reports cannot authorize input, and required
-providers are not silently replaced with `--no-fallback`. Fixture results do not
-prove model judgment or information preservation.
-
-Validation on 2026-11-06: 110 helper tests, six GUI harness tests,
-134 CLI library tests (one ignored),
-the native hook integration test, and 43 recovery plus 13 reuse checks in isolated
-real GUI PTYs passed. Actual Claude leads passed ordinary, direct Team and
-sequential Team cases. The two Team cases also used zero workers with the old
-bundle, so those observations do not establish fewer launches. Native review
-stopped at Claude's external CLAUDE.md import consent for `~/.claude/RTK.md`;
-no approval was supplied. Native review/follow-up and parallel judgment remain
-unverified. The entrypoint shrank from 24,275 to 9,472 bytes; this is a payload
-reduction, not a measured billing or completion-time improvement.
-The shared GUI harness now suppresses automatic skill updates outside its isolated
-state directory. A separate live startup/shutdown check verified that installed
-user Team skills stay unchanged; test-triggered updates were restored from their
-pre-task content/backups before that check.
+For the current desktop, run `FLOWMUX_TEST_TEAM=1 node test/run-native.cjs`
+in a built `apps/desktop` checkout. Linux can use Xvfb. This fixture exercises
+the Team boundary and worker panes without contacting a provider. The Desktop
+workflow also runs session restore and UI tests. Validate provider authentication,
+model access and approval prompts separately with a trusted test project.
+Do not approve trust or permission prompts automatically.
 
 ## Task routing and prompt size
 
@@ -348,15 +292,6 @@ Jobs created by older helpers retain their copied implementation.
 Native authentication/permission error codes take priority over quota or model
 wording in messages. These errors retain their pane and diagnostics for inspection;
 they do not trigger substitution, automatic cleanup or a shared quota hold.
-
-`python3 scripts/test-team-recovery-gui.py` checks quota/capacity, stalled or
-crashed processes, malformed reports, descendant shutdown, pane replacement,
-Gemini/agy completion and exact-session follow-ups in isolated real PTYs.
-`test-skills-gui.py` also types native keys in another workspace across worker
-launch/completion; the GTK regression covers background nested splits and cleanup
-while the foreground pane is zoomed.
-`python3 scripts/test-team-usage-gui.py` exercises the real GUI usage collector,
-initial provider exclusion, quota holds across jobs and expiry in isolated panes.
 
 Assignments are copied into private job `task.txt` files. The interactive TUI
 receives a short file reference plus the result contract. Give workers relevant

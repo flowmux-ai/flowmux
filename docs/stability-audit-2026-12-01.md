@@ -78,4 +78,4 @@ python3 scripts/test-chat-attachments-gui.py --gui target/debug/flowmux --cli ta
 bash scripts/test-ci.sh linux extended
 ```
 
-macOS GTK 4.22.3과 4.24.2에서 각각 채팅 검사 표시 69개 및 네이티브 완료 표시를 확인했다. 네이티브 채팅 검사의 각 표시는 여러 위젯 조작을 묶는다. GTK 버튼 시그널을 구동한 항목, AppKit 입력을 재생한 항목, 운영체제 파일 선택기와 실제 공급자 실행을 확인한 항목의 차이는 위 표에 기록했다. [네이티브 채팅 검사](../crates/flowmux/src/ui/window/macos_smoke/chat.rs) · [버튼별 요청 검사](../crates/flowmux/src/ui/window/macos_smoke/chat/controls.rs) · [Linux 파일 선택기 검사](../scripts/test-chat-attachments-gui.py)
+macOS GTK 4.22.3과 4.24.2에서 각각 채팅 검사 표시 69개 및 네이티브 완료 표시를 확인했다. 네이티브 채팅 검사의 각 표시는 여러 위젯 조작을 묶는다. GTK 버튼 시그널을 구동한 항목, AppKit 입력을 재생한 항목, 운영체제 파일 선택기와 실제 공급자 실행을 확인한 항목의 차이는 위 표에 기록했다. [네이티브 채팅 검사](https://github.com/flowmux-ai/flowmux/blob/v0.16.3/crates/flowmux/src/ui/window/macos_smoke/chat.rs) · [버튼별 요청 검사](https://github.com/flowmux-ai/flowmux/blob/v0.16.3/crates/flowmux/src/ui/window/macos_smoke/chat/controls.rs) · [Linux 파일 선택기 검사](https://github.com/flowmux-ai/flowmux/blob/v0.16.3/scripts/test-chat-attachments-gui.py)

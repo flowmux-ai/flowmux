@@ -233,7 +233,7 @@ HTML 목업은 초기 상호작용 설계 자료다. 아래 실행 기록은 구
 | R13 | 메뉴 생성 후 session 교체 거절, 지연 binding 갱신이 새 writer를 덮지 않음 | 실행 중 임의의 외부 CLI 세션 전환을 모든 provider에서 검증하지는 않음 |
 | R14 | 저장소 reopen·migration·실패 transaction·saved surface/native parent 복구 시험; OpenCode 완료 fork 후 GUI crash 복구; Codex child 생성 후 publication 실패 상태에서 GUI SIGKILL → 새 프로세스의 동일 ID·surface 복원과 관계/작업 재조정, 중복 native writer 없음 확인. 이후 CUA 실제 복구 화면·sidebar 토글·자식 focus·wheel/Fit 추가 확인 | 다른 provider의 publication 중단 복구와 미확인 작업 수동 정리 UI는 미완료. CUA 조작은 사람의 물리 입력·접근성 검증을 대체하지 않음 |
 
-주요 소스: [모델과 모델 시험](../crates/flowmux-core/src/session_flow.rs), [저장·복구와 시험](../crates/flowmux-state/src/session_flow.rs), [canvas와 입력 시험](../crates/flowmux/src/ui/session_flow.rs), [native orchestration과 실제 Codex harness](../crates/flowmux/src/ui/window/session_flow.rs). 실제 실행 결과와 commit별 CI 범위는 아래 기록을 따른다. 이 표의 미확인 항목을 기존 baseline 성공으로 대체하지 않는다.
+주요 소스: [모델과 모델 시험](../crates/flowmux-core/src/session_flow.rs), [저장·복구와 시험](../crates/flowmux-state/src/session_flow.rs), [canvas와 입력 시험](https://github.com/flowmux-ai/flowmux/blob/v0.16.3/crates/flowmux/src/ui/session_flow.rs), [native orchestration과 실제 Codex harness](https://github.com/flowmux-ai/flowmux/blob/v0.16.3/crates/flowmux/src/ui/window/session_flow.rs). 실제 실행 결과와 commit별 CI 범위는 아래 기록을 따른다. 이 표의 미확인 항목을 기존 baseline 성공으로 대체하지 않는다.
 
 ## 실행 기록
 
@@ -558,7 +558,7 @@ cargo test -p flowmux --test macos_native --features native-smoke --locked
 | GTK after-paint 간격 | 34.14–35.38 ms | 36.74 ms |
 | Signal → after-paint | 33.50–34.23 ms | 35.96 ms |
 
-Camera 변경·노드 좌표 보존·세션 실행 명령 없음, 기존 native Session Flow 회귀 시험과 clippy `-D warnings`는 통과했다. **프레임 간격 p95 ≤33ms 목표의 달성 증거는 아니다.** 실제 presentation/hardware 입력 및 release 조건은 추가 검증이 필요하다. 100ms 목표보다 작은 signal 지연을 물리 입력 지연 통과로 바꾸지 않는다. [원본 측정 JSON](design-assets/session-flow-native-frame-measurement.json), [선택 실행 시험](../crates/flowmux/src/ui/session_flow/performance.rs).
+Camera 변경·노드 좌표 보존·세션 실행 명령 없음, 기존 native Session Flow 회귀 시험과 clippy `-D warnings`는 통과했다. **프레임 간격 p95 ≤33ms 목표의 달성 증거는 아니다.** 실제 presentation/hardware 입력 및 release 조건은 추가 검증이 필요하다. 100ms 목표보다 작은 signal 지연을 물리 입력 지연 통과로 바꾸지 않는다. [원본 측정 JSON](design-assets/session-flow-native-frame-measurement.json), [선택 실행 시험](https://github.com/flowmux-ai/flowmux/blob/v0.16.3/crates/flowmux/src/ui/session_flow/performance.rs).
 
 ## 2026-10-31 release와 빈 화면 대조 측정
 
@@ -585,7 +585,7 @@ cargo test -p flowmux --release --test macos_native --features native-smoke --lo
 # FLOWMUX_SESSION_FLOW_FRAME_EMPTY_DRAW=1을 추가한다.
 ```
 
-[Release·대조군 원본 수치와 환경](design-assets/session-flow-release-frame-comparison.json). 실제 hardware mouse/trackpad 입력과 compositor presentation 시각은 여전히 미측정이다. 최초 측정에 사용한 Cairo는 CI 설정이고, macOS 제품 기본값 GL은 [platform renderer 설정](../crates/flowmux/src/main.rs)에 근거한다. 기존 사용자 Flowmux PID 72789와 수동 입력 확인 앱 PID 95986은 유지했다.
+[Release·대조군 원본 수치와 환경](design-assets/session-flow-release-frame-comparison.json). 실제 hardware mouse/trackpad 입력과 compositor presentation 시각은 여전히 미측정이다. 최초 측정에 사용한 Cairo는 CI 설정이고, macOS 제품 기본값 GL은 [platform renderer 설정](https://github.com/flowmux-ai/flowmux/blob/v0.16.3/crates/flowmux/src/main.rs)에 근거한다. 기존 사용자 Flowmux PID 72789와 수동 입력 확인 앱 PID 95986은 유지했다.
 
 ### Release/GL 호출 스택 조사
 

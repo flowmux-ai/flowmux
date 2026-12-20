@@ -68,8 +68,7 @@ to choose which Claude/Codex usage windows appear in the footer. The selections
 are saved in `usage_bar_pins`: an omitted or `null` provider keeps the automatic
 selection; an empty array hides that provider's meters.
 
-The browser uses the platform WebKit backend; Options shows a fixed `WebKit`
-label. Legacy `default_browser_engine` values are preserved for existing profile
+Desktop uses Chromium. **Options → General → Browser web view** displays `Chromium`. Legacy `default_browser_engine` values are preserved for existing profile
 storage compatibility and do not launch Chrome/Firefox or import their cookies.
 `scrollback_lines` defaults to 5,000 and is
 clamped to `1,000..=1,000,000` for newly created terminal tabs.
@@ -77,7 +76,7 @@ clamped to `1,000..=1,000,000` for newly created terminal tabs.
 **Options → General → Terminal mouse wheel speed (×)** adjusts terminal wheel
 scrolling from 0.5× to 5× in 0.25× steps. `terminal_wheel_scroll_multiplier`
 defaults to 1.0, preserving the existing speed. Changes apply immediately to
-open terminals and are saved for new tabs and future launches. VTE still handles
+open terminals and are saved for new tabs and future launches. xterm.js handles
 scrollback and terminal-app mouse input; fractional wheel input accumulates in
 apps that accept whole wheel events. Precise trackpad scrolling, browser pages,
 and the minimap keep their existing behavior.
@@ -117,13 +116,13 @@ clicking or dragging moves the terminal viewport. It includes the current
 screen after commands such as `clear`; setting it to `false` restores the
 standard scrollbar. Alternate-screen TUIs temporarily replace the minimap
 with the standard scrollbar, restoring the minimap on exit. The TUI still owns
-its history; the scrollbar cannot navigate history that VTE does not retain.
+its history; the scrollbar cannot navigate history that the terminal does not retain.
 `terminal_minimap_width` defaults to `40` pixels and is
 clamped to `12..=96`. `terminal_minimap_opacity` defaults to `50` percent and
 is clamped to `0..=100`. All three settings apply to open and new tabs.
 
 `chat_text_percent` sets the text size of every chat tab, from `80` to `200`
-with `100` as the default; **Options → Chat → Text size** offers the same steps
+with `100` as the default; **Options → General → Chat → Text size** offers the same steps
 a chat's own zoom takes, and that zoom steps from the chosen size.
 `chat_line_height_percent` sets the line height of chat text as a percentage of
 its size, clamped to `100..=200`; leave it unset, or choose **Default**, for the
@@ -131,8 +130,7 @@ font's own line height. Both apply to open chat tabs at once. The rules the chat
 tab's styles follow are in [chat design rules](chat-design.md).
 
 `zoom_percent` applies to terminal and browser surfaces. Terminal zoom is
-rounded to a whole-point font size instead of using VTE's fractional font
-scale, avoiding GTK text-damage artifacts during cursor blink. The options picker
+rounded to whole points. The options picker
 keeps the exact saved percentage, even between its whole-point suggestions;
 changing the base font size does not change that percentage. Editors keep
 their own zoom per tab and use the last changed editor zoom as the default for
@@ -235,7 +233,7 @@ user-editable configuration file. Runtime context variables include
 `FLOWMUX_TAB_ID`, `FLOWMUX_SOCKET_PATH`, and optional
 `FLOWMUX_BUNDLED_CLI_PATH`. `FLOWMUX_RUNTIME_DIR` can isolate a smoke run;
 `FLOWMUX_LOG` sets the tracing filter for console and daily file logging,
-for example `debug`. Log paths are described in [setup](setup.md#troubleshooting).
+for example `debug`. See [setup and recovery](setup.md#backup-and-recovery) for the active profile paths.
 
 For an agent-state investigation, set `FLOWMUX_AGENT_TRACE=1` before launching
 an isolated Flowmux instance and its agents. This adds hook transport and state

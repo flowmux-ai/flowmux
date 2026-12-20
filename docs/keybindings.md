@@ -45,9 +45,8 @@ Resizing keeps the right edge visible and clips icons from the left; Options sta
 
 Shift+Enter in a terminal commits pending IME composition before sending
 the agent newline sequence (Escape followed by carriage return). This is
-not an editable action. PgUp/PgDn normally follow VTE and the foreground
-application. The legacy smart-scrollback handler is opt-in through
-`FLOWMUX_ENABLE_VTE_CAPTURE_KEYS=1`, not a default keybinding.
+not an editable action. PgUp/PgDn follow xterm.js and the foreground
+application.
 
 Shift+Tab remains available to terminal applications, including Claude Code's
 mode switch. On WSL/WSLg, flowmux commits pending IME composition and sends

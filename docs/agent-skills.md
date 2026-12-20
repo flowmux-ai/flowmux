@@ -84,7 +84,7 @@ they do not automatically install these user-level integrations.
 | `--agent` | Default `SKILL.md` path | Overrides |
 |---|---|---|
 | `claude-code` | `~/.claude/skills/flowmux-browser/SKILL.md` | `CLAUDE_CONFIG_DIR` replaces `~/.claude` |
-| `opencode` | `~/.config/opencode/skills/flowmux-browser/SKILL.md` | `XDG_CONFIG_HOME` replaces `~/.config`; Flatpak uses the host default |
+| `opencode` | `~/.config/opencode/skills/flowmux-browser/SKILL.md` | `XDG_CONFIG_HOME` replaces `~/.config` |
 | `codex` | `~/.agents/skills/flowmux-browser/SKILL.md` | `CODEX_HOME` affects legacy-copy diagnostics and hooks, not this shared skills root |
 | `antigravity` | `~/.gemini/config/skills/flowmux-browser/SKILL.md` | Shared Antigravity config root |
 | `gemini` | `~/.gemini/skills/flowmux-browser/SKILL.md` | `GEMINI_CLI_HOME` replaces the home directory, before appending `.gemini/skills` |

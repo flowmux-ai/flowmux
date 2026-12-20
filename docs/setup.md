@@ -11,7 +11,7 @@ published release, so check the release number before upgrading.
 
 | Platform | Package | Start Flowmux |
 |---|---|---|
-| Windows x64 | Extract the full ZIP into a new folder | Open `Flowmux.exe` |
+| Windows x64 | Run the setup EXE for your account or extract the full portable ZIP to a new folder | Start menu or `Flowmux.exe` |
 | Ubuntu 22.04+ amd64 or arm64 | Install the matching `.deb` using `sudo apt install ./FILENAME.deb` | Open Flowmux or run `flowmux` |
 | macOS Apple Silicon | Drag Flowmux.app from the DMG into Applications | Open Flowmux.app |
 
@@ -43,6 +43,49 @@ On first launch, review the import report before accepting. You can retry in
 settings and history into a separate profile. The original files stay in place.
 Running processes, approvals and browser logins do not transfer. Reconnect to
 SSH hosts and sign in again where needed.
+
+Choose **Not now** to start with desktop defaults. The first-launch import can
+copy local preferences, excluding automatic chat approval. Selecting a saved
+snapshot later does not load its executable settings.
+
+## Backup and recovery
+
+1. Save unsaved work, stop jobs and quit all instances. Copy the full GTK
+   configuration, state and data directories in [Configuration](configuration.md)
+   to a private location. Include SQLite sidecars, attachments and editor recovery files.
+2. Keep a separate copy of the **entire** Electron profile before each upgrade.
+   By default this is `~/.config/flowmux-desktop` on Linux,
+   `~/Library/Application Support/flowmux-desktop` on macOS or
+   `%APPDATA%\flowmux-desktop` on Windows. Respect `FLOWMUX_DESKTOP_PROFILE`
+   if set. These files can contain private prompts, terminal output and URLs.
+3. An imported profile includes `gtk-backup/state.json`, an untrimmed copy of
+   the source layout and saved terminal output. Live history is limited to
+   256 KiB per tab and 8 MiB total. Keep the full backup for the chat database,
+   attachments, settings and files outside that snapshot.
+4. For a dry run, use the app executable with
+   `--check-gtk-import STATE_JSON NEW_PROFILE` on an offline copy. To take
+   supported desktop changes back to GTK, use
+   `--export-gtk OFFLINE_DESKTOP_PROFILE NEW_DIRECTORY`. Test the result in
+   a separate GTK state directory. See [migration limits](../apps/desktop/README.md#reconnect-and-import).
+
+## Update or roll back Electron
+
+Use **Options → Update**. Builds with a pinned release key can verify the matching
+installer and its adjacent `.sig` before opening it. For rollback, keep the older
+installer and signature together with their original names. Without a key or a
+matching signed download, open the release page and install manually. Check the
+publisher and the checksum before installing. A checksum alone cannot establish
+who published a package.
+
+Save work and quit Flowmux before completing installation. Use the same package
+type as the original installation. Portable Windows users should extract a fresh
+ZIP and start the new executable. A setup EXE installs a separate per-user copy.
+Replace the application in Applications on macOS. On Ubuntu use apt with the
+desired local package and review any downgrade prompt. If necessary, remove the
+current app first using Windows **Installed apps**, Finder or `sudo apt remove flowmux`.
+Keep profile backups separate from the application. Reopen the desired version
+with a **copy** of its matching backup via `FLOWMUX_DESKTOP_PROFILE` before you
+replace any profile. A package downgrade cannot undo data changes.
 
 ## Terminal lifecycle
 

@@ -1,0 +1,55 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
+# Desktop release checklist
+
+The [release workflow](../.github/workflows/release.yml) builds packages on PRs.
+A tagged release can also sign and publish them. Check the workspace and desktop
+versions before merging a bump. Only run the publishing workflow on a reviewed
+release tag. Do not add signing credentials to a PR or to the repository.
+
+## Release configuration
+
+Use Actions variables for public values and Actions secrets for credentials.
+
+| Purpose | Variables | Secrets |
+|---|---|---|
+| Verified update and rollback | `FLOWMUX_UPDATE_PUBLIC_KEY` (Ed25519 public PEM contents) | `FLOWMUX_UPDATE_PRIVATE_KEY` (matching PKCS#8 PEM) |
+| Windows Authenticode | None | `FLOWMUX_WINDOWS_PFX` (base64), `FLOWMUX_WINDOWS_PFX_PASSWORD` |
+| Developer ID | `FLOWMUX_MAC_SIGN_IDENTITY` (full Developer ID Application name) | `FLOWMUX_MAC_P12` (base64), `FLOWMUX_MAC_P12_PASSWORD` |
+| Apple notarization | `FLOWMUX_NOTARY_ID`, `FLOWMUX_NOTARY_ISSUER` | `FLOWMUX_NOTARY_KEY` (contents of the .p8 file) |
+
+Configure Developer ID and notarization together. Without production credentials,
+Windows builds are unsigned and macOS builds use ad hoc signatures. Without the
+update key pair users install manually from Releases. Pin the public key in
+the **first** build that should receive verified updates. Clients containing
+an older key need a trusted transition build before switching signing keys.
+
+After native signing and stapling, publish these filenames with adjacent
+`.sha256` and, when configured, binary `.sig` files. Substitute the numeric
+version without a leading v.
+
+- `flowmux-desktop_VERSION_amd64.deb` and `flowmux-desktop_VERSION_arm64.deb`
+- `flowmux-desktop_VERSION_amd64.exe`
+- `flowmux-VERSION-aarch64-apple-darwin.dmg`
+
+Keep the portable ZIP and legacy upgrade assets available. A disposable-key
+test checks all four installer digests and signatures on PRs. It cannot
+establish the publisher identity or verify production credentials.
+
+## Before switching the download site
+
+1. Test a clean install and a repeat install on each target. Confirm the app
+   icon, CLI version, default shell and profile location. On Windows check
+   the publisher of the installed executable and the setup file. On macOS
+   check Gatekeeper acceptance and the stapled ticket on the distributed DMG.
+2. Test the [GTK upgrade paths](setup.md#upgrade-from-gtk) with offline backups,
+   including **Not now**, import, export, and reopening with the old profile.
+3. Test two consecutively signed versions. Verify update and rollback with
+   matching signatures, reject tampered or renamed files, then open the
+   matching profile copy. Check that a failed install leaves it usable.
+4. On each native desktop, check input composition, notification permissions,
+   clicking a notification, login return and a harmless provider approval
+   in a test account. Confirm both exit choices after restarting the host.
+5. Verify the actual stable release and run `python3 test-desktop.py --live`
+   in the website checkout before merging the companion site PR. Check the
+   public download links and installer again after deployment.

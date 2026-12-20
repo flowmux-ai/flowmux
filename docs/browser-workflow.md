@@ -3,7 +3,7 @@
 
 Flowmux can diagnose the current browser environment, reserve a tab for a local
 agent task, hand control to the user, and report an action's observed outcome.
-These features use the existing Linux WebKitGTK and macOS WKWebView panes.
+Desktop uses Electron’s Chromium browser panes on Windows, macOS and Linux.
 
 ## Request a change to a page element
 
@@ -156,9 +156,8 @@ says why:
 | `load_failed` | The address could not be loaded: the engine showed its error page (`error` holds its text) or a blank document |
 
 No outcome retries the navigation: inspect the state or keep waiting without
-issuing the action again. `load_failed` is detected from WebKitGTK's error
-page; where the engine shows none, a failed load ends as `timeout`. An HTTP
-error page such as 404 is a loaded document. Verify the expected URL and application result, then take a
+issuing the action again. A failed navigation can return `load_failed` or time out.
+An HTTP error page such as 404 is a loaded document. Verify the expected URL and application result, then take a
 fresh snapshot before using refs.
 
 A fragment or history move inside the same document, such as `navigate URL#part`
@@ -175,44 +174,11 @@ flowmux --json browser diagnose "$PANE"
 flowmux --json browser --surface "$SURFACE" diagnose "$PANE"
 ```
 
-The report includes the backend, target surface, active/visible state, pending
-page dialog, input requirements, document-capture limits, recording encoder
-availability, task state and recent native events. `environment_ready` only
-checks environment prerequisites. Input still needs an actionable target or a
-focused editable element.
-
-- X11 key/pointer injection requires the X11/XInput/XTest libraries.
-- Wayland key/pointer injection uses the desktop's RemoteDesktop portal. The
-  support check runs without opening a permission dialog. `wayland_portal_checking`
-  means the check is pending; `wayland_portal_unavailable` means the desktop does
-  not expose both keyboard and pointer control. `native_input_error` includes the
-  cause. Once `wayland_permission_required` appears, run an input command to
-  request permission, approve remote interaction in the desktop dialog and retry.
-  `wayland_permission_pending` means answer the existing dialog;
-  `wayland_portal_failed` reports denial, revocation or a disconnected portal.
-  An explicit input retry rechecks an unavailable backend. A denied request
-  never replays the original input. No permission or restore token is persisted.
-  This permission covers desktop control, not just one browser tab. Flowmux
-  checks that its window has focus; pointer commands also require the pointer
-  to be over that window. Keep the window focused and avoid simultaneous manual
-  input until the command finishes. The portal backend must support keyboard
-  and pointer notifications (for example, xdg-desktop-portal-gnome).
-  xdg-desktop-portal-wlr alone does not provide RemoteDesktop. Installing a
-  file-chooser or screen-sharing portal does not imply native input support.
-  Release held modifiers/buttons and turn off Caps Lock before key input;
-  Flowmux rejects these conditions without changing the user's lock state.
-  `type` uses native text editing and does not need this permission.
-- macOS native input requires the visible active browser tab. Document capture
-  depends on the installed WebKit snapshot API; older systems can use viewport
-  capture.
-- Recording checks the CLI's PATH for ffmpeg with libx264. Captures are silent
-  and can omit accelerated layers. Playback of a particular media format must
-  still be tested with that media file.
-- The browser toolbar's **Import cookies for this site** button imports matching
-  cookies from a selected local browser profile after interactive approval.
-  CLI cookie import remains unsupported; use the toolbar or sign in directly.
-
-`flowmux capabilities` remains an offline command inventory.
+The report identifies the Electron backend, Chromium engine, target surface,
+visibility and pending dialogs. Check `environment_ready` before input. Follow
+`next_action` if the page crashed, a dialog needs an answer, or the target is
+inactive or covered. Bring the browser tab into view in the selected workspace
+and focus the correct editable element before typing.
 
 ## Reserve and hand off a tab
 
@@ -247,7 +213,7 @@ Only one mutation runs per tab. Focus-affecting commands are additionally
 serialized within the GUI process; a competing request fails promptly instead
 of remaining queued for later execution. Handoff invalidates pending native
 input preparation and stops subsequent JS-wait polling. A command already sent
-to WebKit or the website may still finish. Stopping is not rollback.
+to Chromium or the website may still finish. Stopping is not rollback.
 
 Ownership is scoped to the chosen surface. New popup tabs have their own state;
 they do not silently inherit the parent's task. These controls coordinate trusted
@@ -316,26 +282,13 @@ proves completion of a transfer.
 
 ## Regression checks
 
-`scripts/test-browser-control.py` uses a separate app, state directory and short
-runtime path. It verifies ownership, handoff cancellation, receipts, timeout
-non-repetition, popup/dialog events, active/inactive diagnostics and missing
-ffmpeg, followed by existing browser-control scenarios.
-
-The regressions cover native text opening a confirm dialog, subsequent input
-when a modal consumes keyup, and fixed-element capture after scrolling on both
-platforms. Linux CI also enables
-`FLOWMUX_TEST_X11_LOCKS=1` on its private Xvfb display to check logical key case
-and restoration of Caps Lock. Do not enable that lock test on a user's display.
-
-On Linux with GNOME Shell, xdg-desktop-portal-gnome, Xvfb, xwininfo, xdotool and
-ffmpeg installed, run `python3 -B scripts/test-browser-wayland.py target/debug/flowmux`.
-It creates its own nested compositor, D-Bus session and state directories,
-declines and grants permission in that test desktop, checks trusted input, and
-runs the browser-control scenarios without a post-picker refocus workaround.
-It checks native picker selection/cancel, early CLI completion, backend request
-cleanup and a portal configured without RemoteDesktop. It never clicks consent
-on the user's desktop. This runner covers GNOME; KDE, wlroots and macOS need
-separate native runs on those platforms.
+Build the host and [desktop](../apps/desktop/README.md#checks). From
+`apps/desktop`, run `FLOWMUX_TEST_BROWSER=1 node test/run-ui.cjs` in a POSIX
+shell. On a headless Linux machine prefix the Node command with `xvfb-run -a`.
+Repeat with one additional variable at a time to exercise `FLOWMUX_TEST_DIALOG=1`,
+`FLOWMUX_TEST_SITE_TOOLS=1` and `FLOWMUX_TEST_RETURN=1`. These use controlled
+pages and test profiles. A local sign-in return test does not establish that
+a specific provider accepts an embedded browser in production.
 
 ## Find candidates and limit snapshots
 
@@ -424,17 +377,11 @@ flowmux browser file-chooser "$PANE" select "$CHOOSER_ID" ./reports/result.csv -
 The GUI resolves canonical paths and rejects paths outside that root, including
 symlink escapes. Folder uploads reject nested links/special files and trees over
 10,000 entries; the native picker remains available. Invalid selections leave
-the chooser pending. The chooser status includes its source label. macOS uses
-the requesting frame origin; Linux marks that frame origin unavailable and shows
-the top-level origin. Permission dialogs include scheme/host/port when exposed
-by the backend, use a deny default, and omit URL credentials/path/query.
+the chooser pending.
 
-On Linux, Flowmux owns the file-chooser portal request and waits for its Close
-acknowledgement before completing a CLI selection or cancellation. This handles
-the GTK 4.14/GNOME race where cancellation reaches a backend before it exports the
-picker request. Only that failed Close is retried; selecting files is not replayed.
-A close failure returns an error instead of delivering the automated selection.
-When no file-chooser portal is available, the GTK picker remains the fallback.
+Desktop intercepts the pending file chooser for scoped selection or cancellation.
+A closed or navigated tab invalidates the request. Check the file list before
+submitting the page.
 
 The directory scope is an explicit local-client grant, not a sandbox against
 malicious programs already running as the same user. Such programs can choose a
@@ -607,9 +554,7 @@ widths, Bookmarks and Downloads move into this menu. Back, Forward and Reload
 remain beside the address field. A non-default zoom
 appears beside the address; click it to reset to 100%.
 
-**Developer tools** opens Web Inspector in a separate window. On macOS, this keeps
-the native inspector from resizing the GTK workspace and covering other panes.
-Docking requests in the macOS inspector return it to the separate window.
+**Developer tools** opens Chromium DevTools in a detached window.
 
 Task details open to the right in wide panes and below the page in narrow panes.
 Closing this panel keeps the task and results; **Clear task display** clears an

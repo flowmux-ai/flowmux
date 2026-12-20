@@ -11,9 +11,9 @@
 
 [Website](https://flowmux.org/) · [Releases](https://github.com/flowmux-ai/flowmux/releases/latest) · [Documentation](#documentation) · [Youtube](https://www.youtube.com/@flowmux)
 
-<a href="https://www.youtube.com/watch?v=9o_WNinRjGY"><img src="resources/screenshot/flowmux-intro-preview.jpg" alt="Watch the flowmux introduction video" width="100%" /></a>
+<img src="resources/welcome/split.png" alt="Flowmux Desktop with two terminal panes" width="100%" />
 
-[▶ Watch the introduction video](https://www.youtube.com/watch?v=9o_WNinRjGY)
+[Watch the Desktop walkthrough](https://flowmux.org/#top)
 
 </div>
 
@@ -25,11 +25,11 @@ notifications in one window. Flowmux 0.17 uses the same Electron desktop on **Li
 Download [the latest stable release](https://github.com/flowmux-ai/flowmux/releases/latest).
 Choose **0.17.0 or later** for Electron.
 
-- **Windows x64** — extract the entire ZIP and run `Flowmux.exe`. Choose PowerShell or Command Prompt under **Options → General → Default shell**.
+- **Windows x64** — run the setup EXE for your user account, or extract the entire portable ZIP and run `Flowmux.exe`. Choose PowerShell or Command Prompt under **Options → General → Default shell**.
 - **Ubuntu 22.04+** — install the matching amd64 or arm64 `.deb` with `sudo apt install ./FILENAME.deb`, substituting the downloaded filename.
 - **Apple Silicon** — open the DMG and drag **Flowmux.app** into Applications.
 
-The website installer also supports Ubuntu 24.04+ amd64 and Apple Silicon.
+The website installer is for Ubuntu 22.04+ (amd64 and arm64) and Apple Silicon. On Windows use the release downloads above.
 
 ```sh
 curl -fsSL https://flowmux.org/install.sh | sh
@@ -37,12 +37,14 @@ curl -fsSL https://flowmux.org/install.sh | sh
 
 Upgrading from GTK? [Check the steps for your installation](docs/setup.md#upgrade-from-gtk).
 On first launch, choose **Import** to copy supported workspaces into the desktop profile.
-Keep the old profile until you have verified the migration.
+Keep the old profile until you have verified the migration. [Read about backups, history limits and rollback](docs/setup.md#backup-and-recovery).
 
 [Build from source](docs/setup.md#build-from-source) ·
 [macOS guide](packaging/macos/README.md)
 
 ## Features
+
+The following Desktop captures use a sample project and simulated agent events.
 
 ### Agent notifications
 
@@ -51,7 +53,7 @@ or Antigravity CLI finishes a task or stops for approval, its workspace
 lights up, the bell keeps the list, and a desktop notification pops up.
 Click a notification to jump straight back to that agent.
 
-<img src="resources/screenshot/claude_notification.gif" alt="agent notifications" width="100%" />
+<img src="resources/screenshot/desktop/notifications.gif" alt="agent notifications" width="100%" />
 
 ### Browser tab
 
@@ -63,7 +65,7 @@ session data within each flowmux profile, separately from your host browsers.
 Flowmux also supports opt-in [WebDriver automation](docs/webkit-automation.md)
 for Selenium clients, with native input in separate temporary browser windows.
 
-<img src="resources/screenshot/video_control_browser.gif" alt="browser control" width="100%" />
+<img src="resources/screenshot/desktop/browser.png" alt="browser control" width="100%" />
 
 ### Split panes and overview mode
 
@@ -80,7 +82,7 @@ Live moves apply to windows separated from the same Flowmux instance.
 Drop onto a workspace in the side panel to move directly into it. Drops between
 independently launched instances are rejected without copying or closing the tab.
 
-<img src="resources/screenshot/view_split.gif" alt="split panes and overview mode" width="100%" />
+<img src="resources/screenshot/desktop/overview.gif" alt="split panes and overview mode" width="100%" />
 
 ### Files, worktrees, and AI usage
 
@@ -88,7 +90,7 @@ Browse the repository and open files in the built-in editor. The worktree
 panel lists every Git worktree with its branch and path. **Ctrl+Alt+U** shows
 Claude and Codex usage, which also stays in the bar below the terminal.
 
-<img src="resources/screenshot/usage_fileview_worktreeview.gif" alt="file and worktree views" width="100%" />
+<img src="resources/welcome/files.png" alt="file and worktree views" width="100%" />
 
 ### Code Review
 
@@ -96,7 +98,7 @@ Review staged, unstaged, and new files in your terminal pane. Add comments
 to code or whole files, then send the feedback with code context to a running
 agent. Toggle Code Review with **Ctrl+Alt+E**.
 
-<img src="resources/screenshot/flowmux-code-review.gif" alt="Code Review: comment on changes and send feedback to an agent" width="100%" />
+<img src="resources/screenshot/desktop/review.png" alt="Code Review: comment on changes and send feedback to an agent" width="100%" />
 
 ### Search terminal output
 
@@ -104,7 +106,7 @@ Search output across workspaces and terminal tabs with **Ctrl+Alt+Shift+F**.
 Each result shows its workspace and tab. Click a result or use the arrow keys
 and Enter to jump to the matching line, even in a hidden tab.
 
-<img src="resources/screenshot/flowmux-search-terminals.gif" alt="Search terminal output across workspaces and jump to matching lines" width="100%" />
+<img src="resources/welcome/search.png" alt="Search terminal output across workspaces and jump to matching lines" width="100%" />
 
 ### Themes and keybindings
 
@@ -112,7 +114,7 @@ Pick a built-in theme, from Dracula to GitHub Light, or set your own colors
 and fonts. Every shortcut can be rebound in **Options**, and the change works
 right away without a restart.
 
-<img src="resources/screenshot/setting_theme.gif" alt="theme settings" width="100%" />
+<img src="resources/screenshot/desktop/theme.png" alt="theme settings" width="100%" />
 
 ### Image and Markdown viewers
 
@@ -132,8 +134,8 @@ blocks render as diagrams offline, including in `flowmux-md-viewer --render-png`
 output. Markdown previews accept files up to 1 MiB; larger files can be opened
 as text in the editor. Invalid diagrams keep their source and show an error.
 
-<img src="resources/screenshot/image_viewer.gif" alt="image viewer" width="100%" />
-<img src="resources/screenshot/md_viewer.gif" alt="markdown live preview" width="100%" />
+<img src="resources/screenshot/desktop/image.png" alt="image viewer" width="100%" />
+<img src="resources/screenshot/desktop/markdown.png" alt="markdown live preview" width="100%" />
 
 ### Agent CLI
 
@@ -153,7 +155,7 @@ Install **Flowmux Team** for your agent from **Options → Skills**, then choose
 agent there and ask it to delegate research, implementation, or review.
 See the [team guide](docs/agent-teams.md) for setup and example workflows.
 
-<img src="resources/screenshot/flowmux-team-workspace.gif" alt="Team workspace: a lead agent delegates tasks to workers in visible split panes" width="100%" />
+<img src="resources/screenshot/desktop/team.png" alt="Team workspace: a lead agent delegates tasks to workers in visible split panes" width="100%" />
 
 ### AgentOffice
 
@@ -168,7 +170,7 @@ map. Click an agent to jump to its terminal, and press **Esc** to return to your
 workspace. Team workers can create new split panes in the background while you
 keep watching the office.
 
-<img src="resources/screenshot/flowmux-agent-office.gif" alt="AgentOffice: watch agents across workspaces and select a character to open its terminal" width="100%" />
+<img src="resources/screenshot/desktop/office.gif" alt="AgentOffice: watch agents across workspaces and select a character to open its terminal" width="100%" />
 
 ### Session Flow
 
@@ -182,7 +184,7 @@ Closed branches stay in the graph; click one to resume it in a new split. Open
 the panel with **View session flow** from the terminal menu or the button next
 to the **Agents** bar.
 
-<img src="resources/screenshot/flowmux-session-flow.gif" alt="Session Flow: fork an agent session, see the fork tree, and jump to or resume any branch" width="100%" />
+<img src="resources/screenshot/desktop/sessions-lineage.png" alt="Session Flow: fork an agent session, see the fork tree, and jump to or resume any branch" width="100%" />
 
 ### SSH workspaces
 
@@ -191,7 +193,7 @@ panel → **New SSH Workspace**, or run `flowmux ssh connect user@host`.
 
 ## Build from source
 
-From a repository checkout on macOS or Ubuntu 24.04+:
+From a repository checkout on macOS or Ubuntu 22.04+:
 
 ```sh
 ./install.sh
@@ -202,6 +204,8 @@ The script detects the OS and runs the matching source installer. See the
 options.
 
 ## Verify & repair
+
+Run these in a Flowmux terminal.
 
 ```sh
 flowmux doctor   # check setup

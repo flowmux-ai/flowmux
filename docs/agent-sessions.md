@@ -9,7 +9,7 @@ start local managed executions in the independent Agent Host. Closing their tab
 detaches the view; closing Flowmux leaves the execution running. Reopening it
 connects to the same process. An already running matching native session is
 reused. Host failure, OS shutdown, and expired external credentials can still
-interrupt work. macOS and Flatpak lifetime behavior has not been verified.
+interrupt work. macOS lifetime behavior has not been verified.
 
 Closing an agent tab with its close button or the close-tab shortcut asks whether
 to **Keep running** in Background or **Terminate agent**. A tab closed by a CLI
@@ -84,7 +84,7 @@ window that shows it, or to the one that replaced it after a restart. The Host
 finds the agent by its process, so an agent in Background shows no working or
 waiting status until a tab shows it again.
 
-When the Host cannot run the shell (inside Flatpak, a missing helper, more than
+When the Host cannot run the shell (a missing helper, more than
 64 terminals, or a Host that does not start), the tab runs it directly. An
 agent started there is **Tab-bound** and stops when its tab or Flowmux closes.
 SSH terminals always run this way.
@@ -202,7 +202,7 @@ identity and an unavailable Host fail without a GUI fallback.
 Managed browser operations and terminal read, input, focus, resize, split and
 tab operations also go through the Host. Implicit pane/workspace arguments use
 the verified source; explicit targets remain explicit. The Host checks the caller
-and source again for every operation, and GTK checks the actual source before
+and source again for every operation, and Desktop checks the actual source before
 applying an effect. A move during a CLI operation or batch fails clearly instead
 of using the old pane; commands are never automatically replayed. Commands from
 one execution can run at the same time. A view cannot be moved while one of them
@@ -234,7 +234,7 @@ caller identity. A detached caller cannot use this command to choose a window
 or reconnect itself. A successful open response waits for the owning relay's
 initial screen ACK and the GUI's verification of that relay. Input stays disabled
 until then. The ACK confirms writing the snapshot to the relay PTY; it does not
-prove VTE has rendered every byte. A closed, moved or failed destination returns
+prove xterm.js has rendered every byte. A closed, moved or failed destination returns
 an error while preserving the execution. Connection errors remain visible in the
 tab; reopen it from Agents to retry. After a timeout, close that tab first.
 Failures never trigger a replacement execution or automatically repeat the open.
@@ -448,7 +448,7 @@ Linux reads the running process's home/config directory overrides. Other platfor
 use flowmux's environment. Remote SSH session history is not read from the local
 machine.
 
-File reads run off the GTK thread. Claude/Codex/Gemini list scanning samples the beginning
+File reads run outside the renderer. Claude/Codex/Gemini list scanning samples the beginning
 and end of each transcript. Their previews show the latest 2 MiB of a transcript
 and explicitly report when earlier content was omitted. Malformed/incomplete
 JSONL records are skipped; a disappeared transcript reports a read error.
