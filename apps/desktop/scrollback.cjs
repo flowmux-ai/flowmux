@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+const { rowReader } = require('./compact.cjs')
 // Encode only the visual attributes of normal-buffer cells. Never replay OSC,
 // input requests, hyperlinks, cursor movement or arbitrary terminal output.
 function lineText(line, cols, cell) {
@@ -131,6 +132,7 @@ function historyTail(count, lineAt, limit, separator = '\r\n') {
 // soft wraps, so a long pasted query never rescans each continuation row
 // for every potential start. Keep only the prefix table between time slices.
 function outputScanner(needle, matchCase) {
+  const read = rowReader()
   const last = needle.length - 1
   const prefix = new Uint32Array(needle.length)
   const advance = (n, ch) => {
@@ -145,7 +147,7 @@ function outputScanner(needle, matchCase) {
     const following = line + 1 === next ? buffer.getLine(next) : undefined
     if (!following?.isWrapped) carry = 0
     next = line
-    const text = outputRow(row, following)
+    const text = outputRow(row, following, read)
     const value = matchCase ? text : text.toLowerCase()
     if (!row.isWrapped && !carry) return value.includes(needle)
     let found = false
@@ -160,12 +162,14 @@ function outputScanner(needle, matchCase) {
   }
 }
 
-function outputRow(row, next) {
-  if (!next?.isWrapped) return row.translateToString(true)
+function outputRow(row, next, read) {
+  if (!next?.isWrapped) return read(row).translateToString(true)
   // xterm leaves a null cell when a wide glyph cannot fit in the last column.
-  const last = row.getCell(row.length - 1)
-  const gap = last?.getCode() === 0 && last.getWidth() === 1 && next.getCell(0)?.getWidth() === 2
-  return row.translateToString(false, 0, row.length - (gap ? 1 : 0))
+  const wide = read(next).getCell(0)?.getWidth() === 2
+  const current = read(row)
+  const last = wide && current.getCell(current.length - 1)
+  const gap = last && last.getCode() === 0 && last.getWidth() === 1
+  return current.translateToString(false, 0, current.length - (gap ? 1 : 0))
 }
 // Match a physical row plus only the continuation needed to finish the
 // query. Never join hard newlines or retain an entire wrapped transcript.
@@ -173,7 +177,8 @@ function outputMatch(buffer, line, needle, matchCase) {
   const row = buffer.getLine(line)
   if (!row) return
   let end = line
-  let text = outputRow(row, buffer.getLine(line + 1))
+  const read = rowReader()
+  let text = outputRow(row, buffer.getLine(line + 1), read)
   const fold = (s) => (matchCase ? s : s.toLowerCase())
   let candidate = fold(text)
   if (candidate.includes(needle)) return { text, end }
@@ -183,7 +188,7 @@ function outputMatch(buffer, line, needle, matchCase) {
     const next = buffer.getLine(end + 1)
     if (!next?.isWrapped) break
     end++
-    const more = outputRow(next, buffer.getLine(end + 1))
+    const more = outputRow(next, buffer.getLine(end + 1), read)
     text += more
     candidate += fold(more)
     const at = candidate.indexOf(needle)

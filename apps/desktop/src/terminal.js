@@ -2,7 +2,7 @@
 import { composing } from '../accelerators.cjs'
 import { palette } from './themes'
 import { lineText, restore, displayedCodexSession, historyBudget, historyTail } from '../scrollback.cjs'
-import { compactHidden } from '../compact.cjs'
+import { compactHidden, rowReader } from '../compact.cjs'
 import { minimap } from '../minimap.cjs'
 import { terminalFont, terminalPixels } from '../display.cjs'
 import { osc99 } from '../notifications.cjs'
@@ -75,6 +75,7 @@ export function snapshot() {
   const saved = {}
   if (options.restore_terminal_scrollback === false) return saved
   const allocate = historyBudget(sessions.size)
+  const read = rowReader()
   let size = 0
   const ordered = [...sessions].sort(
     (a, b) => a[1].term.buffer.normal.length - b[1].term.buffer.normal.length,
@@ -84,7 +85,7 @@ export function snapshot() {
     const cell = buffer.getNullCell()
     const tail = historyTail(
       buffer.length,
-      (i) => lineText(buffer.getLine(i), s.term.cols, cell),
+      (i) => lineText(read(buffer.getLine(i)), s.term.cols, cell),
       allocate(size),
     )
     size = tail.size

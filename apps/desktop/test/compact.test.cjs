@@ -2,8 +2,8 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Terminal } = require('@xterm/xterm')
-const { compactRows, compactHidden } = require('../compact.cjs')
-const { lineText } = require('../scrollback.cjs')
+const { compactRows, compactHidden, rowReader } = require('../compact.cjs')
+const { lineText, outputScanner, outputMatch } = require('../scrollback.cjs')
 
 const write = (term, data) => new Promise((done) => term.write(data, done))
 function content(term) {
@@ -120,4 +120,32 @@ test('hidden output compacts across circular trims and stops on remount', async 
   await write(term, 'live\r\n'.repeat(150))
   assert.equal(callbacks.size, 0)
   assert.ok(compactRows(term, 0, 300) > 0)
+})
+
+test('Search and colored snapshots do not unpack the whole hidden history', async (t) => {
+  const term = new Terminal({ cols: 80, rows: 3, scrollback: 500 })
+  t.after(() => term.dispose())
+  const text = Array.from({ length: 64 }, (_, i) =>
+    '\x1b[32m' + 'a'.repeat(i + 1) + '\x1b[0m' + 'É'.repeat(78 - i) +
+    '한글👋e\u0301\x1b[4:3m◎\x1b[0m\r\n',
+  ).join('')
+  await write(term, text + 'end\r\n'.repeat(5))
+  const buffer = term.buffer.normal
+  const before = content(term)
+  assert.ok(compactRows(term, 0, 128) > 128 * 80 * 9)
+  const scan = outputScanner('é한글', false)
+  const read = rowReader()
+  const cell = buffer.getNullCell()
+  let hits = 0
+  for (let i = buffer.length - 1; i >= 0; i--) {
+    const row = read(buffer.getLine(i))
+    assert.deepEqual([row.isWrapped, row.translateToString(), lineText(row, term.cols, cell)], before[i])
+    if (scan(buffer, i)) {
+      assert.equal(outputMatch(buffer, i, 'é한글', false).end, i + 1)
+      hits++
+    }
+  }
+  assert.equal(hits, 64)
+  assert.equal(compactRows(term, 0, 128), 0)
+  assert.deepEqual(content(term), before)
 })

@@ -1,35 +1,75 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // xterm 6 stores [content, foreground, background] as three u32s per cell.
-// Preserve widths and combining flags. Never replay text into the parser.
+// Keep widths and combining flags losslessly. Never replay text into the parser.
 const packed = Symbol('scrollback')
 // A tail of identical triples (usually right padding) needs only one content word.
 const repeat = 0x80000000
-const single = 1 << 22 // xterm 6 Content.WIDTH_SHIFT
+// In ordinary command output the width and flag bits are identical.
+// Store four Latin-1 cells per word only when those bits match exactly.
+const byteFlag = 0x40000000
+const singleWidth = 1 << 22
+
+function unpack(words, cells) {
+  if (typeof words === 'string') {
+    for (let i = 0, j = 0; i < words.length; i++) {
+      cells[j++] = singleWidth | words.charCodeAt(i)
+      cells[j++] = 0
+      cells[j++] = 0
+    }
+    return cells
+  }
+  for (let i = 1, pos = 0; i < words.length;) {
+    const bound = words[i++]
+    const end = bound & ~(repeat | byteFlag)
+    const fg = words[i++]
+    const bg = words[i++]
+    let shift = 0
+    while (pos < end) {
+      if (bound & byteFlag) {
+        cells[pos++] = singleWidth | ((words[i] >>> shift) & 255)
+        shift += 8
+        if (shift === 32) {
+          i++
+          shift = 0
+        }
+      } else cells[pos++] = bound & repeat ? words[i] : words[i++]
+      cells[pos++] = fg
+      cells[pos++] = bg
+    }
+    if (bound & repeat || shift) i++
+  }
+  return cells
+}
+
+// A search or snapshot must not permanently inflate every hidden terminal.
+// Reuse a single scratch line per scan and let xterm itself translate cells,
+// including combined glyphs and extended attributes. Consume before next read.
+function rowReader() {
+  let view
+  return (row) => {
+    const source = row?._line
+    const words = source?.[packed]
+    if (!words) return row
+    if (!view) {
+      view = Object.create(Object.getPrototypeOf(row))
+      view._line = Object.create(Object.getPrototypeOf(source))
+    }
+    const line = view._line
+    if (line.length !== source.length) line._data = new Uint32Array(source.length * 3)
+    unpack(words, line._data)
+    line.length = source.length
+    line.isWrapped = source.isWrapped
+    line._combined = source._combined
+    line._extendedAttrs = source._extendedAttrs
+    return view
+  }
+}
 
 const lazy = {
   configurable: true,
   enumerable: true,
   get() {
-    const words = this[packed]
-    if (typeof words === 'string') {
-      const cells = new Uint32Array(words.length * 3)
-      for (let i = 0; i < words.length; i++) cells[i * 3] = single | words.charCodeAt(i)
-      this._data = cells
-      return cells
-    }
-    const cells = new Uint32Array(words[0])
-    for (let i = 1, pos = 0; i < words.length;) {
-      const bound = words[i++]
-      const end = bound & ~repeat
-      const fg = words[i++]
-      const bg = words[i++]
-      while (pos < end) {
-        cells[pos++] = bound & repeat ? words[i] : words[i++]
-        cells[pos++] = fg
-        cells[pos++] = bg
-      }
-      if (bound & repeat) i++
-    }
+    const cells = unpack(this[packed], new Uint32Array(this.length * 3))
     this._data = cells
     return cells
   },
@@ -73,7 +113,7 @@ function compactRows(term, start, end) {
       if (!bytes || bytes.length !== row.length) bytes = new Uint8Array(row.length)
       let j = 0
       for (; j < cells.length; j += 3) {
-        if ((cells[j] & ~255) !== single || cells[j + 1] || cells[j + 2]) break
+        if ((cells[j] & ~255) !== singleWidth || cells[j + 1] || cells[j + 2]) break
         bytes[j / 3] = cells[j]
       }
       if (j === cells.length) {
@@ -91,10 +131,19 @@ function compactRows(term, start, end) {
     )
       tail -= 3
     if (cells.length - tail < 15) tail = cells.length
-    let runs = tail ? 1 : 0
-    for (let j = 3; j < tail; j += 3)
-      if (cells[j + 1] !== cells[j - 2] || cells[j + 2] !== cells[j - 1]) runs++
-    const size = 1 + tail / 3 + 3 * runs + (tail < cells.length ? 4 : 0)
+    let runs = 0
+    let byteWords = 0
+    let runLength = 0
+    let latin = true
+    for (let j = 0; j < tail; j += 3) {
+      if (!j || cells[j + 1] !== cells[j - 2] || cells[j + 2] !== cells[j - 1]) {
+        runs++
+        runLength = 0
+      }
+      if ((cells[j] & ~255) !== singleWidth) latin = false
+      if (runLength++ % 4 === 0) byteWords++
+    }
+    const size = 1 + (latin ? byteWords : tail / 3) + 3 * runs + (tail < cells.length ? 4 : 0)
     if (size * 2 > cells.length) continue
     const words = new Uint32Array(size)
     words[0] = cells.length
@@ -102,11 +151,20 @@ function compactRows(term, start, end) {
       const mark = k++
       const fg = (words[k++] = cells[j + 1])
       const bg = (words[k++] = cells[j + 2])
+      let shift = 0
       do {
-        words[k++] = cells[j]
+        if (latin) {
+          words[k] |= (cells[j] & 255) << shift
+          shift += 8
+          if (shift === 32) {
+            k++
+            shift = 0
+          }
+        } else words[k++] = cells[j]
         j += 3
       } while (j < tail && cells[j + 1] === fg && cells[j + 2] === bg)
-      words[mark] = j
+      if (shift) k++
+      words[mark] = latin ? j | byteFlag : j
     }
     if (tail < cells.length) {
       words[size - 4] = cells.length | repeat
@@ -151,4 +209,4 @@ function compactHidden(term) {
     if (idle != null) cancelIdleCallback(idle)
   }
 }
-module.exports = { compactRows, compactHidden }
+module.exports = { compactRows, compactHidden, rowReader }

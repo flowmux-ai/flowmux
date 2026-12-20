@@ -98,12 +98,6 @@ export function OutputSearch({ sources, jump, close }) {
   const [selected, select] = useState(0)
   const list = useRef()
   useEffect(() => {
-    // Reading the search results expands hidden rows. Repack once on close.
-    return () => {
-      for (const { t } of sources) getSession(t.id)?.compact()
-    }
-  }, [sources])
-  useEffect(() => {
     let timer
     publish({ rows: [], total: 0 })
     select(0)
