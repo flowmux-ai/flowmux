@@ -99,6 +99,17 @@ module.exports = async (win, paths, post, state, connection) => {
       await js('window.draws = 0')
       await delay(1400)
       hiddenDraws = await js('window.draws')
+      const statusLine = '\x1b[H\x1b[32mstatus\x1b[0m'
+      print(statusLine)
+      await delay(300)
+      await js('window.draws = 0')
+      for (let i = 0; i < 5; i++) {
+        print(statusLine)
+        await delay(80)
+      }
+      assert.equal(await js('window.draws'), 0, 'Identical TUI frames should reuse the canvas')
+      print('\x1b[H\x1b[31mstatus\x1b[0m')
+      await wait('window.draws > 0')
       print('\x1b[?25h')
       await delay(500)
       await js('window.draws = 0')

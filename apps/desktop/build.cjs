@@ -79,11 +79,11 @@ if (!curated.length) throw Error('Check the native terminal font list')
 const { parse } = require('./accelerators.cjs')
 for (const [id, , other, apple] of shortcuts)
   if (!parse(other) || !parse(apple)) throw Error('Unsupported default accelerator for ' + id)
-// xterm 6 exposes cursorBlink but not its half-period. Keep the addon's
-// focus, cursor movement and disposal logic, changing only the timer value
-// in this bundle. Require explicit review if the pinned addon changes.
+// Keep xterm 6 patches local to the bundle. Check the exact upstream
+// declarations and rendering paths before accepting an addon upgrade.
 const desktop = esbuild.build({
   entryPoints: ['src/index.jsx'],
+  external: ['./lottie-player.js'],
   plugins: [
     {
       name: 'terminal-cursor-interval',
@@ -125,7 +125,38 @@ const desktop = esbuild.build({
               if (!this._coreService.isCursorHidden && row < this._terminal.rows)
                 this._onRequestRedraw.fire({start:row,end:row})
             }`)
-          return { contents: patched + '\nexport function setBlinkInterval(ms) { Ut = ms }\n' }
+          // xterm already compares each cell with its cached model. Reuse that
+          // result when a TUI keeps moving the cursor over identical output.
+          const update =
+            'this._glyphRenderer.value.beginFrame()?(this._clearModel(!0),this._updateModel(0,this._terminal.rows-1)):this._updateModel(t,n)'
+          const paint =
+            'this._rectangleRenderer.value.renderBackgrounds(),this._glyphRenderer.value.render(this._model),' +
+            '(!this._cursorBlinkStateManager.value||this._cursorBlinkStateManager.value.isCursorVisible)&&this._rectangleRenderer.value.renderCursor()'
+          const frame = update + ',' + paint
+          const begin = 'this._model.cursor=void 0;let se=!1;'
+          const end = 'se&&this._rectangleRenderer.value.updateBackgrounds(this._model),this._rectangleRenderer.value.updateCursor(this._model)'
+          const reset = '_clearModel(t){this._model.clear()'
+          const resize = '_setCanvasDevicePixelDimensions(t,n){'
+          const init = '_initializeWebGLState(){'
+          for (const marker of [frame, begin, end, reset, resize, init]) {
+            if (patched.split(marker).length !== 2) throw Error('Review xterm WebGL frame invalidation')
+          }
+          const renderer = patched
+            .replace(init, init + 'this._frameReady=false;')
+            .replace(resize, resize + 'this._frameReady=false;')
+            .replace(reset, '_clearModel(t){this._frameReady=false;this._model.clear()')
+            .replace(begin, 'const before=this._model.cursor;' + begin)
+            .replace(end, end + `;
+              const after = this._model.cursor
+              const ready = this._frameReady
+              this._frameReady = true
+              return !ready || se || (before !== after && (
+                !before || !after || before.x !== after.x || before.y !== after.y ||
+                before.width !== after.width || before.style !== after.style ||
+                before.cursorWidth !== after.cursorWidth || before.dpr !== after.dpr))
+            `)
+            .replace(frame, '(' + update + ') && (' + paint + ')')
+          return { contents: renderer + '\nexport function setBlinkInterval(ms) { Ut = ms }\n' }
         })
       },
     },
@@ -144,6 +175,15 @@ const desktop = esbuild.build({
     'process.env.NODE_ENV': '"production"',
   },
   outfile: 'dist/desktop.js',
+})
+// The light player has no expression support, so it needs no eval under the CSP.
+esbuild.buildSync({
+  entryPoints: ['lottie-web/build/player/lottie_light.js'],
+  bundle: true,
+  minify: true,
+  format: 'esm',
+  legalComments: 'linked',
+  outfile: 'dist/lottie-player.js',
 })
 esbuild.buildSync({
   entryPoints: ['src/markdown.js'],

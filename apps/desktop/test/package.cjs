@@ -32,6 +32,7 @@ async function smoke() {
     'bin/flowmux-desktop-cookies' + ext,
     'bin/cli/flowmuxctl' + ext,
     'dist/desktop.js',
+    'dist/lottie-player.js',
     'dist/office-worker.js',
     'dist/editor/main.js',
     'dist/editor/editor.worker.js',

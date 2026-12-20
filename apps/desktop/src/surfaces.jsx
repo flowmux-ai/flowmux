@@ -3,8 +3,6 @@ import { composing } from '../accelerators.cjs'
 import { roleSettings } from './orchestrator'
 import { terminalPixels } from '../display.cjs'
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
-// The light player has no expression support, so it needs no eval under the CSP.
-import lottie from 'lottie-web/build/player/lottie_light'
 import { lightTheme, palette, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
 import { Thumbnail, isImage, encode } from './chat-images'
@@ -19,7 +17,6 @@ import { turnsOf } from '../chat-navigation.cjs'
 import { appendReceipt, matchesReceipt } from '../receipts.cjs'
 import { updateWork, finishWork, matchesWork, mergeWork } from '../transcript-work.cjs'
 import { reference, webUrl } from '../github-links.cjs'
-import MarkdownIt from 'markdown-it'
 import { Icon, Tool } from './icons'
 const { service, send } = window.flowmux
 const docs = new Map(),
@@ -727,6 +724,7 @@ export async function controlChat(q, layout) {
 let markdown
 function renderAnswer(text) {
   if (!markdown) {
+    const MarkdownIt = require('markdown-it')
     markdown = new MarkdownIt({ html: false, breaks: true }).disable('image')
     markdown.renderer.rules.link_open = (tokens, i) => {
       const url = webUrl(tokens[i].attrGet('href'))
@@ -3207,7 +3205,10 @@ function Lottie({ data, title, fail }) {
   const box = useRef()
   useEffect(() => {
     let player
-    try {
+    let disposed = false
+    async function play() {
+      const { default: lottie } = await import('./lottie-player.js')
+      if (disposed) return
       const json = decodeURIComponent(escape(atob(data.slice(data.indexOf(',') + 1))))
       player = lottie.loadAnimation({
         container: box.current,
@@ -3216,10 +3217,14 @@ function Lottie({ data, title, fail }) {
         autoplay: true,
         animationData: JSON.parse(json),
       })
-    } catch (e) {
-      fail('Could not play the Lottie animation: ' + e.message)
     }
-    return () => player?.destroy()
+    play().catch((e) => {
+      if (!disposed) fail('Could not play the Lottie animation: ' + e.message)
+    })
+    return () => {
+      disposed = true
+      player?.destroy()
+    }
   }, [data])
   return <div className="lottie" ref={box} role="img" aria-label={title} />
 }

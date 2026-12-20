@@ -379,7 +379,15 @@ app.whenReady().then(async () => {
       ? require('./github.cjs').createGitHub()
       : null
   const urls = new Map()
-  const pages = require('./browser.cjs')(post, settings, (m) => host?.send(m), wc)
+  // A terminal-only launch needs the shortcut list but no browser services.
+  let pages, browserKeys
+  function browser() {
+    if (!pages) {
+      pages = require('./browser.cjs')(post, settings, (m) => host?.send(m), wc)
+      pages.shortcuts(browserKeys)
+    }
+    return pages
+  }
   const binding = (id) => 'flowmux-ssh-preview://' + id + '/'
   const { ports, contains } = require('./ssh-ports.cjs')
   const tunnels = ports(
@@ -388,7 +396,7 @@ app.whenReady().then(async () => {
       if (!win.isDestroyed()) post({ sshPortsChanged: workspace })
       for (const t of tabs.values()) {
         if (t.kind.initial_url !== binding(id)) continue
-        pages.remove(t.id)
+        pages?.remove(t.id)
         if (!win.isDestroyed() && !quitting) host?.send({ op: 'close', id: t.id })
       }
     },
@@ -399,7 +407,7 @@ app.whenReady().then(async () => {
       if (w)
         for (const t of tabs.values())
           if (t.kind.initial_url === binding(id) && contains(w.root, t.id))
-            pages.resumePreview(t.id, url)
+            browser().resumePreview(t.id, url)
     },
   )
   // Share in-flight requests with the popover. Team only needs Codex and
@@ -526,7 +534,7 @@ app.whenReady().then(async () => {
     }
     return tunnels.request(w.id, q)
   }
-  const editors = require('./editor.cjs')(app.getPath('userData'), tabs, post, (m) => host?.send(m))
+  let editors
   const catalogs = require('./chat-catalog.cjs').catalogCache((provider, cwd) =>
     require('./chat-catalog.cjs').chatCatalog(
       provider,
@@ -559,7 +567,7 @@ app.whenReady().then(async () => {
     () => latest,
     (m) => host?.send(m),
     post,
-    pages,
+    { remote: (...args) => browser().remote(...args) },
     daemon.control,
     daemon.cliToken,
     async (q) => sshPorts(q),
@@ -584,9 +592,9 @@ app.whenReady().then(async () => {
   win.once('closed', () => {
     handoff?.close()
     pruneFileJobs(new Map())
-    editors.stop()
+    editors?.stop()
     ctl.close()
-    pages.prune(new Set())
+    pages?.prune(new Set())
     tunnels.close()
     preparing.clear()
     chat.prune(new Set())
@@ -694,8 +702,8 @@ app.whenReady().then(async () => {
         attachments.restore(entry.chat, [], draftFiles.concat(pendingFiles.flat()))
         wc.send('desktop:event', entry)
       }
-      editors.prune()
-      pages.prune(tabs)
+      editors?.prune()
+      pages?.prune(tabs)
       for (const id of preparing.keys()) if (!tabs.has(id)) preparing.delete(id)
       chat.prune(tabs)
       attachments.prune(tabs)
@@ -853,13 +861,19 @@ app.whenReady().then(async () => {
       }
       return
     }
-    if (m.op === 'editor') return editors.handle(m)
+    if (m.op === 'editor') {
+      editors ??= require('./editor.cjs')(app.getPath('userData'), tabs, post, (m) => host?.send(m))
+      return editors.handle(m)
+    }
     if (m.op === 'confirmCliClose') return ctl.confirmClose(m)
     if (m.op === 'noticesResult' || m.op === 'chatResult')
       return ctl.complete({ created: m.request, value: m.value, failure: m.failure })
     if (m.op === 'terminalResult')
       return ctl.complete({ created: m.request, text: m.text, failure: m.failure })
-    if (m.op === 'shortcuts') return pages.shortcuts(m.keys)
+    if (m.op === 'shortcuts') {
+      if (Array.isArray(m.keys)) browserKeys = m.keys
+      return pages?.shortcuts(m.keys)
+    }
     if (m.op === 'badge') {
       if (!test && Number.isInteger(m.count) && m.count >= 0) app.setBadgeCount(m.count)
     } else if (m.op === 'notify') {
@@ -1106,7 +1120,7 @@ app.whenReady().then(async () => {
     if (!tab) throw Error('Tab closed')
     const sessionKey = q.sessionId && settings.sessionKey(tab.kind.agent, q.sessionId)
     if (q.op === 'checkBrowserClose' && tab.kind.type === 'browser')
-      return pages.checkClose(q.id, q.confirmed)
+      return browser().checkClose(q.id, q.confirmed)
     if (q.op === 'sessions')
       return Object.values(settings.sessions).filter(
         (s) => !s.terminal && s.cwd === paths.get(q.id),
@@ -1120,7 +1134,7 @@ app.whenReady().then(async () => {
           q.url = 'about:blank'
         }
       }
-      return pages.call(q.window ? children.get(q.window) : win, q)
+      return browser().call(q.window ? children.get(q.window) : win, q)
     }
     if (tab.kind.type === 'chat') {
       if (preparing.has(q.id)) {
