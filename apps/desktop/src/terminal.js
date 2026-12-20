@@ -411,6 +411,7 @@ export function mount(id, host, canvas) {
   s.detach?.()
   s.stopCompaction()
   s.stopCompaction = compactHistory(term, true)
+  const remount = s.opened
   const changingWindows = el.ownerDocument !== host.ownerDocument
   host.prepend(el)
   if (!s.opened || changingWindows) {
@@ -454,11 +455,19 @@ export function mount(id, host, canvas) {
       release()
     }
   }
-  // Metal can keep a texture atlas alive after a window transfer. Reuse
-  // the already painted DOM grid for an idle tab returning to the Mac
-  // window. Promote it on a burst of output, not on each ConPTY/PTY resize.
+  // Tearing off a tab also remounts the previously hidden sibling in the
+  // main window. On macOS, wait for actual use before allocating another
+  // Metal-backed canvas for either idle grid. First opens still accelerate.
   let writes
-  if (changingWindows && host.ownerDocument === document && window.flowmux.platform === 'darwin') {
+  function promote() {
+    if (!writes) return
+    writes.dispose()
+    writes = null
+    host.removeEventListener('wheel', promote)
+    accelerate()
+  }
+  if (remount && host.ownerDocument === document && window.flowmux.platform === 'darwin') {
+    host.addEventListener('wheel', promote, { passive: true })
     let start = -Infinity, count = 0
     writes = term.onWriteParsed(() => {
       const now = performance.now()
@@ -466,10 +475,7 @@ export function mount(id, host, canvas) {
         start = now
         count = 0
       }
-      if (++count < 3) return
-      writes.dispose()
-      writes = null
-      accelerate()
+      if (++count >= 3) promote()
     })
   } else accelerate()
   const view = host.ownerDocument.defaultView
@@ -493,6 +499,7 @@ export function mount(id, host, canvas) {
   const detach = () => {
     if (s.detach !== detach) return
     s.detach = null
+    if (writes) host.removeEventListener('wheel', promote)
     writes?.dispose()
     observer.disconnect()
     view.cancelAnimationFrame(frame)

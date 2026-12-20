@@ -125,7 +125,12 @@ export function commitWindows(views) {
   for (const [key, target] of windows) {
     if (!key) continue
     if (!views.some((v) => v.target === target)) {
-      if (!Array.from(pending).some((id) => owners.get(id) === key)) release(key)
+      if (Array.from(pending).some((id) => owners.get(id) === key)) continue
+      // The previous React tree can still reference this projection from
+      // callbacks on the surviving pane. Drop its native document only
+      // after the portal has unmounted and xterm is back in its new host.
+      target.root = target.doc = target.view = null
+      release(key)
     } else if (!target.shown) {
       target.shown = true
       send({ op: 'showWindow', workspace: key })
