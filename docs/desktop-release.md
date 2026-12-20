@@ -7,6 +7,9 @@ A tagged release can also sign and publish them. Check the workspace and desktop
 versions before merging a bump. Only run the publishing workflow on a reviewed
 release tag. Do not add signing credentials to a PR or to the repository.
 
+See the [GTK and Electron memory comparison](desktop-memory.md) for packaged
+app measurements, including per-tab costs and memory after closing tabs.
+
 ## Release configuration
 
 Use Actions variables for public values and Actions secrets for credentials.
