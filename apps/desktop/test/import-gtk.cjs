@@ -396,6 +396,31 @@ fs.writeFileSync(path.join(imageDir, image + '.png'), Buffer.concat([png, Buffer
 assert.throws(() => migrate(snapshot, profile, source), /digest mismatch/)
 assert.ok(!fs.existsSync(profile))
 fs.writeFileSync(path.join(imageDir, image + '.png'), png)
+// A short backup, a concurrent GTK save and an unsupported schema must
+// all leave the destination available for retry. Simulate a writer on a copy.
+const copyFile = fs.copyFileSync
+const scratch = path.join(source, 'older-state.json')
+const intact = originals()
+try {
+  fs.writeFileSync(scratch, JSON.stringify({ schema_version: 4, workspaces: [{}] }))
+  assert.throws(() => migrate(scratch, profile, source), /GTK v5/)
+  copyFile(snapshot, scratch)
+  fs.copyFileSync = (from, to, flags) => {
+    copyFile(from, to, flags)
+    if (from === scratch) fs.appendFileSync(scratch, ' ')
+  }
+  assert.throws(() => migrate(scratch, profile, source), /GTK state changed/)
+  fs.copyFileSync = (from, to) => {
+    fs.writeFileSync(to, '{')
+    throw Object.assign(Error('Disk full during backup'), { code: 'ENOSPC' })
+  }
+  assert.throws(() => migrate(snapshot, profile, source), { code: 'ENOSPC' })
+} finally {
+  fs.copyFileSync = copyFile
+  fs.rmSync(scratch, { force: true })
+}
+assert.ok(!fs.existsSync(profile))
+assert.deepEqual(originals(), intact)
 // Terminate after the private layout was written, before publishing.
 const interrupted = spawnSync(process.execPath, ['-e', `
   const fs = require('node:fs')

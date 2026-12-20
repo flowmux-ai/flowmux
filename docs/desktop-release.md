@@ -50,6 +50,7 @@ establish the publisher identity or verify production credentials.
 4. On each native desktop, check input composition, notification permissions,
    clicking a notification, login return and a harmless provider approval
    in a test account. Confirm both exit choices after restarting the host.
-5. Verify the actual stable release and run `python3 test-desktop.py --live`
+5. Verify the actual stable release and run
+   `gh api repos/flowmux-ai/flowmux/releases/latest | python3 test-desktop.py --live`
    in the website checkout before merging the companion site PR. Check the
    public download links and installer again after deployment.

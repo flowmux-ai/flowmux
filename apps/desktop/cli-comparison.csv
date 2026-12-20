@@ -1,5 +1,5 @@
 명령 경로,GTK 도움말,Desktop 도움말,GTK 플래그 후보,Desktop 플래그 후보,GTK에만 나타난 하위 명령,Desktop에만 나타난 하위 명령
-(root),True,True,first-screen help json pane socket version workspace,help json version,,
+(root),True,True,first-screen help json pane socket version workspace,first-screen help json socket version,,
 agent,True,True,force help json,help json,,
 agent doctor,True,True,agent help json skill,agent help json skill,,
 agent handoff,True,True,help host-socket json move,help host-socket json move pane,,
