@@ -1169,37 +1169,31 @@ module.exports = async (win, paths, post, state, connection) => {
     }
     await copyId()
     await wait("document.querySelector('[role=alert]')?.innerText.includes('Run /status')")
+    const card = ['Model: GPT', 'Directory: /work', 'Session: ' + statusId]
     if (process.platform === 'win32') {
-      // ConPTY can repaint its entire grid after a pane change. Have
-      // PowerShell print the card and acknowledge it with an OSC title.
-      const title = 'codex working · status ready'
-      let ready = false
-      const seen = (_e, m) => {
-        if (m.op === 'titleSignal' && m.id === ids[0] && m.title === title) ready = true
+      // A title change does not guarantee that ConPTY has repainted the card.
+      await shellLine(
+        ids[0],
+        "Clear-Host; Write-Output '" +
+          card.join("','") +
+          "'; $Host.UI.RawUI.WindowTitle='codex working · status ready'",
+      )
+    } else vt(ids[0], '\r\n' + card.join('\r\n') + '\r\n')
+    // Read the actual viewport, including a UUID wrapped across terminal rows.
+    let visible = false
+    const seen = (_e, m) => {
+      if (m.op === 'terminalResult' && m.request === 'status-card')
+        visible = m.text?.replaceAll('\n', '').includes(card.join(''))
+    }
+    ipcMain.on('desktop:command', seen)
+    try {
+      for (let n = 0; !visible && n < 120; n++) {
+        post({ terminal: { id: ids[0], request: 'status-card' } })
+        await delay(50)
       }
-      ipcMain.on('desktop:command', seen)
-      try {
-        await shellLine(
-          ids[0],
-          "Write-Output 'Model: GPT','Directory: /work','Session: " +
-            statusId +
-            "'; $Host.UI.RawUI.WindowTitle='" +
-            title +
-            "'",
-        )
-        for (let n = 0; !ready && n < 120; n++) await delay(50)
-        assert.ok(ready, 'PowerShell status fixture reached the terminal')
-      } finally {
-        ipcMain.off('desktop:command', seen)
-      }
-    } else {
-      await js('delete document.documentElement.dataset.rows')
-      post({
-        id: ids[0],
-        bytes: Buffer.from('\r\nModel: GPT\r\nDirectory: /work\r\nSession: ' + statusId + '\r\n'),
-        fixture: 'last',
-      })
-      await wait('document.documentElement.dataset.rows !== undefined')
+      assert.ok(visible, 'The Codex status card reached the visible terminal grid')
+    } finally {
+      ipcMain.off('desktop:command', seen)
     }
     await copyId()
     await count('dialog.alert', 1)
