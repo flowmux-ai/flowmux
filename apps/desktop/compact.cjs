@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // xterm 6 stores [content, foreground, background] as three u32s per cell.
-// Keep every content word (including widths and combining flags), sharing
-// only consecutive color/attribute pairs. Never replay text into the parser.
+// Preserve widths and combining flags. Never replay text into the parser.
 const packed = Symbol('scrollback')
 // A tail of identical triples (usually right padding) needs only one content word.
 const repeat = 0x80000000
+const single = 1 << 22 // xterm 6 Content.WIDTH_SHIFT
 
 const lazy = {
   configurable: true,
   enumerable: true,
   get() {
     const words = this[packed]
+    if (typeof words === 'string') {
+      const cells = new Uint32Array(words.length * 3)
+      for (let i = 0; i < words.length; i++) cells[i * 3] = single | words.charCodeAt(i)
+      this._data = cells
+      return cells
+    }
     const cells = new Uint32Array(words[0])
     for (let i = 1, pos = 0; i < words.length;) {
       const bound = words[i++]
@@ -39,15 +45,43 @@ const lazy = {
   },
 }
 
+// A fresh row avoids V8's per-row property dictionary when changing
+// an existing _data property from a typed array to an accessor.
+function store(lines, i, row, words) {
+  const copy = Object.create(Object.getPrototypeOf(row))
+  for (const key of Object.keys(row)) if (key !== '_data') copy[key] = row[key]
+  copy[packed] = words
+  Object.defineProperty(copy, '_data', lazy)
+  lines.set(i, copy)
+  // Release the retired line's private backing store before the next major GC.
+  const data = row._data
+  if (data.byteLength === data.buffer.byteLength) data.buffer.transfer?.(0)
+}
+
 function compactRows(term, start, end) {
   const buffer = term._core?.buffers?.normal
-  if (!buffer?.lines?.get) return 0
+  if (!buffer?.lines?.get || typeof buffer.lines.set !== 'function') return 0
   let saved = 0
+  let bytes
   for (let i = start; i < Math.min(end, buffer.ybase); i++) {
     const row = buffer.lines.get(i)
     if (!row || row[packed] || row.length < 48) continue
     const cells = row._data
     if (!(cells instanceof Uint32Array) || cells.length !== row.length * 3) continue
+    // Plain Latin-1 output, including null padding, fits in a one-byte string.
+    if (row.length <= 4096) {
+      if (!bytes || bytes.length !== row.length) bytes = new Uint8Array(row.length)
+      let j = 0
+      for (; j < cells.length; j += 3) {
+        if ((cells[j] & ~255) !== single || cells[j + 1] || cells[j + 2]) break
+        bytes[j / 3] = cells[j]
+      }
+      if (j === cells.length) {
+        saved += cells.byteLength - bytes.length
+        store(buffer.lines, i, row, String.fromCharCode.apply(null, bytes))
+        continue
+      }
+    }
     let tail = cells.length - 3
     while (
       tail > 0 &&
@@ -80,10 +114,41 @@ function compactRows(term, start, end) {
       words[size - 2] = cells[tail + 2]
       words[size - 1] = cells[tail]
     }
-    row[packed] = words
-    Object.defineProperty(row, '_data', lazy)
     saved += cells.byteLength - words.byteLength
+    store(buffer.lines, i, row, words)
   }
   return saved
 }
-module.exports = { compactRows }
+
+// xterm scrolls once per new row even when the circular buffer is full.
+// Count from the live grid so new output cannot move past a pending scan.
+function compactHidden(term) {
+  let idle
+  let pending = term.buffer.normal.baseY
+  const schedule = () => requestIdleCallback(compact, { timeout: 1000 })
+  function compact(deadline) {
+    const until = performance.now() + 4
+    const end = term.buffer.normal.baseY
+    let row = Math.max(0, end - pending)
+    while (row < end) {
+      compactRows(term, row, Math.min(row + 128, end))
+      row += 128
+      if (performance.now() >= until || (!deadline.didTimeout && deadline.timeRemaining() <= 1)) break
+    }
+    pending = Math.max(0, end - row)
+    idle = pending ? schedule() : null
+  }
+  if (pending >= 128) idle = schedule()
+  const listener = term.onScroll(() => {
+    // Reuse memory during a burst instead of retaining the entire burst until idle.
+    if (++pending < 128 || idle != null) return
+    const end = term.buffer.normal.baseY
+    compactRows(term, Math.max(0, end - pending), end)
+    pending = 0
+  })
+  return () => {
+    listener.dispose()
+    if (idle != null) cancelIdleCallback(idle)
+  }
+}
+module.exports = { compactRows, compactHidden }

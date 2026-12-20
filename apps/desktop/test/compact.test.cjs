@@ -2,7 +2,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Terminal } = require('@xterm/xterm')
-const { compactRows } = require('../compact.cjs')
+const { compactRows, compactHidden } = require('../compact.cjs')
 const { lineText } = require('../scrollback.cjs')
 
 const write = (term, data) => new Promise((done) => term.write(data, done))
@@ -67,4 +67,57 @@ test('short and empty lines compress repeated trailing cells and restore exact c
   const before = Array.from({ length: 23 }, (_, i) => lines.get(i)._data.slice())
   assert.ok(compactRows(term, 0, 23) > 23 * 160 * 10)
   for (const [i, original] of before.entries()) assert.deepEqual(lines.get(i)._data, original)
+})
+
+test('plain history uses one byte per cell and preserves spaces, nulls and Latin-1', async (t) => {
+  const term = new Terminal({ cols: 96, rows: 2 })
+  t.after(() => term.dispose())
+  await write(term, 'Résumé ÿ  \r\n' + 'x'.repeat(96) + '\r\nend\r\n')
+  const lines = term._core.buffers.normal.lines
+  const before = [0, 1].map((i) => lines.get(i)._data.slice())
+  for (let round = 0; round < 2; round++) {
+    assert.equal(compactRows(term, 0, 4), 2 * 96 * 11)
+    for (const [i, original] of before.entries()) assert.deepEqual(lines.get(i)._data, original)
+  }
+})
+
+test('hidden output compacts across circular trims and stops on remount', async (t) => {
+  const term = new Terminal({ cols: 80, rows: 4, scrollback: 300 })
+  t.after(() => term.dispose())
+  const callbacks = new Set()
+  global.requestIdleCallback = (fn) => {
+    callbacks.add(fn)
+    return fn
+  }
+  global.cancelIdleCallback = (fn) => callbacks.delete(fn)
+  t.after(() => {
+    delete global.requestIdleCallback
+    delete global.cancelIdleCallback
+  })
+  function slice() {
+    assert.equal(callbacks.size, 1)
+    const [fn] = callbacks
+    callbacks.delete(fn)
+    fn({ timeRemaining: () => 0 })
+  }
+  await write(term, 'first\r\n'.repeat(304))
+  const stop = compactHidden(term)
+  slice()
+  await write(term, 'second\r\n'.repeat(180))
+  slice()
+  slice()
+  slice()
+  assert.equal(callbacks.size, 0)
+  assert.equal(compactRows(term, 0, 300), 0)
+  assert.equal(term.buffer.normal.getLine(0).translateToString(true), 'first')
+  assert.equal(term.buffer.normal.getLine(299).translateToString(true), 'second')
+  await write(term, 'pending\r\n'.repeat(128))
+  assert.equal(compactRows(term, 172, 300), 0)
+  stop()
+  const cancel = compactHidden(term)
+  assert.equal(callbacks.size, 1)
+  cancel()
+  await write(term, 'live\r\n'.repeat(150))
+  assert.equal(callbacks.size, 0)
+  assert.ok(compactRows(term, 0, 300) > 0)
 })
