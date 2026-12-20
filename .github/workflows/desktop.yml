@@ -117,6 +117,7 @@ jobs:
             python3 test/memory.py --endurance
           elif [[ "$RUNNER_OS" = Windows ]]; then
             export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
+            pwsh -File test/process-tree.test.ps1
             pwsh -File test/memory.ps1 -Soak
             pwsh -File test/memory.ps1 -Mixed
             pwsh -File test/memory.ps1 -Soak -DisableGpu

@@ -5,16 +5,14 @@ param(
     [Parameter(Mandatory=$true)][string]$Stage
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/process-tree.ps1"
 $rows = foreach ($sample in 1..3) {
     Start-Sleep -Milliseconds 300
-    $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process
-    $ids = @($RootId)
-    do {
-        $next = @($all | Where-Object { $_.CreatingProcessID -in $ids -and $_.IDProcess -notin $ids } | ForEach-Object { [int]$_.IDProcess })
-        $ids += $next
-    } while ($next.Count)
-    $tree = @($all | Where-Object { $_.IDProcess -in $ids })
-    if (!($tree | Where-Object { $_.IDProcess -eq $RootId -and $_.Name -like 'codex*' })) {
+    $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process | Select-Object IDProcess,CreatingProcessID,ElapsedTime,Name,WorkingSetPrivate,PrivateBytes
+    $tree = @(Get-FlowmuxProcessTree -RootId $RootId -Snapshot $all)
+    # npm's codex.cmd starts a cmd -> node -> codex tree. Include the
+    # wrapper costs, but still require a running native Codex process.
+    if (!($tree | Where-Object { ($_.Name -split '#')[0] -eq 'codex' })) {
         throw 'The isolated Codex server is no longer running'
     }
     [pscustomobject]@{

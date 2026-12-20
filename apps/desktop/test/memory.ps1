@@ -5,6 +5,7 @@ $timed = $SingleTab -or $MultiWindow
 if ($Minutes -and !$timed) { throw 'Use -Minutes with -SingleTab or -MultiWindow' }
 if (@($Mixed, $Soak, $BackgroundOutput, $SingleTab, $MultiWindow).Where({ $_.IsPresent }).Count -gt 1) { throw 'Select one benchmark at a time' }
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/process-tree.ps1"
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 node -e "require(process.argv[1])" "$root\node_modules\electron"
 if ($LASTEXITCODE -ne 0) { throw 'Cannot install Electron' }
@@ -83,13 +84,9 @@ while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
         $meta = Get-Content -Raw $f.FullName | ConvertFrom-Json
         if ($meta.pid -ne $p.Id) { throw 'Unexpected root process' }
         $samples = foreach ($sample in 1..3) {
-            $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process | Select-Object IDProcess,CreatingProcessID,Name,WorkingSetPrivate,PrivateBytes
-            $ids = @([int]$p.Id)
-            do {
-                $more = @($all | Where-Object {($_.CreatingProcessID -in $ids) -and ($_.IDProcess -notin $ids)} | ForEach-Object {[int]$_.IDProcess})
-                $ids += $more
-            } while ($more.Count)
-            $rows = @($all | Where-Object {$_.IDProcess -in $ids})
+            $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process | Select-Object IDProcess,CreatingProcessID,ElapsedTime,Name,WorkingSetPrivate,PrivateBytes
+            $rows = @(Get-FlowmuxProcessTree -RootId $p.Id -Snapshot $all)
+            $ids = @($rows.IDProcess)
             $shells = @($rows | Where-Object { $_.IDProcess -in $meta.shells -and ($_.Name -split '#')[0] -eq $shellName })
             if ($shells.Count -ne $meta.tabs) { throw "$tag expected $($meta.tabs) $shellName PTYs, observed $($shells.Count)" }
             if ($timed) {
