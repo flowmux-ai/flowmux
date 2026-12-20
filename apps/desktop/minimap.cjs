@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+const { rowReader } = require('./compact.cjs')
+
 // Match terminal_minimap.rs. A preview is a contiguous window ending at
 // the latest line, not a sample spread across all the saved scrollback.
 const names =
@@ -27,11 +29,12 @@ function raster(image, buffer, top, cols, theme) {
   const foreground = rgb(theme.foreground)
   for (let i = 0; i < 16; i++) ansi[i] = rgb(theme[names[i]])
   const cell = buffer.getNullCell()
+  const read = rowReader()
   data.fill(0)
   // Only sample columns with a pixel center. Reuse one xterm cell and the
   // canvas backing array instead of allocating strings for every history row.
   for (let y = 0; y < height; y++) {
-    const line = buffer.getLine(top + y)
+    const line = read(buffer.getLine(top + y))
     if (!line) break
     for (let x = 0; x < width; x++) {
       const col = Math.floor(((x + 0.5) * cols) / width)

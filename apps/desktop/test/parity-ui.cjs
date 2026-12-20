@@ -170,8 +170,17 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
         '})()',
     )
   await colorAt(12, 208, 64)
+  await js(`(() => {
+    const canvas = document.querySelector('.mini-pane canvas')
+    const observer = new MutationObserver((changes) => {
+      if (changes.some(c => c.oldValue === canvas.getAttribute(c.attributeName)))
+        canvas.dataset.reset = 'yes'
+    })
+    observer.observe(canvas, {attributeOldValue:true,attributeFilter:['width','height']})
+  })()`)
   print('\x1b[1;245H\x1b[48;2;68;112;176m\x1b[K\x1b[0m')
   await colorAt(68, 112, 176)
+  assert.equal(await js("document.querySelector('.mini-pane canvas').dataset.reset"), undefined)
   await overview()
   await count('.overview', 0)
   print('\x1b[?1049l')

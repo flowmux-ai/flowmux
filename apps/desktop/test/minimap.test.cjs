@@ -2,6 +2,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Terminal } = require('@xterm/xterm')
+const { compactRows } = require('../compact.cjs')
 const { minimap, raster, windowTop } = require('../minimap.cjs')
 const { restore, lineText } = require('../scrollback.cjs')
 const theme = new Proxy(
@@ -18,6 +19,20 @@ test('preview follows the viewport and retains one row per terminal row', () => 
   assert.equal(windowTop(buffer, 700, 40, 25, true), 3900)
   assert.equal(windowTop(buffer, 700, 40, 5000, false), 0)
   assert.equal(windowTop({ length: 40, viewportY: 0 }, 700, 40, 5000, true), 0)
+})
+
+test('painting the same minimap after a tab switch preserves pixels and compact rows', async (t) => {
+  const term = new Terminal({ cols: 80, rows: 5 })
+  t.after(() => term.dispose())
+  const text = 'abc\x1b[31mÉ\x1b[0m\r\n한글\x1b[48;2;56;115;76m  \x1b[0m\r\n'
+  await new Promise((done) => term.write(text.repeat(12), done))
+  const image = { width: 80, height: 20, data: new Uint8ClampedArray(80 * 20 * 4) }
+  raster(image, term.buffer.normal, 0, term.cols, theme)
+  const before = image.data.slice()
+  assert.ok(compactRows(term, 0, 20) > 0)
+  raster(image, term.buffer.normal, 0, term.cols, theme)
+  assert.deepEqual(image.data, before)
+  assert.equal(compactRows(term, 0, 20), 0)
 })
 
 test('actual terminal cells preserve gaps, ANSI, 256-color, wide text and explicit backgrounds', async (t) => {

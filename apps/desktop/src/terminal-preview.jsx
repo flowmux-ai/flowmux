@@ -2,6 +2,7 @@
 import React, { useEffect, useRef } from 'react'
 import { getSession } from './terminal'
 import { ansiNames } from './themes'
+import { rowReader } from '../compact.cjs'
 
 function indexed(theme, index) {
   if (index < 16) return theme[ansiNames[index]] || theme.foreground
@@ -22,8 +23,11 @@ function paint(canvas, term) {
   // Scale both axes together. Independently clipping columns and rows
   // discarded the right side of wide panes and the top of tall ones.
   const scale = Math.min(1, 720 / (cols * 9), 480 / (rows * 16))
-  canvas.width = Math.max(1, Math.round(cols * 9 * scale))
-  canvas.height = Math.max(1, Math.round(rows * 16 * scale))
+  // Assigning either dimension resets the drawing buffer even if unchanged.
+  const width = Math.max(1, Math.round(cols * 9 * scale))
+  const height = Math.max(1, Math.round(rows * 16 * scale))
+  if (canvas.width !== width) canvas.width = width
+  if (canvas.height !== height) canvas.height = height
   const ctx = canvas.getContext('2d', { alpha: false })
   const theme = term.options.theme
   ctx.fillStyle = theme.background
@@ -33,11 +37,12 @@ function paint(canvas, term) {
   ctx.font = 14 * scale + 'px ' + term.options.fontFamily
   const grid = term.buffer.active
   const cell = grid.getNullCell()
+  const read = rowReader()
   // Sample only when several cells map to the same canvas pixel.
   const rowStep = Math.ceil(rows / canvas.height)
   const colStep = Math.ceil(cols / canvas.width)
   for (let row = 0; row < rows; row += rowStep) {
-    const line = grid.getLine(grid.viewportY + row)
+    const line = read(grid.getLine(grid.viewportY + row))
     if (!line) break
     for (let col = 0; col < cols; col += colStep) {
       if (!line.getCell(col, cell) || !cell.getWidth()) continue
