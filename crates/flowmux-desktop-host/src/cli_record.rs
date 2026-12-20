@@ -94,49 +94,64 @@ pub(super) fn record(
     manifest += &format!("file '{}'\n", captured.last().unwrap().0);
     std::fs::write(frames.0.join("frames.txt"), manifest)?;
     let (width, height) = dimensions.unwrap();
-    let fit = format!("scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1");
     let output = frames.0.join("out.mp4");
-    let mut encoder = std::process::Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-y", "-f", "concat", "-i"])
-        .arg(frames.0.join("frames.txt"))
-        .args([
-            "-an",
-            "-vf",
-            &fit,
-            "-fps_mode",
-            "vfr",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-        ])
-        .args([
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            "-f",
-            "mp4",
-        ])
-        .arg(&output)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::fs::File::create(frames.0.join("errors.txt"))?)
-        .spawn()
-        .context("browser recording requires ffmpeg with the libx264 encoder on PATH")?;
     let deadline = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = encoder.try_wait()? {
-            break status;
+    // Older FFmpeg builds can encode H.264 but reject newer option names.
+    // Reuse the same timestamps, even-sized output and timeout for both attempts.
+    for legacy in [false, true] {
+        let align = if legacy { "" } else { ":force_divisible_by=2" };
+        let fit = format!(
+            "scale={width}:{height}:force_original_aspect_ratio=decrease{align},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+        );
+        // Older Windows concat readers resolve names against the process
+        // directory when the manifest has a drive prefix and backslashes.
+        let mut encoder = std::process::Command::new("ffmpeg")
+            .current_dir(&frames.0)
+            .args(["-nostdin", "-v", "error", "-y", "-f", "concat", "-i"])
+            .arg("frames.txt")
+            .args([
+                "-an",
+                "-vf",
+                &fit,
+                if legacy { "-vsync" } else { "-fps_mode" },
+                "vfr",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+            ])
+            .args([
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+            ])
+            .arg("out.mp4")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(frames.0.join("errors.txt"))?)
+            .spawn()
+            .context("browser recording requires ffmpeg with the libx264 encoder on PATH")?;
+        let status = loop {
+            if let Some(status) = encoder.try_wait()? {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = encoder.kill();
+                let _ = encoder.wait();
+                anyhow::bail!("browser recording encoder timed out");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        if status.success() {
+            break;
         }
-        if Instant::now() > deadline {
-            let _ = encoder.kill();
-            anyhow::bail!("browser recording encoder timed out");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    if !status.success() {
         let message = std::fs::read_to_string(frames.0.join("errors.txt")).unwrap_or_default();
+        if !legacy && unsupported_options(&message) && Instant::now() < deadline {
+            continue;
+        }
         anyhow::bail!(
             "browser recording encoder failed: {}",
             message.chars().take(8192).collect::<String>()
@@ -152,4 +167,24 @@ pub(super) fn record(
     Ok(
         json!({"path":path,"surface":surface,"frames":captured.len(),"seconds":elapsed.as_secs_f64()}),
     )
+}
+
+fn unsupported_options(message: &str) -> bool {
+    message.contains("Unrecognized option 'fps_mode'")
+        || message.contains("Option 'force_divisible_by' not found")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_encoder_retry_only_applies_to_unsupported_options() {
+        assert!(unsupported_options("Unrecognized option 'fps_mode'."));
+        assert!(unsupported_options(
+            "[Parsed_scale_0] Option 'force_divisible_by' not found"
+        ));
+        assert!(!unsupported_options("Unknown encoder 'libx264'"));
+        assert!(!unsupported_options("No space left on device"));
+    }
 }

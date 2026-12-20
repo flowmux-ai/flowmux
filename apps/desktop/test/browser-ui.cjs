@@ -227,16 +227,22 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     )
     await cmd('eval', p, 'scrollTo(0, 0)')
     console.log('Eval in the page world and scoped file chooser selection and cancel passed')
-    const encoder = require('node:child_process').spawnSync('ffmpeg', ['-hide_banner', '-encoders'])
+    const encoder = require('node:child_process').spawnSync('ffmpeg', ['-hide_banner', '-encoders'], {
+      windowsHide: true,
+    })
     if (String(encoder.stdout).includes('libx264')) {
-      const movie = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'record.mp4')
+      const movie = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, '녹화 sample.mp4')
       const recorded = JSON.parse(await cmd('record', p, movie, '--seconds', '1', '--fps', '4'))
       assert.equal(recorded.path, movie)
       assert.ok(recorded.frames >= 2)
       assert.equal(fs.readFileSync(movie).subarray(4, 8).toString(), 'ftyp')
+      await exec('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-i', movie, '-f', 'null', '-'], {
+        windowsHide: true,
+        timeout: 10000,
+      })
       await assert.rejects(cmd('record', p, movie, '--seconds', '1'), /exists/)
-      console.log('Recorded', recorded.frames, 'frames to MP4')
-    }
+      console.log('Recorded and decoded', recorded.frames, 'frames to MP4')
+    } else console.log('Skipped MP4 recording because ffmpeg with libx264 is unavailable')
     await count('.tab.is-active [role=tab][title="Project A"]', 1)
     if (windows)
       await assert.rejects(
