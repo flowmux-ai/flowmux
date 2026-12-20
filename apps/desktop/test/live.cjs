@@ -72,11 +72,101 @@ module.exports = async (win, paths, post, state, connection) => {
     assert.ok(renderer, 'Expected accelerated xterm WebGL2')
     assert.doesNotMatch(renderer, /swiftshader|llvmpipe|softpipe|software/i)
     assert.equal(status.gpu_compositing, 'enabled')
+    const visible = process.env.FLOWMUX_TEST_VISIBLE === '1'
+    let hiddenDraws
+    if (visible) {
+      // Count actual GL work and live blink timers in this disposable renderer.
+      await js(`(() => {
+        const active = window.blinkTimers = new Set()
+        const start = window.setInterval, stop = window.clearInterval
+        window.setInterval = (fn, ms, ...args) => {
+          const timer = start(fn, ms, ...args)
+          if (ms === 530) active.add(timer)
+          return timer
+        }
+        window.clearInterval = timer => { active.delete(timer); stop(timer) }
+        const gl = window.oldContext
+        const draw = gl.drawElementsInstanced.bind(gl)
+        window.draws = 0
+        gl.drawElementsInstanced = (...args) => { window.draws++; draw(...args) }
+        document.querySelector('.xterm-helper-textarea').focus()
+      })()`)
+      const id = paths.keys().next().value
+      const print = (text) => post({ id, bytes: Buffer.from(text), fixture: 'rows' })
+      await delay(1400)
+      print('\x1b[?25l')
+      await delay(500)
+      await js('window.draws = 0')
+      await delay(1400)
+      hiddenDraws = await js('window.draws')
+      print('\x1b[?25h')
+      await delay(500)
+      await js('window.draws = 0')
+      await wait('window.draws > 0')
+    }
     await click('Add tab')
     await count('.tab', 2)
     await wait('window.oldContext.isContextLost()')
     await wait(surface + '?.isContextLost()===false')
+    if (visible) {
+      for (let i = 0; i < 6; i++) {
+        await js('document.querySelector(".tab:not(.is-active)").click()')
+        await wait(surface + '?.isContextLost()===false')
+        await js("document.querySelector('.xterm-helper-textarea').focus()")
+        await delay(750)
+      }
+      const activeTimers = await js('window.blinkTimers.size')
+      console.log('Hidden cursor GL draws', hiddenDraws, 'remaining blink timers', activeTimers)
+      assert.equal(hiddenDraws, 0)
+      assert.equal(activeTimers, 1)
+    }
     console.log('Hardware WebGL2 released the hidden tab and rendered its replacement')
+    return
+  }
+  if (process.env.FLOWMUX_TEST_COMPOSITION) {
+    // Chromium's composition path in an isolated, focused renderer. No OS
+    // keyboard layout change, external IME driver or global input injection.
+    const { app, ipcMain } = require('electron')
+    await count('.terminal .xterm', 1)
+    await js("document.querySelector('.xterm-helper-textarea').focus()")
+    await wait("document.activeElement.matches('.xterm-helper-textarea')")
+    const id = paths.keys().next().value
+    const input = []
+    const record = (_, m) => {
+      // PowerShell can ask ConPTY for the cursor position during startup.
+      if (m.op === 'input' && m.id === id && !/^\x1b\[\d+;\d+R$/.test(m.data))
+        input.push(m.data)
+    }
+    wc.debugger.attach()
+    ipcMain.on('desktop:command', record)
+    const compose = (text) =>
+      wc.debugger.sendCommand('Input.imeSetComposition', {
+        text, selectionStart: text.length, selectionEnd: text.length,
+      })
+    try {
+      await compose('ㅎ')
+      await compose('하')
+      await compose('한')
+      await wait("document.querySelector('.composition-view').textContent === '한'")
+      assert.equal(input.join(''), '')
+      await wc.debugger.sendCommand('Input.insertText', { text: '한' })
+      await delay(150)
+      await compose('ㄱ')
+      await compose('글')
+      await wc.debugger.sendCommand('Input.insertText', { text: '글' })
+      await delay(150)
+      await compose('취소')
+      await compose('')
+      await delay(150)
+      assert.equal(input.join(''), '한글')
+      console.log('Korean composition committed once and cancelled text stayed out of the PTY')
+    } finally {
+      ipcMain.off('desktop:command', record)
+      wc.debugger.detach()
+    }
+    app.setAccessibilitySupportEnabled(true)
+    await wait("!!document.querySelector('.xterm-accessibility [role=listitem]')")
+    console.log('Live accessibility support exposed the terminal rows')
     return
   }
   if (process.env.FLOWMUX_TEST_IME) {

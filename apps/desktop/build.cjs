@@ -109,7 +109,23 @@ const desktop = esbuild.build({
             'var Ut=600,Ht=class{constructor(e,t){this._renderCallback=e;this._coreBrowserService=t;this.isCursorVisible='
           if (source.split(marker).length !== 2 || source.match(/\bUt\b/g)?.length !== 5)
             throw Error('Review xterm WebGL cursor blink timers before updating')
-          return { contents: source + '\nexport function setBlinkInterval(ms) { Ut = ms }\n' }
+          // xterm 6 doesn't register this timer owner with the WebGL renderer.
+          // A tab switch can dispose the addon before the textarea loses focus.
+          const owner = 'this._cursorBlinkStateManager=new be'
+          const blink = 'new Ht(()=>{this._requestRedrawCursor()}'
+          if (source.split(owner).length !== 2 || source.split(blink).length !== 2)
+            throw Error('Review WebGL cursor disposal and redraw before updating xterm')
+          const patched = source
+            .replace(owner, 'this._cursorBlinkStateManager=this._register(new be)')
+            // Only skip timer-driven refreshes. Input and mode changes must
+            // still repaint when an application hides or reveals the cursor.
+            .replace(blink, `new Ht(()=>{
+              const b = this._terminal.buffer.active
+              const row = b.baseY + b.cursorY - b.viewportY
+              if (!this._coreService.isCursorHidden && row < this._terminal.rows)
+                this._onRequestRedraw.fire({start:row,end:row})
+            }`)
+          return { contents: patched + '\nexport function setBlinkInterval(ms) { Ut = ms }\n' }
         })
       },
     },

@@ -60,7 +60,7 @@ const run = (env) =>
   spawnSync(require('electron'), ['.', '--integration-test'], {
     cwd: path.resolve(__dirname, '..'),
     stdio: 'inherit',
-    windowsHide: true,
+    windowsHide: process.env.FLOWMUX_TEST_VISIBLE !== '1',
     // The feature pass captures over 30 scenes and waits for real PTY,
     // editor, chat and browser processes. Allow cold starts on WSL.
     timeout:
