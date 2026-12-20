@@ -44,7 +44,7 @@ async function smoke() {
       : []),
   ])
     assert.ok(fs.statSync(path.join(app, file)).size > 0, file)
-  for (const file of ['test', 'node_modules', '.git'])
+  for (const file of ['test', 'node_modules', '.git', 'dist/office'])
     assert.ok(!fs.existsSync(path.join(app, file)))
   const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fm-candidate-')))
   const initial = path.join(cwd, 'profile')

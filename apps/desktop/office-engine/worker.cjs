@@ -78,16 +78,28 @@ const canvas = {
     ctx(id).fillStyle.addColorStop(t, rgba(r, g, b, a))
   },
 }
+let layoutDirty = false
+let viewport = { keys: [], width: 0, height: 0, density: 1 }
 const engine = instantiate(
   require('./office.wasm'),
   {
     random: Math.random,
-    dimensions(key, w, h) {
+    describe(key, ptr, len) {
+      const bytes = new Uint8Array(engine.memory.buffer, ptr, len)
+      rooms.get(key).name = new TextDecoder().decode(bytes)
+    },
+    invalidate_layout() {
+      layoutDirty = true
+    },
+    visible_key: (index) => viewport.keys[index],
+    place(key, left, top, w, h, scale) {
       const room = rooms.get(key)
-      if (room.width === w && room.height === h) return
       room.width = w
       room.height = h
-      postMessage({ key, width: w, height: h })
+      room.scale = Math.min(2, scale * viewport.density)
+      room.resize = true
+      const box = scale ? { left, top, width: w * scale + 2, height: h * scale + 30 } : null
+      postMessage({ key, box, name: room.name, width: w, height: h })
     },
     position(key, id, x, y, flags) {
       const r = rooms.get(key)
@@ -96,6 +108,8 @@ const engine = instantiate(
   },
   canvas,
 )
+
+postMessage({ designs: engine.designs() })
 
 let animate = true,
   paused = false,
@@ -111,20 +125,27 @@ function tick() {
   const frame = animate ? Math.floor(now / 160) : 0
   let settling = false
   for (const [key, r] of rooms) {
-    if (!r.width) continue
-    const changed = engine.advance(key, elapsed, animate)
+    r.changed = engine.advance(key, elapsed, animate)
     if (!animate && engine.departing(key)) settling = true
-    if (!r.pixels) continue
-    if (!changed && frame === r.frame && r.clock === clock && !r.resize) continue
+  }
+  if (layoutDirty) {
+    layoutDirty = false
+    const { keys, width, height } = viewport
+    engine.arrange(keys.length, width, height)
+  }
+  for (const [key, r] of rooms) {
+    if (!r.scale) continue
+    if (!r.changed && frame === r.frame && r.clock === clock && !r.resize) continue
     r.frame = frame
     r.clock = clock
-    const scale = Math.min(2, r.pixels / r.width)
+    const { scale } = r
     const c = ctx(r.target)
-    if (scale !== r.scale || r.height !== r.artHeight) {
-      r.scale = scale
-      r.artHeight = r.height
-      c.canvas.width = Math.ceil(r.width * scale)
-      c.canvas.height = Math.ceil(r.height * scale)
+    const width = Math.ceil(r.width * scale)
+    const height = Math.ceil(r.height * scale)
+    if (scale !== r.density || c.canvas.width !== width || c.canvas.height !== height) {
+      r.density = scale
+      c.canvas.width = width
+      c.canvas.height = height
       canvas.density(r.target, scale)
     }
     r.resize = false
@@ -136,7 +157,14 @@ function tick() {
     const info = JSON.stringify([r.positions, event, clock])
     if (info !== r.info) {
       r.info = info
-      postMessage({ key, positions: r.positions, event, clock, revision: r.revision })
+      postMessage({
+        key,
+        positions: r.positions,
+        event,
+        clock,
+        light: engine.daylight(clock[0]),
+        revision: r.revision,
+      })
     }
   }
   if (animate || settling) timer = setTimeout(tick, Math.max(1, 34 - (performance.now() - now)))
@@ -158,22 +186,23 @@ self.onmessage = ({ data: m }) => {
     rooms.get(key).info = null
     for (const a of m.actors) engine.member(key, ...a)
     engine.sync_room(key)
-  } else if (m.type === 'size') {
-    const room = rooms.get(key)
-    room.pixels = m.pixels
-    room.resize = true
-    if (!m.pixels) {
-      // GTK keeps the simulations in the background during detail view,
-      // but does not retain the other rooms' rasterized backgrounds.
-      engine.hide_room(key)
+  } else if (m.type === 'layout') {
+    viewport = m
+    layoutDirty = true
+    const visible = new Set(m.keys)
+    for (const [id, room] of rooms) {
+      if (visible.has(id) || !room.scale) continue
+      engine.hide_room(id)
       const c = ctx(room.target).canvas
       c.width = c.height = 1
       room.scale = room.info = null
+      postMessage({ key: id, box: null })
     }
   } else if (m.type === 'drop') {
     engine.drop_room(key)
     canvas.release(rooms.get(key).target)
     rooms.delete(key)
+    viewport.keys = viewport.keys.filter((id) => id !== key)
     if (!rooms.size) clearTimeout(timer)
     return
   }

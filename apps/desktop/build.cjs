@@ -195,7 +195,8 @@ for (const [name, manifest] of require('./skills.cjs').files) {
 }
 copyFileSync('../../resources/icons/flowmux.svg', 'dist/flowmux.svg')
 copyFileSync('../../shared/browser_feedback_pick.js', 'dist/browser-feedback-pick.js')
-cpSync('office', 'dist/office', { recursive: true })
+// Remove baked rooms left by older incremental builds before packaging.
+fs.rmSync('dist/office', { recursive: true, force: true })
 // Keep the existing Monaco and Markdown bundle off the startup path.
 cpSync('../../editor/flowmux-editor-web/dist', 'dist/editor', { recursive: true })
 fs.mkdirSync('dist/fonts', { recursive: true })

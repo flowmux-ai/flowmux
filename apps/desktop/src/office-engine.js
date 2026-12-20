@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 // Share one cache across visible rooms. Its lifetime is the AgentOffice view.
-export function useEngine(paused, now) {
+export function useEngine(paused, now, attempt) {
   const [engine, setEngine] = useState()
   const [motion, setMotion] = useState(true)
   useLayoutEffect(() => {
@@ -10,7 +10,10 @@ export function useEngine(paused, now) {
     const changed = () => setMotion(!media.matches)
     changed()
     let worker
+    let closed = false
     const fail = (error) => {
+      if (closed) return
+      closed = true
       console.error('Office renderer unavailable', error.message)
       worker?.terminate()
       setEngine(null)
@@ -20,18 +23,31 @@ export function useEngine(paused, now) {
         name: 'AgentOffice',
       })
       const handlers = new Map()
-      worker.onmessage = ({ data }) => handlers.get(data.key)?.(data)
+      worker.onmessage = ({ data }) => {
+        if (closed) return
+        if (data.designs)
+          setEngine({
+            worker,
+            handlers,
+            designs: data.designs,
+            keys: new Map(),
+            next: 0,
+            fail,
+            media,
+          })
+        else handlers.get(data.key)?.(data)
+      }
       worker.onerror = fail
-      setEngine({ worker, handlers, next: 0, fail, media })
     } catch (error) {
       fail(error)
     }
     media.addEventListener('change', changed)
     return () => {
+      closed = true
       media.removeEventListener('change', changed)
       worker?.terminate()
     }
-  }, [])
+  }, [attempt])
   useEffect(() => {
     engine?.worker.postMessage({
       type: 'time',
@@ -42,16 +58,16 @@ export function useEngine(paused, now) {
   }, [engine, paused, motion, now])
   return engine
 }
-const variant = (id) => Number(BigInt('0x' + id.replaceAll('-', '')) % 120n)
-export function useScene(engine, room, box, measure) {
+const variant = (id, count) => Number(BigInt('0x' + id.replaceAll('-', '')) % BigInt(count))
+export function useScene(engine, room) {
   const host = useRef()
   const session = useRef()
   const [frame, update] = useState()
+  const [layout, place] = useState()
   const roster = JSON.stringify(
     room.members.map(({ t, state, agent }) => [t.id, t.title, agent.name, state, agent.reading]),
   )
   useLayoutEffect(() => {
-    if (!engine) return
     const { worker, handlers } = engine
     const key = ++engine.next
     const canvas = host.current.ownerDocument.createElement('canvas')
@@ -62,12 +78,10 @@ export function useScene(engine, room, box, measure) {
     const keys = new Map()
     const state = { key, keys, records, next: 0, revision: 0 }
     session.current = state
-    let width, height
+    engine.keys.set(room.key, key)
     handlers.set(key, (data) => {
-      if (data.width) {
-        width = data.width * 2
-        height = data.height * 2
-        measure(room.key, width, height)
+      if ('box' in data) {
+        place(data)
         return
       }
       // A queued frame can still describe the previous roster or status.
@@ -76,7 +90,7 @@ export function useScene(engine, room, box, measure) {
       for (const [index, x, y, flags] of data.positions) {
         const entry = records.get(index)
         if (!entry) continue
-        members.push({ ...entry, flags, pose: [0, 0, x * 2, y * 2] })
+        members.push({ ...entry, flags, x, y })
       }
       for (const [index, entry] of records) {
         if (entry.state === 'ended' && !members.some((m) => m.t.id === entry.t.id)) {
@@ -84,18 +98,25 @@ export function useScene(engine, room, box, measure) {
           keys.delete(entry.t.id)
         }
       }
-      update({ width, height, members, event: data.event, clock: data.clock })
+      update({ members, event: data.event, clock: data.clock, light: data.light })
     })
     try {
       const target = canvas.transferControlToOffscreen()
       worker.postMessage(
-        { type: 'create', key, design: room.plan.design, count: room.count, canvas: target },
+        {
+          type: 'create',
+          key,
+          design: variant(room.key, engine.designs),
+          count: room.count,
+          canvas: target,
+        },
         [target],
       )
     } catch (e) {
       engine.fail(e)
     }
     return () => {
+      engine.keys.delete(room.key)
       handlers.delete(key)
       worker.postMessage({ type: 'drop', key })
       canvas.remove()
@@ -103,16 +124,6 @@ export function useScene(engine, room, box, measure) {
     }
   }, [engine, room.key])
   useLayoutEffect(() => {
-    if (!engine) return
-    const { key } = session.current
-    engine.worker.postMessage({
-      type: 'size',
-      key,
-      pixels: box ? Math.max(1, Math.round((box.width - 2) * window.devicePixelRatio)) : 0,
-    })
-  }, [engine, box?.width, box?.height])
-  useLayoutEffect(() => {
-    if (!engine) return
     const s = session.current
     const next = new Set(room.members.map((m) => m.t.id))
     for (const [index, member] of s.records) {
@@ -126,7 +137,7 @@ export function useScene(engine, room, box, measure) {
         if (!s.keys.has(id)) s.keys.set(id, ++s.next)
         const index = s.keys.get(id)
         s.records.set(index, member)
-        return [index, variant(id), member.code, !!member.agent.reading]
+        return [index, variant(id, 120), member.code, !!member.agent.reading]
       })
     engine.worker.postMessage({
       type: 'members',
@@ -137,5 +148,5 @@ export function useScene(engine, room, box, measure) {
       animate: !engine.media.matches,
     })
   }, [engine, roster])
-  return { host, frame: engine ? frame : null }
+  return { host, frame, layout }
 }

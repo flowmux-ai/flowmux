@@ -326,14 +326,14 @@ On Windows, remote tmux clients supporting `-T` use the `screen-256color` entry 
 
 ## AgentOffice
 
-AgentOffice runs the GTK project's Rust layout, characters, sprites and room events in one WebAssembly worker per open view. A Canvas adapter draws the 48 designs at up to 2× resolution. Residents walk to work, visit props and gather for stand-ups or pizza. The worker drops hidden rooms' backgrounds while a room is enlarged, keeps the simulations alive and terminates when the view closes. The 64 MiB WebAssembly memory limit excludes canvas storage and the rest of Electron.
+AgentOffice runs the GTK project's Rust layout, characters, sprites and room events in one WebAssembly worker per open view. The same Rust code fits the floor plan to the current occupants and arranges the rooms at a common scale. Canvas draws the selected design at up to 2× resolution, caching the generated background and sprites. Each workspace has one room. Residents walk to work, visit props and gather for stand-ups or pizza. The worker drops hidden rooms' backgrounds while a room is enlarged, keeps the simulations alive and terminates when the view closes. The 64 MiB WebAssembly memory limit excludes canvas storage and the rest of Electron.
 
-From this directory, install the target with `rustup target add wasm32-wasip1` and run `bash office-engine/build.sh` when the shared Rust sources change. Include the rebuilt `office-engine/office.wasm` with those changes. If the worker cannot start, a four-seat fallback uses pre-rendered textures. Regenerate those separately with `bash tools/office.sh` after a native Linux debug build.
+From this directory, install the target with `rustup target add wasm32-wasip1` and run `bash office-engine/build.sh` when the shared Rust sources change. Include the rebuilt `office-engine/office.wasm` with those changes. If the worker fails, the view keeps links to live agents and offers **Retry AgentOffice**. No pre-rendered room images are required.
 
-Run `node --test test/office.test.cjs test/office-engine.test.cjs` to exercise both paths. After building the app, set `FLOWMUX_TEST_OFFICE` and run `node test/run-ui.cjs` with one of the following values. The tests use an isolated profile, simulated presence and emulated focus.
+Run `node --test test/office.test.cjs test/office-engine.test.cjs` to exercise the shared renderer and speech bubbles. After building the app, set `FLOWMUX_TEST_OFFICE` and run `node test/run-ui.cjs` with one of the following values. The tests use an isolated profile, simulated presence and emulated focus.
 
 - `1` checks four workspaces, zoom, return, speech and four local times.
-- `motion` checks six residents, a seventh joining and leaving, movement and reduced motion.
+- `motion` checks worker failure and retry, six residents, a seventh joining and leaving, movement and reduced motion.
 - `events` also waits in real time for a visit and a shared event to finish. Allow several minutes.
 
 ## Parity still required

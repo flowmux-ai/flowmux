@@ -45,6 +45,12 @@ dialog.office[open] {
   place-items: center;
   color: var(--dim);
 }
+.office-error {
+  display: grid;
+  gap: 6px;
+  max-height: 100%;
+  overflow: auto;
+}
 .office-cell {
   position: absolute;
   overflow: hidden;
@@ -67,46 +73,12 @@ dialog.office[open] {
   position: absolute;
   inset: 29px 1px 1px;
   image-rendering: pixelated;
-  background-size: 100% 100%;
 }
 .office-canvas {
   width: 100%;
   height: 100%;
   pointer-events: none;
   display: block;
-}
-.office-pose,
-.office-clock {
-  position: absolute;
-  pointer-events: none;
-  image-rendering: pixelated;
-}
-.office-pose {
-  background-image: var(--atlas);
-  background-position: var(--first);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .office-pose[data-static='false'] {
-    animation: office-poses 0.68s steps(1) infinite;
-  }
-  .office-map[data-paused='true'] .office-pose {
-    animation-play-state: paused;
-  }
-}
-@keyframes office-poses {
-  0%,
-  100% {
-    background-position: var(--first);
-  }
-  25% {
-    background-position: var(--second);
-  }
-  50% {
-    background-position: var(--third);
-  }
-  75% {
-    background-position: var(--fourth);
-  }
 }
 .office-room .teammate,
 .office-room .teammate:hover {

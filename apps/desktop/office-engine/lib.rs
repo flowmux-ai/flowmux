@@ -67,7 +67,10 @@ mod ui {
 
         #[link(wasm_import_module = "office")]
         extern "C" {
-            fn dimensions(key: u32, w: f64, h: f64);
+            fn describe(key: u32, name: *const u8, len: usize);
+            fn invalidate_layout();
+            fn visible_key(index: usize) -> u32;
+            fn place(key: u32, left: f64, top: f64, width: f64, height: f64, scale: f64);
             fn position(key: u32, id: SurfaceId, x: f64, y: f64, flags: u32);
         }
         thread_local! {static WORLDS:RefCell<HashMap<u32,World>>=RefCell::default();}
@@ -76,7 +79,54 @@ mod ui {
         }
 
         #[no_mangle]
+        pub extern "C" fn designs() -> usize {
+            scene::DESIGNS
+        }
+
+        #[no_mangle]
+        pub extern "C" fn daylight(hour: u32) -> u32 {
+            props::Daylight::at(hour) as u32
+        }
+
+        #[no_mangle]
+        pub extern "C" fn arrange(count: usize, width: f64, height: f64) {
+            let keys: Vec<_> = (0..count).map(|i| unsafe { visible_key(i) }).collect();
+            let sizes: Vec<_> = keys
+                .iter()
+                .map(|&key| {
+                    with(key, |world| {
+                        let plan = &world.rooms[0].plan;
+                        (plan.width, plan.height)
+                    })
+                })
+                .collect();
+            let (scale, boxes) = layout::arrange(
+                &sizes,
+                layout::Rect {
+                    x: 0.,
+                    y: 0.,
+                    w: width,
+                    h: height,
+                },
+            );
+            for ((key, (w, h)), rect) in keys.into_iter().zip(sizes).zip(boxes) {
+                unsafe {
+                    place(
+                        key,
+                        rect.x,
+                        rect.y,
+                        w,
+                        h,
+                        if rect.w > 0. { scale } else { 0. },
+                    )
+                }
+            }
+        }
+
+        #[no_mangle]
         pub extern "C" fn create(key: u32, design: usize, count: usize) {
+            let name = scene::design_name(design);
+            unsafe { describe(key, name.as_ptr(), name.len()) }
             let room = Room {
                 design,
                 plan: Rc::new(Plan::fit(count, design, layout::ASPECT)),
@@ -167,11 +217,10 @@ mod ui {
                     }
                 }
                 if r.members.len() != r.planned_count {
-                    w.replan(0)
+                    w.replan(0);
+                    unsafe { invalidate_layout() }
                 }
                 w.dirty = true;
-                let p = &w.rooms[0].plan;
-                unsafe { dimensions(key, p.width, p.height) }
             });
         }
 
@@ -205,8 +254,7 @@ mod ui {
                 if departed {
                     w.rooms[0].members.retain(|id| w.residents.contains_key(id));
                     w.replan(0);
-                    let p = &w.rooms[0].plan;
-                    unsafe { dimensions(key, p.width, p.height) }
+                    unsafe { invalidate_layout() }
                     w.dirty = true;
                 }
                 w.dirty

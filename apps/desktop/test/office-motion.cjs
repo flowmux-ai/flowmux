@@ -26,10 +26,30 @@ module.exports = async ({ js, post, wait, count, click, capture, wc }) => {
   }
   for (let i = 0; i < 6; i++) status(i, 'idle')
   await count('.agent-entry', 6)
+  // A failed worker must not turn a six-person workspace into two static rooms.
+  await js(`{
+    const Original = window.Worker
+    window.Worker = class extends Original {
+      constructor(...args) {
+        if (args[1]?.name !== 'AgentOffice') return new Original(...args)
+        window.Worker = Original
+        throw Error('Test office startup failure')
+      }
+    }
+    true
+  }`)
   await click('AgentOffice')
+  await wait("!!document.querySelector('.office-map [role=alert], .office-room')")
+  assert.equal(await js("document.querySelectorAll('.office-room').length"), 0)
+  await count('.office-map [role=alert] button', 7)
+  await click('Retry AgentOffice')
   await count('.office-room[data-time]', 1)
   await count('.office-canvas', 1)
   await count('.teammate', 6)
+  assert.equal(
+    await js("getComputedStyle(document.querySelector('.office-room')).backgroundImage"),
+    'none',
+  )
   await capture('office-six')
   const agent = (i) => 'document.querySelector(\'.teammate[data-id="' + ids[i] + '"]\')'
   const first = agent(0)
