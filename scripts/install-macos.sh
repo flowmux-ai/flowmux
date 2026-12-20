@@ -191,10 +191,9 @@ macos="$bundle_work/Contents/MacOS"
 cli="$bundle_work/Contents/Resources/app/bin/cli"
 # The GTK app's disk image updater requires these executables before it
 # replaces Contents. Copies let earlier releases move to this app.
-for binary in flowmux flowmuxctl flowmux-daemon; do
+for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
     install -m755 "$cli/$binary" "$macos/$binary"
 done
-install -m755 "$cli/flowmuxctl" "$macos/flowmux-md-viewer"
 xattr -cr "$bundle_work"
 # Ad-hoc signatures change with every build, so macOS repeats privacy prompts
 # such as Documents access. A stable identity keeps those grants across rebuilds.
@@ -251,11 +250,9 @@ else:
     os.rename(pending, destination)
 PYTHON
 # Link the CLI from the app so a bare flowmux finds and opens it.
-for binary in flowmux flowmuxctl flowmux-daemon; do
+for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
     ln -sfn "$bundle_dest/Contents/Resources/app/bin/cli/$binary" "$BIN_DIR/$binary"
 done
-# The Markdown reader is part of the app now.
-rm -f "$BIN_DIR/flowmux-md-viewer"
 
 "$BIN_DIR/flowmuxctl" hooks refresh-shims
 echo "==> existing agent wrappers refreshed; provider settings and hooks unchanged"

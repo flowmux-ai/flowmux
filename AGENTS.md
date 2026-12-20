@@ -37,7 +37,7 @@ state the exact blocker.
 
 Never close or restart a user's active flowmux or agent session to test a fix.
 Use an isolated instance with separate state and runtime directories. On macOS,
-use a short runtime path under `/tmp` and run GTK checks on the main thread.
+use a short runtime path under `/tmp`.
 
 ## How to know you are inside flowmux
 

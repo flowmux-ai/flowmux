@@ -37,6 +37,26 @@ fn app(cli: &Path) -> Option<PathBuf> {
     candidate.exists().then_some(candidate)
 }
 
+/// Preserve the standalone reader's synchronous --render-png exit status.
+pub fn markdown(args: &[OsString]) -> anyhow::Result<()> {
+    let root = app(&std::env::current_exe()?.canonicalize()?)
+        .ok_or_else(|| anyhow::anyhow!("Flowmux desktop is missing"))?;
+    let binary = if root.extension().is_some_and(|ext| ext == "app") {
+        root.join("Contents/MacOS/FlowmuxDesktop")
+    } else {
+        root
+    };
+    let mut command = std::process::Command::new(binary);
+    command.arg("--flowmux-md-viewer").args(args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(command.exec().into())
+    }
+    #[cfg(not(unix))]
+    std::process::exit(command.status()?.code().unwrap_or(1));
+}
+
 /// Replace this process with the app, or return when no app is installed.
 pub fn launch(args: &[OsString]) -> anyhow::Result<()> {
     let Some(app) = std::env::current_exe()

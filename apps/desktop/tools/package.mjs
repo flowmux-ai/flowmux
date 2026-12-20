@@ -86,7 +86,10 @@ try {
       join(release, win ? 'flowmux-desktop-ctl.exe' : 'flowmuxctl'),
       join('bin', 'cli', cli + ext),
     )
-  if (!win) copy(join(release, 'flowmux-daemon'), 'bin/cli/flowmux-daemon')
+  if (!win) {
+    copy(join(release, 'flowmux-daemon'), 'bin/cli/flowmux-daemon')
+    copy(join(release, 'flowmuxctl'), 'bin/cli/flowmux-md-viewer')
+  }
   if (win) await require('./build-conpty.cjs')(join(dir, 'bin', 'conpty'))
 
   let icon

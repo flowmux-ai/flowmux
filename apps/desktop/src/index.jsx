@@ -797,7 +797,12 @@ function App({
   const confirmWindow = () => {
     if (key) return closeSpaces(true)
     const tabs = workspaceTabs(views.flatMap((v) => [...v.spaces, ...v.background]))
-    confirmClose(tabs, () => send({ op: 'quit', history: snapshot(), stopped: tabs.filter((t) => liveAgents.has(t.id)).map((t) => t.id) }), {
+    const quit = () => {
+      const history = snapshot()
+      for (const t of tabs) if (liveAgents.has(t.id)) delete history[t.id]
+      send({ op: 'quit', history })
+    }
+    confirmClose(tabs, quit, {
       title: 'Quit Flowmux?',
       body: layout.background.length
         ? 'This will close all windows and end local sessions, including those in Background.'
@@ -876,7 +881,11 @@ function App({
     if (tabs.some(unsentChat)) body += ' Unsent messages may be lost.'
     if (keep)
       body += ' ' + (model.keepHint || 'Keep running lets you return to these tabs from Agents.')
-    const action = model.quitAll && agent ? 'Stop agents' : model.chatTab && agent ? 'Terminate agent' : model.action || 'Close'
+    if (model.quitAll && agent)
+      body += ' Stop agents reopens their terminals at the same directories without resuming them.'
+    const action = model.quitAll && agent
+      ? 'Stop agents'
+      : model.chatTab && agent ? 'Terminate agent' : model.action || 'Close'
     return { ...model, keep, body, action }
   }
   const select = (space) => {

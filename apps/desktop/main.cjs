@@ -62,7 +62,20 @@ const showWindows = !test || process.env.FLOWMUX_TEST_VISIBLE === '1'
 if (!showWindows && process.env.FLOWMUX_TEST_TEAM) app.dock?.hide()
 if (test && !process.env.FLOWMUX_DESKTOP_PROFILE)
   throw Error('Use a temporary FLOWMUX_DESKTOP_PROFILE for tests')
-if (process.env.FLOWMUX_DESKTOP_PROFILE)
+const reader = args[0] === '--flowmux-md-viewer'
+if (reader) {
+  // Standalone commands must work while the desktop holds its profile lock.
+  const fs = require('node:fs')
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fm-md-'))
+  app.setPath('userData', dir)
+  app.once('quit', () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2 })
+    } catch (e) {
+      console.warn('Could not remove temporary reader profile', e.message)
+    }
+  })
+} else if (process.env.FLOWMUX_DESKTOP_PROFILE)
   app.setPath('userData', path.resolve(process.env.FLOWMUX_DESKTOP_PROFILE))
 else {
   // Move the preview profile once. Keep using it while a preview instance
@@ -86,7 +99,7 @@ else {
 let stopping
 // An interrupted integration run must not report success.
 let passed = !test
-const primary = app.requestSingleInstanceLock()
+const primary = reader || app.requestSingleInstanceLock()
 if (!primary) {
   passed = true
   app.quit()
@@ -161,6 +174,15 @@ app.whenReady().then(async () => {
     const url = documents.get(req.url)
     return url ? net.fetch(url) : new Response(null, { status: 404 })
   })
+  if (reader) {
+    try {
+      await require('./reader.cjs')(args.slice(1))
+    } catch (error) {
+      console.error(error.message)
+      app.exit(1)
+    }
+    return
+  }
   if (process.platform === 'win32') app.setAppUserModelId('com.flowmux.App')
   // Users moving from the GTK app start with an empty profile.
   if (!test && !process.env.FLOWMUX_DESKTOP_PROFILE)
@@ -269,6 +291,7 @@ app.whenReady().then(async () => {
     if (win.isDestroyed()) return
     if (sleeping) {
       sleeping = false
+      host?.send({ op: 'discardAgents' })
       post({ suspended: false })
       for (const child of children.values()) if (!child.isDestroyed() && !test) child.showInactive()
     }
@@ -672,6 +695,7 @@ app.whenReady().then(async () => {
       const restoring = firstLayout && (daemon.resume || settings.layoutFile)
       if (firstLayout) {
         firstLayout = false
+        if (daemon.resume) host?.send({ op: 'discardAgents' })
         handoff?.refresh()
         wc.send('desktop:event', {
           history: daemon.resume ? {} : settings.history,
@@ -923,9 +947,7 @@ app.whenReady().then(async () => {
       }
     } else if (m.op === 'quit') {
       try {
-        const history = m.history || {}
-        for (const id of m.stopped || []) delete history[id]
-        settings.snapshot(history)
+        settings.snapshot(m.history || {})
       } catch (e) {
         post({ error: e.message })
         return
@@ -1471,7 +1493,11 @@ app.whenReady().then(async () => {
     }
     try {
       settings.finish(win)
-      if (!sleeping) require('node:fs').rmSync(agentFile, { force: true })
+      if (!sleeping) {
+        require('node:fs').rmSync(agentFile, { force: true })
+        // Ordered behind any pending Keep running save, before shutdown.
+        host?.send({ op: 'discardAgents' })
+      }
     } catch (err) {
       console.error('Could not save profile', err.message)
       // GTK keeps the window open when its session cannot be saved.

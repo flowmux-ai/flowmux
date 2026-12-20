@@ -29,7 +29,7 @@ const LAUNCHER_ENTRY_MEMBER: &str = "Update";
 /// this string and the real desktop file name lands the dock badge on
 /// a non-existent app id and the user is left with a stuck counter.
 ///
-/// Keep this in lockstep with `crates/flowmux/src/main.rs::APP_ID`
+/// Keep this in lockstep with the Electron app ID in `apps/desktop/main.cjs`
 /// and `resources/desktop/com.flowmux.App.desktop`.
 pub const DESKTOP_FILE_BASENAME: &str = "com.flowmux.App";
 

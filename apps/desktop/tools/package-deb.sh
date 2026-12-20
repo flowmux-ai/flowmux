@@ -26,7 +26,7 @@ cp -a "$source" "$stage/opt/flowmux"
 chmod -R a+rX,go-w "$stage"
 ln -s /opt/flowmux/flowmux-desktop "$stage/usr/bin/flowmux-desktop"
 # A bare flowmux opens the app; other arguments run the CLI, as in GTK.
-for cli in flowmux flowmuxctl flowmux-daemon; do
+for cli in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
   ln -s "/opt/flowmux/resources/app/bin/cli/$cli" "$stage/usr/bin/$cli"
 done
 install -Dm644 "$assets/flowmux-desktop.desktop" "$stage/usr/share/applications/com.flowmux.App.desktop"

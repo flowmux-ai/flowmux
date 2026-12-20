@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Per-user install of the freedesktop launcher entry + hicolor icons.
 //!
-//! Why this lives inside flowmuxctl: a `cargo install --path crates/flowmux`
-//! drops only the binary into `$CARGO_HOME/bin`. The freedesktop spec
-//! requires a `.desktop` file under `$XDG_DATA_HOME/applications` and
-//! matching icons under `$XDG_DATA_HOME/icons/hicolor/<size>/apps/` for
-//! the app to show up in the launcher / dock. The .deb packaging
-//! installs these system-wide, but per-user `cargo install` cannot.
-//! Embedding both as `include_bytes!` and writing them out from
-//! `flowmux fix` keeps the install story to "two `cargo install`s plus
-//! one `flowmux fix`" with no extra script.
+//! The desktop package supplies a system launcher. Keep a per-user
+//! launcher available to local installations via flowmux fix.
 
 use anyhow::{Context, Result};
 use std::fs;
@@ -20,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const APP_ID: &str = "com.flowmux.App";
 
 /// `.desktop` template embedded at compile time. Packaged installs use it as
-/// written; per-user installs replace both `Exec=flowmux` lines with the
+/// written; per-user installs replace the `Exec=flowmux` line with the
 /// absolute GUI path paired with the running `flowmuxctl` binary.
 pub const DESKTOP_ENTRY: &str = include_str!("../../../resources/desktop/com.flowmux.App.desktop");
 
@@ -403,7 +396,7 @@ mod tests {
             entry
                 .matches("Exec=\"/home/u/.local/bin/flowmux\"\n")
                 .count(),
-            2
+            1
         );
         assert!(!entry.contains(DESKTOP_EXEC_LINE));
 

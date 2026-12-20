@@ -79,6 +79,13 @@ async function smoke() {
     for (const name of ['codex', 'claude', 'gemini', 'opencode', 'agy', 'cline'])
       fs.writeFileSync(path.join(cwd, name + '.cmd'), '@echo ' + name + '>>"%~dp0catalog-started"\r\n')
   }
+  const document = path.join(cwd, 'test document.md')
+  const output = path.join(cwd, 'preview.png')
+  fs.writeFileSync(document, '# Flowmux')
+  const viewer = win ? exe : path.join(path.dirname(cli), 'flowmux-md-viewer')
+  await exec(viewer, [...(win ? ['--flowmux-md-viewer'] : []), '--render-png', output, document],
+    { env, cwd, timeout: 30000, windowsHide: true })
+  assert.equal(fs.readFileSync(output).subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
   await checkHelp(cwd, env)
   if (!win) await checkUnixCli(cwd, { ...env, FLOWMUX_RUNTIME_DIR: cwd })
   const { randomUUID } = require('node:crypto')

@@ -233,12 +233,12 @@ mv "$pending" "$APP_DIR"
 # Link the CLI from the app so a bare flowmux finds and opens it.
 BIN_DIR="$HOME/.local/bin"
 install -d "$BIN_DIR"
-for binary in flowmux flowmuxctl flowmux-daemon; do
+for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
     ln -sfn "$APP_DIR/resources/app/bin/cli/$binary" "$BIN_DIR/$binary"
 done
 ln -sfn "$APP_DIR/flowmux-desktop" "$BIN_DIR/flowmux-desktop"
 # The Markdown reader is part of the app now.
-rm -f "$BIN_DIR/flowmux-md-viewer" "$DATA_DIR/applications/com.flowmux.App.Markdown.desktop" \
+rm -f "$DATA_DIR/applications/com.flowmux.App.Markdown.desktop" \
     "$DATA_DIR/icons/hicolor/scalable/apps/com.flowmux.App.Markdown.svg"
 echo "==> installed to $BIN_DIR"
 

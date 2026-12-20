@@ -11,33 +11,19 @@ Rust workspace, edition 2021, declared MSRV 1.93. Use the exact toolchain in
 Run from the repository root:
 
 ```sh
-cargo check                         # default headless workspace members
-cargo check --workspace             # includes GTK applications
-cargo run -p flowmux                 # debug GUI
-cargo build --release --workspace
+cargo check --workspace --locked
+cargo build --locked -p flowmux-desktop-host
+npm ci --prefix apps/desktop
+npm start --prefix apps/desktop
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-bash scripts/test-ci.sh linux       # on Linux: shared CI gate, workspace tests + GUI
-bash scripts/test-ci.sh macos       # on macOS: shared CI gate, native main-thread GUI
+bash scripts/test-ci.sh linux
+bash scripts/test-ci.sh macos
 ```
 
-The shared gates isolate runtime state and retain failure logs. macOS GTK
-tests requiring AppKit must use the native main-thread harness; a generic
-`cargo test --workspace` is not a substitute.
-
-On Linux, finish applicable local checks before pushing code. Agent runtime
-changes require coverage of `bash scripts/test-ci.sh linux extended` and the
-isolated live scenarios below. Preserve failures and follow-up evidence, fix
-Linux failures locally, and use CI to confirm the validated revision. Repeat
-checks when changes or new failures invalidate earlier results; distinguish
-follow-up coverage from a single uninterrupted gate pass.
-
-The binaries are `flowmux` (GUI and CLI delegation), `flowmuxctl` (IPC client),
-`flowmux-md-viewer` (Markdown reader), and `flowmux-daemon` (headless handler).
-The GUI embeds its IPC server; normal desktop use needs no separate daemon.
-Runtime/UI fixes require the live verification described in [AGENTS.md](AGENTS.md).
-Preserve active user sessions; reproduce in an isolated instance with separate
-state and a short runtime path under `/tmp`.
+Use a separate desktop profile for live checks. On Windows follow the desktop
+workflow for staging the CLI. The Electron UI connects to the Rust terminal
+host. The Unix CLI and the independent Agent Host are packaged alongside the app.
 
 The committed Monaco and Mermaid bundles support Rust builds without Node.js. Frontend
 changes use `scripts/build-editor-assets.sh`; commit the rebuilt assets with
@@ -59,47 +45,13 @@ the source changes. Preserve upstream license markers in generated bundles.
 | OSC parsing and desktop notification transport | `crates/flowmux-notify/` |
 | Process inspection and Git/worktree operations | `crates/flowmux-procmon/`, `crates/flowmux-vcs/` |
 | Host cookie extraction and profile detection | `crates/flowmux-cookies/` |
-| GTK UI and IPC-to-UI dispatch | `crates/flowmux/` |
+| Electron windows, renderer, menus, terminal and browser | `apps/desktop/` |
+| Terminal host, platform PTY handling and desktop IPC | `crates/flowmux-desktop-host/` |
 
-### GTK and async code
-
-GTK widgets stay on the main thread. The GUI's tokio IPC handlers send
-`GtkCommand` values over `async_channel`. The bridge types live in
-`crates/flowmux/src/bridge/`; the dispatch loop and handlers live in
-`crates/flowmux/src/ui/window/` and return oneshot replies when requested.
-
-Each GUI process binds a per-PID socket from
-`flowmux_config::paths::runtime_socket_for_pid`. PTYs receive that path in
-`FLOWMUX_SOCKET_PATH`, keeping requests in the originating window. The stable
-fallback path is a pointer for CLI calls made outside a pane. Use the shared
-path helpers, including their Flatpak handling.
-
-### Surface backends
-
-`ui::ghostty_pane::GhosttyPane` wraps GTK VTE; the name does not indicate a
-Ghostty rendering backend. `ui::pane_terminal::PaneTerminal` aliases it and
-shares callback types. VTE handles rendering, font fallback, IME, and buffer
-text extraction. PTY and input-mode helpers are headless.
-
-Browser and editor views use WebKitGTK on Linux and WKWebView in the macOS
-sources. Neither exposes CDP. Browser engine labels select profiles; they do
-not switch to Chrome or Firefox. The browser toolbar's Import cookies action
-reads a user-selected host profile for the current site, requests OS keyring
-access when needed, and inserts cookies through the native WebKit store.
-CLI cookie import remains unsupported; never bypass the interactive consent.
-
-Opt-in Linux WebKitWebDriver and macOS native WebDriver sessions use separate
-ephemeral browser windows;
-see [WebKit automation](docs/webkit-automation.md) for runtime requirements and
-the native-input smoke test. Pane CLI `type` uses native editing; key and pointer
-commands use native input on macOS and X11, or the consent-based RemoteDesktop
-portal on Wayland, and require the visible active tab. Wayland also requires
-window focus and, for pointer commands, the pointer over that window.
-
-The image viewer loads ThorVG dynamically through `ui/thorvg.rs`; missing
-ThorVG affects the viewer, not the application build. The helper script builds
-v1.0.6 with C API bindings and loaders. Raster decoding uses Rust's `image` crate
-with a 64 MiB decode budget before preview resizing.
+Keep Chromium sandboxing enabled. Cookie imports require interactive consent.
+Use the [desktop guide](apps/desktop/README.md) for isolated UI, package and
+upgrade tests. Keep GTK data readers and migration fixtures compatible with
+the previous release. Never restart a user's running desktop to test changes.
 
 ## Agent integration invariants
 

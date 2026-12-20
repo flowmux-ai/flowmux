@@ -18,18 +18,26 @@
 </div>
 
 Run AI coding agents side by side, with terminals, browser tabs, and task
-notifications in one window. Available on **Linux and macOS**.
+notifications in one window. Flowmux 0.17 uses the same Electron desktop on **Linux, macOS and Windows**.
 
 ## Install
 
-**Ubuntu 24.04+ (amd64) · macOS (Apple Silicon preview)**
+Download [the latest stable release](https://github.com/flowmux-ai/flowmux/releases/latest).
+Choose **0.17.0 or later** for Electron.
+
+- **Windows x64** — extract the entire ZIP and run `Flowmux.exe`. Choose PowerShell or Command Prompt under **Options → General → Default shell**.
+- **Ubuntu 22.04+** — install the matching amd64 or arm64 `.deb` with `sudo apt install ./FILENAME.deb`, substituting the downloaded filename.
+- **Apple Silicon** — open the DMG and drag **Flowmux.app** into Applications.
+
+The website installer also supports Ubuntu 24.04+ amd64 and Apple Silicon.
 
 ```sh
 curl -fsSL https://flowmux.org/install.sh | sh
 ```
 
-The installer asks before installing missing dependencies. Open Flowmux and
-launch your agents in terminal tabs.
+Upgrading from GTK? [Check the steps for your installation](docs/setup.md#upgrade-from-gtk).
+On first launch, choose **Import** to copy supported workspaces into the desktop profile.
+Keep the old profile until you have verified the migration.
 
 [Build from source](docs/setup.md#build-from-source) ·
 [macOS guide](packaging/macos/README.md)
@@ -49,10 +57,10 @@ Click a notification to jump straight back to that agent.
 
 Browse next to your terminals, or let your agents do it. With the
 `flowmux browser` CLI an agent can open a page, read it, fill in fields,
-and click through it in a pane you can watch. Browser tabs share WebKit
+and click through it in a pane you can watch. Browser tabs share Chromium
 session data within each flowmux profile, separately from your host browsers.
 
-Linux and macOS also support opt-in [WebDriver automation](docs/webkit-automation.md)
+Flowmux also supports opt-in [WebDriver automation](docs/webkit-automation.md)
 for Selenium clients, with native input in separate temporary browser windows.
 
 <img src="resources/screenshot/video_control_browser.gif" alt="browser control" width="100%" />
@@ -122,8 +130,7 @@ The Markdown preview refreshes every time you save, so you can
 write in the built-in editor and watch the result side by side. Fenced `mermaid`
 blocks render as diagrams offline, including in `flowmux-md-viewer --render-png`
 output. Markdown previews accept files up to 1 MiB; larger files can be opened
-as text in the editor. Invalid diagrams keep their source and show an error. Images require
-[ThorVG](docs/setup.md#thorvg-image-viewer).
+as text in the editor. Invalid diagrams keep their source and show an error.
 
 <img src="resources/screenshot/image_viewer.gif" alt="image viewer" width="100%" />
 <img src="resources/screenshot/md_viewer.gif" alt="markdown live preview" width="100%" />
@@ -201,8 +208,7 @@ flowmux doctor   # check setup
 flowmux fix      # repair integrations
 ```
 
-See [setup and troubleshooting](docs/setup.md) for optional image/media
-support, hook configuration, and logs.
+See [setup and troubleshooting](docs/setup.md) for installation and migration checks.
 
 ## Documentation
 

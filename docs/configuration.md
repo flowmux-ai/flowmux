@@ -2,8 +2,16 @@
 
 # Configuration reference
 
-The main file is `options.json` in Flowmux's configuration directory.
-All fields are optional; omitted values use the built-in defaults.
+The desktop stores `options.json` and `layout.json` in its profile. Defaults are
+`~/.config/flowmux-desktop` on Linux, `~/Library/Application Support/flowmux-desktop`
+on macOS and `%APPDATA%\flowmux-desktop` on Windows. Set `FLOWMUX_DESKTOP_PROFILE`
+to use a separate profile. Change settings in **Options** while the app is running.
+The `auto_resume_agent_sessions` setting controls recovery after **Keep running**.
+Choosing **Stop agents** always starts fresh shells on the next launch.
+
+### GTK migration sources and native CLI directories
+
+The legacy configuration and state use the following paths.
 
 | Directory | Linux default | macOS default | Environment override |
 |---|---|---|---|

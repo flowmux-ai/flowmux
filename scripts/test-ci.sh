@@ -28,7 +28,11 @@ if [[ $group != desktop ]]; then
     fi
     phase build 1200 cargo build --workspace --locked
     export PATH="$CARGO_TARGET_DIR/debug:$PATH"
-    phase workspace 1500 python3 scripts/test-agent-unit.py --worker --all
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+        phase workspace 1500 python3 scripts/test-agent-unit.py --worker --all
+    else
+        phase workspace 1500 python3 scripts/test-agent-unit.py --all
+    fi
 fi
 if [[ $group != workspace ]]; then
     phase host 1200 cargo build -p flowmux-desktop-host -p flowmux-cli --locked

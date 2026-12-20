@@ -39,7 +39,7 @@ fi
 entry=${FLOWMUX_LEGACY_ENTRY:-flowmux}
 unset FLOWMUX_LEGACY_ENTRY
 case $entry in
-    flowmux-md-viewer) exec "$app/flowmux-desktop" "$@" ;;
+    flowmux-md-viewer) exec "$app/resources/app/bin/cli/flowmux-md-viewer" "$@" ;;
     flowmuxctl) exec "$app/resources/app/bin/cli/flowmuxctl" "$@" ;;
     *) exec "$app/resources/app/bin/cli/flowmux" "$@" ;;
 esac

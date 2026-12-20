@@ -341,6 +341,7 @@ enum Command {
         target: handoff::Target,
     },
     SaveAgents,
+    DiscardAgents,
     AssignTeam {
         request: String,
         source: SurfaceId,
@@ -1133,6 +1134,7 @@ impl Host {
                 return self.cli_reply(request, result);
             }
             SaveAgents => return self.save_agents(),
+            DiscardAgents => return native::restore_agents::discard(),
             AssignTeam {
                 request,
                 source,

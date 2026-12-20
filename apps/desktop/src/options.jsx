@@ -890,7 +890,7 @@ export function Options({ options: draft, close, release }) {
             <Opacity options={draft} field={field} />
             <h4>Session restoration</h4>
             {flag('Keep browser session data', 'persist_browser_session')}
-            {flag('Resume agent sessions on reopen', 'auto_resume_agent_sessions')}
+            {flag('Resume kept agents if the terminal host is lost', 'auto_resume_agent_sessions')}
             <label title="Automatic cleanup is not available for current agents. Background agents keep running until you end them from Agents.">
               Background agent idle timeout (not active)
               <input

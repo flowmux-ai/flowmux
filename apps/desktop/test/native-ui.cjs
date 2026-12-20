@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs'),
   path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async ({ js, wait, count, context, capture, click, connection }) => {
+module.exports = async ({ state: layout, post, js, wait, count, context, capture, click, connection }) => {
   const win = process.platform === 'win32'
   const exec = require('node:util').promisify(require('node:child_process').execFile)
   const provider = process.env.FLOWMUX_TEST_NATIVE
@@ -27,6 +27,17 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
   const cancel = () => js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
   await delay(750)
   const mode = process.env.FLOWMUX_TEST_HANDOFF
+  if (mode === 'stopped') {
+    const old = JSON.parse(fs.readFileSync(file('stopped'), 'utf8'))
+    assert.equal(source, old.id)
+    assert.notEqual(layout().pids[source], old.pid)
+    assert.equal(layout().spaces[0].root.content.surfaces[0].kind.cwd, old.cwd)
+    await count('.agent-state', 0)
+    assert.ok(!fs.existsSync(file('resumed')))
+    assert.ok(!fs.existsSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'terminal-agents.json')))
+    console.log('Stop agents kept the terminal and directory without resuming the CLI')
+    return
+  }
   if (mode === 'restore' || mode === 'disabled') {
     const id = process.env.FLOWMUX_TEST_SAVED_SURFACE
     const original = fs.readFileSync(file('source'), 'utf8')
@@ -201,6 +212,15 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
   await ready('waiting')
   const waiting = provider === 'codex' ? 'working' : 'blocked'
   await state(waiting)
+  if (mode === 'stop') {
+    fs.writeFileSync(file('stopped'), JSON.stringify({
+      id: source, pid: layout().pids[source], cwd: layout().spaces[0].root.content.surfaces[0].kind.cwd,
+    }))
+    post({ confirmQuit: true })
+    await wait("document.querySelector('dialog .danger')?.innerText==='Stop agents'")
+    await count('dialog .keep', 1)
+    return { quit: () => js("document.querySelector('dialog .danger').click()") }
+  }
   await send({ op: 'titleSignal', id: source, title: 'Gemini • Done' })
   await delay(3400)
   await state(waiting)

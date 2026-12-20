@@ -10,7 +10,7 @@ on:
         default: regression
   push:
     branches: [main]
-    paths: &desktop
+    paths:
       - '.github/workflows/desktop.yml'
       - 'apps/desktop/**'
       - 'shared/**'
@@ -20,8 +20,8 @@ on:
       - 'editor/flowmux-editor-web/**'
       - 'Cargo.*'
       - 'rust-toolchain.toml'
+  # Always run the primary UI gate, including PRs beyond the changed-file filter limit.
   pull_request:
-    paths: *desktop
 
 permissions:
   contents: read
@@ -215,7 +215,7 @@ jobs:
       # dependencies. Nothing from this checkout enters the desktop package.
       - uses: actions/checkout@v7
         with:
-          ref: d3d5a74e197023fbe3c56bccd733d420f8a6c23d
+          ref: 5da8a5a15722fe153e0dba0780da419da14b2623
           path: legacy
           persist-credentials: false
       - name: Prepare legacy comparison fixtures

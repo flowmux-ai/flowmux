@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [Desktop Entry]
 Type=Application
-Name=flowmux
+Name=Flowmux
 GenericName=Terminal
 Comment=Terminal with vertical tabs and notifications for AI coding agents
 Exec=flowmux
@@ -11,11 +11,3 @@ Categories=System;TerminalEmulator;Utility;Development;
 Keywords=terminal;tabs;agent;claude;codex;
 StartupWMClass=com.flowmux.App
 StartupNotify=true
-# Dock / app-launcher right-click menu entries.
-# Each id below must have a matching [Desktop Action <id>] group.
-Actions=new-window;
-
-[Desktop Action new-window]
-Name=New Window
-# The application uses NON_UNIQUE, so another launch opens a separate window.
-Exec=flowmux

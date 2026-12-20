@@ -48,6 +48,16 @@ fn take_file(path: &Path, enabled: bool) -> Result<SavedTabs> {
     Ok(records)
 }
 
+pub(crate) fn discard() -> Result<()> {
+    if let Some(path) = path() {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn take() -> SavedTabs {
     let Some(path) = path() else {
         return HashMap::new();
@@ -115,10 +125,7 @@ impl Host {
     pub(crate) fn save_agents(&self) -> Result<()> {
         let Some(path) = path() else { return Ok(()) };
         // Keep running can be chosen multiple times. Never reuse a stale binding.
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
+        discard()?;
         if self.bindings.is_empty() {
             return Ok(());
         }

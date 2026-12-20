@@ -918,7 +918,7 @@ module.exports = async (win, paths, post, state, connection) => {
   if (process.env.FLOWMUX_TEST_TEAM)
     return require('./team-ui.cjs')({ js, wait, click, count, connection, state, capture })
   if (process.env.FLOWMUX_TEST_NATIVE)
-    return require('./native-ui.cjs')({ js, wait, count, context, capture, click, connection })
+    return require('./native-ui.cjs')({ state, post, js, wait, count, context, capture, click, connection })
   if (process.env.FLOWMUX_TEST_FEATURES) {
     const renderFailures = []
     wc.on('console-message', ({ level, message }) => {
@@ -1490,14 +1490,17 @@ module.exports = async (win, paths, post, state, connection) => {
     }).filter(([,x,y])=>Math.abs(x)>1||Math.abs(y)>1)`),
     [],
   )
-  // The sidebar's empty area offers workspace creation, as in GTK.
-  await context('.workspaces')
-  assert.deepEqual(await items(), [
+  const creation = [
     'New Agent…',
     'New workspace',
     'New SSH Workspace',
     'New Team Workspace',
-  ])
+  ]
+  await click('Workspace creation options')
+  assert.deepEqual(await items(), creation)
+  await cancel()
+  await context('.workspaces')
+  assert.deepEqual(await items(), creation)
   await cancel()
   await context('.workspace')
   // Workspace rows add their own actions after the creation items, as in GTK.

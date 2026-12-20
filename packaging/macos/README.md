@@ -23,7 +23,7 @@ pane, and the Dock badge follows the unread count. Permission can be changed in
 System Settings → Notifications.
 
 For Selenium automation, start
-`FLOWMUX_WEBDRIVER_SERVER=127.0.0.1:4444 /Applications/Flowmux.app/Contents/MacOS/Flowmux`.
+`FLOWMUX_WEBDRIVER_SERVER=127.0.0.1:4444 /Applications/Flowmux.app/Contents/MacOS/FlowmuxDesktop`.
 See [browser automation](../../docs/webkit-automation.md) for supported commands.
 
 ## Agent setup

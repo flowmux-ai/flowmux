@@ -1336,6 +1336,12 @@ fn main() -> anyhow::Result<()> {
 
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if let Some((argv0, args)) = argv.split_first() {
+        if std::path::Path::new(argv0)
+            .file_stem()
+            .is_some_and(|name| name == "flowmux-md-viewer")
+        {
+            app::markdown(args)?;
+        }
         if app::requested(std::path::Path::new(argv0), args) {
             app::launch(args)?;
         }

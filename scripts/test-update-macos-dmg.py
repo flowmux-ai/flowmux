@@ -101,28 +101,6 @@ class DmgUpdateTests(unittest.TestCase):
         self.assertEqual(len(self.retained()), 1)
         self.assertEqual(version(self.dest), "9.8.7")
 
-    def test_native_update_controls_in_an_isolated_bundle(self):
-        env = {key: value for key, value in os.environ.items() if not key.startswith("FLOWMUX_")}
-        env.update(CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0")
-        build = subprocess.run(["cargo", "test", "-p", "flowmux", "--test", "macos_native",
-                                "--features", "native-smoke", "--locked", "--no-run", "--message-format=json-render-diagnostics"],
-                               cwd=REPO, env=env, text=True, capture_output=True)
-        self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-        artifacts = [json.loads(line) for line in build.stdout.splitlines() if line.startswith("{")]
-        executable = next(item["executable"] for item in artifacts
-                          if item.get("reason") == "compiler-artifact" and item.get("executable")
-                          and item["target"]["name"] == "macos_native")
-        app = pathlib.Path(self.temp.name) / "UI/Flowmux.app/Contents/MacOS/flowmux"
-        app.parent.mkdir(parents=True)
-        shutil.copyfile(executable, app)
-        app.chmod(0o755)
-        env.update(FLOWMUX_DMG_UPDATE_SMOKE_ONLY="1", GSK_RENDERER="cairo")
-        command = pathlib.Path(self.temp.name) / "flowmux"
-        command.symlink_to(app)
-        result = subprocess.run([str(command)], env=env, text=True, capture_output=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("MACOS_DMG_UPDATE_UI_OK", result.stdout)
-
     def test_incomplete_or_tampered_bundle_is_never_installed(self):
         for damage in ("missing-cli", "signature"):
             with self.subTest(damage=damage):

@@ -94,7 +94,18 @@ jobs:
           xvfb-run -a node test/package.cjs
           npm run package:deb
           deb="$FLOWMUX_PACKAGE_OUT/flowmux-desktop_${VERSION}_${ARCH}.deb"
-          sudo apt-get install -y "$deb"
+          if [[ "$ARCH" == amd64 ]]; then
+            # Recreate the previous dpkg ownership without installing old GTK
+            # dependencies unavailable on the oldest supported Ubuntu runner.
+            prior="$RUNNER_TEMP/flowmux-gtk.deb"
+            curl -fsSL --retry 3 https://github.com/flowmux-ai/flowmux/releases/download/v0.16.3/flowmux_0.16.3_amd64.deb -o "$prior"
+            echo "aba19f5cf13c6653fdf229e2ee1b95ecad499c1b767814dadae15a7358d07920  $prior" | sha256sum -c -
+            sudo dpkg --unpack "$prior"
+            test "$(dpkg-query -W -f='${Version}' flowmux)" = 0.16.3-1
+          fi
+          sudo apt-get install --fix-broken -y "$deb"
+          test "$(dpkg-query -W -f='${Version}' flowmux)" = "$VERSION"
+          test "$(readlink -f /usr/bin/flowmux)" = /opt/flowmux/resources/app/bin/cli/flowmux
           xvfb-run -a node test/package.cjs --installed
           test "$(flowmuxctl --version)" = "flowmux $VERSION"
           sudo dpkg --remove flowmux
@@ -193,8 +204,10 @@ jobs:
           test -s "$app/Contents/Resources/app/docs/legal/THIRD_PARTY_LICENSES.md"
           TMPDIR=/tmp node apps/desktop/test/package.cjs
           # Exercise the same DMG replacement helper embedded in the old GTK app.
-          ditto "$app" "$RUNNER_TEMP/Flowmux.app"
-          /bin/sh scripts/update-macos-dmg.sh "$image" "$RUNNER_TEMP/Flowmux.app" "$VERSION"
+          hdiutil detach "$mount"
+          trap - EXIT
+          mkdir -p "$RUNNER_TEMP/Flowmux.app/Contents/MacOS"
+          /bin/sh -x scripts/update-macos-dmg.sh "$PWD/$image" "$RUNNER_TEMP/Flowmux.app" "$VERSION"
           test -x "$RUNNER_TEMP/Flowmux.app/Contents/MacOS/FlowmuxDesktop"
 
       - name: Upload build artifacts
