@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-param([switch]$Mixed, [switch]$Soak, [switch]$DisableGpu, [switch]$BackgroundOutput)
-if ([int]$Mixed.IsPresent + [int]$Soak.IsPresent + [int]$BackgroundOutput.IsPresent -gt 1) { throw 'Select one benchmark at a time' }
+param([switch]$Mixed, [switch]$Soak, [switch]$DisableGpu, [switch]$BackgroundOutput,
+    [switch]$SingleTab, [switch]$Visible, [ValidateRange(0,1440)][int]$Minutes = 0)
+if ($Minutes -and !$SingleTab) { throw 'Use -Minutes with -SingleTab' }
+if ([int]$Mixed.IsPresent + [int]$Soak.IsPresent + [int]$BackgroundOutput.IsPresent + [int]$SingleTab.IsPresent -gt 1) { throw 'Select one benchmark at a time' }
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 node -e "require(process.argv[1])" "$root\node_modules\electron"
 if ($LASTEXITCODE -ne 0) { throw 'Cannot install Electron' }
 $folder = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "flowmux-$(New-Guid)")).FullName
 Write-Output "Measurement folder $folder"
+$oldVisible = $env:FLOWMUX_TEST_VISIBLE
+$oldMinutes = $env:FLOWMUX_BENCH_MINUTES
 $oldCwd = $env:FLOWMUX_DESKTOP_CWD
 $previous = $env:FLOWMUX_DESKTOP_PROFILE
 $oldFeature = $env:FLOWMUX_TEST_FEATURES
@@ -29,6 +33,16 @@ if ($Mixed) {
     $lastStage = 'browser'
 }
 try {
+    $window = 'Hidden'
+    if ($Visible -or $oldVisible -eq '1') {
+        $env:FLOWMUX_TEST_VISIBLE = '1'
+        $window = 'Normal'
+    }
+    if ($SingleTab) {
+        $env:FLOWMUX_BENCH_LAYOUT = 'single'
+        $env:FLOWMUX_BENCH_MINUTES = $Minutes
+        $lastStage = 'settled'
+    }
     if ($BackgroundOutput) {
         $env:FLOWMUX_BENCH_LAYOUT = 'background'
         $lastStage = 'searched'
@@ -47,8 +61,10 @@ try {
     }
     $launchArgs = @('.', $mode)
     if ($DisableGpu) { $launchArgs += @('--disable-gpu', '--disable-webgl') }
-    $p = Start-Process -WindowStyle Hidden -FilePath "$root\node_modules\electron\dist\electron.exe" -ArgumentList $launchArgs -PassThru -WorkingDirectory $root -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
+    $p = Start-Process -WindowStyle $window -FilePath "$root\node_modules\electron\dist\electron.exe" -ArgumentList $launchArgs -PassThru -WorkingDirectory $root -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
 } finally {
+    $env:FLOWMUX_TEST_VISIBLE = $oldVisible
+    $env:FLOWMUX_BENCH_MINUTES = $oldMinutes
     $env:FLOWMUX_BENCH_LAYOUT = $oldLayout
     $env:FLOWMUX_BENCH_SOAK = $oldSoak
     $env:FLOWMUX_DESKTOP_CWD = $oldCwd
@@ -57,7 +73,7 @@ try {
     $env:FLOWMUX_MIXED_BENCH = $oldMixed
 }
 $watch = [Diagnostics.Stopwatch]::StartNew()
-$timeout = if ($Soak) { 420 } else { 180 }
+$timeout = if ($Soak) { 420 } else { 180 + 60 * $Minutes }
 while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
     foreach ($f in (Get-ChildItem $folder -File -Filter '*.stage')) {
         $tag = $f.BaseName
@@ -74,9 +90,29 @@ while (!$p.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
             $rows = @($all | Where-Object {$_.IDProcess -in $ids})
             $shells = @($rows | Where-Object { $_.IDProcess -in $meta.shells -and ($_.Name -split '#')[0] -eq $shellName })
             if ($shells.Count -ne $meta.tabs) { throw "$tag expected $($meta.tabs) PowerShell PTYs, observed $($shells.Count)" }
+            if ($SingleTab) {
+                $gpuId = ($rows | Where-Object { $meta.roles.([string]$_.IDProcess) -eq 'GPU' }).IDProcess
+                $filter = "Name LIKE 'pid_${gpuId}_%'"
+                $engines = if ($gpuId) {
+                    Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUEngine -Filter $filter -ErrorAction SilentlyContinue
+                }
+                $memory = if ($gpuId) {
+                    Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUProcessMemory -Filter $filter -ErrorAction SilentlyContinue
+                }
+                $engine = $engines | Where-Object Name -like '*engtype_3D'
+                [pscustomobject]@{
+                    stage = $tag
+                    sample = $sample
+                    elapsedMs = $watch.ElapsedMilliseconds
+                    cpuMs = (Get-Process -Id $ids -ErrorAction SilentlyContinue | Measure-Object CPU -Sum).Sum * 1000
+                    gpuPid = $gpuId
+                    gpu3DMs = if ($engine) { ($engine | Measure-Object RunningTime -Sum).Sum / 10000 }
+                    dedicated = if ($memory) { ($memory | Measure-Object DedicatedUsage -Sum).Sum }
+                } | Export-Csv "$folder\activity.csv" -Append
+            }
             $rows | Select-Object @{n='stage';e={$tag}},@{n='sample';e={$sample}},@{n='role';e={$meta.roles.([string]$_.IDProcess)}},* | Export-Csv "$folder\raw.csv" -Append
             [math]::Round(($rows | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB, 1)
-            Start-Sleep -Milliseconds 300
+            if ($SingleTab -and $sample -lt 3) { Start-Sleep -Seconds 2 } else { Start-Sleep -Milliseconds 300 }
         }
         Write-Output "$tag $(@($samples | Sort-Object)[1]) MiB private working set"
         New-Item -ItemType File "$folder\$tag.ok" | Out-Null

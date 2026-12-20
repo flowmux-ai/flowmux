@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Hidden benchmark. Real PTYs, synthetic VT records to avoid mutating shell history.
+// Isolated benchmark. Real PTYs, synthetic VT records to avoid mutating shell history.
 const measure = require('./measure.cjs')
 const { setTimeout: delay } = require('node:timers/promises')
 module.exports = async (win, paths, post, state) => {
@@ -50,11 +50,53 @@ module.exports = async (win, paths, post, state) => {
     const id = Array.from(paths.keys()).find((id) => !previous.has(id))
     if (split)
       await wait(() => js('document.querySelectorAll(".xterm").length===' + Math.min(4, n)))
+    if (process.env.FLOWMUX_BENCH_LAYOUT === 'single') {
+      const visible = process.env.FLOWMUX_TEST_VISIBLE === '1'
+      const minutes = Number(process.env.FLOWMUX_BENCH_MINUTES)
+      const start = Date.now()
+      const check = async () => {
+        if (visible && !win.isVisible()) throw Error('Expected a visible window')
+        console.log('Single tab', {
+          focused: win.isFocused(),
+          visibility: await js('document.visibilityState'),
+          webgl: await js("!!document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')"),
+        })
+      }
+      await check()
+      await fill(id)
+      await sample('loaded')
+      const cursor = (show) =>
+        post({ id, bytes: Buffer.from(show ? '\x1b[?25h' : '\x1b[?25l'), fixture: 'rows' })
+      cursor(false)
+      await sample('hiddenCursor')
+      cursor(true)
+      // Update one row repeatedly, like a CLI progress indicator.
+      const timer = setInterval(() => {
+        post({ id, bytes: Buffer.from('\r\x1b[32mFlowmux\x1b[0m  ' + Date.now()), fixture: 'rows' })
+      }, 32)
+      try {
+        await sample('progress')
+      } finally {
+        clearInterval(timer)
+      }
+      for (let minute = 1; minute <= minutes; minute++) {
+        await delay(Math.max(0, start + minute * 60000 - Date.now()))
+        await fill(id)
+        await check()
+        await sample('minute' + minute)
+      }
+      await delay(4500)
+      await check()
+      await sample('settled')
+      await searchAll(1)
+      console.log('Retained output found in the single terminal')
+      return
+    }
     if (!background) await fill(id)
     else if (n === 12) for (const tab of paths.keys()) await fill(tab)
     if ([1, 4, 12].includes(n)) await sample((background && n < 12 ? 'empty' : 'full') + n)
   }
-  async function searchAll() {
+  async function searchAll(expected = 12) {
     await js(`document.querySelector('button[aria-label="Search all terminals"]').click()`)
     await wait(() => js("!!document.querySelector('dialog.output input')"))
     await js(`{
@@ -62,7 +104,7 @@ module.exports = async (win, paths, post, state) => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'Flowmux  3817')
       field.dispatchEvent(new Event('input', { bubbles: true }))
     }`)
-    await wait(() => js("document.querySelectorAll('.output-list button').length === 12"))
+    await wait(() => js("document.querySelectorAll('.output-list button').length === " + expected))
   }
   if (background) {
     await searchAll()
