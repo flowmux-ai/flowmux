@@ -24,16 +24,16 @@ function windowTop(buffer, height, rows, offset, follow) {
   return top
 }
 
-function raster(image, buffer, top, cols, theme) {
+function raster(image, buffer, top, cols, theme, first = 0) {
   const { width, height, data } = image
   const foreground = rgb(theme.foreground)
   for (let i = 0; i < 16; i++) ansi[i] = rgb(theme[names[i]])
   const cell = buffer.getNullCell()
   const read = rowReader()
-  data.fill(0)
+  data.fill(0, first * width * 4)
   // Only sample columns with a pixel center. Reuse one xterm cell and the
   // canvas backing array instead of allocating strings for every history row.
-  for (let y = 0; y < height; y++) {
+  for (let y = first; y < height; y++) {
     const line = read(buffer.getLine(top + y))
     if (!line) break
     for (let x = 0; x < width; x++) {
@@ -63,7 +63,8 @@ function minimap(term, host, canvas, enabled) {
     image,
     offset = 0,
     top = 0,
-    changed = true,
+    dirty = 0,
+    scrolled = false,
     follow = false
   function paint() {
     timer = 0
@@ -83,16 +84,20 @@ function minimap(term, host, canvas, enabled) {
       canvas.width = width
       canvas.height = height
       image = ctx.createImageData(width, height)
-      changed = true
+      dirty = 0
     }
     const next = windowTop(b, height, term.rows, offset, follow)
     offset = b.type === 'alternate' ? 0 : Math.max(0, b.length - height - next)
     follow = false
-    if (changed || next !== top) {
+    if (dirty !== Infinity || next !== top) {
+      // Progress bars and prompts update the live grid only. A scroll can
+      // recycle history even when the buffer has reached its size limit.
+      const first = scrolled || next !== top ? 0 : Math.max(0, dirty - next)
       top = next
-      raster(image, b, top, term.cols, term.options.theme)
-      changed = false
+      if (first < height) raster(image, b, top, term.cols, term.options.theme, first)
+      dirty = Infinity
     }
+    scrolled = false
     ctx.putImageData(image, 0, 0)
     // Without scrollback there is nothing to locate (terminal_minimap.rs).
     if (b.length <= term.rows) return
@@ -107,12 +112,16 @@ function minimap(term, host, canvas, enabled) {
     if (!timer) timer = setTimeout(paint, 200)
   }
   function refresh() {
-    changed = true
+    dirty = 0
     schedule()
   }
-  const writes = term.onWriteParsed(refresh)
+  const writes = term.onWriteParsed(() => {
+    dirty = Math.min(dirty, term.buffer.active.baseY)
+    schedule()
+  })
   const buffers = term.buffer.onBufferChange(refresh)
   const scrolls = term.onScroll(() => {
+    scrolled = true
     follow = true
     schedule()
   })

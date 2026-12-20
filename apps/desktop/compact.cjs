@@ -212,26 +212,39 @@ function compactRows(term, start, end) {
 
 // xterm scrolls once per new row even when the circular buffer is full.
 // Count from the live grid so new output cannot move past a pending scan.
-function compactHidden(term) {
+function compactHistory(term, visible = false) {
+  // Leave recent output ready for wheel scrolling. The active terminal must
+  // never pack rows during parsing or while the user is looking at history.
+  const keep = visible ? 256 : 0
   let idle
   let pending = term.buffer.normal.baseY
   const schedule = () => requestIdleCallback(compact, { timeout: 1000 })
   function compact(deadline) {
     const until = performance.now() + 4
-    const end = term.buffer.normal.baseY
-    let row = Math.max(0, end - pending)
+    const { baseY, viewportY } = term.buffer.normal
+    if (visible && viewportY !== baseY) {
+      idle = null
+      return
+    }
+    const end = baseY - keep
+    let row = Math.max(0, baseY - pending)
     while (row < end) {
       compactRows(term, row, Math.min(row + 128, end))
-      row += 128
+      row = Math.min(row + 128, end)
       if (performance.now() >= until || (!deadline.didTimeout && deadline.timeRemaining() <= 1)) break
     }
-    pending = Math.max(0, end - row)
-    idle = pending ? schedule() : null
+    pending = baseY - row
+    idle = row < end ? schedule() : null
   }
-  if (pending >= 128) idle = schedule()
+  if (pending >= keep + 128) idle = schedule()
   const listener = term.onScroll(() => {
-    // Reuse memory during a burst instead of retaining the entire burst until idle.
-    if (++pending < 128 || idle != null) return
+    if (++pending < keep + 128 || idle != null) return
+    if (visible) {
+      const { baseY, viewportY } = term.buffer.normal
+      if (viewportY === baseY) idle = schedule()
+      return
+    }
+    // Hidden tabs can reuse memory during a burst without waiting for idle.
     const end = term.buffer.normal.baseY
     compactRows(term, Math.max(0, end - pending), end)
     pending = 0
@@ -241,4 +254,4 @@ function compactHidden(term) {
     if (idle != null) cancelIdleCallback(idle)
   }
 }
-module.exports = { compactRows, compactHidden, rowReader, searchText }
+module.exports = { compactRows, compactHistory, rowReader, searchText }

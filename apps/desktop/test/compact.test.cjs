@@ -2,7 +2,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Terminal } = require('@xterm/xterm')
-const { compactRows, compactHidden, rowReader, searchText } = require('../compact.cjs')
+const { compactRows, compactHistory, rowReader, searchText } = require('../compact.cjs')
 const { lineText, outputScanner, outputMatch } = require('../scrollback.cjs')
 
 const write = (term, data) => new Promise((done) => term.write(data, done))
@@ -101,7 +101,7 @@ test('hidden output compacts across circular trims and stops on remount', async 
     fn({ timeRemaining: () => 0 })
   }
   await write(term, 'first\r\n'.repeat(304))
-  const stop = compactHidden(term)
+  const stop = compactHistory(term)
   slice()
   await write(term, 'second\r\n'.repeat(180))
   slice()
@@ -114,7 +114,7 @@ test('hidden output compacts across circular trims and stops on remount', async 
   await write(term, 'pending\r\n'.repeat(128))
   assert.equal(compactRows(term, 172, 300), 0)
   stop()
-  const cancel = compactHidden(term)
+  const cancel = compactHistory(term)
   assert.equal(callbacks.size, 1)
   cancel()
   await write(term, 'live\r\n'.repeat(150))
@@ -173,4 +173,51 @@ test('single-width search matches xterm across attribute runs, holes and repeate
     assert.equal(lineText(read(row), term.cols, cell), cells[i][2])
   }
   assert.equal(compactRows(term, 0, text.length), 0)
+})
+
+test('visible history compacts only while idle at the bottom and keeps recent lines', async (t) => {
+  const term = new Terminal({ cols: 96, rows: 5, scrollback: 512 })
+  let idle
+  global.requestIdleCallback = (fn) => {
+    assert.equal(idle, undefined)
+    return (idle = fn)
+  }
+  global.cancelIdleCallback = () => { idle = undefined }
+  const stop = compactHistory(term, true)
+  t.after(() => {
+    stop()
+    term.dispose()
+    delete global.requestIdleCallback
+    delete global.cancelIdleCallback
+  })
+  const slice = () => {
+    const fn = idle
+    idle = undefined
+    fn({ timeRemaining: () => 0 })
+  }
+  const text = Array.from({ length: 540 }, (_, i) => '한글 ' + i + '\r\n').join('')
+  await write(term, text)
+  const lines = term._core.buffers.normal.lines
+  const packed = (i) => !!Object.getOwnPropertyDescriptor(lines.get(i), '_data').get
+  assert.ok(idle)
+  assert.equal(packed(0), false)
+  term.scrollToTop()
+  slice()
+  assert.equal(packed(0), false)
+  assert.equal(idle, undefined)
+  term.scrollToBottom()
+  slice()
+  slice()
+  assert.equal(idle, undefined)
+  assert.equal(packed(255), true)
+  assert.equal(packed(256), false)
+  await write(term, 'more\r\n'.repeat(128))
+  slice()
+  assert.equal(packed(255), true)
+  assert.equal(packed(256), false)
+  assert.equal(term.buffer.normal.getLine(0).translateToString(true), '한글 152')
+  await write(term, text)
+  assert.ok(idle)
+  stop()
+  assert.equal(idle, undefined)
 })

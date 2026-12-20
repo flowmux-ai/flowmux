@@ -113,3 +113,34 @@ test('The preview hides over full-screen programs and returns with the main scre
   await painted()
   assert.equal(canvas.hidden, true)
 })
+
+test('progress updates reuse historical pixels and circular scrolls invalidate them', async (t) => {
+  const term = new Terminal({ cols: 80, rows: 5, scrollback: 100, theme })
+  const write = (data) => new Promise((done) => term.write(data, done))
+  let painted
+  const ctx = {
+    createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+    putImageData(image) { painted = image.data.slice() },
+    fillRect() {},
+  }
+  const canvas = { clientWidth: 80, style: {}, getContext: () => ctx }
+  const host = { clientHeight: 90, ownerDocument: { defaultView: { devicePixelRatio: 1 } } }
+  const b = term.buffer.normal
+  const original = b.getLine.bind(b)
+  let reads = 0
+  b.getLine = (i) => { reads++; return original(i) }
+  const map = minimap(term, host, canvas, () => true)
+  t.after(() => {
+    map.dispose()
+    term.dispose()
+  })
+  for (const [text, count] of [['a\r\n'.repeat(110), 90], ['\r\x1b[32mprogress', 5], ['\r\n', 90]]) {
+    reads = 0
+    await write(text)
+    await new Promise((resolve) => setTimeout(resolve, 270))
+    assert.equal(reads, count)
+    const image = ctx.createImageData(80, 90)
+    raster(image, b, 15, term.cols, term.options.theme)
+    assert.deepEqual(painted, image.data)
+  }
+})

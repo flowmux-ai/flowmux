@@ -2,7 +2,7 @@
 import { composing } from '../accelerators.cjs'
 import { palette } from './themes'
 import { lineText, restore, displayedCodexSession, historyBudget, historyTail } from '../scrollback.cjs'
-import { compactHidden, rowReader } from '../compact.cjs'
+import { compactHistory, rowReader } from '../compact.cjs'
 import { minimap } from '../minimap.cjs'
 import { terminalFont, terminalPixels } from '../display.cjs'
 import { osc99 } from '../notifications.cjs'
@@ -255,7 +255,7 @@ function make(id) {
     compact() {
       if (state.detach) return
       state.stopCompaction?.()
-      state.stopCompaction = compactHidden(term)
+      state.stopCompaction = compactHistory(term)
     },
     // A full-screen program's earlier drawing may be cut from the replay.
     // A size change makes it redraw, as tmux does on attach. Wait for the
@@ -410,7 +410,7 @@ export function mount(id, host, canvas) {
   const { term, el, fit } = s
   s.detach?.()
   s.stopCompaction()
-  s.stopCompaction = null
+  s.stopCompaction = compactHistory(term, true)
   const changingWindows = el.ownerDocument !== host.ownerDocument
   host.prepend(el)
   if (!s.opened || changingWindows) {
