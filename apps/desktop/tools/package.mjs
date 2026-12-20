@@ -120,7 +120,9 @@ try {
         },
       ],
     },
-    executableName: process.platform === 'linux' ? 'flowmux-desktop' : 'Flowmux',
+    // The old DMG updater requires a real lowercase flowmux CLI, including
+    // on case-sensitive APFS. Use a distinct CFBundleExecutable on macOS.
+    executableName: mac ? 'FlowmuxDesktop' : win ? 'Flowmux' : 'flowmux-desktop',
     electronVersion: info.devDependencies.electron,
     ...(identity && { osxSign: { identity, type: 'distribution' } }),
     ...(thumbprint && {

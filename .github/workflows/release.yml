@@ -1,9 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 name: Release
-run-name: ${{ inputs.build_only && 'Verify release' || 'Release' }} ${{ inputs.tag || github.ref_name }}
+run-name: ${{ (inputs.build_only || github.event_name == 'pull_request') && 'Verify release' || 'Release' }} ${{ inputs.tag || github.ref_name }}
 
 on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'install.sh'
+      - 'scripts/*macos*'
+      - 'apps/desktop/tools/package*'
+      - 'packaging/desktop/**'
+      - '.github/workflows/release.yml'
   push:
     tags:
       - 'v*'
@@ -63,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
-          test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
+          [[ "$GITHUB_EVENT_NAME" == pull_request ]] || test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
           test "$(node -p "require('./apps/desktop/package.json').version")" = "$version" \
             || { echo "apps/desktop/package.json must match the workspace version" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -96,6 +104,7 @@ jobs:
           # The published flowmux.org installer still requests the GTK-era amd64 filename.
           if [[ "$ARCH" == amd64 ]]; then
             cp "$deb" "flowmux_${VERSION}_amd64.deb"
+            bash ../apps/desktop/tools/package-legacy-linux.sh "$FLOWMUX_PACKAGE_OUT/Flowmux-linux-x64" . "$VERSION"
           fi
           for package in *.deb; do sha256sum "$package" > "$package.sha256"; done
 
@@ -106,6 +115,8 @@ jobs:
           path: |
             dist/*.deb
             dist/*.deb.sha256
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
           if-no-files-found: error
 
   build-macos:
@@ -135,7 +146,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
-          test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
+          [[ "$GITHUB_EVENT_NAME" == pull_request ]] || test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
           test "$(node -p "require('./apps/desktop/package.json').version")" = "$version" \
             || { echo "apps/desktop/package.json must match the workspace version" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -173,13 +184,18 @@ jobs:
           codesign --verify --deep --strict "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.flowmux.App
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
-          test "$(lipo -archs "$app/Contents/MacOS/Flowmux")" = arm64
-          for binary in flowmuxctl flowmux-daemon flowmux-md-viewer; do
+          test "$(lipo -archs "$app/Contents/MacOS/FlowmuxDesktop")" = arm64
+          for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
             test "$(lipo -archs "$app/Contents/MacOS/$binary")" = arm64
           done
+          test "$("$app/Contents/MacOS/flowmux" --version)" = "flowmux $VERSION"
           test "$("$app/Contents/MacOS/flowmuxctl" --version)" = "flowmux $VERSION"
           test -s "$app/Contents/Resources/app/docs/legal/THIRD_PARTY_LICENSES.md"
           TMPDIR=/tmp node apps/desktop/test/package.cjs
+          # Exercise the same DMG replacement helper embedded in the old GTK app.
+          ditto "$app" "$RUNNER_TEMP/Flowmux.app"
+          /bin/sh scripts/update-macos-dmg.sh "$image" "$RUNNER_TEMP/Flowmux.app" "$VERSION"
+          test -x "$RUNNER_TEMP/Flowmux.app/Contents/MacOS/FlowmuxDesktop"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -217,7 +233,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
-          test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
+          [[ "$GITHUB_EVENT_NAME" == pull_request ]] || test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
           test "$(node -p "require('./apps/desktop/package.json').version")" = "$version" \
             || { echo "apps/desktop/package.json must match the workspace version" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -252,7 +268,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.build_only }}
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.build_only)
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -424,6 +440,8 @@ jobs:
           files: |
             dist/*.deb
             dist/*.deb.sha256
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
             dist/*.dmg
             dist/*.dmg.sha256
             dist/*.zip

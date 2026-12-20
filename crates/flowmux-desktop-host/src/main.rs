@@ -537,14 +537,14 @@ enum Command {
         rows: u16,
     },
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Layout {
     spaces: Vec<Space>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     ssh: HashMap<SurfaceId, ssh::Connection>,
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     ssh_ready: Vec<SurfaceId>,
-    /// SSH tabs and tabs whose process a signal ended stay open, as in GTK.
+    /// Retain SSH diagnostics and a failed last-shell recovery until user action.
     /// OpenSSH exits with 255 when its connection fails or is lost.
     #[serde(default, skip_deserializing, skip_serializing_if = "HashMap::is_empty")]
     exited: HashMap<SurfaceId, Exit>,
@@ -946,14 +946,7 @@ impl Host {
             "Too many desktop terminals"
         );
         // Commit only once the shell has started, so a failed split leaves no ghost tab.
-        let mut next = Layout {
-            spaces: self.state.spaces.clone(),
-            ssh: self.state.ssh.clone(),
-            ssh_ready: self.state.ssh_ready.clone(),
-            exited: self.state.exited.clone(),
-            current: self.state.current,
-            pids: self.state.pids.clone(),
-        };
+        let mut next = self.state.clone();
         let mut ctx = next.add_bound(p, d, binding)?;
         if let Some(workspace) = requested {
             ensure!(
@@ -1773,6 +1766,7 @@ fn main() -> Result<()> {
             break;
         }
     });
+    let mut recovery_shell = None;
     for event in &rx {
         match event {
             Event::Stop => break,
@@ -1834,11 +1828,35 @@ fn main() -> Result<()> {
             }
             Event::Exited(id, pid, exit) => {
                 if host.state.pids.get(&id) == Some(&pid) && host.sessions.remove(&id).is_some() {
-                    // A closed tab was removed first, so a signal here came from elsewhere.
-                    if host.state.ssh.contains_key(&id) || exit.signal.is_some() {
+                    // UI closes remove the session before this event. SSH has its own
+                    // reconnect action. Local failures must never publish an empty layout.
+                    if host.state.ssh.contains_key(&id) {
                         host.state.exited.insert(id, exit);
-                    } else {
+                    } else if exit.code == Some(0) && exit.signal.is_none() {
                         host.state.close(id);
+                    } else {
+                        let mut next = host.state.clone();
+                        next.close(id);
+                        if !next.spaces.is_empty() {
+                            host.state = next;
+                        } else {
+                            // Spawn before removing the last tab. A broken shell startup
+                            // script must not cause an unbounded restart loop.
+                            let replacement = if recovery_shell == Some(id) {
+                                None
+                            } else {
+                                host.open(OpenSpec::default(), None, None).ok()
+                            };
+                            if let Some(launch) = replacement {
+                                recovery_shell = Some(launch.id);
+                                host.state.close(id);
+                            } else {
+                                host.state.exited.insert(id, exit);
+                                host.out.json(&serde_json::json!({
+                                    "error": "Shell stopped. Check the default shell and open a new tab."
+                                }))?;
+                            }
+                        }
                     }
                     host.publish()?
                 }

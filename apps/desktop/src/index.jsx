@@ -71,23 +71,6 @@ if (mac) document.body.className = 'mac'
 const sidebar = localStorage.getItem('sidebar')
 if (sidebar) document.documentElement.style.setProperty('--side', sidebar)
 
-// Terminal tabs whose termination was already reported.
-const terminated = new Set()
-// Numbers that macOS and Linux share; GTK's signal_name.
-const signalNames = {
-  1: 'SIGHUP',
-  2: 'SIGINT',
-  3: 'SIGQUIT',
-  4: 'SIGILL',
-  5: 'SIGTRAP',
-  6: 'SIGABRT',
-  8: 'SIGFPE',
-  9: 'SIGKILL',
-  11: 'SIGSEGV',
-  13: 'SIGPIPE',
-  14: 'SIGALRM',
-  15: 'SIGTERM',
-}
 const unsentChat = (t) => {
   if (t.kind.type !== 'chat') return false
   const c = thread(t.id)
@@ -413,12 +396,6 @@ function Desktop() {
         history = undefined
         send({ op: 'historyApplied' })
       }
-      for (const id of terminated) if (!ids.has(id)) terminated.delete(id)
-      for (const [id, exit] of Object.entries(event.exited || {}))
-        if (exit.signal != null && sources.has(id) && !terminated.has(id)) {
-          terminated.add(id)
-          setRequest({ terminated: id, signal: exit.signal })
-        }
       layoutRef.current = event
       setLayout(event)
     })
@@ -558,9 +535,9 @@ function App({
   const ssh = () => setPopup({ kind: 'ssh', title: 'New SSH Workspace', accept: launch })
   const newTeam = () => launch({ team: true, cwd: tab?.kind.cwd })
   const creationItems = [
+    ['New Agent…', () => newAgent(true)],
     ['New workspace', newWorkspace],
     ['New SSH Workspace', ssh],
-    ['New Agent…', () => newAgent(true)],
     ['New Team Workspace', newTeam],
   ]
   useLayoutEffect(() => {
@@ -820,12 +797,13 @@ function App({
   const confirmWindow = () => {
     if (key) return closeSpaces(true)
     const tabs = workspaceTabs(views.flatMap((v) => [...v.spaces, ...v.background]))
-    confirmClose(tabs, () => send({ op: 'quit', history: snapshot() }), {
+    confirmClose(tabs, () => send({ op: 'quit', history: snapshot(), stopped: tabs.filter((t) => liveAgents.has(t.id)).map((t) => t.id) }), {
       title: 'Quit Flowmux?',
       body: layout.background.length
         ? 'This will close all windows and end local sessions, including those in Background.'
         : 'This will close all windows and end local sessions.',
       action: 'Quit',
+      quitAll: true,
       keep: () => send({ op: 'keepRunning' }),
       keepHint: 'Keep running hides all windows. Reopen Flowmux to return.',
     })
@@ -845,25 +823,6 @@ function App({
   }
   useEffect(() => {
     if (request && (key ? request.closeWindow === key : request.confirmQuit)) confirmWindow()
-    const found = request?.terminated && all.find((x) => x.t.id === request.terminated)
-    if (!found) return
-    // GTK's termination report: the tab keeps its output until closed.
-    const signal = signalNames[request.signal] || 'signal ' + request.signal
-    setPopup({
-      kind: 'alert',
-      title: "This tab's process was terminated by " + signal,
-      body: [
-        'Workspace: ' + found.w.name,
-        'Tab: ' + found.t.title,
-        'Signal: ' + signal + ' (' + request.signal + ')',
-        'Keep tab preserves its output; it does not restart the terminated process.',
-      ].join('\n'),
-      cancelLabel: 'Keep tab',
-      // GTK's default response is Close tab.
-      primary: true,
-      action: 'Close tab',
-      accept: () => send({ op: 'close', id: found.t.id }),
-    })
   }, [request])
   useLayoutEffect(() => {
     document.title = overview ? 'Workspace overview mode' : windowTitle
@@ -917,7 +876,7 @@ function App({
     if (tabs.some(unsentChat)) body += ' Unsent messages may be lost.'
     if (keep)
       body += ' ' + (model.keepHint || 'Keep running lets you return to these tabs from Agents.')
-    const action = model.chatTab && agent ? 'Terminate agent' : model.action || 'Close'
+    const action = model.quitAll && agent ? 'Stop agents' : model.chatTab && agent ? 'Terminate agent' : model.action || 'Close'
     return { ...model, keep, body, action }
   }
   const select = (space) => {

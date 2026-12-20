@@ -3666,23 +3666,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires built Flowmux GUI, Xvfb and python3-xlib (Linux)"]
-    fn codex_shim_first_tool_gui() {
-        let dir = tmp();
-        let shim = dir.path().join("codex");
-        fs::write(&shim, shim_script("codex")).unwrap();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let status = std::process::Command::new("python3")
-            .current_dir(root)
-            .arg("scripts/test-codex-source-gui.py")
-            .arg("--shim")
-            .arg(&shim)
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
-
-    #[test]
     fn legacy_local_shim_detection_preserves_real_binary() {
         let dir = tmp();
         let path = dir.path().join("codex");

@@ -25,32 +25,6 @@ jobs:
         run: |
           sudo bash scripts/configure-ci-apt-mirrors.sh
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
-            libvte-2.91-gtk4-dev libwebkitgtk-6.0-dev libssl-dev \
-            libssh2-1-dev libdbus-1-dev meson ninja-build dbus-x11 xvfb tmux llvm-18 apparmor
-          sudo ./scripts/install-thorvg.sh
-      - name: Allow WebKit namespaces for the test process
-        run: |
-          sudo install -m644 packaging/apparmor/flowmux-webkit /etc/apparmor.d/flowmux-webkit
-          sudo sh packaging/debian/postinst configure
-      - name: Headless ASan and leak checks
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev libdbus-1-dev tmux llvm-18
+      - name: Rust host and workspace ASan and leak checks
         run: bash scripts/test-sanitizers.sh headless -- --test-threads=2
-      - name: Native Lottie ASan and leak checks
-        run: bash scripts/test-sanitizers.sh lottie -- --test-threads=1
-      - name: GUI ASan checks
-        run: aa-exec -p flowmux-webkit -- bash scripts/test-sanitizers.sh gui -- --test-threads=1
-
-  thorvg:
-    name: ThorVG ASan, UBSan and LSan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install native build tools
-        run: |
-          sudo bash scripts/configure-ci-apt-mirrors.sh
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-18 llvm-18 meson ninja-build pkg-config
-      - name: Check Lottie expressions and native ownership
-        run: bash scripts/test-thorvg-sanitizers.sh

@@ -16,7 +16,7 @@ import time
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("host_fixture", ROOT / "scripts/test-agent-host-gui.py")
+spec = importlib.util.spec_from_file_location("host_fixture", ROOT / "scripts/agent_host_protocol.py")
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 

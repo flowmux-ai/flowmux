@@ -5,13 +5,7 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-headless}
 if (($#)); then shift; fi
-case "$mode" in
-    headless) packages=(); detect_leaks=1 ;;
-    lottie) packages=(-p flowmux --bin flowmux lottie); detect_leaks=1 ;;
-    gui) packages=(-p flowmux -p flowmux-md-viewer); detect_leaks=0 ;;
-    gui-leaks) packages=(-p flowmux -p flowmux-md-viewer); detect_leaks=1 ;;
-    *) echo "Usage: $0 [headless|lottie|gui|gui-leaks] [cargo test arguments...]" >&2; exit 2 ;;
-esac
+[[ "$mode" == headless ]] || { echo "Usage: $0 [headless] [cargo test arguments...]" >&2; exit 2; }
 
 toolchain=nightly-2026-09-21
 target=x86_64-unknown-linux-gnu
@@ -22,7 +16,7 @@ export CARGO_PROFILE_DEV_DEBUG=1 CARGO_PROFILE_TEST_DEBUG=1
 export RUST_MIN_STACK=8388608
 export RUSTFLAGS='-Zsanitizer=address -Cforce-frame-pointers=yes'
 export RUSTDOCFLAGS="$RUSTFLAGS"
-export ASAN_OPTIONS="detect_leaks=$detect_leaks:halt_on_error=1:exitcode=99"
+export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:exitcode=99"
 export DEBUGINFOD_URLS=
 unset LSAN_OPTIONS CARGO_ENCODED_RUSTFLAGS CARGO_ENCODED_RUSTDOCFLAGS
 export ASAN_SYMBOLIZER_PATH
@@ -42,14 +36,4 @@ chmod 700 "$XDG_RUNTIME_DIR"
 # Explicit --target keeps build scripts/proc macros out of the instrumented
 # target graph; build-std instruments Rust's standard library as well.
 cargo_target=(--locked -Zbuild-std --target "$target")
-command=(cargo +"$toolchain" test "${cargo_target[@]}" "${packages[@]}" "$@")
-if [[ "$mode" == gui* ]]; then
-    # GUI relay tests need the helper from this instrumented build.
-    cargo +"$toolchain" build "${cargo_target[@]}" -p flowmux-cli --bin flowmuxctl
-    export FLOWMUX_BUNDLED_CLI_PATH="$CARGO_TARGET_DIR/$target/debug/flowmuxctl"
-    export PATH="$CARGO_TARGET_DIR/$target/debug:$PATH"
-    export GDK_BACKEND=x11 GTK_A11Y=test G_DEBUG=fatal-criticals GSK_RENDERER=cairo
-    xvfb-run -a dbus-run-session -- "${command[@]}"
-else
-    "${command[@]}"
-fi
+cargo +"$toolchain" test "${cargo_target[@]}" --workspace "$@"

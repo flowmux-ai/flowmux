@@ -23,7 +23,7 @@ const folder = mac ? path.join(base, 'Flowmux.app', 'Contents') : base
 const app = path.join(folder, mac ? 'Resources' : 'resources', 'app')
 const exe = installed
   ? '/usr/bin/flowmux-desktop'
-  : path.join(folder, mac ? 'MacOS/Flowmux' : win ? 'Flowmux.exe' : 'flowmux-desktop')
+  : path.join(folder, mac ? 'MacOS/FlowmuxDesktop' : win ? 'Flowmux.exe' : 'flowmux-desktop')
 const cli = path.join(app, 'bin', 'cli', 'flowmux' + ext)
 async function smoke() {
   assert.equal(require(path.join(app, 'package.json')).version, version)

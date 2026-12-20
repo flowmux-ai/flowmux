@@ -1076,9 +1076,9 @@ module.exports = async (win, paths, post, state, connection) => {
   assert.deepEqual(
     await js(`Array.from(document.querySelectorAll('[role="menuitem"]'),x=>x.innerText.trim())`),
     [
+      'New Agent…',
       'New workspace',
       'New SSH Workspace',
-      'New Agent…',
       'New Team Workspace',
       'Rename workspace…',
       'Change color…',
@@ -1493,9 +1493,9 @@ module.exports = async (win, paths, post, state, connection) => {
   // The sidebar's empty area offers workspace creation, as in GTK.
   await context('.workspaces')
   assert.deepEqual(await items(), [
+    'New Agent…',
     'New workspace',
     'New SSH Workspace',
-    'New Agent…',
     'New Team Workspace',
   ])
   await cancel()
@@ -1541,8 +1541,8 @@ module.exports = async (win, paths, post, state, connection) => {
   await wait(
     `document.querySelector('.workspace.active')?.dataset.workspace===${JSON.stringify(origin)}`,
   )
-  if (process.platform !== 'win32') {
-    // A shell killed by a signal keeps its tab and output and says why, as in GTK.
+  {
+    // Killing a real PTY must close just its workspace on every platform.
     const known = new Set(Object.keys(state().pids))
     await click('New workspace')
     await count('.workspace', before + 1)
@@ -1551,19 +1551,12 @@ module.exports = async (win, paths, post, state, connection) => {
       id = Object.keys(state().pids).find((x) => !known.has(x))
       if (!id) await new Promise((r) => setTimeout(r, 50))
     }
+    assert.ok(id)
     process.kill(state().pids[id], 'SIGKILL')
-    await wait('document.querySelector("dialog")?.innerText.includes("terminated by SIGKILL")')
-    await js(
-      '[...document.querySelectorAll("dialog button")].find(b=>b.innerText==="Keep tab").click()',
-    )
-    await count('dialog', 0)
-    await count('.workspace', before + 1)
-    await count('.focused .xterm', 1)
-    await send({
-      op: 'closeWorkspace',
-      workspace: await js("document.querySelector('.workspace.active').dataset.workspace"),
-    })
     await count('.workspace', before)
+    await count('dialog', 0)
+    assert.ok(!state().pids[id])
+    for (const tab of known) assert.ok(state().pids[tab])
     await send({ op: 'select', workspace: origin })
   }
   if (process.env.FLOWMUX_CAPTURE)

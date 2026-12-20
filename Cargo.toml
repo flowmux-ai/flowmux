@@ -3,26 +3,8 @@
 resolver = "2"
 members = ["crates/*"]
 exclude = ["vendor/alacritty_terminal"]
-# Default cargo commands select crates that do not require GTK system headers.
-default-members = [
-    "crates/flowmux-core",
-    "crates/flowmux-config",
-    "crates/flowmux-terminal",
-    "crates/flowmux-notify",
-    "crates/flowmux-ipc",
-    "crates/flowmux-cli",
-    "crates/flowmux-state",
-    "crates/flowmux-session-history",
-    "crates/flowmux-vcs",
-    "crates/flowmux-procmon",
-    "crates/flowmux-daemon",
-    "crates/flowmux-cookies",
-    "crates/flowmux-browser",
-    "crates/flowmux-editor",
-]
-
 [workspace.package]
-version = "0.16.3"
+version = "0.17.0"
 edition = "2021"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -99,7 +81,7 @@ alacritty_terminal = { path = "vendor/alacritty_terminal" }
 
 # Local installs (install.sh / scripts/install-macos.sh): release-grade
 # optimization without the slow thin-LTO + single-codegen-unit passes.
-# Dist packages (flatpak, release.yml) keep [profile.release].
+# Distribution packages (release.yml) keep [profile.release].
 [profile.fast]
 inherits = "release"
 lto = false

@@ -815,7 +815,12 @@ app.whenReady().then(async () => {
         (code) => {
           stopping = host?.close()
           host = null
-          if (code !== 0 && !quitting)
+          if (code !== 0 && sleeping && !quitting) {
+            // Release the single-instance lock. The next launch consumes the
+            // validated Keep running checkpoint instead of showing a dead UI.
+            quitting = true
+            win.close()
+          } else if (code !== 0 && !quitting)
             post({ error: 'Terminal host stopped. Check the shell and working directory.' })
           else if (!win.isDestroyed()) {
             quitting = true
@@ -901,6 +906,7 @@ app.whenReady().then(async () => {
         post({ error: err.message })
         return
       }
+      if (settings.options.auto_resume_agent_sessions !== false) host.send({ op: 'saveAgents' })
       sleeping = true
       post({ suspended: true })
       for (const child of children.values()) if (!child.isDestroyed()) child.hide()
@@ -917,7 +923,9 @@ app.whenReady().then(async () => {
       }
     } else if (m.op === 'quit') {
       try {
-        settings.snapshot(m.history || {})
+        const history = m.history || {}
+        for (const id of m.stopped || []) delete history[id]
+        settings.snapshot(history)
       } catch (e) {
         post({ error: e.message })
         return
@@ -1463,7 +1471,7 @@ app.whenReady().then(async () => {
     }
     try {
       settings.finish(win)
-      if (settings.options.auto_resume_agent_sessions !== false) host?.send({ op: 'saveAgents' })
+      if (!sleeping) require('node:fs').rmSync(agentFile, { force: true })
     } catch (err) {
       console.error('Could not save profile', err.message)
       // GTK keeps the window open when its session cannot be saved.

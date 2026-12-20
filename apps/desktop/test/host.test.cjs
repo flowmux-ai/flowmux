@@ -178,3 +178,39 @@ test(
     )
   },
 )
+
+test('a crashed tab, split or final shell cannot take down the host', { timeout: 45000 }, async (t) => {
+  let layout, failure
+  const host = connect(process.cwd(), (event) => {
+    if (event.spaces) layout = event
+    if (event.bytes) host.send({ op: 'ack', id: event.id })
+    if (event.error) failure = Error(event.error)
+  }, () => { failure = Error('host terminated') })
+  t.after(() => host.close())
+  const until = async (condition) => {
+    for (let n = 0; n < 500; n++) {
+      if (failure) throw failure
+      if (condition()) return
+      await delay(20)
+    }
+    throw Error('Timed out ' + condition)
+  }
+  await until(() => layout?.spaces.length === 1)
+  const { focus: pane, root } = layout.spaces[0]
+  const first = root.content.active
+  const original = layout.pids[first]
+  for (const op of ['new', 'split']) {
+    host.send({ op, pane, direction: 'vertical' })
+    await until(() => Object.keys(layout.pids).length === 2)
+    const victim = Object.keys(layout.pids).find((id) => id !== first)
+    process.kill(layout.pids[victim], 'SIGKILL')
+    await until(() => !layout.pids[victim])
+    assert.equal(layout.pids[first], original)
+    assert.equal(layout.spaces[0].root.content.active, first)
+    assert.equal(layout.spaces[0].root.content.surfaces.length, 1)
+  }
+  process.kill(original, 'SIGKILL')
+  await until(() => !layout.pids[first])
+  assert.equal(layout.spaces.length, 1)
+  assert.ok(layout.pids[layout.spaces[0].root.content.active])
+})

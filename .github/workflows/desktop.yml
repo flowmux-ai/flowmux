@@ -9,7 +9,7 @@ on:
         options: [regression, recovery, measurements, package, extended]
         default: regression
   push:
-    branches: [main, feat/shared-desktop-parity]
+    branches: [main]
     paths: &desktop
       - '.github/workflows/desktop.yml'
       - 'apps/desktop/**'
@@ -211,11 +211,26 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: ./.github/actions/linux-test-deps
+      # Run migration against the actual last GTK code, with its original test
+      # dependencies. Nothing from this checkout enters the desktop package.
+      - uses: actions/checkout@v7
+        with:
+          ref: d3d5a74e197023fbe3c56bccd733d420f8a6c23d
+          path: legacy
+          persist-credentials: false
+      - name: Prepare legacy comparison fixtures
+        run: |
+          cp legacy/scripts/{test-agent-host-gui.py,test-ssh-workspace-gui.py,install-thorvg.sh} scripts/
+          cp -r legacy/scripts/patches scripts/
+          cp -r legacy/packaging/debian packaging/
+          cp legacy/packaging/apparmor/flowmux-webkit packaging/apparmor/
+      - uses: ./legacy/.github/actions/linux-test-deps
       - name: Build matching GTK and Electron applications
         run: |
           sudo apt-get install -y ibus ibus-hangul ibus-gtk4 fonts-dejavu-core fonts-noto-cjk libgtk-3-0t64 libasound2t64
-          cargo build --locked -p flowmux -p flowmux-daemon -p flowmux-cli -p flowmux-desktop-host
+          cargo build --manifest-path legacy/Cargo.toml --locked -p flowmux
+          cargo build --locked -p flowmux-daemon -p flowmux-cli -p flowmux-desktop-host
+          cp legacy/target/debug/flowmux target/debug/
           mkdir -p apps/desktop/bin
           cp target/debug/{flowmux-desktop-host,flowmuxctl} apps/desktop/bin/
           rustup target add wasm32-wasip1
@@ -269,17 +284,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          # Keep the manifests for locked workspace resolution, but build without GTK UI sources.
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/crates/flowmux/src/
-            !/crates/flowmux-md-viewer/src/main.rs
-            !/crates/flowmux-md-viewer/src/macos*
       - name: Rebuild the shared office engine without the GTK app
         shell: bash
         run: |
-          test ! -e crates/flowmux/src
+          test ! -e crates/flowmux
           rustup target add wasm32-wasip1
           bash apps/desktop/office-engine/build.sh
       - uses: actions/setup-node@v7

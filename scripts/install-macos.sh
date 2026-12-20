@@ -191,7 +191,7 @@ macos="$bundle_work/Contents/MacOS"
 cli="$bundle_work/Contents/Resources/app/bin/cli"
 # The GTK app's disk image updater requires these executables before it
 # replaces Contents. Copies let earlier releases move to this app.
-for binary in flowmuxctl flowmux-daemon; do
+for binary in flowmux flowmuxctl flowmux-daemon; do
     install -m755 "$cli/$binary" "$macos/$binary"
 done
 install -m755 "$cli/flowmuxctl" "$macos/flowmux-md-viewer"

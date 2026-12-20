@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! One-shot handoff between cleanly stopped and newly started PTY hosts.
+//! One-shot fallback if a host kept in the background dies before reconnection.
 //! A live daemon reconnects to the original processes and never comes here.
 use super::*;
 use std::{fs, path::Path};
@@ -114,6 +114,11 @@ fn program(agent: &str) -> Result<&'static str> {
 impl Host {
     pub(crate) fn save_agents(&self) -> Result<()> {
         let Some(path) = path() else { return Ok(()) };
+        // Keep running can be chosen multiple times. Never reuse a stale binding.
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
         if self.bindings.is_empty() {
             return Ok(());
         }

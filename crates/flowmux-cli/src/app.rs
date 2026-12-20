@@ -15,6 +15,14 @@ pub fn requested(argv0: &Path, args: &[OsString]) -> bool {
 /// The app executable for a CLI at `<app>/resources/app/bin/cli/flowmux`,
 /// or `Flowmux.app` for `Flowmux.app/Contents/Resources/app/bin/cli/flowmux`.
 fn app(cli: &Path) -> Option<PathBuf> {
+    // Older DMGs expose their commands directly under Contents/MacOS.
+    if cli.parent()?.ends_with("Contents/MacOS") {
+        let bundle = cli.ancestors().nth(3)?;
+        return bundle
+            .join("Contents/MacOS/FlowmuxDesktop")
+            .is_file()
+            .then(|| bundle.to_owned());
+    }
     let root = cli.ancestors().nth(5)?;
     let tail: PathBuf = cli.strip_prefix(root).ok()?.parent()?.into();
     if !tail.eq(Path::new("Resources/app/bin/cli")) && !tail.eq(Path::new("resources/app/bin/cli"))
@@ -72,6 +80,10 @@ mod tests {
             .join("Flowmux.app/Contents/Resources/app/bin/cli/flowmux");
         std::fs::create_dir_all(mac.parent().unwrap()).unwrap();
         assert_eq!(app(&mac), Some(dir.path().join("Flowmux.app")));
+        let old = dir.path().join("Flowmux.app/Contents/MacOS/flowmux");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(old.with_file_name("FlowmuxDesktop"), "").unwrap();
+        assert_eq!(app(&old), Some(dir.path().join("Flowmux.app")));
         assert_eq!(app(&dir.path().join("target/debug/flowmux")), None);
     }
 

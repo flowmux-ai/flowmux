@@ -288,8 +288,14 @@ module.exports = async ({ js, wait, count, context, capture, click, connection }
   await js(menu + '.click()')
   await delay(550)
   await count('.tab', 2)
-  if (mode === 'save') fs.writeFileSync(file('source'), source)
-  else signal('exit')
+  if (mode === 'save') {
+    fs.writeFileSync(file('source'), source)
+    // Simulate losing the retained process after an explicit Keep running.
+    await send({ op: 'keepRunning' })
+    const checkpoint = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'terminal-agents.json')
+    for (let i = 0; i < 100 && !fs.existsSync(checkpoint); i++) await delay(50)
+    assert.ok(fs.existsSync(checkpoint))
+  } else signal('exit')
   console.log(
     provider,
     'active-turn guard, native fork, parent focus and stale context action passed',

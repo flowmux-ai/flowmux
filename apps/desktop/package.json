@@ -1,7 +1,7 @@
 {
   "name": "flowmux-desktop",
   "private": true,
-  "version": "0.16.3",
+  "version": "0.17.0",
   "license": "GPL-3.0-or-later",
   "main": "main.cjs",
   "scripts": {
