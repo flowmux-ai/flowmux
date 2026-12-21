@@ -530,6 +530,10 @@ dialog.bookmarks > button {
 .transcript {
   padding: 16px min(4%, 38px) 0 min(2%, 14px);
 }
+::highlight(chat-hit) {
+  color: #141414;
+  background-color: #ffc857;
+}
 .transcript .match {
   outline: 2px solid #da602a;
   outline-offset: -2px;

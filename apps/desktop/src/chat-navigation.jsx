@@ -231,6 +231,8 @@ export function Transcript({
   turns,
   messages,
   match,
+  query,
+  occurrence,
   renderRow,
   renderTime,
   partial,
@@ -395,7 +397,27 @@ export function Transcript({
     showLatest(true)
     select(anchor)
     position(row.offsetTop + Math.min(0, (row.offsetHeight - scroll.current.clientHeight) / 2))
-  }, [match, anchor])
+    const body = row.querySelector('.chat-message')
+    if (!body || !query) return
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    let remaining = occurrence
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement.closest('button:not(.chat-link)')) continue
+      const text = node.data.toLowerCase()
+      for (let at = text.indexOf(query); at >= 0; at = text.indexOf(query, at + query.length)) {
+        if (remaining-- > 0) continue
+        const range = new Range()
+        range.setStart(node, Math.min(at, node.length))
+        range.setEnd(node, Math.min(at + query.length, node.length))
+        const marks = CSS.highlights.get('chat-hit') || new Highlight()
+        marks.add(range)
+        CSS.highlights.set('chat-hit', marks)
+        const box = scroll.current.getBoundingClientRect()
+        position(scroll.current.scrollTop + range.getBoundingClientRect().top - box.top - box.height / 2)
+        return () => marks.delete(range)
+      }
+    }
+  }, [match, anchor, occurrence, query])
   // Moving the rail or scrolling should not rebuild every message and its tool details.
   const content = React.useMemo(() => {
     const draw = (a, b) => {

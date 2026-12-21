@@ -55,7 +55,7 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     '```diff\n' + patch + '```'
   const replies = {
     1: 'Only in the reply · 첫 답변',
-    2: 'Earlier reply',
+    2: 'Earlier reply repeated repeated repeated',
     77: '완료했습니다.',
     78: '문단의 길이에 맞춰 줄을 바꿉니다. '.repeat(8),
     79: '```sh\necho ' + 'x'.repeat(180) + '\n```',
@@ -204,6 +204,14 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await count('.chat-find input', 1)
   await input('Earlier reply')
   await wait("document.querySelector('.transcript .match')?.innerText.includes('Earlier reply')")
+  await input('repeated')
+  await wait("document.querySelector('.chat-find small').innerText === '1 / 3'")
+  const offset = "Array.from(CSS.highlights.get('chat-hit'))[0].startOffset"
+  const firstHit = await js(offset)
+  await click('Next match')
+  await wait(offset + ' === ' + (firstHit + 9))
+  await click('Next match')
+  await wait(offset + ' === ' + (firstHit + 18))
   await click('Close search')
   await click('Jump to latest')
   await count('.chat-turn', 24)

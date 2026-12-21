@@ -1128,18 +1128,21 @@ export function Chat({ tab, pane, ui }) {
     () => turnsOf(c.messages, c.status, c.approval),
     [c.messages, c.messages.length, c.messages[0], c.messages.at(-1), c.status, c.approval],
   )
+  const query = find?.toLowerCase()
+  let totalMatches = 0
   const matches = []
-  if (find)
+  if (query)
     c.messages.forEach((m, i) => {
-      const query = find.toLowerCase()
-      if (
-        m.body.toLowerCase().includes(query) ||
-        m.work?.some((row) => matchesWork(row, query)) ||
-        m.receipts?.some((entry) => matchesReceipt(entry, query))
-      )
-        matches.push(i)
+      const body = m.body.toLowerCase()
+      let count = 0
+      for (let at = body.indexOf(query); at >= 0; at = body.indexOf(query, at + query.length)) count++
+      if (!count && (m.work?.some(row => matchesWork(row, query)) ||
+          m.receipts?.some(entry => matchesReceipt(entry, query)))) count++
+      if (count) matches.push({ i, start: totalMatches })
+      totalMatches += count
     })
-  const position = matches.length ? ((match % matches.length) + matches.length) % matches.length : 0
+  const position = totalMatches ? ((match % totalMatches) + totalMatches) % totalMatches : 0
+  const hit = matches.findLast(row => row.start <= position)
   const redraw = () => viewEvent({ chat: id })
   const draft = (value, folds) => viewEvent({ chat: id, draft: value, folds })
   const peers = composer.peers(ui.recipients, id, ui.teamTasks.agents)
@@ -2000,7 +2003,9 @@ export function Chat({ tab, pane, ui }) {
         scroll={scroll}
         follow={follow}
         partial={partial}
-        match={matches[position]}
+        match={hit?.i}
+        query={query}
+        occurrence={hit ? position - hit.start : 0}
         onContextMenu={transcriptMenu}
         onKeyDown={transcriptKey}
         renderTime={(turn, latest) =>
@@ -2018,7 +2023,7 @@ export function Chat({ tab, pane, ui }) {
           ) : null
         }
         renderRow={(m, i) => (
-          <div key={i} data-row={i} className={find && matches[position] === i ? 'match' : ''}>
+          <div key={i} data-row={i} className={find && hit?.i === i ? 'match' : ''}>
             <Message
               message={m}
               final={
@@ -2047,7 +2052,7 @@ export function Chat({ tab, pane, ui }) {
               <ChatWork tab={id} toast={ui.toast}
                 rows={m.work}
                 live={busy && m.workTurn === c.workTurn}
-                query={find && matches[position] === i ? find.toLowerCase() : ''}
+                query={find && hit?.i === i ? find.toLowerCase() : ''}
               />
             )}
             {m.receiptOnly ? <small>{m.outcome} · {durationLabel(m.outcomeSeconds)}</small>
@@ -2075,7 +2080,7 @@ export function Chat({ tab, pane, ui }) {
               }}
             />
             <small>
-              {matches.length ? position + 1 : 0} / {matches.length}
+              {totalMatches ? position + 1 : 0} / {totalMatches}
             </small>
             <Tool name="up" label="Previous match" run={() => selectMatch(match - 1)} />
             <Tool name="down" label="Next match" run={() => selectMatch(match + 1)} />
