@@ -1058,14 +1058,23 @@ function Receipt({ entry }) {
     </section>
   )
 }
+// Keep answers, including masked fields, only for the lifetime of this request.
+const approvalDrafts = new WeakMap()
 function Approval({ id, request }) {
   const [pending, setPending] = useState(false)
   const [error, fail] = useState('')
   const questions = request.questions || []
-  const [answers, setAnswers] = useState(() => questions.map(() => ''))
-  const change = (i, value) => setAnswers((old) => old.map((v, n) => (n === i ? value : v)))
+  const [fields, setFields] = useState(() =>
+    approvalDrafts.get(request) || questions.map(() => ({ value: '', checked: [] })),
+  )
+  function change(i, value, checked = fields[i].checked) {
+    const next = fields.with(i, { value, checked })
+    approvalDrafts.set(request, next)
+    setFields(next)
+  }
   async function answer(label) {
     if (pending) return
+    const answers = fields.map((field) => field.value)
     if (label === 'Answer' && answers.some((value) => !value.trim())) {
       fail('Answer every question before sending.')
       return
@@ -1079,6 +1088,7 @@ function Approval({ id, request }) {
         label,
         answers: label === 'Answer' ? answers : undefined,
       })
+      approvalDrafts.delete(request)
     } catch (e) {
       fail(e.message)
       setPending(false)
@@ -1105,6 +1115,7 @@ function Approval({ id, request }) {
               <input
                 type={question.multiple ? 'checkbox' : 'radio'}
                 name={request.key + '-' + i}
+                checked={!!fields[i].checked[j]}
                 onChange={(e) => {
                   const boxes = e.currentTarget.closest('fieldset').querySelectorAll('label input')
                   change(
@@ -1113,6 +1124,7 @@ function Approval({ id, request }) {
                       .filter((_, idx) => boxes[idx].checked)
                       .map((o) => o.label)
                       .join(', '),
+                    Array.from(boxes, (box) => box.checked),
                   )
                 }}
               />
@@ -1126,7 +1138,7 @@ function Approval({ id, request }) {
             aria-label={question.title}
             type={question.secret ? 'password' : 'text'}
             placeholder="Your answer"
-            value={answers[i]}
+            value={fields[i].value}
             autoComplete="off"
             maxLength={16384}
             onChange={(e) => change(i, e.target.value)}

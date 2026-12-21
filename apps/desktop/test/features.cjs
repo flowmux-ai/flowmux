@@ -1051,6 +1051,15 @@ module.exports = async ({
     field.dispatchEvent(new Event('input',{bubbles:true}))
   }`)
   await wait("document.querySelector('.chat-approval input[type=text]').value==='PowerShell'")
+  if (!process.env.FLOWMUX_MIXED_BENCH) {
+    await command({ op: 'activate', id: terminal })
+    await count('.chat-approval', 0)
+    await command({ op: 'activate', id: chat })
+    await count('.chat-approval fieldset', 2)
+    assert.ok(await js("document.querySelector('.chat-approval input[type=radio]').checked"))
+    assert.equal(await js("document.querySelector('.chat-approval input[type=text]').value"), 'PowerShell')
+    assert.ok(await js("document.querySelector('.chat-approval input[type=password]').value==='local-only-test'"))
+  }
   await button('Answer')
   await count('.chat-approval', 0)
   await count('.reply', 1)
