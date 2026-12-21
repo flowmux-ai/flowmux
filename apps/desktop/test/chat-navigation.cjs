@@ -23,6 +23,14 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     '| 환경 | 명령어와 참고 문서 |\n| --- | --- |\n' +
     '| Bash | **pwd**<br>[GNU Bash 매뉴얼](https://www.gnu.org/software/bash/manual/) |\n' +
     '| PowerShell | **Get-Location**<br />https://learn.microsoft.com/powershell/ |'
+  const replies = {
+    1: 'Only in the reply · 첫 답변',
+    2: 'Earlier reply',
+    77: '완료했습니다.',
+    78: '문단의 길이에 맞춰 줄을 바꿉니다. '.repeat(8),
+    79: '```sh\necho ' + 'x'.repeat(180) + '\n```',
+    80: 'The command stopped before it finished.',
+  }
   for (let i = 1; i <= 80; i++) {
     rows.push({
       own: true,
@@ -31,14 +39,7 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     })
     if (i === 2) rows.push({ own: true, steered: true, body: '추가 지시' })
     rows.push({
-      body:
-        i === 1
-          ? 'Only in the reply · 첫 답변'
-          : i === 2
-            ? 'Earlier reply'
-            : i === 80
-              ? 'The command stopped before it finished.'
-              : 'Result ' + i + '\n\n```sh\npwd\n```',
+      body: replies[i] ?? 'Result ' + i + '\n\n```sh\npwd\n```',
       ...(i === 80 ? { outcome: 'Failed', error: true } : {}),
     })
   }
@@ -71,11 +72,24 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     assert.ok(await js(`Array.from(document.querySelectorAll('.transcript .reply')).every(el => {
       const row = el.parentElement.getBoundingClientRect()
       const bubble = el.getBoundingClientRect()
-      if (bubble.left !== row.left || Math.abs(bubble.width - row.width * .85) > 1) return false
+      const min = row.width * .6
+      const max = Math.min(row.width * .95, row.width - 32)
+      if (bubble.left !== row.left || bubble.width < min - 1 || bubble.width > max + 1) return false
+      const code = el.querySelector('pre > code')
+      if (code && code.getBoundingClientRect().right > el.querySelector('.code-copy').getBoundingClientRect().left)
+        return false
       if (!el.classList.contains('chat-message')) return true
       const copy = el.querySelector(':scope > .tool').getBoundingClientRect()
       return copy.left > bubble.right && copy.right <= row.right && copy.width >= 24
     })`), 'Agent replies should leave a separate copy button area on the right')
+    const [row, short, prose, code] = await js(`[
+      document.querySelector('.chat-turn').clientWidth,
+      ...[76, 77, 78].map(i => document.querySelector('[data-turn="' + i + '"] .reply').offsetWidth)
+    ]`)
+    assert.ok(Math.abs(short - row * 0.6) <= 1)
+    assert.ok(Math.abs(code - Math.min(row * 0.95, row - 32)) <= 1)
+    assert.ok(short <= prose && prose <= code)
+    console.log('Reply widths in pixels', { row, short, prose, code })
   }
   async function sample(name) {
     await delay(120)
@@ -95,6 +109,7 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   }
   await sample('initial')
   await checkReplies()
+  await capture('chat-widths')
   assert.ok(await js(rail + ".querySelectorAll('.in-view').length>0"))
   await js(first + '.focus()')
   await tap('End')

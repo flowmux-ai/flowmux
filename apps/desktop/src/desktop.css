@@ -468,7 +468,9 @@ dialog.bookmarks > button {
   margin-left: auto;
 }
 .reply {
-  max-width: min(85%, calc(100% - 32px));
+  width: fit-content;
+  min-width: 60%;
+  max-width: min(95%, calc(100% - 32px));
 }
 .reply,
 .compose {
@@ -780,6 +782,10 @@ dialog.bookmarks > button {
 .chat-md {
   white-space: normal;
 }
+/* Keep prose readable while wider tables and code can use the rest of the bubble. */
+.chat-md > :is(p, ul, ol, blockquote) {
+  max-width: 46em;
+}
 .chat-md > :first-child {
   margin-top: 0;
 }
@@ -811,6 +817,8 @@ dialog.bookmarks > button {
   overflow: auto;
 }
 .chat-md pre code {
+  display: block;
+  overflow-x: auto;
   background: none;
 }
 .chat-md table {
