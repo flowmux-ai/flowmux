@@ -263,23 +263,32 @@ async function project(cwd, q, spaces) {
       if (failure) throw Error(failure)
       return
     }
+    case 'followLink': {
+      const target = await checked(q.path)
+      const stat = await fs.stat(target)
+      if (!stat.isFile() && !stat.isDirectory()) throw Error('Unsupported link target')
+      return { path: target, folder: stat.isDirectory() }
+    }
     case 'files': {
       const folder = await checked(q.path)
       // GTK groups folders first, then compares lowercase UTF-8 names.
       // The system locale can otherwise change Shift-selection ranges.
       return (await fs.readdir(folder, { withFileTypes: true }))
-        .filter((e) => e.isDirectory() || e.isFile())
+        .filter((e) => e.isDirectory() || e.isFile() || e.isSymbolicLink())
         .map((e) => ({
           name: e.name,
           folder: e.isDirectory(),
+          ...(e.isSymbolicLink() ? { link: true } : {}),
           key: Buffer.from(e.name.toLowerCase()),
         }))
         .sort((a, b) => Number(b.folder) - Number(a.folder) || a.key.compare(b.key))
-        .map(({ name, folder: isDir }) => ({ name, folder: isDir, path: path.join(folder, name) }))
+        .map(({ key, ...row }) => ({ ...row, path: path.join(folder, row.name) }))
     }
     case 'create':
     case 'rename':
     case 'trash': {
+      if (q.op !== 'create' && (await fs.lstat(q.path)).isSymbolicLink())
+        throw Error('Cannot modify a linked path')
       const file = await checked(q.path)
       if (q.op !== 'create' && file === root) throw Error('Cannot modify the workspace root')
       if (q.op === 'trash') return require('electron').shell.trashItem(file)

@@ -238,6 +238,11 @@ function Directory({ path, ui, request, depth = 0 }) {
     })
   }
   function activate(file) {
+    if (file.link) return request('followLink', { path: file.path })
+      .then(target => {
+        if (target.folder) return request('reveal', { path: file.path })
+        activate(target)
+      }).catch(e => fail(e.message))
     if (file.folder) return expand(file, !opened.has(file.path))
     send({ op: 'surface', kind: 'editor', pane: ui.p.id, value: file.path })
   }
@@ -320,7 +325,7 @@ function Directory({ path, ui, request, depth = 0 }) {
           >
             <Icon name="down" />
             <Icon name={file.folder ? 'folder' : 'diff'} />
-            <span>{file.name}</span>
+            <span>{file.name}{file.link && ' ↗'}</span>
           </button>
           {opened.has(file.path) && file.folder && (
             <Directory path={file.path} ui={ui} request={request} depth={depth + 1} />

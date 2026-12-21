@@ -314,3 +314,18 @@ test('Undo restores just the selected file and rejects changed content and outsi
   }), /changed/)
   assert.equal(await fs.readFile(file, 'utf8'), 'mine')
 })
+
+test('Linked files stay visible without granting operations outside the workspace', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const cwd = await folder(t)
+  const link = path.join(cwd, 'link')
+  await fs.symlink('../outside', link)
+  assert.equal((await project(cwd, { op: 'files' }))[0].link, true)
+  await assert.rejects(project(cwd, { op: 'followLink', path: link }))
+  await fs.unlink(link)
+  await fs.writeFile(path.join(cwd, 'in'), 'text')
+  await fs.symlink('in', link)
+  assert.equal((await project(cwd, { op: 'followLink', path: link })).folder, false)
+  await assert.rejects(project(cwd, { op: 'rename', path: link, name: 'new' }), /linked/)
+})
