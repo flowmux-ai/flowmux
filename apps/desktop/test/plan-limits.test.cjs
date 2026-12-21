@@ -350,3 +350,19 @@ test(
     assert.equal(fs.readdirSync(dir).length, 2)
   },
 )
+
+test('Partial usage failures keep separate successful timestamps until recovery', () => {
+  const { lastSuccess } = require('../plan-limits.cjs')
+  const at = Date.now()
+  const ok = lastSuccess(null, { at, Claude: { windows: [1], today: 4 } })
+  const partial = lastSuccess(ok, { at: at + 1, Claude: { error: 'timeout', today: 7 } })
+  assert.equal(partial.retry, true)
+  assert.equal(partial.Claude.limitsAt, at)
+  assert.equal(partial.Claude.tokensAt, at + 1)
+  const next = lastSuccess(partial, { at: at + 2, Claude: { windows: [2], tokenError: 'timeout' } })
+  assert.equal(next.Claude.today, 7)
+  assert.equal(next.Claude.limitsAt, at + 2)
+  const signedOut = lastSuccess(next, { at: at + 3, Claude: { error: 'login required' } })
+  assert.equal(signedOut.Claude.windows, undefined)
+  assert.equal(signedOut.retry, undefined)
+})

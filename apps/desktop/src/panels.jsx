@@ -99,16 +99,19 @@ function useUsageClock() {
 export function PinnedLimits({ options, plans, setPlans }) {
   useUsageClock()
   useEffect(() => {
-    let live = true
-    const load = () =>
-      service({ op: 'planLimits', refresh: false })
-        .then((data) => live && setPlans(data))
-        .catch(() => {})
+    let live = true, timer, attempt = 0
+    const load = async () => {
+      const data = await service({ op: 'planLimits', retry: attempt > 0 }).catch(() => null)
+      if (!live) return
+      if (data) setPlans(data)
+      const delay = !data || data.retry ? [5000, 20000, 60000][attempt++] : 0
+      if (!delay) attempt = 0
+      timer = setTimeout(load, delay || 150000)
+    }
     load()
-    const timer = setInterval(load, 300000)
     return () => {
       live = false
-      clearInterval(timer)
+      clearTimeout(timer)
     }
   }, [])
   if (!plans) return null
@@ -205,7 +208,6 @@ export function UsagePopover({ options, plans, setPlans, close }) {
   const [busy, setBusy] = useState(false)
   useUsageClock()
   const live = useRef(true)
-  // As in GTK, a failed provider is read again only when the user asks.
   const load = (refresh) => {
     setBusy(true)
     service({ op: 'planLimits', refresh })
@@ -258,9 +260,8 @@ export function UsagePopover({ options, plans, setPlans, close }) {
             <div key={name} data-provider={name}>
               <div className="row">
                 <strong className="grow">{name}</strong>
-                {plans.at && (p.windows || p.today != null || p.lifetime != null || p.byModel) && (
-                  <small>Updated {hours(new Date(plans.at))}</small>
-                )}
+                {p.tokensAt && <small>Tokens {hours(new Date(p.tokensAt))}</small>}
+                {p.limitsAt && <small>Limits {hours(new Date(p.limitsAt))}</small>}
               </div>
               {p.today != null && <div>Tokens today {compact(p.today)}</div>}
               {p.lifetime != null && <div>Lifetime tokens {compact(p.lifetime)}</div>}

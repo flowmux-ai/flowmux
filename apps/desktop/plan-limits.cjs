@@ -778,7 +778,7 @@ async function planLimits(env, deps, core) {
     process.platform === 'win32'
       ? undefined
       : field(
-          (deps.geminiWindows || geminiWindows)(env, Date.now(), deps.refresh === true),
+          (deps.geminiWindows || geminiWindows)(env, Date.now(), deps.refresh === true || (deps.retry && geminiProbe?.failed)),
           'windows',
           'error',
         ),
@@ -793,7 +793,29 @@ async function planLimits(env, deps, core) {
     at: Date.now(),
   }
 }
+function lastSuccess(previous, plans) {
+  let retry = false
+  for (const [name, row] of Object.entries(plans)) {
+    if (!row || name === 'at') continue
+    const old = previous?.[name]
+    for (const [stamp, keys, error] of [
+      ['tokensAt', ['today', 'lifetime', 'byModel'], row.tokenError || row.error],
+      ['limitsAt', ['windows'], row.error],
+    ]) {
+      if (keys.some(k => row[k] != null)) row[stamp] = plans.at
+      else if (error && !/not found|login|sign in|account changed|unauthorized|forbidden/i.test(error)) {
+        if (!/429|rate limit|not support|newer|no account quota/i.test(error)) retry = true
+        if (!old?.[stamp] || (stamp === 'tokensAt' && today(old[stamp]) !== today(plans.at))) continue
+        row[stamp] = old[stamp]
+        for (const key of keys) if (old[key] != null) row[key] = old[key]
+      }
+    }
+  }
+  if (retry) plans.retry = true
+  return plans
+}
 module.exports = {
+  lastSuccess,
   planLimits,
   coreLimits,
   publishTeamUsage,

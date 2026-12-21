@@ -1358,19 +1358,19 @@ module.exports = async ({
   const usage = await js("document.querySelector('.plan-limits').innerText")
   assert.match(
     usage,
-    /Claude\s+Updated \d\d:\d\d\s+Tokens today 1\.6K\s+5 hours\s*12\.4%\s*3h \d\dm · Resets (today at|at \d\d\/\d\d) \d\d:\d\d/,
+    /Claude\s+Tokens \d\d:\d\d\s+Limits \d\d:\d\d\s+Tokens today 1\.6K\s+5 hours\s*12\.4%\s*3h \d\dm · Resets (today at|at \d\d\/\d\d) \d\d:\d\d/,
   )
   assert.match(
     usage,
-    /Codex\s+Updated \d\d:\d\d\s+Tokens today 1\.3K\s+Lifetime tokens 2\.5M\s+5 hours\s*40%\s*3h \d\dm/,
+    /Codex\s+Tokens \d\d:\d\d\s+Limits \d\d:\d\d\s+Tokens today 1\.3K\s+Lifetime tokens 2\.5M\s+5 hours\s*40%\s*3h \d\dm/,
   )
   assert.match(usage, /Weekly\s*7%/)
   assert.match(
     usage,
-    /Gemini CLI\s+Updated \d\d:\d\d\s+Tokens today 900\s+gemini-pro · 900 tokens today/,
+    /Gemini CLI\s+Tokens \d\d:\d\d\s+(?:Limits \d\d:\d\d\s+)?Tokens today 900\s+gemini-pro · 900 tokens today/,
   )
   if (process.platform !== 'win32') {
-    assert.match(usage, /Antigravity\s+Updated \d\d:\d\d\s+Weekly · Gemini Models\s*75%/)
+    assert.match(usage, /Antigravity\s+Limits \d\d:\d\d\s+Weekly · Gemini Models\s*75%/)
     assert.match(usage, /Model quota · Pro\s*30%/)
   }
   const pin = "document.querySelector('.plan-limits [data-provider=Codex] .tool')"

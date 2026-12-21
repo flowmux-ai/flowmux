@@ -462,12 +462,12 @@ app.whenReady().then(async () => {
   )
   // Share in-flight requests with the popover. Team only needs Codex and
   // Claude limits, even for a background workspace with the usage bar hidden.
-  let limits, teamTimer
-  function usage(refresh, coreOnly = false) {
+  let limits, teamTimer, lastPlans
+  function usage(refresh, coreOnly = false, retry = false) {
     const { planLimits, coreLimits } = require('./plan-limits.cjs')
     const fixture = test && process.env.FLOWMUX_TEST_PLAN_LIMITS
     if (test && !fixture) return null
-    if (!limits || refresh || Date.now() - limits.started > 60000) {
+    if (!limits || refresh || (retry && limits.failed) || Date.now() - limits.started > 60000) {
       const env = fixture
         ? {
             ...process.env,
@@ -481,6 +481,7 @@ app.whenReady().then(async () => {
         : process.env
       const deps = {
         refresh,
+        retry,
         ...(fixture && {
           secret: () => undefined,
           secretExists: async () => false,
@@ -493,7 +494,13 @@ app.whenReady().then(async () => {
       limits = { started: Date.now(), env, deps, core: coreLimits(env, deps) }
     }
     if (coreOnly) return limits.core
-    return (limits.value ??= planLimits(limits.env, limits.deps, limits.core))
+    const current = limits
+    return (current.value ??= planLimits(current.env, current.deps, current.core).then(data => {
+      if (current !== limits && limits.value) return limits.value
+      lastPlans = require('./plan-limits.cjs').lastSuccess(lastPlans, data)
+      current.failed = lastPlans.retry
+      return lastPlans
+    }))
   }
   function trackTeamUsage(spaces) {
     if (process.platform === 'win32') return
@@ -1186,7 +1193,7 @@ app.whenReady().then(async () => {
       save(file, all)
       return true
     }
-    if (q.op === 'planLimits') return usage(q.refresh === true)
+    if (q.op === 'planLimits') return usage(q.refresh === true, false, q.retry === true)
     if (q.op === 'projectHome') return shell.openExternal('https://github.com/flowmux-ai/flowmux')
     if (q.op === 'checkUpdates') return updates.check()
     if (q.op === 'release') return updates.act(q.action, q.target)
