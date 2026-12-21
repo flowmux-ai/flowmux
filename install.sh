@@ -362,4 +362,18 @@ fi
 echo "==> existing agent wrappers refreshed; provider settings and hooks unchanged"
 echo "    Run '$BIN_DIR/flowmuxctl fix' to enable or repair other integrations."
 
-echo "==> done. Fully restart the running flowmux app to pick up the new version."
+# A second launch hands control back to the owner of Electron's profile lock.
+profile=${FLOWMUX_DESKTOP_PROFILE:-${XDG_CONFIG_HOME:-$HOME/.config}/flowmux-desktop}
+lock=$(readlink "$profile/SingletonLock" 2>/dev/null || true)
+pid=${lock##*-}
+if [[ $pid =~ ^[0-9]+$ ]]; then
+    for previous in "$APP_ROOT"/.app.previous.*/app/flowmux-desktop; do
+        if [[ /proc/$pid/exe -ef "$previous" ]]; then
+            echo "==> Installed. The previous Flowmux build is still running (PID $pid)."
+            echo "    Launching again will reopen that build. Keep running only hides the windows."
+            echo "    Save your work and finish active tasks, then choose Quit or Stop agents and reopen Flowmux."
+            exit 0
+        fi
+    done
+fi
+echo "==> done. Fully restart any open Flowmux windows to use the installed build."

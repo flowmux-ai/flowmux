@@ -173,7 +173,24 @@ if "package" in sys.argv:
         old_md_desktop.parent.mkdir(parents=True, exist_ok=True)
         old_md_desktop.write_text("[Desktop Entry]\n")
 
-        result = self.run_installer("Linux", "--yes")
+        self.env.update(XDG_DATA_HOME=str(data_dir), XDG_CONFIG_HOME=str(home / ".config"))
+        self.env.pop("FLOWMUX_DESKTOP_PROFILE", None)
+        if sys.platform == "linux":
+            old_exe = existing_app / "flowmux-desktop"
+            shutil.copy2("/bin/sleep", old_exe)
+            profile = home / ".config/flowmux-desktop"
+            profile.mkdir(parents=True)
+            with subprocess.Popen([old_exe, "30"]) as running:
+                try:
+                    (profile / "SingletonLock").symlink_to(f"test-host-{running.pid}")
+                    result = self.run_installer("Linux", "--yes")
+                    self.assertIsNone(running.poll())
+                    self.assertIn(f"still running (PID {running.pid})", result.stdout)
+                    self.assertIn("Keep running only hides", result.stdout)
+                finally:
+                    running.terminate()
+        else:
+            result = self.run_installer("Linux", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         app_dir = data_dir / "flowmux/app"
         for bin_dir in (home / ".local/bin", cargo_bin):
@@ -198,6 +215,7 @@ if "package" in sys.argv:
             item.unlink()
         fresh = self.run_installer("Linux", "--yes")
         self.assertEqual(fresh.returncode, 0, fresh.stdout + fresh.stderr)
+        self.assertNotIn("still running", fresh.stdout)
         self.assertEqual(list(cargo_bin.iterdir()), [])
 
 
