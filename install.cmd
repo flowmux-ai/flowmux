@@ -9,11 +9,8 @@ set "FLOWMUX_WINDOWS_SIGN_THUMBPRINT="
 set "WINDOWS_PFX="
 set "WINDOWS_PFX_PASSWORD="
 for %%I in (ISCC.exe) do set "ISCC=%%~$PATH:I"
-if not defined ISCC set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
-if not exist "%ISCC%" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
-if not exist "%ISCC%" (
-    echo Install Inno Setup 6 or add its directory to PATH. 1>&2
-    goto failed
+for %%D in ("%ProgramFiles(x86)%" "%ProgramFiles%" "%LOCALAPPDATA%\Programs") do (
+    if not defined ISCC if exist "%%~D\Inno Setup 6\ISCC.exe" set "ISCC=%%~D\Inno Setup 6\ISCC.exe"
 )
 
 for /f %%P in ('tasklist /FI "IMAGENAME eq Flowmux.exe" /NH') do if /I "%%P"=="Flowmux.exe" goto running
@@ -42,14 +39,36 @@ if not exist "%FLOWMUX_PACKAGE_OUT%\Flowmux-win32-x64\Flowmux.exe" (
     echo Missing the Windows x64 desktop package. 1>&2
     goto cleanup
 )
+if not defined ISCC goto direct
 "%ISCC%" /Qp "/O%FLOWMUX_PACKAGE_OUT%" packaging\windows\flowmux.iss
 if errorlevel 1 goto cleanup
 
 echo Installing Flowmux for the current user...
 "%FLOWMUX_PACKAGE_OUT%\flowmux-desktop_%VERSION%_amd64.exe" /SILENT /NORESTART /NOCLOSEAPPLICATIONS
 if errorlevel 1 goto cleanup
-rmdir /s /q "%FLOWMUX_PACKAGE_OUT%"
+goto installed
+
+:direct
+if not defined LOCALAPPDATA goto cleanup
+set "FLOWMUX_INSTALL_DIR=%LOCALAPPDATA%\Programs\Flowmux"
+echo Installing directly to "%FLOWMUX_INSTALL_DIR%" without Inno Setup...
+xcopy "%FLOWMUX_PACKAGE_OUT%\Flowmux-win32-x64\*" "%FLOWMUX_INSTALL_DIR%" /E /I /H /Q /Y
+if errorlevel 1 goto cleanup
+if not exist "%FLOWMUX_INSTALL_DIR%\Flowmux.exe" goto cleanup
+powershell.exe -NoProfile -NonInteractive -Command ^
+    "$ErrorActionPreference = 'Stop';" ^
+    "$menu = [Environment]::GetFolderPath('Programs');" ^
+    "$link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $menu 'Flowmux.lnk'));" ^
+    "$link.TargetPath = Join-Path $env:FLOWMUX_INSTALL_DIR 'Flowmux.exe';" ^
+    "$link.WorkingDirectory = [Environment]::GetFolderPath('MyDocuments'); $link.Save()"
+if errorlevel 1 (
+    echo Start menu shortcut unavailable. Launch "%FLOWMUX_INSTALL_DIR%\Flowmux.exe" directly. 1>&2
+    goto done
+)
+:installed
 echo Installed Flowmux %VERSION%. Open Flowmux from the Start menu.
+:done
+rmdir /s /q "%FLOWMUX_PACKAGE_OUT%"
 popd
 exit /b 0
 

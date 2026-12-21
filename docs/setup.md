@@ -111,19 +111,23 @@ For Ubuntu or macOS run these commands from the repository root.
 ./install.sh
 ```
 
-On Windows x64, use x64 Node.js 24, the MSVC Rust toolchain, Visual Studio Build Tools
-with Desktop development with C++ and the Windows SDK, and [Inno Setup 6](https://jrsoftware.org/isdl.php).
-Install Inno Setup in its default location or put `ISCC.exe` on PATH.
+On Windows x64, use x64 Node.js 24, the MSVC Rust toolchain and Visual Studio Build Tools
+with Desktop development with C++ and the Windows SDK.
 Quit Flowmux and run the following in a separate Command Prompt at the repository root.
 
 ```bat
 install.cmd
 ```
 
-The script builds the release host, CLI and Electron app, then runs the unsigned
-per-user installer. No signing certificate or administrator rights are required.
-Windows may display an unknown publisher warning. Open Flowmux from the Start
-menu after installation. Run the same command again to update your local build.
+The script builds the release host, CLI and Electron app for your account.
+No signing certificate or administrator rights are required. Open Flowmux from
+the Start menu after installation. Run the same command again to update your local build.
+
+Inno Setup 6 is optional. If the script finds `ISCC.exe`, it runs the unsigned
+per-user installer. Otherwise it copies the app to `%LOCALAPPDATA%\Programs\Flowmux`
+and creates a Start menu shortcut. A direct install has no uninstaller. To remove
+it, quit Flowmux and remove the app folder and shortcut. If Flowmux is listed
+in Windows **Installed apps**, uninstall it there instead.
 
 For a portable build, use the [desktop build instructions](../apps/desktop/README.md#build-a-standalone-preview).
 Keep the application, host, CLI, ConPTY binaries and resources together.
