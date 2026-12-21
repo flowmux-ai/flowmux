@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GTK stores font sizes in points. Chromium applies page zoom to the
 // entire window, so compensate for it after rounding the VTE point size.
-const defaultPoints = 12
+const defaultPoints = 11
 function terminalPixels(size, percent) {
   const points = Math.min(96, Math.max(4, Number(size) || defaultPoints))
   const zoom = Math.min(200, Math.max(50, Number(percent) || 100)) / 100

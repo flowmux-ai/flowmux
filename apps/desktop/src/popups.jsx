@@ -248,6 +248,7 @@ export function Popup({ model, close, onCancel, children }) {
         model.kind === 'page-dialog' && model.body ? 'page-dialog-message' : undefined
       }
       className={model.kind}
+      style={model.fontSize ? { fontSize: model.fontSize } : undefined}
       data-surface-menu={menu ? model.surface : undefined}
       data-pointer-open={initialPointer || undefined}
       onCancel={(e) => {

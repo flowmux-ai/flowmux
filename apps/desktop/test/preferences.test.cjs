@@ -44,11 +44,12 @@ test('Font choices keep installed variants in GTK order and preserve a custom se
   assert.equal(terminalFont('0xProto', 'linux'), terminalFont('0xProto'))
 })
 test('Terminal uses GTK point sizes with the page zoom applied once', () => {
-  assert.equal(terminalPixels(), 16)
+  assert.equal(terminalPixels(), (11 * 96) / 72)
+  assert.equal(terminalPixels(12), 16)
   assert.equal(terminalPixels(10.5, 100), 14)
   assert.equal(terminalPixels(12, 150) * 1.5, 24)
   assert.ok(Math.abs(terminalPixels(12, 108) * 1.08 - (13 * 96) / 72) < 1e-6)
-  assert.deepEqual(zoomChoices(), zoomChoices(12))
+  assert.deepEqual(zoomChoices(), zoomChoices(11))
 })
 test('Zoom matches the GTK reference at 12 pt and keeps a saved zoom after a font change', () => {
   assert.deepEqual(

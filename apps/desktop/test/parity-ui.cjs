@@ -261,11 +261,11 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
     return lines && parseFloat(d.defaultView.getComputedStyle(lines).fontSize)
   })()`
   await wait(editorSize)
-  assert.equal(await js(editorSize), 16, 'Monaco and the CLI should both render 12 pt as 16 CSS px')
+  assert.equal(await js(editorSize), 16, 'Monaco defaults to 12 pt (16 CSS px)')
   await service({ op: 'options', options: { font_size: 15, zoom_percent: 120 } })
   await wait(editorSize + '===20')
   assert.ok(Math.abs(win.webContents.getZoomFactor() - 1.2) < 0.01)
-  console.log('Editor and terminal use the same point conversion with one page zoom')
+  console.log('Editor uses point conversion with one page zoom')
   console.log('SVG, .lottie and Lottie JSON previewed; other JSON opened in the editor')
 }
 // One deflated entry, as .lottie archives store their animation.

@@ -49,6 +49,13 @@ module.exports = async ({ win, js, click, count, wait, capture }) => {
     console.log('Font survived restart and reset to the theme default')
     return
   }
+  const zoom = (value) =>
+    js("window.flowmux.service({op:'options',options:{zoom_percent:" + value + "}})")
+  await zoom(75)
+  await wait("window.measured.some(font => Math.abs(parseFloat(font) - 14.22) < 0.01)")
+  assert.ok(Math.abs(win.webContents.getZoomFactor() - 0.75) < 0.01)
+  await zoom(100)
+  await wait("window.measured.some(font => Math.abs(parseFloat(font) - 14.67) < 0.01)")
   await open()
   const names = await js(
     'Array.from(document.querySelectorAll(".font-menu [role=option]"),el=>el.textContent)',

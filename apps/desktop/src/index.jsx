@@ -930,6 +930,7 @@ function App({
       kind,
       browser,
       surface,
+      fontSize: surface === 'chat-settings' ? document.defaultView.getComputedStyle(e.currentTarget).fontSize : undefined,
       fromPointer: atPointer && e.button === 2,
       previousFocus: kind === 'menu' ? document.activeElement : null,
       above: atPointer ? 0 : r.top - 3,

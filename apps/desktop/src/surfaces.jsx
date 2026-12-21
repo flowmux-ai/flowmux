@@ -1018,7 +1018,7 @@ export function Chat({ tab, pane, ui }) {
   }
   // Queued turns read the provider when they start.
   c.agent = kind.agent
-  const size = c.zoom || ui.options.chat_text_percent || 100
+  const size = c.zoom || 100
   const provider = chatAgents[kind.agent] || kind.agent
   const command = open && commandMenu(c.draft, c.commands, provider, kind.agent)
   const [caret, setCaret] = useState(null)
@@ -1789,7 +1789,7 @@ export function Chat({ tab, pane, ui }) {
       onClick={openLink}
       onKeyDown={openLink}
       style={{
-        '--chat-size': (terminalPixels(ui.options.font_size, ui.options.zoom_percent) * size) / 100 + 'px',
+        fontSize: (16 * (ui.options.chat_text_percent || 100) * size) / 10000 + 'px',
         lineHeight: (ui.options.chat_line_height_percent || 150) / 100,
         background: validColor(background) ? background : undefined,
       }}
@@ -3229,7 +3229,7 @@ function appearance(child, opt, id) {
       minimapEnabled: opt.editor_minimap_enabled !== false,
       fontFamily: opt.font_family || 'monospace',
       // Monaco accepts CSS pixels up to 96. Chromium applies page zoom once.
-      fontSize: Math.min(96, terminalPixels(opt.font_size, opt.zoom_percent)),
+      fontSize: Math.min(96, terminalPixels(opt.font_size ?? 12, opt.zoom_percent)),
     },
   })
 }

@@ -1087,6 +1087,9 @@ dialog.menu:is([data-surface-menu='tab'], [data-surface-menu='workspace']) {
 .menu-group:first-child {
   border: none;
 }
+dialog.menu[data-surface-menu='chat-settings'] button {
+  line-height: 1.35;
+}
 dialog.menu [role='menuitemradio'] {
   padding-block: 4px;
 }

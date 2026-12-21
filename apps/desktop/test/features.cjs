@@ -225,7 +225,7 @@ module.exports = async ({
   }
   await count('button[name=font_family]', 1)
   await option('font_size', 97)
-  assert.equal(await js("document.querySelector('input[name=font_size]').value"), '12')
+  assert.equal(await js("document.querySelector('input[name=font_size]').value"), '11')
   await option('font_size', 12)
   await wait('!!document.querySelector(\'select[name=zoom_percent] option[value="108"]\')')
   await pick('zoom_percent', 108)

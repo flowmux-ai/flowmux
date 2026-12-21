@@ -88,6 +88,18 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   await draft('/btw 별도 질문')
   await click('Send')
   await count('.queued', 1)
+  const sizes = `['.queued span', '.question', '.compose textarea', '.chat-settings'].map(
+    s => parseFloat(getComputedStyle(document.querySelector(s)).fontSize))`
+  const scale = (zoom_percent, chat_text_percent) =>
+    js('window.flowmux.service(' + JSON.stringify({ op: 'options', options: { zoom_percent, chat_text_percent } }) + ')')
+  await scale(75, 125)
+  await wait(sizes + '.every(n => n === 20)')
+  await js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'=',ctrlKey:true,bubbles:true}))")
+  await wait(sizes + '.every(n => n === 22)')
+  await js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'0',ctrlKey:true,bubbles:true}))")
+  await wait(sizes + '.every(n => n === 20)')
+  await scale(100, 100)
+  await wait(sizes + '.every(n => n === 16)')
   await count('[aria-label="Steer"]', 0)
   await count('.tab', 2)
   await draft('원본 초안')

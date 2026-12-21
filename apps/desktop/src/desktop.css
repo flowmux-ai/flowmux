@@ -505,10 +505,6 @@ dialog.bookmarks > button {
   color: var(--dim);
   border-color: var(--chat-rule);
 }
-.conversation .transcript,
-.conversation .compose textarea {
-  font-size: var(--chat-size);
-}
 .location span,
 .chat-activity,
 .queued span,
@@ -522,6 +518,8 @@ dialog.bookmarks > button {
 .queued,
 .chat-message small {
   color: var(--dim);
+}
+.chat-message small {
   font-size: 0.85em;
 }
 .transcript {
@@ -820,7 +818,7 @@ dialog.bookmarks > button {
 }
 .chat-pulls {
   margin-top: 10px;
-  font-size: 12px;
+  font-size: 0.9em;
 }
 .chat-pulls summary {
   cursor: pointer;
