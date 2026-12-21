@@ -64,7 +64,23 @@ function Fold({ title, failed, match, live, children }) {
     </details>
   )
 }
-export const ChatWork = React.memo(function ChatWork({ rows, query, live }) {
+function AgentDetail({ row, tab, toast }) {
+  const dialog = useRef()
+  return <div className="row">
+    <button onClick={() => dialog.current.showModal()}>Open agent</button>
+    {row.running && row.task && <button onClick={() => {
+      window.flowmux.service({ op: 'stopChatTask', id: tab, task: row.task }).catch(e => toast(e.message))
+    }}>Stop agent</button>}
+    <dialog ref={dialog} className="agent-detail">
+      <strong>{row.title}</strong>
+      <p>{[row.activity, row.background && 'Background', row.tokens && row.tokens + ' tokens',
+        row.duration != null && Math.round(row.duration / 1000) + 's'].filter(Boolean).join(' · ')}</p>
+      <pre>{row.detail}</pre>
+      <button onClick={() => dialog.current.close()}>Close</button>
+    </dialog>
+  </div>
+}
+export const ChatWork = React.memo(function ChatWork({ rows, query, live, tab, toast }) {
   const children = new Map(),
     failed = new Set(),
     matched = new Set(),
@@ -98,6 +114,7 @@ export const ChatWork = React.memo(function ChatWork({ rows, query, live }) {
       >
         {() => (
           <>
+            {row.kind === 'agent' && <AgentDetail row={row} tab={tab} toast={toast} />}
             {(row.detail || row.omitted) && (
               <WorkDetail text={row.omitted ? '…\n' : row.detail} diff={row.kind === 'file change'} />
             )}

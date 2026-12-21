@@ -68,6 +68,33 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
   const start = randomUUID()
   const pendingPulls = new Set()
   const visibleTools = new Set()
+  const tasks = new Map()
+  let waitingForChildren = false
+  function task(event) {
+    const id = event.tool_use_id
+    if (event.subtype === 'task_started' && id && event.task_id &&
+        ['local_agent', 'local_workflow', undefined].includes(event.task_type)) {
+      const entry = { id, task: event.task_id, background: !!event.is_backgrounded, started: Date.now() }
+      tasks.set(entry.task, entry)
+      emit({ work: { ...entry, kind: 'agent', running: true,
+        ...(visibleTools.has(id) ? {} : { title: 'Agent · ' + (event.description || 'Task'), detail: '' }) } })
+      return
+    }
+    const entry = tasks.get(event.task_id) || [...tasks.values()].find(item => item.id === id)
+    if (!entry) return
+    const status = event.status || event.patch?.status
+    const ended = event.subtype === 'task_notification' || ['stopped', 'killed', 'failed', 'completed'].includes(status)
+    if (event.is_backgrounded) entry.background = true
+    if (ended) {
+      tasks.delete(entry.task)
+      visibleTools.delete(entry.id)
+    }
+    emit({ work: { ...entry, running: !ended, failed: status === 'failed',
+      activity: event.description || event.summary, tokens: event.usage?.total_tokens,
+      ...(ended ? { output: String(event.summary || status || ''), duration: Date.now() - entry.started,
+        interrupted: ['stopped', 'killed'].includes(status) ? 'Stopped' : undefined } : {}) } })
+    if (waitingForChildren && !tasks.size) end()
+  }
   let ready = false,
     done = false
   const send = (data) => {
@@ -138,6 +165,7 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       return queue.add(id, prompt)
     }
     if (!ready) return
+    if (type === 'system' && event.subtype?.startsWith('task_')) return task(event)
     if (type === 'user' && event.isReplay === true && event.parent_tool_use_id == null) {
       if (require('./fork.cjs').uuid.test(event.uuid)) emit({ filesFrom: event.uuid })
       return
@@ -146,6 +174,11 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       for (const part of event.message.content) {
         const work = claudeWork(type, part, event.parent_tool_use_id)
         if (work?.running) visibleTools.add(work.id)
+        else if (work) {
+          const entry = [...tasks.values()].find(t => t.id === work.id)
+          if (entry?.background) continue
+          if (entry) tasks.delete(entry.task)
+        }
         if (work && (work.running || visibleTools.delete(work.id))) emit({ work })
         if (
           type === 'assistant' &&
@@ -190,6 +223,11 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       thread = msg.sessionId
       emit({ ...msg, steerReady: true })
     } else if (msg) emit(msg)
+    if (type === 'result' && !event.is_error && [...tasks.values()].some(t => t.background)) {
+      waitingForChildren = true
+      emit({ activity: 'Waiting for background agents…', steerReady: false })
+      return
+    }
     if (type === 'result')
       end(event.is_error ? event.result || event.errors?.join('\n') || 'Claude turn failed' : null)
   }
@@ -200,6 +238,10 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
   })
   return {
     receive,
+    stopTask(taskId) {
+      if (done || !tasks.has(taskId) || !child.stdin.writable) throw Error('Agent is no longer running.')
+      send({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'stop_task', task_id: taskId } })
+    },
     steer,
     answer: queue.answer,
     refreshPermissions: queue.refreshPermissions,

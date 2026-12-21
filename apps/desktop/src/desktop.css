@@ -1891,3 +1891,12 @@ dialog.welcome[open] {
     padding-block: 4px;
   }
 }
+.agent-detail {
+  width: min(46rem, 90vw);
+  max-height: 80vh;
+  overflow: auto;
+}
+.agent-detail pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

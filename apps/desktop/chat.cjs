@@ -586,6 +586,11 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       if (!session?.turn || session.turn.stopped) throw Error('No pending request')
       session.rpc.answer(key, label, answers)
     },
+    stopTask(id, task) {
+      const session = sessions.get(id)
+      if (!session?.turn || !session.rpc.stopTask) throw Error('No active child task.')
+      session.rpc.stopTask(task)
+    },
     stop(id) {
       const session = sessions.get(id)
       if (!session?.turn || session.turn.stopped || session.turn.finished) return

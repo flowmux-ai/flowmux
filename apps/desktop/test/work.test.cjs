@@ -143,3 +143,22 @@ test('Long tool history stays bounded without evicting prompts or answers', () =
   assert.ok(rows.reduce((n, r) => n + r.detail.length, 0) <= 256 * 1024)
   assert.match(rows.at(-1).detail, /^npm test\n한+[\s\S]*Exit code 0$/)
 })
+
+test('Claude child remains stoppable after its parent delivers the result', () => {
+  const sent = [], events = []
+  let ended = 0
+  const stdin = { writable: true, write: data => sent.push(JSON.parse(data)) }
+  const rpc = require('../claude.cjs').claude({ stdin }, { input: 'work' },
+    e => events.push(e), () => ended++, () => null)
+  rpc.receive({ type: 'control_response', response: { request_id: sent[0].request_id, subtype: 'success' } })
+  rpc.receive({ type: 'system', subtype: 'task_started', task_id: 'child', tool_use_id: 'agent',
+    task_type: 'local_agent', is_backgrounded: true })
+  rpc.receive({ type: 'result' })
+  assert.equal(ended, 0)
+  assert.throws(() => rpc.stopTask('other'))
+  rpc.stopTask('child')
+  assert.deepEqual(sent.at(-1).request, { subtype: 'stop_task', task_id: 'child' })
+  rpc.receive({ type: 'system', subtype: 'task_notification', task_id: 'child', status: 'stopped' })
+  assert.equal(ended, 1)
+  assert.equal(events.at(-1).work.interrupted, 'Stopped')
+})

@@ -1277,6 +1277,7 @@ app.whenReady().then(async () => {
         test ? require('./test/chat-fixture.cjs') : undefined,
         () => settings.options,
       )
+      if (q.op === 'stopChatTask') return chat.stopTask(q.id, q.task)
       if (q.op === 'undoChatFile') {
         const turn = edits.get(q.id)
         const diffs = turn?.files.get(q.path)

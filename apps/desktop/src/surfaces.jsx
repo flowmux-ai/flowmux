@@ -1917,7 +1917,7 @@ export function Chat({ tab, pane, ui }) {
               <Receipt key={j} entry={entry} />
             ))}
             {!!m.work?.length && (
-              <ChatWork
+              <ChatWork tab={id} toast={ui.toast}
                 rows={m.work}
                 live={busy && m.workTurn === c.workTurn}
                 query={find && matches[position] === i ? find.toLowerCase() : ''}
