@@ -311,6 +311,7 @@ function WindowsShell({ value, field }) {
 }
 function SystemSettings({ section, release }) {
   const [skills, setSkills] = useState([]),
+    [report, showReport] = useState([]),
     [team, setTeam] = useState({}),
     [notice, setNotice] = useState(''),
     [error, fail] = useState(''),
@@ -463,6 +464,15 @@ function SystemSettings({ section, release }) {
             Codex hooks shows which events are enabled and trusted for the launch folder. Only Codex
             can grant trust.
           </p>
+          <button type="button" disabled={busy} onClick={() => query('doctor', showReport)}>
+            Run diagnostics
+          </button>
+          {report.map(({ title, entries }) => <details key={title} open className="doctor-report">
+            <summary>{title}</summary>
+            {entries.map(({ name, status, detail }, i) => <p key={i} style={{ overflowWrap: 'anywhere' }}>
+              <strong>{name} · {status}</strong><br />{detail}
+            </p>)}
+          </details>)}
           {skills.map(({ name, rows, preview }) => (
             <div className="skill" key={name} data-skill={name}>
               <strong>{name === 'flowmux-browser' ? 'Flowmux CLI' : 'Flowmux Team'}</strong>

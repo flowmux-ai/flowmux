@@ -372,6 +372,9 @@ module.exports = async ({
   await skillButton('Remove')
   await wait(`document.querySelector('${target} button')?.innerText==='Install'`)
   assert.ok(!fs.existsSync(skillPath))
+  await button('Run diagnostics')
+  await wait("document.querySelector('.doctor-report p') != null")
+  if (!windows) await wait("Array.from(document.querySelectorAll('.doctor-report summary')).some(s => s.innerText === 'Browser')")
   await button('Check Team setup')
   await count('.team-check', 4)
   await wait(

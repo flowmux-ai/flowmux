@@ -1208,6 +1208,26 @@ app.whenReady().then(async () => {
       return report
     }
     if (q.op === 'setupHooks') return skills.setupHooks(q.agent)
+    if (q.op === 'doctor') {
+      if (process.platform === 'win32') {
+        const { rows } = await skills.integrations({ action: 'doctor' })
+        return [{ title: 'Windows integrations', entries: rows.map(r => ({
+          name: r.agent, status: r.ok ? 'OK' : 'Check', detail: r.error || r.status,
+        })) }]
+      }
+      const transport = require('./transport.cjs')
+      const cli = [transport.cliDirectory(), path.dirname(transport.binary())]
+        .map(dir => path.join(dir, 'flowmuxctl')).find(file => require('node:fs').existsSync(file))
+      if (!cli) throw Error('The bundled flowmuxctl is unavailable.')
+      const run = require('node:util').promisify(require('node:child_process').execFile)
+      const { stdout } = await run(cli, ['--json', '--socket', ctl.endpoint, 'doctor'],
+        { timeout: 15000, maxBuffer: 2 * 1024 * 1024 }).catch(e => {
+          // A successful inspection with problems returns exit status 1.
+          if (e.code === 1 && e.stdout) return e
+          throw Error('Could not run flowmuxctl doctor.')
+        })
+      return JSON.parse(stdout).sections
+    }
     if (q.op === 'verifyCodexHooks') {
       if (test) throw Error('Live trust checks are not available in automated UI tests')
       return require('./hook-setup.cjs').verify(process.env, root)
