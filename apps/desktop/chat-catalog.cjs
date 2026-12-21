@@ -203,6 +203,7 @@ function acpCatalog(result, provider) {
         : {}),
     })),
     efforts: efforts?.choices.map((e) => e.id) || [],
+    effort: efforts?.current,
     access,
   }
 }

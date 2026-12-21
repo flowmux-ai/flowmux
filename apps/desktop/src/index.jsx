@@ -1423,6 +1423,7 @@ function App({
       )
       .map((x) => ({
         ...x,
+        tokens: bar && options.usage_bar_enabled !== false && thread(x.t.id)?.tokens,
         agent: signals[x.t.id] || {
           name: x.t.kind.agent || x.t.title,
           status: 'idle',
@@ -1531,7 +1532,6 @@ function App({
         {options.usage_bar_enabled !== false && (
           <div className="usage-strip">
             <PinnedLimits options={options} plans={plans} setPlans={setPlans} />
-            {ui.agents.some((x) => thread(x.t.id)?.tokens) && <People ui={ui} usage />}
           </div>
         )}
       </main>

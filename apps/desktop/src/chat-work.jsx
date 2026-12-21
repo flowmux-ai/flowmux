@@ -2,6 +2,26 @@
 import React, { useLayoutEffect, useRef } from 'react'
 import { summary, matchesWork } from '../transcript-work.cjs'
 
+function diffClass(line) {
+  if (/^(?:diff --git|---|\+\+\+)[ \t]/.test(line)) return 'diff-header'
+  if (line.startsWith('@@')) return 'diff-hunk'
+  if (line.startsWith('+')) return 'add'
+  if (line.startsWith('-')) return 'del'
+}
+
+const WorkDetail = React.memo(function WorkDetail({ text, diff }) {
+  if (!diff) return <pre>{text}</pre>
+  return (
+    <pre className="chat-diff">
+      {text.split(/(?<=\n)/).map((line, i) => (
+        <span key={i} className={diffClass(line)}>
+          {line}
+        </span>
+      ))}
+    </pre>
+  )
+})
+
 function Fold({ title, failed, match, live, children }) {
   const ref = useRef()
   const [expanded, setExpanded] = React.useState(Boolean(failed || match || live))
@@ -55,10 +75,7 @@ export const ChatWork = React.memo(function ChatWork({ rows, query, live }) {
         {() => (
           <>
             {(row.detail || row.omitted) && (
-              <pre>
-                {row.omitted ? '…\n' : ''}
-                {row.detail}
-              </pre>
+              <WorkDetail text={row.omitted ? '…\n' : row.detail} diff={row.kind === 'file change'} />
             )}
             {nested.map(entry)}
           </>

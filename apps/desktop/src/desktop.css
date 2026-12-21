@@ -467,6 +467,9 @@ dialog.bookmarks > button {
   width: fit-content;
   margin-left: auto;
 }
+.reply {
+  max-width: min(85%, calc(100% - 32px));
+}
 .reply,
 .compose {
   border-radius: 12px;
@@ -592,6 +595,7 @@ dialog.bookmarks > button {
   font-weight: 600;
   padding: 0 0 6px;
 }
+.chat-confirm,
 .chat-approval label {
   display: flex;
   align-items: baseline;
@@ -599,6 +603,7 @@ dialog.bookmarks > button {
   margin-bottom: 4px;
   cursor: pointer;
 }
+.chat-confirm input[type='checkbox'],
 .chat-approval input[type='radio'],
 .chat-approval input[type='checkbox'] {
   width: 14px;
@@ -697,27 +702,51 @@ dialog.bookmarks > button {
   overflow-wrap: anywhere;
   overflow: auto;
   border-left: 2px solid var(--chat-rule);
-  color: var(--fg);
+  background: var(--chat-fill);
+  color: var(--ink);
   font-size: 0.95em;
+}
+.chat-work > .chat-diff {
+  padding-inline: 0;
+}
+.chat-diff > span {
+  /* Block boxes would insert extra line breaks when copying the patch. */
+  display: inline-block;
+  vertical-align: top;
+  width: 100%;
+  padding-inline: 10px;
+}
+.chat-diff .diff-header {
+  font-weight: 600;
+  color: var(--dim);
+}
+.chat-diff .diff-hunk {
+  background: light-dark(#ddedfc, #203750);
+  color: light-dark(#18528a, #a9d4ff);
+}
+.light .chat-diff .add {
+  background: #daf5e3;
+  color: #14602e;
+}
+.light .chat-diff .del {
+  background: #ffe5e5;
+  color: #992b32;
 }
 .chat-message > .tool {
   position: absolute;
-  right: 6px;
   top: 6px;
-  visibility: hidden;
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+}
+.chat-message.reply > .tool {
+  left: calc(100% + 6px);
+  color: var(--dim);
 }
 .chat-message.question
   > .tool:is([aria-label='Fork from here'], [aria-label='Rewind to this message']) {
   right: calc(100% + 32px);
-  width: 24px;
-  height: 24px;
-  padding: 4px;
-  visibility: visible;
   color: var(--dim);
-}
-.chat-message:hover > .tool,
-.chat-message:focus-within > .tool {
-  visibility: visible;
 }
 .chat-message small {
   display: block;
@@ -738,9 +767,6 @@ dialog.bookmarks > button {
 .chat-message.question > .tool[aria-label='Copy message'] {
   left: -30px;
   padding: 5px;
-  width: 24px;
-  height: 24px;
-  visibility: visible;
 }
 .chat-message.question:has([aria-label='Fork from here']) {
   max-width: calc(100% - 60px);
@@ -750,20 +776,6 @@ dialog.bookmarks > button {
 }
 .chat-message.question:has([aria-label='Rewind to this message']) {
   max-width: calc(100% - 86px);
-}
-.copy-response {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  background: transparent;
-  font-size: 0.85em;
-  font-weight: 600;
-  padding: 7px 10px;
-  margin-top: 4px;
-}
-.copy-response svg {
-  width: 16px;
-  height: 16px;
 }
 .chat-md {
   white-space: normal;
@@ -1112,8 +1124,7 @@ dialog.bookmarks > button {
   width: 64px;
   accent-color: var(--accent, #ec8657);
 }
-.flow-strip .people,
-.usage-strip .people {
+.flow-strip .people {
   flex-wrap: nowrap;
   white-space: nowrap;
 }

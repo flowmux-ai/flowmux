@@ -89,6 +89,7 @@ test('ACP agents report models, modes and levels in session/new, as GTK acp.rs r
     'opencode',
   )
   assert.deepEqual(parsed.efforts, ['low', 'high'])
+  assert.equal(parsed.effort, 'low')
   assert.deepEqual(
     parsed.models.map((m) => [m.id, m.label, m.default]),
     [

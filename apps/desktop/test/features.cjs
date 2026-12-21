@@ -999,7 +999,7 @@ module.exports = async ({
   await wait("document.querySelector('.chat-time')?.innerText.startsWith('Took ')")
   await count('.reply h2', 1)
   await count('.reply .code-copy', 1)
-  await count('.reply .copy-response', 1)
+  await count('.reply [aria-label="Copy response"]', 1)
   await js(
     "document.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true}))",
   )
@@ -1089,6 +1089,15 @@ module.exports = async ({
     /41k of 200k tokens\nThis chat · 41k in · 43 out/,
   )
   await capture('fork-prompt')
+  await count('.agents-bar, .usage-strip .people', 0)
+  await click('Agents bar')
+  await count('.agents-bar .agent-entry', 1)
+  await count('.usage-strip .people', 0)
+  await wait("document.querySelector('.agents-bar .agent-label small')?.innerText.endsWith(' tokens')")
+  await capture('agents-bar-on')
+  await click('Agents bar')
+  await count('.agents-bar, .usage-strip .people', 0)
+  await count('.agents .agent-entry', 1)
   // The summary names the agent's own model, level, speed and access, as GTK's does.
   await wait(
     "document.querySelector('.chat-settings').innerText.includes('GPT Test · high · Fast')",

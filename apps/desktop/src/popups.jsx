@@ -88,6 +88,7 @@ export function Popup({ model, close, onCancel, children }) {
   )
   const selected = rows[index]?.[1] ? index : rows.findIndex((row) => row[1])
   const menu = model.kind === 'menu'
+  const chatSettings = model.surface === 'chat-settings' && !sub
   const anchored = menu || ['notifications', 'bookmarks', 'downloads'].includes(model.kind)
   const palette = model.kind === 'palette'
   const back = () => {
@@ -173,8 +174,15 @@ export function Popup({ model, close, onCancel, children }) {
   }, [model])
   const focusItem = (i) => list.current?.querySelectorAll('[role^=menuitem]')[i]?.focus()
   useLayoutEffect(() => {
-    if (menu) focusItem(selected)
-  }, [sub])
+    if (!menu) return
+    if (chatSettings) {
+      const checked = list.current.querySelectorAll('[aria-checked=true]')
+      for (const row of checked)
+        row.scrollIntoView({ block: 'center', container: 'nearest' })
+      if (checked.length) return checked[0].focus({ preventScroll: true })
+    }
+    focusItem(selected)
+  }, [sub, model])
   useEffect(() => {
     if (palette) list.current?.children[selected]?.scrollIntoView({ block: 'nearest' })
   }, [selected])
@@ -231,6 +239,18 @@ export function Popup({ model, close, onCancel, children }) {
       {key && key !== 'separator' && <small>{key}</small>}
     </button>
   )
+  function chatItems() {
+    // Keep the flat indices for keyboard navigation across lists and actions.
+    const groups = Map.groupBy(rows.map(item), (_, i) => rows[i][4])
+    return Array.from(groups, ([group, buttons]) =>
+      group ? (
+        <div key={group} role="group" aria-label={group}>
+          <div className="menu-group" aria-hidden="true">{group}</div>
+          <div className="chat-choices">{buttons}</div>
+        </div>
+      ) : buttons,
+    )
+  }
   return (
     <dialog
       ref={ref}
@@ -307,16 +327,7 @@ export function Popup({ model, close, onCancel, children }) {
                   {sub.items.map((row, i) => item(row, i + 1))}
                 </div>
               </>
-            ) : (
-              rows.map((row, i) =>
-                row[4] && row[4] !== rows[i - 1]?.[4] ? (
-                  <React.Fragment key={i}>
-                    <div className="menu-group" role="presentation">{row[4]}</div>
-                    {item(row, i)}
-                  </React.Fragment>
-                ) : item(row, i),
-              )
-            )}
+            ) : chatSettings ? chatItems() : rows.map(item)}
             {!rows.length && <p>No matching commands</p>}
           </div>
         ) : (

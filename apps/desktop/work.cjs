@@ -178,8 +178,11 @@ function claudeWork(type, part, parent) {
       ]
   if (name === 'Edit' || name === 'MultiEdit') {
     const edits = Array.isArray(input?.edits) ? input.edits.slice(0, 100) : [input]
-    for (const edit of edits)
-      detail.push('- ' + str(edit?.old_string), '+ ' + str(edit?.new_string))
+    for (const edit of edits) {
+      for (const [prefix, text] of [['- ', str(edit?.old_string)], ['+ ', str(edit?.new_string)]]) {
+        if (text) detail.push(prefix + text.replace(/\r?\n$/, '').replaceAll('\n', '\n' + prefix))
+      }
+    }
   }
   if (name === 'Write') detail.push(str(input?.content))
   return {

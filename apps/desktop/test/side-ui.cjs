@@ -36,6 +36,28 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   const attach = (mode, count, expected) =>
     require('./chat-image.cjs')(js, wait, mode, count, expected)
   const parent = await open('codex')
+  // A long catalog still opens on the current model, with other choices in reach.
+  await click('Chat settings')
+  await count('dialog [role=menuitemradio][aria-checked=true]', 4)
+  assert.deepEqual(
+    await js(`Array.from(document.querySelectorAll('dialog [aria-checked=true]'), b => {
+      const r = b.getBoundingClientRect()
+      const group = b.parentElement.getBoundingClientRect()
+      return [b.textContent, group.height <= 240 && r.top >= group.top && r.bottom <= group.bottom &&
+        r.bottom <= document.querySelector('dialog').getBoundingClientRect().bottom]
+    })`),
+    [['GPT Test', true], ['low', true], ['Fast', true], ['Workspace', true]],
+  )
+  await capture('chat-models')
+  await click('Model · GPT Mini')
+  await count('dialog', 0)
+  await wait("document.querySelector('.chat-settings').innerText.includes('GPT Mini · Workspace')")
+  await click('Chat settings')
+  await count('dialog [aria-label="Model · GPT Mini"][aria-checked=true]', 1)
+  await count('dialog .menu-group', 2)
+  await click('Model · GPT Test')
+  await count('dialog', 0)
+  await wait("document.querySelector('.chat-settings').innerText.includes('GPT Test · low · Fast')")
   async function paste(text) {
     await js(
       '{' +

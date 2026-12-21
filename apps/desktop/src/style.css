@@ -819,11 +819,6 @@ dialog.agent:has(.chat-setup) {
   color: var(--dim);
   font-size: 13px;
 }
-.chat-confirm {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 .chat-setup .actions {
   margin: 10px -16px 0;
 }
@@ -1080,20 +1075,37 @@ dialog.menu:is([data-surface-menu='tab'], [data-surface-menu='workspace']) {
     display: none;
   }
 }
+dialog.menu[data-surface-menu='chat-settings'] {
+  min-width: min(18em, 94vw);
+  padding: 8px;
+  border-radius: 12px;
+}
 .menu-group {
-  border-top: 1px solid var(--line);
   color: var(--dim);
   font-weight: 600;
-  padding: 6px 10px 3px;
+  font-size: 0.88em;
+  padding: 2px 6px 4px;
 }
-.menu-group:first-child {
-  border: none;
+.chat-choices {
+  max-height: 240px;
+  overflow-y: auto;
+  margin-bottom: 6px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
 dialog.menu[data-surface-menu='chat-settings'] button {
   line-height: 1.35;
 }
-dialog.menu [role='menuitemradio'] {
+dialog.menu[data-surface-menu='chat-settings'] .chat-choices button {
+  padding-inline: 12px;
   padding-block: 4px;
+}
+dialog.menu[data-surface-menu='chat-settings'] .chat-choices button[aria-checked='true'] {
+  background: color-mix(in srgb, var(--accent, #ec8657) 22%, transparent);
+  font-weight: 650;
+}
+dialog.menu .chat-choices button:focus-visible {
+  outline: 2px solid var(--accent, #ec8657);
 }
 .menu [aria-checked='true']::after {
   content: '✓';
@@ -1362,6 +1374,9 @@ dialog.notifications::backdrop {
 .agents-bar .agent-entry {
   width: 210px;
   flex: none;
+}
+.agents-bar .agent-entry:has(.agent-label small) {
+  width: 270px;
 }
 .agent-entry {
   position: relative;

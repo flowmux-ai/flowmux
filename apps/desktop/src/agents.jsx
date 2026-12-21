@@ -249,7 +249,7 @@ export function Agents({ ui, bar = false }) {
         ))}
         {[...ui.agents]
           .sort((a, b) => compare(a, b, order))
-          .map(({ t, w, agent }) => (
+          .map(({ t, w, agent, tokens }) => (
             <button
               key={t.id}
               draggable={!w.background}
@@ -273,6 +273,7 @@ export function Agents({ ui, bar = false }) {
                 <span className="agent-label">
                   <Emblem name={agent.name} />
                   <strong>{agent.name}</strong>
+                  {tokens > 0 && <small>{tokens.toLocaleString()} tokens</small>}
                   <time>{elapsed(agent.since, now)}</time>
                 </span>
                 <span className="agent-desc">

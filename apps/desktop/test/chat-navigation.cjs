@@ -17,6 +17,9 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
       ',files:[],bytes,preview:bytes})})()',
   )
   const rows = []
+  const longReply =
+    '현재 작업 디렉터리는 프로젝트 루트입니다. 새 탭에서도 같은 위치에서 작업을 이어갈 수 있습니다. ' +
+    '터미널에서 아래 명령을 실행하면 현재 경로를 확인할 수 있습니다.'
   for (let i = 1; i <= 80; i++) {
     rows.push({
       own: true,
@@ -61,6 +64,16 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await count('.chat-earlier', 1)
   await count('.chat-rail-gap', 29)
   const metrics = []
+  const checkReplies = async () => {
+    assert.ok(await js(`Array.from(document.querySelectorAll('.transcript .reply')).every(el => {
+      const row = el.parentElement.getBoundingClientRect()
+      const bubble = el.getBoundingClientRect()
+      if (bubble.left !== row.left || Math.abs(bubble.width - row.width * .85) > 1) return false
+      if (!el.classList.contains('chat-message')) return true
+      const copy = el.querySelector(':scope > .tool').getBoundingClientRect()
+      return copy.left > bubble.right && copy.right <= row.right && copy.width >= 24
+    })`), 'Agent replies should leave a separate copy button area on the right')
+  }
   async function sample(name) {
     await delay(120)
     const counts = await js(
@@ -78,6 +91,7 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     metrics.push({ name, ...counts })
   }
   await sample('initial')
+  await checkReplies()
   assert.ok(await js(rail + ".querySelectorAll('.in-view').length>0"))
   await js(first + '.focus()')
   await tap('End')
@@ -151,7 +165,9 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await js(history + '.scrollTop-=120')
   await count('.chat-latest', 1)
   const old = (await state())[0]
-  post({ chat: id, automatic: 'Next task', status: 'working' })
+  post({ chat: id, automatic: '현재 작업 위치를 어떻게 확인해?', status: 'working', delta: longReply })
+  await count('.chat-turn > .reply', 1)
+  await checkReplies()
   await wait("document.querySelector('.chat-latest')?.innerText.includes('New messages')")
   assert.ok(Math.abs((await state())[0] - old) < 2)
   post({ chat: id, approval: { key: 'fixture', title: 'Allow command', labels: ['Deny'] } })
@@ -159,9 +175,10 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await capture('rail-unread')
   await click('Jump to latest')
   await count('.chat-rail .waiting.current', 1)
-  post({ chat: id, approval: null, status: 'done', text: 'Finished' })
+  post({ chat: id, approval: null, status: 'done', text: longReply + '\n\n```sh\npwd\n```' })
   await count('.chat-rail .waiting', 0)
   await count('.chat-turn', 24)
+  await capture('chat-replies')
   const pane = "document.querySelector('.conversation').clientWidth"
   const frame = win.getContentSize()[0] - (await js(pane))
   win.setContentSize(frame + 512, 720)
@@ -173,6 +190,8 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await wait(pane + '===511')
   await wait("document.querySelector('.chat-rail-track').offsetWidth===0")
   await sample('narrow')
+  await checkReplies()
+  await capture('chat-replies-narrow')
   console.log('RAIL_METRICS ' + JSON.stringify(metrics))
   await click('Conversation outline')
   await count('.chat-outline-list button', 81)

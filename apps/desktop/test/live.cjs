@@ -429,7 +429,7 @@ module.exports = async (win, paths, post, state, connection) => {
       await js("document.querySelector('.chat-interrupted').innerText"),
       'Interrupted · 0s',
     )
-    await count('.copy-response', reopen ? 2 : 1)
+    await count('[aria-label="Copy response"]', reopen ? 2 : 1)
     const { clipboard } = require('electron')
     const write = clipboard.writeText
     let value
@@ -437,7 +437,7 @@ module.exports = async (win, paths, post, state, connection) => {
       clipboard.writeText = (text) => {
         value = text
       }
-      await js("document.querySelector('.copy-response').click()")
+      await click('Copy response')
       for (let i = 0; i < 40 && value === undefined; i++) await delay(25)
       assert.equal(value, 'GTK response')
     } finally {

@@ -105,7 +105,7 @@ function chatOptions(c) {
     models,
     model,
     efforts,
-    effort: known(efforts, c.effort) ?? known(efforts, model?.effort),
+    effort: known(efforts, c.effort) ?? known(efforts, model?.effort ?? catalog.effort),
     speeds,
     speed: known(speeds, c.speed) ?? known(speeds, model?.speed),
     accesses,
@@ -798,14 +798,12 @@ const Message = React.memo(function Message({ message: m, fork, rewind, tab, fin
     <div className={'chat-message ' + (m.own ? 'question' : m.error ? 'reply warning' : 'reply')}>
       {rewind && <Tool name="reset" label="Rewind to this message" run={rewind} />}
       {fork && <Tool name="branch" label="Fork from here" run={() => fork(m.checkpoint)} />}
-      {!final && <Tool name="copy" label="Copy message" run={() => window.flowmux.copy(m.body)} />}
+      <Tool
+        name="copy"
+        label={final ? 'Copy response' : 'Copy message'}
+        run={() => window.flowmux.copy(m.body)}
+      />
       {m.own || m.error || m.body.length > 200000 ? m.body : <ReplyBody body={m.body} />}
-      {final && (
-        <button className="copy-response" onClick={() => window.flowmux.copy(m.body)}>
-          <Icon name="copy" />
-          Copy response
-        </button>
-      )}
       {Array.isArray(m.pulls) && m.pulls.length > 0 && (
         <details className="chat-pulls" open>
           <summary>Pull requests · {m.pulls.length}</summary>
@@ -1606,9 +1604,10 @@ export function Chat({ tab, pane, ui }) {
     return [
       ...(c.catalog === null ? [['Loading agent settings…', null]] : []),
       ...list('Model', models, model?.id, (m) => {
-        const next = chatOptions({ ...c, model: m.default ? '' : m.id })
+        const next = chatOptions({ ...c, model: m.id })
         return {
-          model: m.default && !m.managesEffort ? '' : m.id,
+          // Persistent sessions keep the previous model if the next turn omits its ID.
+          model: m.default && kind.agent === 'claude' ? '' : m.id,
           orchestrator: roleSettings(c.catalog, m.id, c.orchestrator),
           effort: next.efforts.some((x) => x.id === c.effort) ? c.effort : '',
           speed: next.speeds.some((x) => x.id === c.speed) ? c.speed : '',

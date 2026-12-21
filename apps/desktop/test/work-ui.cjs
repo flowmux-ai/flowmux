@@ -87,6 +87,28 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   )
   await wait(transcript + ".innerText.includes('Getting started')")
   await capture('chat-work')
+  await count('.chat-work .chat-diff', 1)
+  const colors = () => js(`['.diff-header', '.diff-hunk', '.del', '.add'].map(selector =>
+    getComputedStyle(document.querySelector('.chat-diff ' + selector)).backgroundColor)`)
+  const dark = await colors()
+  assert.equal(new Set(dark).size, 4)
+  await js("window.flowmux.service({op:'options',options:{theme:'light'}})")
+  await wait("document.documentElement.classList.contains('light')")
+  await capture('chat-work-light')
+  const light = await colors()
+  assert.equal(new Set(light).size, 4)
+  assert.notDeepEqual(light, dark)
+  await js("window.flowmux.service({op:'options',options:{theme:null}})")
+  assert.equal(
+    await js(`(() => {
+      const selection = window.getSelection()
+      selection.selectAllChildren(document.querySelector('.chat-diff'))
+      const text = selection.toString()
+      selection.removeAllRanges()
+      return text
+    })()`),
+    'README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n # Flowmux\n- Setup\n+ Getting started',
+  )
   await js(work + ".querySelector('summary').click()")
   await wait('!' + work + '.open')
   await count('.chat-work pre', 0)

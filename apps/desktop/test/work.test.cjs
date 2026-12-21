@@ -47,6 +47,21 @@ test('Codex groups reads, commands, edits, agents and calls in GTK order', () =>
   assert.doesNotMatch(JSON.stringify(reasoning), /hidden/)
   assert.ok(codexWork({ ...command, status: 'declined' }, false).failed)
 })
+test('Claude marks every line of a multiline edit for the chat diff', () => {
+  const row = claudeWork('assistant', {
+    type: 'tool_use',
+    id: 'edit',
+    name: 'MultiEdit',
+    input: {
+      file_path: 'a.js',
+      edits: [
+        { old_string: 'one\n  two\n', new_string: '하나\n  둘' },
+        { old_string: '', new_string: 'three' },
+      ],
+    },
+  })
+  assert.equal(row.detail, 'a.js\n- one\n-   two\n+ 하나\n+   둘\n+ three')
+})
 test('Command streams coalesce, prefer final output and cancel queued updates', async () => {
   const sent = []
   const items = new Map([['run', { ...command }]])

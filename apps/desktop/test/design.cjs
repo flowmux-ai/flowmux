@@ -260,7 +260,18 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await count('dialog #chat-effort', 0)
   await choose('#chat-access', 'full-access')
   await wait("document.querySelector('dialog button.ok').disabled===true")
-  await js("document.querySelector('dialog input[type=checkbox]').click()")
+  await capture('chat-full-access')
+  assert.ok(await js(`(() => {
+    const label = document.querySelector('.chat-confirm')
+    const box = label.control.getBoundingClientRect()
+    const text = document.createRange()
+    text.selectNodeContents(label.lastChild)
+    const line = text.getClientRects()[0]
+    return box.left === document.querySelector('#chat-access').getBoundingClientRect().left &&
+      line.left > box.right && line.left - box.right <= 12 &&
+      Math.abs(box.top + box.height / 2 - line.top - line.height / 2) <= 2
+  })()`), 'Full Access checkbox should sit beside the first line of its label')
+  await js("document.querySelector('.chat-confirm').click()")
   await wait("document.querySelector('dialog button.ok').disabled===false")
   await js("document.querySelector('dialog button.ok').click()")
   await count('dialog', 0)

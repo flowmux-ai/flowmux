@@ -30,6 +30,10 @@ if (require.main === module) {
             ? { data: [{ model: 'gpt-hidden', hidden: true }], nextCursor: null }
             : {
                 data: [
+                  ...Array.from({ length: process.env.FLOWMUX_TEST_SIDE ? 16 : 0 }, (_, i) => ({
+                    model: 'fixture-' + i,
+                    displayName: 'Model ' + (i + 1),
+                  })),
                   {
                     model: 'gpt-test',
                     displayName: 'GPT Test',
@@ -210,7 +214,12 @@ if (require.main === module) {
           item: {
             id: 'docs',
             type: 'fileChange',
-            changes: [{ path: 'README.md', diff: '+ Getting started' }],
+            changes: [
+              {
+                path: 'README.md',
+                diff: '--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n # Flowmux\n- Setup\n+ Getting started',
+              },
+            ],
           },
         })
         event('item/completed', {
@@ -343,6 +352,7 @@ if (require.main === module) {
         attached = true
         send({ id, result: { thread: { id: threadId } } })
       } else if (method === 'turn/start' && params.input[0].text === 'Parent prompt') {
+        if (process.env.FLOWMUX_TEST_SIDE) require('node:assert/strict').equal(params.model, 'gpt-test')
         send({ id, result: { turn: { id: turnId } } })
         event('item/commandExecution/requestApproval', { command: 'Get-Date' }, 88)
       } else if (id === 88 && result?.decision === 'decline') {

@@ -3,7 +3,6 @@ import React, { useEffect, useRef, useState } from 'react'
 import { roleSettings } from './orchestrator'
 import { Tool } from './icons'
 import { AgentLabel, statusText } from './agents'
-import { thread } from './surfaces'
 import { Files } from './files'
 import { SessionPanel } from './session-panel'
 const { service } = window.flowmux
@@ -297,43 +296,35 @@ function useAccountDetails() {
     })
     .join('\n')
 }
-export function People({ ui, usage = false }) {
+export function People({ ui }) {
   return (
     <div className="people">
-      {!usage &&
-        ui.hosted.map((row) => (
-          <button
-            key={row.instance}
-            disabled={!row.ready}
-            title={[row.label, row.cwd, row.instance].join('\n')}
-            aria-current={row.local === ui.p?.content.active}
-            onClick={() => ui.openHosted(row)}
-          >
-            <AgentLabel agent={{ name: row.provider, status: 'working' }} />
-            <small>
-              {row.shell && row.label === row.provider
-                ? row.cwd.split('/').filter(Boolean).at(-1) || '/'
-                : row.label}{' '}
-              · {row.status}
-            </small>
-          </button>
-        ))}
-      {ui.agents
-        .filter((x) => !usage || thread(x.t.id)?.tokens)
-        .map(({ agent, w, t }) => (
-          <button key={t.id} onClick={() => ui.focusAgent(t.id)} title={t.title}>
-            <AgentLabel agent={agent} />
-            <small>
-              {w.name} ·{' '}
-              {usage
-                ? (thread(t.id)?.tokens || 0).toLocaleString() + ' tokens'
-                : statusText[agent.retry || agent.status]}
-            </small>
-          </button>
-        ))}
-      {(usage || !ui.hosted.length) && !ui.agents.some((x) => !usage || thread(x.t.id)?.tokens) && (
-        <p>{usage ? 'No usage data' : 'No active sessions'}</p>
-      )}
+      {ui.hosted.map((row) => (
+        <button
+          key={row.instance}
+          disabled={!row.ready}
+          title={[row.label, row.cwd, row.instance].join('\n')}
+          aria-current={row.local === ui.p?.content.active}
+          onClick={() => ui.openHosted(row)}
+        >
+          <AgentLabel agent={{ name: row.provider, status: 'working' }} />
+          <small>
+            {row.shell && row.label === row.provider
+              ? row.cwd.split('/').filter(Boolean).at(-1) || '/'
+              : row.label}{' '}
+            · {row.status}
+          </small>
+        </button>
+      ))}
+      {ui.agents.map(({ agent, w, t }) => (
+        <button key={t.id} onClick={() => ui.focusAgent(t.id)} title={t.title}>
+          <AgentLabel agent={agent} />
+          <small>
+            {w.name} · {statusText[agent.retry || agent.status]}
+          </small>
+        </button>
+      ))}
+      {!ui.hosted.length && !ui.agents.length && <p>No active sessions</p>}
     </div>
   )
 }
