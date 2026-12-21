@@ -837,7 +837,21 @@ const ReplyBody = React.memo(function ReplyBody({ body }) {
   return <div ref={ref} className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />
 })
 function answerBody(body) {
-  return !body || body.length > 200000 ? body : <ReplyBody body={body} />
+  // Bound each parser pass, preserving whole paragraphs when possible.
+  if (!body) return body
+  if (body.length <= 1024 * 1024) return <ReplyBody body={body} />
+  const parts = []
+  for (let i = 0; i < body.length;) {
+    let end = Math.min(body.length, i + 1024 * 1024)
+    if (end < body.length) {
+      const paragraph = body.lastIndexOf('\n\n', end - 2)
+      if (paragraph > i + 512 * 1024) end = paragraph + 2
+      if (/[\uD800-\uDBFF]/.test(body[end - 1])) end--
+    }
+    parts.push(<ReplyBody key={i} body={body.slice(i, end)} />)
+    i = end
+  }
+  return parts
 }
 const Message = React.memo(function Message({ message: m, fork, rewind, tab, final }) {
   return (
@@ -849,7 +863,7 @@ const Message = React.memo(function Message({ message: m, fork, rewind, tab, fin
         label={final ? 'Copy response' : 'Copy message'}
         run={() => window.flowmux.copy(m.body)}
       />
-      {m.own || m.error ? m.body : answerBody(m.body)}
+      {m.error || (m.own && m.body.startsWith('/')) ? m.body : answerBody(m.body)}
       {Array.isArray(m.pulls) && m.pulls.length > 0 && (
         <details className="chat-pulls" open>
           <summary>Pull requests · {m.pulls.length}</summary>

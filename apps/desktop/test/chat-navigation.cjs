@@ -16,6 +16,13 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
       JSON.stringify(id) +
       ',files:[],bytes,preview:bytes})})()',
   )
+  if (process.env.FLOWMUX_TEST_RICH) {
+    post({ chat: id, status: 'working', automatic: '**Question** [site](https://example.org)' })
+    post({ chat: id, status: 'done', elapsed: 1, text: '**Response** [site](https://example.org)\n\n' + 'text '.repeat(40000) })
+    await count('.question strong, .reply strong', 2)
+    await count('.chat-message .chat-link', 2)
+    return
+  }
   const rows = []
   const patch = '@@ -1 +1 @@\n- old\n+ <img src=x onerror=alert(1)>\n'
   const longReply =
