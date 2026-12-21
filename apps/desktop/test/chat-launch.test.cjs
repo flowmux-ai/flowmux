@@ -23,6 +23,9 @@ test('A chat does not inherit the launching terminal or agent context', () => {
 })
 
 test('A chat receives its own desktop CLI context without inheriting the parent terminal', () => {
+  const cliDir = path.delimiter === ';' ? 'C:\\Flowmux\\cli' : '/opt/flowmux/cli'
+  const cli = path.join(cliDir, path.delimiter === ';' ? 'flowmux.exe' : 'flowmux')
+  const expectedPath = [cliDir, '/bin'].join(path.delimiter)
   const env = chatEnv(
     'agy',
     {
@@ -41,12 +44,12 @@ test('A chat receives its own desktop CLI context without inheriting the parent 
       surface: 's-1',
       socket: '\\\\.\\pipe\\flowmux-origin-1234',
       cliToken: 'chat-token',
-      cli: 'C:\\Flowmux\\cli\\flowmux.exe',
-      cliDir: 'C:\\Flowmux\\cli',
+      cli,
+      cliDir,
     },
   )
   assert.deepEqual(env, {
-    Path: ['C:\\Flowmux\\cli', '/bin'].join(path.delimiter),
+    Path: expectedPath,
     FLOWMUX_CHAT_SESSION: '1',
     FLOWMUX_WORKSPACE_ID: 'w-1',
     FLOWMUX_TAB_ID: 'w-1',
@@ -54,14 +57,10 @@ test('A chat receives its own desktop CLI context without inheriting the parent 
     FLOWMUX_SURFACE_ID: 's-1',
     FLOWMUX_SOCKET_PATH: '\\\\.\\pipe\\flowmux-origin-1234',
     FLOWMUX_CLI_TOKEN: 'chat-token',
-    FLOWMUX_BUNDLED_CLI_PATH: 'C:\\Flowmux\\cli\\flowmux.exe',
+    FLOWMUX_BUNDLED_CLI_PATH: cli,
   })
-  const dedup = chatEnv(
-    'agy',
-    { Path: ['C:\\Flowmux\\cli', '/bin'].join(path.delimiter) },
-    { cliDir: 'C:\\Flowmux\\cli' },
-  )
-  assert.equal(dedup.Path, ['C:\\Flowmux\\cli', '/bin'].join(path.delimiter))
+  const dedup = chatEnv('agy', { Path: expectedPath }, { cliDir })
+  assert.equal(dedup.Path, expectedPath)
 })
 
 test('Windows chats find .cmd shims on PATH and run them through cmd.exe', (t) => {
