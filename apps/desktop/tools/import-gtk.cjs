@@ -118,16 +118,8 @@ function historySnapshot(file) {
 function transcript(db, chat) {
   const rows = [],
     parts = new Map()
-  const query = db.prepare(
-    'SELECT payload FROM chat_records WHERE chat_id=? ORDER BY rowid DESC LIMIT 2000',
-  )
+  const query = db.prepare('SELECT payload FROM chat_records WHERE chat_id=? ORDER BY rowid')
   let bytes = 0
-  const records = []
-  for (const { payload } of query.iterate(chat)) {
-    bytes += Buffer.byteLength(payload)
-    if (bytes > 512 * 1024) break
-    records.push(JSON.parse(payload))
-  }
   let turn
   const pending = new Map()
   function finish(status, elapsed) {
@@ -143,7 +135,10 @@ function transcript(db, chat) {
     pending.clear()
     turn = undefined
   }
-  for (const r of records.reverse()) {
+  for (const { payload } of query.iterate(chat)) {
+    bytes += Buffer.byteLength(payload)
+    if (bytes > 128 * 1024 * 1024) throw Error('GTK chat exceeds 128 MiB: ' + chat)
+    const r = JSON.parse(payload)
     if (r.type === 'begin') {
       if (!r.steer) {
         finish('Interrupted')
@@ -173,8 +168,30 @@ function transcript(db, chat) {
         Array.isArray(prompt.choices) &&
         prompt.choices[index] === r.label
       Object.assign(card, receipt(prompt, r.label, r.answers, automatic))
+    } else if (turn && r.type === 'work' && typeof r.id === 'string') {
+      const work = (turn.work ??= [])
+      const index = work.findIndex((w) => w.id === r.id)
+      const entry = {
+        id: r.id, parent: typeof r.parent === 'string' ? r.parent : undefined,
+        title: String(r.title || 'Tool'), detail: String(r.detail || ''),
+        kind: r.agent ? 'agent' : r.changes?.length ? 'file change' : r.check ? 'command' : 'tool call',
+        running: false, failed: !!r.failed,
+        ...(r.running ? { interrupted: 'Incomplete' } : {}),
+      }
+      if (r.agent) entry.detail += [r.agent.prompt, r.agent.report].filter(Boolean).map(t => '\n' + t).join('')
+      if (Array.isArray(r.changes)) entry.changes = r.changes.filter(c =>
+        typeof c?.path === 'string' && typeof c.diff === 'string')
+      if (index < 0) work.push(entry)
+      else work[index] = entry
     } else if (r.type === 'finished') {
+      if (turn && Array.isArray(r.verifications) && r.verifications.length)
+        turn.verifications = r.verifications.map(v => ({
+          command: String(v.command || ''), output: String(v.output || ''),
+          elapsed_ms: Number(v.elapsed_ms), exit_code: v.exit_code,
+        }))
       finish(r.status, r.elapsed)
+      if (r.spent && rows.at(-1)?.stats)
+        rows.at(-1).stats.usage = { input_tokens: r.spent.input, output_tokens: r.spent.output, cost: r.spent.cost }
     } else if (r.type === 'text' && r.kind === 'answer' && !r.parent) {
       if (!parts.has(r.id)) {
         const row = { body: '' }
@@ -188,7 +205,7 @@ function transcript(db, chat) {
   // Node 23 can finalize a statement that is unreachable mid-iteration.
   void query.sourceSQL
   finish('Interrupted')
-  const recent = rows.slice(-200)
+  const recent = rows
   // Apply the same display limit as live turns once the final answer
   // sizes are known. A late answer can be longer than its question.
   for (const row of recent) {
@@ -472,6 +489,19 @@ function buildProfile(stateFile, destination, agentDir) {
   const trimmed = budget(history)
   if (trimmed) warnings.push('Kept only the newest output of ' + trimmed + ' terminals')
   const copied = assets.copy(messages)
+  require('../transcript-store.cjs').append(destination, messages)
+  // The JSON snapshot is only for older desktop builds.
+  let remaining = 4 * 1024 * 1024
+  for (const [id, rows] of Object.entries(messages)) {
+    const tail = []
+    for (const row of rows.slice(-200).reverse()) {
+      const size = Buffer.byteLength(JSON.stringify(row)) + 1
+      if (size > remaining) break
+      remaining -= size
+      tail.push(row)
+    }
+    messages[id] = tail.reverse()
+  }
   for (const [key, value] of Object.entries(data)) {
     if (Buffer.byteLength(JSON.stringify(value)) > limit) throw Error('Too large: ' + key)
     save(path.join(destination, key + '.json'), value)

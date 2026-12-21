@@ -139,6 +139,12 @@ for (const [agent, session, shell] of providers) {
     session,
   )
   insert.run(id, JSON.stringify({ type: 'begin', prompt: 'Hello ' + agent }))
+  if (agent === 'Gemini') {
+    insert.run(id, JSON.stringify({ type: 'work', id: 'tool', title: 'Read', detail: 'test' }))
+    insert.run(id, JSON.stringify({ type: 'finished', status: 'Completed', elapsed: 2,
+      verifications: [{ command: 'check', output: 'passed', exit_code: 0, elapsed_ms: 5 }] }))
+    for (let n = 0; n < 2100; n++) insert.run(id, JSON.stringify({ type: 'session' }))
+  }
   if (agent === 'OpenCode') {
     insert.run(id, JSON.stringify({ type: 'text', id: 'answer', kind: 'answer', text: 'Hello' }))
     insert.run(id, JSON.stringify({ type: 'finished', status: 'Completed', elapsed: 90 }))
@@ -205,6 +211,11 @@ for (const [agent, session, shell] of providers) {
   assert.equal(imported[key(session)].provider, provider)
   assert.equal(imported[key(shell)].provider, provider)
   assert.equal(rows[key(session)][0].body, 'Hello ' + agent)
+  if (agent === 'Gemini') {
+    const [first] = require('../transcript-store.cjs').transcript(profile, key(session))
+    assert.equal(first.work[0].detail, 'test')
+    assert.equal(first.verifications[0].output, 'passed')
+  }
   fs.unlinkSync(path.join(source, agent.toLowerCase() + '.json'))
 }
 const layout = read(path.join(profile, 'layout.json'))
