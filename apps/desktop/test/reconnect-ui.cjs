@@ -77,6 +77,16 @@ module.exports = async (win, paths, post, state) => {
     await send({ op: 'activate', id: chat })
     await wait(() => js(field + "?.value==='미전송 초안'"))
     await wait(() => js("!!document.querySelector('.queued')"))
+    if (process.env.FLOWMUX_TEST_CHAT_HOST) {
+      await wait(() => js("!!document.querySelector('.chat-approval')"))
+      assert.equal(await js("document.querySelectorAll('.queued').length"), 2)
+      assert.equal(await js("document.querySelectorAll('.question').length"), 1)
+      assert.match(await js("document.querySelector('.question').innerText"), /Parent prompt/)
+      await js("window.flowmux.service(" + JSON.stringify({ op: 'stopChat', id: chat }) + ")")
+      await wait(() => js("!document.querySelector('.chat-approval')"))
+      console.log('Reattached a pending chat and stopped it without replaying input')
+      return
+    }
     assert.equal(await js("document.querySelectorAll('.queued').length"), 3)
     await wait(() => js("document.querySelector('.compose .files img')?.naturalWidth>0"))
     assert.deepEqual(

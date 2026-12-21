@@ -209,6 +209,9 @@ jobs:
           FLOWMUX_TEST_CUT_TAIL=1 "${run[@]}" node test/reconnect.cjs
           FLOWMUX_TEST_CHAT_RECOVERY=1 "${run[@]}" node test/reconnect.cjs
           FLOWMUX_TEST_CHAT_RECOVERY=renderer "${run[@]}" node test/reconnect.cjs
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_CHAT_HOST=1 "${run[@]}" node test/reconnect.cjs
+          fi
           "${run[@]}" node test/import-gtk.cjs
           if [[ "$RUNNER_OS" != macOS ]]; then "${run[@]}" node test/import-large.cjs; fi
 

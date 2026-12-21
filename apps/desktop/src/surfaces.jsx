@@ -256,6 +256,16 @@ export function viewEvent(event) {
         files: event.recovery.pendingFiles?.[i] || [],
       }))
     }
+    if (event.reattached) {
+      const { rows, started, partial, prompt, sessionId } = event.reattached
+      c.loading = false
+      c.messages = rows
+      c.sessionId = sessionId
+      c.started = performance.now() - Math.max(0, Date.now() - started)
+      c.partial = partial
+      c.inFlight = { prompt: prompt.body, files: prompt.files }
+      if (c.recovered?.[0]?.prompt === prompt.body) c.recovered.shift()
+    }
     if (event.preferences) Object.assign(c, event.preferences)
     if (event.commands) c.commands = event.commands
     if (event.catalog) c.catalog = event.catalog

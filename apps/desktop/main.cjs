@@ -599,7 +599,14 @@ app.whenReady().then(async () => {
   }
   let editors
   // A terminal-only session needs neither provider adapters nor the model cache.
-  let catalogs, chat
+  let catalogs, chat, rendererLost = false, attachingChat
+  const hostedChat = process.platform !== 'win32' && (!test || process.env.FLOWMUX_TEST_CHAT_HOST === '1')
+  function conversations() {
+    if (!chat && hostedChat)
+      chat = require('./chat-host.cjs').chatHost(app.getPath('userData'), post, () => settings.options, test)
+    return chat ??= require('./chat.cjs').chat(
+      post, test ? require('./test/chat-fixture.cjs') : undefined, () => settings.options)
+  }
   function chatCatalogs() {
     if (!catalogs) {
       const { catalogCache, chatCatalog } = require('./chat-catalog.cjs')
@@ -658,7 +665,8 @@ app.whenReady().then(async () => {
     pages?.prune(new Set())
     tunnels.close()
     preparing.clear()
-    chat?.prune(new Set())
+    if (chat?.close) chat.close(rendererLost)
+    else chat?.prune(new Set())
   })
   function collect(p, workspaceRoot) {
     if (p.kind === 'leaf') {
@@ -681,6 +689,17 @@ app.whenReady().then(async () => {
     if (event.presence && event.sessionId && event.process) observedHooks.add(event.name)
     if (event.created) return ctl.complete(event)
     if (win.isDestroyed()) return
+    if (event.reattached) {
+      const restored = event.reattached
+      const tab = tabs.get(event.chat)
+      if (!tab || tab.kind.type !== 'chat') return
+      const key = restored.sessionId && settings.sessionKey(tab.kind.agent, restored.sessionId)
+      const session = settings.sessions[key]
+      const history = session && session.surface === event.chat && session.cwd === tab.kind.cwd
+        ? settings.transcript(key) : []
+      restored.rows = attachments.restore(event.chat, [...history, restored.prompt,
+        ...restored.answers])
+    }
     if (event.chat && event.status === 'working' && !event.activity)
       edits.set(event.chat, { key: require('node:crypto').randomUUID(), files: new Map(), pending: new Map(), size: 0 })
     const turn = edits.get(event.chat)
@@ -795,7 +814,9 @@ app.whenReady().then(async () => {
       editors?.prune()
       pages?.prune(tabs)
       for (const id of preparing.keys()) if (!tabs.has(id)) preparing.delete(id)
-      chat?.prune(tabs)
+      if (restoring && hostedChat) {
+        attachingChat = conversations().restore(tabs).catch(e => post({ error: e.message }))
+      } else chat?.prune(tabs)
       for (const id of edits.keys()) if (!tabs.has(id)) edits.delete(id)
       attachments.prune(tabs)
       for (const id of urls.keys()) if (!tabs.has(id)) urls.delete(id)
@@ -1272,11 +1293,8 @@ app.whenReady().then(async () => {
       return browser().call(q.window ? children.get(q.window) : win, q)
     }
     if (tab.kind.type === 'chat') {
-      chat ??= require('./chat.cjs').chat(
-        post,
-        test ? require('./test/chat-fixture.cjs') : undefined,
-        () => settings.options,
-      )
+      if (attachingChat) await attachingChat
+      conversations()
       if (q.op === 'stopChatTask') return chat.stopTask(q.id, q.task)
       if (q.op === 'undoChatFile') {
         const turn = edits.get(q.id)
@@ -1332,7 +1350,7 @@ app.whenReady().then(async () => {
       if (q.op === 'pasteImage') return attachments.save(q.id, q.files, q.bytes, q.preview)
       if (q.op === 'imageThumbnail') return attachments.thumbnail(q.id, q.image)
       if (q.op === 'newConversation') {
-        chat.detach(q.id)
+        await chat.detach(q.id)
         settings.saveDraft(q.id, { draft: '', pending: [] })
         settings.detachChat(q.id)
         attachments.clear(q.id)
@@ -1420,7 +1438,7 @@ app.whenReady().then(async () => {
                 rows,
               )
             else settings.detachChat(q.id)
-            chat.detach(q.id)
+            await chat.detach(q.id)
             attachments.clear(q.id)
             attachments.restore(q.id, rows, rewind.files)
             return { rows, sessionId: next?.sessionId, draft: rewind.draft, files: rewind.files }
@@ -1484,7 +1502,7 @@ app.whenReady().then(async () => {
         if (!s || s.cwd !== tab.kind.cwd || s.provider !== tab.kind.agent) return []
         if (s.surface !== q.id) {
           if (tabs.has(s.surface)) throw Error('This conversation is already open in another tab.')
-          chat.detach(q.id)
+          await chat.detach(q.id)
           attachments.clear(s.surface)
           attachments.clear(q.id)
           settings.remember({ ...s, surface: q.id })
@@ -1539,7 +1557,7 @@ app.whenReady().then(async () => {
       // Continue in a terminal can take the session over while the flags load.
       if (q.resume && settings.sessions[resumeKey]?.surface !== q.id)
         throw Error('Resume this conversation from Agent sessions')
-      chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
+      await chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
         acpArgs,
         orchestrator,
         clineAcp,
@@ -1649,6 +1667,7 @@ app.whenReady().then(async () => {
   })
   wc.on('render-process-gone', () => {
     quitting = true
+    rendererLost = true
     host?.detach()
     win.destroy()
   })
