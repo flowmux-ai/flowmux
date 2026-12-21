@@ -189,6 +189,8 @@ test('Git history, diff, worktree create, dirty refusal and clean removal', asyn
   const created = trees.find((x) => x.branch === 'work')
   assert.match(created.head, /^[0-9a-f]{40,64}$/)
   assert.match(created.date, /^\d{4}-\d{2}-\d{2}$/)
+  assert.equal(created.subject, 'Initial')
+  assert.ok(Number.isFinite(Date.parse(created.committed)))
   assert.equal(trees[0].changes.unstaged, 1)
   await git(cwd, 'worktree', 'lock', '--reason', 'testing', tree)
   const locked = (await project(cwd, { op: 'worktrees' })).find(x => x.path === created.path)
@@ -212,6 +214,15 @@ test('Git history, diff, worktree create, dirty refusal and clean removal', asyn
   await fs.symlink(tree, alias, 'junction')
   await fs.mkdir(path.join(tree, 'src'))
   const linked = leaf({ type: 'editor', workspace_root: path.join(alias, 'src') })
+  const openDocument = leaf({
+    type: 'editor', workspace_root: cwd,
+    session: { open_files: [{ path: path.join(alias, 'sample.md') }] },
+  })
+  const used = () => [{ cwd, root: openDocument }]
+  const active = (await project(cwd, { op: 'worktrees' }, used)).find(x => x.path === created.path)
+  assert.equal(active.locked, true)
+  assert.match(active.reason, /Close tabs/)
+  await assert.rejects(project(cwd, { ...remove, force: true }, used), /Close tabs/)
   await assert.rejects(
     project(cwd, { ...remove, op: 'checkTree' }, () => [{ cwd: alias, root: shell }]),
     /Close tabs/,

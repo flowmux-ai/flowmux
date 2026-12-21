@@ -1454,6 +1454,8 @@ function App({
       })
     },
     confirm,
+    inform: (title, body) =>
+      setPopup({ kind: 'alert', title, body, alert: true, primary: true, action: 'Close', accept: () => {} }),
     options,
     launch,
     newAgent,

@@ -177,7 +177,7 @@ async function workingDiff(cwd, opts) {
   }
   return parts.join('')
 }
-async function worktrees(cwd, details = false) {
+async function worktrees(cwd, spaces) {
   const text = await git(cwd, 'worktree', 'list', '--porcelain', '-z')
   const trees = text
     .split('\0\0')
@@ -190,6 +190,8 @@ async function worktrees(cwd, details = false) {
       return {
         path: fields[0].slice(9),
         head: reason('HEAD'),
+        lock,
+        pruneReason: stale,
         reason: i === 0 ? 'Main worktree' : lock != null ? 'Locked ' + lock :
           stale != null ? 'Prunable ' + stale : '',
         prunable: stale != null,
@@ -197,10 +199,16 @@ async function worktrees(cwd, details = false) {
         locked: i === 0 || lock != null || stale != null,
       }
     })
-  if (details) for (const tree of trees) {
+  if (spaces) for (const tree of trees) {
     if (tree.prunable || !tree.head) continue
     try {
-      tree.date = (await git(cwd, 'show', '-s', '--format=%cs', tree.head)).trim()
+      if (!tree.locked && await worktreeInUse(tree.path, spaces)) {
+        tree.locked = true
+        tree.reason = 'Close tabs and workspaces using this worktree before removal'
+      }
+      const info = await git(cwd, 'show', '-s', '--format=%cs%x00%cI%x00%s', tree.head)
+      const [date, committed, subject] = info.trimEnd().split('\0')
+      Object.assign(tree, { date, committed, subject })
       const changes = await git(tree.path, '--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uall')
       let staged = 0, unstaged = 0, untracked = 0
       const rows = changes.split('\0')
@@ -233,6 +241,10 @@ async function worktreeInUse(tree, spaces) {
       for (const { kind } of node.content.surfaces) {
         roots.add(kind.cwd)
         roots.add(kind.workspace_root)
+        if (kind.type === 'editor') {
+          roots.add(kind.session?.active_file)
+          for (const file of kind.session?.open_files || []) roots.add(file.path)
+        }
       }
     } else {
       collect(node.first)
@@ -353,7 +365,7 @@ async function project(cwd, q, spaces) {
       return fs.rename(file, dest)
     }
     case 'worktrees':
-      return worktrees(root, true)
+      return worktrees(root, spaces?.() || [])
     case 'addTree': {
       const base = (await git(root, 'rev-parse', '--show-toplevel')).trim()
       if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(q.branch))

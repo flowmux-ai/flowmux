@@ -426,20 +426,37 @@ export function Panel({ name, ui, tab }) {
       },
     )
   }
+  function info(t) {
+    const changes = t.changes
+    const reason = (s) => s == null ? 'No' : s || 'Yes'
+    const title = t.branch === 'Detached HEAD' && t.head ? 'Detached at ' + t.head.slice(0, 10) : t.branch
+    ui.inform(title, [
+      'Path: ' + t.path,
+      'HEAD: ' + (t.head || 'Unavailable'),
+      'Commit: ' + (t.subject || 'Unavailable'),
+      'Committed: ' + (t.committed ? new Date(t.committed).toLocaleString(undefined, { timeZoneName: 'short' }) : 'Unavailable'),
+      'Changes: ' + (!changes ? 'Unavailable' : changes.staged || changes.unstaged || changes.untracked
+        ? `staged ${changes.staged}, unstaged ${changes.unstaged}, untracked ${changes.untracked}` : 'Clean'),
+      'Locked: ' + reason(t.lock),
+      'Prunable: ' + reason(t.pruneReason),
+    ].join('\n'))
+  }
   useEffect(() => {
+    if (name !== 'Worktrees') return
     let live = true
     fail('')
-    if (name === 'Worktrees')
-      Promise.all([request('status'), request('worktrees')])
-        .then(([s, t]) => {
-          if (live) {
-            setStatus(s)
-            setTrees(t)
-          }
-        })
-        .catch((e) => {
-          if (live) fail(e.message)
-        })
+    setStatus('')
+    setTrees([])
+    Promise.all([request('status'), request('worktrees')])
+      .then(([s, t]) => {
+        if (live) {
+          setStatus(s)
+          setTrees(t)
+        }
+      })
+      .catch((e) => {
+        if (live) fail(e.message)
+      })
     return () => {
       live = false
     }
@@ -495,7 +512,8 @@ export function Panel({ name, ui, tab }) {
                 {t.reason && <small>{t.reason}</small>}
                 {t.warning && <small>{t.warning}</small>}
               </button>
-              {!t.locked && <Tool label="Remove worktree" name="x" run={() => removeTree(t)} />}
+              <button title="Show worktree information" onClick={() => info(t)}>Info</button>
+              <Tool label="Remove worktree" title={t.reason || undefined} name="x" run={t.locked ? null : () => removeTree(t)} />
             </div>
           ))}
         </div>
