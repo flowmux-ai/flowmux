@@ -28,6 +28,9 @@ class UnitRunnerTests(unittest.TestCase):
                 self.assertEqual('-p' in command, not all_packages)
                 env = run.call_args.kwargs['env']
                 self.assertNotIn('FLOWMUX_SOCKET_PATH', env)
+                self.assertEqual(Path(env['HOME']).parent, Path(env['XDG_RUNTIME_DIR']).parent)
+                self.assertNotEqual(Path(env['HOME']), Path.home())
+                self.assertFalse(Path(env['HOME']).exists())
                 self.assertEqual(env['XDG_RUNTIME_DIR'], env['FLOWMUX_RUNTIME_DIR'])
                 self.assertFalse(Path(env['FLOWMUX_RUNTIME_DIR']).exists())
 

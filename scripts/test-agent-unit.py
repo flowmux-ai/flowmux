@@ -20,7 +20,12 @@ def run_tests(all_packages=False):
     with tempfile.TemporaryDirectory(prefix="fm-unit-", dir="/tmp") as directory:
         root = Path(directory)
         env = {k: v for k, v in os.environ.items() if not k.startswith("FLOWMUX_")}
-        for key, child in [("FLOWMUX_RUNTIME_DIR", "run"), ("XDG_RUNTIME_DIR", "run"),
+        # Restored terminals run interactive shells. Do not source the user's
+        # shell startup files while testing argument forwarding.
+        env.setdefault("CARGO_HOME", str(Path.home() / ".cargo"))
+        env.setdefault("RUSTUP_HOME", str(Path.home() / ".rustup"))
+        for key, child in [("HOME", "home"),
+                           ("FLOWMUX_RUNTIME_DIR", "run"), ("XDG_RUNTIME_DIR", "run"),
                            ("XDG_CONFIG_HOME", "config"),
                            ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"),
                            ("XDG_CACHE_HOME", "cache")]:
