@@ -329,3 +329,14 @@ test('Linked files stay visible without granting operations outside the workspac
   assert.equal((await project(cwd, { op: 'followLink', path: link })).folder, false)
   await assert.rejects(project(cwd, { op: 'rename', path: link, name: 'new' }), /linked/)
 })
+
+test('Raster previews use pixel dimensions and accept files beyond 4 MiB', async t => {
+  const file = path.join(await folder(t), 'preview.png')
+  const bytes = Buffer.concat([Buffer.from(require('./local-image.cjs').png), Buffer.alloc(5 * 1024 * 1024)])
+  await fs.writeFile(file, bytes)
+  assert.match(await imageData(file), /^data:image\/png/)
+  bytes.writeUInt32BE(9999, 16)
+  bytes.writeUInt32BE(9999, 20)
+  await fs.writeFile(file, bytes)
+  await assert.rejects(imageData(file), /decoding limit/)
+})

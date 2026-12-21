@@ -30,6 +30,10 @@ if (
   throw Error('Review Codex command handling in the desktop adapter')
 fs.mkdirSync('dist', { recursive: true })
 esbuild.buildSync({
+  entryPoints: [require.resolve('image-size')],
+  platform: 'node', bundle: true, outfile: 'dist/image-size.cjs',
+})
+esbuild.buildSync({
   entryPoints: ['office-engine/worker.cjs'],
   bundle: true,
   minify: true,

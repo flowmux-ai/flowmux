@@ -101,7 +101,14 @@ async function imageData(name) {
   }
   const type = imageTypes[ext]
   if (!type) throw Error('Not an image')
-  const bytes = await previewBytes(name, limit, 'Open a regular image up to 4 MiB.')
+  const vector = ext === '.svg'
+  const bytes = await previewBytes(name, vector ? limit : 64 * 1024 * 1024,
+    vector ? 'Open an SVG up to 4 MiB.' : 'Open a raster image up to 64 MiB.')
+  if (!vector) {
+    const { width, height } = require('./dist/image-size.cjs').imageSize(bytes)
+    if (!width || !height || width * height * 4 > 64 * 1024 * 1024)
+      throw Error('Image exceeds the 64 MiB decoding limit.')
+  }
   return 'data:image/' + type + ';base64,' + bytes.toString('base64')
 }
 async function git(cwd, ...args) {
