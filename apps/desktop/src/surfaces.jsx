@@ -978,7 +978,15 @@ function answerBody(body, tab) {
   }
   return parts
 }
-const Message = React.memo(function Message({ message: m, fork, rewind, tab, final }) {
+const Message = React.memo(function Message({ message: m, fork, rewind, tab, final, searching }) {
+  const [expanded, expand] = useState(false)
+  const preview = React.useMemo(() => {
+    if (!m.own || m.body.startsWith('/')) return
+    const chars = Array.from(m.body.slice(0, 2402))
+    const lines = chars.slice(0, 1200).join('').split('\n')
+    if (chars.length > 1200 || lines.length > 12 && (lines.length > 13 || lines.at(-1)))
+      return lines.slice(0, 12).join('\n') + '…'
+  }, [m.own, m.body])
   return (
     <div className={'chat-message ' + (m.own ? 'question' : m.error ? 'reply warning' : 'reply')}>
       {rewind && <Tool name="reset" label="Rewind to this message" run={rewind} />}
@@ -988,7 +996,14 @@ const Message = React.memo(function Message({ message: m, fork, rewind, tab, fin
         label={final ? 'Copy response' : 'Copy message'}
         run={() => window.flowmux.copy(m.body)}
       />
-      {m.error || (m.own && m.body.startsWith('/')) ? m.body : answerBody(m.body, tab)}
+      {m.error || (m.own && m.body.startsWith('/')) ? m.body :
+        answerBody(preview && !expanded && !searching ? preview : m.body, tab)}
+      {preview && !searching && <button className="fold-question" aria-expanded={expanded}
+        onClick={e => {
+          const bubble = e.currentTarget.parentElement
+          expand(!expanded)
+          requestAnimationFrame(() => bubble.scrollIntoView({ block: 'nearest' }))
+        }}>{expanded ? 'Show less' : 'Show full message'}</button>}
       {Array.isArray(m.pulls) && m.pulls.length > 0 && (
         <details className="chat-pulls" open>
           <summary>Pull requests · {m.pulls.length}</summary>
@@ -2086,6 +2101,7 @@ export function Chat({ tab, pane, ui }) {
           <div key={i} data-row={i} className={find && hit?.i === i ? 'match' : ''}>
             <Message
               message={m}
+              searching={hit?.i === i}
               final={
                 !m.own &&
                 !m.error &&
