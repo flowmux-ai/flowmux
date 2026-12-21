@@ -116,7 +116,7 @@ try {
     icon = join(temp, 'Flowmux.icns')
     execFileSync('iconutil', ['-c', 'icns', icons, '-o', icon])
   }
-  const [folder] = await packager({
+  const options = {
     dir,
     out,
     icon,
@@ -161,7 +161,10 @@ try {
     asar: false,
     prune: false,
     overwrite: false,
-  })
+  }
+  const [folder] = win
+    ? await require('./package-windows.cjs')(packager, options, temp)
+    : await packager(options)
   if (!folder) throw Error('Use a new target directory for each candidate')
   if (mac) {
     const bundle = join(folder, 'Flowmux.app')
@@ -198,5 +201,11 @@ try {
   }
   console.log('Desktop candidate', folder)
 } finally {
-  rmSync(temp, { recursive: true, force: true })
+  try {
+    rmSync(temp, { recursive: true, force: true, maxRetries: win ? 6 : 0, retryDelay: 200 })
+  } catch (error) {
+    // A locked scratch file must not hide the packaging result.
+    if (!win || !['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(error.code)) throw error
+    console.warn(`Could not remove temporary build folder "${temp}" (${error.code}).`)
+  }
 }

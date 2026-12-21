@@ -130,6 +130,11 @@ download failures up to three total attempts. For restricted networks, use
 `ELECTRON_MIRROR` for an internal Electron release mirror or set
 `FLOWMUX_CONPTY_NUPKG` to the [pinned ConPTY archive](../apps/desktop/README.md#run-locally).
 
+Windows packaging retries a blocked rename up to six times in a private staging
+folder. If `EPERM` (`-4048`) persists, check the source and destination in the
+error. For a restricted temporary folder, set both `TEMP` and `TMP` to an
+existing writable local folder in the same Command Prompt and rerun `install.cmd`.
+
 The default folder is `%LOCALAPPDATA%\Programs\Flowmux`. If its binaries are
 in use, the script installs directly into `%LOCALAPPDATA%\Programs\Flowmux-Next`
 and updates the Start menu shortcut. Your current session keeps running the
