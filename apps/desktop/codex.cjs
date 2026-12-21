@@ -451,6 +451,11 @@ function codex(child, automatic) {
         if (p.delta) emit({ delta: p.delta })
         break
       case 'item/completed':
+        if (item?.type === 'imageView' || item?.type === 'imageGeneration') {
+          if (item.success !== false && !['failed', 'declined', 'cancelled', 'canceled'].includes(item.status))
+            emit({ image: { path: item.path || item.savedPath, alt: item.revisedPrompt } })
+          break
+        }
         if (
           item?.type === 'commandExecution' &&
           item.status === 'completed' &&
@@ -463,6 +468,10 @@ function codex(child, automatic) {
         if (item?.id) {
           const work = current.stream.finish(item)
           if (work) emit({ work })
+          if (item.type === 'mcpToolCall' && work && !work.failed && Array.isArray(item.result?.content))
+            for (const part of item.result.content)
+              if (part?.type === 'image')
+                emit({ image: { data: part.data, mimeType: part.mimeType, alt: item.tool } })
           items.delete(item.id)
         }
         if (item?.type === 'exitedReviewMode' && item.review) emit({ text: item.review })

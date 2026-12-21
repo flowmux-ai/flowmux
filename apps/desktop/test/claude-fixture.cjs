@@ -132,6 +132,8 @@ require('node:readline')
             tool_use_id: 'child',
             content: [
               { type: 'image', data: 'binary-data' },
+              { type: 'image', source: { type: 'base64', media_type: 'image/png',
+                data: require('./local-image.cjs').png.toString('base64') } },
               { type: 'text', text: 'PowerShell' },
             ],
           },

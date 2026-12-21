@@ -78,6 +78,17 @@ test('Codex resume binds model, effort, image, thread, turn and one-shot respons
   assert.deepEqual(opts.input[1], { type: 'localImage', path: 'a b.png' })
   rpc.receive({ id: 4, result: { turn: { id: 'turn' } } })
   const params = { threadId: 'test', turnId: 'turn', command: 'git status' }
+  const picture = { type: 'image', mimeType: 'image/png', data: 'fixture' }
+  const item = { type: 'mcpToolCall', id: 'shot', tool: 'capture', result: { content: [picture] } }
+  const complete = (item, turnId = 'turn') =>
+    rpc.receive({ method: 'item/completed', params: { ...params, turnId, item } })
+  complete(item, 'old')
+  complete({ ...item, status: 'failed' })
+  complete({ type: 'imageGeneration', status: 'cancelled', savedPath: 'partial.png' })
+  complete(item)
+  assert.deepEqual(events.filter(e => e.image), [
+    { image: { mimeType: 'image/png', data: 'fixture', alt: 'capture' } },
+  ])
   rpc.receive({ id: 4, method, params: { ...params, turnId: 'old' } })
   assert.ok(calls.at(-1).error)
   rpc.receive({ id: 5, method, params })

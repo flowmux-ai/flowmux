@@ -198,6 +198,10 @@ if (require.main === module) {
         event('turn/completed', { turn: { id: turnId, status: 'completed' } })
       } else if (method === 'turn/start' && params.input[0].text === 'Check workspace') {
         send({ id, result: { turn: { id: turnId } } })
+        const shot = require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, 'preview (1).png')
+        event('item/completed', { item: { type: 'imageView', id: 'shot', path: shot } })
+        event('item/completed', { item: { type: 'imageGeneration', id: 'plot',
+          savedPath: 'plot.png', revisedPrompt: '한글 [차트]' } })
         event('item/started', {
           item: {
             type: 'commandExecution',

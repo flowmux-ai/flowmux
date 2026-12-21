@@ -5,6 +5,10 @@ const path = require('node:path')
 module.exports = async ({ js, wait, click, count, capture, connection }) => {
   const transcript = "document.querySelector('.transcript')"
   const work = "document.querySelector('.chat-work')"
+  const images = n => wait(`(() => {
+    const images = [...document.querySelectorAll('.chat-media img')]
+    return images.length === ${n} && images.every(img => img.naturalWidth && img.offsetHeight)
+  })()`)
   const times = () =>
     js("Array.from(document.querySelectorAll('.chat-turn-time'), el => el.innerText)")
   const root = process.env.FLOWMUX_DESKTOP_PROFILE
@@ -45,12 +49,14 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     }
     await js("document.querySelectorAll('.tab [role=tab]')[2].click()")
     await wait(transcript + "?.innerText.includes('한글 응답')")
+    await images(1)
     await wait(work + "?.innerText.includes('Tool · Grep')")
     await js(work + ".querySelector('summary').click()")
     await wait(transcript + ".innerText.includes('PowerShell from native history')")
     await capture('chat-restored-claude')
     await js("document.querySelectorAll('.tab [role=tab]')[1].click()")
     await wait(transcript + "?.innerText.includes('The test command failed.')")
+    await images(2)
     await count('button[aria-label=Connect]', 1)
     await openCheck()
     await wait("document.querySelector('.agent-detail[open] pre')?.innerText.includes('verify-fixture')")
@@ -94,12 +100,36 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await wait("document.querySelector('.location [role=status]')?.innerText === 'Connected'")
   assert.equal(await js("document.querySelector('.compose textarea').value"), 'draft only')
   await count('.chat-turn', 0)
+  fs.copyFileSync(require.resolve('../dist/flowmux.png'), path.join(root, 'preview (1).png'))
+  fs.writeFileSync(path.join(root, 'plot.png'), require('./local-image.cjs').png)
   await ask('Check workspace')
   await wait(work + "?.innerText.includes('Running · Read')")
   await count('.chat-work pre', 1)
   assert.match(await js(work + '.innerText'), /Running · Read · Get-Content/)
   await wait(transcript + ".innerText.includes('Flowmux project')")
   await wait("document.querySelector('.agent-desc')?.innerText.includes('Allow command')")
+  await images(2)
+  assert.ok(await js(`[...document.querySelectorAll('.chat-media img')].every(img => {
+    const width = img.closest('.reply').offsetWidth
+    return width >= img.offsetWidth && width < img.offsetWidth + 32
+  })`))
+  const { clipboard } = require('electron')
+  const writeImage = clipboard.writeImage
+  let copied
+  try {
+    clipboard.writeImage = image => { copied = image.getSize() }
+    await js("document.querySelectorAll('.reply [aria-label=\"Copy image\"]')[1].click()")
+    for (let i = 0; !copied && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 30))
+    assert.deepEqual(copied, { width: 64, height: 64 })
+  } finally {
+    clipboard.writeImage = writeImage
+  }
+  await capture('chat-tool-images')
+  await js("document.querySelector('.chat-media img').click()")
+  await wait("document.querySelector('.chat-preview img')?.naturalWidth > 0")
+  await js("document.querySelector('.chat-preview').close()")
+  await count('.chat-preview', 0)
+  fs.unlinkSync(path.join(root, 'plot.png'))
   assert.doesNotMatch(await js(transcript + '.textContent'), /incorrect turn/)
   await ask('Rewind example')
   await count('.queued', 1)
@@ -262,6 +292,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await ask('Summarize files')
   // Live tool details close when the turn finishes. Expand the settled rows.
   await wait(transcript + ".innerText.includes('한글 응답')")
+  await images(1)
   await count('[aria-label="Stop"]', 0)
   await wait(work + "?.innerText.includes('Agent · Inspect files · 1 read')")
   await js(work + ".querySelector('summary').click()")
@@ -286,6 +317,8 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   }
   const history = saved()
   assert.match(history, /README.md updated/)
+  assert.equal(history.match(/flowmux-image:/g)?.length, 3)
+  assert.doesNotMatch(history, /iVBORw0KGgo|binary-data|plot\.png/)
   assert.doesNotMatch(history, /PowerShell|Getting started|Flowmux project|<script>|npm run watch/)
   const sessions = JSON.parse(fs.readFileSync(path.join(root, 'sessions.json'), 'utf8'))
   // Each chat keeps its last turn's settings for the next launch, as GTK's

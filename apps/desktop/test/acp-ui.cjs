@@ -141,6 +141,14 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
         !(await js("document.querySelector('.transcript').innerText.includes('· Read files')")),
       )
       console.log('Updated ACP plan replaced the first snapshot')
+      await compose('image results')
+      await button('Send')
+      await count('.chat-media img', 2)
+      await wait("[...document.querySelectorAll('.chat-media img')].every(img => img.naturalWidth && img.offsetHeight)")
+      assert.deepEqual(await js(`[...document.querySelectorAll('.chat-message.reply .chat-md')].slice(-4)
+        .map(node => node.querySelector('img')?.alt || node.innerText.trim())`),
+        ['Before image', 'Image', 'After image', 'Screenshot'])
+      await capture('acp-tool-images')
     }
   }
   if (process.env.FLOWMUX_TEST_ORCHESTRATOR)

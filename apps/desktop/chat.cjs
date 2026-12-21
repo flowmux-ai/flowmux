@@ -185,7 +185,7 @@ function killChild(child, shell) {
   if (!shell) return child.kill()
   execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
 }
-function chat(post, spawnChild = spawn, readOptions = () => ({})) {
+function chat(post, spawnChild = spawn, readOptions = () => ({}), profile) {
   const sessions = new Map()
   const shims = new WeakSet()
   const groups = new WeakSet()
@@ -449,6 +449,12 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       turn.ownerLookup = require('./usage.cjs').claudeOwner().catch(() => undefined)
     function emit(msg) {
       if (!msg || sessions.get(id) !== session || session.turn !== turn) return
+      if (msg.image) {
+        const text = require('./tool-images.cjs').save(profile, cwd, msg.image, turn.images ??= new Set())
+        if (!text) return
+        if (turn.partial) emit({ text: turn.partial })
+        msg = { text }
+      }
       if (msg.steerReady !== undefined) {
         turn.key = msg.steerReady && !turn.stopped ? randomUUID() : null
         msg.steerKey = turn.key

@@ -180,7 +180,13 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
           if (entry?.background) continue
           if (entry) tasks.delete(entry.task)
         }
-        if (work && (work.running || visibleTools.delete(work.id))) emit({ work })
+        if (work && (work.running || visibleTools.delete(work.id))) {
+          emit({ work })
+          if (!work.running && !work.failed && Array.isArray(part.content))
+            for (const block of part.content)
+              if (block?.type === 'image' && block.source?.type === 'base64')
+                emit({ image: { data: block.source.data, mimeType: block.source.media_type } })
+        }
         if (
           type === 'assistant' &&
           part?.type === 'tool_use' &&

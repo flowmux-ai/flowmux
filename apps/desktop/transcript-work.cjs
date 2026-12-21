@@ -2,6 +2,9 @@
 // Anchor work to the preceding message. Work never counts as a user message,
 // a fork point or assistant text when building a handoff.
 const kinds = ['plan', 'summary', 'read', 'command', 'file change', 'agent', 'tool call']
+function outputImage(body) {
+  return /^!\[(?<alt>[^\r\n]{0,320})\]\((?<path>flowmux-image:[a-f0-9]{32}\.[a-z]+)\)$/.exec(body)?.groups
+}
 function chatDetail(chat) {
   if (chat.approval) return chat.approval.title
   if (chat.status === 'working') {
@@ -14,8 +17,11 @@ function chatDetail(chat) {
     return chat.activity
   }
   const reply = chat.messages.at(-1)
-  if (chat.status === 'done' && reply && !reply.own)
-    return reply.body.trim().slice(0, 160).toWellFormed().replace(/\s+/g, ' ')
+  if (chat.status === 'done' && reply && !reply.own) {
+    const image = outputImage(reply.body)
+    const text = image ? image.alt.replace(/\\([\\[\]])/g, '$1') : reply.body
+    return text.trim().slice(0, 160).toWellFormed().replace(/\s+/g, ' ')
+  }
 }
 function summary(rows) {
   const parts = []
@@ -101,4 +107,4 @@ function finishWork(chat, status) {
 }
 const matchesWork = (row, query) =>
   query && (row.title.toLowerCase().includes(query) || row.detail.toLowerCase().includes(query))
-module.exports = { chatDetail, summary, updateWork, finishWork, matchesWork, mergeWork }
+module.exports = { chatDetail, outputImage, summary, updateWork, finishWork, matchesWork, mergeWork }

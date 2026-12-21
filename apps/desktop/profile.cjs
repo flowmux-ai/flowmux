@@ -23,12 +23,15 @@ function read(file, fallback = {}, preserve = false) {
   return fallback
 }
 function save(file, data, replacer) {
-  const tmp = file + '.' + crypto.randomUUID()
   const json = JSON.stringify(data, replacer)
   if (path.basename(file) === 'layout.json' && Buffer.byteLength(json) > 8 * 1024 * 1024)
     throw Error('Layout exceeds 8 MiB. The previous layout was kept.')
+  writePrivate(file, json)
+}
+function writePrivate(file, data) {
+  const tmp = file + '.' + crypto.randomUUID()
   try {
-    fs.writeFileSync(tmp, json, { mode: 0o600, flag: 'wx' })
+    fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' })
     fs.renameSync(tmp, file)
   } finally {
     fs.rmSync(tmp, { force: true })
@@ -517,4 +520,4 @@ function profile(dir, test, screen) {
     layoutFile: fs.existsSync(layoutFile) ? layoutFile : undefined,
   }
 }
-module.exports = { profile, read, save, savedBrowserUrl, sessionKey }
+module.exports = { profile, read, save, writePrivate, savedBrowserUrl, sessionKey }

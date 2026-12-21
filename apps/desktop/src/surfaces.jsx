@@ -17,7 +17,7 @@ import { ChangedFiles, ChatWork, diffClass, WorkDetail } from './chat-work'
 import { Transcript, Outline } from './chat-navigation'
 import { turnsOf } from '../chat-navigation.cjs'
 import { appendReceipt, matchesReceipt } from '../receipts.cjs'
-import { updateWork, finishWork, matchesWork, mergeWork } from '../transcript-work.cjs'
+import { updateWork, finishWork, matchesWork, mergeWork, outputImage } from '../transcript-work.cjs'
 import { reference, webUrl } from '../github-links.cjs'
 import { Icon, Tool } from './icons'
 const { service, send } = window.flowmux
@@ -812,7 +812,7 @@ function renderAnswer(text) {
       const alt = escape(tokens[i].content || 'Media')
       let name
       try { name = decodeURIComponent(tokens[i].attrGet('src')) } catch { return alt }
-      if (/^(?:[a-z][\w+.-]*:|\/\/)/i.test(name)) return alt
+      if (!name.startsWith('flowmux-image:') && /^(?:[a-z][\w+.-]*:|\/\/)/i.test(name)) return alt
       return '<span class="chat-media" data-media="' + escape(name) + '">' + alt + '</span>'
     }
     markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
@@ -975,7 +975,7 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
         <output className="grow" />
         <button onClick={() => gallery.current.close()}>Close</button>
       </div>
-      <img src={media.node.querySelector('img')?.src} alt={media.node.dataset.media} />
+      <img src={media.node.querySelector('img')?.src} alt={media.node.querySelector('img')?.alt} />
     </dialog>}
     {preview && <Preview {...preview} close={() => show(null)} />}
   </>
@@ -999,6 +999,7 @@ function answerBody(body, tab) {
 }
 const Message = React.memo(function Message({ message: m, fork, rewind, tab, final, searching }) {
   const [expanded, expand] = useState(false)
+  const image = !m.own && !m.error && outputImage(m.body)
   const preview = React.useMemo(() => {
     if (!m.own || m.body.startsWith('/')) return
     const chars = Array.from(m.body.slice(0, 2402))
@@ -1010,13 +1011,19 @@ const Message = React.memo(function Message({ message: m, fork, rewind, tab, fin
     <div
       className={'chat-message ' + (m.own ? 'question' : m.error ? 'reply warning' : 'reply')}
       data-final={final && !m.outcome ? '' : undefined}
+      data-image={image ? '' : undefined}
     >
       {rewind && <Tool name="reset" label="Rewind to this message" run={rewind} />}
       {fork && <Tool name="branch" label="Fork from here" run={() => fork(m.checkpoint)} />}
       <Tool
         name="copy"
-        label={final ? 'Copy response' : 'Copy message'}
-        run={() => window.flowmux.copy(m.body)}
+        label={image ? 'Copy image' : final ? 'Copy response' : 'Copy message'}
+        run={e => {
+          if (!image) return window.flowmux.copy(m.body)
+          const button = e.currentTarget
+          service({ op: 'chatMedia', id: tab, path: image.path, copy: true })
+            .catch(err => { button.title = err.message })
+        }}
       />
       {m.error || (m.own && m.body.startsWith('/')) ? m.body :
         answerBody(preview && !expanded && !searching ? preview : m.body, tab)}

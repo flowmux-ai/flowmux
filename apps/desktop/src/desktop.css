@@ -811,6 +811,10 @@ dialog.bookmarks > button {
 .chat-message.reply[data-final] {
   border-color: color-mix(in srgb, var(--focus) 70%, transparent);
 }
+.chat-message.reply[data-image] {
+  max-width: fit-content;
+  padding: 4px 10px;
+}
 .chat-message.question > .tool[aria-label='Copy message'] {
   left: -30px;
   padding: 5px;

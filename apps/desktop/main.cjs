@@ -612,7 +612,7 @@ app.whenReady().then(async () => {
     if (!chat && hostedChat)
       chat = require('./chat-host.cjs').chatHost(app.getPath('userData'), post, () => settings.options, test)
     return chat ??= require('./chat.cjs').chat(
-      post, test ? require('./test/chat-fixture.cjs') : undefined, () => settings.options)
+      post, test ? require('./test/chat-fixture.cjs') : undefined, () => settings.options, app.getPath('userData'))
   }
   function chatCatalogs() {
     if (!catalogs) {
@@ -1380,7 +1380,9 @@ app.whenReady().then(async () => {
       if (attachingChat) await attachingChat
       conversations()
       if (q.op === 'chatMedia') {
-        const { target } = await require('./chat-files.cjs').localFile(tab.kind.cwd, q.path)
+        const target = q.path.startsWith('flowmux-image:')
+          ? require('./tool-images.cjs').outputPath(app.getPath('userData'), q.path)
+          : (await require('./chat-files.cjs').localFile(tab.kind.cwd, q.path)).target
         const ext = path.extname(target).toLowerCase()
         if (['.webm', '.mp4', '.ogv'].includes(ext)) {
           const bytes = await require('./project.cjs').previewBytes(target, 32 * 1024 * 1024, 'Video exceeds 32 MiB')

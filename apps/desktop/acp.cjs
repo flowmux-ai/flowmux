@@ -302,6 +302,10 @@ function acp(child, provider) {
         emit({ activity: 'Reasoning…' })
         break
       case 'agent_message_chunk':
+        if (u.content?.type === 'image') {
+          flush()
+          emit({ image: { data: u.content.data, mimeType: u.content.mimeType } })
+        }
         if (u.content?.type === 'text' && str(u.content.text)) {
           current.partial += u.content.text
           emit({ delta: u.content.text })
@@ -315,6 +319,12 @@ function acp(child, provider) {
         const row = work(u, current.work.get(id))
         current.work.set(id, row)
         emit({ work: { ...row } })
+        if (!row.running && !row.failed && Array.isArray(u.content))
+          for (const part of u.content)
+            if (part?.type === 'content' && part.content?.type === 'image') {
+              flush()
+              emit({ image: { data: part.content.data, mimeType: part.content.mimeType, alt: row.title } })
+            }
         break
       }
       case 'plan':

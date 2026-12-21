@@ -123,6 +123,18 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   const images = params.prompt.filter((p) => p.type === 'image').length
   const say = (t) =>
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } })
+  if (text === 'image results') {
+    const picture = bytes => ({ type: 'image', mimeType: 'image/png', data: bytes.toString('base64') })
+    say('Before image')
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: picture(require('./local-image.cjs').png) })
+    say('After image')
+    update(sid, { sessionUpdate: 'tool_call', toolCallId: 'shot', title: 'Screenshot' })
+    update(sid, {
+      sessionUpdate: 'tool_call_update', toolCallId: 'shot', status: 'completed',
+      content: [{ type: 'content', content: picture(require('node:fs').readFileSync(require.resolve('../dist/flowmux.png'))) }],
+    })
+    return write({ id, result: { stopReason: 'end_turn' } })
+  }
   if (text === 'large reply') {
     say('한'.repeat(2 * 1024 * 1024) + ' 끝')
     return write({ id, result: { stopReason: 'end_turn' } })

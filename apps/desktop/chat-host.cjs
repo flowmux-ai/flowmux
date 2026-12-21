@@ -63,7 +63,7 @@ function serve(file, fixture) {
     if (client && turn?.finished) active.delete(event.chat)
   }
   const runtime = require('./chat.cjs').chat(post, fixture ? require('./test/chat-fixture.cjs') : undefined,
-    () => client ? options : {})
+    () => client ? options : {}, path.dirname(file))
   async function dispatch(socket, { method, args, id, preferences }) {
     try {
       if (socket !== client) return
