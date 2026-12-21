@@ -5,6 +5,8 @@ const path = require('node:path')
 module.exports = async ({ js, wait, click, count, capture, connection }) => {
   const transcript = "document.querySelector('.transcript')"
   const work = "document.querySelector('.chat-work')"
+  const times = () =>
+    js("Array.from(document.querySelectorAll('.chat-turn-time'), el => el.innerText)")
   const root = process.env.FLOWMUX_DESKTOP_PROFILE
   const saved = () => fs.readFileSync(path.join(root, 'chat-history.json'), 'utf8')
   if (process.env.FLOWMUX_TEST_REOPEN) {
@@ -37,6 +39,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     await capture('chat-restored-claude')
     await js("document.querySelectorAll('.tab [role=tab]')[1].click()")
     await wait(transcript + "?.innerText.includes('The test command failed.')")
+    assert.equal((await times()).filter((s) => s.startsWith('Completed · ')).length, 2)
     await wait(transcript + ".innerText.includes('Exit code 1')")
     assert.match(await js(work + '.innerText'), /Missing test from native history/)
     assert.doesNotMatch(await js(transcript + '.textContent'), /unrelated|Stopped ·/)
@@ -84,6 +87,9 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await wait(transcript + ".innerText.includes('Second response')")
   await count('[aria-label="Stop"]', 0)
   await wait("document.querySelector('.agent-desc')?.innerText.includes('Second response')")
+  const completed = await times()
+  assert.equal(completed.length, 2)
+  for (const label of completed) assert.match(label, /^Completed · \d+s$/)
   await click('Notifications')
   await count('.notice-list', 1)
   assert.deepEqual(
@@ -138,9 +144,14 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await wait(transcript + ".innerText.includes('Running · Command · npm run watch')")
   await wait(transcript + ".innerText.includes('Checking the build')")
   await wait(transcript + ".innerText.includes('→ Check files')")
+  await wait(
+    "document.querySelector('.chat-turn:last-child .chat-turn-time')?.innerText.startsWith('Waiting for approval · ')",
+  )
+  assert.deepEqual((await times()).slice(0, -1), completed)
   assert.doesNotMatch(await js(transcript + '.textContent'), /hidden content/)
   await click('Stop')
   await wait(transcript + ".innerText.includes('Stopped · Command · npm run watch')")
+  assert.deepEqual(await times(), completed)
   await ask('Retry connection')
   await wait("document.querySelector('.location [role=status]')?.innerText === 'Reconnecting…'")
   await wait("document.querySelector('.chat-limit')?.innerText.includes('network or proxy')")

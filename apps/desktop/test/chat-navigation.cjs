@@ -187,6 +187,10 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   const old = (await state())[0]
   post({ chat: id, automatic: '현재 작업 위치를 어떻게 확인해?', status: 'working', delta: longReply })
   await count('.chat-turn > .reply', 1)
+  const timer = "document.querySelector('.chat-turn:last-child > .reply + .chat-turn-time')"
+  await wait(timer + "?.innerText.startsWith('Working… · ')")
+  const initial = await js(timer + '.innerText')
+  await wait(timer + '.innerText !== ' + JSON.stringify(initial))
   await count('.chat-turn > .reply td br', 2)
   await count('.chat-turn > .reply td .chat-link', 2)
   await count('.chat-turn > .reply .chat-diff .add', 1)
@@ -199,8 +203,14 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await capture('rail-unread')
   await click('Jump to latest')
   await count('.chat-rail .waiting.current', 1)
-  post({ chat: id, approval: null, status: 'done', text: longReply })
+  post({ chat: id, approval: null })
   await count('.chat-rail .waiting', 0)
+  await wait(timer + "?.innerText.startsWith('Working… · ')")
+  await capture('chat-working-time')
+  post({ chat: id, status: 'done', text: longReply, elapsed: 90 })
+  await wait(
+    "document.querySelector('.chat-turn:last-child .chat-turn-time')?.innerText === 'Completed · 1m 30s'",
+  )
   await count('.chat-message.reply td .chat-link', 2)
   await count('.chat-message.reply .chat-diff .del', 1)
   assert.equal(await js("document.querySelector('.reply .chat-diff').textContent"), patch)
@@ -218,6 +228,8 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await wait("document.querySelector('.chat-rail-track').offsetWidth===0")
   await sample('narrow')
   await checkReplies()
+  const footer = "document.querySelector('.chat-time')"
+  assert.ok(await js(footer + '.scrollWidth <= ' + footer + '.clientWidth'))
   await capture('chat-replies-narrow')
   console.log('RAIL_METRICS ' + JSON.stringify(metrics))
   await click('Conversation outline')

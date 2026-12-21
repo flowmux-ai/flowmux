@@ -242,6 +242,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       turn.transcript.push(turn.partial)
       update({ text: turn.partial })
     }
+    const elapsed = Math.floor((performance.now() - turn.start) / 1000)
     if (!reason && turn.transcript.length && session.thread)
       update({
         sessionId: session.thread,
@@ -250,7 +251,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
           usage: turn.usage,
           usageTotal: turn.usageTotal,
           owner: turn.owner,
-          elapsed: Math.floor((performance.now() - turn.start) / 1000),
+          elapsed,
         },
         turn: {
           prompt: turn.prompt,
@@ -267,7 +268,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       })
     const error =
       reason || (!turn.transcript.length && (turn.error || 'No response from ' + provider))
-    update({ name: provider, status: error ? 'blocked' : 'done', error: error || null })
+    update({ name: provider, status: error ? 'blocked' : 'done', error: error || null, elapsed })
   }
   function connect(id, provider, cwd, args, plan, access) {
     let bin = program(acpChat.programs[provider] || provider)

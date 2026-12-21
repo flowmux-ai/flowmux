@@ -232,6 +232,7 @@ export function Transcript({
   messages,
   match,
   renderRow,
+  renderTime,
   partial,
   onContextMenu,
   onKeyDown,
@@ -409,11 +410,12 @@ export function Transcript({
           <div className="chat-turn" data-turn={start + n} key={t.start}>
             {draw(t.start, t.end)}
             {start + n === end && partial && <div className="reply">{partial}</div>}
+            {renderTime(t, start + n === end)}
           </div>
         ))}
       </>
     )
-  }, [renderRow, messages, turns, start, end, partial])
+  }, [renderRow, renderTime, messages, turns, start, end, partial])
   return (
     <div className="chat-stage" ref={stage}>
       <div className="chat-history">

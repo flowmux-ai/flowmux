@@ -1084,6 +1084,8 @@ dialog.bookmarks > button {
   }
 }
 .chat-time {
+  flex-shrink: 0;
+  max-width: 30%;
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
 }

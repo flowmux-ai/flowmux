@@ -194,7 +194,7 @@ function durationLabel(seconds) {
     (hours ? hours + 'h ' : '') + (hours || minutes ? minutes + 'm ' : '') + (seconds % 60) + 's'
   )
 }
-function TurnTime({ started, elapsed, status }) {
+function TurnTime({ started, elapsed, status, caption }) {
   const [, tick] = useState(0)
   useEffect(() => {
     if (started == null) return
@@ -205,6 +205,8 @@ function TurnTime({ started, elapsed, status }) {
   if (!busy && elapsed == null) return null
   const seconds = busy ? Math.floor((performance.now() - started) / 1000) : elapsed
   const time = durationLabel(seconds)
+  if (caption)
+    return <small className="chat-turn-time">{caption} · {time}</small>
   const label =
     status === 'idle'
       ? 'Stopped · '
@@ -299,7 +301,7 @@ export function viewEvent(event) {
         c.cancelContinue = null
         c.started ??= performance.now()
       } else if (c.started != null) {
-        c.elapsed = Math.floor((performance.now() - c.started) / 1000)
+        c.elapsed = event.elapsed ?? Math.floor((performance.now() - c.started) / 1000)
         c.started = null
       }
       c.status = event.status
@@ -320,6 +322,10 @@ export function viewEvent(event) {
     if (event.text || event.error)
       c.messages.push({ body: event.text || event.error, error: !!event.error })
     if (wasRunning && c.messages.length) {
+      if (event.status === 'done') {
+        const last = c.messages.at(-1)
+        last.stats = { ...last.stats, elapsed: c.elapsed }
+      }
       if (event.status === 'blocked' && event.error) c.messages.at(-1).outcome = 'Failed'
       if (event.status === 'idle' && event.activity === 'Stopped')
         c.messages.at(-1).outcome = 'Stopped'
@@ -1882,6 +1888,16 @@ export function Chat({ tab, pane, ui }) {
         match={matches[position]}
         onContextMenu={transcriptMenu}
         onKeyDown={transcriptKey}
+        renderTime={(turn, latest) =>
+          latest && busy ? (
+            <TurnTime
+              started={c.started}
+              caption={retries[c.retry]?.label || (turn.pending ? turn.status : 'Working…')}
+            />
+          ) : turn.status === 'Completed' && turn.elapsed != null ? (
+            <TurnTime elapsed={turn.elapsed} caption="Completed" />
+          ) : null
+        }
         renderRow={(m, i) => (
           <div key={i} data-row={i} className={find && matches[position] === i ? 'match' : ''}>
             <Message
