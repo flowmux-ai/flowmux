@@ -900,6 +900,15 @@ app.whenReady().then(async () => {
     running: app.getVersion(),
     fetch: fetchRelease,
     installer,
+    sourceRoot: app.isPackaged ? require('./package.json').sourceRoot : fixture?.sourceRoot,
+    async confirmBuild(dir) {
+      const result = await dialog.showMessageBox(win, {
+        type: 'warning', message: 'Run ./install.sh from this checkout?',
+        detail: dir + '\n\nThis builds and installs the code currently on disk, including local modifications. Only continue if you trust this directory. No branch will be changed.',
+        buttons: ['Cancel', 'Build and install'], cancelId: 0, defaultId: 0,
+      })
+      return result.response === 1
+    },
     open: test ? fixture?.open : (url) => shell.openExternal(url),
     settings,
     notify: (release) => post({ release }),

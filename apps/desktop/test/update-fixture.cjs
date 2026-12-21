@@ -4,6 +4,7 @@ const path = require('node:path')
 module.exports = () => {
   let calls = 0
   return {
+    sourceRoot: process.env.FLOWMUX_TEST_SOURCE_BUILD ? process.env.FLOWMUX_DESKTOP_PROFILE : undefined,
     installer: {
       available: ({target}) => target === '9.9.9',
       run(release) {

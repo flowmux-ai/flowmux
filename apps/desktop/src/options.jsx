@@ -380,10 +380,20 @@ function SystemSettings({ section, release }) {
         <>
           <h4>Software Update</h4>
           <p>
-            {release.canInstall
+            {release.sourceRoot
+              ? 'Source installation. Update the checkout to the desired revision first. Rebuilding runs ./install.sh from that folder.'
+              : release.canInstall
               ? 'Download a signed Desktop installer and complete installation in your system installer.'
               : 'Use the release page for manual updates. Save your work and quit Flowmux before replacing the app.'}
           </p>
+          {release.sourceRoot && <>
+            <p style={{ overflowWrap: 'anywhere' }}>{release.sourceRoot}</p>
+            <button type="button" disabled={busy || release.building}
+              onClick={() => query('release', null, { action: 'rebuild' })}>
+              {release.building ? 'Building…' : 'Build and install from source…'}
+            </button>
+            <output>{release.progress}</output>
+          </>}
           <div className="update-rows">
             <div>
               Running version<small>v{release.running}</small>

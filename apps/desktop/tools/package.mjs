@@ -39,6 +39,7 @@ try {
   process.chdir(resolve(import.meta.dirname, '..'))
   mkdirSync(dir)
   const { name, version, main, license } = info
+  const sourceRoot = process.env.FLOWMUX_SOURCE_INSTALL === '1' && !win && !identity ? root : undefined
   let updateKey
   if (process.env.FLOWMUX_UPDATE_PUBLIC_KEY || process.env.UPDATE_PUBLIC_KEY) {
     const pem = process.env.UPDATE_PUBLIC_KEY || readFileSync(process.env.FLOWMUX_UPDATE_PUBLIC_KEY, 'utf8')
@@ -50,7 +51,7 @@ try {
   }
   writeFileSync(
     join(dir, 'package.json'),
-    JSON.stringify({ name, productName: 'Flowmux', version, main, license, updateKey }),
+    JSON.stringify({ name, productName: 'Flowmux', version, main, license, updateKey, sourceRoot }),
   )
   const tracked = execFileSync('git', ['ls-files', '-z', '--', '*.cjs', '*.html'], {
     encoding: 'utf8',

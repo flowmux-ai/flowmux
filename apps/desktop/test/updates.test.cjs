@@ -114,3 +114,23 @@ test('skip suppresses the same or older releases and stale clicks never override
   assert.throws(() => manager.act('open', '0.8.4'), /changed/)
   assert.deepEqual(state.opened, [])
 })
+
+test('Source builds require confirmation and publish progress from the original checkout',
+  { skip: process.platform === 'win32' }, async t => {
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fm-source-'))
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    fs.writeFileSync(path.join(dir, 'install.sh'), 'echo "==> compiling"\ntouch built\n')
+    let allow = false
+    const events = []
+    const manager = updates({ running: '1.0.0', sourceRoot: dir, confirmBuild: async () => allow,
+      settings: { ignoredRelease() {} }, notify: state => events.push(state) })
+    await manager.act('rebuild')
+    assert.equal(fs.existsSync(path.join(dir, 'built')), false)
+    allow = true
+    await manager.act('rebuild')
+    assert.equal(fs.existsSync(path.join(dir, 'built')), true)
+    assert.ok(events.some(s => s.building && s.progress === 'compiling'))
+    assert.match(events.at(-1).progress, /restart/)
+  })

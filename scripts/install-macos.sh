@@ -185,6 +185,9 @@ trap 'rm -rf "$work" "${bundle_pending:-}"' EXIT
 (
     cd apps/desktop
     npm ci --no-audit --no-fund
+    if [ "$BUNDLE_ONLY" = false ] && [ "$APP_DIR" = "$HOME/Applications" ] && [ "$BIN_DIR" = "$HOME/.local/bin" ]; then
+        export FLOWMUX_SOURCE_INSTALL=1
+    fi
     FLOWMUX_PACKAGE_OUT="$work/out" npm run package
 )
 packaged=$(find "$work/out" -maxdepth 2 -name Flowmux.app -type d | head -n 1)

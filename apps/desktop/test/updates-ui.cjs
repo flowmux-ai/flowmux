@@ -27,6 +27,17 @@ module.exports = async ({ js, wait, click, count, capture }) => {
     })
     await openOptions()
     await capture('update-settings')
+    if (process.env.FLOWMUX_TEST_SOURCE_BUILD) {
+      fs.writeFileSync(path.join(profile, 'install.sh'), 'echo "==> compiling"\nsleep 1\n')
+      const dialog = require('electron').dialog
+      const original = dialog.showMessageBox
+      dialog.showMessageBox = async () => ({ response: 1 })
+      try {
+        await js("Array.from(document.querySelectorAll('.opt-Update button')).find(b=>b.innerText.startsWith('Build and install')).click()")
+        await wait("document.querySelector('.opt-Update').innerText.includes('compiling')")
+        await wait("document.querySelector('.opt-Update').innerText.includes('Fully restart')")
+      } finally { dialog.showMessageBox = original }
+    }
     for (const [label, file] of [
       ['Download and install…', 'fixture-new.deb'],
       ['Roll back from file…', 'fixture-old.deb'],

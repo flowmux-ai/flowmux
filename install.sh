@@ -234,7 +234,7 @@ trap 'rm -rf "$work" "${node_work:-}" "${pending:-}"' EXIT
 (
     cd apps/desktop
     npm ci --no-audit --no-fund
-    FLOWMUX_PACKAGE_OUT="$work/out" npm run package
+    FLOWMUX_SOURCE_INSTALL=1 FLOWMUX_PACKAGE_OUT="$work/out" npm run package
 )
 packaged=$(find "$work/out" -mindepth 1 -maxdepth 1 -type d -name 'Flowmux-linux-*' | head -n 1)
 [ -x "$packaged/flowmux-desktop" ] || { echo "error: packaging produced no app" >&2; exit 1; }
