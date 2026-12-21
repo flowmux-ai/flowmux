@@ -294,6 +294,18 @@ async function project(cwd, q, spaces) {
       if (failure) throw Error(failure)
       return
     }
+    case 'fileKind': {
+      const file = await checked(q.path)
+      const ext = path.extname(file).toLowerCase()
+      if (imageTypes[ext] || ext === '.lottie') return 'image'
+      if (!(await fs.stat(file)).isFile()) throw Error('Expected a regular file')
+      const handle = await fs.open(file, 'r')
+      try {
+        const { buffer, bytesRead } = await handle.read(Buffer.alloc(8192), 0, 8192, 0)
+        if (bytesRead >= 2 && [0xfffe, 0xfeff].includes(buffer.readUInt16LE(0))) return 'text'
+        return buffer.subarray(0, bytesRead).includes(0) ? 'binary' : 'text'
+      } finally { await handle.close() }
+    }
     case 'followLink': {
       const target = await checked(q.path)
       const stat = await fs.stat(target)

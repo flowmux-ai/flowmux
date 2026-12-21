@@ -348,3 +348,16 @@ test('Raster previews use pixel dimensions and accept files beyond 4 MiB', async
   await fs.writeFile(file, bytes)
   await assert.rejects(imageData(file), /decoding limit/)
 })
+
+test('File opens preserve UTF-16 and image viewers, and flag binary payloads', async t => {
+  const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'fm-open-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  for (const [name, bytes, kind] of [
+    ['x.txt', [255, 254, 65, 0], 'text'], ['x.png', [0], 'image'], ['x.bin', [0, 1], 'binary'],
+  ]) {
+    const file = path.join(root, name)
+    await fs.writeFile(file, Buffer.from(bytes))
+    assert.equal(await project(root, { op: 'fileKind', path: file }), kind)
+  }
+  await assert.rejects(project(root, { op: 'fileKind', path: __filename }), /Outside workspace/)
+})

@@ -177,5 +177,10 @@ module.exports = async ({ js, wait, click, count, context, capture }) => {
   await count('.file-row', 525)
   await js("document.querySelectorAll('.file-row')[524].dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1,shiftKey:true}))")
   await count('.file-row[aria-pressed=true]', 26)
+  fs.writeFileSync(path.join(many, '0.txt'), Buffer.from([1, 0, 2]))
+  await js("document.querySelector('.file-row').click()")
+  await wait("document.querySelector('dialog h2')?.innerText.includes('Open binary file')")
+  await cancel()
+  await count('dialog', 0)
   console.log('Palette indexed the local workspace, respected .gitignore and opened a nested file')
 }

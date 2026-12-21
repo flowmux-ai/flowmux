@@ -245,7 +245,12 @@ function Directory({ path, ui, request, depth = 0 }) {
         activate(target)
       }).catch(e => fail(e.message))
     if (file.folder) return expand(file, !opened.has(file.path))
-    send({ op: 'surface', kind: 'editor', pane: ui.p.id, value: file.path })
+    request('fileKind', { path: file.path }).then(kind => {
+      if (kind === 'binary') return ui.confirm('Open binary file externally?',
+        file.path + '\nThe system application may execute this file. Only open trusted files.',
+        () => request('openExternally', { path: file.path }).catch(e => fail(e.message)), 'Open externally')
+      send({ op: 'surface', kind: 'editor', pane: ui.p.id, value: file.path })
+    }).catch(e => fail(e.message))
   }
   function navigate(event, file) {
     const row = event.currentTarget
