@@ -1467,6 +1467,12 @@ function App({
     leaveReview: () => setReview(null),
     overview: toggleOverview,
   }
+  // On Windows even a quota lookup launches codex.cmd. Keep terminal-only startup quiet.
+  const showLimits =
+    platform !== 'win32' ||
+    plans != null ||
+    ui.agents.length > 0 ||
+    Object.values(options.usage_bar_pins || {}).some((pins) => pins?.length)
   return (
     <>
       <Keyboard
@@ -1529,7 +1535,7 @@ function App({
             )}
         </div>
         {bar && ui.agents.length + managed.length > 0 && <Agents ui={ui} bar />}
-        {options.usage_bar_enabled !== false && (
+        {options.usage_bar_enabled !== false && showLimits && (
           <div className="usage-strip">
             <PinnedLimits options={options} plans={plans} setPlans={setPlans} />
           </div>

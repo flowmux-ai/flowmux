@@ -142,12 +142,14 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await click('Agents bar')
   await open('claude')
   await ask('Summarize files')
+  // Live tool details close when the turn finishes. Expand the settled rows.
+  await wait(transcript + ".innerText.includes('한글 응답')")
+  await count('[aria-label="Stop"]', 0)
   await wait(work + "?.innerText.includes('Agent · Inspect files · 1 read')")
   await js(work + ".querySelector('summary').click()")
   await count('.chat-work .chat-work', 1)
   await js(work + ".querySelector(':scope > .chat-work > summary').click()")
   await wait(transcript + ".innerText.includes('PowerShell')")
-  await wait(transcript + ".innerText.includes('한글 응답')")
   assert.doesNotMatch(await js(transcript + '.textContent'), /binary-data|nested message|Running ·/)
   await capture('chat-work-agent')
   // The answer can show before its turn is saved; the reopen below needs both

@@ -189,6 +189,9 @@ if "package" in sys.argv:
         self.assertEqual(len(retained), 1)
         self.assertEqual((retained[0] / "app/marker").read_text(), "previous-release")
         self.assertFalse(old_md_desktop.exists())
+        icons = data_dir / "icons/hicolor"
+        self.assertEqual((icons / "scalable/apps/com.flowmux.App.svg").read_text(), "<svg/>")
+        self.assertEqual((icons / "128x128/apps/com.flowmux.App.png").read_bytes(), b"png")
 
         # Fresh install with an empty ~/.cargo/bin must not create links there.
         for item in cargo_bin.iterdir():

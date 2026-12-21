@@ -339,11 +339,13 @@ done < packaging/desktop/flowmux-desktop.desktop \
 chmod 644 "$DATA_DIR/applications/$APP_ID.desktop"
 echo "==> installed desktop entry to $DATA_DIR/applications/$APP_ID.desktop"
 
-install -Dm644 resources/icons/flowmux.svg \
-    "$DATA_DIR/icons/hicolor/scalable/apps/$APP_ID.svg"
+icons="$DATA_DIR/icons/hicolor"
+install -d "$icons/scalable/apps"
+install -m644 resources/icons/flowmux.svg "$icons/scalable/apps/$APP_ID.svg"
 for size in 16 24 32 48 64 96 128 256 512; do
-    install -Dm644 "resources/icons/flowmux-${size}.png" \
-        "$DATA_DIR/icons/hicolor/${size}x${size}/apps/$APP_ID.png"
+    dir="$icons/${size}x${size}/apps"
+    install -d "$dir"
+    install -m644 "resources/icons/flowmux-${size}.png" "$dir/$APP_ID.png"
 done
 echo "==> installed icons to $DATA_DIR/icons/hicolor"
 

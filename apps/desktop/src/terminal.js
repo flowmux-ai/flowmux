@@ -166,10 +166,12 @@ function make(id) {
     running = active
     window.dispatchEvent(new CustomEvent('shell-state', { detail: { id, running } }))
   }
-  function input(data) {
-    if (term.options.disableStdin) return
+  function input(data, accepted) {
+    if (term.options.disableStdin) return accepted?.(null, 'Terminal closed')
     if (data.endsWith('\r') && !data.endsWith('\x1b\r')) command(true)
     pending += data
+    // Acknowledge queued CLI input before Enter can close the last shell and its IPC endpoint.
+    accepted?.()
     flush()
   }
   // xterm emits onKey after committing IME text, immediately before onData.
@@ -383,10 +385,7 @@ export function terminalRequest({ id, keys, request }) {
   const s = sessions.get(id)
   const reply = (text, failure) => send({ op: 'terminalResult', request, text, failure })
   if (!s) return reply(null, 'Terminal closed')
-  if (keys !== undefined) {
-    s.input(keys)
-    return reply()
-  }
+  if (keys !== undefined) return s.input(keys, reply)
   // Serialize behind xterm's pending writes. A hidden terminal exposes the
   // live grid even if the user previously scrolled up in that tab.
   s.term.write('', () => {

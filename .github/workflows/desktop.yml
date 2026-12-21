@@ -87,6 +87,10 @@ jobs:
           Copy-Item target/debug/flowmux-desktop-ctl.exe apps/desktop/bin/cli/flowmuxctl.exe
       - run: cargo test --locked -p flowmux-desktop-host -p flowmux-session-history
         if: matrix.probe == 'regression'
+      - uses: actions/setup-python@v6
+        if: matrix.probe == 'regression' && runner.os == 'Linux'
+        with:
+          python-version: '3.12' # test-install.py uses tomllib.
       - name: Check the installers and the bare flowmux launcher
         if: matrix.probe == 'regression' && runner.os != 'Windows'
         run: |
