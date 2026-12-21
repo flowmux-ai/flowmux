@@ -3,6 +3,8 @@ import React, { useState, useRef } from 'react'
 
 export function Verify({ id, sessionId, turn, index, toast }) {
   const dialog = useRef()
+  const [open, show] = useState(false)
+  React.useLayoutEffect(() => { if (open) dialog.current.showModal() }, [open])
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(turn.verifications?.at(-1))
   const [text, change] = useState(result?.diff ? '' : result?.command || '')
@@ -19,10 +21,10 @@ export function Verify({ id, sessionId, turn, index, toast }) {
     finally { setBusy(false) }
   }
   return <>
-    <button className="verify-turn" onClick={() => dialog.current.showModal()}>
+    <button className="verify-turn" onClick={() => show(true)}>
       {busy ? 'Checking…' : result ? 'Verify again' : 'Verify'}
     </button>
-    <dialog ref={dialog} className="agent-detail">
+    {open && <dialog onClose={() => show(false)} ref={dialog} className="agent-detail">
       <h3>Verify this response</h3>
       <p>Commands, output and image differences may be saved in this chat.</p>
       <label>Local command
@@ -43,6 +45,6 @@ export function Verify({ id, sessionId, turn, index, toast }) {
         {result.diff && <details><summary>View diff</summary>
           <img style={{ maxWidth: '100%' }} src={result.diff} alt="Changed pixels" /></details>}
       </>}
-    </dialog>
+    </dialog>}
   </>
 }
