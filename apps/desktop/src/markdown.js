@@ -1,15 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import MarkdownIt from 'markdown-it'
+import { webUrl } from '../github-links.cjs'
+import { markdownTags } from './markdown-tags'
 // This document runs in an opaque sandbox without a preload, network access or navigation.
-const md = new MarkdownIt({ html: false }).disable('image')
-md.renderer.rules.link_open = () => '<span>'
-md.renderer.rules.link_close = () => '</span>'
+const md = new MarkdownIt({ html: false, linkify: true }).disable('image')
+md.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
+md.inline.ruler.before('html_inline', 'markdown_tags', markdownTags)
+
+function links(main, port, files, fragment) {
+  const headings = new Map(), suffixes = new Map()
+  for (const h of main.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
+    const base = h.textContent.trim().toLowerCase()
+      .replace(/[^\p{L}\p{N}\p{M}_ -]/gu, '').replaceAll(' ', '-')
+    let key = base
+    let n = suffixes.get(base) || 0
+    while (headings.has(key)) key = base + '-' + ++n
+    suffixes.set(base, n)
+    headings.set(key, h)
+  }
+  function jump(hash) {
+    if (hash === '#') return window.scrollTo(0, 0)
+    try {
+      headings.get(decodeURIComponent(hash.slice(1)).toLowerCase())?.scrollIntoView()
+    } catch {}
+  }
+  for (const a of main.querySelectorAll('a[href]')) {
+    const href = a.getAttribute('href')
+    const url = webUrl(href)
+    const local = files && href && !/^[\\/]|[:\\\x00-\x1f]/.test(href)
+    if (!url && !href.startsWith('#') && !local) {
+      a.removeAttribute('href')
+      continue
+    }
+    if (!a.title) a.title = url || md.normalizeLinkText(href)
+    a.addEventListener('click', (event) => {
+      event.preventDefault()
+      if (!event.isTrusted) return
+      if (href.startsWith('#')) jump(href)
+      else if (port) port.postMessage({ href: url || href, external: event.ctrlKey || event.metaKey })
+      else if (url) window.location.assign(url)
+    })
+  }
+  if (fragment) jump(fragment)
+}
+
 function show(event) {
-  if (event.source !== window.parent || typeof event.data !== 'string') return
+  if (event.source !== window.parent) return
+  const text = typeof event.data === 'string' ? event.data : event.data?.source
+  if (typeof text !== 'string') return
   window.removeEventListener('message', show)
   const main = document.querySelector('main')
-  const diagram = event.ports[0]
-  if (new TextEncoder().encode(event.data).length > 1024 * 1024) {
+  const diagram = typeof event.data === 'string' ? event.ports[0] : null
+  if (new TextEncoder().encode(text).length > 1024 * 1024) {
     main.textContent = 'Markdown exceeds the 1 MiB preview limit.'
     diagram?.postMessage(null)
     return
@@ -17,9 +59,12 @@ function show(event) {
   if (diagram) {
     const code = document.createElement('code')
     code.className = 'language-mermaid'
-    code.textContent = event.data
+    code.textContent = text
     main.appendChild(document.createElement('pre')).append(code)
-  } else main.innerHTML = md.render(event.data)
+  } else {
+    main.innerHTML = md.render(text)
+    links(main, event.ports[0], event.data.files, event.data.fragment)
+  }
   if (main.querySelector('pre > code.language-mermaid')) {
     const script = document.createElement('script')
     script.src = './dist/editor/markdown.js'
@@ -44,3 +89,4 @@ function show(event) {
 }
 window.addEventListener('message', show)
 document.addEventListener('click', (e) => e.preventDefault())
+document.addEventListener('auxclick', (e) => e.preventDefault())

@@ -127,6 +127,8 @@ Hover over or focus a GitHub issue or pull link in a chat reply to request its s
 
 **Markdown files.** Opening a `.md` file with Flowmux, or passing it on the command line, opens it in Markdown Preview in the focused pane, as the GTK Markdown reader did.
 
+In Markdown Preview, click a web link or focus it and press Enter to open a Flowmux browser tab. Ctrl+click or ⌘+click opens the system browser. Heading links jump within the document. Relative file links in the editor resolve from the current document and stay inside the editor workspace. Linked Markdown files open in Preview.
+
 **Images.** Editor tabs preview PNG, JPEG, GIF, WebP, BMP and SVG files, and play `.lottie` animations. SVG is shown as an image, so its scripts do not run.
 
 **Browser tools → Import cookies for this site** lists available source profiles. Choose a profile and confirm access for the displayed host. Matching cookies can replace existing logins in other tabs of the same browser partition. Choose **Reload this page** after import. A site can require a fresh sign-in even when cookies were imported. Place `flowmux-desktop-cookies` beside the desktop host when staging binaries. Windows discovery currently supports Firefox. The renderer only receives profile labels and counts.

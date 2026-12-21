@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { inlineDiagram, Preview } from './preview'
+import { inlineDiagram, MarkdownFrame, Preview } from './preview'
+import { markdownTags } from './markdown-tags'
 import { composing } from '../accelerators.cjs'
 import { roleSettings } from './orchestrator'
 import { terminalPixels } from '../display.cjs'
@@ -780,28 +781,6 @@ function fileLink(name, html) {
   const link = '<span class="chat-link" role="link" tabindex="0" data-file="' + target + '" title="' + target + '">'
   return html ? link + html + '</span>' : link
 }
-// Translate only these inline forms to Markdown tokens. Code spans and escaped tags stay literal.
-function chatTags(state, silent) {
-  if (state.src[state.pos] !== '<') return false
-  const source = state.src.slice(state.pos, state.posMax)
-  const br = /^<br\s*\/?>/i.exec(source)
-  if (br) {
-    if (!silent) state.push('hardbreak', 'br', 0)
-    state.pos += br[0].length
-    return true
-  }
-  if (state.linkLevel) return false
-  const link = /^<a\s+href\s*=\s*(["'])([^"'<>]+)\1\s*>([^<]+)<\/a\s*>/i.exec(source)
-  if (!link) return false
-  if (!silent) {
-    const { unescapeAll } = state.md.utils
-    state.push('link_open', 'a', 1).attrSet('href', unescapeAll(link[2]))
-    state.push('text', '', 0).content = unescapeAll(link[3])
-    state.push('link_close', 'a', -1)
-  }
-  state.pos += link[0].length
-  return true
-}
 function renderAnswer(text) {
   if (!markdown) {
     const MarkdownIt = require('markdown-it')
@@ -816,7 +795,7 @@ function renderAnswer(text) {
       return '<span class="chat-media" data-media="' + escape(name) + '">' + alt + '</span>'
     }
     markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
-    markdown.inline.ruler.before('html_inline', 'chat_tags', chatTags)
+    markdown.inline.ruler.before('html_inline', 'chat_tags', markdownTags)
     markdown.options.highlight = (text, language) => {
       if (!/^(diff|patch)$/i.test(language)) {
         if (!language || text.length > 128 * 1024) return ''
@@ -977,7 +956,7 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
       </div>
       <img src={media.node.querySelector('img')?.src} alt={media.node.querySelector('img')?.alt} />
     </dialog>}
-    {preview && <Preview {...preview} close={() => show(null)} />}
+    {preview && <Preview {...preview} id={tab} close={() => show(null)} />}
   </>
 })
 function answerBody(body, tab) {
@@ -2057,7 +2036,7 @@ export function Chat({ tab, pane, ui }) {
     e.preventDefault()
     const pane = e.currentTarget.closest('[data-pane]').dataset.pane
     if (e.ctrlKey || e.metaKey)
-      service({ op: 'openChatLink', id, url }).catch((err) => fail(err.message))
+      service({ op: 'openWebLink', id, url }).catch((err) => fail(err.message))
     else send({ op: 'surface', pane, kind: 'browser', value: url })
   }
   return (
@@ -3201,7 +3180,7 @@ export function Browser({ tab, ui, pane, covered }) {
         </span>
       )}
       {error && <span className="warning">{error}</span>}
-      {localPreview && <Preview {...localPreview} close={() => previewFile(null)} />}
+      {localPreview && <Preview {...localPreview} id={tab.id} close={() => previewFile(null)} />}
       {cookieScope && (
         <CookieImport
           key={cookieScope.token}
@@ -3274,7 +3253,7 @@ export function editorEvent(event) {
   if (event.request) closing.get(event.request)?.(event)
 }
 // Markdown files opened from the system, as GTK's flowmux-md-viewer, start in preview.
-export const readerFiles = new Set()
+export const readerFiles = new Map()
 export function Editor({ tab, ui }) {
   const { id } = tab
   const frame = useRef(),
@@ -3342,6 +3321,7 @@ export function Editor({ tab, ui }) {
       // Retain text only for Markdown previews. Keep everything else
       // in Monaco and the native document service.
       files.set(doc.id, {
+        id: doc.id,
         name: doc.name,
         version: doc.version,
         externalChange: doc.externalChange,
@@ -3405,7 +3385,11 @@ export function Editor({ tab, ui }) {
           view.initialized = true
           files.clear()
           m.documents.forEach(remember)
-          if (readerFiles.delete(file)) view.previewId = m.activeDocumentId
+          if (readerFiles.has(file) && files.has(m.activeDocumentId)) {
+            view.previewId = m.activeDocumentId
+            files.get(view.previewId).fragment = readerFiles.get(file)
+            readerFiles.delete(file)
+          }
           select(m.activeDocumentId)
         }
         if (m.document) {
@@ -3483,6 +3467,15 @@ export function Editor({ tab, ui }) {
     if (child?.flowmuxEditorHost) appearance(child, ui.options, id)
   }, [ui.options])
   const markdown = /\.(md|markdown|mdown)$/i.test(name)
+  async function openMarkdownFile(href, pane) {
+    const [target, fragment] = href.split(/(?=#)/, 2)
+    const path = decodeURIComponent(target.split('?')[0])
+    const file = await service({ op: 'markdownFile', id, path })
+    if (!frame.current?.isConnected) return
+    if (/\.(md|markdown|mdown)$/i.test(file)) readerFiles.set(file, fragment)
+    else if (/^#L[1-9]\d*/.test(fragment)) revealLines.set(file, parseInt(fragment.slice(2), 10) - 1)
+    send({ op: 'surface', pane, kind: 'editor', value: file })
+  }
   return (
     <>
       {error && (
@@ -3528,13 +3521,14 @@ export function Editor({ tab, ui }) {
           )}
           {/* The sandbox accepts one message per load. */}
           {markdown && preview && (
-            <iframe
-              key={preview.version}
+            <MarkdownFrame
+              key={preview.id + ':' + preview.version}
               className="editor markdown"
-              sandbox="allow-scripts"
-              title="Markdown Preview"
-              src="flowmux-doc://preview/markdown.html"
-              onLoad={(e) => e.currentTarget.contentWindow.postMessage(preview.content, '*')}
+              id={id}
+              source={preview.content}
+              fragment={preview.fragment}
+              openFile={openMarkdownFile}
+              onError={fail}
             />
           )}
           <iframe

@@ -1361,6 +1361,19 @@ app.whenReady().then(async () => {
     // React unmounts a closed browser after its native view has been removed.
     if (!tab && q.op === 'browser' && ['hide', 'bounds', 'cover'].includes(q.action)) return
     if (!tab) throw Error('Tab closed')
+    if (q.op === 'openWebLink' && ['chat', 'browser', 'editor'].includes(tab.kind.type)) {
+      const url = require('./github-links.cjs').webUrl(q.url)
+      if (!url) throw Error('Expected a web link')
+      return shell.openExternal(url)
+    }
+    if (q.op === 'markdownFile' && tab.kind.type === 'editor') {
+      const source = tab.kind.session?.active_file
+      if (!source || !/\.(md|markdown|mdown)$/i.test(source) || typeof q.path !== 'string' ||
+          !q.path || /[:\\\x00-\x1f]/.test(q.path) || path.isAbsolute(q.path))
+        throw Error('Expected a relative file link')
+      const file = path.resolve(path.dirname(source), q.path)
+      return (await require('./chat-files.cjs').localFile(tab.kind.workspace_root, file)).target
+    }
     const sessionKey = q.sessionId && settings.sessionKey(tab.kind.agent, q.sessionId)
     if (q.op === 'checkBrowserClose' && tab.kind.type === 'browser')
       return browser().checkClose(q.id, q.confirmed)
@@ -1482,11 +1495,6 @@ app.whenReady().then(async () => {
           throw Error('Wait for the current turn to finish')
       }
       if (q.op === 'describeGitHub') return github?.describe(q.url) ?? null
-      if (q.op === 'openChatLink') {
-        const url = require('./github-links.cjs').webUrl(q.url)
-        if (!url) throw Error('Expected a web link')
-        return shell.openExternal(url)
-      }
       if (
         branching.has(q.id) &&
         ['chat', 'forkChat', 'newConversation', 'transcript'].includes(q.op)

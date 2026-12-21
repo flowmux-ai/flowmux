@@ -1,5 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useLayoutEffect, useRef } from 'react'
+import { webUrl } from '../github-links.cjs'
+
+export function MarkdownFrame({ source, id, openFile, fragment, onError, className }) {
+  const channel = useRef()
+  useLayoutEffect(() => () => channel.current?.close(), [])
+  function load({ currentTarget: frame }) {
+    const { port1, port2 } = new MessageChannel()
+    channel.current?.close()
+    channel.current = port1
+    port1.onmessage = async ({ data }) => {
+      const pane = frame.closest('[data-pane]')?.dataset.pane
+      if (!frame.isConnected || !pane || typeof data?.href !== 'string') return
+      const url = webUrl(data.href)
+      try {
+        if (!url) await openFile?.(data.href, pane)
+        else if (data.external) await window.flowmux.service({ op: 'openWebLink', id, url })
+        else window.flowmux.send({ op: 'surface', pane, kind: 'browser', value: url })
+      } catch (error) {
+        onError(error.message)
+      }
+    }
+    frame.contentWindow.postMessage({ source, files: !!openFile, fragment }, '*', [port2])
+  }
+  return <iframe className={className} title={openFile ? 'Markdown Preview' : 'Markdown document'}
+    sandbox="allow-scripts" src="flowmux-doc://preview/markdown.html" onLoad={load} />
+}
 
 // Render in the opaque document sandbox. Only an inert image enters the chat DOM.
 export function inlineDiagram(block) {
@@ -51,7 +77,7 @@ function documentSource(source) {
   return '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">' +
     '<style>body{overflow-wrap:anywhere}</style>' + node.innerHTML
 }
-export function Preview({ language, source, close }) {
+export function Preview({ language, source, close, id }) {
   const ref = useRef()
   useLayoutEffect(() => {
     ref.current.showModal()
@@ -62,8 +88,7 @@ export function Preview({ language, source, close }) {
       {diagram && <button onClick={() => window.flowmux.copy(source)}>Copy code</button>}
       <button onClick={() => ref.current.close()}>Close</button></div>
     {diagram ? <pre><code>{source}</code></pre>
-      : language === 'md' ? <iframe title="Markdown document" sandbox="allow-scripts"
-      src="flowmux-doc://preview/markdown.html" onLoad={e => e.currentTarget.contentWindow.postMessage(source, '*')} />
+      : language === 'md' ? <MarkdownFrame source={source} id={id} onError={console.error} />
       : <iframe title="Static document" sandbox="" srcDoc={documentSource(source)} />}
   </dialog>
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Legacy flowmux-md-viewer CLI. Reuse the desktop's offline Markdown renderer.
 const fs = require('node:fs')
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, shell } = require('electron')
+const { webUrl } = require('./github-links.cjs')
 const { parseArgs } = require('node:util')
 
 module.exports = async (args) => {
@@ -34,7 +35,11 @@ module.exports = async (args) => {
   })
   const wc = win.webContents
   wc.setWindowOpenHandler(() => ({ action: 'deny' }))
-  wc.on('will-navigate', (e) => e.preventDefault())
+  wc.on('will-navigate', (e) => {
+    e.preventDefault()
+    const url = webUrl(e.url)
+    if (url && !png) shell.openExternal(url).catch(console.error)
+  })
   const render = async () => {
     const stat = fs.statSync(file)
     if (!stat.isFile() || stat.size > 1024 * 1024)

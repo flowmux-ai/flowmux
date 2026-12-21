@@ -873,12 +873,32 @@ module.exports = async ({
       await click('Refresh document')
     }
     const previous = preview()
-    await refresh('# Preview update')
+    await refresh([
+      '# Preview update', '',
+      '| Links |', '| --- |',
+      '| [**사이트**](https://example.org/a?x=1&y=2)<br>https://example.org/b |',
+      '| [Guide][guide] <a href="#preview-update">Top</a> |', '',
+      '[guide]: guide.md "Read guide"', '',
+      '<a href="javascript:void(0)">Disabled</a> [Blocked](file:///etc/passwd)',
+    ].join('\n'))
     await waitForPreview('main h1', previous)
     assert.equal(
       await preview().executeJavaScript("document.querySelector('main h1')?.innerText"),
       'Preview update',
     )
+    assert.deepEqual(await preview().executeJavaScript(
+      `Array.from(document.querySelectorAll('main a[href]'), a => [a.textContent, a.getAttribute('href')])`
+    ), [
+      ['사이트', 'https://example.org/a?x=1&y=2'],
+      ['https://example.org/b', 'https://example.org/b'],
+      ['Guide', 'guide.md'],
+      ['Top', '#preview-update'],
+    ])
+    assert.ok(await preview().executeJavaScript(
+      `!!document.querySelector('td a strong') && !!document.querySelector('td br') &&
+        document.querySelector('a[title="Read guide"]').tabIndex === 0 &&
+        getComputedStyle(document.querySelector('td a')).textDecorationLine === 'underline'`
+    ))
     await button('Edit')
     await count('iframe.markdown', 0)
     await refresh('# Editor refresh')

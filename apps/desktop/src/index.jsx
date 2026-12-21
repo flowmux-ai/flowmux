@@ -122,7 +122,7 @@ function openReader(views) {
   const w = v?.spaces.find((x) => x.id === v.current)
   if (!w) return
   for (const file of readerQueue.splice(0)) {
-    readerFiles.add(file)
+    readerFiles.set(file, '')
     send({ op: 'surface', kind: 'editor', pane: w.focus, value: file })
   }
 }
