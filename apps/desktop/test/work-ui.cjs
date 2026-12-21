@@ -40,6 +40,10 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     await js("document.querySelectorAll('.tab [role=tab]')[1].click()")
     await wait(transcript + "?.innerText.includes('The test command failed.')")
     await count('button[aria-label=Connect]', 1)
+    await wait("document.querySelector('.verify-turn').innerText==='Verify again'")
+    await js("document.querySelector('.verify-turn').click()")
+    await wait("document.querySelector('.agent-detail[open] pre')?.innerText.includes('verify-fixture')")
+    await js("document.querySelector('.agent-detail[open]').close()")
     assert.equal((await times()).filter((s) => s.startsWith('Completed · ')).length, 2)
     await wait(transcript + ".innerText.includes('Exit code 1')")
     assert.match(await js(work + '.innerText'), /Missing test from native history/)
@@ -100,6 +104,33 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   assert.equal(completed.length, 2)
   await wait("document.querySelector('.chat-changes')?.innerText.includes('README.md')")
   await count('.chat-changes .undo-edit:disabled', 1)
+  const dialog = require('electron').dialog
+  const original = dialog.showMessageBox
+  const chooser = dialog.showOpenDialog
+  const image = path.join(root, 'verify.png')
+  fs.writeFileSync(image, require('./local-image.cjs').png)
+  dialog.showMessageBox = async (_, opts) => ({ response: Number(opts.detail.includes('echo verify-fixture')) })
+  dialog.showOpenDialog = async () => ({ filePaths: [image] })
+  try {
+    await js("document.querySelector('.verify-turn').click()")
+    const verify = "document.querySelector('.agent-detail[open]')"
+    await wait(verify + "?.innerText.includes('Compare PNGs')")
+    await js(verify + ".querySelectorAll('button')[1].click()")
+    await wait(verify + "?.innerText.includes('0 changed pixels')")
+    await js(verify + ".querySelector('summary').click()")
+    await wait(verify + "?.querySelector('img')?.naturalWidth===64")
+    await js(`{ const input=${verify}.querySelector('input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'echo verify-fixture')
+      input.dispatchEvent(new Event('input',{bubbles:true})) }`)
+    await js(verify + ".querySelector('button').click()")
+    await wait(verify + "?.innerText.includes('verify-fixture')")
+    await wait(verify + "?.innerText.includes('Saved in this chat')")
+    await js(verify + ".close()")
+    await count('dialog.agent-detail', 0)
+  } finally {
+    dialog.showMessageBox = original
+    dialog.showOpenDialog = chooser
+  }
   await js("document.querySelector('button.chat-turn-time').click()")
   await wait("document.querySelector('.chat-work').offsetHeight === 0")
   await js("document.querySelector('.turn-logs summary').click()")
@@ -119,7 +150,8 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await js("document.querySelector('.notice-list .tool').click()")
   await count('.notice-list .notice-open', 1)
   assert.equal(await js("document.querySelector('.notice-list b').innerText"), 'Input request')
-  await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
+  await js('document.querySelector(".inbox").closest("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
+  await count('.inbox', 0)
   assert.match(await js(work + '.innerText'), /1 read · 1 command · 1 file change · 1 failed/)
   assert.match(await js(work + '.innerText'), /Failed · Command · npm test/)
   await count('.chat-work script', 0)
