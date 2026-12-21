@@ -56,10 +56,18 @@ function cliDirectory(file = binary()) {
     : join(__dirname, 'bin', 'cli')
 }
 function bundledCli(file = binary()) {
-  const exe = process.platform === 'win32' ? 'flowmux.exe' : 'flowmuxctl'
-  const sibling = file && join(dirname(file), 'cli')
-  const dir = [sibling, join(__dirname, 'bin', 'cli')].find((d) => d && existsSync(join(d, exe)))
-  return dir ? { cli: join(dir, exe), cliDir: dir } : {}
+  const windows = process.platform === 'win32'
+  const exe = windows ? 'flowmux.exe' : 'flowmuxctl'
+  if (file) {
+    const dir = dirname(resolve(file))
+    const staged = join(dir, 'cli', exe)
+    if (existsSync(staged)) return { cli: staged, cliDir: dirname(staged) }
+    const cli = join(dir, windows ? 'flowmux-desktop-ctl.exe' : exe)
+    if (existsSync(cli)) return { cli, cliDir: dir, aliasDir: join(__dirname, 'dev-cli') }
+  }
+  const cliDir = join(__dirname, 'bin', 'cli')
+  const cli = join(cliDir, exe)
+  return existsSync(cli) ? { cli, cliDir } : {}
 }
 function launch(cwd, env, detached = false) {
   const file = binary()

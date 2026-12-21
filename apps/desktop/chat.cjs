@@ -176,10 +176,9 @@ function chatEnv(provider, env = process.env, context = null) {
     if (context.cli) out.FLOWMUX_BUNDLED_CLI_PATH = context.cli
     if (context.cliDir) {
       const key = Object.keys(out).find((k) => k.toUpperCase() === 'PATH') || 'PATH'
-      const existing = (out[key] || '').split(path.delimiter).filter(Boolean)
-      if (!existing.includes(context.cliDir)) {
-        out[key] = [context.cliDir, out[key]].filter(Boolean).join(path.delimiter)
-      }
+      const dirs = [context.aliasDir, context.cliDir].filter(Boolean)
+      const existing = out[key] ? out[key].split(path.delimiter) : []
+      out[key] = [...dirs, ...existing.filter(dir => !dirs.includes(dir))].join(path.delimiter)
     }
   }
   return out

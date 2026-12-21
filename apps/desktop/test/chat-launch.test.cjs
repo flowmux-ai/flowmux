@@ -63,6 +63,31 @@ test('A chat receives its own desktop CLI context without inheriting the parent 
   assert.equal(dedup.Path, expectedPath)
 })
 
+test('Development chats use the CLI beside their host before an older PATH entry', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux cli '))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const windows = process.platform === 'win32'
+  const { bundledCli } = require('../transport.cjs')
+  for (const profile of ['debug', 'release']) {
+    const dir = path.join(root, profile)
+    fs.mkdirSync(dir)
+    const host = path.join(dir, 'flowmux-desktop-host' + (windows ? '.exe' : ''))
+    const cli = path.join(dir, windows ? 'flowmux-desktop-ctl.exe' : 'flowmuxctl')
+    fs.writeFileSync(cli, '#!/bin/sh\nprintf "%s" "$1"\n', { mode: 0o755 })
+    const context = bundledCli(host)
+    const env = chatEnv('codex', { PATH: [root, dir].join(path.delimiter) }, context)
+    assert.equal(env.FLOWMUX_BUNDLED_CLI_PATH, cli)
+    assert.deepEqual(env.PATH.split(path.delimiter), [context.aliasDir, dir, root])
+    if (!windows)
+      assert.equal(require('node:child_process').execFileSync('flowmux', ['two words'],
+        { env, encoding: 'utf8' }), 'two words')
+    fs.mkdirSync(path.join(dir, 'cli'))
+    const staged = path.join(dir, 'cli', windows ? 'flowmux.exe' : 'flowmuxctl')
+    fs.writeFileSync(staged, '')
+    assert.equal(bundledCli(host).cli, staged)
+  }
+})
+
 test('Windows chats find .cmd shims on PATH and run them through cmd.exe', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-chat-bin-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))

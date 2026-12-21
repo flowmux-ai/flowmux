@@ -1251,9 +1251,7 @@ app.whenReady().then(async () => {
           name: r.agent, status: r.ok ? 'OK' : 'Check', detail: r.error || r.status,
         })) }]
       }
-      const transport = require('./transport.cjs')
-      const cli = [transport.cliDirectory(), path.dirname(transport.binary())]
-        .map(dir => path.join(dir, 'flowmuxctl')).find(file => require('node:fs').existsSync(file))
+      const { cli } = require('./transport.cjs').bundledCli()
       if (!cli) throw Error('The bundled flowmuxctl is unavailable.')
       const run = require('node:util').promisify(require('node:child_process').execFile)
       const { stdout } = await run(cli, ['--json', '--socket', ctl.endpoint, 'doctor'],
