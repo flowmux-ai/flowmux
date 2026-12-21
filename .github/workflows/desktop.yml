@@ -216,6 +216,9 @@ jobs:
           fi
           "${run[@]}" node test/import-gtk.cjs
           if [[ "$RUNNER_OS" != macOS ]]; then "${run[@]}" node test/import-large.cjs; fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            FLOWMUX_TEST_LARGE=15x2x8 "${run[@]}" node test/import-large.cjs
+          fi
 
   gtk-comparison:
     if: github.event_name == 'pull_request' || inputs.suite == 'extended' || inputs.suite == 'measurements'

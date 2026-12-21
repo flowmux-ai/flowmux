@@ -96,6 +96,7 @@ console.log('Imported', fs.statSync(state).size, 'bytes in', Date.now() - starte
 assert.equal(result.workspaces, spaces)
 assert.equal(result.sessions, spaces * chats)
 const get = (name) => JSON.parse(fs.readFileSync(path.join(profile, name + '.json'), 'utf8'))
+assert.equal(Object.keys(get('sessions')).length, spaces * chats)
 const history = Object.values(get('history'))
 assert.equal(history.length, spaces * terminals)
 // Every terminal retains recent rows, even when the total budget is full.
@@ -128,6 +129,7 @@ const run = spawnSync(require('electron'), ['.', '--integration-test'], {
 })
 if (run.error) throw run.error
 assert.equal(run.status, 0)
+assert.equal(Object.keys(get('sessions')).length, spaces * chats)
 const restored = Object.values(get('history'))
 assert.equal(restored.length, spaces * terminals)
 assert.equal(restored.filter((h) => h.text.includes('한글 & color')).length, history.length)
