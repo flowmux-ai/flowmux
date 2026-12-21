@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const fs = require('node:fs')
 const path = require('node:path')
+const archive = require('./transcript-store.cjs')
 const crypto = require('node:crypto')
 function read(file, fallback = {}, preserve = false) {
   try {
@@ -336,7 +337,7 @@ function profile(dir, test, screen) {
         })
     },
     transcript(key, through) {
-      const rows = load('chat-history')[key] || []
+      const rows = archive.transcript(dir, key) || load('chat-history')[key] || []
       if (through === undefined) return rows
       const i = rows.findIndex((row) => row.own && row.checkpoint === through)
       let end = i + 1
@@ -365,7 +366,7 @@ function profile(dir, test, screen) {
       const previous = this.sessions[id]
       // The 100-session index can expire before the transcript. Its owner is then unknown.
       const stored = !previous && load('chat-history')
-      if (stored && id === session.sessionId && Object.hasOwn(stored, id))
+      if (stored && id === session.sessionId && (Object.hasOwn(stored, id) || archive.transcript(dir, id)))
         id = session.provider + '/' + id
       session = { ...previous, ...session }
       if (turn?.stats?.usageTotal) session.usageTotal = turn.stats.usageTotal
@@ -448,6 +449,8 @@ function profile(dir, test, screen) {
           if (size > 4 * 1024 * 1024) break
           keep[key] = messages
         }
+        const seed = !previous && (forkRows || (parent && this.sessions[parent] && this.transcript(parent)))
+        archive.append(dir, seed ? { ...history, [id]: seed } : history, id, exchange)
         save(file('chat-history'), keep)
       }
       for (const s of Object.values(this.sessions))

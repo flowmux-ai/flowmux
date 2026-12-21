@@ -150,7 +150,7 @@ function exportGtk(source, destination) {
     })
     fs.unlinkSync(check)
     const history = load('history')
-    const messages = load('chat-history')
+    const messages = require('../transcript-store.cjs').exportAll(source, load('chat-history'))
     const warnings = []
     const ports = load('ssh-ports')
     const open = new Map()

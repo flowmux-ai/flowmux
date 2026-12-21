@@ -102,7 +102,7 @@ test('Image store checks type, dimensions, batch and byte limits, and refuses sy
   a.prune(new Map())
   await assert.rejects(a.resolve(1, [id]))
 })
-test('An oversized answer is truncated without dropping the saved conversation', (t) => {
+test('An oversized answer is archived intact without dropping the saved conversation', (t) => {
   const dir = folder(t)
   const p = profile(dir, true, {})
   const session = { surface: 'tab', sessionId: 'big', provider: 'codex' }
@@ -113,8 +113,20 @@ test('An oversized answer is truncated without dropping the saved conversation',
     rows.map((row) => row.body.slice(0, 6)),
     ['first', 'kept', 'second', 'xxxxxx'],
   )
-  assert.match(rows[3].body, /\(truncated in saved history\)$/)
-  assert.ok(Buffer.byteLength(rows[3].body) < 129 * 1024)
+  assert.equal(rows[3].body, 'x'.repeat(513 * 1024))
+})
+test('Earlier turns survive a cold restart and a fork across the snapshot boundary', (t) => {
+  const dir = folder(t)
+  const p = profile(dir, true, {})
+  const session = { sessionId: 'history', provider: 'codex' }
+  for (let i = 1; i <= 130; i++)
+    p.remember(session, { prompt: String(i), answer: 'ok', checkpoint: 'cp' + i })
+  const cold = profile(dir, true, {})
+  assert.equal(cold.transcript('history').length, 260)
+  const fork = cold.transcript('history', 'cp101')
+  cold.remember({ ...session, sessionId: 'child', parentId: 'history' }, null, fork)
+  assert.equal(cold.transcript('child').length, 202)
+  assert.equal(cold.transcript('child')[0].body, '1')
 })
 test("A long prompt is saved whole so a retry after restart resends the user's own text", (t) => {
   const dir = folder(t)
@@ -134,10 +146,10 @@ test('History trims whole exchanges and preserves a prompt expanded by JSON esca
   p.remember(session, { prompt, answer: 'done', checkpoint: 'one' })
   assert.ok(profile(dir, true, {}).transcript('escaped')[0].body === prompt)
   p.remember(session, { prompt: 'next', answer: 'ok', checkpoint: 'two' })
-  assert.deepEqual(p.transcript('escaped').map((m) => m.body), ['next', 'ok'])
+  assert.deepEqual(p.transcript('escaped').map((m) => m.body), [prompt, 'done', 'next', 'ok'])
   assert.throws(
     () => p.remember(session, { prompt, parts: [prompt, prompt], checkpoint: 'three' }),
     /too large to save/,
   )
-  assert.deepEqual(p.transcript('escaped').map((m) => m.body), ['next', 'ok'])
+  assert.deepEqual(p.transcript('escaped').map((m) => m.body), [prompt, 'done', 'next', 'ok'])
 })

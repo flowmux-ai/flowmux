@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// chat-history.json remains a small compatibility snapshot. The journal owns
+// complete exchanges, including older sessions displaced from that snapshot.
+const fs = require('node:fs')
+const path = require('node:path')
+function journal(dir, write, run) {
+  const file = path.join(dir, 'transcripts.sqlite')
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+  if (!stat && !write) return
+  if (stat && !stat.isFile()) throw Error('Invalid transcript journal')
+  if (!stat) fs.closeSync(fs.openSync(file, 'wx', 0o600))
+  const db = new (require('node:sqlite').DatabaseSync)(file, { readOnly: !write })
+  try {
+    if (write) {
+      db.exec('CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY, session TEXT, row TEXT); CREATE INDEX IF NOT EXISTS session_messages ON messages(session, seq); BEGIN IMMEDIATE')
+    }
+    const result = run(db)
+    if (write) db.exec('COMMIT')
+    return result
+  } finally {
+    db.close()
+  }
+}
+function append(dir, legacy, key, exchange = []) {
+  journal(dir, true, (db) => {
+    const exists = db.prepare('SELECT 1 FROM messages WHERE session=? LIMIT 1')
+    const insert = db.prepare('INSERT INTO messages(session,row) VALUES(?,?)')
+    for (const [id, rows] of Object.entries(legacy))
+      if (!exists.get(id)) for (const row of rows) insert.run(id, JSON.stringify(row))
+    for (const row of exchange) insert.run(key, JSON.stringify(row))
+  })
+}
+function transcript(dir, key) {
+  return journal(dir, false, (db) => {
+    const rows = db.prepare('SELECT row FROM messages WHERE session=? ORDER BY seq').all(key)
+    if (rows.length) return rows.map(({ row }) => JSON.parse(row))
+  })
+}
+function exportAll(dir, messages) {
+  journal(dir, false, (db) => {
+    let last
+    for (const { session, row } of db.prepare('SELECT session,row FROM messages ORDER BY session,seq').iterate()) {
+      if (last !== session) {
+        last = session
+        messages[session] = []
+      }
+      messages[session].push(JSON.parse(row))
+    }
+  })
+  return messages
+}
+module.exports = { append, transcript, exportAll }

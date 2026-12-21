@@ -331,17 +331,6 @@ export function viewEvent(event) {
         c.messages.at(-1).outcome = 'Stopped'
       if (event.status && c.messages.at(-1).outcome) c.messages.at(-1).outcomeSeconds = c.elapsed
     }
-    // Trim whole exchanges. Even one large answer must keep its prompt for chat wait.
-    let size = 0, first = -1
-    for (let i = c.messages.length - 1; i >= 0; i--) {
-      const row = c.messages[i]
-      size += row.body.length
-      if (first >= 0 && (i < c.messages.length - 200 || size > 2 * 1024 * 1024)) {
-        c.messages.splice(0, first)
-        break
-      }
-      if (row.own && !row.steered) first = i
-    }
     // Never replay a turn after a crash. It may have reached the provider
     // even if its acknowledgement did not make it to the renderer.
     if (event.status && event.status !== 'working') c.inFlight = undefined
