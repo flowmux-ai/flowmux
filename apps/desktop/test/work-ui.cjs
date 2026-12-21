@@ -73,11 +73,22 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   assert.match(await js(work + '.innerText'), /Running · Read · Get-Content/)
   await wait(transcript + ".innerText.includes('Flowmux project')")
   assert.doesNotMatch(await js(transcript + '.textContent'), /incorrect turn/)
+  await ask('Rewind example')
+  await count('.queued', 1)
   await js(
     "Array.from(document.querySelectorAll('.chat-approval button')).find(b=>b.innerText==='Deny').click()",
   )
   await wait(transcript + ".innerText.includes('Exit code 1')")
   await wait(transcript + ".innerText.includes('The test command failed.')")
+  await wait(transcript + ".innerText.includes('Second response')")
+  await count('[aria-label="Stop"]', 0)
+  await click('Notifications')
+  await count('.notice-list', 1)
+  assert.deepEqual(
+    await js("Array.from(document.querySelectorAll('.notice-list b'), b => b.innerText)"),
+    ['Completed', 'Input request'],
+  )
+  await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
   assert.match(await js(work + '.innerText'), /1 read · 1 command · 1 file change · 1 failed/)
   assert.match(await js(work + '.innerText'), /Failed · Command · npm test/)
   await count('.chat-work script', 0)

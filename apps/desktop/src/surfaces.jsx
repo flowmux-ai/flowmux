@@ -223,6 +223,10 @@ function TurnTime({ started, elapsed, status }) {
     </>
   )
 }
+let publishStatus
+export function onChatStatus(fn) {
+  publishStatus = fn
+}
 export function viewEvent(event) {
   if (event.chat) {
     const c = conversation(event.chat)
@@ -307,7 +311,6 @@ export function viewEvent(event) {
       }
       c.activity = event.activity || ''
       if (c.status === 'idle') c.partial = ''
-      if (c.status === 'done' && c.queue.length) queueMicrotask(() => sendNext(event.chat, c))
     }
     if (event.sessionId) {
       if (!c.sessionId && !c.messages.length && !event.text) c.loading = true
@@ -359,6 +362,10 @@ export function viewEvent(event) {
         send({ op: 'recoverChat', id: event.chat, value })
       }
     }
+    // Advance after saving the finished turn, before publishing the chat's status.
+    if (event.status === 'done') sendNext(event.chat, c)
+    if (event.status && event.status === c.status)
+      publishStatus?.(event.chat, event.name || c.agent, event.status, event.error)
   } else if (event.browser) {
     if (event.command) window.dispatchEvent(new CustomEvent('browser-key', { detail: event }))
     else browserState.set(event.browser, { ...browserState.get(event.browser), ...event })

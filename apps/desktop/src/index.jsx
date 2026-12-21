@@ -52,6 +52,7 @@ import { Welcome } from './welcome'
 import { TerminalPreview } from './terminal-preview'
 import {
   viewEvent,
+  onChatStatus,
   thread,
   editorPreview,
   pruneViews,
@@ -192,6 +193,12 @@ function Desktop() {
       }
       setNotices((old) => [notice, ...old].slice(0, 50))
     })
+    onChatStatus((id, name, status, error) => {
+      setSignals((old) => presence(old, { presence: id, name, status }))
+      if (error) notice(id, error, undefined, 'error')
+      else if (status === 'done')
+        notice(id, name + ' · Response completed', undefined, 'turn_completed')
+    })
     function revealNotification(id) {
       if (!sources.has(id)) return
       activate(id)
@@ -328,16 +335,6 @@ function Desktop() {
             }),
           )
           if (event.approval) notice(event.chat, event.approval.title, undefined, 'needs_input')
-        }
-        if (event.chat && event.status) {
-          setSignals((old) => presence(old, { ...event, presence: event.chat }))
-          if (event.status !== 'working' && event.status !== 'idle')
-            notice(
-              event.chat,
-              event.error || event.name + ' · Response completed',
-              undefined,
-              event.error ? 'error' : 'turn_completed',
-            )
         }
         return
       }
