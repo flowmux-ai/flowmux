@@ -76,6 +76,43 @@ test('Handoff during script preparation cancels the mutation before Chromium rec
   assert.equal(c.busy, false)
   other.admit(null, true)()
 })
+test('A resized browser remeasures the target before sending a single click', async () => {
+  const scripts = []
+  const events = []
+  const wc = {
+    isDestroyed: () => false,
+    getBackgroundThrottling: () => false,
+    getZoomFactor: () => 1.25,
+    executeJavaScriptInIsolatedWorld(_, [{ code }]) {
+      const step = code.match(/prepare|cancel|finish/)[0]
+      scripts.push(step)
+      if (step !== 'prepare') return { ok: 'ok' }
+      const target = scripts.length === 1 ? { y: 59, height: 399 } : { y: 80, height: 533 }
+      return { ok: JSON.stringify({ x: 100, width: 406, ...target }) }
+    },
+    sendInputEvent: (event) => events.push([event.type, event.x, event.y]),
+  }
+  const view = {
+    webContents: wc,
+    getVisible: () => true,
+    getBounds: () => ({ width: 508, height: 666 }),
+  }
+  await remote({
+    id: 'A',
+    active: true,
+    task: null,
+    tabs: new Map([['A', { control: make(), generation: 1, view }]]),
+    query: { verb: 'browser_click' },
+    valid: () => true,
+    compile: () => ({ code: 'prepare', cancel: 'cancel', finish: 'finish' }),
+  })
+  assert.deepEqual(scripts, ['prepare', 'cancel', 'prepare', 'finish'])
+  assert.deepEqual(events, [
+    ['mouseMove', 125, 100],
+    ['mouseDown', 125, 100],
+    ['mouseUp', 125, 100],
+  ])
+})
 test(
   'A long browser poll blocks only its own tab until interrupted',
   { timeout: 2000 },

@@ -322,19 +322,22 @@ function checked(result) {
   if (result.startsWith('error:')) throw Error(result.slice(6).trim())
   return result
 }
-function pointer(wc, tab, verb, geometry) {
-  const { x, y, width, height } = JSON.parse(geometry)
+function tryPointer(wc, tab, verb, geometry) {
+  const { x, y, width, height, end } = JSON.parse(geometry)
   const bounds = tab.view.getBounds()
   if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || x >= width || y >= height)
     throw Error('Target outside viewport')
+  // WebContentsView can resize before Chromium lays out the new CSS viewport.
+  const zoom = wc.getZoomFactor()
+  if (Math.abs(bounds.width / zoom - width) > 1 || Math.abs(bounds.height / zoom - height) > 1)
+    return false
   const pos = {
     x: Math.round((x * bounds.width) / width),
     y: Math.round((y * bounds.height) / height),
   }
   wc.sendInputEvent({ type: 'mouseMove', ...pos })
-  if (verb === 'browser_hover') return
+  if (verb === 'browser_hover') return true
   if (verb === 'browser_drag') {
-    const { end } = JSON.parse(geometry)
     const to = {
       x: Math.round((end.x * bounds.width) / end.width),
       y: Math.round((end.y * bounds.height) / end.height),
@@ -349,12 +352,13 @@ function pointer(wc, tab, verb, geometry) {
         y: Math.round(pos.y + ((to.y - pos.y) * i) / 12),
       })
     wc.sendInputEvent({ ...to, type: 'mouseUp', button: 'left', clickCount: 1 })
-    return
+    return true
   }
   for (let clickCount = 1; clickCount <= (verb === 'browser_dbl_click' ? 2 : 1); clickCount++) {
     for (const type of ['mouseDown', 'mouseUp'])
       wc.sendInputEvent({ ...pos, type, clickCount, button: 'left' })
   }
+  return true
 }
 function keypress(wc, plan) {
   const modifiers = Object.keys(plan.modifiers).filter((k) => plan.modifiers[k])
@@ -760,26 +764,34 @@ async function dispatch(ctx) {
     if (action.startsWith('is_')) return bool(result === 'true')
     if (plan.finish) {
       let sent = false
-      try {
+      function guardInput() {
         guard()
         if (!visible()) throw Error('Browser tab is no longer visible')
+      }
+      try {
+        guardInput()
         if (action === 'type') await whileReady(wc, () => wc.insertText(q.text))
         else if (action === 'press') await keypress(wc, plan)
-        else
-          pointer(
-            wc,
-            tab,
+        else {
+          const verb =
             action === 'pointer'
               ? 'browser_' + (q.action === 'dblclick' ? 'dbl_click' : q.action)
-              : q.verb,
-            result,
-          )
+              : q.verb
+          const deadline = performance.now() + 2000
+          while (!tryPointer(wc, tab, verb, result)) {
+            if (performance.now() >= deadline) throw Error('Browser viewport did not stabilize')
+            checked(await run(wc, plan.cancel))
+            guardInput()
+            result = checked(await run(wc, plan.code))
+            guardInput()
+          }
+        }
         sent = true
         checked(await run(wc, plan.finish))
       } catch (e) {
         // The input was delivered. Page JavaScript cannot finish while its
         // dialog is up, so report the interruption and never replay input.
-        if (e instanceof DialogPending) return 'browser_ok'
+        if (e instanceof DialogPending && (sent || action === 'type')) return 'browser_ok'
         // A child can close itself synchronously in its click handler, before
         // Chromium can acknowledge the input. Never retry on the opener.
         if (sent && tab.popup && !wc.isDestroyed() && /frame was disposed/i.test(e.message)) {
