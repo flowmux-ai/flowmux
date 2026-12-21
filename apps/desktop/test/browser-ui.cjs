@@ -890,6 +890,7 @@ module.exports = async ({ win, post, state, connection, js, count, capture, cont
     await clickTask('.related-tab')
     await wait("document.body.innerText.includes('related tab is no longer available')")
     await clickTask('.clear-task')
+    await count('.browser-task-bar', 0)
     await checkBlankPopup({ win, parent, findPopup, cmd, p, base, count, js, wait, capture, context })
     const stop = await batch([['click', await findPopup()], ['title']])
     assert.equal(stop.stopped?.reason, 'popup_created', JSON.stringify(stop))
