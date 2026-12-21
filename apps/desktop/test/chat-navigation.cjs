@@ -24,6 +24,11 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     await js("document.querySelector('.verify-turn').click()")
     await count('dialog[open] input', 1)
     await js("document.querySelector('dialog[open]').close()")
+    post({ chat: id, status: 'working', automatic: 'Math' })
+    post({ chat: id, status: 'done', elapsed: 1, text: '- [x] $x^2$\n- [ ] pending\n\n$$\\sqrt{4}$$' })
+    await count('.chat-math', 2)
+    await count('.chat-md [aria-label=Completed]', 1)
+    await count('.chat-md [aria-label=Incomplete]', 1)
     post({ chat: id, status: 'working', automatic: 'Code' })
     const sample = 'const value = "' + 'a'.repeat(150) + '"\n'
     post({ chat: id, status: 'done', elapsed: 1, text: '```js\n' + sample + '```' })

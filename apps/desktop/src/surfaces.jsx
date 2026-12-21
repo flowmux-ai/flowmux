@@ -802,6 +802,7 @@ function renderAnswer(text) {
   if (!markdown) {
     const MarkdownIt = require('markdown-it')
     markdown = new MarkdownIt({ html: false, breaks: true, linkify: true })
+    require('../chat-math.cjs').install(markdown)
     markdown.renderer.rules.image = (tokens, i) => {
       const escape = markdown.utils.escapeHtml
       const alt = escape(tokens[i].content || 'Media')
