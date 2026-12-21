@@ -47,7 +47,7 @@ import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
 import { focusColor, focusOpacity, lightTheme, palette as terminalPalette } from './themes'
 import { Options, shortcut, hints, appKeys } from './options'
-import { AgentPicker, Panel, People, PinnedLimits, UsagePopover, chatProviders, hasPins } from './panels'
+import { AgentPicker, Panel, People, PinnedLimits, UsagePopover, chatProviders } from './panels'
 import { Welcome } from './welcome'
 import { TerminalPreview } from './terminal-preview'
 import {
@@ -586,6 +586,7 @@ function App({
     root.dataset.minimap = options.terminal_minimap_enabled === false ? 'off' : 'on'
   }, [options, document])
   const [overlay, setPopup] = useState(null)
+  const [plans, setPlans] = useState(null)
   useEffect(() => {
     if (!welcome) return
     endWelcome()
@@ -1518,13 +1519,12 @@ function App({
             )}
         </div>
         {bar && ui.agents.length + managed.length > 0 && <Agents ui={ui} bar />}
-        {options.usage_bar_enabled !== false &&
-          (hasPins(options) || ui.agents.some((x) => thread(x.t.id)?.tokens)) && (
-            <div className="usage-strip">
-              {hasPins(options) && <PinnedLimits options={options} />}
-              {ui.agents.some((x) => thread(x.t.id)?.tokens) && <People ui={ui} usage />}
-            </div>
-          )}
+        {options.usage_bar_enabled !== false && (
+          <div className="usage-strip">
+            <PinnedLimits options={options} plans={plans} setPlans={setPlans} />
+            {ui.agents.some((x) => thread(x.t.id)?.tokens) && <People ui={ui} usage />}
+          </div>
+        )}
       </main>
       {overview && (
         <Overview
@@ -1537,7 +1537,9 @@ function App({
           exit={() => setOverview(false)}
         />
       )}
-      {popup?.kind === 'usage' && <UsagePopover options={options} close={() => setPopup(null)} />}
+      {popup?.kind === 'usage' && (
+        <UsagePopover options={options} plans={plans} setPlans={setPlans} close={() => setPopup(null)} />
+      )}
       {popup && popup.kind !== 'usage' && (
         <Popup
           key={page?.id ?? popup.kind}

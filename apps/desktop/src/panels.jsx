@@ -38,9 +38,29 @@ const pinned = (pins, w) =>
       ? pin.source_id === w.id
       : pin.label === w.label && (pin.scope ?? null) === (w.scope ?? null),
   )
-function togglePin(options, name, w, on) {
+// A missing selection follows GTK's automatic windows. An explicit [] hides this provider.
+function selectedPins(options, name, windows = []) {
+  const saved = options.usage_bar_pins?.[pinKeys[name]]
+  if (saved != null) return saved
+  const valid = windows.filter((w) => Number.isFinite(w.used) && w.used >= 0)
+  const highest = (matches) =>
+    valid.filter(matches).reduce((best, w) => (!best || w.used > best.used ? w : best), null)
+  const weekly = (w) => w.label === 'Weekly'
+  const slots = []
+  if (name === 'Codex' || name === 'Claude') {
+    slots.push(highest((w) => w.label === '5 hours'))
+    const all = name === 'Claude' && highest((w) => weekly(w) && !w.scope)
+    slots.push(all || highest(weekly))
+    if (name === 'Claude') slots.push(highest((w) => weekly(w) && w.scope === 'Fable'))
+    if (!slots.some(Boolean))
+      slots.push(highest((w) => w.scope === (name === 'Claude' ? 'Extra usage' : 'Individual')))
+  }
+  if (!slots.some(Boolean)) slots.push(highest(() => true))
+  return [...new Set(slots.filter(Boolean))].map(pinOf)
+}
+function togglePin(options, name, windows, w, on) {
   const key = pinKeys[name]
-  const old = options.usage_bar_pins?.[key] || []
+  const old = selectedPins(options, name, windows)
   const next = old.filter((pin) => !pinned([pin], w))
   if (on) next.push(pinOf(w))
   service({
@@ -48,11 +68,7 @@ function togglePin(options, name, w, on) {
     options: { usage_bar_pins: { ...options.usage_bar_pins, [key]: next } },
   }).catch(() => {})
 }
-export const hasPins = (options) =>
-  Object.values(options.usage_bar_pins || {}).some((list) => list?.length)
-// Pinned provider windows in the usage strip, refreshed like GTK's footer.
-export function PinnedLimits({ options }) {
-  const [plans, setPlans] = useState(null)
+export function PinnedLimits({ options, plans, setPlans }) {
   useEffect(() => {
     let live = true
     const load = () =>
@@ -67,13 +83,18 @@ export function PinnedLimits({ options }) {
     }
   }, [])
   if (!plans) return null
-  return Object.entries(pinKeys).flatMap(([name, key]) =>
-    (plans[name]?.windows || [])
-      .filter((w) => Number.isFinite(w.used) && pinned(options.usage_bar_pins?.[key], w))
+  return Object.keys(pinKeys).flatMap((name) => {
+    const windows = plans[name]?.windows || []
+    const pins = selectedPins(options, name, windows)
+    if (name === 'Gemini CLI' && !pins.length && options.usage_bar_pins?.gemini == null && plans[name]?.today > 0)
+      return <span key={name} className="pinned-limit">{name} · {compact(plans[name].today)} tokens today</span>
+    return windows
+      .filter((w) => Number.isFinite(w.used) && w.used >= 0 && pinned(pins, w))
       .map((w) => {
         const text = [name, w.label, w.scope].filter(Boolean).join(' · ')
         return (
-          <span className="pinned-limit" key={name + w.id} title={text}>
+          <span className="pinned-limit" data-provider={name} key={name + w.id} title={text}>
+            <strong>{name}</strong>
             <small>
               {Math.round(w.used)}% {w.scope || w.label}
               {w.resets ? ' · ' + resets(w.resets) : ''}
@@ -81,8 +102,8 @@ export function PinnedLimits({ options }) {
             <progress max="100" value={w.used} aria-label={text} />
           </span>
         )
-      }),
-  )
+      })
+  })
 }
 const two = (n) => String(n).padStart(2, '0')
 const hours = (d) => two(d.getHours()) + ':' + two(d.getMinutes())
@@ -94,7 +115,7 @@ function resetDetail(at) {
       : 'at ' + two(d.getMonth() + 1) + '/' + two(d.getDate()) + ' '
   return resets(at) + ' · Resets ' + date + hours(d)
 }
-export function UsagePopover({ options, close }) {
+export function UsagePopover({ options, plans, setPlans, close }) {
   const ref = useRef(null)
   const accounts = useAccountDetails()
   React.useLayoutEffect(() => {
@@ -126,7 +147,6 @@ export function UsagePopover({ options, close }) {
       win.removeEventListener('resize', position)
     }
   }, [])
-  const [plans, setPlans] = useState(null)
   const [busy, setBusy] = useState(false)
   const [, tick] = useState(0)
   const live = useRef(true)
@@ -212,9 +232,9 @@ export function UsagePopover({ options, close }) {
                       <Tool
                         name="pin"
                         label="Pin to usage bar"
-                        pressed={pinned(options.usage_bar_pins?.[pinKeys[name]], w)}
+                        pressed={pinned(selectedPins(options, name, p.windows), w)}
                         run={(e) =>
-                          togglePin(options, name, w, e.currentTarget.ariaPressed !== 'true')
+                          togglePin(options, name, p.windows, w, e.currentTarget.ariaPressed !== 'true')
                         }
                       />
                     )}

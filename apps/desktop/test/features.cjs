@@ -1351,17 +1351,21 @@ module.exports = async ({
     assert.match(usage, /Antigravity\s+Updated \d\d:\d\d\s+Weekly · Gemini Models\s*75%/)
     assert.match(usage, /Model quota · Pro\s*30%/)
   }
-  // GTK usage_bar_pins: a pinned window shows in the usage bar until unpinned.
   const pin = "document.querySelector('.plan-limits [data-provider=Codex] .tool')"
+  const meter = '.usage-strip [data-provider=Codex] progress'
+  await wait(`document.querySelector('${meter}')?.value === 40`)
+  assert.equal(await js(pin + '.ariaPressed'), 'true')
   await js(pin + '.click()')
-  await wait("document.querySelector('.usage-strip .pinned-limit')?.innerText.startsWith('40%')")
+  await wait(`![...document.querySelectorAll('${meter}')].some(m => m.value === 40)`)
+  await count('.usage-strip [data-provider=Claude] progress', 1)
   await click('Show bar')
   await count('.usage-strip', 0)
   await click('Show bar')
-  await count('.usage-strip .pinned-limit', 1)
+  await count('.usage-strip [data-provider=Claude] progress', 1)
   await js(pin + '.click()')
-  await count('.usage-strip .pinned-limit', 0)
-  console.log('Pinned a Codex window to the usage bar and removed it')
+  await wait(`document.querySelector('${meter}')?.value === 40`)
+  await count('.usage-strip [data-provider=Codex] progress', 2)
+  console.log('Automatic usage windows, unpin, hide, show and re-pin passed')
   const anchorPoint = await js(
     '(() => { const r = document.querySelector(\'[aria-label="AI usage"]\').getBoundingClientRect();return {x:Math.round(r.left+r.width/2), y:Math.round(r.top+r.height/2)} })()',
   )

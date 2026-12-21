@@ -1093,6 +1093,16 @@ dialog.bookmarks > button {
   max-height: 25%;
   background: var(--side-bg);
 }
+.usage-strip:empty {
+  display: none;
+}
+.usage-strip {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 3px 8px;
+  border-top: 1px solid var(--line);
+}
 .usage-strip .pinned-limit {
   display: inline-flex;
   align-items: center;
@@ -1101,7 +1111,8 @@ dialog.bookmarks > button {
   white-space: nowrap;
 }
 .usage-strip .pinned-limit progress {
-  width: 54px;
+  width: 64px;
+  accent-color: var(--accent, #ec8657);
 }
 .flow-strip .people,
 .usage-strip .people {
