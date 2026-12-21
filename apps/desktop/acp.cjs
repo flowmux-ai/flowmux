@@ -297,6 +297,9 @@ function acp(child, provider) {
   function update(u) {
     const { emit } = current
     switch (u?.sessionUpdate) {
+      case 'agent_thought_chunk':
+        emit({ activity: 'Reasoning…' })
+        break
       case 'agent_message_chunk':
         if (u.content?.type === 'text' && str(u.content.text)) {
           current.partial += u.content.text

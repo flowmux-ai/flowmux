@@ -32,6 +32,7 @@ function parse(provider, event) {
     }
     if (event.parent_tool_use_id) return null
     if (e?.delta?.type === 'text_delta') return { delta: e.delta.text }
+    if (e?.content_block?.type === 'thinking') return { activity: 'Reasoning…' }
     if (e?.content_block?.type === 'tool_use') return { activity: e.content_block.name }
   } else if (event.type === 'result') {
     return {

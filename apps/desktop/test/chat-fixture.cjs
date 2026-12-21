@@ -228,11 +228,18 @@ if (require.main === module) {
         event('turn/completed', { turn: { id: turnId, status: 'completed' } })
       } else if (method === 'turn/start' && params.input[0].text?.endsWith('Wait for Stop')) {
         send({ id, result: { turn: { id: 'pending' } } })
-        if (process.env.FLOWMUX_TEST_WORK)
+        if (process.env.FLOWMUX_TEST_WORK) {
+          const pending = { turnId: 'pending', itemId: 'summary' }
+          event('turn/plan/updated', { ...pending, plan: [{ step: 'Check files', status: 'inProgress' }] })
+          event('item/started', { ...pending, item: { type: 'reasoning', id: 'summary' } })
+          event('item/reasoning/textDelta', { ...pending, delta: 'hidden content' })
+          event('item/reasoning/summaryTextDelta', { ...pending, delta: 'Checking ' })
+          event('item/reasoning/summaryTextDelta', { ...pending, delta: 'the build' })
           event('item/started', {
             turnId: 'pending',
             item: { type: 'commandExecution', id: 'scan', command: 'npm run watch' },
           })
+        }
         event(
           'item/commandExecution/requestApproval',
           { turnId: 'pending', command: 'Get-Date' },

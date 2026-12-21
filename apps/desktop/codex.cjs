@@ -186,6 +186,7 @@ function codex(child, automatic) {
       threadId: thread,
       input: items,
       effort: settings.effort || undefined,
+      summary: 'auto',
       model: settings.model || undefined,
       // Standard clears a tier an earlier turn chose.
       ...(settings.speed
@@ -400,6 +401,23 @@ function codex(child, automatic) {
         }
         break
       }
+      case 'item/reasoning/summaryTextDelta':
+        current.stream.summary(p.itemId, p.delta, p.summaryIndex)
+        break
+      case 'turn/plan/updated':
+        if (Array.isArray(p.plan))
+          emit({
+            work: {
+              id: 'plan',
+              kind: 'plan',
+              title: 'Plan',
+              running: false,
+              detail: p.plan
+                .map((step) => (step?.status === 'completed' ? '✓ ' : step?.status === 'inProgress' ? '→ ' : '· ') + (step?.step || ''))
+                .join('\n').slice(0, 16384),
+            },
+          })
+        break
       case 'item/commandExecution/outputDelta':
         current.stream.append(p.itemId, p.delta)
         break

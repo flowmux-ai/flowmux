@@ -24,6 +24,12 @@ function codexWork(item, running) {
     title,
     detail
   switch (item.type) {
+    case 'reasoning':
+      kind = 'summary'
+      title = 'Reasoning'
+      // Only the provider's display summary belongs in the transcript.
+      detail = Array.isArray(item.summary) ? item.summary.map(str).join('\n') : ''
+      break
     case 'commandExecution': {
       const read =
         Array.isArray(item.commandActions) &&
@@ -108,12 +114,26 @@ function commandStream(items, emit) {
       pending.add(id)
       timer ??= setTimeout(flush, 250)
     },
+    summary(id, delta, index) {
+      const item = items.get(id)
+      if (item?.type !== 'reasoning' || !str(delta)) return
+      const separate = item.summaryIndex != null && item.summaryIndex !== index
+      item.summaryIndex = index
+      item.summary = [clip(str(item.summary?.[0]) + (separate ? '\n' : '') + delta)]
+      pending.add(id)
+      timer ??= setTimeout(flush, 250)
+    },
     finish(item) {
       pending.delete(item.id)
       const start = items.get(item.id)
       if (!start) return codexWork(item, false)
       return codexWork(
-        { ...start, ...item, aggregatedOutput: item.aggregatedOutput ?? start.aggregatedOutput },
+        {
+          ...start,
+          ...item,
+          summary: item.summary?.length ? item.summary : start.summary,
+          aggregatedOutput: item.aggregatedOutput ?? start.aggregatedOutput,
+        },
         false,
       )
     },

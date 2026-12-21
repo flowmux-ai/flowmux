@@ -2,15 +2,13 @@
 import React, { useLayoutEffect, useRef } from 'react'
 import { summary, matchesWork } from '../transcript-work.cjs'
 
-function Fold({ title, failed, match, children }) {
+function Fold({ title, failed, match, live, children }) {
   const ref = useRef()
-  const [expanded, setExpanded] = React.useState(Boolean(failed || match))
+  const [expanded, setExpanded] = React.useState(Boolean(failed || match || live))
   useLayoutEffect(() => {
-    if (failed || match) {
-      ref.current.open = true
-      setExpanded(true)
-    }
-  }, [failed, match])
+    ref.current.open = Boolean(failed || match || live)
+    setExpanded(ref.current.open)
+  }, [failed, match, live])
   return (
     <details
       className={'chat-work' + (failed ? ' failed' : '')}
@@ -22,7 +20,7 @@ function Fold({ title, failed, match, children }) {
     </details>
   )
 }
-export const ChatWork = React.memo(function ChatWork({ rows, query }) {
+export const ChatWork = React.memo(function ChatWork({ rows, query, live }) {
   const children = new Map(),
     failed = new Set(),
     matched = new Set(),
@@ -47,7 +45,13 @@ export const ChatWork = React.memo(function ChatWork({ rows, query }) {
       .filter(Boolean)
       .join(' · ')
     return (
-      <Fold key={row.id} title={title} failed={failed.has(row.id)} match={matched.has(row.id)}>
+      <Fold
+        key={row.id}
+        title={title}
+        failed={failed.has(row.id)}
+        match={matched.has(row.id)}
+        live={live && (row.running || row === rows.at(-1) || row.kind === 'plan')}
+      >
         {() => (
           <>
             {(row.detail || row.omitted) && (
@@ -64,7 +68,12 @@ export const ChatWork = React.memo(function ChatWork({ rows, query }) {
   }
   if (roots.length === 1) return entry(roots[0])
   return (
-    <Fold title={summary(roots)} failed={failed.size > 0} match={matched.size > 0}>
+    <Fold
+      live={live || roots.some((row) => row.interrupted)}
+      title={summary(roots)}
+      failed={failed.size > 0}
+      match={matched.size > 0}
+    >
       {() => roots.map(entry)}
     </Fold>
   )

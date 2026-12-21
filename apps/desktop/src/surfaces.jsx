@@ -276,6 +276,7 @@ export function viewEvent(event) {
       }
     }
     if (event.delta) c.partial = (c.partial || '') + event.delta
+    if (event.delta || event.text) c.activity = ''
     if (event.activity) c.activity = event.activity
     if (event.work) {
       updateWork(c, event.work)
@@ -1862,6 +1863,7 @@ export function Chat({ tab, pane, ui }) {
             {!!m.work?.length && (
               <ChatWork
                 rows={m.work}
+                live={busy && m.workTurn === c.workTurn}
                 query={find && matches[position] === i ? find.toLowerCase() : ''}
               />
             )}

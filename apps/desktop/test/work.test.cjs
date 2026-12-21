@@ -42,7 +42,9 @@ test('Codex groups reads, commands, edits, agents and calls in GTK order', () =>
   assert.equal(rows[1].title, 'Agent · Check files')
   assert.equal(rows[2].detail, 'foo\n+ bar')
   assert.doesNotMatch(JSON.stringify(rows), /hidden/)
-  assert.equal(codexWork({ id: 'x', type: 'reasoning' }, true), undefined)
+  const reasoning = codexWork({ id: 'x', type: 'reasoning', content: ['hidden'], summary: ['Checking files'] }, true)
+  assert.equal(reasoning.detail, 'Checking files')
+  assert.doesNotMatch(JSON.stringify(reasoning), /hidden/)
   assert.ok(codexWork({ ...command, status: 'declined' }, false).failed)
 })
 test('Command streams coalesce, prefer final output and cancel queued updates', async () => {

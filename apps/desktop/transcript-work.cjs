@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Anchor work to the preceding message. Work never counts as a user message,
 // a fork point or assistant text when building a handoff.
-const kinds = ['read', 'command', 'file change', 'agent', 'tool call']
+const kinds = ['plan', 'summary', 'read', 'command', 'file change', 'agent', 'tool call']
 function summary(rows) {
   const parts = []
   for (const kind of kinds) {
     const count = rows.filter((row) => row.kind === kind).length
-    if (count) parts.push(count + ' ' + kind + (count === 1 ? '' : 's'))
+    const plural = kind === 'summary' ? 'summaries' : kind + 's'
+    if (count) parts.push(count + ' ' + (count === 1 ? kind : plural))
   }
   const failed = rows.filter((row) => row.failed).length
   if (failed) parts.push(failed + ' failed')
