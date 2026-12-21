@@ -1220,7 +1220,10 @@ module.exports = async ({
   const day = new Date().toLocaleDateString('sv')
   put(
     'claude-usage.json',
-    JSON.stringify({ five_hour: { utilization: 12.4, resets_at: later }, seven_day: null }),
+    JSON.stringify({
+      five_hour: { utilization: 12.4, resets_at: later },
+      seven_day: { utilization: 35 },
+    }),
   )
   // Repeated message IDs count once; other days and other entries do not count.
   const assistant = (id, timestamp, input) =>
@@ -1363,14 +1366,33 @@ module.exports = async ({
   const pin = "document.querySelector('.plan-limits [data-provider=Codex] .tool')"
   const meter = '.usage-strip [data-provider=Codex] progress'
   await wait(`document.querySelector('${meter}')?.value === 40`)
+  const providers = ['Claude', 'Codex', ...(windows ? [] : ['Antigravity']), 'Gemini CLI']
+  for (const root of ['.usage-strip', '.plan-limits'])
+    assert.deepEqual(
+      await js(`Array.from(document.querySelectorAll('${root} > [data-provider]'), el => el.dataset.provider)`),
+      providers,
+    )
+  await count('.usage-strip :is(img, .emblem)', providers.length)
+  const meters = await js(`Array.from(document.querySelectorAll('.usage-strip progress'), el =>
+    [el.nextElementSibling.innerText.split(' · ')[0], el.offsetWidth, el.offsetHeight, getComputedStyle(el).accentColor])`)
+  assert.deepEqual(meters.slice(0, 4), [
+    ['12%(5h)', 54, 4, 'rgb(217, 119, 87)'],
+    ['35%(All 1W)', 54, 4, 'rgb(217, 119, 87)'],
+    ['40%(5h)', 54, 4, 'rgb(122, 157, 255)'],
+    ['7%(1W)', 54, 4, 'rgb(122, 157, 255)'],
+  ])
+  if (!windows) {
+    assert.deepEqual(meters.slice(4).map(([label]) => label), ['75%(Gemini 1W)', '30%(Pro)'])
+    assert.equal(meters[4][3], meters[5][3])
+  }
   assert.equal(await js(pin + '.ariaPressed'), 'true')
   await js(pin + '.click()')
   await wait(`![...document.querySelectorAll('${meter}')].some(m => m.value === 40)`)
-  await count('.usage-strip [data-provider=Claude] progress', 1)
+  await count('.usage-strip [data-provider=Claude] progress', 2)
   await click('Show bar')
   await count('.usage-strip', 0)
   await click('Show bar')
-  await count('.usage-strip [data-provider=Claude] progress', 1)
+  await count('.usage-strip [data-provider=Claude] progress', 2)
   await js(pin + '.click()')
   await wait(`document.querySelector('${meter}')?.value === 40`)
   await count('.usage-strip [data-provider=Codex] progress', 2)

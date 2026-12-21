@@ -4,7 +4,8 @@ import { roleSettings } from './orchestrator'
 import { Tool } from './icons'
 import { AgentLabel, statusText } from './agents'
 import { Files } from './files'
-import { SessionPanel } from './session-panel'
+import { SessionPanel, providerIcon } from './session-panel'
+import { terminalFont, terminalPixels } from '../display.cjs'
 const { service } = window.flowmux
 function resets(at) {
   const s = Math.floor((at - Date.now()) / 1000)
@@ -22,9 +23,10 @@ const compact = (n) =>
 const pinKeys = {
   Claude: 'claude',
   Codex: 'codex',
-  'Gemini CLI': 'gemini',
   Antigravity: 'antigravity',
+  'Gemini CLI': 'gemini',
 }
+const usageOrder = Object.keys(pinKeys)
 const pinOf = (w) => ({
   source_id: w.id,
   label: w.label,
@@ -38,28 +40,32 @@ const pinned = (pins, w) =>
       : pin.label === w.label && (pin.scope ?? null) === (w.scope ?? null),
   )
 // A missing selection follows GTK's automatic windows. An explicit [] hides this provider.
-function selectedPins(options, name, windows = []) {
+function selectedWindows(options, name, windows = []) {
   const saved = options.usage_bar_pins?.[pinKeys[name]]
-  if (saved != null) return saved
   const valid = windows.filter((w) => Number.isFinite(w.used) && w.used >= 0)
-  const highest = (matches) =>
-    valid.filter(matches).reduce((best, w) => (!best || w.used > best.used ? w : best), null)
+  if (saved != null) return valid.filter((w) => pinned(saved, w))
+  valid.sort(
+    (a, b) =>
+      b.used - a.used ||
+      (a.resets ?? Infinity) - (b.resets ?? Infinity) ||
+      a.id.localeCompare(b.id),
+  )
   const weekly = (w) => w.label === 'Weekly'
   const slots = []
   if (name === 'Codex' || name === 'Claude') {
-    slots.push(highest((w) => w.label === '5 hours'))
-    const all = name === 'Claude' && highest((w) => weekly(w) && !w.scope)
-    slots.push(all || highest(weekly))
-    if (name === 'Claude') slots.push(highest((w) => weekly(w) && w.scope === 'Fable'))
+    slots.push(valid.find((w) => w.label === '5 hours'))
+    const all = name === 'Claude' && valid.find((w) => weekly(w) && !w.scope)
+    slots.push(all || valid.find(weekly))
+    if (name === 'Claude') slots.push(valid.find((w) => weekly(w) && w.scope === 'Fable'))
     if (!slots.some(Boolean))
-      slots.push(highest((w) => w.scope === (name === 'Claude' ? 'Extra usage' : 'Individual')))
+      slots.push(valid.find((w) => w.scope === (name === 'Claude' ? 'Extra usage' : 'Individual')))
   }
-  if (!slots.some(Boolean)) slots.push(highest(() => true))
-  return [...new Set(slots.filter(Boolean))].map(pinOf)
+  if (!slots.some(Boolean)) slots.push(valid[0])
+  return [...new Set(slots.filter(Boolean))]
 }
 function togglePin(options, name, windows, w, on) {
   const key = pinKeys[name]
-  const old = selectedPins(options, name, windows)
+  const old = options.usage_bar_pins?.[key] ?? selectedWindows(options, name, windows).map(pinOf)
   const next = old.filter((pin) => !pinned([pin], w))
   if (on) next.push(pinOf(w))
   service({
@@ -67,7 +73,31 @@ function togglePin(options, name, windows, w, on) {
     options: { usage_bar_pins: { ...options.usage_bar_pins, [key]: next } },
   }).catch(() => {})
 }
+function meterLabel(name, { label, scope }) {
+  const period = { '5 hours': '5h', Weekly: '1W' }[label]
+  if (name === 'Antigravity' && scope) {
+    const group = { 'Gemini Models': 'Gemini', 'Claude and GPT models': 'Claude/GPT' }[scope]
+    return (group || scope) + ' ' + (period || (label === '1 day' ? '1d' : label))
+  }
+  if (name === 'Gemini CLI' && scope) return scope
+  if (period) {
+    const model = scope || (name === 'Claude' && period === '1W' && 'All')
+    return model ? model + ' ' + period : period
+  }
+  if (name === 'Claude' && scope === 'Extra usage') return 'Extra'
+  if (name === 'Codex' && scope === 'Individual') return 'Individual'
+  return 'Limit'
+}
+// Refresh countdowns independently of provider requests.
+function useUsageClock() {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    const clock = setInterval(() => tick((n) => n + 1), 15000)
+    return () => clearInterval(clock)
+  }, [])
+}
 export function PinnedLimits({ options, plans, setPlans }) {
+  useUsageClock()
   useEffect(() => {
     let live = true
     const load = () =>
@@ -82,27 +112,53 @@ export function PinnedLimits({ options, plans, setPlans }) {
     }
   }, [])
   if (!plans) return null
-  return Object.keys(pinKeys).flatMap((name) => {
-    const windows = plans[name]?.windows || []
-    const pins = selectedPins(options, name, windows)
-    if (name === 'Gemini CLI' && !pins.length && options.usage_bar_pins?.gemini == null && plans[name]?.today > 0)
-      return <span key={name} className="pinned-limit">{name} · {compact(plans[name].today)} tokens today</span>
-    return windows
-      .filter((w) => Number.isFinite(w.used) && w.used >= 0 && pinned(pins, w))
-      .map((w) => {
-        const text = [name, w.label, w.scope].filter(Boolean).join(' · ')
+  return (
+    <div
+      className="usage-strip"
+      style={{
+        fontFamily: terminalFont(options.font_family, window.flowmux.platform),
+        fontSize: terminalPixels(options.font_size, options.zoom_percent) * 0.8,
+      }}
+      onWheel={(e) => {
+        if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX))
+          e.currentTarget.scrollLeft += e.deltaY
+      }}
+    >
+      {usageOrder.map((name) => {
+        const plan = plans[name]
+        if (!plan) return null
+        const windows = selectedWindows(options, name, plan.windows)
+        const summary =
+          name === 'Gemini CLI' &&
+          options.usage_bar_pins?.gemini == null &&
+          !windows.length &&
+          plan.today != null
+        if (!windows.length && !summary) return null
         return (
-          <span className="pinned-limit" data-provider={name} key={name + w.id} title={text}>
-            <strong>{name}</strong>
-            <small>
-              {Math.round(w.used)}% {w.scope || w.label}
-              {w.resets ? ' · ' + resets(w.resets) : ''}
-            </small>
-            <progress max="100" value={w.used} aria-label={text} />
+          <span key={name} data-provider={name} role="group" aria-label={name} title={name}>
+            {providerIcon(pinKeys[name])}
+            {summary && (
+              <span title={name + ' tokens today · ' + plan.today}>{compact(plan.today)} tokens</span>
+            )}
+            {windows.map((w) => {
+              const title = [name, w.label, w.scope, w.resets && resetDetail(w.resets)]
+                .filter(Boolean)
+                .join(' · ')
+              return (
+                <span className="pinned-limit" key={w.id} title={title}>
+                  <progress max="100" value={w.used} aria-label={title} />
+                  <span>
+                    {Math.round(w.used)}%({meterLabel(name, w)})
+                    {w.resets ? ' · ' + resets(w.resets) : ''}
+                  </span>
+                </span>
+              )
+            })}
           </span>
         )
-      })
-  })
+      })}
+    </div>
+  )
 }
 const two = (n) => String(n).padStart(2, '0')
 const hours = (d) => two(d.getHours()) + ':' + two(d.getMinutes())
@@ -147,7 +203,7 @@ export function UsagePopover({ options, plans, setPlans, close }) {
     }
   }, [])
   const [busy, setBusy] = useState(false)
-  const [, tick] = useState(0)
+  useUsageClock()
   const live = useRef(true)
   // As in GTK, a failed provider is read again only when the user asks.
   const load = (refresh) => {
@@ -160,9 +216,7 @@ export function UsagePopover({ options, plans, setPlans, close }) {
   useEffect(() => {
     live.current = true
     load(false)
-    const clock = setInterval(() => tick((n) => n + 1), 15000)
     return () => {
-      clearInterval(clock)
       live.current = false
     }
   }, [])
@@ -196,9 +250,11 @@ export function UsagePopover({ options, plans, setPlans, close }) {
         {busy && <span className="usage-spinner" role="status" aria-label="Refreshing usage" />}
       </div>
       <div className="plan-limits" aria-busy={busy}>
-        {Object.entries(plans || {})
-          .filter(([, p]) => p && typeof p === 'object')
-          .map(([name, p]) => (
+        {usageOrder.map((name) => {
+          const p = plans?.[name]
+          if (!p || (name === 'Antigravity' && !p.windows)) return null
+          const selected = selectedWindows(options, name, p.windows)
+          return (
             <div key={name} data-provider={name}>
               <div className="row">
                 <strong className="grow">{name}</strong>
@@ -208,9 +264,9 @@ export function UsagePopover({ options, plans, setPlans, close }) {
               </div>
               {p.today != null && <div>Tokens today {compact(p.today)}</div>}
               {p.lifetime != null && <div>Lifetime tokens {compact(p.lifetime)}</div>}
-              {Object.entries(p.byModel || {}).map(([model, n]) => (
+              {Object.keys(p.byModel || {}).sort().map((model) => (
                 <div key={model}>
-                  {model} · {compact(n)} tokens today
+                  {model} · {compact(p.byModel[model])} tokens today
                 </div>
               ))}
               {p.tokenError && <small>{p.tokenError}</small>}
@@ -226,17 +282,13 @@ export function UsagePopover({ options, plans, setPlans, close }) {
                         .filter(Boolean)
                         .join(' · ')}
                     </span>
-                    <b>{Math.round(w.used * 10) / 10}%</b>
-                    {pinKeys[name] && (
-                      <Tool
-                        name="pin"
-                        label="Pin to usage bar"
-                        pressed={pinned(selectedPins(options, name, p.windows), w)}
-                        run={(e) =>
-                          togglePin(options, name, p.windows, w, e.currentTarget.ariaPressed !== 'true')
-                        }
-                      />
-                    )}
+                    <span>{Math.round(w.used * 10) / 10}%</span>
+                    <Tool
+                      name="pin"
+                      label={selected.includes(w) ? 'Unpin from usage bar' : 'Pin to usage bar'}
+                      pressed={selected.includes(w)}
+                      run={() => togglePin(options, name, p.windows, w, !selected.includes(w))}
+                    />
                   </span>
                   <progress
                     max="100"
@@ -254,7 +306,8 @@ export function UsagePopover({ options, plans, setPlans, close }) {
                 !p.error &&
                 !p.tokenError && <small>{busy ? 'Loading usage…' : 'No usage data'}</small>}
             </div>
-          ))}
+          )
+        })}
         {!plans && <small>{busy ? 'Loading usage…' : 'No usage data'}</small>}
       </div>
     </div>

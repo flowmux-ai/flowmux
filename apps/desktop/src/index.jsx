@@ -1533,9 +1533,7 @@ function App({
         </div>
         {bar && ui.agents.length + managed.length > 0 && <Agents ui={ui} bar />}
         {options.usage_bar_enabled !== false && showLimits && (
-          <div className="usage-strip">
-            <PinnedLimits options={options} plans={plans} setPlans={setPlans} />
-          </div>
+          <PinnedLimits options={options} plans={plans} setPlans={setPlans} />
         )}
       </main>
       {overview && (

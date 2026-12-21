@@ -1124,23 +1124,68 @@ dialog.bookmarks > button {
 .usage-strip:empty {
   display: none;
 }
+.usage-strip,
+.usage-popover {
+  --usage-accent: var(--accent, #e95420);
+}
 .usage-strip {
   display: flex;
   align-items: center;
   flex: none;
-  padding: 3px 8px;
+  gap: 8px;
+  padding: 1px 6px;
   border-top: 1px solid var(--line);
+  overflow-y: hidden;
+  scrollbar-width: none;
+  white-space: nowrap;
 }
+.usage-strip [data-provider],
 .usage-strip .pinned-limit {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin-right: 8px;
-  white-space: nowrap;
+  flex: none;
+  gap: 8px;
 }
-.usage-strip .pinned-limit progress {
-  width: 64px;
-  accent-color: var(--accent, #ec8657);
+.usage-strip :is(img, .emblem) {
+  width: 1.2em;
+  height: 1.2em;
+}
+.usage-strip [data-provider='Claude'] {
+  --usage-accent: #d97757;
+}
+.usage-strip [data-provider='Claude'] + [data-provider='Codex'] {
+  margin-left: calc(8px + 1ch);
+}
+.usage-strip [data-provider='Codex'] {
+  --usage-accent: #7a9dff;
+}
+.usage-strip .pinned-limit {
+  gap: 4px;
+}
+.pinned-limit > span {
+  min-width: 9ch;
+  max-width: 30ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.usage-strip [data-provider='Claude'] .pinned-limit:first-of-type > span {
+  min-width: 8ch;
+}
+.usage-strip progress,
+.plan-limits progress {
+  appearance: none;
+  accent-color: var(--usage-accent);
+  width: 54px;
+  height: 4px;
+  border: none;
+}
+:is(.usage-strip, .plan-limits) progress::-webkit-progress-bar {
+  background: var(--line);
+  border-radius: 4px;
+}
+:is(.usage-strip, .plan-limits) progress::-webkit-progress-value {
+  background: var(--usage-accent);
+  border-radius: 4px;
 }
 .flow-strip .people {
   flex-wrap: nowrap;
@@ -1660,7 +1705,7 @@ select {
   inset: auto;
   margin: 0;
   width: min(360px, 100vw - 12px);
-  background: var(--popup);
+  background: light-dark(white, #383838);
   color: var(--ink);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1674,8 +1719,15 @@ select {
   gap: 8px;
 }
 .usage-popover .tool[aria-pressed='true'] {
-  color: var(--accent, #ec8657);
+  box-shadow: none;
   background: var(--hover);
+}
+.usage-popover .plan-limits .tool[aria-pressed='true'] {
+  color: white;
+  background: var(--usage-accent);
+}
+.plan-limits .tool[aria-pressed='true'] svg {
+  fill: currentColor;
 }
 .plan-limits {
   min-height: min(180px, 100vh - 128px);
@@ -1690,7 +1742,7 @@ select {
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 12px;
-  background: var(--hover);
+  background: light-dark(white, #ffffff14);
 }
 .plan-limits small {
   display: block;
@@ -1718,13 +1770,27 @@ select {
   color: var(--ink);
   font-size: 1rem;
   font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+  gap: 6px;
 }
 .plan-limits progress {
   display: block;
   width: 100%;
-  height: 6px;
-  margin-block: 3px 5px;
-  accent-color: var(--accent, #ec8657);
+  margin-block: 4px;
+}
+.plan-limits progress::-webkit-progress-bar {
+  background: color-mix(in srgb, var(--ink) 15%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plan-limits progress::-webkit-progress-value {
+    animation: usage-fill 0.5s linear;
+    transform-origin: left;
+  }
+}
+@keyframes usage-fill {
+  from {
+    transform: scaleX(0);
+  }
 }
 .chat-limit {
   padding: 5px 12px;

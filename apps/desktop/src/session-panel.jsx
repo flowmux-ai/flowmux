@@ -14,7 +14,7 @@ const providers = {
 const providerKey = (name) => (name === 'agy' ? 'antigravity' : name)
 const request = (id, action, params) =>
   window.flowmux.service({ op: 'sessionHistory', id, action, ...params })
-function icon(name) {
+export function providerIcon(name) {
   return name === 'codex' ? (
     <span className="emblem blossom" aria-hidden="true" />
   ) : (
@@ -104,7 +104,7 @@ function SessionList({ rows, current, select, hosted }) {
           onClick={() => select(s)}
         >
           <i style={{ backgroundColor: s.color }} />
-          {icon(providerKey(s.provider))}
+          {providerIcon(providerKey(s.provider))}
           <span>
             <strong>{s.title}</strong>
             <small>
@@ -248,7 +248,7 @@ export function SessionPanel({ ui, tab, hosted }) {
             aria-pressed={pinned === id}
             onClick={() => pin(pinned === id ? '' : id)}
           >
-            {icon(id)}
+            {providerIcon(id)}
           </button>
         ))}
       </div>
