@@ -177,20 +177,44 @@ async function workingDiff(cwd, opts) {
   }
   return parts.join('')
 }
-async function worktrees(cwd) {
+async function worktrees(cwd, details = false) {
   const text = await git(cwd, 'worktree', 'list', '--porcelain', '-z')
-  return text
+  const trees = text
     .split('\0\0')
     .filter(Boolean)
     .map((block, i) => {
       const fields = block.split('\0'),
         branch = fields.find((x) => x.startsWith('branch '))
+      const reason = key => fields.find(x => x === key || x.startsWith(key + ' '))?.slice(key.length).trim()
+      const lock = reason('locked'), stale = reason('prunable')
       return {
         path: fields[0].slice(9),
+        head: reason('HEAD'),
+        reason: i === 0 ? 'Main worktree' : lock != null ? 'Locked ' + lock :
+          stale != null ? 'Prunable ' + stale : '',
+        prunable: stale != null,
         branch: branch?.replace('branch refs/heads/', '') || 'Detached HEAD',
-        locked: i === 0 || fields.some((x) => x.startsWith('locked')),
+        locked: i === 0 || lock != null || stale != null,
       }
     })
+  if (details) for (const tree of trees) {
+    if (tree.prunable || !tree.head) continue
+    try {
+      tree.date = (await git(cwd, 'show', '-s', '--format=%cs', tree.head)).trim()
+      const changes = await git(tree.path, '--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uall')
+      let staged = 0, unstaged = 0, untracked = 0
+      const rows = changes.split('\0')
+      for (let i = 0; i < rows.length && rows[i]; i++) {
+        const [x, y] = rows[i]
+        if (x === '?') { untracked++; continue }
+        if (x !== ' ') staged++
+        if (y !== ' ') unstaged++
+        if (/[RC]/.test(x + y)) i++
+      }
+      tree.changes = { staged, unstaged, untracked }
+    } catch { tree.warning = 'Status unavailable' }
+  }
+  return trees
 }
 // Saved roots can still refer to a removed subfolder of a linked checkout.
 async function resolvedRoot(dir) {
@@ -317,7 +341,7 @@ async function project(cwd, q, spaces) {
       return fs.rename(file, dest)
     }
     case 'worktrees':
-      return worktrees(root)
+      return worktrees(root, true)
     case 'addTree': {
       const base = (await git(root, 'rev-parse', '--show-toplevel')).trim()
       if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(q.branch))

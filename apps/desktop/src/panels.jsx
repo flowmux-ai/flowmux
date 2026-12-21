@@ -487,9 +487,13 @@ export function Panel({ name, ui, tab }) {
           <pre>{status}</pre>
           {trees.map((t) => (
             <div className="row" key={t.path}>
-              <button className="grow tree-path" onClick={() => ui.launch({ cwd: t.path })}>
+              <button className="grow tree-path" disabled={t.prunable} onClick={() => ui.launch({ cwd: t.path })}>
                 <strong>{t.branch}</strong>
                 <small>{t.path}</small>
+                {t.head && <small>{t.head.slice(0, 8)} · {t.date}</small>}
+                {t.changes && <small>{t.changes.staged} staged · {t.changes.unstaged} unstaged · {t.changes.untracked} untracked</small>}
+                {t.reason && <small>{t.reason}</small>}
+                {t.warning && <small>{t.warning}</small>}
               </button>
               {!t.locked && <Tool label="Remove worktree" name="x" run={() => removeTree(t)} />}
             </div>
