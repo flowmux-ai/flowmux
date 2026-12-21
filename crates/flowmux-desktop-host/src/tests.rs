@@ -252,6 +252,15 @@ fn osc_directory_accepts_the_local_hostname_but_never_a_foreign_host() {
         .trim()
         .to_owned();
     assert!(local_osc_host(&hostname));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        // Until the shell announces its directory, prefer the process over stale tab data.
+        host.state.directory(first.id, child.clone()).unwrap();
+        assert_eq!(
+            host.workspace_cwd(first.id),
+            root.path().canonicalize().ok()
+        );
+    }
     for name in ["", "localhost", &hostname] {
         host.command(Command::Directory {
             id: first.id,
@@ -261,6 +270,7 @@ fn osc_directory_accepts_the_local_hostname_but_never_a_foreign_host() {
         })
         .unwrap();
         assert_eq!(host.state.spaces[0].tab_cwd(first.pane), child);
+        assert_eq!(host.workspace_cwd(first.id).as_ref(), Some(&child));
         host.state.directory(first.id, root.path().into()).unwrap();
     }
     for (name, remote_only) in [("remote.invalid", false), (&*hostname, true)] {
@@ -276,6 +286,7 @@ fn osc_directory_accepts_the_local_hostname_but_never_a_foreign_host() {
     host.state
         .ssh
         .insert(first.id, ssh::Connection::Alias("remote.invalid".into()));
+    assert_eq!(host.workspace_cwd(first.id), None);
     host.command(Command::Directory {
         id: first.id,
         cwd: child.clone(),

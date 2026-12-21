@@ -137,6 +137,7 @@ struct InputChunk {
     receipt: Option<tokio::sync::oneshot::Sender<io::Result<()>>>,
 }
 struct Session {
+    announced_cwd: bool,
     managed: bool,
     stop_requested: Option<std::time::Instant>,
     // Release blocked workers before closing the pseudoconsole.
@@ -241,6 +242,7 @@ impl Spawned {
             let _ = events.send(Event::Exited(id, pid, exit));
         });
         Session {
+            announced_cwd: false,
             managed: false,
             stop_requested: None,
             size: offline::Size::INITIAL,
@@ -442,6 +444,7 @@ enum Command {
     },
     Workspace {
         workspace: Option<WorkspaceId>,
+        source: Option<SurfaceId>,
     },
     Background {
         id: SurfaceId,
@@ -1112,6 +1115,28 @@ impl Host {
             Err(e) => serde_json::json!({"created":request,"failure":e.to_string()}),
         })
     }
+    fn workspace_cwd(&self, id: SurfaceId) -> Option<PathBuf> {
+        use flowmux_core::SurfaceKind;
+        let (i, pane) = self.state.locate(id).ok()?;
+        let tab = self.state.spaces[i].root.find_surface_ref(pane, id)?;
+        let cwd = match &tab.kind {
+            SurfaceKind::Chat { cwd, .. } => Some(cwd.clone()),
+            SurfaceKind::Terminal { cwd, .. } if !self.state.ssh.contains_key(&id) => {
+                // A shell without OSC 7 may have changed directories since the last scan.
+                if tab.agent_binding.is_some() || self.sessions.get(&id)?.announced_cwd {
+                    cwd.clone()
+                } else {
+                    self.state
+                        .pids
+                        .get(&id)
+                        .and_then(|&pid| flowmux_procmon::process_cwd(pid))
+                        .or_else(|| cwd.clone())
+                }
+            }
+            _ => None,
+        };
+        cwd.filter(|path| desktop::check_dir(path).is_ok())
+    }
     fn command(&mut self, cmd: Command) -> Result<()> {
         use Command::*;
         let s = &mut self.state;
@@ -1264,8 +1289,12 @@ impl Host {
                 s.spaces[i].focus = p;
                 s.spaces[i].root.set_active_surface(p, id);
             }
-            Workspace { workspace } => {
-                return self.open(OpenSpec::default(), workspace, None).map(drop)
+            Workspace { workspace, source } => {
+                let spec = OpenSpec {
+                    cwd: source.and_then(|id| self.workspace_cwd(id)),
+                    ..Default::default()
+                };
+                return self.open(spec, workspace, None).map(drop);
             }
             Launch {
                 ssh,
@@ -1310,9 +1339,9 @@ impl Host {
                 remote_only,
                 host,
             } => {
-                if !self.sessions.contains_key(&id) {
+                let Some(session) = self.sessions.get_mut(&id) else {
                     return Ok(());
-                }
+                };
                 // Remote OSC 7 paths must never become local file or Git roots.
                 if let Some(connection) = s.ssh.get_mut(&id) {
                     if matches!(connection, ssh::Connection::Options {cwd: Some(current), ..} if Some(current.as_str()) == cwd.to_str())
@@ -1323,9 +1352,13 @@ impl Host {
                 } else if remote_only
                     || host.as_deref().is_some_and(|host| !local_osc_host(host))
                     || desktop::check_dir(&cwd).is_err()
-                    || !s.directory(id, cwd)?
                 {
                     return Ok(());
+                } else {
+                    session.announced_cwd = true;
+                    if !s.directory(id, cwd)? {
+                        return Ok(());
+                    }
                 }
             }
             Surface {
@@ -1891,7 +1924,8 @@ fn main() -> Result<()> {
                     // Unrelated failures must not cancel simultaneous transfers.
                     let failed = match serde_json::from_str::<Command>(&line) {
                         Ok(
-                            Command::Workspace { workspace } | Command::Launch { workspace, .. },
+                            Command::Workspace { workspace, .. }
+                            | Command::Launch { workspace, .. },
                         ) => workspace,
                         Ok(Command::Extract { workspace, .. }) => Some(workspace),
                         _ => None,

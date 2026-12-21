@@ -492,7 +492,7 @@ function App({
 }) {
   const labels = React.useContext(KeyHints)
   const { key, doc: document } = layout.target
-  const newWorkspace = () => createWorkspace(key)
+  const newWorkspace = () => createWorkspace(key, tab?.id)
   const launch = (params) => launchWorkspace(key, params)
   const [panels, setPanels] = useState([])
   const flow = React.useRef(null)

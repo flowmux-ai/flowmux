@@ -30,12 +30,12 @@ export function launchWorkspace(key, params) {
   send({ op: 'launch', workspace, ...params })
   return workspace
 }
-export function createWorkspace(key) {
-  if (!key) return send({ op: 'workspace' })
+export function createWorkspace(key, source) {
+  if (!key) return send({ op: 'workspace', source })
   const workspace = crypto.randomUUID()
   owners.set(workspace, key)
   pending.add(workspace)
-  send({ op: 'workspace', workspace })
+  send({ op: 'workspace', workspace, source })
 }
 
 export function openWindow(id) {

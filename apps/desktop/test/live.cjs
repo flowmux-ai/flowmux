@@ -289,6 +289,25 @@ module.exports = async (win, paths, post, state, connection) => {
     await click('Notifications')
     await wait("document.querySelector('.notice-list')?.innerText.includes('Flowmux cwd notice')")
     await count('.notice-list button', 1)
+    await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
+    await count('dialog', 0)
+    const checkWorkspace = async (n, dir) => {
+      await click('New workspace')
+      await count('.workspace', n)
+      const space = state().spaces.find((w) => w.id === state().current)
+      assert.equal(space.cwd, dir)
+      assert.equal(space.root.content.surfaces[0].kind.cwd, dir)
+    }
+    await checkWorkspace(2, cwd)
+    await click('Split right')
+    await count('.pane', 2)
+    const pane = state().spaces[1].focus
+    const chatDir = path.dirname(cwd)
+    const request = { op: 'openChat', pane, agent: 'codex', cwd: chatDir }
+    await js('window.flowmux.service(' + JSON.stringify(request) + ')')
+    await count('.focused .conversation', 1)
+    await checkWorkspace(3, chatDir)
+    console.log('New workspace inherited the shell directory and the chat directory in a split')
     console.log(
       'Local hostname, foreign hostname rejection, ' +
         (win ? 'PowerShell' : 'Bash') +
