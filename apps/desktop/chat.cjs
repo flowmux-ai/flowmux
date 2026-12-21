@@ -153,16 +153,35 @@ const inherited = [
   'FLOWMUX_CHAT_ID',
   'FLOWMUX_CLI_TOKEN',
   'FLOWMUX_DESKTOP_CLI_TOKEN',
+  'FLOWMUX_BUNDLED_CLI_PATH',
   'FLOWMUX_TEAM_JOB',
   'FLOWMUX_AGENT_INSTANCE_ID',
   'FLOWMUX_AGENT_HOST_EPOCH',
 ]
-function chatEnv(provider, env = process.env) {
+function chatEnv(provider, env = process.env, context = null) {
   const out = { ...env, FLOWMUX_CHAT_SESSION: '1' }
   for (const key of inherited) delete out[key]
   // A headless ACP pipe cannot complete a browser sign-in, as in GTK.
   if (provider === 'claude') out.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = 'true'
   if (provider === 'gemini') out.NO_BROWSER = 'true'
+  if (context) {
+    if (context.workspace) {
+      out.FLOWMUX_WORKSPACE_ID = context.workspace
+      out.FLOWMUX_TAB_ID = context.workspace
+    }
+    if (context.pane) out.FLOWMUX_PANE_ID = context.pane
+    if (context.surface) out.FLOWMUX_SURFACE_ID = context.surface
+    if (context.socket) out.FLOWMUX_SOCKET_PATH = context.socket
+    if (context.cliToken) out.FLOWMUX_CLI_TOKEN = context.cliToken
+    if (context.cli) out.FLOWMUX_BUNDLED_CLI_PATH = context.cli
+    if (context.cliDir) {
+      const key = Object.keys(out).find((k) => k.toUpperCase() === 'PATH') || 'PATH'
+      const existing = (out[key] || '').split(path.delimiter).filter(Boolean)
+      if (!existing.includes(context.cliDir)) {
+        out[key] = [context.cliDir, out[key]].filter(Boolean).join(path.delimiter)
+      }
+    }
+  }
   return out
 }
 // npm installs Windows commands as .cmd shims, which only cmd.exe can run.
@@ -279,7 +298,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile) {
       reason || (!turn.transcript.length && (turn.error || 'No response from ' + provider))
     update({ name: provider, status: error ? 'blocked' : 'done', error: error || null, elapsed })
   }
-  function connect(id, provider, cwd, args, plan, access) {
+  function connect(id, provider, cwd, args, plan, access, cliContext) {
     let bin = program(acpChat.programs[provider] || provider)
     if (provider === 'cline') bin = clineChat.directProgram(bin, program('node'))
     // Preserve JSON as one argument through a Windows command shim. The role
@@ -290,7 +309,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile) {
       cwd,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: chatEnv(provider),
+      env: chatEnv(provider, process.env, cliContext),
       ...(bin.shell ? { shell: true } : {}),
     }
     const clineAcp = provider === 'cline' && args[0] === '--acp'
@@ -410,7 +429,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile) {
       close(id)
       session = null
     }
-    session ??= connect(id, provider, cwd, args, plan, access)
+    session ??= connect(id, provider, cwd, args, plan, access, settings.cliContext)
     session.roles = JSON.stringify(settings.orchestrator)
     session.thread = resume
     const { context, emit, finish } = begin(session, prompt, settings)

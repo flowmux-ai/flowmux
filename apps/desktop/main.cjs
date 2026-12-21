@@ -688,6 +688,22 @@ app.whenReady().then(async () => {
       collect(p.second, workspaceRoot)
     }
   }
+  function surfaceLocation(id) {
+    for (const w of latest?.spaces || []) {
+      const stack = [w.root]
+      while (stack.length) {
+        const node = stack.pop()
+        if (!node) continue
+        if (node.kind === 'leaf') {
+          if (node.content.surfaces.some((t) => t.id === id))
+            return { workspace: w.id, pane: node.id, surface: id }
+        } else {
+          stack.push(node.first, node.second)
+        }
+      }
+    }
+    return null
+  }
   const observedHooks = new Set()
   // Each chat's last non-plan turn settings, saved with its session for the
   // next launch as GTK's save_settings does. A confirmation is never saved.
@@ -1693,11 +1709,19 @@ app.whenReady().then(async () => {
       // Continue in a terminal can take the session over while the flags load.
       if (q.resume && settings.sessions[resumeKey]?.surface !== q.id)
         throw Error('Resume this conversation from Agent sessions')
+      const location = surfaceLocation(q.id)
+      const cliContext = {
+        ...(location || { surface: q.id }),
+        socket: daemon.gateway,
+        ...(daemon.cliToken ? { cliToken: daemon.cliToken } : {}),
+        ...require('./transport.cjs').bundledCli(),
+      }
       await chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
         acpArgs,
         connectOnly: q.connectOnly === true,
         orchestrator,
         clineAcp,
+        cliContext,
         model: q.model,
         effort: q.effort,
         speed: typeof q.speed === 'string' && q.speed ? q.speed : undefined,

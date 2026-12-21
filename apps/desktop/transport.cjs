@@ -55,6 +55,12 @@ function cliDirectory(file = binary()) {
     ? sibling
     : join(__dirname, 'bin', 'cli')
 }
+function bundledCli(file = binary()) {
+  const exe = process.platform === 'win32' ? 'flowmux.exe' : 'flowmuxctl'
+  const sibling = file && join(dirname(file), 'cli')
+  const dir = [sibling, join(__dirname, 'bin', 'cli')].find((d) => d && existsSync(join(d, exe)))
+  return dir ? { cli: join(dir, exe), cliDir: dir } : {}
+}
 function launch(cwd, env, detached = false) {
   const file = binary()
   if (!file) throw Error('Build flowmux-desktop-host first. See apps/desktop/README.md.')
@@ -108,4 +114,4 @@ function connect(cwd, onMessage, onExit, env = process.env) {
     },
   }
 }
-module.exports = { connect, decode, launch, binary, cliDirectory }
+module.exports = { connect, decode, launch, binary, cliDirectory, bundledCli }

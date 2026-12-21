@@ -44,6 +44,12 @@ function addresses(id) {
   const dir = path.join(os.tmpdir(), 'flowmux-' + id)
   return { dir, endpoint: path.join(dir, 'host'), control: path.join(dir, 'cli') }
 }
+function gatewayEndpoint(control) {
+  if (!control) return undefined
+  return windows
+    ? control.replace('\\pipe\\flowmux-', '\\pipe\\flowmux-origin-')
+    : path.join(path.dirname(control), 'origin')
+}
 function privateDirectory(dir) {
   const s = fs.lstatSync(dir)
   if (!s.isDirectory() || s.uid !== process.getuid() || (s.mode & 0o077) !== 0)
@@ -239,6 +245,6 @@ function profileHost(profile) {
       },
     }
   }
-  return { control, connect, resume, lostHost, cliToken }
+  return { control, gateway: gatewayEndpoint(control), connect, resume, lostHost, cliToken }
 }
 module.exports = { profileHost }

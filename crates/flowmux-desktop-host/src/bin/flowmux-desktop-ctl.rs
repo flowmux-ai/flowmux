@@ -945,7 +945,10 @@ fn main() -> Result<()> {
         }
     }
     let hook = event.is_some();
-    if hook && std::env::var_os("FLOWMUX_SOCKET_PATH").is_none() {
+    if hook
+        && (std::env::var_os("FLOWMUX_CHAT_SESSION").is_some()
+            || std::env::var_os("FLOWMUX_SOCKET_PATH").is_none())
+    {
         return Ok(());
     }
     let compact = matches!(&args.command,Action::Browser{action,..} if action.compact());
