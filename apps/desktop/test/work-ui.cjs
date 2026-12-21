@@ -117,6 +117,23 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await count('.chat-changes .undo-edit:disabled', 1)
   const dialog = require('electron').dialog
   const original = dialog.showMessageBox
+  const edit = path.join(root, 'edit.txt')
+  fs.writeFileSync(edit, 'after\n')
+  dialog.showMessageBox = async (_, opts) => ({ response: Number(opts.detail === edit) })
+  const undo = "document.querySelectorAll('.undo-edit')[1]"
+  try {
+    await js(undo + '.click()')
+    await wait(undo + "?.innerText === 'Undone'")
+    assert.equal(fs.readFileSync(edit, 'utf8'), 'before\n')
+  } finally {
+    dialog.showMessageBox = original
+  }
+  await js("document.querySelector('.tab [role=tab]').click()")
+  await count('.transcript', 0)
+  await js("document.querySelectorAll('.tab [role=tab]')[1].click()")
+  await count('.undo-edit', 2)
+  assert.equal(await js(undo + '.innerText'), 'Undone')
+  await count('.undo-edit:disabled', 2)
   const chooser = dialog.showOpenDialog
   const image = path.join(root, 'verify.png')
   fs.writeFileSync(image, require('./local-image.cjs').png)

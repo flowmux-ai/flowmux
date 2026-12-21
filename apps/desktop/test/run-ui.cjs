@@ -4,6 +4,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-test-')))
+if (process.env.FLOWMUX_TEST_WORK) process.env.FLOWMUX_DESKTOP_CWD = profile
 if (process.env.FLOWMUX_TEST_RICH) process.env.FLOWMUX_DESKTOP_CWD = path.resolve(__dirname, '..')
 if (process.env.FLOWMUX_TEST_FEATURES) {
   process.env.FLOWMUX_DESKTOP_CWD = require('./review-fixture.cjs')(profile)

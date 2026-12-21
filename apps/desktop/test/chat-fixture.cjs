@@ -155,6 +155,11 @@ if (require.main === module) {
       } else if (method === 'turn/start' && params.input[0].text === 'Rewind example') {
         const turnId = 'second-turn'
         send({ id, result: { turn: { id: turnId } } })
+        if (process.env.FLOWMUX_TEST_WORK)
+          event('item/completed', { turnId, item: {
+            id: 'edit', type: 'fileChange',
+            changes: [{ path: 'edit.txt', diff: '@@ -1 +1 @@\n-before\n+after\n' }],
+          } })
         event('item/completed', { turnId, item: { type: 'agentMessage', text: 'Second response' } })
         event('turn/completed', { turnId, turn: { id: turnId, status: 'completed' } })
       } else if (method === 'turn/start' && params.input[0].text === 'Reach limit') {

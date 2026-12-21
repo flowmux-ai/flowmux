@@ -2,13 +2,16 @@
 import React, { useLayoutEffect, useRef } from 'react'
 import { summary, matchesWork } from '../transcript-work.cjs'
 
+// The transcript outlives its tab view and owns the changes for this turn.
+const undone = new WeakSet()
+
 export function ChangedFiles({ latest, rows, tab, toast, open, insert, review }) {
   const files = new Map()
-  const [undone, setUndone] = React.useState([])
+  const [, refresh] = React.useReducer(n => n + 1, 0)
   for (const row of rows) {
     if (row.failed || row.running || row.interrupted) continue
     for (const change of row.changes || []) {
-      if (!files.has(change.path)) files.set(change.path, { key: row.editKey, diffs: [] })
+      if (!files.has(change.path)) files.set(change.path, { key: row.editKey, change, diffs: [] })
       files.get(change.path).diffs.push(change.diff)
     }
   }
@@ -16,18 +19,20 @@ export function ChangedFiles({ latest, rows, tab, toast, open, insert, review })
   return <details className="chat-work chat-changes" open>
     <summary>Changed files · {files.size}</summary>
     <button onClick={review}>Review changes</button>
-    {[...files].map(([path, { key, diffs }]) => (
+    {[...files].map(([path, { key, change, diffs }]) => (
       <div key={path} className="row" style={{ flexWrap: 'wrap' }}>
         <button className="grow" style={{ overflowWrap: 'anywhere' }} onClick={() => open(path)}>{path}</button>
         <button title="Mention file" onClick={() => insert('@' + path + ' ')}>@</button>
         <button onClick={() => insert('In ' + path + ':\n```diff\n' + diffs.join('\n') + '\n```\n')}>Quote diff</button>
         {key && <button className="undo-edit" title={latest ? '' : 'Only the latest completed turn can be undone'}
-          disabled={!latest || undone.includes(key + path)} onClick={async () => {
+          disabled={!latest || undone.has(change)} onClick={async () => {
           try {
-            if (await window.flowmux.service({ op: 'undoChatFile', id: tab, key, path }))
-              setUndone(old => [...old, key + path])
+            if (await window.flowmux.service({ op: 'undoChatFile', id: tab, key, path })) {
+              undone.add(change)
+              refresh()
+            }
           } catch (error) { toast(error.message) }
-        }}>{undone.includes(key + path) ? 'Undone' : 'Undo changes'}</button>}
+        }}>{undone.has(change) ? 'Undone' : 'Undo changes'}</button>}
       </div>
     ))}
   </details>
