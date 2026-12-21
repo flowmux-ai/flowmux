@@ -136,9 +136,13 @@ const desktop = esbuild.build({
           const begin = 'this._model.cursor=void 0;let se=!1;'
           const end = 'se&&this._rectangleRenderer.value.updateBackgrounds(this._model),this._rectangleRenderer.value.updateCursor(this._model)'
           const reset = '_clearModel(t){this._model.clear()'
-          const resize = '_setCanvasDevicePixelDimensions(t,n){'
+          // Changing the backing size erases the canvas. Paint before Chromium
+          // composites this frame, including fractional display scale changes.
+          const resize = 'this._clearModel(!1)'
+          const pixels = 'this._canvas.width=t,this._canvas.height=n,this._requestRedrawViewport()'
+          const repaint = '!this._coreService.decPrivateModes.synchronizedOutput&&this.renderRows(0,this._terminal.rows-1)'
           const init = '_initializeWebGLState(){'
-          for (const marker of [frame, begin, end, reset, resize, init]) {
+          for (const marker of [frame, begin, end, reset, resize, pixels, init]) {
             if (patched.split(marker).length !== 2) throw Error('Review xterm WebGL frame invalidation')
           }
           // xterm rasterizes its atlas at the terminal's device pixel size. Use the
@@ -176,7 +180,8 @@ const desktop = esbuild.build({
             .replace(atlasSize, 'this._textureSize=this._config.deviceCellHeight<=28&&this._config.deviceCellWidth<=16?256:512')
             .replace(mipmap, 't.texParameteri(t.TEXTURE_2D,t.TEXTURE_MIN_FILTER,t.LINEAR)')
             .replace(init, init + 'this._frameReady=false;')
-            .replace(resize, resize + 'this._frameReady=false;')
+            .replace(resize, resize + ',' + repaint)
+            .replace(pixels, pixels + ',this._frameReady=false,' + repaint)
             .replace(reset, '_clearModel(t){this._frameReady=false;this._model.clear()')
             .replace(begin, 'const before=this._model.cursor;' + begin)
             .replace(end, end + `;

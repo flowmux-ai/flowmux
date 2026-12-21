@@ -178,6 +178,50 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
       [78, 341],
     ],
   )
+  // Changing a WebGL canvas size discards its pixels. Both panes must paint
+  // before Chromium composites the resized frame.
+  const resized = await js(`(async () => {
+    const grids = [...document.querySelectorAll('.xterm-screen > canvas:not(.xterm-link-layer)')]
+    if (grids.length !== 2) return null
+    const width = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')
+    const paints = grids.map(() => 0)
+    let blank = 0
+    for (const [i, canvas] of grids.entries()) {
+      const gl = canvas.getContext('webgl2')
+      const draw = gl.drawElementsInstanced
+      gl.drawElementsInstanced = function(...args) {
+        paints[i]++
+        return draw.apply(this, args)
+      }
+      Object.defineProperty(canvas, 'width', {
+        configurable: true,
+        get: width.get,
+        set(value) {
+          width.set.call(this, value)
+          const before = paints[i]
+          queueMicrotask(() => { if (paints[i] === before) blank++ })
+        }
+      })
+    }
+    const split = document.querySelector('.split-first')
+    const original = split.style.flexBasis
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+    for (const size of ['45%', '40%', '55%', original]) {
+      split.style.flexBasis = size
+      await frame()
+      await frame()
+    }
+    for (const canvas of grids) {
+      delete canvas.width
+      delete canvas.getContext('webgl2').drawElementsInstanced
+    }
+    return { paints, blank }
+  })()`)
+  if (resized) {
+    assert.ok(resized.paints.every(n => n > 0))
+    assert.equal(resized.blank, 0, 'A resized terminal frame was left blank')
+    console.log('Both split terminal canvases repainted within each resize frame')
+  }
   const shell = await js("document.querySelector('.focused .tab.is-active').dataset.surface")
   assert(![initial, ...tabs].includes(shell))
   await send({ op: 'close', id: shell })

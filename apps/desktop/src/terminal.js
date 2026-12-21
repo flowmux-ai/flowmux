@@ -68,7 +68,7 @@ export function configure(value) {
     if (changedMap || restyle) s.map?.refresh()
     if (!restyle) continue
     Object.assign(s.term.options, style())
-    if (s.el.isConnected) s.fit.fit()
+    if (s.el.isConnected) s.fit()
   }
 }
 export function snapshot() {
@@ -247,7 +247,12 @@ function make(id) {
   let redraw = false
   const state = {
     term,
-    fit,
+    fit() {
+      // FitAddon.fit clears every DOM row before the next animation frame.
+      const size = fit.proposeDimensions()
+      if (!size || !Number.isFinite(size.cols) || !Number.isFinite(size.rows)) return
+      if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows)
+    },
     el,
     opened: false,
     fitted: false,
@@ -486,7 +491,12 @@ export function mount(id, host, canvas) {
     view.cancelAnimationFrame(frame)
     frame = view.requestAnimationFrame(() => {
       if (s.detach !== detach || !host.clientWidth || !host.clientHeight) return
-      fit.fit()
+      // Keep the previous frame until the TUI finishes its synchronized write.
+      if (term.modes.synchronizedOutputMode) {
+        term.refresh(0, term.rows - 1) // Arm xterm's timeout even if the TUI stops writing.
+        return resize()
+      }
+      fit()
       s.fitted = true
       s.redraw()
       if (changingWindows) term.refresh(0, term.rows - 1)
