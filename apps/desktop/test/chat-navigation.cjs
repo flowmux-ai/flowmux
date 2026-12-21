@@ -24,6 +24,13 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     await js("document.querySelector('.verify-turn').click()")
     await count('dialog[open] input', 1)
     await js("document.querySelector('dialog[open]').close()")
+    post({ chat: id, status: 'working', automatic: 'Code' })
+    const sample = 'const value = "' + 'a'.repeat(150) + '"\n'
+    post({ chat: id, status: 'done', elapsed: 1, text: '```js\n' + sample + '```' })
+    await count('.chat-md .hljs-keyword', 1)
+    await js("document.querySelector('.code-wrap').click()")
+    await count('.chat-md code.wrap-lines', 1)
+    assert.equal(await js("document.querySelector('code.wrap-lines').textContent"), sample)
     post({ chat: id, status: 'working', automatic: 'Media' })
     post({ chat: id, status: 'done', elapsed: 1, usage: { input_tokens: 4, output_tokens: 7 }, text: '![local](dist/flowmux.png) ![remote](https://example.org/private.png)' })
     await count('.chat-media img', 1)

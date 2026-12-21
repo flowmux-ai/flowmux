@@ -885,6 +885,27 @@ dialog.bookmarks > button {
   outline: 1px solid currentColor;
   outline-offset: 2px;
 }
+.chat-md code.wrap-lines {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-md :is(.hljs-keyword, .hljs-literal, .hljs-selector-tag) {
+  color: light-dark(#8b2995, #e29bf0);
+}
+.chat-md :is(.hljs-title, .hljs-type, .hljs-built_in) {
+  color: light-dark(#2057a7, #93c6ff);
+}
+.chat-md :is(.hljs-string, .hljs-attr, .hljs-number) {
+  color: light-dark(#156944, #8cd6a8);
+}
+.chat-md .hljs-comment {
+  color: var(--dim);
+  font-style: italic;
+}
+.code-wrap[aria-pressed="true"] {
+  text-decoration: underline;
+}
+.code-wrap,
 .code-copy {
   float: right;
   font-size: 0.85em;

@@ -813,7 +813,12 @@ function renderAnswer(text) {
     markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
     markdown.inline.ruler.before('html_inline', 'chat_tags', chatTags)
     markdown.options.highlight = (text, language) => {
-      if (!/^(diff|patch)$/i.test(language)) return ''
+      if (!/^(diff|patch)$/i.test(language)) {
+        if (!language || text.length > 128 * 1024) return ''
+        const hljs = require('highlight.js/lib/common')
+        if (!hljs.getLanguage(language)) return ''
+        return hljs.highlight(text, { language, ignoreIllegals: true }).value
+      }
       const lines = text.split(/(?<=\n)/).map((line) =>
         '<span class="' + (diffClass(line) || '') + '">' + markdown.utils.escapeHtml(line) + '</span>',
       )
@@ -887,6 +892,13 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
       button.onclick = () => window.flowmux.copy(block.textContent)
       block.before(button)
       buttons.push(button)
+      const wrap = button.cloneNode()
+      wrap.className = 'code-wrap'
+      wrap.textContent = 'Wrap'
+      wrap.setAttribute('aria-pressed', 'false')
+      wrap.onclick = () => wrap.setAttribute('aria-pressed', String(block.classList.toggle('wrap-lines')))
+      block.before(wrap)
+      buttons.push(wrap)
       const language = block.className.match(/language-(mermaid|html|svg)\b/i)?.[1]?.toLowerCase()
       if (language) {
         const view = button.cloneNode()
