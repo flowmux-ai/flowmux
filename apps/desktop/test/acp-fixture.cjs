@@ -128,7 +128,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     return write({ id, result: { stopReason: 'end_turn' } })
   }
   if (text === 'revised plan') {
-    for (const status of ['pending', 'completed'])
+    for (const status of ['pending', 'in_progress', 'completed'])
       update(sid, { sessionUpdate: 'plan', entries: [{ content: 'Read files', status }] })
     say('Plan updated')
     return write({ id, result: { stopReason: 'end_turn' } })

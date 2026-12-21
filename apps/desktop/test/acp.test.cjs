@@ -41,6 +41,16 @@ function harness(options = {}) {
   return { c, posts, next, done, programs, children }
 }
 
+test('ACP plans identify the active step separately from pending and completed steps', async (t) => {
+  const { c, posts, done } = harness()
+  t.after(() => c.prune(new Set()))
+  const end = done('steps')
+  c.start('steps', 'gemini', process.cwd(), 'revised plan')
+  await end
+  assert.deepEqual(posts.filter(m => m.work?.kind === 'plan').map(m => m.work.detail),
+    ['· Read files', '→ Read files', '✓ Read files'])
+})
+
 for (const input of ['oversized permission', 'fallback permission', 'empty permission']) {
   for (const automatic of [false, true]) {
     test(`ACP live fixture ${input}, auto-allow ${automatic}`, { timeout: 10000 }, async (t) => {

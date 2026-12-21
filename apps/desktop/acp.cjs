@@ -326,7 +326,7 @@ function acp(child, provider) {
             title: 'Plan',
             running: false,
             detail: (Array.isArray(u.entries) ? u.entries : [])
-              .map((e) => (e?.status === 'completed' ? '✓ ' : '· ') + str(e?.content))
+              .map((e) => (e?.status === 'completed' ? '✓ ' : e?.status === 'in_progress' ? '→ ' : '· ') + str(e?.content))
               .join('\n'),
           },
         })
