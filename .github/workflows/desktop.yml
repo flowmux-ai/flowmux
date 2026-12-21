@@ -158,7 +158,7 @@ jobs:
           if [[ "$RUNNER_OS" = Linux ]]; then
             FLOWMUX_DESKTOP_HOST="$GITHUB_WORKSPACE/target/debug/flowmux-desktop-host" /usr/bin/python3 test/notification-bus.py
             FLOWMUX_TEST_GITHUB=offline "${run[@]}" node test/run-ui.cjs
-            for scenario in FILES FONTS MOVE COMPOSITION MENU_REFERENCE BACKGROUND; do
+            for scenario in FILES FONTS MOVE COMPOSITION MENU_REFERENCE BACKGROUND AGENT_PICKER EXIT_DIALOG; do
               echo "Checking $scenario"
               env "FLOWMUX_TEST_$scenario=1" "${run[@]}" node test/run-ui.cjs
             done
@@ -177,6 +177,7 @@ jobs:
           FLOWMUX_TEST_CLINE=1 "${run[@]}" node test/run-ui.cjs
           FLOWMUX_TEST_CLINE=acp "${run[@]}" node test/run-ui.cjs
           if [[ "$RUNNER_OS" = Linux ]]; then
+            FLOWMUX_TEST_RAIL=1 FLOWMUX_TEST_RICH=1 "${run[@]}" node test/run-ui.cjs
             FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_SITE_TOOLS=1 "${run[@]}" node test/run-ui.cjs
             "${run[@]}" node_modules/.bin/electron test/browser-parity-ui.cjs
           fi
