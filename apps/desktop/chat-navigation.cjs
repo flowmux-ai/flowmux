@@ -33,7 +33,7 @@ function turnsOf(messages, status, approval) {
     const turn = turns.at(-1)
     if (!turn) continue
     turn.end = i + 1
-    const elapsed = m.stats?.elapsed
+    const elapsed = m.stats?.elapsed ?? m.outcomeSeconds
     if (Number.isSafeInteger(elapsed) && elapsed >= 0) turn.elapsed = elapsed
     if (m.outcome) turn.status = m.outcome
     else if (m.error) turn.status = 'Failed'

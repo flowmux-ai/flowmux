@@ -217,3 +217,15 @@
     transition: none;
   }
 }
+
+.chat-turn:has(> .chat-turn-time[aria-expanded="false"]) > :not(.match) > .chat-work,
+.chat-turn:has(> .chat-turn-time[aria-expanded="false"]) > .chat-work {
+  display: none;
+}
+.turn-logs {
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+.turn-logs pre {
+  white-space: pre-wrap;
+}

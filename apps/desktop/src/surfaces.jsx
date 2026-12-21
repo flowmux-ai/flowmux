@@ -196,7 +196,8 @@ function durationLabel(seconds) {
     (hours ? hours + 'h ' : '') + (hours || minutes ? minutes + 'm ' : '') + (seconds % 60) + 's'
   )
 }
-function TurnTime({ started, elapsed, status, caption }) {
+function TurnTime({ started, elapsed, status, caption, work }) {
+  const [expanded, expand] = useState(true)
   const [, tick] = useState(0)
   useEffect(() => {
     if (started == null) return
@@ -204,11 +205,25 @@ function TurnTime({ started, elapsed, status, caption }) {
     return () => clearInterval(timer)
   }, [started])
   const busy = started != null
-  if (!busy && elapsed == null) return null
+  if (!busy && elapsed == null && !work?.length) return null
   const seconds = busy ? Math.floor((performance.now() - started) / 1000) : elapsed
-  const time = durationLabel(seconds)
-  if (caption)
-    return <small className="chat-turn-time">{caption} · {time}</small>
+  const time = seconds == null ? '' : durationLabel(seconds)
+  if (caption) {
+    const label = time ? caption + ' · ' + time : caption
+    if (!work?.length) return <small className="chat-turn-time">{label}</small>
+    const logs = work.filter(row => row.kind === 'command' || row.failed)
+    return <>
+      <button className="chat-turn-time" aria-expanded={expanded} title="Toggle all work in this turn"
+        onClick={() => expand(!expanded)}>{label}</button>
+      {!!logs.length && <details className="turn-logs">
+        <summary>Commands and failures · {logs.length}</summary>
+        {logs.map((row, i) => <div key={i}>
+          <strong>{row.title}</strong>
+          <pre>{row.detail}</pre>
+        </div>)}
+      </details>}
+    </>
+  }
   const label =
     status === 'idle'
       ? 'Stopped · '
@@ -2029,20 +2044,21 @@ export function Chat({ tab, pane, ui }) {
         occurrence={hit ? position - hit.start : 0}
         onContextMenu={transcriptMenu}
         onKeyDown={transcriptKey}
-        renderTime={(turn, latest) =>
-          latest && busy ? (
-            <TurnTime
-              started={c.started}
-              caption={retries[c.retry]?.label || (turn.pending ? turn.status : 'Working…')}
-            />
-          ) : turn.status === 'Completed' ? (
-            <>
-              <ChangedFiles open={openProjectFile} insert={text => insertSnippet(id, text)} review={() => ui.toggleReview(pane)} tab={id} rows={c.messages.slice(turn.start, turn.end).flatMap(m => m.work || [])} toast={ui.toast} />
+        renderTime={(turn, latest) => {
+          const work = c.messages.slice(turn.start, turn.end).flatMap(m => m.work || [])
+          const running = latest && busy
+          const complete = !running && turn.status === 'Completed'
+          if (!running && !complete && !work.length) return null
+          return <>
+            {complete && <>
+              <ChangedFiles latest={latest} open={openProjectFile} insert={text => insertSnippet(id, text)}
+                review={() => ui.toggleReview(pane)} tab={id} rows={work} toast={ui.toast} />
               <Verify id={id} sessionId={c.sessionId} turn={turn.question} index={turn.start} toast={ui.toast} />
-              <TurnTime elapsed={turn.elapsed} caption="Completed" />
-            </>
-          ) : null
-        }
+            </>}
+            <TurnTime work={work} started={running ? c.started : null} elapsed={turn.elapsed}
+              caption={running ? retries[c.retry]?.label || (turn.pending ? turn.status : 'Working…') : turn.status} />
+          </>
+        }}
         renderRow={(m, i) => (
           <div key={i} data-row={i} className={find && hit?.i === i ? 'match' : ''}>
             <Message

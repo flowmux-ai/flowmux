@@ -2,7 +2,7 @@
 import React, { useLayoutEffect, useRef } from 'react'
 import { summary, matchesWork } from '../transcript-work.cjs'
 
-export function ChangedFiles({ rows, tab, toast, open, insert, review }) {
+export function ChangedFiles({ latest, rows, tab, toast, open, insert, review }) {
   const files = new Map()
   const [undone, setUndone] = React.useState([])
   for (const row of rows) {
@@ -21,7 +21,8 @@ export function ChangedFiles({ rows, tab, toast, open, insert, review }) {
         <button className="grow" style={{ overflowWrap: 'anywhere' }} onClick={() => open(path)}>{path}</button>
         <button title="Mention file" onClick={() => insert('@' + path + ' ')}>@</button>
         <button onClick={() => insert('In ' + path + ':\n```diff\n' + diffs.join('\n') + '\n```\n')}>Quote diff</button>
-        {key && <button className="undo-edit" disabled={undone.includes(key + path)} onClick={async () => {
+        {key && <button className="undo-edit" title={latest ? '' : 'Only the latest completed turn can be undone'}
+          disabled={!latest || undone.includes(key + path)} onClick={async () => {
           try {
             if (await window.flowmux.service({ op: 'undoChatFile', id: tab, key, path }))
               setUndone(old => [...old, key + path])
