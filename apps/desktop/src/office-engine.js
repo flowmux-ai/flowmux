@@ -65,7 +65,7 @@ export function useScene(engine, room) {
   const [frame, update] = useState()
   const [layout, place] = useState()
   const roster = JSON.stringify(
-    room.members.map(({ t, state, agent }) => [t.id, t.title, agent.name, state, agent.reading]),
+    room.members.map(({ t, state, agent }) => [t.id, t.title, agent.name, state, agent.reading, agent.retry]),
   )
   useLayoutEffect(() => {
     const { worker, handlers } = engine

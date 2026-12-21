@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { bubbles } from '../office.cjs'
+import { activity, bubbles } from '../office.cjs'
+import { thread } from './surfaces'
 import { Emblem, Tool } from './icons'
 import { useEngine, useScene } from './office-engine'
 import './office.css'
@@ -15,10 +16,11 @@ const labels = {
   ended: ['Session ended', 'Session ended'],
 }
 const pct = (n, d) => (100 * n) / d + '%'
-function Teammate({ member, plan, ui, bubble }) {
+function Teammate({ member, plan, ui, bubble, detail }) {
   const { agent, t, state, x, y } = member
   const [speech, description] = labels[state]
-  const text = agent.name + ' · ' + t.title + ' · ' + description
+  const status = agent.retry === 'reconnecting' ? 'Reconnecting…' : agent.retry ? 'Retrying…' : speech
+  const text = [agent.name, t.title, agent.retry ? status : description, detail].filter(Boolean).join(' · ')
   return (
     <>
       <button
@@ -44,7 +46,10 @@ function Teammate({ member, plan, ui, bubble }) {
       </button>
       {bubble && (
         <span className="office-bubble" aria-hidden="true" data-status={state} style={bubble}>
-          {speech}
+          {detail ? <>
+            <strong>{agent.name} · {status}</strong>
+            <span dir="auto">{detail}</span>
+          </> : status}
         </span>
       )}
     </>
@@ -103,10 +108,12 @@ function Room({ room, select, ui, engine }) {
   for (const m of members) {
     const id = m.t.id
     const active = id === focus || id === hover
-    if (active || talking(m)) candidates.push({ id, state: m.state, x: m.x, y: m.y, focus: active })
+    if (active || talking(m)) candidates.push({
+      id, state: m.state, x: m.x, y: m.y, focus: active, detail: room.details.get(id),
+    })
   }
   const scale = box ? (box.width - 2) / plan.width : 0
-  const speech = box && bubbles(candidates, box.width - 2, box.height - 30, scale)
+  const speech = box && bubbles(candidates, box.width - 2, box.height - 30, scale, members)
   return (
     <section className="office-cell" hidden={!box} style={box}>
       <button
@@ -137,7 +144,8 @@ function Room({ room, select, ui, engine }) {
       >
         {box &&
           members.map((m) => (
-            <Teammate key={m.t.id} member={m} plan={plan} bubble={speech.get(m.t.id)} ui={ui} />
+            <Teammate key={m.t.id} member={m} plan={plan} bubble={speech.get(m.t.id)}
+              detail={room.details.get(m.t.id)} ui={ui} />
           ))}
       </div>
     </section>
@@ -151,6 +159,24 @@ export function Office({ ui, close }) {
   const map = useRef()
   const [attempt, retry] = useState(0)
   const engine = useEngine(ui.suspended, now, attempt)
+  // A streaming reply or plan update need not change the agent's status.
+  const [, refresh] = useState(0)
+  useEffect(() => {
+    if (ui.suspended) return
+    let timer
+    const update = (event) => {
+      if (thread(event.detail)?.status !== 'working') return
+      timer ??= setTimeout(() => {
+        timer = undefined
+        refresh(n => n + 1)
+      }, 250)
+    }
+    window.addEventListener('view-update', update)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('view-update', update)
+    }
+  }, [ui.suspended])
   const groups = new Map()
   for (const member of ui.agents) {
     if (!groups.has(member.w.id)) groups.set(member.w.id, [])
@@ -165,6 +191,7 @@ export function Office({ ui, close }) {
     w: members[0].w,
     count: members.length,
     members,
+    details: new Map(members.map(({ t, agent }) => [t.id, activity(agent, thread(t.id))])),
   }))
   const count = (...states) => ui.agents.filter((x) => states.includes(x.agent.status)).length
   useLayoutEffect(() => {

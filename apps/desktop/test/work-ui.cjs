@@ -232,6 +232,12 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   )
   assert.deepEqual((await times()).slice(0, -1), completed)
   assert.doesNotMatch(await js(transcript + '.textContent'), /hidden content/)
+  await click('AgentOffice')
+  const bubble = "document.querySelector('.office-bubble[data-status=blocked]')"
+  await wait(bubble + "?.innerText.includes('Check files')")
+  assert.match(await js(bubble + '.innerText'), /Allow command/)
+  assert.doesNotMatch(await js(bubble + '.innerText'), /Wait for Stop|Checking the build|hidden content/)
+  await click('Back to workspace')
   await click('Stop')
   await wait(transcript + ".innerText.includes('Stopped · Command · npm run watch')")
   assert.deepEqual((await times()).slice(0, -1), completed)

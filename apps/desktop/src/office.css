@@ -144,6 +144,37 @@ dialog.office[open] {
   font-weight: 600;
   padding: 4px 8px;
 }
+.office-bubble:has(strong) {
+  display: block;
+  transform-origin: bottom left;
+  justify-items: normal;
+  box-sizing: border-box;
+  height: auto;
+  padding: 6px 10px;
+  box-shadow: 0 2px 0 #20162944;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: start;
+}
+.office-bubble strong {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.office-bubble[data-status='working'] strong {
+  color: #28539b;
+}
+.office-bubble > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--lines);
+  white-space: pre-line;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+}
 .office-bubble[data-status='blocked'] {
   background: #fff1c8;
   border-color: #b8721b;

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const instantiate = require('../office-engine/runtime.cjs')
+const { bubbles } = require('../office.cjs')
 const bytes = fs.readFileSync(path.resolve(__dirname, '../office-engine/office.wasm'))
 
 // Trace the real Wasm simulation and surface lifetimes without a display.
@@ -105,6 +106,18 @@ test('All 48 native designs accept six occupants in a single office', () => {
     w.sync([0, 1, 2, 3, 4, 0])
     w.tick(1)
     assert.equal(w.positions.size, 6)
+    w.close()
+  }
+})
+test('Six active teammates can show their tasks together in each 540px office', () => {
+  for (let i = 0; i < 48; i++) {
+    const w = world(() => 0.5, i)
+    w.sync(Array(6).fill(0))
+    w.tick(1)
+    const [box] = w.arrange(1, 542, 500)
+    const members = Array.from(w.positions, ([id, pos]) => ({ id, ...pos, state: 'working', detail: 'Running tests' }))
+    const placed = bubbles(members, box.width - 2, box.height - 30, box.scale, members)
+    assert.equal(placed.size, 6, 'design ' + i)
     w.close()
   }
 })

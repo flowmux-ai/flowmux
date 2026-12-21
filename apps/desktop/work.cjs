@@ -93,6 +93,8 @@ function codexWork(item, running) {
       return
   }
   const row = { id: item.id, kind, title, detail: clip(detail.trim()), running, failed }
+  if (kind === 'file change' && Array.isArray(item.changes))
+    row.file = item.changes.slice(0, 3).map(c => label(c?.path)).filter(Boolean).join(', ')
   if (kind === 'file change' && Array.isArray(item.changes) && !running && !failed)
     row.changes = item.changes.slice(0, 100).filter(c => str(c?.path) && str(c.diff))
       .map(c => ({ path: c.path, diff: c.diff }))
@@ -195,6 +197,7 @@ function claudeWork(type, part, parent) {
           input.old_string.replaceAll('\n', '\n-') + '\n+' + input.new_string.replaceAll('\n', '\n+') }] }
       : {}),
     id: part.id,
+    ...(input?.file_path ? { file: label(input.file_path) } : {}),
     parent: valid(parent) ? parent : undefined,
     kind,
     title,
