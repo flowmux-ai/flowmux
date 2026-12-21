@@ -556,7 +556,7 @@ const retries = {
   retrying: { label: 'Retrying…', notice: 'Codex is retrying this request.' },
 }
 function chatControlState(c) {
-  if (c?.loading) return 'loading'
+  if (c?.loading || c?.connection === 'connecting') return 'loading'
   if (c?.status !== 'working') return 'ready'
   if (c.activity === 'Stopping…') return 'stopping'
   return c.approval ? 'waiting_input' : 'working'
@@ -713,7 +713,7 @@ export async function controlChat(q, layout) {
       if (!text.trim()) throw Error('The message is empty.')
       if (new Blob([text]).size > 128 * 1024)
         throw Error('The message is too long. Limit messages to 128 KiB.')
-      if (c.loading || c.branching || c.editing || c.steering)
+      if (c.loading || c.connection === 'connecting' || c.branching || c.editing || c.steering)
         throw Error('The chat is ' + (c.loading ? 'loading' : 'busy') + ', not ready.')
       if (c.queue.length >= 32) throw Error('The message queue is full.')
       const turn = { prompt: text, files: [], ...settingsOf(c) }
@@ -739,7 +739,7 @@ export async function controlChat(q, layout) {
       const { t } = target()
       await service({ op: 'endChat', id: t.id })
       const c = chats.get(t.id)
-      if (c) c.allowedAccess = undefined
+      if (c) viewEvent({ chat: t.id, disconnected: true })
       return { surface: t.id, result: 'ending' }
     }
     case 'resolve': {
@@ -2033,7 +2033,7 @@ export function Chat({ tab, pane, ui }) {
         <span title={kind.cwd} className="grow">
           {kind.cwd}
         </span>
-        {!busy && !forking && !c.loading && !c.sessionId && c.connection !== 'connected' &&
+        {!busy && !forking && !c.loading && (connecting || !ui.liveAgents.has(id)) &&
           <button aria-label="Connect" disabled={connecting} onClick={connect}>{connecting ? 'Connecting…' : 'Connect'}</button>}
         <small role="status">
           {c.connectionError || (c.connection === 'connected' ? 'Connected' :

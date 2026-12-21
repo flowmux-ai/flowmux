@@ -39,6 +39,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     await capture('chat-restored-claude')
     await js("document.querySelectorAll('.tab [role=tab]')[1].click()")
     await wait(transcript + "?.innerText.includes('The test command failed.')")
+    await count('button[aria-label=Connect]', 1)
     assert.equal((await times()).filter((s) => s.startsWith('Completed · ')).length, 2)
     await wait(transcript + ".innerText.includes('Exit code 1')")
     assert.match(await js(work + '.innerText'), /Missing test from native history/)

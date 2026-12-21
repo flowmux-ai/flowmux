@@ -1358,6 +1358,7 @@ function App({
   const available = hosted.filter((row) => !row.local || layout.pids[row.local])
   const managed = available.filter((row) => !row.shell)
   const ui = {
+    liveAgents,
     release,
     managed,
     hosted: available,
