@@ -44,10 +44,10 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     await count('.chat-md code.wrap-lines', 1)
     assert.equal(await js("document.querySelector('code.wrap-lines').textContent"), sample)
     post({ chat: id, status: 'working', automatic: 'Media' })
-    post({ chat: id, status: 'done', elapsed: 1, usage: { input_tokens: 4, output_tokens: 7 }, text: '![local](dist/flowmux.png) ![remote](https://example.org/private.png)' })
+    post({ chat: id, status: 'done', elapsed: 1, usage: { input_tokens: 12345, output_tokens: 1 }, text: '![local](dist/flowmux.png) ![remote](https://example.org/private.png)' })
     await count('.chat-media img', 1)
     assert.deepEqual(await js("Array.from(document.querySelectorAll('.turn-usage'), el => el.innerText)"),
-      ['120 in · 31 out · $0.02', '4 in · 7 out'])
+      ['120 input tokens · 31 output tokens · $0.02', (await js('(12345).toLocaleString()')) + ' input tokens · 1 output token'])
     await js("document.querySelector('.chat-media img').click()")
     await count('.chat-preview img', 1)
     await js("document.querySelector('.chat-preview').close()")

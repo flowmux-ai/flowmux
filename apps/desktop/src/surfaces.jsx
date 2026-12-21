@@ -162,6 +162,10 @@ function tokens(count, detail = false) {
   if (!detail) return Math.round(count / 1000) + 'k'
   return (count < 10000 ? (count / 1000).toFixed(1) : Math.floor(count / 1000)) + 'k'
 }
+function turnTokens(count, direction) {
+  if (!Number.isSafeInteger(count) || count < 0) return
+  return count.toLocaleString() + ' ' + direction + (count === 1 ? ' token' : ' tokens')
+}
 function ContextGauge({ chat }) {
   const { used, window } = chat.context
   const fraction = Math.min(1, used / window),
@@ -2111,8 +2115,8 @@ export function Chat({ tab, pane, ui }) {
               caption={running ? retries[c.retry]?.label || (turn.pending ? turn.status : 'Working…') : turn.status} />
             {complete && usage && <small className="turn-usage">
               {[
-                Number.isSafeInteger(usage.input_tokens) && usage.input_tokens + ' in',
-                Number.isSafeInteger(usage.output_tokens) && usage.output_tokens + ' out',
+                turnTokens(usage.input_tokens, 'input'),
+                turnTokens(usage.output_tokens, 'output'),
                 Number.isFinite(usage.cost) && '$' + usage.cost.toFixed(usage.cost < 0.01 ? 4 : 2),
               ].filter(Boolean).join(' · ')}
             </small>}
