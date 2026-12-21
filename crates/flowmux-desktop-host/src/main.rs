@@ -138,6 +138,7 @@ struct InputChunk {
     receipt: Option<tokio::sync::oneshot::Sender<io::Result<()>>>,
 }
 struct Session {
+    command: Option<String>,
     announced_cwd: bool,
     managed: bool,
     stop_requested: Option<std::time::Instant>,
@@ -243,6 +244,7 @@ impl Spawned {
             let _ = events.send(Event::Exited(id, pid, exit));
         });
         Session {
+            command: None,
             announced_cwd: false,
             managed: false,
             stop_requested: None,
@@ -1101,7 +1103,12 @@ impl Host {
                 ),
             ),
         );
-        self.sessions.get_mut(&ctx.id).unwrap().managed = is_managed;
+        let session = self.sessions.get_mut(&ctx.id).unwrap();
+        session.managed = is_managed;
+        session.command = ctx
+            .program
+            .clone()
+            .or_else(|| ctx.shell.as_ref().map(|p| p.display().to_string()));
         if let Some((id, process)) = tests {
             self.sessions.insert(
                 id,
@@ -1907,11 +1914,23 @@ fn main() -> Result<()> {
                 }
             }
             Event::Exited(id, pid, exit) => {
-                if host.state.pids.get(&id) == Some(&pid) && host.sessions.remove(&id).is_some() {
+                if host.state.pids.get(&id) == Some(&pid) {
+                    let Some(session) = host.sessions.remove(&id) else {
+                        continue;
+                    };
                     // UI closes remove the session before this event. SSH has its own
                     // reconnect action. Local failures must never publish an empty layout.
                     if host.state.ssh.contains_key(&id) {
                         host.state.exited.insert(id, exit);
+                    } else if exit.signal.is_some()
+                        && !session.managed
+                        && std::env::var_os("FLOWMUX_DESKTOP_EXIT_DIALOG").is_some()
+                    {
+                        host.state.exited.insert(id, exit);
+                        host.out.json(&serde_json::json!({
+                            "signalExit": id, "pid": pid, "signal": exit.signal,
+                            "command": session.command.or_else(|| std::env::var("SHELL").ok())
+                        }))?;
                     } else if exit.code == Some(0) && exit.signal.is_none() {
                         host.state.close(id);
                     } else {

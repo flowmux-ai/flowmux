@@ -585,6 +585,21 @@ module.exports = async (win, paths, post, state, connection) => {
     return
   }
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  if (process.env.FLOWMUX_TEST_EXIT_DIALOG) {
+    const id = Object.keys(state().pids)[0]
+    const dialog = require('electron').dialog
+    let report
+    dialog.showMessageBox = async (_, details) => { report = details; return { response: 0 } }
+    await js("window.flowmux.send({op:'input',id:" + JSON.stringify(id) + ",data:'echo retained-output\\r'})")
+    await wait("document.querySelector('.xterm-rows')?.textContent.includes('retained-output')")
+    process.kill(state().pids[id], 'SIGKILL')
+    for (let i = 0; i < 100 && !state().exited?.[id]; i++) await delay(50)
+    assert.equal(state().exited[id].signal, 9)
+    assert.equal(report.defaultId, 0)
+    assert.match(report.detail, /SIGKILL/)
+    assert.match(await js("document.querySelector('.xterm-rows').textContent"), /retained-output/)
+    return
+  }
   if (process.env.FLOWMUX_TEST_AGENT_PICKER) {
     await click('Workspace creation options')
     await js("[...document.querySelectorAll('[role=menuitem]')].find(x=>x.innerText.trim()==='New Agent…').click()")
@@ -1608,8 +1623,19 @@ module.exports = async (win, paths, post, state, connection) => {
       if (!id) await new Promise((r) => setTimeout(r, 50))
     }
     assert.ok(id)
-    process.kill(state().pids[id], 'SIGKILL')
-    await count('.workspace', before)
+    const dialog = require('electron').dialog
+    const original = dialog.showMessageBox
+    const pid = state().pids[id]
+    let report
+    dialog.showMessageBox = async (_, details) => { report = details; return { response: 1 } }
+    try {
+      process.kill(pid, 'SIGKILL')
+      await count('.workspace', before)
+      if (process.platform !== 'win32') {
+        assert.deepEqual(report.buttons, ['Keep tab', 'Close tab'])
+        assert.match(report.detail, new RegExp('PID ' + pid + ' .*SIGKILL'))
+      }
+    } finally { dialog.showMessageBox = original }
     await count('dialog', 0)
     assert.ok(!state().pids[id])
     for (const tab of known) assert.ok(state().pids[tab])

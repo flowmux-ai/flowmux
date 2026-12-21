@@ -690,6 +690,21 @@ app.whenReady().then(async () => {
     if (event.presence && event.sessionId && event.process) observedHooks.add(event.name)
     if (event.created) return ctl.complete(event)
     if (win.isDestroyed()) return
+    if (event.signalExit) {
+      const id = event.signalExit
+      if (quitting || !tabs.has(id)) return
+      const signal = Object.entries(require('node:os').constants.signals).find(([, n]) => n === event.signal)
+      dialog.showMessageBox(win, {
+        type: 'warning', message: 'Terminal stopped unexpectedly',
+        detail: (event.command || tabs.get(id).title) + ' · PID ' + event.pid + ' · ' +
+          (signal?.[0] || 'Signal ' + event.signal) + '\nKeep this tab to inspect the last output.',
+        buttons: ['Keep tab', 'Close tab'], defaultId: 0, cancelId: 0,
+      }).then(({ response }) => {
+        if (response === 1 && tabs.has(id) && (!latest.pids[id] || latest.pids[id] === event.pid))
+          host?.send({ op: 'close', id })
+      }).catch(e => console.warn('Terminal exit dialog', e.message))
+      return
+    }
     if (event.reattached) {
       const restored = event.reattached
       const tab = tabs.get(event.chat)
@@ -946,6 +961,7 @@ app.whenReady().then(async () => {
         {
           ...process.env,
           FLOWMUX_DESKTOP_SHELL: shellPath(settings.options),
+          FLOWMUX_DESKTOP_EXIT_DIALOG: '1',
           FLOWMUX_DESKTOP_AGENT_FILE: agentFile,
           // Linux terminal isolation reads its options for each new terminal.
           FLOWMUX_DESKTOP_OPTIONS: path.join(app.getPath('userData'), 'options.json'),
