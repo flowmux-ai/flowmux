@@ -27,9 +27,15 @@ function setBlinkCycle(el) {
 let notify = () => {}
 export const notice = (id, message, detail, level) => notify(id, message, detail, level)
 const style = () => {
+  const fontSize = terminalPixels(options.font_size, options.zoom_percent)
   return {
-    fontSize: terminalPixels(options.font_size, options.zoom_percent),
+    fontSize,
     fontFamily: terminalFont(options.font_family, window.flowmux.platform),
+    // At 11 pt Chromium gives Linux DejaVu Mono 17 px rows, VTE gives it 18.
+    lineHeight:
+      window.flowmux.platform === 'linux' && !options.font_family && fontSize === terminalPixels(11)
+        ? 18 / 17
+        : 1,
     cursorBlink: options.cursor_blink !== false,
     scrollSensitivity: Math.max(
       0.5,

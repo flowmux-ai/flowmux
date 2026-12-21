@@ -62,8 +62,7 @@ def measure(h, connection, label, app):
     return result
 
 
-def main():
-    electron = Path(os.environ["AUDIT_DESKTOP"]).resolve(strict=True)
+def compare(electron, points):
     h = fixture["Harness"](SimpleNamespace(gui=str(BIN / "flowmux"),
                                            cli=str(BIN / "flowmuxctl"), protected_pid=[]))
     try:
@@ -73,8 +72,9 @@ def main():
         h.env.update(HOME=str(h.root), SHELL="/bin/bash", LANG="C.UTF-8", LC_ALL="C.UTF-8")
         config = h.root / "config/flowmux"
         config.mkdir(exist_ok=True)
-        (config / "options.json").write_text(json.dumps({
-            "default_shell": str(shell), "cursor_blink": False}))
+        # Compare the same point size even when the apps ship different defaults.
+        options = json.dumps({"default_shell": str(shell), "cursor_blink": False, "font_size": points})
+        (config / "options.json").write_text(options)
         h.start_display()
         connection = display.Display(h.env["DISPLAY"])
         gtk, sock = h.window("gtk")
@@ -85,6 +85,7 @@ def main():
         h.close_window(gtk)
         profile = h.root / "desktop"
         profile.mkdir(mode=0o700)
+        (profile / "options.json").write_text(options)
         h.env.update(FLOWMUX_DESKTOP_PROFILE=str(profile), FLOWMUX_DESKTOP_CWD=str(h.root),
                      FLOWMUX_DESKTOP_HOST=str(BIN / "flowmux-desktop-host"),
                      FLOWMUX_DESKTOP_SHELL=str(shell), FLOWMUX_TEST_IME="1", TMPDIR=str(h.root))
@@ -96,10 +97,12 @@ def main():
         assert app.wait(timeout=10) == 0
         connection.close()
         assert actual == expected, (actual, expected)
-        h.pass_check("Desktop and GTK report identical rows and columns at both window sizes")
+        h.pass_check(f"Desktop and GTK match at {points} pt and both window sizes")
     finally:
         h.cleanup()
 
 
 if __name__ == "__main__":
-    main()
+    electron = Path(os.environ["AUDIT_DESKTOP"]).resolve(strict=True)
+    for points in (11, 12):
+        compare(electron, points)
