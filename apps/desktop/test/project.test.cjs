@@ -294,3 +294,22 @@ test('SSH review runs in the remote checkout only, including untracked files', {
   await assert.rejects(ssh.review(target, { commit: 'invalid' }, run), /Invalid revision/)
   await assert.rejects(ssh.review(target, {}, async () => { throw Error('offline') }), /offline/)
 })
+
+test('Undo restores just the selected file and rejects changed content and outside paths', async (t) => {
+  const { undo } = require('../chat-files.cjs')
+  const cwd = await folder(t)
+  const file = path.join(cwd, 'one')
+  const edit = ['@@\n-old\n+new\n']
+  await fs.writeFile(file, 'new\n')
+  assert.equal(await undo(cwd, file, edit, () => false), false)
+  assert.equal(await undo(cwd, file, edit, () => true), true)
+  assert.equal(await fs.readFile(file, 'utf8'), 'old\n')
+  await assert.rejects(undo(cwd, file, edit, () => true))
+  await assert.rejects(undo(cwd, '../outside', edit, () => true))
+  await fs.writeFile(file, 'new\n')
+  await assert.rejects(undo(cwd, file, edit, async () => {
+    await fs.writeFile(file, 'mine')
+    return true
+  }), /changed/)
+  assert.equal(await fs.readFile(file, 'utf8'), 'mine')
+})

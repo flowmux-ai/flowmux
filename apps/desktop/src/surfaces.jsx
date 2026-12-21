@@ -11,7 +11,7 @@ import { CookieImport, ElementFeedback } from './browser-tools'
 import { compatible, maxPromptLength } from '../steer.cjs'
 import { notice as limitNotice, afterReset } from '../chat-limit.cjs'
 import * as composer from '../composer.cjs'
-import { ChatWork, diffClass, WorkDetail } from './chat-work'
+import { ChangedFiles, ChatWork, diffClass, WorkDetail } from './chat-work'
 import { Transcript, Outline } from './chat-navigation'
 import { turnsOf } from '../chat-navigation.cjs'
 import { appendReceipt, matchesReceipt } from '../receipts.cjs'
@@ -1883,8 +1883,11 @@ export function Chat({ tab, pane, ui }) {
               started={c.started}
               caption={retries[c.retry]?.label || (turn.pending ? turn.status : 'Working…')}
             />
-          ) : turn.status === 'Completed' && turn.elapsed != null ? (
-            <TurnTime elapsed={turn.elapsed} caption="Completed" />
+          ) : turn.status === 'Completed' ? (
+            <>
+              <ChangedFiles tab={id} rows={c.messages.slice(turn.start, turn.end).flatMap(m => m.work || [])} toast={ui.toast} />
+              <TurnTime elapsed={turn.elapsed} caption="Completed" />
+            </>
           ) : null
         }
         renderRow={(m, i) => (

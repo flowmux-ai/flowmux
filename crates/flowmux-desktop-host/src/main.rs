@@ -26,6 +26,7 @@ use windows as platform;
 
 mod activity;
 mod browser;
+mod chat_undo;
 mod cli_limits;
 mod daemon;
 mod desktop;
@@ -1720,6 +1721,14 @@ fn main() -> Result<()> {
             .nth(2)
             .ok_or_else(|| anyhow!("Expected a layout path"))?;
         Layout::load_layout(std::path::Path::new(&file))?;
+        return Ok(());
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--reverse-chat-diff")) {
+        let (text, diffs): (String, Vec<String>) =
+            serde_json::from_reader(io::stdin().take(32 * 1024 * 1024))?;
+        let edits = diffs.iter().map(String::as_str).collect::<Vec<_>>();
+        let result = chat_undo::reverse(&text, &edits).map_err(anyhow::Error::msg)?;
+        serde_json::to_writer(io::stdout(), &result)?;
         return Ok(());
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--quick-open")) {

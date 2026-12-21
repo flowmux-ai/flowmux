@@ -92,7 +92,11 @@ function codexWork(item, running) {
     default:
       return
   }
-  return { id: item.id, kind, title, detail: clip(detail.trim()), running, failed }
+  const row = { id: item.id, kind, title, detail: clip(detail.trim()), running, failed }
+  if (kind === 'file change' && Array.isArray(item.changes) && !running && !failed)
+    row.changes = item.changes.slice(0, 100).filter(c => str(c?.path) && str(c.diff))
+      .map(c => ({ path: c.path, diff: c.diff }))
+  return row
 }
 // Batch output per command and cancel pending updates on completion or stop.
 function commandStream(items, emit) {
@@ -186,6 +190,10 @@ function claudeWork(type, part, parent) {
   }
   if (name === 'Write') detail.push(str(input?.content))
   return {
+    ...(name === 'Edit' && str(input?.file_path) && str(input?.old_string) && str(input?.new_string)
+      ? { changes: [{ path: input.file_path, diff: '@@ within lines\n-' +
+          input.old_string.replaceAll('\n', '\n-') + '\n+' + input.new_string.replaceAll('\n', '\n+') }] }
+      : {}),
     id: part.id,
     parent: valid(parent) ? parent : undefined,
     kind,

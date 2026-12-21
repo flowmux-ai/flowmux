@@ -2,6 +2,30 @@
 import React, { useLayoutEffect, useRef } from 'react'
 import { summary, matchesWork } from '../transcript-work.cjs'
 
+export function ChangedFiles({ rows, tab, toast }) {
+  const files = new Map()
+  const [undone, setUndone] = React.useState([])
+  for (const row of rows) {
+    if (row.failed || row.running || row.interrupted) continue
+    for (const change of row.changes || []) files.set(change.path, row.editKey)
+  }
+  if (!files.size) return null
+  return <details className="chat-work chat-changes" open>
+    <summary>Changed files · {files.size}</summary>
+    {[...files].map(([path, key]) => (
+      <div key={path} className="row">
+        <span className="grow" style={{ overflowWrap: 'anywhere' }}>{path}</span>
+        {key && <button disabled={undone.includes(key + path)} onClick={async () => {
+          try {
+            if (await window.flowmux.service({ op: 'undoChatFile', id: tab, key, path }))
+              setUndone(old => [...old, key + path])
+          } catch (error) { toast(error.message) }
+        }}>{undone.includes(key + path) ? 'Undone' : 'Undo changes'}</button>}
+      </div>
+    ))}
+  </details>
+}
+
 export function diffClass(line) {
   if (/^(?:diff --git|---|\+\+\+)[ \t]/.test(line)) return 'diff-header'
   if (line.startsWith('@@')) return 'diff-hunk'

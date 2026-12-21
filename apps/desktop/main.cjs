@@ -676,10 +676,34 @@ app.whenReady().then(async () => {
   // Each chat's last non-plan turn settings, saved with its session for the
   // next launch as GTK's save_settings does. A confirmation is never saved.
   const turnSettings = new Map()
+  const edits = new Map()
   function post(event) {
     if (event.presence && event.sessionId && event.process) observedHooks.add(event.name)
     if (event.created) return ctl.complete(event)
     if (win.isDestroyed()) return
+    if (event.chat && event.status === 'working' && !event.activity)
+      edits.set(event.chat, { key: require('node:crypto').randomUUID(), files: new Map(), pending: new Map(), size: 0 })
+    const turn = edits.get(event.chat)
+    if (turn && event.work) {
+      const row = event.work
+      if (row.changes) turn.pending.set(row.id, row.changes)
+      const changes = turn.pending.get(row.id)
+      if (changes && !row.running) {
+        turn.pending.delete(row.id)
+        if (!row.failed) {
+          row.editKey = turn.key
+          for (const { path, diff } of changes) {
+            turn.size += diff.length
+            if (turn.size > 1024 * 1024) {
+              edits.delete(event.chat)
+              break
+            }
+            if (!turn.files.has(path)) turn.files.set(path, [])
+            turn.files.get(path).push(diff)
+          }
+        }
+      }
+    }
     if (event.chat && event.sessionId && tabs.has(event.chat)) {
       const t = tabs.get(event.chat)
       // Legacy Cline validates its stricter CLI IDs before emitting them.
@@ -772,6 +796,7 @@ app.whenReady().then(async () => {
       pages?.prune(tabs)
       for (const id of preparing.keys()) if (!tabs.has(id)) preparing.delete(id)
       chat?.prune(tabs)
+      for (const id of edits.keys()) if (!tabs.has(id)) edits.delete(id)
       attachments.prune(tabs)
       for (const id of urls.keys()) if (!tabs.has(id)) urls.delete(id)
       for (const t of tabs.values()) {
@@ -1252,6 +1277,21 @@ app.whenReady().then(async () => {
         test ? require('./test/chat-fixture.cjs') : undefined,
         () => settings.options,
       )
+      if (q.op === 'undoChatFile') {
+        const turn = edits.get(q.id)
+        const diffs = turn?.files.get(q.path)
+        const valid = () => turn === edits.get(q.id) && turn?.key === q.key && !chat.busy(q.id) && tabs.has(q.id)
+        if (!diffs || !valid()) throw Error('Only the latest completed turn can be undone here.')
+        const done = await require('./chat-files.cjs').undo(tab.kind.cwd, q.path, diffs, async (file, remove) => {
+          const choice = await dialog.showMessageBox(win, {
+            type: 'warning', message: remove ? 'Remove this newly created file?' : 'Undo changes to this file?',
+            detail: file, buttons: ['Cancel', 'Undo changes'], defaultId: 0, cancelId: 0,
+          })
+          return choice.response === 1 && valid() && turn.files.get(q.path) === diffs
+        })
+        if (done) turn.files.delete(q.path)
+        return done
+      }
       if (preparing.has(q.id)) {
         if (q.op === 'stopChat') {
           preparing.delete(q.id)
