@@ -111,7 +111,7 @@ fn unsupported(verb: &str) -> Option<&'static str> {
         // Sessions are bound only from hook events checked against the tab's
         // live provider process, and a session end already clears the binding.
         "agent_session_update" | "agent_session_get" | "agent_session_forget" => {
-            "The desktop records agent sessions from verified provider hooks only"
+            "The desktop records agent sessions from verified provider hooks only. Use flowmux agents to inspect live bindings and flowmux doctor to check hooks. End the provider session to clear its binding."
         }
         #[cfg(unix)]
         "desktop_managed" | "desktop_integrations" => "Use the bundled Unix flowmuxctl",
@@ -608,6 +608,16 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_session_requests_explain_verified_hooks() {
+        for request in [
+            "agent_session_update",
+            "agent_session_get",
+            "agent_session_forget",
+        ] {
+            assert!(unsupported(request).unwrap().contains("flowmux doctor"));
+        }
+    }
     #[test]
     fn only_chat_transcript_queries_get_large_replies() {
         for (verb, op, mib) in [
