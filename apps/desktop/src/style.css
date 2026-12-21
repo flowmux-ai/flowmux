@@ -552,9 +552,13 @@ aside nav svg,
 :root:not([data-minimap='off']) .terminal .xterm-scrollable-element > .scrollbar {
   display: none;
 }
-/* FitAddon reserves 14px even for the hidden scrollbar. Keep GTK's 6px gap. */
+/* FitAddon measures the parent and reserves 14px for a hidden scrollbar.
+   Give it GTK's 6px gap while keeping the viewport clear of the minimap. */
 :root:not([data-minimap='off']) .screen > .terminal {
   right: calc(var(--map-width, 40px) - 8px);
+  & > .xterm {
+    margin-right: 8px;
+  }
 }
 .minimap {
   position: absolute;
