@@ -655,6 +655,26 @@ module.exports = async ({
   const listed = await js("document.querySelector('.review-list').innerText")
   assert.match(listed, /· new lines \d+–\d+\s+review draft/)
   assert.match(listed, /· Whole file\s+whole file note/)
+  const reviewFile = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'review-notes.json')
+  const backup = fs.readFileSync(reviewFile)
+  fs.writeFileSync(reviewFile, '{')
+  await button('Reload saved comments')
+  await wait("document.querySelector('.review [role=alert]')?.innerText.includes('Cannot load comments')")
+  assert.equal(fs.readFileSync(reviewFile, 'utf8'), '{')
+  assert.ok(await js("document.querySelector('[title=\"Comment on whole file\"]').disabled"))
+  fs.writeFileSync(reviewFile, backup)
+  await button('Reload saved comments')
+  await wait("document.querySelector('.review-head button[aria-expanded]')?.innerText==='Comments · 2'")
+  await button('Comments · 2')
+  await js(`{
+    const input=document.querySelector('.review .file-list input')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'no-such-file')
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+  }`)
+  await count('.review .file-list button', 0)
+  await js("document.querySelector('.review-list [role=listitem] button').click()")
+  await wait("!!document.querySelector('.review .file-list .highlight') && !!document.querySelector('.review .diff .selected')")
+  await button('Comments · 2')
   // Read the copy without touching the user's clipboard.
   const { clipboard } = require('electron')
   const write = clipboard.writeText
@@ -732,7 +752,6 @@ module.exports = async ({
     post({ presence: reviewed })
   }
   // Switching to a different diff of the same file must preserve the commit anchor.
-  const reviewFile = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'review-notes.json')
   const originalNotes = fs.readFileSync(reviewFile, 'utf8')
   const sampleFile = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'review', 'sample.md')
   const originalText = fs.readFileSync(sampleFile)

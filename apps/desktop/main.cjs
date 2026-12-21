@@ -1193,8 +1193,14 @@ app.whenReady().then(async () => {
     if (q.op === 'reviewNotes' || q.op === 'saveReviewNotes') {
       if (typeof q.root !== 'string' || (!path.isAbsolute(q.root) && !/^ssh:\/\/[a-f0-9-]{36}\//.test(q.root))) throw Error('Invalid repository')
       const file = path.join(app.getPath('userData'), 'review-notes.json')
-      const all = read(file, {}, true)
-      if (q.op === 'reviewNotes') return Object.hasOwn(all, q.root) ? all[q.root] : []
+      const all = read(file, {}, 'strict')
+      const current = Object.hasOwn(all, q.root) ? all[q.root] : []
+      if (!Array.isArray(current) || current.some(n =>
+        typeof n?.text !== 'string' || typeof n.path !== 'string' ||
+        (n.excerpt != null && typeof n.excerpt !== 'string') ||
+        (n.range != null && (!Array.isArray(n.range) || n.range.length !== 2 || !n.range.every(Number.isSafeInteger)))
+      )) throw Error('Invalid saved review comments')
+      if (q.op === 'reviewNotes') return current
       if (!Array.isArray(q.notes) || q.notes.length > 1000) throw Error('Too many review comments')
       if (q.notes.length) all[q.root] = q.notes
       else delete all[q.root]

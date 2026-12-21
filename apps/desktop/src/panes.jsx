@@ -71,8 +71,9 @@ function Review({ id, back, ui }) {
   const [result, setResult] = useState(draft?.result || null)
   // Comments belong to the repository and are saved, as in GTK.
   const [saved, setSaved] = useState(null)
+  const diff = useRef(null)
   const root = result?.root
-  const ready = root && saved?.root === root
+  const ready = root && saved?.root === root && !!saved.list && !saved.loading && !saved.error
   const all = ready ? saved.list : []
   const scope = commit || 'WORKING'
   const notes = all.filter((n) => n.scope === scope)
@@ -121,38 +122,40 @@ function Review({ id, back, ui }) {
         for (const update of saved.views) update()
       })
   }
+  async function loadComments(cache) {
+    if (cache.saving || cache.loading) return
+    list(false)
+    cache.loading = true
+    cache.error = ''
+    for (const update of cache.views) update()
+    try {
+      cache.list = await window.flowmux.service({ op: 'reviewNotes', root: cache.root })
+    } catch (e) {
+      cache.error = 'Cannot load comments: ' + e.message
+    } finally {
+      cache.loading = false
+      for (const update of cache.views) update()
+    }
+  }
   useEffect(() => {
-    if (!root || !result.files) return
-    let live = true
+    if (!root) return
     if (!repositories.has(root)) repositories.set(root, { root, views: new Set() })
     const cache = repositories.get(root)
     const update = () => redraw((n) => n + 1)
     cache.views.add(update)
-    const loaded = cache.list
-      ? Promise.resolve(cache.list)
-      : window.flowmux.service({ op: 'reviewNotes', root })
-    loaded
-      .then((list) => {
-        if (!live) return
-        // Follow code that moved since the comments were written.
-        const current = cache.list || list
-        const next =
-          cache.saving || reviewDrafts.has(id) ? current : refresh(current, result.files, scope)
-        cache.list = next
-        if (next !== current)
-          window.flowmux
-            .service({ op: 'saveReviewNotes', root, notes: next })
-            .catch((e) => setStatus('Could not update comments: ' + e.message))
-        setSaved(cache)
-        update()
-      })
-      .catch((e) => setStatus('Cannot load comments: ' + e.message))
+    setSaved(cache)
+    if (!cache.list) loadComments(cache)
     return () => {
-      live = false
       cache.views.delete(update)
       if (!cache.views.size && !cache.saving) repositories.delete(root)
     }
-  }, [result])
+  }, [root])
+  useEffect(() => {
+    if (!ready || saved.saving || reviewDrafts.has(id)) return
+    // Follow code that moved since the comments were written.
+    const next = refresh(saved.list, result.files, scope)
+    if (next !== saved.list) save(next, '')
+  }, [result, ready])
   function begin(whole) {
     if (draft || !ready || saved.saving) return
     list(false)
@@ -185,9 +188,14 @@ function Review({ id, back, ui }) {
     const index = result.files.findIndex((f) => f.name === n.path)
     const next = index >= 0 ? index : file
     const lines = n.range && !stale(n, result.files) ? n.range : null
+    setQuery('')
     setFile(next)
     select(lines)
     list(false)
+    requestAnimationFrame(() => {
+      if (lines) diff.current?.querySelector('.selected')?.scrollIntoView({ block: 'center' })
+      else diff.current?.scrollTo(0, 0)
+    })
     return { file: next, selection: lines }
   }
   function reattach(n) {
@@ -257,7 +265,7 @@ function Review({ id, back, ui }) {
           {historyState}
         </button>}
         <button
-          disabled={!!draft || saved?.saving}
+          disabled={!!draft || saved?.saving || !ready}
           aria-expanded={listing}
           onClick={() => list(!listing)}
         >
@@ -274,7 +282,13 @@ function Review({ id, back, ui }) {
           }}
         />
       </div>
-      {listing && (
+      {root && saved?.root === root && saved.error && (
+        <div className="row" role="alert">
+          <span className="grow">{saved.error}</span>
+          <button onClick={() => loadComments(saved)}>Reload saved comments</button>
+        </div>
+      )}
+      {listing && ready && (
         <div className="review-list" role="list" aria-label="Comments">
           {notes.map((n) => (
             <div key={n.id} role="listitem">
@@ -311,8 +325,9 @@ function Review({ id, back, ui }) {
               </button>
             </div>
           ))}
+          <button disabled={saved.saving} onClick={() => loadComments(saved)}>Reload saved comments</button>
           <button
-            disabled={!notes.length}
+            disabled={!notes.length || saved.saving}
             onClick={() =>
               save(
                 all.filter((x) => x.scope !== scope),
@@ -351,6 +366,7 @@ function Review({ id, back, ui }) {
             )}
           </div>
           <pre
+            ref={diff}
             className="diff"
             tabIndex={0}
             aria-label="Diff with old and new line numbers"
@@ -417,13 +433,13 @@ function Review({ id, back, ui }) {
           ) : (
             <>
               <button
-                disabled={!range}
+                disabled={!ready || saved.saving || !range}
                 title="Comment on selected lines (C)"
                 onClick={() => begin(false)}
               >
                 Line comment
               </button>
-              <button title="Comment on whole file" onClick={() => begin(true)}>
+              <button disabled={!ready || saved.saving} title="Comment on whole file" onClick={() => begin(true)}>
                 File comment
               </button>
               <span className="grow" role="status">

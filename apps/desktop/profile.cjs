@@ -11,6 +11,7 @@ function read(file, fallback = {}, preserve = false) {
     throw Error('Expected a JSON object')
   } catch (error) {
     if (error.code === 'ENOENT') return fallback
+    if (preserve === 'strict') throw error
     if (preserve) {
       if (error.code) throw error
       // Only quarantine private profile data, never a GTK source file.
