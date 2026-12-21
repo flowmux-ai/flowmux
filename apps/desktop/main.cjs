@@ -1218,6 +1218,12 @@ app.whenReady().then(async () => {
           : { op: 'surface', pane, kind: 'chat', value: agent, cwd },
       )
     }
+    if (q.op === 'terminalAgents') {
+      const names = ['codex', 'claude', 'opencode', 'gemini', 'cline', 'agy']
+      const { executable } = require('./team-check.cjs')
+      return Object.fromEntries(await Promise.all(names.map(async name =>
+        [name, test ? (name === 'agy' ? null : name) : await executable(process.env, name)])))
+    }
     if (q.op === 'chatAgents') {
       const { names: acpNames, programs } = require('./acp.cjs')
       const names = ['Codex', 'Claude', ...Object.values(acpNames), 'Cline']

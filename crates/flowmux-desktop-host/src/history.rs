@@ -84,18 +84,23 @@ pub fn resume(provider: &str, id: &str, yolo: bool) -> Result<(String, Vec<Strin
     let program = parts.next().unwrap();
     let mut args: Vec<_> = parts.collect();
     if yolo {
-        let flags = match agent {
-            SessionAgent::Claude => {
-                "--allow-dangerously-skip-permissions --permission-mode bypassPermissions"
-            }
-            SessionAgent::Codex => "--dangerously-bypass-approvals-and-sandbox",
-            SessionAgent::OpenCode => "--auto",
-            SessionAgent::Antigravity => "--dangerously-skip-permissions",
-            SessionAgent::Cline | SessionAgent::Gemini => "--yolo",
-        };
-        args.extend(flags.split_ascii_whitespace().map(str::to_owned));
+        args.extend(auto_flags(provider)?);
     }
     Ok((program, args))
+}
+
+pub fn auto_flags(provider: &str) -> Result<Vec<String>> {
+    let agent = SessionAgent::from_name(provider).ok_or_else(|| anyhow!("Unknown agent"))?;
+    let flags = match agent {
+        SessionAgent::Claude => {
+            "--allow-dangerously-skip-permissions --permission-mode bypassPermissions"
+        }
+        SessionAgent::Codex => "--dangerously-bypass-approvals-and-sandbox",
+        SessionAgent::OpenCode => "--auto",
+        SessionAgent::Antigravity => "--dangerously-skip-permissions",
+        SessionAgent::Cline | SessionAgent::Gemini => "--yolo",
+    };
+    Ok(flags.split_ascii_whitespace().map(str::to_owned).collect())
 }
 
 fn reply(value: Value) -> Result<()> {

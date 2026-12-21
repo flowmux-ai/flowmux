@@ -430,6 +430,8 @@ enum Command {
         workspace: Option<WorkspaceId>,
         cwd: Option<PathBuf>,
         program: Option<String>,
+        #[serde(default)]
+        yolo: bool,
     },
     Surface {
         request: Option<String>,
@@ -1323,10 +1325,17 @@ impl Host {
                 cwd,
                 program,
                 team,
+                yolo,
             } => {
+                let args = if yolo {
+                    history::auto_flags(program.as_deref().unwrap_or_default())?
+                } else {
+                    Vec::new()
+                };
                 return self
                     .open(
                         OpenSpec {
+                            args,
                             ssh,
                             name,
                             template,

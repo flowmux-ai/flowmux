@@ -585,6 +585,18 @@ module.exports = async (win, paths, post, state, connection) => {
     return
   }
   await wait('document.activeElement.classList.contains("xterm-helper-textarea")')
+  if (process.env.FLOWMUX_TEST_AGENT_PICKER) {
+    await click('Workspace creation options')
+    await js("[...document.querySelectorAll('[role=menuitem]')].find(x=>x.innerText.trim()==='New Agent…').click()")
+    await js("Array.from(document.querySelectorAll('dialog button')).find(b=>b.innerText.includes('Terminal')).click()")
+    await wait("document.querySelector('#provider')?.value === 'codex'")
+    assert.equal(await js("document.querySelector('#provider option[value=agy]').disabled"), true)
+    assert.deepEqual(await js("Array.from(document.querySelectorAll('dialog input[type=checkbox]'), e=>e.checked)"), [true, false])
+    await js("document.querySelectorAll('dialog input[type=checkbox]')[1].click()")
+    await js("const p=document.querySelector('#provider'); p.value='claude'; p.dispatchEvent(new Event('change',{bubbles:true}))")
+    await wait("!document.querySelectorAll('dialog input[type=checkbox]')[1].checked")
+    return
+  }
   if (process.env.FLOWMUX_TEST_OFFICE || process.env.FLOWMUX_TEST_RAIL) {
     // A hidden BrowserWindow updates activeElement but Chromium suppresses
     // focusin/out. Exercise keyboard focus without stealing the user's focus.

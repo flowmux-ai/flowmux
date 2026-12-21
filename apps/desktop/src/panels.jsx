@@ -863,7 +863,6 @@ function ChatPicker({ open, close, cwd, fail }) {
 }
 export function AgentPicker({ mode, open, openChat, cwd, close, toast, fail, workspace, retitle }) {
   const [step, setStep] = useState(mode)
-  const [name, setName] = useState('codex')
   if (step === 'ask')
     return (
       <AgentChoice
@@ -876,32 +875,55 @@ export function AgentPicker({ mode, open, openChat, cwd, close, toast, fail, wor
     )
   if (step === 'chat')
     return <ChatPicker open={openChat || open} close={close} cwd={cwd} fail={fail} />
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault()
-        close()
-        open(name)
-      }}
-    >
+  return <TerminalPicker {...{ open, close, cwd, workspace, toast }} />
+}
+function TerminalPicker({ open, close, cwd, workspace, toast }) {
+  const [bins, loaded] = useState({})
+  const [name, select] = useState('')
+  const [path, setPath] = useState(cwd || '~')
+  const [separate, split] = useState(!!workspace || !cwd)
+  const [yolo, allow] = useState(false)
+  const [busy, checking] = useState(false)
+  useEffect(() => {
+    service({ op: 'terminalAgents' }).then(found => {
+      loaded(found)
+      select(chatAgents.find(([key]) => found[key])?.[0] || '')
+    }).catch(e => toast(e.message))
+  }, [])
+  async function launch(e) {
+    e.preventDefault()
+    if (busy || !bins[name]) return
+    checking(true)
+    try {
+      const dir = await service({ op: 'chatDirectory', path, initial: cwd })
+      if (!dir) return toast('Choose an existing local folder.')
+      close()
+      open({ program: name, cwd: dir, yolo }, separate)
+    } catch (e) { toast(e.message) }
+    finally { checking(false) }
+  }
+  return <form onSubmit={launch}>
+    <fieldset disabled={busy}>
       <div className="row picker">
         <label htmlFor="provider">Agent</label>
-        <select id="provider" value={name} onChange={(e) => setName(e.target.value)}>
-          {['codex', 'claude', 'gemini', 'opencode', 'agy', 'cline'].map((provider) => (
-            <option key={provider} value={provider}>
-              {provider}
-            </option>
-          ))}
+        <select id="provider" value={name} onChange={e => { select(e.target.value); allow(false) }}>
+          {!name && <option value="">{Object.keys(bins).length ? 'No agents installed' : 'Checking…'}</option>}
+          {chatAgents.map(([key, label]) =>
+            <option key={key} value={key} disabled={!bins[key]}>{label}{bins[key] ? '' : ' · unavailable'}</option>)}
         </select>
       </div>
+      <small style={{ overflowWrap: 'anywhere' }}>{bins[name]}</small>
+      <label className="row">Project folder
+        <input className="grow" required value={path} onChange={e => setPath(e.target.value)} />
+      </label>
+      <label className="row"><input type="checkbox" checked={separate} disabled={!cwd}
+        onChange={e => split(e.target.checked)} />New workspace</label>
+      <label className="row"><input type="checkbox" checked={yolo}
+        onChange={e => allow(e.target.checked)} />Allow all actions for this launch (may bypass sandbox)</label>
       <div className="actions">
-        <button type="button" onClick={close}>
-          Cancel
-        </button>
-        <button className="ok" type="submit">
-          Open
-        </button>
+        <button type="button" onClick={close}>Cancel</button>
+        <button className="ok" type="submit" disabled={!bins[name]}>Open</button>
       </div>
-    </form>
-  )
+    </fieldset>
+  </form>
 }

@@ -553,7 +553,9 @@ function App({
       kind: 'agent',
       title: 'New Agent',
       mode: 'ask',
-      open: (program) => launch({ program, cwd: tab?.kind.cwd }),
+      open: (params, separate) => separate || !p || w?.ssh
+        ? launch(params)
+        : send({ op: 'launch', pane: p.id, ...params }),
       ...(creation === true
         ? {
             workspace: true,
