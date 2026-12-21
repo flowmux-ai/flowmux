@@ -1029,6 +1029,7 @@ dialog.bookmarks > button {
   stroke-width: 2.5;
   stroke-linecap: butt;
 }
+.agent-spinner,
 .chat-spinner {
   flex: none;
   height: 14px;
@@ -1044,6 +1045,7 @@ dialog.bookmarks > button {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .agent-spinner,
   .chat-spinner {
     animation: none;
   }

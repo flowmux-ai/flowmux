@@ -102,6 +102,11 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await count('.workspace.active .ws-agent', 2)
   await count('.workspace.active .ws-agent .path', 4)
   await count('.agent-entry .emblem', 5)
+  await count('.ws-agent .agent-spinner', 1)
+  await count('.agents .agent-spinner', 1)
+  await click('Agents bar')
+  await count('.agents-bar .agent-spinner', 1)
+  await click('Agents bar')
   // Workspace::collect_agent_blocks sorts by rollup_rank before tab order.
   assert.deepEqual(
     await js(

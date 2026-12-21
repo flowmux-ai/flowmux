@@ -64,7 +64,11 @@ function compare(a, b, order) {
 function State({ agent }) {
   return (
     <span className="agent-state" data-state={agent.status}>
-      <Icon name={['working', 'running'].includes(agent.status) ? 'play' : 'pause'} />
+      {['working', 'running'].includes(agent.status) ? (
+        <span className="agent-spinner" aria-hidden="true" />
+      ) : (
+        <Icon name="pause" />
+      )}
     </span>
   )
 }

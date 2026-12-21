@@ -1383,7 +1383,7 @@ dialog.notifications::backdrop {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 10px;
+  width: 14px;
   flex: none;
   color: var(--railtext);
 }
@@ -1395,7 +1395,7 @@ dialog.notifications::backdrop {
 .agent-state[data-state='blocked'] {
   color: #e8bd79;
 }
-.agent-state[data-state='working'] {
+.agent-state:is([data-state='working'], [data-state='running']) {
   color: #9ad5a5;
 }
 .emblem {
