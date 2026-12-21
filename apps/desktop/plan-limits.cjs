@@ -6,9 +6,40 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawn, execFile } = require('node:child_process')
 const { executable } = require('./team-check.cjs')
+const homeOf = (env) => env.HOME || os.homedir()
+const claudeRoot = (env) => env.CLAUDE_CONFIG_DIR || path.join(homeOf(env), '.claude')
+// Desktop launchers often omit the interactive shell's Node installation.
+async function usageExecutable(env, name) {
+  const bin = await executable(env, name)
+  if (bin || process.platform === 'win32') return bin
+  const home = homeOf(env)
+  const dirs = [path.join(home, '.local/bin')]
+  if (name === 'codex') {
+    for (const [root, suffix] of [
+      ['.nvm/versions/node', 'bin'],
+      ['.local/share/fnm/node-versions', 'installation/bin'],
+    ]) {
+      const base = path.join(home, root)
+      const versions = (await fs.readdir(base).catch(() => []))
+        .filter((v) => /^v\d+\.\d+\.\d+$/.test(v))
+        .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+      for (const version of versions) {
+        const PATH = path.join(base, version, suffix)
+        const cli = await executable({ PATH }, name)
+        if (cli && (await executable({ PATH }, 'node'))) return cli
+      }
+    }
+    const shims = ['.volta/bin', '.asdf/shims', '.local/share/mise/shims', '.local/share/pnpm', '.bun/bin']
+    dirs.push(...shims.map((dir) => path.join(home, dir)))
+  }
+  if (home === os.homedir()) dirs.push('/opt/homebrew/bin', '/usr/local/bin')
+  return executable({ PATH: dirs.join(path.delimiter) }, name)
+}
+const commandPath = (env, bin) =>
+  [path.dirname(bin), env.PATH || env.Path].filter(Boolean).join(path.delimiter)
 const FABLE = 'top:seven_day_fable'
 const number = (v) => {
-  const n = typeof v === 'string' ? Number(v.trim()) : v
+  const n = typeof v === 'string' && v.trim() ? Number(v) : v
   return typeof n === 'number' && Number.isFinite(n) ? n : undefined
 }
 function resetAt(v) {
@@ -182,8 +213,28 @@ function keychain() {
     ),
   )
 }
-async function claude(env, { request = fetch, secret = keychain } = {}) {
-  const root = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+// Match GTK's native CA trust and proxy support without changing other requests.
+function claudeRequest(url, options, env) {
+  const https = require('node:https')
+  const { getCACertificates } = require('node:tls')
+  const { json } = require('node:stream/consumers')
+  const agent = new https.Agent({
+    proxyEnv: env,
+    ca: [...getCACertificates('default'), ...getCACertificates('system')],
+  })
+  return new Promise((resolve, reject) => {
+    https
+      .get(url, { ...options, agent }, (res) => {
+        const status = res.statusCode
+        const ok = status >= 200 && status < 300
+        if (!ok) res.resume()
+        resolve({ status, ok, json: () => json(res) })
+      })
+      .on('error', reject)
+  })
+}
+async function claude(env, { request = claudeRequest, secret = keychain } = {}) {
+  const root = claudeRoot(env)
   const raw = await fs.readFile(path.join(root, '.credentials.json'), 'utf8').catch(() => secret())
   if (!raw) throw Error('The local Claude login was not found.')
   let token
@@ -195,19 +246,23 @@ async function claude(env, { request = fetch, secret = keychain } = {}) {
   if (typeof token !== 'string' || !token) throw Error('The local Claude login was not found.')
   let res
   try {
-    res = await request('https://api.anthropic.com/api/oauth/usage', {
-      headers: {
-        authorization: 'Bearer ' + token,
-        'anthropic-beta': 'oauth-2025-04-20',
-        accept: 'application/json',
+    res = await request(
+      'https://api.anthropic.com/api/oauth/usage',
+      {
+        headers: {
+          authorization: 'Bearer ' + token,
+          'anthropic-beta': 'oauth-2025-04-20',
+          accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(10000),
       },
-      signal: AbortSignal.timeout(10000),
-    })
+      env,
+    )
   } catch (e) {
     throw Error(
-      e.name === 'TimeoutError'
+      e.name === 'TimeoutError' || e.name === 'AbortError'
         ? 'The Claude usage request timed out.'
-        : 'Could not connect to the usage service.',
+        : 'Could not connect to Claude usage. Check the proxy and corporate CA settings.',
     )
   }
   if (res.status === 401 || res.status === 403)
@@ -216,21 +271,23 @@ async function claude(env, { request = fetch, secret = keychain } = {}) {
   return claudeWindows(await res.json().catch(() => null))
 }
 async function codex(env) {
-  const bin = await executable(env, 'codex')
+  const bin = await usageExecutable(env, 'codex')
   if (!bin) throw Error('Codex CLI was not found.')
   const child = spawn(bin, ['app-server'], {
-    env: { ...env, PATH: path.dirname(bin) + path.delimiter + (env.PATH || env.Path || '') },
+    env: { ...env, PATH: commandPath(env, bin) },
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true,
     shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin),
   })
+  const replies = {}
+  let timer, missing
   try {
-    return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(Error('The Codex usage request timed out.')), 10000)
+    missing = await new Promise((resolve, reject) => {
       let buffer = ''
-      const replies = {}
+      timer = setTimeout(() => resolve('The Codex usage request timed out.'), 10000)
       child.on('error', () => reject(Error('Could not start the Codex usage collector.')))
-      child.on('exit', () => reject(Error('The Codex usage response was incomplete.')))
+      child.on('close', () => resolve('The Codex usage response was incomplete.'))
+      child.stdout.setEncoding('utf8')
       child.stdout.on('data', (chunk) => {
         buffer += chunk
         let i
@@ -243,21 +300,8 @@ async function codex(env) {
           } catch {
             continue
           }
-          if (reply.id === 1 || reply.id === 2) replies[reply.id] = reply
-          if (!replies[1] || !replies[2]) continue
-          clearTimeout(timer)
-          const out = {}
-          try {
-            out.windows = codexWindows(replies[1])
-          } catch (e) {
-            out.error = e.message
-          }
-          try {
-            Object.assign(out, codexTokens(replies[2], today()))
-          } catch (e) {
-            out.tokenError = e.message
-          }
-          resolve(out)
+          if (reply?.id === 1 || reply?.id === 2) replies[reply.id] = reply
+          if (replies[1] && replies[2]) return resolve()
         }
       })
       const send = (x) => child.stdin.write(JSON.stringify(x) + '\n')
@@ -272,8 +316,25 @@ async function codex(env) {
       send({ method: 'account/usage/read', id: 2 })
     })
   } finally {
+    clearTimeout(timer)
     child.kill()
   }
+  // A managed server can return the seat limit but omit account/usage/read.
+  if (!replies[1] && !replies[2]) throw Error(missing)
+  const out = {}
+  try {
+    if (!replies[1]) throw Error(missing)
+    out.windows = codexWindows(replies[1])
+  } catch (e) {
+    out.error = e.message
+  }
+  try {
+    if (replies[2]) Object.assign(out, codexTokens(replies[2], today()))
+    else out.tokenError = 'Codex did not return token totals.'
+  } catch (e) {
+    out.tokenError = e.message
+  }
+  return out
 }
 // Local calendar day, as GTK counts today's tokens.
 const today = (at = Date.now()) => new Date(at).toLocaleDateString('sv')
@@ -330,7 +391,7 @@ async function recent(dir, match, since, depth = 6) {
 }
 const midnight = () => new Date(new Date().setHours(0, 0, 0, 0)).getTime()
 async function claudeTokens(env) {
-  const root = path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects')
+  const root = path.join(claudeRoot(env), 'projects')
   if (!(await fs.stat(root).catch(() => null))?.isDirectory())
     throw Error('The local Claude usage history was not found.')
   const day = today()
@@ -363,7 +424,7 @@ async function claudeTokens(env) {
   return { today: total }
 }
 async function geminiTokens(env) {
-  const home = env.GEMINI_CLI_HOME || path.join(os.homedir(), '.gemini')
+  const home = path.join(env.GEMINI_CLI_HOME || homeOf(env), '.gemini')
   const day = today()
   const messages = new Map()
   const chats = (name, file) =>
@@ -481,25 +542,34 @@ function capture(bin, args, options, ms) {
     })
   })
 }
-async function antigravity(env, { secretExists } = {}) {
-  const bin = await executable(env, 'agy')
+async function agyKeyring(env) {
+  const run = require('node:util').promisify(execFile)
+  const options = { env, timeout: 2000, maxBuffer: 65536 }
+  try {
+    if (process.platform === 'darwin') {
+      await run('/usr/bin/security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'], options)
+      return true
+    }
+    // Search unlocked metadata only. Never activate the service or request a secret.
+    const { stdout } = await run('/usr/bin/busctl', [
+      '--user', '--auto-start=no', '--json=short', 'call',
+      'org.freedesktop.secrets', '/org/freedesktop/secrets',
+      'org.freedesktop.Secret.Service', 'SearchItems', 'a{ss}', '2',
+      'service', 'gemini', 'username', 'antigravity',
+    ], options)
+    const { type, data } = JSON.parse(stdout)
+    return type === 'aoao' && Array.isArray(data[0]) && data[0].length > 0
+  } catch {
+    return false
+  }
+}
+async function antigravity(env, { secretExists = agyKeyring } = {}) {
+  const bin = await usageExecutable(env, 'agy')
   if (!bin) throw Error('Antigravity CLI was not found.')
-  const home = env.HOME || os.homedir()
   const token = await fs
-    .stat(path.join(home, '.gemini/antigravity-cli/antigravity-oauth-token'))
+    .stat(path.join(homeOf(env), '.gemini/antigravity-cli/antigravity-oauth-token'))
     .catch(() => null)
-  const keyring = () =>
-    process.platform === 'darwin'
-      ? new Promise((resolve) =>
-          execFile(
-            '/usr/bin/security',
-            ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'],
-            { timeout: 2000 },
-            (error) => resolve(!error),
-          ),
-        )
-      : Promise.resolve(false)
-  if (!(token?.isFile() && token.size > 0) && !(await (secretExists || keyring)()))
+  if (!(token?.isFile() && token.size > 0) && !(await secretExists(env)))
     throw Error('Sign in to refresh Antigravity quotas.')
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-agy-'))
   try {
@@ -509,7 +579,7 @@ async function antigravity(env, { secretExists } = {}) {
       cwd: work,
       env: {
         ...env,
-        PATH: work + path.delimiter + (env.PATH || ''),
+        PATH: work + path.delimiter + commandPath(env, bin),
         AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
         BROWSER: '/usr/bin/false',
         DISPLAY: '',
@@ -573,7 +643,7 @@ function geminiQuota(text, now = Date.now()) {
 }
 const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'"
 async function geminiLimits(env) {
-  const bin = await executable(env, 'gemini')
+  const bin = await usageExecutable(env, 'gemini')
   if (!bin) throw Error('Gemini CLI was not found.')
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-gemini-'))
   // The model picker renders account quotas. Trust only this empty directory for the probe.
@@ -587,7 +657,7 @@ async function geminiLimits(env) {
       : ['-qfec', command, '/dev/null'],
     {
       cwd: work,
-      env: { ...env, NO_BROWSER: 'true', NO_COLOR: '1', TERM: 'xterm-256color', TZ: 'UTC' },
+      env: { ...env, PATH: commandPath(env, bin), NO_BROWSER: 'true', NO_COLOR: '1', TERM: 'xterm-256color', TZ: 'UTC' },
       // macOS script refuses a socket for stdin; /dev/null still gives the CLI a terminal.
       stdio: ['ignore', 'pipe', 'ignore'],
     },
@@ -655,7 +725,7 @@ function publishTeamUsage(env, core) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   for (const [name, root] of [
     ['Codex', env.CODEX_HOME || path.join(home, '.codex')],
-    ['Claude', env.CLAUDE_CONFIG_DIR || path.join(home, '.claude')],
+    ['Claude', claudeRoot(env)],
   ]) {
     const agent = name.toLowerCase()
     let profile = path.resolve(root)

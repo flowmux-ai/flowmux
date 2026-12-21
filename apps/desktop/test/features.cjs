@@ -1246,7 +1246,7 @@ module.exports = async ({
     ].join('\n'),
   )
   put(
-    'tmp/project/chats/session-1.jsonl',
+    '.gemini/tmp/project/chats/session-1.jsonl',
     [
       JSON.stringify({ $set: { messages: [] } }),
       JSON.stringify({
@@ -1385,6 +1385,27 @@ module.exports = async ({
     assert.deepEqual(meters.slice(4).map(([label]) => label), ['75%(Gemini 1W)', '30%(Pro)'])
     assert.equal(meters[4][3], meters[5][3])
   }
+  const originalClaude = fs.readFileSync(path.join(plans, 'claude-usage.json'))
+  const originalCodex = fs.readFileSync(path.join(plans, 'codex.js'))
+  put('claude-usage.json', JSON.stringify({
+    five_hour: null, seven_day: null, extra_usage: { utilization: null }, spend: { percent: '54' },
+  }))
+  put('codex.js', `
+    console.log(JSON.stringify({id:1,result:{rateLimits:{
+      primary:null, secondary:null, limitName:'Team pool', individualLimit:{remainingPercent:'40.0'}
+    }}}))
+  `)
+  await click('Refresh usage')
+  await wait("document.querySelector('.usage-strip')?.innerText.includes('54%(Limit)')")
+  await wait("document.querySelector('.usage-strip')?.innerText.includes('60%(Limit)')")
+  await count('.usage-strip > [data-provider]', providers.length)
+  assert.match(await js("document.querySelector('.plan-limits').innerText"), /Team pool/)
+  await capture('enterprise-usage')
+  put('claude-usage.json', originalClaude)
+  put('codex.js', originalCodex)
+  await click('Refresh usage')
+  await wait(`document.querySelector('${meter}')?.value === 40`)
+  console.log('Enterprise usage without session or weekly windows passed')
   assert.equal(await js(pin + '.ariaPressed'), 'true')
   await js(pin + '.click()')
   await wait(`![...document.querySelectorAll('${meter}')].some(m => m.value === 40)`)

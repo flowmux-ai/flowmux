@@ -8,10 +8,98 @@ const {
   claudeWindows,
   codexWindows,
   codexTokens,
+  codex,
+  coreLimits,
+  geminiTokens,
+  planLimits,
   antigravityWindows,
   durationLabel,
   geminiWindows,
 } = require('../plan-limits.cjs')
+
+test('Enterprise seat limits survive missing standard windows and disabled extra usage', () => {
+  const claude = claudeWindows({
+    five_hour: null,
+    seven_day: null,
+    extra_usage: { utilization: ' ' },
+    cinder_cove: { utilization: '85.5' },
+    spend: { percent: '54' },
+  })
+  assert.deepEqual(claude.map((w) => [w.scope, w.used]), [['Cinder cove', 85.5], ['Spend', 54]])
+  const seat = {
+    limitId: 'codex', limitName: 'Team pool', primary: null, secondary: null,
+    individualLimit: { remainingPercent: '40.0', resetsAt: '1788220801' },
+  }
+  const windows = codexWindows({ result: { rateLimits: seat, rateLimitsByLimitId: { codex: seat } } })
+  assert.deepEqual(windows.map((w) => [w.scope, w.used, w.resets]), [['Team pool', 60, 1788220801000]])
+})
+
+test('Managed Gemini home contains the .gemini profile', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-gemini-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const dir = path.join(home, '.gemini/tmp/sample/chats')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'session-1.jsonl'), JSON.stringify({
+    type: 'gemini', id: 'a', model: 'pro', tokens: { total: 420 }, timestamp: new Date().toISOString(),
+  }))
+  assert.equal((await geminiTokens({ GEMINI_CLI_HOME: home })).today, 420)
+})
+
+test('Claude uses the configured profile and proxy with certificate verification', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-claude-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const dir = path.join(home, 'managed')
+  fs.mkdirSync(dir)
+  fs.writeFileSync(path.join(dir, '.credentials.json'), '{"claudeAiOauth":{"accessToken":"fixture"}}')
+  const proxy = 'http://proxy.invalid:8080'
+  const { Readable } = require('node:stream')
+  const get = t.mock.method(require('node:https'), 'get', (url, options, receive) => {
+    const res = Readable.from(['{"extra_usage":{"utilization":"54.5"}}'])
+    res.statusCode = 200
+    receive(res)
+    return res
+  })
+  const env = {
+    HOME: home, PATH: home, XDG_STATE_HOME: home, CLAUDE_CONFIG_DIR: dir, HTTPS_PROXY: proxy,
+  }
+  const { Claude } = await coreLimits(env, { secret: () => null })
+  assert.equal(Claude.windows[0].used, 54.5)
+  const [url, options] = get.mock.calls[0].arguments
+  assert.equal(url, 'https://api.anthropic.com/api/oauth/usage')
+  assert.equal(options.agent.options.proxyEnv.HTTPS_PROXY, proxy)
+  assert.ok(options.agent.options.ca.length)
+  assert.notEqual(options.agent.options.rejectUnauthorized, false)
+})
+
+test('Usage finds managed CLIs outside the desktop PATH', { skip: process.platform === 'win32' }, async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-cli-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const put = (file, text) => {
+    const target = path.join(home, file)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, text, { mode: 0o755 })
+  }
+  const env = { HOME: home, GEMINI_CLI_HOME: home, PATH: path.join(home, 'shim') }
+  put('shim/codex', '#!/bin/sh\n# flowmux agent wrapper shim\nexit 1')
+  for (const dir of ['.local/share/fnm/node-versions/v22.9.0/installation/bin', '.nvm/versions/node/v22.10.0/bin']) {
+    put(dir + '/node', '#!/bin/sh\nexec "' + process.execPath + '" "$@"\n')
+    put(dir + '/codex', `#!/usr/bin/env node
+      require('node:readline').createInterface({input: process.stdin}).on('line', l => {
+        const {id} = JSON.parse(l)
+        if (id === 1) console.log(JSON.stringify({id,result:{rateLimits:{individualLimit:{remainingPercent:40}}}}))
+        if (id === 2) console.log(JSON.stringify({id,error:{code:-32601}}))
+      })`)
+    const result = await codex(env)
+    assert.equal(result.windows[0].used, 60)
+    assert.match(result.tokenError, /does not support/)
+  }
+  put('.local/bin/agy', `#!/bin/sh
+    if [ "$1" = --version ]; then echo 'agy 1.1.11'; exit; fi
+    echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"daily","window":"daily","remaining_fraction":0.25}]}]}}}'`)
+  const plans = await planLimits(env, { secretExists: async () => true, geminiWindows: async () => [] },
+    { Claude: {}, Codex: {} })
+  assert.equal(plans.Antigravity.windows[0].used, 75)
+})
 
 test('Claude limits keep scoped and enterprise windows without duplicates', () => {
   const windows = claudeWindows({
