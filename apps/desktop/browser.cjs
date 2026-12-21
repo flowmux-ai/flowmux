@@ -620,7 +620,7 @@ module.exports = function browsers(post, settings, send, desktop) {
       })
       wc.on('focus', () => post({ focusSurface: id }))
       if (child) {
-        const opener = child.openerId
+        const opener = tab.opener = child.openerId
         tab.started = true
         tab.blankPopup = child.blankPopup
         tab.refresh = changed
@@ -670,6 +670,13 @@ module.exports = function browsers(post, settings, send, desktop) {
       // A child may ask a question before it ever receives its first bounds.
       if (!win || (tab.parent && win !== tab.parent)) throw Error('Browser target changed')
       return tab.dialogs.control(q.answer, true)
+    }
+    if (q.action === 'related') {
+      const related = tab.control.results.find(item => item.key === q.key)?.related
+      const target = tabs.get(related)
+      if (!target || target.opener !== id || target.popupClosed || target.view.webContents.isDestroyed())
+        throw Error('The related tab is no longer available.')
+      return post({ focusSurface: related })
     }
     if (q.action === 'download') return tab.downloads.act(q.command, q.download)
     if (q.action === 'bookmarks') return settings.bookmarks()

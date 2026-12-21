@@ -1094,7 +1094,12 @@ async function remote(ctx) {
                 : 'input_delivered'
   const original = result?.browser_result?.value ?? result?.browser_bool_result?.value ?? null
   if (owner && owner === c.id) {
-    if (receipt || (!readOnly && !snapshot)) c.result(card(action, status, original))
+    if (receipt || (!readOnly && !snapshot)) {
+      const item = card(action, status, original)
+      const popup = events.find(e => e.kind === 'popup')
+      if (popup) item.related = popup.identifier
+      c.result(item)
+    }
     if (action === 'screenshot' && !error)
       c.result({ key: 'capture:' + q.path, title: 'Screenshot saved', detail: q.path })
   }

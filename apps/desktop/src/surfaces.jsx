@@ -2805,6 +2805,9 @@ function BrowserTask({ task, run, downloads, children, expanded, setExpanded }) 
                       <summary>Details</summary>
                       <bdi>{item.detail}</bdi>
                     </details>
+                    {item.related && <button className="related-tab" onClick={() => run('related', { key: item.key })}>
+                      Open related tab
+                    </button>}
                     {available && (
                       <div className="row">
                         <button onClick={() => file('open')}>Open file</button>

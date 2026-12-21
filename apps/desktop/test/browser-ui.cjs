@@ -782,11 +782,13 @@ module.exports = async ({ win, post, state, connection, js, count, capture, cont
         ).refs,
       )[0]
     const url = base + '/popup'
+    const reportButton = await findPopup()
+    const popupTask = JSON.parse(await cmd('control', p, 'start'))
     const opened = JSON.parse(
       await cmd(
-        'click',
+        '--task', popupTask.task_id, 'click',
         p,
-        await findPopup(),
+        reportButton,
         '--receipt',
         '--expect',
         JSON.stringify({ PopupReady: { url } }),
@@ -823,6 +825,12 @@ module.exports = async ({ win, post, state, connection, js, count, capture, cont
         '--timeout-ms',
         '140',
       )
+    await cmd('--surface', parentId, '--task', popupTask.task_id, 'control', p, 'finish')
+    await js("window.flowmux.send({op:'activate',id:" + JSON.stringify(parentId) + "})")
+    await count('.browser-task-bar.completed', 1)
+    await clickTask('.browser-task-bar [aria-expanded]')
+    await clickTask('.related-tab')
+    await count('.tab.is-active [role=tab][title="Project Report"]', 1)
     assert.equal(await popupReady(event.sequence - 1), 'true')
     assert.equal(await popupReady(event.sequence), 'false')
     assert.equal(await parent.executeJavaScript('window.reply'), 'received')
@@ -878,6 +886,10 @@ module.exports = async ({ win, post, state, connection, js, count, capture, cont
     await count('.tab', 2)
     assert.equal(await cmd('url', p), base + '/b')
     assert.equal(await popupReady(event.sequence - 1), 'false')
+    if (!(await js("!!document.querySelector('.browser-detail')"))) await clickTask('.browser-task-bar [aria-expanded]')
+    await clickTask('.related-tab')
+    await wait("document.body.innerText.includes('related tab is no longer available')")
+    await clickTask('.clear-task')
     await checkBlankPopup({ win, parent, findPopup, cmd, p, base, count, js, wait, capture, context })
     const stop = await batch([['click', await findPopup()], ['title']])
     assert.equal(stop.stopped?.reason, 'popup_created', JSON.stringify(stop))
