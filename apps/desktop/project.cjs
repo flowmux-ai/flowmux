@@ -225,6 +225,21 @@ async function worktreeInUse(tree, spaces) {
 async function project(cwd, q, spaces) {
   if (q.op === 'cancelFiles' || q.op === 'fileProgress')
     return require('./file-operations.cjs').fileControl(q)
+  if (q.op === 'quickOpen') {
+    const { contains } = require('./ssh-ports.cjs')
+    const space = spaces().find((w) => contains(w.root, q.id))
+    if (!space?.cwd || space.ssh) return []
+    const { stdout } = await promisify(execFile)(require('./transport.cjs').binary(), ['--quick-open'], {
+      cwd: space.cwd,
+      windowsHide: true,
+      timeout: 10000,
+      maxBuffer: 8 * 1024 * 1024,
+    })
+    return JSON.parse(stdout).map((name) => ({
+      label: name.split(path.sep).join('/'),
+      path: path.join(space.cwd, name),
+    }))
+  }
   if (!cwd) throw Error('Select a local workspace')
   if (q.op === 'fileOperation') return require('./file-operations.cjs').fileOperation(cwd, q)
   const root = await fs.realpath(cwd)

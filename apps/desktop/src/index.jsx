@@ -1291,6 +1291,13 @@ function App({
     setPopup({
       kind: 'palette',
       title: 'Command Palette',
+      quickOpen: tab && !w.ssh && (() =>
+        window.flowmux.service({ op: 'quickOpen', id: tab.id }).then((files) =>
+          files.map((file) => [
+            'File: ' + file.label,
+            () => send({ op: 'surface', kind: 'editor', pane: p.id, value: file.path }),
+          ]),
+        )),
       items: [
         ['New Team Workspace', newTeam],
         ['New SSH Workspace', ssh],
@@ -1333,7 +1340,7 @@ function App({
             labels[action],
             action,
           ]),
-        ...commands.map((c) => [c.label, () => runProject(id, c)]),
+        ...commands.map((c) => [c.label, () => runProject(id, c), '', c.id]),
       ],
     })
   }

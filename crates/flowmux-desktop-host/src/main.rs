@@ -1705,6 +1705,16 @@ fn main() -> Result<()> {
         Layout::load_layout(std::path::Path::new(&file))?;
         return Ok(());
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--quick-open")) {
+        let root = std::env::current_dir()?;
+        let files = flowmux_editor::index_workspace_files(&root, 2000, &Default::default());
+        let names: Vec<_> = files
+            .iter()
+            .filter_map(|file| file.strip_prefix(&root).ok()?.to_str())
+            .collect();
+        serde_json::to_writer(io::stdout().lock(), &names)?;
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--editor")) {
         return editor::run();
     }

@@ -68,12 +68,31 @@ export function Popup({ model, close, onCancel, children }) {
   const [initialPointer, setInitialPointer] = useState(model.fromPointer)
   const [query, setQuery] = useState(''),
     [index, setIndex] = useState(0)
+  const [files, setFiles] = useState(null)
+  useEffect(() => {
+    if (!model.quickOpen) return
+    let active = true
+    model.quickOpen().then(
+      (items) => {
+        if (active) setFiles(items)
+      },
+      (error) => {
+        if (active) {
+          setFiles([])
+          setSaveError('Quick Open unavailable: ' + error.message)
+        }
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [model.quickOpen])
   const rows = React.useMemo(
     () =>
       sub
         ? [['Back', () => {}], ...sub.items]
         : (model.kind === 'palette'
-            ? [...model.items].sort((a, b) => rank(a) - rank(b))
+            ? [...model.items, ...(files || [])].sort((a, b) => rank(a) - rank(b))
             : model.items || []
           ).filter(([name, , , action]) => {
             let rest = (model.kind === 'palette' && action ? name + ' ' + action : name).toLowerCase()
@@ -84,7 +103,7 @@ export function Popup({ model, close, onCancel, children }) {
             }
             return true
           }),
-    [model, query, sub],
+    [model, query, sub, files],
   )
   const selected = rows[index]?.[1] ? index : rows.findIndex((row) => row[1])
   const menu = model.kind === 'menu'
@@ -328,7 +347,10 @@ export function Popup({ model, close, onCancel, children }) {
                 </div>
               </>
             ) : chatSettings ? chatItems() : rows.map(item)}
-            {!rows.length && <p>No matching commands</p>}
+            {!rows.length && (
+              <p>{model.quickOpen && !files ? 'Finding files…' : 'No matching commands'}</p>
+            )}
+            {palette && saveError && <p role="alert">{saveError}</p>}
           </div>
         ) : (
           <form

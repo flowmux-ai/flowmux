@@ -141,4 +141,28 @@ module.exports = async ({ js, wait, click, count, context, capture }) => {
   console.log(
     'Files tree navigation, keyboard actions, cancel, menu ordering, isolated shell calls and editor open passed',
   )
+  fs.writeFileSync(path.join(dir, '빠른 열기.txt'), 'Palette target')
+  fs.writeFileSync(path.join(root, '.gitignore'), 'ignored.txt\n')
+  fs.writeFileSync(path.join(root, 'ignored.txt'), 'Ignored')
+  await key('p', {
+    ctrlKey: process.platform !== 'darwin',
+    metaKey: process.platform === 'darwin',
+    shiftKey: true,
+  })
+  await count('dialog.palette input', 1)
+  const search = (text) => js(`{
+    const field = document.querySelector('dialog.palette input')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(text)})
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  }`)
+  await search('File:')
+  const files = "[...document.querySelectorAll('dialog.palette button')].map(b => b.innerText)"
+  await wait(files + ".includes('File: 자료/빠른 열기.txt')")
+  assert.ok(!(await js(files)).includes('File: ignored.txt'))
+  await search('자료/빠른열기')
+  await count('dialog.palette .choices button', 1)
+  await key('Enter')
+  await count('dialog', 0)
+  await wait("document.querySelector('.focused .tab.is-active')?.innerText.includes('빠른 열기.txt')")
+  console.log('Palette indexed the local workspace, respected .gitignore and opened a nested file')
 }
