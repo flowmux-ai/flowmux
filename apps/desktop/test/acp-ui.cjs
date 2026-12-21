@@ -116,6 +116,8 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
       await wait(
         "document.querySelector('.conversation [role=alert]')?.innerText.includes('needs full access')",
       )
+      await wait(`document.querySelector('.conversation [role=alert]').getBoundingClientRect().bottom <=
+        document.querySelector('.chat-queue').getBoundingClientRect().top`)
       await click('Send now')
       await wait("document.querySelector('dialog h2')?.textContent==='Allow full access?'")
       await button('Cancel')

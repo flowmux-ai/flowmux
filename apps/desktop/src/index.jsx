@@ -1660,7 +1660,7 @@ function App({
         </Popup>
       )}
       {(error || toast) && (
-        <div role="alert" className={!error && toast?.clipboard ? 'clipboard-toast' : undefined}>
+        <div role="alert" className={!error && toast?.clipboard ? 'clipboard-toast' : 'app-toast'}>
           {error || toast.message}
         </div>
       )}

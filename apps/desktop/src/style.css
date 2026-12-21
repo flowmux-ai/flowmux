@@ -987,12 +987,18 @@ dialog.agent:has(.chat-setup) {
   margin: 40px;
   color: var(--dim);
 }
-[role='alert'] {
+.app-toast,
+.clipboard-toast {
   position: absolute;
   left: 50%;
-  bottom: 22px;
+  top: 10px;
+  pointer-events: none;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  overflow-wrap: anywhere;
   transform: translateX(-50%);
-  background: #553634;
+  background: light-dark(#ffe5e5, #553634);
+  color: light-dark(#842321, #fff);
   border-radius: 9px;
   padding: 12px;
   z-index: 10;
@@ -1015,12 +1021,6 @@ dialog.menu:is([data-surface-menu='tab'], [data-surface-menu='workspace']) {
   color: var(--term-fg);
 }
 .clipboard-toast {
-  pointer-events: none;
-  top: 10px;
-  bottom: auto;
-  width: max-content;
-  max-width: calc(100% - 24px);
-  overflow-wrap: anywhere;
   border-radius: 8px;
   padding: 8px 12px;
   animation: clipboard-slide 140ms ease-out;

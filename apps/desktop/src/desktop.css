@@ -1195,6 +1195,15 @@ dialog.bookmarks > button {
   color: #ef895f;
   overflow-wrap: anywhere;
 }
+.conversation > [role='alert'],
+.review > [role='alert'] {
+  padding: 6px 12px;
+  max-height: 25%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: light-dark(#992b32, #ffa29b);
+  background: light-dark(#ffe5e5, #422929);
+}
 .people {
   display: flex;
   gap: 5px;
