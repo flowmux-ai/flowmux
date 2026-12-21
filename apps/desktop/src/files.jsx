@@ -210,6 +210,7 @@ export function Files({ path, ui, request }) {
 }
 function Directory({ path, ui, request, depth = 0 }) {
   const { opened, toggle } = ui
+  const [limit, show] = useState(500)
   const [files, set] = useState([]),
     [error, fail] = useState('')
   useEffect(() => {
@@ -293,7 +294,7 @@ function Directory({ path, ui, request, depth = 0 }) {
   return (
     <>
       {error && <p className="warning">{error}</p>}
-      {files.map((file) => (
+      {files.slice(0, limit).map((file) => (
         <React.Fragment key={file.path}>
           <button
             className="file-row"
@@ -332,6 +333,8 @@ function Directory({ path, ui, request, depth = 0 }) {
           )}
         </React.Fragment>
       ))}
+      {files.length > limit && <button className="more-files" style={{ paddingLeft: 8 + depth * 14 }}
+        onClick={() => show(limit + 500)}>Show {Math.min(500, files.length - limit)} more files</button>}
     </>
   )
 }
