@@ -71,7 +71,7 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'flowmux-doc', privileges: { standard: true, secure: true } },
 ])
 const { project, imageData, git } = require('./project.cjs')
-const { pruneFileJobs } = require('./file-operations.cjs')
+const { contains: containsPath, pruneFileJobs } = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
 const { savedBrowserUrl, read, save } = require('./profile.cjs')
 const { maxPromptLength } = require('./steer.cjs')
@@ -846,6 +846,10 @@ app.whenReady().then(async () => {
       for (const id of urls.keys()) if (!tabs.has(id)) urls.delete(id)
       for (const t of tabs.values()) {
         t.kind.cwd = paths.get(t.id)
+        // GTK browses the active document's folder. Keep the workspace as the file service boundary.
+        const file = t.kind.type === 'editor' && t.kind.session?.active_file
+        if (file && path.isAbsolute(file) && containsPath(t.kind.cwd, path.dirname(file)))
+          t.kind.fileBrowserRoot = path.dirname(file)
         if (t.kind.type === 'browser') {
           if (restoring) {
             const keep = settings.options.persist_browser_session !== false

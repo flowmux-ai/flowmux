@@ -228,4 +228,4 @@ async function fileOperation(cwd, q) {
   }
   return result
 }
-module.exports = { fileOperation, fileControl, pruneFileJobs }
+module.exports = { contains, fileOperation, fileControl, pruneFileJobs }

@@ -521,7 +521,7 @@ function App({
   // GTK's Add Chat starts in the pane's folder, or the workspace's for a browser tab.
   const chatFolder = (node, workspace) => {
     const t = node && activeTab(node)
-    return (t?.kind.type !== 'browser' && t?.kind.cwd) || workspace?.cwd || ''
+    return t?.kind.fileBrowserRoot || (t?.kind.type !== 'browser' && t?.kind.cwd) || workspace?.cwd || ''
   }
   const startChat = async ({ provider, cwd, preferences, sessionId, draft }, destination) => {
     try {

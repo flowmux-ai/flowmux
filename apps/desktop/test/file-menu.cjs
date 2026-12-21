@@ -138,6 +138,10 @@ module.exports = async ({ js, wait, click, count, context, capture }) => {
   await wait(
     "document.querySelector('iframe.editor').contentDocument?.querySelector('.view-lines')?.textContent.replaceAll('\\u00a0', ' ').includes('First file')",
   )
+  const folder = "document.querySelector('.file-heading small').title"
+  assert.equal(await js(folder), dir)
+  await count('.file-row', 1)
+  assert.equal(await js("document.querySelector('.file-row').title"), path.join(dir, '문서.md'))
   console.log(
     'Files tree navigation, keyboard actions, cancel, menu ordering, isolated shell calls and editor open passed',
   )
@@ -164,6 +168,16 @@ module.exports = async ({ js, wait, click, count, context, capture }) => {
   await key('Enter')
   await count('dialog', 0)
   await wait("document.querySelector('.focused .tab.is-active')?.innerText.includes('빠른 열기.txt')")
+  const pane = await js("document.querySelector('.focused[data-pane]').dataset.pane")
+  await js('window.flowmux.send(' + JSON.stringify({
+    op: 'surface', pane, kind: 'editor', value: path.join(root, '.gitignore'),
+  }) + ')')
+  await wait(folder + '===' + JSON.stringify(root))
+  await wait("document.querySelector('.file-row')?.innerText.trim()==='자료'")
+  await js("[...document.querySelectorAll('.focused .tab [role=tab]')].find(t=>t.innerText.includes('문서.md')).click()")
+  await wait(folder + '===' + JSON.stringify(dir))
+  await count('.file-row', 2)
+  await capture('editor-file-browser')
   const many = path.join(root, 'many')
   fs.mkdirSync(many)
   for (let i = 0; i < 525; i++) fs.writeFileSync(path.join(many, i + '.txt'), '')

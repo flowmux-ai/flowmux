@@ -470,13 +470,14 @@ export function Panel({ name, ui, tab }) {
       />
     )
   const files = name === 'File browser'
+  const folder = tab.kind.fileBrowserRoot || tab.kind.cwd
   return (
     <section className="project-panel">
       <div className="row">
         {files ? (
           <div className="grow file-heading">
             <strong>Files</strong>
-            <small title={tab.kind.cwd}>{tab.kind.cwd}</small>
+            <small title={folder}>{folder}</small>
           </div>
         ) : (
           <strong className="grow">{name}</strong>
@@ -494,8 +495,8 @@ export function Panel({ name, ui, tab }) {
       {error && <p className="warning">{error}</p>}
       {files ? (
         <Files
-          key={tab.kind.cwd}
-          path={tab.kind.cwd}
+          key={folder}
+          path={folder}
           ui={{ ...ui, revision, reload }}
           request={request}
         />
