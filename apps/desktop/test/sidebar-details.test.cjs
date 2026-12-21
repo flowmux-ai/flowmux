@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { sidebarDetails, shorten, elapsed, nextAgentTick } = require('../sidebar-details.cjs')
+const { surfaceTitle, sidebarDetails, shorten, elapsed, nextAgentTick } = require('../sidebar-details.cjs')
 
 test('Agent clocks skip unchanged minutes and hours and resume seconds on a new status', () => {
   const list = [{ agent: { since: 0 } }]
@@ -20,6 +20,12 @@ test('Agent clocks skip unchanged minutes and hours and resume seconds on a new 
   assert.equal(nextAgentTick(list, 7_200_999), 7_202_000)
   assert.equal(nextAgentTick(list, 7_202_000), 7_203_000)
   assert.equal(elapsed(7_200_100, 7_202_000), '1s')
+})
+test('Expand cwd titles without changing user and program titles', () => {
+  const t = { title: 'abcdefghijklmnopq...', kind: { type: 'terminal', cwd: '/a/abcdefghijklmnopqr' } }
+  assert.equal(surfaceTitle(t), 'abcdefghijklmnopqr')
+  assert.equal(surfaceTitle({ ...t, title_locked: true }), t.title)
+  assert.equal(surfaceTitle({ ...t, title: 'vim' }), 'vim')
 })
 function pane(id, type) {
   return {

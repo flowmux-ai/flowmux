@@ -260,7 +260,9 @@ aside header .tool.bell {
   left: 24px;
 }
 .ws-target {
-  display: block;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   width: 100%;
   padding: 0;
 }
@@ -283,12 +285,21 @@ aside header .tool.bell {
   text-overflow: ellipsis;
 }
 .ws-team {
-  display: block;
+  flex-basis: 100%;
   font-size: 12px;
   line-height: 16px;
   color: var(--accent, #ec8657);
 }
+.ws-name {
+  color: var(--railtext);
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 19px;
+}
 .ws-target strong {
+  flex: 1;
   font-weight: 600;
   font-size: 14px;
   line-height: 20px;

@@ -9,6 +9,14 @@ function shorten(path) {
     .filter((s) => s && s !== '.' && s !== '..')
   return parts.length <= 3 ? path : '.../' + parts.slice(-3).join('/')
 }
+function surfaceTitle(t) {
+  if (!t || t.title_locked || t.kind.type !== 'terminal') return t?.title
+  // Expand only titles truncated by flowmux_core::truncate_tab_title.
+  const folder = t.kind.cwd?.split(/[\\/]/).filter(Boolean).at(-1)
+  if (folder && [...folder].length > 17 && t.title === [...folder].slice(0, 17).join('') + '...')
+    return folder
+  return t.title
+}
 function describe(t, ssh) {
   if (ssh?.[t.id]) return 'SSH-' + t.title
   if (t.kind.type === 'browser') return 'Browser-' + t.title
@@ -60,4 +68,4 @@ function nextAgentTick(agents, now) {
   }
   return Math.ceil(next / 1000) * 1000
 }
-module.exports = { sidebarDetails, shorten, priority, elapsed, nextAgentTick }
+module.exports = { surfaceTitle, sidebarDetails, shorten, priority, elapsed, nextAgentTick }

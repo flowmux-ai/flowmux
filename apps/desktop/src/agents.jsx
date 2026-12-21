@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import { Icon, Tool } from './icons'
-import { priority, elapsed, nextAgentTick } from '../sidebar-details.cjs'
+import { priority, elapsed, nextAgentTick, surfaceTitle } from '../sidebar-details.cjs'
 const lastScroll = { bar: 0, list: 0 }
 const modes = ['attention', 'workspace', 'recently_finished', 'oldest_finished']
 const sorts = [
@@ -274,7 +274,7 @@ export function Agents({ ui, bar = false }) {
                   <time>{elapsed(agent.since, now)}</time>
                 </span>
                 <span className="agent-desc">
-                  {statusText[agent.status]} · {w.background ? 'Background' : w.name}
+                  {statusText[agent.status]} · {surfaceTitle(t) || w.name}{w.background && ' · Background'}
                 </span>
               </span>
             </button>
