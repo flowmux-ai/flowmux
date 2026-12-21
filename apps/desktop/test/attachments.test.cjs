@@ -123,6 +123,7 @@ test('Earlier turns survive a cold restart and a fork across the snapshot bounda
     p.remember(session, { prompt: String(i), answer: 'ok', checkpoint: 'cp' + i })
   const cold = profile(dir, true, {})
   assert.equal(cold.transcript('history').length, 260)
+  assert.equal(cold.chatSummaries()[0].title, '1')
   const fork = cold.transcript('history', 'cp101')
   cold.remember({ ...session, sessionId: 'child', parentId: 'history' }, null, fork)
   assert.equal(cold.transcript('child').length, 202)

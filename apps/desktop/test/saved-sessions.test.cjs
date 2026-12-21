@@ -79,7 +79,20 @@ test('Equal session IDs from different agents keep their previews, turns and for
   assert.equal(restored.transcript('child')[0].body, 'claude question')
 })
 
-test('A transcript left behind by the session limit cannot become a different agent’s preview', (t) => {
+test('A full session index keeps the old tab binding and does not orphan a new transcript', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-full-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const p = profile(root, true)
+  const original = { sessionId: 'old', provider: 'gemini', surface: 'tab' }
+  p.remember(original)
+  const next = { ...original, sessionId: 'new', title: '한'.repeat(3000000) }
+  assert.throws(() => p.remember(next, { prompt: 'test', answer: 'ok' }), /8 MiB/)
+  assert.deepEqual(p.sessions, { old: original })
+  assert.deepEqual(profile(root, true).sessions, p.sessions)
+  assert.deepEqual(p.transcript('new'), [])
+})
+
+test('Older sessions remain resumable beyond 100 entries and legacy orphans stay isolated', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-expired-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const p = profile(root, true)
@@ -87,7 +100,12 @@ test('A transcript left behind by the session limit cannot become a different ag
   p.remember({ sessionId, provider: 'gemini', updated: 1 }, { prompt: 'private', answer: 'old' })
   for (let i = 0; i < 100; i++)
     p.remember({ sessionId: 'new' + i, provider: 'gemini', updated: i + 2 })
-  assert.equal(p.sessions[sessionId], undefined)
+  const cold = profile(root, true)
+  assert.equal(cold.chatSummaries().length, 101)
+  assert.equal(cold.sessions[sessionId].provider, 'gemini')
+  assert.equal(cold.transcript(sessionId)[1].body, 'old')
+  // Simulate a profile written by a build that dropped the oldest session.
+  delete p.sessions[sessionId]
   const chat = { sessionId, provider: 'agy', updated: 200 }
   p.remember(chat)
   assert.equal(p.chatSummaries('agy')[0].title, sessionId)

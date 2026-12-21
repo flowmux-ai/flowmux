@@ -320,21 +320,21 @@ function profile(dir, test, screen) {
     },
     chatSummaries(provider) {
       const history = load('chat-history')
-      return Object.values(this.sessions)
-        .filter((s) => !provider || s.provider === provider)
-        .map(({ provider, sessionId, cwd, updated, title, surface, terminal }) => {
-          const first = history[this.sessionKey(provider, sessionId)]?.find((m) => m.own)?.body
-          return {
-            provider,
-            sessionId,
-            cwd,
-            updated,
-            surface,
-            terminal,
-            saved: true,
-            title: title || first?.trim().split('\n')[0].slice(0, 120) || sessionId,
-          }
-        })
+      const saved = Object.entries(this.sessions).filter(([, s]) => !provider || s.provider === provider)
+      const prompts = archive.firstPrompts(dir, saved.map(([key]) => key))
+      return saved.map(([key, { provider, sessionId, cwd, updated, title, surface, terminal }]) => {
+        const first = prompts?.get(key) || history[key]?.find((m) => m.own && !m.receiptOnly)?.body
+        return {
+          provider,
+          sessionId,
+          cwd,
+          updated,
+          surface,
+          terminal,
+          saved: true,
+          title: title || first?.trim().split('\n')[0].slice(0, 120) || sessionId,
+        }
+      })
     },
     // Keep a receipt, never a cancelled prompt, error payload or tool arguments.
     recordOutcome(provider, session, outcome, seconds) {
@@ -377,12 +377,20 @@ function profile(dir, test, screen) {
     remember(session, turn, forkRows) {
       let id = this.sessionKey(session.provider, session.sessionId)
       const previous = this.sessions[id]
-      // The 100-session index can expire before the transcript. Its owner is then unknown.
+      // Older builds dropped session metadata after 100 entries, leaving unowned transcripts.
       const stored = !previous && load('chat-history')
       if (stored && id === session.sessionId && (Object.hasOwn(stored, id) || archive.transcript(dir, id)))
         id = session.provider + '/' + id
       session = { ...previous, ...session }
       if (turn?.stats?.usageTotal) session.usageTotal = turn.stats.usageTotal
+      const next = { ...this.sessions, [id]: session }
+      for (const [key, s] of Object.entries(next)) {
+        if (key === id || !session.surface || s.surface !== session.surface) continue
+        next[key] = { ...s }
+        delete next[key].surface
+      }
+      if (Buffer.byteLength(JSON.stringify(next)) > 8 * 1024 * 1024)
+        throw Error('Session index exceeds 8 MiB. The previous sessions were kept.')
       if (turn?.stats?.usage) {
         const ledger = load('account-usage')
         const archive = path.join(dir, 'usage-receipts.sqlite')
@@ -466,15 +474,8 @@ function profile(dir, test, screen) {
         archive.append(dir, seed ? { ...history, [id]: seed } : history, id, exchange)
         save(file('chat-history'), keep)
       }
-      for (const s of Object.values(this.sessions))
-        if (session.surface && s.surface === session.surface) delete s.surface
-      const next = { ...this.sessions, [id]: session }
-      this.sessions = Object.fromEntries(
-        Object.entries(next)
-          .sort((a, b) => b[1].updated - a[1].updated)
-          .slice(0, 100),
-      )
-      save(file('sessions'), this.sessions)
+      save(file('sessions'), next)
+      this.sessions = next
     },
     snapshot(value) {
       if (options.restore_terminal_scrollback !== false) save(file('history'), value)

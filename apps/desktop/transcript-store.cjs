@@ -36,6 +36,16 @@ function transcript(dir, key) {
     if (rows.length) return rows.map(({ row }) => JSON.parse(row))
   })
 }
+function firstPrompts(dir, keys) {
+  return journal(dir, false, (db) => {
+    const prompts = new Map()
+    const first = db.prepare(`SELECT substr(json_extract(row, '$.body'), 1, 120) AS prompt
+      FROM messages WHERE session=? AND json_extract(row, '$.own')
+      AND json_extract(row, '$.receiptOnly') IS NOT 1 ORDER BY seq LIMIT 1`)
+    for (const key of keys) prompts.set(key, first.get(key)?.prompt)
+    return prompts
+  })
+}
 function exportAll(dir, messages) {
   journal(dir, false, (db) => {
     let last
@@ -61,4 +71,4 @@ function verify(dir, key, index, prompt, result) {
     return true
   })
 }
-module.exports = { verify, append, transcript, exportAll }
+module.exports = { verify, append, transcript, firstPrompts, exportAll }

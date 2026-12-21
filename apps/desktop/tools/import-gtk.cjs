@@ -480,7 +480,6 @@ function buildProfile(stateFile, destination, agentDir) {
     }
   }
   current ??= spaces[0].id
-  if (Object.keys(sessions).length > 100) throw Error('Too many sessions for a desktop profile')
   const data = { layout: { spaces, current, ssh }, sessions, 'chat-history': messages, history }
   if (forwardIds.size) data['ssh-ports'] = ports
   const binary = require('../transport.cjs').binary()

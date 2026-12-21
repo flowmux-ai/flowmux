@@ -809,7 +809,7 @@ app.whenReady().then(async () => {
         handoff?.refresh()
         wc.send('desktop:event', {
           history: daemon.resume ? {} : settings.history,
-          sessions: Object.values(settings.sessions),
+          sessions: Object.values(settings.sessions).filter((s) => s.surface),
         })
         settings.history = {}
         if (daemon.lostHost)
