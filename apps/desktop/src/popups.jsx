@@ -75,8 +75,8 @@ export function Popup({ model, close, onCancel, children }) {
         : (model.kind === 'palette'
             ? [...model.items].sort((a, b) => rank(a) - rank(b))
             : model.items || []
-          ).filter(([name]) => {
-            let rest = name.toLowerCase()
+          ).filter(([name, , , action]) => {
+            let rest = (model.kind === 'palette' && action ? name + ' ' + action : name).toLowerCase()
             for (const ch of query.toLowerCase().replaceAll(' ', '')) {
               const i = rest.indexOf(ch)
               if (i < 0) return false

@@ -1389,10 +1389,15 @@ module.exports = async (win, paths, post, state, connection) => {
   await count('dialog.palette', 1)
   await wait("document.querySelector('dialog.palette').innerText.includes('Tab: ')")
   await capture('palette')
+  await enterText('dialog.palette input', 'toggle-usage-popover')
+  await wait("document.querySelector('dialog.palette .choices button')?.innerText.includes('Toggle AI usage')")
   await enterText('dialog.palette input', 'rename tab')
   await press('Enter')
   await count('dialog.edit', 1)
-  await cancel()
+  await wait("document.querySelector('dialog.edit').innerText.includes('Rename tab')")
+  await enterText('dialog.edit input', 'Palette tab')
+  await js("document.querySelector('dialog.edit form').requestSubmit()")
+  await wait("document.querySelector('.focused .tab.is-active').innerText.includes('Palette tab')")
   await js(
     "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
   )

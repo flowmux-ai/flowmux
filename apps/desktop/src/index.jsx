@@ -46,7 +46,7 @@ import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
 import { focusColor, focusOpacity, lightTheme, palette as terminalPalette } from './themes'
-import { Options, shortcut, hints, appKeys } from './options'
+import { Options, shortcut, shortcuts, hints, appKeys } from './options'
 import { AgentPicker, Panel, People, PinnedLimits, UsagePopover, chatProviders } from './panels'
 import { Welcome } from './welcome'
 import { TerminalPreview } from './terminal-preview'
@@ -1068,6 +1068,17 @@ function App({
       ['Close Pane', () => closePane(pane), 'separator'],
     ])
   }
+  const pasteTerminal = (t, term) =>
+    requestAnimationFrame(() => {
+      if (
+        getSession(t.id)?.term === term &&
+        term.element?.isConnected &&
+        !document.querySelector('dialog[open]')
+      ) {
+        term.focus()
+        window.flowmux.paste()
+      }
+    })
   const terminalMenu = (e, pane) => {
     const t = activeTab(pane)
     const term = getSession(t.id)?.term
@@ -1087,26 +1098,8 @@ function App({
       }
     } else if (term.modes.mouseTrackingMode !== 'none' && !e.shiftKey) return
     paneMenu(e, pane, [
-      [
-        'Copy',
-        () => {
-          if (selection) copy(selection)
-        },
-      ],
-      [
-        'Paste',
-        () =>
-          requestAnimationFrame(() => {
-            if (
-              getSession(t.id)?.term === term &&
-              term.element?.isConnected &&
-              !document.querySelector('dialog[open]')
-            ) {
-              term.focus()
-              window.flowmux.paste()
-            }
-          }),
-      ],
+      ['Copy', () => selection && copy(selection)],
+      ['Paste', () => pasteTerminal(t, term)],
       [
         'Fork session',
         signals[t.id]?.forkable
@@ -1229,6 +1222,67 @@ function App({
       accept: run,
     })
   }
+  // Use the same command targets for accelerator and palette activation.
+  const actionFor = (id) => {
+    if (id === 'command-palette') return palette
+    if (id === 'new-window') return ui.newWindow
+    if (id === 'new-workspace') return newWorkspace
+    if (id === 'quit-app') return confirmWindow
+    if (id === 'toggle-workspace-overview') return toggleOverview
+    if (!p) return
+    if (id === 'copy' || id === 'paste') {
+      const term = getSession(tab.id)?.term
+      if (!term) return
+      if (id === 'paste') return () => pasteTerminal(tab, term)
+      const selection = term.getSelection()
+      return selection ? () => copy(selection) : undefined
+    }
+    const tabs = p.content.surfaces
+    const buttons = tools(p)
+    const actions = {
+      'new-surface': buttons[3][2],
+      'new-browser-surface': buttons[5][2],
+      'new-chat-surface': buttons[4][2],
+      'split-right': buttons[1][2],
+      'split-down': buttons[2][2],
+      'toggle-pane-zoom': buttons[0][2],
+      'terminal-search': ui.findHere,
+      'open-diff-review': () => ui.toggleReview(p),
+      'open-tig': () => send({ op: 'launch', pane: p.id, cwd: tab.kind.cwd, program: 'tig' }),
+      'rename-active-workspace': () => renameWorkspace(w),
+      'search-all-terminals': ui.search,
+      'copy-pane-path': () => copyLocation(tab, w),
+      'close-surface': () => ui.closeTab(p, tab),
+      'toggle-worktree-panel': () => ui.toggle('Worktrees'),
+      'toggle-file-browser': () => ui.toggle('File browser'),
+      'toggle-session-panel': () => ui.toggle('Agent sessions'),
+      'toggle-session-flow': () => ui.toggle('Session Flow'),
+      'toggle-agent-office': () => ui.show('AgentOffice'),
+      'toggle-usage-popover': () => ui.show('AI usage'),
+    }
+    let run = actions[id]
+    if (id === 'next-workspace' || id === 'prev-workspace')
+      run = () =>
+        ui.select(
+          spaces[
+            (spaces.indexOf(w) + (id === 'prev-workspace' ? -1 : 1) + spaces.length) %
+              spaces.length
+          ],
+        )
+    if (id === 'next-surface' || id === 'prev-surface')
+      run = () =>
+        activate(
+          tabs[(tabs.indexOf(tab) + (id === 'prev-surface' ? -1 : 1) + tabs.length) % tabs.length]
+            .id,
+        )
+    if (id.startsWith('workspace-')) {
+      const target = spaces[Number(id.slice(10)) - 1]
+      if (target) run = () => ui.select(target)
+    }
+    if (id.startsWith('focus-') && !ui.zoom)
+      run = () => focusDirection(document, w, p, id.slice(6))
+    return run
+  }
   const palette = async () => {
     const id = tab?.kind.type === 'terminal' && tab.id
     const commands = id
@@ -1240,14 +1294,10 @@ function App({
       items: [
         ['New Team Workspace', newTeam],
         ['New SSH Workspace', ssh],
-        ['Open browser', tools(p)[5][2], labels['new-browser-surface']],
-        ['Add Chat', tools(p)[4][2], labels['new-chat-surface']],
+        ['Open browser', actionFor('new-browser-surface'), labels['new-browser-surface']],
         ['New Agent…', newAgent],
         ['Options', () => show('Options')],
-        ['File browser', () => toggle('File browser'), labels['toggle-file-browser']],
-        ['Worktrees', () => toggle('Worktrees'), labels['toggle-worktree-panel']],
-        ['Agent sessions', () => toggle('Agent sessions'), labels['toggle-session-panel']],
-        ['Rename tab', () => renameWorkspace(w)],
+        ['Rename tab', tab && (() => renameTab(tab))],
         ['Reload config', () => window.flowmux.service({ op: 'options' })],
         ['Open unread notification', unread.length ? () => openNotice(unread[0]) : null],
         [
@@ -1275,18 +1325,14 @@ function App({
             ]
           }),
         ]),
-        ['New workspace', newWorkspace, labels['new-workspace']],
-        ['New window', () => openWindow(), labels['new-window']],
-        ['New terminal tab', tools(p)[3][2], labels['new-surface']],
-        ['Close tab', () => closeTab(p, tab), labels['close-surface']],
-        ['Split pane right', tools(p)[1][2], labels['split-right']],
-        ['Split pane down', tools(p)[2][2], labels['split-down']],
-        ['Toggle pane zoom', tools(p)[0][2], labels['toggle-pane-zoom']],
-        ['Copy pane path', () => copyLocation(tab, w), labels['copy-pane-path']],
-        ['Find in terminal or page', findHere, labels['terminal-search']],
-        ['Search all terminals', search, labels['search-all-terminals']],
-        ['Toggle workspace overview', toggleOverview, labels['toggle-workspace-overview']],
-        ['Open diff review', () => toggleReview(p), labels['open-diff-review']],
+        ...shortcuts
+          .filter(([action]) => action !== 'command-palette')
+          .map(([action, name]) => [
+            action === 'new-chat-surface' ? 'Add Chat' : name,
+            actionFor(action),
+            labels[action],
+            action,
+          ]),
         ...commands.map((c) => [c.label, () => runProject(id, c)]),
       ],
     })
@@ -1472,14 +1518,7 @@ function App({
     Object.values(options.usage_bar_pins || {}).some((pins) => pins?.length)
   return (
     <>
-      <Keyboard
-        ui={ui}
-        palette={palette}
-        tab={tab}
-        overview={overview}
-        reset={() => setOverview(false)}
-        rename={() => renameWorkspace(w)}
-      />
+      <Keyboard ui={ui} actionFor={actionFor} overview={overview} reset={() => setOverview(false)} />
       <Sidebar ui={ui} />
       <main>
         <header>{overview ? 'Workspace overview mode' : windowTitle}</header>
@@ -1722,9 +1761,9 @@ function Overview({ document, windowKey, spaces, current, select, close, exit })
     </div>
   )
 }
-function Keyboard({ ui, tab, palette, overview, reset, rename }) {
+function Keyboard({ ui, actionFor, overview, reset }) {
   useLayoutEffect(() => {
-    const { p, w, spaces, document } = ui
+    const { document } = ui
     function key(e) {
       if (ui.popup?.kind === 'usage' && shortcut(e, ui.options) === 'toggle-usage-popover') {
         e.preventDefault()
@@ -1754,67 +1793,9 @@ function Keyboard({ ui, tab, palette, overview, reset, rename }) {
         reset()
       }
       if (!id) return
-      if (id === 'toggle-workspace-overview') {
-        e.preventDefault()
-        ui.overview()
-        return
-      }
-      if (!p) {
-        if (id === 'new-workspace' || id === 'new-window') {
-          e.preventDefault()
-          ;(id === 'new-window' ? ui.newWindow : ui.newWorkspace)()
-        }
-        return
-      }
-      const tabs = p.content.surfaces
-      const tools = ui.tools(p)
-      const actions = {
-        'new-window': ui.newWindow,
-        'new-workspace': ui.newWorkspace,
-        'new-surface': tools[3][2],
-        'new-browser-surface': tools[5][2],
-        'new-chat-surface': tools[4][2],
-        'split-right': tools[1][2],
-        'split-down': tools[2][2],
-        'toggle-pane-zoom': tools[0][2],
-        'toggle-workspace-overview': ui.overview,
-        'command-palette': palette,
-        'terminal-search': ui.findHere,
-        'open-diff-review': () => ui.toggleReview(p),
-        'open-tig': () => send({ op: 'launch', pane: p.id, cwd: tab.kind.cwd, program: 'tig' }),
-        'rename-active-workspace': rename,
-        'search-all-terminals': ui.search,
-        'copy-pane-path': () => copyLocation(tab, w),
-        'quit-app': ui.quit,
-        'close-surface': () => ui.closeTab(p, tab),
-        'toggle-worktree-panel': () => ui.toggle('Worktrees'),
-        'toggle-file-browser': () => ui.toggle('File browser'),
-        'toggle-session-panel': () => ui.toggle('Agent sessions'),
-        'toggle-session-flow': () => ui.toggle('Session Flow'),
-        'toggle-agent-office': () => ui.show('AgentOffice'),
-        'toggle-usage-popover': () => ui.show('AI usage'),
-      }
-      let run = actions[id]
-      if (id === 'next-workspace' || id === 'prev-workspace')
-        run = () =>
-          ui.select(
-            spaces[
-              (spaces.indexOf(w) + (id === 'prev-workspace' ? -1 : 1) + spaces.length) %
-                spaces.length
-            ],
-          )
-      if (id === 'next-surface' || id === 'prev-surface')
-        run = () =>
-          activate(
-            tabs[(tabs.indexOf(tab) + (id === 'prev-surface' ? -1 : 1) + tabs.length) % tabs.length]
-              .id,
-          )
-      if (id.startsWith('workspace-')) {
-        const target = spaces[Number(id.slice(10)) - 1]
-        if (target) run = () => ui.select(target)
-      }
-      if (id.startsWith('focus-') && !ui.zoom)
-        run = () => focusDirection(document, w, p, id.slice(6))
+      // Clipboard accelerators belong to the focused terminal, editor or page.
+      if (id === 'copy' || id === 'paste') return
+      const run = actionFor(id)
       if (run) {
         e.preventDefault()
         e.stopImmediatePropagation()

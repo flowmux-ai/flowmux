@@ -15,7 +15,7 @@ import {
 import { Icon } from './icons'
 import { FontPicker } from './font-picker'
 const mac = window.flowmux.platform === 'darwin'
-const shortcuts = FLOWMUX_SHORTCUTS
+export const shortcuts = FLOWMUX_SHORTCUTS
 const editable = (id) => id !== 'copy' && id !== 'paste'
 function binding([id, , other, apple], options) {
   const custom = editable(id) && options.keybindings?.[id]
