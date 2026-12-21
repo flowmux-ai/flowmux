@@ -3,6 +3,23 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { windowsShell } = require('../shell.cjs')
 
+test('Build downloads recover from resets but do not retry permanent failures', async () => {
+  const download = require('../tools/build-download.cjs')
+  const { HTTPError } = require('@electron/get')
+  let attempts = 0
+  const result = await download('Electron', async () => {
+    if (++attempts === 1) throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })
+    return 'complete'
+  })
+  assert.equal(result, 'complete')
+  assert.equal(attempts, 2)
+  await assert.rejects(download('ConPTY', async () => {
+    attempts++
+    throw new HTTPError(new Response(null, { status: 403 }))
+  }), /ConPTY download failed \(HTTP 403\)/)
+  assert.equal(attempts, 3)
+})
+
 test(
   'Windows console staging reuses verified offline files and rejects a mismatched archive',
   {
@@ -17,7 +34,8 @@ test(
     for (const name of ['OpenConsole.exe', 'conpty.dll']) {
       await fs.copyFile(path.resolve(__dirname, '../bin/conpty', name), path.join(folder, name))
     }
-    await stage(folder, process.arch, () => assert.fail('An offline build must reuse both images'))
+    const files = await stage(folder, process.arch, () => assert.fail('An offline build must reuse both images'))
+    assert.deepEqual(files, ['conpty.dll', 'OpenConsole.exe', 'LICENSE.txt'])
     assert.match(
       await fs.readFile(path.join(folder, 'LICENSE.txt'), 'utf8'),
       /Microsoft Corporation/,

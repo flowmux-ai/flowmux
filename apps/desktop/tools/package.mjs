@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Native candidate. Distribution identities are opt-in and verified after packaging.
 import { packager } from '@electron/packager'
+import { FetchDownloader } from '@electron/get'
+import retryDownload from './build-download.cjs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  copyFileSync,
   cpSync,
   mkdirSync,
   mkdtempSync,
@@ -91,7 +94,14 @@ try {
     copy(join(release, 'flowmux-daemon'), 'bin/cli/flowmux-daemon')
     copy(join(release, 'flowmuxctl'), 'bin/cli/flowmux-md-viewer')
   }
-  if (win) await require('./build-conpty.cjs')(join(dir, 'bin', 'conpty'))
+  if (win) {
+    // Recheck the build's staged binaries instead of downloading NuGet into the empty package.
+    mkdirSync(join(dir, 'bin', 'conpty'))
+    for (const name of await require('./build-conpty.cjs')()) {
+      const file = join('bin', 'conpty', name)
+      copyFileSync(file, join(dir, file))
+    }
+  }
 
   let icon = win ? resolve('dist/flowmux.ico') : undefined
   if (mac) {
@@ -129,6 +139,16 @@ try {
     // on case-sensitive APFS. Use a distinct CFBundleExecutable on macOS.
     executableName: mac ? 'FlowmuxDesktop' : win ? 'Flowmux' : 'flowmux-desktop',
     electronVersion: info.devDependencies.electron,
+    download: {
+      // The pinned npm package includes the hashes, even when GitHub is offline.
+      checksums: require('electron/checksums.json'),
+      downloader: {
+        download(url, file, options) {
+          return retryDownload('Electron from ' + new URL(url).hostname,
+            () => new FetchDownloader().download(url, file, options))
+        },
+      },
+    },
     ...(win && { win32metadata: { CompanyName: 'The Flowmux Authors' } }),
     ...(identity && { osxSign: { identity, type: 'distribution' } }),
     ...(thumbprint && {

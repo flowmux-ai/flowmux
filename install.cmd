@@ -8,6 +8,7 @@ rem Keep local source builds unsigned even in a release shell.
 set "FLOWMUX_WINDOWS_SIGN_THUMBPRINT="
 set "WINDOWS_PFX="
 set "WINDOWS_PFX_PASSWORD="
+if not defined NODE_USE_ENV_PROXY set "NODE_USE_ENV_PROXY=1"
 for %%I in (ISCC.exe) do set "ISCC=%%~$PATH:I"
 for %%D in ("%ProgramFiles(x86)%" "%ProgramFiles%" "%LOCALAPPDATA%\Programs") do (
     if not defined ISCC if exist "%%~D\Inno Setup 6\ISCC.exe" set "ISCC=%%~D\Inno Setup 6\ISCC.exe"

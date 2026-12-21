@@ -30,6 +30,7 @@
     "react-dom": "19.2.4"
   },
   "devDependencies": {
+    "@electron/get": "5.1.0",
     "@electron/packager": "20.3.1",
     "electron": "45.7.0",
     "esbuild": "0.28.2",

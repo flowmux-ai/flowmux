@@ -5,6 +5,8 @@ const { createHash } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
+const { HTTPError } = require('@electron/get')
+const retryDownload = require('./build-download.cjs')
 const spec = require('../../../crates/flowmux-desktop-host/conpty.json')
 const id = 'microsoft.windows.console.conpty'
 const url =
@@ -21,9 +23,11 @@ const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 async function download() {
   if (process.env.FLOWMUX_CONPTY_NUPKG) return fs.readFileSync(process.env.FLOWMUX_CONPTY_NUPKG)
-  const response = await fetch(url, { signal: AbortSignal.timeout(60000) })
-  if (!response.ok) throw Error('Downloading ConPTY failed with HTTP ' + response.status)
-  return Buffer.from(await response.arrayBuffer())
+  return retryDownload('ConPTY ' + spec.version + ' from api.nuget.org', async () => {
+    const response = await fetch(url, { signal: AbortSignal.timeout(60000) })
+    if (!response.ok) throw new HTTPError(response)
+    return Buffer.from(await response.arrayBuffer())
+  })
 }
 
 async function stage(
@@ -58,5 +62,6 @@ async function stage(
     for (const [name, bytes] of files) fs.writeFileSync(path.join(dir, name), bytes)
   }
   fs.copyFileSync(path.join(__dirname, '../licenses/ConPTY.txt'), path.join(dir, 'LICENSE.txt'))
+  return [...entries.map(([name]) => name), 'LICENSE.txt']
 }
 module.exports = stage

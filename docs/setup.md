@@ -123,6 +123,13 @@ The script builds the release host, CLI and Electron app for your account.
 No signing certificate or administrator rights are required. Open Flowmux from
 the Start menu after installation. Run the same command again to update your local build.
 
+The first build downloads Electron from GitHub and ConPTY from NuGet.
+If your network requires a proxy, set `HTTPS_PROXY` and, if needed, `NO_PROXY`
+before running `install.cmd` with Node 24.5 or later. The build retries transient
+download failures up to three total attempts. For restricted networks, use
+`ELECTRON_MIRROR` for an internal Electron release mirror or set
+`FLOWMUX_CONPTY_NUPKG` to the [pinned ConPTY archive](../apps/desktop/README.md#run-locally).
+
 The default folder is `%LOCALAPPDATA%\Programs\Flowmux`. If its binaries are
 in use, the script installs directly into `%LOCALAPPDATA%\Programs\Flowmux-Next`
 and updates the Start menu shortcut. Your current session keeps running the
