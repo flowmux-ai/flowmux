@@ -331,6 +331,7 @@ export function viewEvent(event) {
       if (event.status === 'working') {
         c.cancelContinue?.()
         c.cancelContinue = null
+        if (!wasRunning) c.turnUsage = undefined
         c.started ??= performance.now()
       } else if (c.started != null) {
         c.elapsed = event.elapsed ?? Math.floor((performance.now() - c.started) / 1000)
@@ -351,12 +352,13 @@ export function viewEvent(event) {
       c.sessionId = event.sessionId
     }
     if (event.usage || event.context) account(c, event)
+    if (event.usage) c.turnUsage = event.usage
     if (event.text || event.error)
       c.messages.push({ body: event.text || event.error, error: !!event.error })
     if (wasRunning && c.messages.length) {
       if (event.status === 'done') {
         const last = c.messages.at(-1)
-        last.stats = { ...last.stats, elapsed: c.elapsed }
+        last.stats = { ...last.stats, elapsed: c.elapsed, usage: c.turnUsage }
       }
       if (event.status === 'blocked' && event.error) c.messages.at(-1).outcome = 'Failed'
       if (event.status === 'idle' && event.activity === 'Stopped')
@@ -2046,6 +2048,7 @@ export function Chat({ tab, pane, ui }) {
         onKeyDown={transcriptKey}
         renderTime={(turn, latest) => {
           const work = c.messages.slice(turn.start, turn.end).flatMap(m => m.work || [])
+          const usage = c.messages[turn.end - 1]?.stats?.usage
           const running = latest && busy
           const complete = !running && turn.status === 'Completed'
           if (!running && !complete && !work.length) return null
@@ -2057,6 +2060,13 @@ export function Chat({ tab, pane, ui }) {
             </>}
             <TurnTime work={work} started={running ? c.started : null} elapsed={turn.elapsed}
               caption={running ? retries[c.retry]?.label || (turn.pending ? turn.status : 'Working…') : turn.status} />
+            {complete && usage && <small className="turn-usage">
+              {[
+                Number.isSafeInteger(usage.input_tokens) && usage.input_tokens + ' in',
+                Number.isSafeInteger(usage.output_tokens) && usage.output_tokens + ' out',
+                Number.isFinite(usage.cost) && '$' + usage.cost.toFixed(usage.cost < 0.01 ? 4 : 2),
+              ].filter(Boolean).join(' · ')}
+            </small>}
           </>
         }}
         renderRow={(m, i) => (
