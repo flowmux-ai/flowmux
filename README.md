@@ -199,13 +199,14 @@ From a repository checkout on macOS or Ubuntu 22.04+:
 ./install.sh
 ```
 
-On Windows x64, quit Flowmux and run this command from the repository root in a separate Command Prompt.
+On Windows x64, run this command from the repository root, including from a Flowmux terminal.
 
 ```bat
 install.cmd
 ```
 
 The Windows script builds and installs an unsigned copy for your account.
+If Flowmux is running, finish your work, fully quit and reopen it from the Start menu to switch builds.
 See the [setup guide](docs/setup.md#build-from-source) for prerequisites and platform options.
 
 ## Verify & repair

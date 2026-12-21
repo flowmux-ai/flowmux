@@ -113,7 +113,7 @@ For Ubuntu or macOS run these commands from the repository root.
 
 On Windows x64, use x64 Node.js 24, the MSVC Rust toolchain and Visual Studio Build Tools
 with Desktop development with C++ and the Windows SDK.
-Quit Flowmux and run the following in a separate Command Prompt at the repository root.
+Run the following from the repository root. You can use a terminal inside Flowmux.
 
 ```bat
 install.cmd
@@ -123,11 +123,16 @@ The script builds the release host, CLI and Electron app for your account.
 No signing certificate or administrator rights are required. Open Flowmux from
 the Start menu after installation. Run the same command again to update your local build.
 
-Inno Setup 6 is optional. If the script finds `ISCC.exe`, it runs the unsigned
-per-user installer. Otherwise it copies the app to `%LOCALAPPDATA%\Programs\Flowmux`
-and creates a Start menu shortcut. A direct install has no uninstaller. To remove
-it, quit Flowmux and remove the app folder and shortcut. If Flowmux is listed
-in Windows **Installed apps**, uninstall it there instead.
+The default folder is `%LOCALAPPDATA%\Programs\Flowmux`. If its binaries are
+in use, the script installs directly into `%LOCALAPPDATA%\Programs\Flowmux-Next`
+and updates the Start menu shortcut. Your current session keeps running the
+previous build. When ready, fully quit Flowmux and reopen it from the Start menu.
+An older pinned shortcut may still point to the previous copy.
+
+Inno Setup 6 is optional. The script uses its per-user installer when `ISCC.exe`
+is available and the default folder is free. Direct installs have no uninstaller.
+To remove Flowmux, quit the app, uninstall any entry in Windows **Installed apps**,
+then remove remaining direct copies and the Start menu shortcut.
 
 For a portable build, use the [desktop build instructions](../apps/desktop/README.md#build-a-standalone-preview).
 Keep the application, host, CLI, ConPTY binaries and resources together.
