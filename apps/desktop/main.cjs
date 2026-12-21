@@ -1063,6 +1063,36 @@ app.whenReady().then(async () => {
       if (q.action !== 'close' && !tabs.has(q.id)) throw Error('Tab closed')
       return historyPanel(e.sender, q, host)
     }
+    if (process.platform !== 'win32' && host && ['stopHosted', 'otherHosts'].includes(q.op)) {
+      const control = async (action) => {
+        const result = await ctl.controlHosted(action)
+        if (result?.error) throw Error(result.error.message)
+        return result
+      }
+      const confirm = async (message, detail) =>
+        (await dialog.showMessageBox(win, { type: 'warning', message, detail,
+          buttons: ['Cancel', 'Stop'], defaultId: 0, cancelId: 0 })).response === 1
+      if (q.op === 'otherHosts') {
+        const others = await control({ type: 'others' })
+        if (!others.length) return 'No other Agent Hosts are running.'
+        const { response } = await dialog.showMessageBox(win, {
+          message: 'Choose another Agent Host to stop',
+          buttons: ['Cancel', ...others.map(item => item.path)], defaultId: 0, cancelId: 0,
+        })
+        const selected = others[response - 1]
+        if (selected && await confirm('Stop all agents and shells on this Host?', selected.path))
+          await control({ type: 'stopOther', identity: selected.identity })
+      } else {
+        const { selection, stopTarget } = require('./handoff.cjs')
+        const agent = (await ctl.listHosted()).find(a => selection(a) === q.key)
+        if (!agent) throw Error('Agent no longer available')
+        if (await confirm(q.force ? 'Force terminate agent?' : 'Terminate agent?', agent.label + '\n' + agent.cwd)) {
+          await control(stopTarget(await ctl.listHosted(), q.key, q.force === true))
+          handoff?.refresh()
+        }
+      }
+      return
+    }
     if (q.op === 'attachHosted' && handoff && host) return handoff.attach(q.key, q.destination)
     if (q.op === 'sshHistory') return history.read()
     if (q.op === 'sshPorts') return sshPorts(q)

@@ -548,6 +548,11 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, 
     endpoint,
     createTerminal: (spec) => create(spec, (event) => event.surface),
     sendKeys: (id, keys) => terminal({ id, keys }, () => null),
+    controlHosted: (action) =>
+      wait(
+        (e) => e.value,
+        (request) => send({ op: 'controlHosted', request, action }),
+      ),
     listHosted: () =>
       wait(
         (e) => e.value,

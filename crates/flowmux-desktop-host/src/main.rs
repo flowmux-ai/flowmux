@@ -334,6 +334,11 @@ struct OpenSpec {
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
     #[cfg(unix)]
+    ControlHosted {
+        request: String,
+        action: handoff::Control,
+    },
+    #[cfg(unix)]
     ListHosted {
         request: String,
     },
@@ -1141,6 +1146,18 @@ impl Host {
         use Command::*;
         let s = &mut self.state;
         match cmd {
+            #[cfg(unix)]
+            ControlHosted { request, action } => {
+                let Some(ipc) = &self.ipc else {
+                    return self.cli_reply(request, Err(anyhow!("Missing desktop connection")));
+                };
+                let events = self.events.clone();
+                ipc.spawn(async move {
+                    let result = action.run().await;
+                    let _ = daemon::send(&events, Event::Hosted(request, result)).await;
+                });
+                return Ok(());
+            }
             #[cfg(unix)]
             ListHosted { request } => {
                 let Some(ipc) = &self.ipc else {

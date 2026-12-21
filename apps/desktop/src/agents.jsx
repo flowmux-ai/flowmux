@@ -152,6 +152,14 @@ export function Agents({ ui, bar = false }) {
     height(e.currentTarget, values[e.key])
     localStorage.setItem('agentsHeight', root.current.style.height)
   }
+  async function control(request) {
+    try {
+      const result = await window.flowmux.service(request)
+      if (result) ui.toast(result)
+    } catch (error) {
+      ui.toast(error.message)
+    }
+  }
   function adjust(e) {
     const handle = e.currentTarget
     handle.setPointerCapture(e.pointerId)
@@ -196,6 +204,9 @@ export function Agents({ ui, bar = false }) {
                 })
               }}
             />
+            {window.flowmux.platform !== 'win32' && (
+              <Tool label="Check other Agent Hosts" name="list" run={() => control({ op: 'otherHosts' })} />
+            )}
             <Tool label="New Agent…" name="plus" run={ui.newAgent} />
           </div>
         </>
@@ -207,9 +218,9 @@ export function Agents({ ui, bar = false }) {
         }}
       >
         {ui.managed.map((row) => (
+          <div className="row managed-agent" key={row.instance}>
           <button
-            key={row.instance}
-            className="agent-entry"
+            className="agent-entry grow"
             disabled={!row.ready}
             title={[row.label, row.cwd, row.instance].join('\n')}
             aria-current={row.local === active}
@@ -236,6 +247,9 @@ export function Agents({ ui, bar = false }) {
               </span>
             </span>
           </button>
+          <Tool name="x" label={row.force ? 'Force terminate agent' : 'Terminate agent'}
+            run={row.stopping && !row.force ? null : () => control({ op: 'stopHosted', key: row.key, force: row.force })} />
+          </div>
         ))}
         {[...ui.agents]
           .sort((a, b) => compare(a, b, order))

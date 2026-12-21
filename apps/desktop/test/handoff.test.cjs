@@ -86,3 +86,15 @@ test('Hosted session metadata stays separate from renderer input and command arg
     false,
   )
 })
+
+test('Stopping requires the observed lease and explicit force eligibility', () => {
+  const { stopTarget } = require('../handoff.cjs')
+  const key = selection(agent)
+  assert.throws(() => stopTarget([{ ...agent, epoch: 'changed' }], key, false))
+  assert.throws(() => stopTarget([agent], key, true))
+  const stopping = { ...agent, state: 'stopping', force: true }
+  assert.equal(describe(stopping, {}).ready, false)
+  assert.deepEqual(stopTarget([stopping], key, true), {
+    type: 'stop', binding: { instance: 'id', epoch: 'host' }, force: true,
+  })
+})

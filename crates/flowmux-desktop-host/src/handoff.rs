@@ -27,7 +27,7 @@ pub async fn snapshot() -> Result<serde_json::Value> {
         agents
             .into_iter()
             .chain(terminals)
-            .filter(|a| a.state == ProcessState::Running)
+            .filter(|a| matches!(a.state, ProcessState::Running | ProcessState::Stopping))
             .map(|a| {
                 serde_json::json!({
                     "instance":a.instance, "epoch":a.epoch, "provider":a.provider,
@@ -35,11 +35,86 @@ pub async fn snapshot() -> Result<serde_json::Value> {
                     "presence":a.presence.map(|p| serde_json::json!({"provider":p.name,
                         "detail":native::display_text(p.status_text())})),
                     "view":a.view.map(|v| serde_json::json!({"visible":v.visible})),
-                    "attachment":a.attachment,
+                    "attachment":a.attachment, "force":a.force_terminate_allowed,
                 })
             })
             .collect(),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(super) enum Control {
+    Stop {
+        binding: AgentViewBinding,
+        force: bool,
+    },
+    Others,
+    StopOther {
+        identity: String,
+    },
+}
+
+impl Control {
+    pub async fn run(self) -> Result<serde_json::Value> {
+        use flowmux_ipc::agent_host::TerminateMode;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        use std::time::Duration;
+        use tokio::time::timeout;
+        let socket = flowmux_config::paths::agent_host_socket();
+        if let Self::Stop { binding, force } = self {
+            let response = timeout(Duration::from_secs(4), async {
+                let client = HostClient::connect(&socket, ClientRole::Relay).await?;
+                client
+                    .call(HostRequest::Terminate {
+                        instance: binding.instance,
+                        epoch: binding.epoch,
+                        mode: if force {
+                            TerminateMode::Force
+                        } else {
+                            TerminateMode::Terminate
+                        },
+                    })
+                    .await
+            })
+            .await??;
+            ensure!(
+                matches!(response, HostResponse::Ok),
+                "Check Agents before retrying."
+            );
+            return Ok(serde_json::Value::Null);
+        }
+        let mut others = vec![];
+        for path in flowmux_config::paths::other_agent_host_sockets(&socket) {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_socket() || path == socket {
+                continue;
+            }
+            let key = format!("{}:{}", meta.dev(), meta.ino());
+            if let Self::StopOther { identity } = &self {
+                if &key == identity {
+                    timeout(Duration::from_secs(4), HostClient::stop_all(&path, false)).await??;
+                    return Ok(serde_json::Value::Null);
+                }
+            } else if matches!(
+                timeout(
+                    Duration::from_secs(1),
+                    tokio::net::UnixStream::connect(&path)
+                )
+                .await,
+                Ok(Ok(_))
+            ) {
+                others.push(serde_json::json!({"identity":key,"path":path}));
+            }
+        }
+        ensure!(
+            matches!(self, Self::Others),
+            "Agent Host changed. Check Agents again."
+        );
+        Ok(serde_json::json!(others))
+    }
 }
 
 #[derive(Deserialize)]

@@ -28,8 +28,10 @@ function describe(a, pids) {
     local,
     shell: !!a.shell && (!a.presence || !!a.view),
     moving,
-    ready,
-    status: !ready
+    ready: ready && a.state === 'running',
+    force: !!a.force,
+    stopping: a.state === 'stopping',
+    status: a.state === 'stopping' ? 'Stopping…' : !ready
       ? 'Connecting'
       : !link
         ? 'Running · Background'
@@ -37,6 +39,13 @@ function describe(a, pids) {
           ? 'Running · Visible'
           : 'Running · Open',
   }
+}
+
+function stopTarget(agents, key, force) {
+  const a = agents.find((row) => selection(row) === key)
+  if (!a || (force ? !a.force : a.state !== 'running'))
+    throw Error('Agent state changed. Check Agents before retrying.')
+  return { type: 'stop', binding: { instance: a.instance, epoch: a.epoch }, force }
 }
 
 function target(agents, key, destination) {
@@ -170,4 +179,4 @@ function monitor({ binary, layout, publish, list, open, visible }) {
     },
   }
 }
-module.exports = { monitor, describe, target, selection, requestedKey }
+module.exports = { stopTarget, monitor, describe, target, selection, requestedKey }
