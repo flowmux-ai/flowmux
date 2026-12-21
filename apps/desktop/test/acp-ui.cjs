@@ -368,7 +368,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   assert.equal(latest?.prompt, 'large reply')
   assert.equal(latest.status, 'Completed')
   assert.equal(latest.answer.length, 2 * 1024 * 1024 + 2)
-  await wait("document.querySelector('.transcript .question')?.innerText.includes('large reply')")
+  await wait("Array.from(document.querySelectorAll('.transcript .question')).at(-1)?.innerText.includes('large reply')")
   const { turns } = JSON.parse(await run('--json', 'chat', 'read', '--pane', pane, '--turns', '1'))
   assert.ok(turns[0].answer === latest.answer && latest.answer.endsWith(' 끝'))
   console.log('The live prompt and 6 MiB Korean reply survived chat wait and read')
