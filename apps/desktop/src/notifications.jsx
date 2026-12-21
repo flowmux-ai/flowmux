@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useRef, useState } from 'react'
-import { Tool, Icon } from './icons'
+import { Tool, Emblem } from './icons'
 
 export function Inbox({ items, update, open, spaces }) {
   const [unread, setUnread] = useState(false)
@@ -100,16 +100,18 @@ export function Inbox({ items, update, open, spaces }) {
         {visible.map((x) => (
           <div key={x.uid} className="row">
             <button className="notice-open grow" onClick={() => open(x)}>
-              <Icon name="term" />
+              <span className="notice-icon" role="img" aria-label={x.agent || 'Terminal'} title={x.agent || 'Terminal'}>
+                <Emblem name={x.agent} />
+              </span>
               <div className="grow">
                 <div className="row">
                   <b>{x.kind}</b>
                   {!x.read && <i aria-label="Unread">●</i>}
                   <time>{new Date(x.time).toLocaleTimeString()}</time>
                 </div>
-                <strong>{x.title}</strong>
-                <small>{x.source}</small>
-                <span>{x.message}</span>
+                <strong title={x.title}>{x.title}</strong>
+                <small title={x.source}>{x.source}</small>
+                {x.body && <span className="notice-body" title={x.body}>{x.body}</span>}
               </div>
             </button>
             <Tool name="x" label={'Delete notification · ' + x.title}

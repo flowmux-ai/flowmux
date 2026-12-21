@@ -201,6 +201,11 @@ module.exports = async (win, paths, post, state) => {
     )
     assert.deepEqual([complete.title, complete.level], ['Claude ready', 'turn_completed'])
     assert.equal(listed.notifications.unread_count, 2)
+    await js("document.querySelector('button[aria-label=Notifications]').click()")
+    await count('.notice-icon[aria-label=Claude] img.emblem', 1)
+    await count('.notice-icon[aria-label=Terminal] .icon-term', 1)
+    await js("document.querySelector('dialog.notifications').dispatchEvent(new Event('cancel'))")
+    await count('.notice-list', 0)
     assert.deepEqual(await cmd('notifications', 'mark-read', notice.id), {
       notification_state: { changed: true },
     })

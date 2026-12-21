@@ -544,7 +544,7 @@ function startTurn(id, c, turn, fromCli = false) {
 }
 // `flowmux chat …` from the CLI, with GTK's reply shapes. Messages go through
 // the visible chat, as its Send button would. The CLI cannot answer prompts.
-const chatLabels = {
+export const chatLabels = {
   codex: 'Codex',
   claude: 'Claude',
   gemini: 'Gemini',

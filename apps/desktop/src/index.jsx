@@ -31,6 +31,7 @@ import {
   kinds as notificationKinds,
   level as notificationLevel,
   suppressed,
+  chatTask,
   terminalTransition,
 } from '../notifications.cjs'
 import { SessionFlow } from './flow'
@@ -39,7 +40,7 @@ import { Agents, presence } from './agents'
 import { chatDetail } from '../transcript-work.cjs'
 import { Destination, destinations } from './handoff'
 import Sidebar from './sidebar'
-import { Bookmarks, Downloads, browserUrl, controlChat, openChat, readerFiles } from './surfaces'
+import { Bookmarks, Downloads, browserUrl, chatLabels, controlChat, openChat, readerFiles } from './surfaces'
 import { Popup } from './popups'
 import { SshBar, SshPorts } from './ssh'
 import { Tool, Icon, KeyHints } from './icons'
@@ -172,18 +173,33 @@ function Desktop() {
         return pane?.content.active === id && v.target.doc.hasFocus()
       })
     onNotice((id, message, detail, given) => {
-      const source = sources.get(id)
-      if (!source) return
+      const origin = sources.get(id)
+      if (!origin) return
       const level = notificationKinds[detail?.level ?? given]
         ? (detail?.level ?? given)
         : notificationLevel(message)
+      // Snapshot the provider before the terminal exits or starts another agent.
+      const provider = turns.get(id)?.name || origin.agent
+      const hint = provider || detail?.title || (!given && message) || ''
+      const key = hint.trim().split(/\s+/, 1)[0].toLowerCase()
+      const agent = Object.hasOwn(chatLabels, key)
+        ? chatLabels[key]
+        : key === 'antigravity' ? 'Antigravity' : provider
+      let title = detail?.title ?? message
+      let body = detail?.body ?? ''
+      if (given === 'turn_completed' || given === 'needs_input') {
+        title = (agent || 'Agent') + (given === 'turn_completed' ? ' ready' : ' needs your input')
+        body = message || origin.source
+      }
       // GTK marks a suppressed notification read at once.
       const quiet = suppressed(level, sourceFocused(id))
-      if (!quiet) send({ op: 'notify', id, message, level })
+      if (!quiet) send({ op: 'notify', id, title: body ? title : 'Flowmux', message: body || title, level })
       const notice = {
-        ...source,
+        ...origin,
         id,
-        message,
+        agent,
+        title,
+        body,
         level,
         kind: notificationKinds[level],
         time: Date.now(),
@@ -195,11 +211,12 @@ function Desktop() {
       setNotices((old) => [notice, ...old].slice(0, 50))
     })
     onChatStatus((id, name, status, error) => {
-      const detail = chatDetail(thread(id))
+      const chat = thread(id)
+      const detail = chatDetail(chat)
       setSignals((old) => presence(old, { presence: id, name, status, detail }))
       if (error) notice(id, error, undefined, 'error')
       else if (status === 'done')
-        notice(id, name + ' · Response completed', undefined, 'turn_completed')
+        notice(id, chatTask(chat, detail), undefined, 'turn_completed')
     })
     function revealNotification(id) {
       if (!sources.has(id)) return
@@ -222,8 +239,8 @@ function Desktop() {
               .reverse()
               .map((n) => ({
                 id: n.nid,
-                title: n.detail?.title ?? n.message,
-                body: n.detail?.body ?? '',
+                title: n.title,
+                body: n.body,
                 level: n.detail?.level ?? n.level,
                 created_at: new Date(n.time).toISOString(),
                 read: n.read,
@@ -387,8 +404,9 @@ function Desktop() {
           observeAgent(event)
           const level = terminalTransition(turns, event)
           if (level) {
-            const text = level === 'needs_input' ? 'Needs your input' : 'Response completed'
-            notice(event.presence, event.name + ' · ' + text, undefined, level)
+            const id = event.presence
+            const prompt = level === 'needs_input' ? event.progress : undefined
+            notice(id, event.detail || prompt || turns.get(id).task, undefined, level)
           }
         }
         return setSignals((old) => presence(old, event))
@@ -407,7 +425,7 @@ function Desktop() {
       for (const w of event.spaces)
         for (const pane of leaves(w.root))
           for (const t of pane.content.surfaces)
-            sources.set(t.id, { workspace: w.id, source: w.name + ' / ' + t.title, title: t.title })
+            sources.set(t.id, { workspace: w.id, source: w.name + ' / ' + t.title, agent: t.kind.agent })
       const ids = new Set(sources.keys())
       for (const id of turns.keys()) if (!event.pids[id]) turns.delete(id)
       pruneViews(ids)

@@ -1042,9 +1042,9 @@ app.whenReady().then(async () => {
         Notification.isSupported()
       ) {
         const notification = new Notification({
-          title: 'Flowmux',
+          title: String(m.title || 'Flowmux').slice(0, 300).toWellFormed(),
           ...(process.platform !== 'darwin' && { icon: appIcon }),
-          body: String(m.message).slice(0, 300),
+          body: String(m.message).slice(0, 300).toWellFormed(),
         })
         notification.on('click', () => {
           if (!win.isDestroyed()) {

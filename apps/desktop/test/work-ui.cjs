@@ -175,6 +175,10 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     await js("Array.from(document.querySelectorAll('.notice-list b'), b => b.innerText)"),
     ['Completed', 'Input request'],
   )
+  await count('.notice-icon[aria-label=Codex] .blossom', 2)
+  assert.equal(await js("document.querySelector('.notice-open strong').innerText"), 'Codex ready')
+  assert.equal(await js("document.querySelector('.notice-body').innerText"), 'Rewind example')
+  await capture('chat-notifications')
   await js("document.querySelector('.notice-list .tool').click()")
   await count('.notice-list .notice-open', 1)
   assert.equal(await js("document.querySelector('.notice-list b').innerText"), 'Input request')

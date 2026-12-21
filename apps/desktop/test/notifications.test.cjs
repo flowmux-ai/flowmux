@@ -1,7 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { kinds, level, suppressed, osc99, terminalTransition } = require('../notifications.cjs')
+const { kinds, level, suppressed, osc99, chatTask, terminalTransition } = require('../notifications.cjs')
+
+test('Chat notifications identify the submitted task without later lines, steering or drafts', () => {
+  const task = '한글 🛠'.repeat(60)
+  const chat = { draft: 'draft', queue: ['pending'], messages: [
+    { own: true, body: 'old task' },
+    { own: true, body: task + '\nprivate' },
+    { own: true, steered: true, body: 'steering' },
+    { body: 'finished' },
+  ] }
+  assert.equal(chatTask(chat, 'finished'), Array.from(task).slice(0, 160).join(''))
+  chat.messages = [{ own: true, body: 'Check the docs\r\nprivate' }]
+  assert.equal(chatTask(chat), 'Check the docs')
+  chat.messages = [{ own: true, body: '' }]
+  assert.equal(chatTask(chat, 'Image updated'), 'Image updated')
+})
+
+test('Screen-only notifications retain the last active task through an approval, for one turn only', () => {
+  const turns = new Map()
+  const post = (status, progress) =>
+    terminalTransition(turns, { presence: 'a', name: 'codex', pid: 1, status, progress })
+  post('working', 'Starting')
+  post('working', 'Checking files (2s • esc to interrupt)')
+  post('blocked')
+  post('working', 'Working (3s • esc to interrupt)')
+  assert.equal(post('done'), 'turn_completed')
+  assert.equal(turns.get('a').task, 'Checking files')
+  post('working')
+  post('done')
+  assert.equal(turns.get('a').task, undefined)
+})
 
 test('Terminal activity notifies once per transition and never replays a previous session', () => {
   const turns = new Map()

@@ -1307,10 +1307,14 @@ dialog.notifications::backdrop {
   padding: 10px 8px;
   border-bottom: 1px solid #ffffff10;
 }
-.notice-list svg {
+.notice-icon {
+  flex: none;
   margin-top: 4px;
-  width: 24px;
-  height: 24px;
+}
+.notice-icon :is(.emblem, svg) {
+  display: block;
+  width: 28px;
+  height: 28px;
 }
 .notice-list small,
 .notice-list time {
@@ -1318,9 +1322,21 @@ dialog.notifications::backdrop {
   font-size: 12px;
   color: var(--dim);
 }
-.notice-list span {
-  display: block;
+.notice-open :is(strong, small, .notice-body) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  white-space: normal;
   overflow-wrap: anywhere;
+}
+.notice-open strong {
+  -webkit-line-clamp: 2;
+}
+.notice-open .notice-body {
+  -webkit-line-clamp: 3;
+  margin-top: 3px;
+  line-height: 1.4;
 }
 .notice-list i {
   color: #eb985f;

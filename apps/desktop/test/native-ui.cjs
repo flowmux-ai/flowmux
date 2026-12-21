@@ -205,6 +205,8 @@ module.exports = async ({ state: layout, post, js, wait, count, context, capture
       await js("Array.from(document.querySelectorAll('.notice-list b'), b => b.innerText)"),
       ['Completed', 'Input request'],
     )
+    await count('.notice-icon[aria-label=Codex] .blossom', 2)
+    assert.equal(await js("document.querySelector('.notice-body').innerText"), 'Checking files')
     await cancel()
     signal('repeat')
     await count('.agent-entry', 0)
@@ -265,6 +267,9 @@ module.exports = async ({ state: layout, post, js, wait, count, context, capture
   }
   await click('Notifications')
   await wait("document.querySelector('.notice-list b')?.innerText==='Completed'")
+  const icon = provider === 'codex' ? '.blossom' : 'img.emblem'
+  await wait("!!document.querySelector('.notice-open .notice-icon " + icon + "')")
+  if (!mode) assert.equal(await js("document.querySelector('.notice-body').innerText"), 'Checked files')
   await cancel()
   await count('dialog', 0)
   // The original CLI lists the hook-verified agent from the desktop tree.
