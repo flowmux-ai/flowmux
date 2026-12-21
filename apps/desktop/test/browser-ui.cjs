@@ -29,7 +29,7 @@ document.querySelector('button').onclick=e=>{
  e.target.replaceWith(e.target.cloneNode(true))
 }
 </script></body></html>`
-module.exports = async ({ win, state, connection, js, count, capture, context, wait, click }) => {
+module.exports = async ({ win, post, state, connection, js, count, capture, context, wait, click }) => {
   let pendingPage, stalledScript
   const server = http.createServer((req, res) => {
     if (req.url === '/fixture-account') {
@@ -970,6 +970,7 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
     await clickTask('.browser-task-bar [aria-expanded]')
     await clickTask('.clear-task')
     await count('.browser-task-bar', 0)
+    await checkTerminalLinks({ win, post, terminal, js, wait, count, capture, base, cmd, p })
     assert.equal(state().pids[terminal], pid)
     console.log(
       'Trusted input, invalidated refs, preserved shell, sibling reuse, pinned, closed and foreign targets passed',
@@ -977,6 +978,54 @@ module.exports = async ({ win, state, connection, js, count, capture, context, w
   } finally {
     server.closeAllConnections()
     server.close()
+  }
+}
+
+async function checkTerminalLinks({ win, post, terminal, js, wait, count, capture, base, cmd, p }) {
+  const url = base + '/terminal?q=' + 'a'.repeat(120) + '#end'
+  const bytes = Buffer.from(
+    '\x1b[2J\x1b[H\x1b]8;;' + base + '/label\x07Open page\x1b]8;;\x07\r\n링크 (' + url + ').',
+  )
+  post({ id: terminal, bytes, fixture: 'last' })
+  await wait('document.documentElement.dataset.rows !== undefined')
+  const point = await js(`(() => {
+    const r = document.querySelector('.xterm-screen').getBoundingClientRect()
+    return { x: Math.round(r.x + 105), y: Math.round(r.y + 29) }
+  })()`)
+  const mouse = (type, modifiers = []) =>
+    win.webContents.sendInputEvent({ type, ...point, modifiers, button: 'left', clickCount: 1 })
+  const press = (modifiers) => {
+    mouse('mouseDown', modifiers)
+    mouse('mouseUp', modifiers)
+  }
+  const shell = require('electron').shell
+  const opened = []
+  const original = shell.openExternal
+  shell.openExternal = async (url) => opened.push(url)
+  try {
+    const tabs = await js("document.querySelectorAll('.tab').length")
+    mouse('mouseMove')
+    await count('.xterm-cursor-pointer', 1)
+    if (await js("!!document.querySelector('.xterm-rows')"))
+      await wait("!!document.querySelector('.xterm-rows span[style*=underline]')")
+    await capture('terminal-link')
+    press([])
+    press(['control', 'shift'])
+    for (let i = 0; !opened.length && i < 100; i++) await delay(20)
+    assert.deepEqual(opened, [url])
+    await count('.tab', tabs)
+    press(['control'])
+    await count('.tab', tabs + 1)
+    assert.equal(await cmd('wait', p, '--url', url), 'true')
+    point.x -= 80
+    point.y -= 22
+    mouse('mouseMove')
+    press(['control'])
+    await count('.tab', tabs + 2)
+    assert.equal(await cmd('wait', p, '--url', base + '/label'), 'true')
+    console.log('Wrapped terminal URL and OSC 8 label opened in the right pane, Ctrl+Shift used the system browser')
+  } finally {
+    shell.openExternal = original
   }
 }
 

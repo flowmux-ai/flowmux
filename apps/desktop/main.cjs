@@ -570,6 +570,18 @@ app.whenReady().then(async () => {
     if (!tabs.has(id)) throw Error('The tab closed while opening.')
     return id
   }
+  async function openTerminalLink({ id, url, external }) {
+    if (tabs.get(id)?.kind.type !== 'terminal') return
+    const pane = paneOf(id)
+    const address = require('./github-links.cjs').webUrl(url)
+    if (!address || pane?.content.active !== id) return
+    if (external === true) return shell.openExternal(address)
+    const result = await ctl.openTab({
+      op: 'browserOpen',
+      query: { target_pane: pane.id, direction: 'vertical', url: address },
+    })
+    if (result.error) throw Error(result.error.message)
+  }
   async function sshPorts(q) {
     const w = latest?.spaces.find((w) => w.id === q.workspace && w.ssh)
     if (!w) throw Error('Unknown SSH workspace')
@@ -895,6 +907,8 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('desktop:command', (e, m) => {
     if (!trusted(e) || !m) return
+    if (m.op === 'terminalLink')
+      return openTerminalLink(m).catch((err) => post({ error: err.message }))
     if (m.op === 'historyApplied') {
       if (!firstLayout) {
         try {

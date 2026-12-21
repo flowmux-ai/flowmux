@@ -897,6 +897,7 @@ module.exports = async (win, paths, post, state, connection) => {
   if (process.env.FLOWMUX_TEST_BROWSER) {
     await require('./browser-ui.cjs')({
       win,
+      post,
       state,
       connection,
       js,

@@ -10,6 +10,7 @@ import { oscDirectory, oscStatus } from '../osc-directory.cjs'
 import { shortcut } from './options'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon, setBlinkInterval } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 
@@ -136,11 +137,18 @@ export function observeAgent({ presence: id, pid, status_source: source }) {
 export const focusTerminal = (id) => sessions.get(id)?.term.focus()
 
 function make(id) {
+  function activate(event, url) {
+    if (event.button !== 0 || state.linkExternal == null) return
+    send({ op: 'terminalLink', id, url, external: state.linkExternal })
+    state.linkExternal = null
+  }
   const term = new Terminal({
     cols: 100,
     rows: 30,
+    linkHandler: { activate },
     ...style(),
   })
+  term.loadAddon(new WebLinksAddon(activate))
   const fit = new FitAddon()
   term.loadAddon(fit)
   const el = document.createElement('div')
@@ -425,6 +433,18 @@ export function mount(id, host, canvas) {
     const moved = s.opened && changingWindows
     if (moved) term._core?._renderService?._renderDebouncer?.dispose()
     term.open(el)
+    if (!s.opened) {
+      // Let xterm match the release, but keep Ctrl+click out of selection and mouse-aware TUIs.
+      const screen = el.querySelector('.xterm-screen')
+      screen.addEventListener('mousedown', (e) => {
+        s.linkExternal = null
+        if (e.button !== 0 || !e.ctrlKey || !screen.classList.contains('xterm-cursor-pointer')) return
+        s.linkExternal = e.shiftKey
+        e.preventDefault()
+        e.stopPropagation()
+        term.focus()
+      })
+    }
     if (moved) term.refresh(0, term.rows - 1)
     s.opened = true
   }
