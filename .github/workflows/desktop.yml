@@ -63,7 +63,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth x11-utils libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config python3-dbus python3-gi libnotify4 dbus-daemon
+          sudo apt-get install -y xvfb xauth x11-utils libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config python3-dbus python3-gi libnotify4 dbus-daemon fonts-dejavu-core
           rustup target add wasm32-wasip1
           bash apps/desktop/office-engine/build.sh
           cargo build --locked -p flowmux-desktop-host -p flowmux-cli
@@ -157,6 +157,11 @@ jobs:
           "${run[@]}" node test/run-ui.cjs
           if [[ "$RUNNER_OS" = Linux ]]; then
             FLOWMUX_DESKTOP_HOST="$GITHUB_WORKSPACE/target/debug/flowmux-desktop-host" /usr/bin/python3 test/notification-bus.py
+            FLOWMUX_TEST_GITHUB=offline "${run[@]}" node test/run-ui.cjs
+            for scenario in FILES FONTS MOVE COMPOSITION MENU_REFERENCE BACKGROUND; do
+              echo "Checking $scenario"
+              env "FLOWMUX_TEST_$scenario=1" "${run[@]}" node test/run-ui.cjs
+            done
           fi
           # Windows runs the cwd case through PowerShell and OSC 9;9.
           FLOWMUX_TEST_CWD=1 "${run[@]}" node test/run-ui.cjs
@@ -208,7 +213,7 @@ jobs:
           if [[ "$RUNNER_OS" != macOS ]]; then "${run[@]}" node test/import-large.cjs; fi
 
   gtk-comparison:
-    if: inputs.suite == 'extended' || inputs.suite == 'measurements'
+    if: github.event_name == 'pull_request' || inputs.suite == 'extended' || inputs.suite == 'measurements'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
