@@ -52,17 +52,42 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     await count('.chat-preview img', 1)
     await js("document.querySelector('.chat-preview').close()")
     await count('.chat-preview', 0)
-    post({ chat: id, status: 'working', automatic: 'Preview' })
-    post({ chat: id, status: 'done', elapsed: 1, text: '```mermaid\ngraph TD\nA-->B\n```\n\n```html\n<p>Hello</p>\n```' })
-    await wait("Array.from(document.querySelectorAll('.code-copy')).some(b => b.textContent === 'Open diagram')")
-    await js("Array.from(document.querySelectorAll('.code-copy')).find(b => b.textContent === 'Open diagram').click()")
-    await count('.chat-preview iframe[sandbox=allow-scripts]', 1)
-    await js("document.querySelector('.chat-preview button').click()")
+    const source = 'graph TD\nA[시작] --> B[Done]\n'
+    const diagram = '```mermaid\n' + source + '```'
+    post({ chat: id, status: 'working', automatic: 'Preview', delta: diagram })
+    await count('.chat-turn > .reply .chat-diagram', 1)
+    post({ chat: id, status: 'done', elapsed: 1, text: diagram + '\n\n```html\n<p>Hello</p>\n```' })
+    await count('.chat-message.reply .chat-diagram', 1)
+    await count('.diagram-renderer, .chat-preview', 0)
+    assert.ok(await js("document.querySelector('.chat-diagram').height > 50"))
+    assert.equal(await js("document.querySelector('code.language-mermaid').offsetHeight"), 0)
+    await capture('chat-mermaid')
+    await js("Array.from(document.querySelectorAll('.code-copy')).find(b => b.textContent === 'View text').click()")
+    await count('.chat-preview[open] pre code', 1)
+    assert.equal(await js("document.querySelector('.chat-preview code').textContent"), source)
+    await capture('chat-mermaid-source')
+    const { clipboard } = require('electron')
+    const write = clipboard.writeText
+    let copied
+    clipboard.writeText = text => { copied = text }
+    try {
+      await js("Array.from(document.querySelectorAll('.chat-preview button')).find(b => b.innerText === 'Copy code').click()")
+      for (let i = 0; copied == null && i < 100; i++) await delay(20)
+      assert.equal(copied, source)
+    } finally {
+      clipboard.writeText = write
+    }
+    await js("document.querySelector('.chat-preview').close()")
     await count('.chat-preview', 0)
     await js("Array.from(document.querySelectorAll('.code-copy')).find(b => b.textContent === 'Preview').click()")
     await count('.chat-preview iframe[sandbox=""]', 1)
     await js("document.querySelector('.chat-preview button').click()")
     await count('.chat-preview', 0)
+    post({ chat: id, status: 'working', automatic: 'Invalid diagram' })
+    post({ chat: id, status: 'done', elapsed: 1, text: '```mermaid\nnot a diagram\n```' })
+    await count('code.language-mermaid[title]', 1)
+    assert.equal(await js("document.querySelector('code.language-mermaid[title]').innerText.trim()"), 'not a diagram')
+    await count('.diagram-renderer', 0)
     return
   }
   const rows = []

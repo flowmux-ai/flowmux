@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { Preview } from './preview'
+import { inlineDiagram, Preview } from './preview'
 import { composing } from '../accelerators.cjs'
 import { roleSettings } from './orchestrator'
 import { terminalPixels } from '../display.cjs'
@@ -886,6 +886,7 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
   const html = React.useMemo(() => renderAnswer(body), [body])
   useLayoutEffect(() => {
     const buttons = []
+    const diagrams = []
     for (const block of ref.current.querySelectorAll('pre > code')) {
       const button = block.ownerDocument.createElement('button')
       button.className = 'code-copy'
@@ -903,19 +904,25 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
       const language = block.className.match(/language-(mermaid|html|svg)\b/i)?.[1]?.toLowerCase()
       if (language) {
         const view = button.cloneNode()
-        view.textContent = language === 'mermaid' ? 'Open diagram' : 'Preview'
+        view.textContent = language === 'mermaid' ? 'View text' : 'Preview'
         view.onclick = () => show({ language, source: block.textContent })
         block.before(view)
         buttons.push(view)
+        if (language === 'mermaid') diagrams.push(block)
       }
     }
     const nodes = Array.from(ref.current.querySelectorAll('[data-media]'))
+    const diagramsInFlight = []
     let disposed = false
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue
         const node = entry.target
         observer.unobserve(node)
+        if (node.tagName === 'CODE') {
+          diagramsInFlight.push(inlineDiagram(node))
+          continue
+        }
         const path = node.dataset.media
         service({ op: 'chatMedia', id: tab, path }).then(src => {
           if (disposed) return
@@ -935,9 +942,17 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
       }
     })
     nodes.forEach(node => observer.observe(node))
+    // A streaming reply replaces its Markdown on each delta. Wait for a pause.
+    const observeDiagrams = () => diagrams.forEach(block => observer.observe(block))
+    let timer
+    if (diagrams.length && !ref.current.closest('.chat-message'))
+      timer = setTimeout(observeDiagrams, 350)
+    else observeDiagrams()
     return () => {
       disposed = true
+      clearTimeout(timer)
       observer.disconnect()
+      diagramsInFlight.forEach(stop => stop())
       buttons.forEach(button => button.remove())
     }
   }, [html, tab])

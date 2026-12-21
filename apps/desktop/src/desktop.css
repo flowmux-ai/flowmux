@@ -828,6 +828,28 @@ dialog.bookmarks > button {
   overflow-x: auto;
   background: none;
 }
+.diagram-renderer {
+  position: fixed;
+  /* Mermaid measures visible SVG bounds before exporting the diagram. */
+  opacity: 0;
+  pointer-events: none;
+  width: 900px;
+  height: 600px;
+  border: 0;
+  inset: 0;
+}
+.chat-md pre:has(> .chat-diagram) > :is(code, .code-wrap) {
+  display: none;
+}
+.chat-diagram {
+  display: block;
+  clear: both;
+  margin: 0 auto;
+  max-width: 100%;
+  max-height: 65vh;
+  background: white;
+  border-radius: 6px;
+}
 .chat-md table {
   border-collapse: collapse;
   display: block;
@@ -1927,6 +1949,11 @@ dialog.welcome[open] {
   width: min(90vw, 1120px);
   max-width: 94vw;
   padding: 14px;
+}
+.chat-preview pre {
+  max-height: 70vh;
+  overflow: auto;
+  user-select: text;
 }
 .chat-preview iframe {
   width: 100%;
