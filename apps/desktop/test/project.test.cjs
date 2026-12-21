@@ -273,3 +273,24 @@ test('Commit review compares a merge with its first parent despite log.diffMerge
   assert.match(diff, /^diff --git a\/side b\/side$/m)
   assert.doesNotMatch(diff, /a\/main/)
 })
+
+test('SSH review runs in the remote checkout only, including untracked files', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const ssh = require('../ssh-review.cjs')
+  const cwd = path.join(await folder(t), "remote 'project")
+  await fs.mkdir(cwd)
+  await git(cwd, 'init', '-q')
+  await fs.writeFile(path.join(cwd, 'new file'), 'remote-only')
+  const run = (file, args) => {
+    assert.equal(file, '/usr/bin/ssh')
+    assert.ok(args.includes('ProxyCommand=false'))
+    return require('node:util').promisify(require('node:child_process').execFile)('sh', ['-c', args.at(-1)])
+  }
+  const target = { socket: '/unused', workspace: 'example', cwd }
+  const result = await ssh.review(target, {}, run)
+  assert.match(result.root, /^ssh:\/\/example\//)
+  assert.match(result.diff, /\+remote-only/)
+  await assert.rejects(ssh.review(target, { commit: 'invalid' }, run), /Invalid revision/)
+  await assert.rejects(ssh.review(target, {}, async () => { throw Error('offline') }), /offline/)
+})

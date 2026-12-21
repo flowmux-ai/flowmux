@@ -1013,9 +1013,12 @@ app.whenReady().then(async () => {
     if (focused && (focused === win || Array.from(children.values()).includes(focused)))
       focused.webContents.paste()
   })
+  const remoteReview = require('./ssh-review.cjs')
   ipcMain.handle('desktop:review', async (e, id, commit) => {
     if (!trusted(e) || !tabs.has(id)) throw Error('Unknown surface')
     try {
+      const remote = remoteReview.target(latest, id)
+      if (remote) return await remoteReview.review(remote, { commit })
       const cwd = paths.get(id)
       const root = (await git(cwd, 'rev-parse', '--show-toplevel')).trimEnd()
       return { diff: await project(cwd, { op: 'review', commit }), root }
@@ -1073,7 +1076,7 @@ app.whenReady().then(async () => {
     if (q.op === 'accountUsage') return settings.accountUsage()
     // Review comments per repository, as GTK keeps its review drafts.
     if (q.op === 'reviewNotes' || q.op === 'saveReviewNotes') {
-      if (typeof q.root !== 'string' || !path.isAbsolute(q.root)) throw Error('Invalid repository')
+      if (typeof q.root !== 'string' || (!path.isAbsolute(q.root) && !/^ssh:\/\/[a-f0-9-]{36}\//.test(q.root))) throw Error('Invalid repository')
       const file = path.join(app.getPath('userData'), 'review-notes.json')
       const all = read(file, {}, true)
       if (q.op === 'reviewNotes') return Object.hasOwn(all, q.root) ? all[q.root] : []
@@ -1527,6 +1530,10 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'image' && tab.kind.type === 'editor')
       return imageData(tab.kind.session.active_file)
+    if (q.op === 'history' || q.op === 'review') {
+      const remote = remoteReview.target(latest, q.id)
+      if (remote) return remoteReview.review(remote, q)
+    }
     return project(paths.get(q.id), q, () => latest.spaces)
   })
   win.on('close', (e) => {
