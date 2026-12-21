@@ -1900,3 +1900,14 @@ dialog.welcome[open] {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.chat-preview {
+  width: min(90vw, 1120px);
+  max-width: 94vw;
+  padding: 14px;
+}
+.chat-preview iframe {
+  width: 100%;
+  height: 72vh;
+  background: white;
+  border: 0;
+}

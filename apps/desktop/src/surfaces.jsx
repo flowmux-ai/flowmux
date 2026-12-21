@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { Preview } from './preview'
 import { composing } from '../accelerators.cjs'
 import { roleSettings } from './orchestrator'
 import { terminalPixels } from '../display.cjs'
@@ -839,6 +840,7 @@ function PullItem({ url, tab }) {
 // per-block copy buttons when a streaming reply becomes the final answer.
 const ReplyBody = React.memo(function ReplyBody({ body }) {
   const ref = useRef()
+  const [preview, show] = useState(null)
   const html = React.useMemo(() => renderAnswer(body), [body])
   useLayoutEffect(() => {
     const buttons = []
@@ -849,10 +851,22 @@ const ReplyBody = React.memo(function ReplyBody({ body }) {
       button.onclick = () => window.flowmux.copy(block.textContent)
       block.before(button)
       buttons.push(button)
+      const language = block.className.match(/language-(mermaid|html|svg)\b/i)?.[1]?.toLowerCase()
+      if (language) {
+        const view = button.cloneNode()
+        view.textContent = language === 'mermaid' ? 'Open diagram' : 'Preview'
+        view.onclick = () => show({ language, source: block.textContent })
+        block.before(view)
+        buttons.push(view)
+      }
     }
     return () => buttons.forEach((button) => button.remove())
   }, [html])
-  return <div ref={ref} className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />
+  const content = React.useMemo(() => ({ __html: html }), [html])
+  return <>
+    <div ref={ref} className="chat-md" dangerouslySetInnerHTML={content} />
+    {preview && <Preview {...preview} close={() => show(null)} />}
+  </>
 })
 function answerBody(body) {
   // Bound each parser pass, preserving whole paragraphs when possible.
@@ -2740,6 +2754,10 @@ export function Browser({ tab, ui, pane, covered }) {
   }, [current.popupBlocked])
   const [expanded, setExpanded] = useState(null)
   const [cookieScope, setCookieScope] = useState(null)
+  const [localPreview, previewFile] = useState(null)
+  function choosePreview(file) {
+    service({ op: 'previewDocument', id, file }).then(previewFile).catch(e => setError(e.message))
+  }
   const [pendingTool, setPendingTool] = useState(null)
   useEffect(() => {
     setCookieScope(null)
@@ -2821,6 +2839,10 @@ export function Browser({ tab, ui, pane, covered }) {
   useLayoutEffect(() => {
     const el = box.current,
       view = el.ownerDocument.defaultView
+    if (localPreview) {
+      run('hide')
+      return
+    }
     if (covered) {
       if (!ui.dialogOpen || placeholder) {
         run('hide')
@@ -2859,6 +2881,7 @@ export function Browser({ tab, ui, pane, covered }) {
     expanded,
     search,
     cookieScope,
+    localPreview,
     current.feedback,
   ])
   useEffect(() => {
@@ -2891,6 +2914,8 @@ export function Browser({ tab, ui, pane, covered }) {
           // The main process reads typed text as GTK's normalize_uri does.
           setError('')
           field.current.blur()
+          if (/^(file:|\/|~\/|\.{1,2}\/|[A-Za-z]:[\\/])/i.test(field.current.value.trim()))
+            return choosePreview(field.current.value.trim())
           run('navigate', { input: field.current.value })
         }}
       >
@@ -2938,6 +2963,7 @@ export function Browser({ tab, ui, pane, covered }) {
                   ['Zoom in', zoom < 300 ? () => run('in') : null, modifier + '++'],
                 ],
               ],
+              ['Preview local document…', () => choosePreview()],
               ['Find in page', openSearch, modifier + '+F'],
               [
                 'Import cookies for this site',
@@ -2989,6 +3015,7 @@ export function Browser({ tab, ui, pane, covered }) {
         </span>
       )}
       {error && <span className="warning">{error}</span>}
+      {localPreview && <Preview {...localPreview} close={() => previewFile(null)} />}
       {cookieScope && (
         <CookieImport
           key={cookieScope.token}

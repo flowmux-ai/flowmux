@@ -21,6 +21,17 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     post({ chat: id, status: 'done', elapsed: 1, text: '**Response** [site](https://example.org)\n\n' + 'text '.repeat(40000) })
     await count('.question strong, .reply strong', 2)
     await count('.chat-message .chat-link', 2)
+    post({ chat: id, status: 'working', automatic: 'Preview' })
+    post({ chat: id, status: 'done', elapsed: 1, text: '```mermaid\ngraph TD\nA-->B\n```\n\n```html\n<p>Hello</p>\n```' })
+    await wait("Array.from(document.querySelectorAll('.code-copy')).some(b => b.textContent === 'Open diagram')")
+    await js("Array.from(document.querySelectorAll('.code-copy')).find(b => b.textContent === 'Open diagram').click()")
+    await count('.chat-preview iframe[sandbox=allow-scripts]', 1)
+    await js("document.querySelector('.chat-preview button').click()")
+    await count('.chat-preview', 0)
+    await js("Array.from(document.querySelectorAll('.code-copy')).find(b => b.textContent === 'Preview').click()")
+    await count('.chat-preview iframe[sandbox=""]', 1)
+    await js("document.querySelector('.chat-preview button').click()")
+    await count('.chat-preview', 0)
     return
   }
   const rows = []

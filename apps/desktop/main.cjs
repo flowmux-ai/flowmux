@@ -1281,6 +1281,19 @@ app.whenReady().then(async () => {
       return Object.values(settings.sessions).filter(
         (s) => !s.terminal && s.cwd === paths.get(q.id),
       )
+    if (q.op === 'previewDocument' && tab.kind.type === 'browser') {
+      const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+        title: 'Select a document for a static preview',
+        defaultPath: q.file?.startsWith('file:') ? require('node:url').fileURLToPath(q.file) : q.file,
+        properties: ['openFile'], filters: [{ name: 'Documents', extensions: ['html', 'htm', 'svg', 'md', 'markdown'] }],
+      })
+      if (canceled || !filePaths.length) return null
+      const ext = path.extname(filePaths[0]).toLowerCase()
+      const language = new Map([['.html','html'],['.htm','html'],['.md','md'],['.markdown','md'],['.svg','svg']]).get(ext)
+      if (!language) throw Error('Choose an HTML, SVG or Markdown file.')
+      const bytes = await require('./project.cjs').previewBytes(filePaths[0], 1024 * 1024, 'Preview supports files up to 1 MiB.')
+      return { language, source: bytes.toString() }
+    }
     if (q.op === 'browser' && tab.kind.type === 'browser') {
       if (q.action === 'bounds' && tab.kind.initial_url?.startsWith('flowmux-ssh-preview://')) {
         const w = latest.spaces.find((w) => w.ssh && contains(w.root, q.id))

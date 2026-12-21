@@ -391,4 +391,4 @@ async function project(cwd, q, spaces) {
       throw Error('Unsupported project operation')
   }
 }
-module.exports = { project, imageData, git }
+module.exports = { previewBytes, project, imageData, git }
