@@ -662,6 +662,7 @@ app.whenReady().then(async () => {
     pruneFileJobs(new Map())
     editors?.stop()
     ctl.close()
+    require('./verification.cjs').prune(new Set())
     pages?.prune(new Set())
     tunnels.close()
     preparing.clear()
@@ -812,6 +813,7 @@ app.whenReady().then(async () => {
         wc.send('desktop:event', entry)
       }
       editors?.prune()
+      require('./verification.cjs').prune(tabs)
       pages?.prune(tabs)
       for (const id of preparing.keys()) if (!tabs.has(id)) preparing.delete(id)
       if (restoring && hostedChat) {
@@ -1330,6 +1332,33 @@ app.whenReady().then(async () => {
         const { target } = await require('./chat-files.cjs').localFile(tab.kind.cwd,
           match ? name.slice(0, match.index) : name)
         return { file: target, line: Number(match?.[1] || match?.[2]) || 1 }
+      }
+      if (q.op === 'stopCheck') return require('./verification.cjs').stop(q.id)
+      if (q.op === 'checkTurn') {
+        const check = require('./verification.cjs')
+        const valid = () => {
+          const current = tabs.get(q.id)?.kind
+          const s = settings.sessions[sessionKey]
+          return current?.type === 'chat' && current.cwd === tab.kind.cwd && current.agent === tab.kind.agent &&
+            (!sessionKey || (s?.surface === q.id && s.provider === current.agent && s.cwd === current.cwd))
+        }
+        if (!valid()) throw Error('This chat is no longer available.')
+        let result
+        if (q.images === true) result = await check.images(win)
+        else {
+          if (typeof q.command !== 'string' || !q.command.trim() || q.command.length > 4096 ||
+              /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(q.command)) throw Error('Enter a single command.')
+          const choice = await dialog.showMessageBox(win, {
+            type: 'warning', message: 'Run this command with your local account?',
+            detail: tab.kind.cwd + '\n\n' + q.command + '\n\nThe command and its output may be saved with this chat.',
+            buttons: ['Cancel', 'Run'], defaultId: 0, cancelId: 0,
+          })
+          if (choice.response !== 1 || !valid()) return
+          result = await check.command(q.id, tab.kind.cwd, q.command)
+        }
+        if (result) return { ...result, saved: !!sessionKey && valid() &&
+          settings.verify(sessionKey, q.index, q.prompt, result) }
+        return
       }
       if (q.op === 'stopChatTask') return chat.stopTask(q.id, q.task)
       if (q.op === 'undoChatFile') {

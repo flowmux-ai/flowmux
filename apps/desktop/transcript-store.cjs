@@ -49,4 +49,16 @@ function exportAll(dir, messages) {
   })
   return messages
 }
-module.exports = { append, transcript, exportAll }
+function verify(dir, key, index, prompt, result) {
+  if (!Number.isSafeInteger(index) || index < 0) return false
+  return journal(dir, true, db => {
+    const found = db.prepare('SELECT seq,row FROM messages WHERE session=? ORDER BY seq LIMIT 1 OFFSET ?').get(key, index)
+    if (!found) return false
+    const row = JSON.parse(found.row)
+    if (!row.own || row.steered || row.receiptOnly || row.body !== prompt) return false
+    row.verifications = [...(row.verifications || []).slice(-4), result]
+    db.prepare('UPDATE messages SET row=? WHERE seq=?').run(JSON.stringify(row), found.seq)
+    return true
+  })
+}
+module.exports = { verify, append, transcript, exportAll }

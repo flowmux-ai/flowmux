@@ -12,6 +12,7 @@ import { CookieImport, ElementFeedback } from './browser-tools'
 import { compatible, maxPromptLength } from '../steer.cjs'
 import { notice as limitNotice, afterReset } from '../chat-limit.cjs'
 import * as composer from '../composer.cjs'
+import { Verify } from './verify'
 import { ChangedFiles, ChatWork, diffClass, WorkDetail } from './chat-work'
 import { Transcript, Outline } from './chat-navigation'
 import { turnsOf } from '../chat-navigation.cjs'
@@ -2011,6 +2012,7 @@ export function Chat({ tab, pane, ui }) {
           ) : turn.status === 'Completed' ? (
             <>
               <ChangedFiles open={openProjectFile} insert={text => insertSnippet(id, text)} review={() => ui.toggleReview(pane)} tab={id} rows={c.messages.slice(turn.start, turn.end).flatMap(m => m.work || [])} toast={ui.toast} />
+              <Verify id={id} sessionId={c.sessionId} turn={turn.question} index={turn.start} toast={ui.toast} />
               <TurnTime elapsed={turn.elapsed} caption="Completed" />
             </>
           ) : null

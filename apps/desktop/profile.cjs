@@ -344,6 +344,10 @@ function profile(dir, test, screen) {
         body: 'Request ' + outcome.toLowerCase(), outcome, outcomeSeconds: seconds,
       }])
     },
+    verify(key, index, prompt, result) {
+      archive.append(dir, load('chat-history'), key)
+      return archive.verify(dir, key, index, prompt, result)
+    },
     transcript(key, through) {
       const rows = archive.transcript(dir, key) || load('chat-history')[key] || []
       if (through === undefined) return rows
