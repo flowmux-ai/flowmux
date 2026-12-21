@@ -183,7 +183,7 @@ export default function Sidebar({ ui }) {
               {entries.map(({ t, agent }, i) => (
                 <div key={t.id} className="ws-agent">
                   <AgentLabel agent={agent} overflow={i === entries.length - 1 ? overflow : 0} />
-                  <span className="path">{statusText[agent.status]}</span>
+                  <span className="path">{statusText[agent.retry || agent.status]}</span>
                   <span className="path">{shorten(t.kind.cwd)}</span>
                 </div>
               ))}

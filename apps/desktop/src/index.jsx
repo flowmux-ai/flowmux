@@ -312,6 +312,13 @@ function Desktop() {
       }
       if (event.chat || event.browser) {
         viewEvent(event)
+        if (event.retry !== undefined) {
+          setSignals((old) => {
+            const agent = old[event.chat]
+            if (agent?.status !== 'working') return old
+            return { ...old, [event.chat]: { ...agent, retry: event.retry } }
+          })
+        }
         if (event.approval !== undefined) {
           setSignals((old) =>
             presence(old, {

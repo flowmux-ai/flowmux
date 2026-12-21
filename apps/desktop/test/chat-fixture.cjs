@@ -226,6 +226,16 @@ if (require.main === module) {
           item: { type: 'agentMessage', text: 'README.md updated. The test command failed.' },
         })
         event('turn/completed', { turn: { id: turnId, status: 'completed' } })
+      } else if (method === 'turn/start' && params.input[0].text === 'Retry connection') {
+        send({ id, result: { turn: { id: 'pending' } } })
+        event('error', {
+          turnId: 'pending',
+          willRetry: true,
+          error: {
+            message: 'Reconnecting... waiting for network',
+            codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+          },
+        })
       } else if (method === 'turn/start' && params.input[0].text?.endsWith('Wait for Stop')) {
         send({ id, result: { turn: { id: 'pending' } } })
         if (process.env.FLOWMUX_TEST_WORK) {

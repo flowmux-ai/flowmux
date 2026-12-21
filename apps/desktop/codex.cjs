@@ -391,6 +391,21 @@ function codex(child, automatic) {
     )
       return
     if (current.stopping && method !== 'turn/completed') return
+    // A retry is still the same live turn. Only turn/completed releases the queue.
+    if (method === 'error' && p.turnId === turn && p.willRetry === true) {
+      const info = p.error?.codexErrorInfo
+      const retry =
+        info?.responseStreamDisconnected || info?.responseStreamConnectionFailed || info?.httpConnectionFailed
+          ? 'reconnecting'
+          : 'retrying'
+      if (current.retry !== retry) emit({ retry })
+      current.retry = retry
+      return
+    }
+    if (current.retry && p.turnId === turn && (/^item\//.test(method) || method === 'turn/plan/updated')) {
+      current.retry = null
+      emit({ retry: null })
+    }
     const item = p.item
     switch (method) {
       case 'item/started': {

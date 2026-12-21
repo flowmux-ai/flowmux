@@ -25,6 +25,30 @@ test('Codex approvals restrict plan, incomplete and provider-restricted requests
     ],
   )
 })
+test('Only active Codex retries change the display and streaming clears the notice', (t) => {
+  const events = []
+  const rpc = codex({ stdin: { writable: true, write() {} } })
+  t.after(() => rpc.dispose())
+  rpc.start({ settings: {}, input: 'test', cwd: process.cwd() }, (e) => events.push(e), assert.fail)
+  rpc.receive({ id: 1, result: {} })
+  rpc.receive({ id: 2, result: {} })
+  rpc.receive({ id: 3, result: { thread: { id: 'test' } } })
+  const params = { threadId: 'test', turnId: 'turn', willRetry: true }
+  const error = { message: 'private endpoint', codexErrorInfo: { responseStreamDisconnected: {} } }
+  rpc.receive({ method: 'error', params: { ...params, error } })
+  rpc.receive({ id: 4, result: { turn: { id: 'turn' } } })
+  assert.deepEqual(events.at(-1), { retry: 'reconnecting' })
+  events.length = 0
+  rpc.receive({ method: 'error', params: { ...params, error } })
+  rpc.receive({ method: 'error', params: { ...params, turnId: 'old' } })
+  rpc.receive({ method: 'error', params: { ...params, willRetry: false } })
+  rpc.receive({ method: 'item/agentMessage/delta', params: { ...params, turnId: 'old', delta: 'stale' } })
+  assert.deepEqual(events, [])
+  rpc.receive({ method: 'item/agentMessage/delta', params: { ...params, delta: 'back' } })
+  assert.deepEqual(events, [{ retry: null }, { delta: 'back' }])
+  rpc.receive({ method: 'error', params: { ...params, error: { codexErrorInfo: 'serverOverloaded' } } })
+  assert.deepEqual(events.at(-1), { retry: 'retrying' })
+})
 test('Codex resume binds model, effort, image, thread, turn and one-shot response', (t) => {
   const calls = [],
     events = []

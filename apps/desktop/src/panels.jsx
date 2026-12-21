@@ -327,7 +327,7 @@ export function People({ ui, usage = false }) {
               {w.name} ·{' '}
               {usage
                 ? (thread(t.id)?.tokens || 0).toLocaleString() + ' tokens'
-                : statusText[agent.status]}
+                : statusText[agent.retry || agent.status]}
             </small>
           </button>
         ))}

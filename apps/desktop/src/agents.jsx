@@ -21,6 +21,8 @@ export const statusText = {
   blocked: '응답 대기',
   done: '응답 완료',
   working: '작업 중',
+  reconnecting: '재연결 중',
+  retrying: '재시도 중',
   idle: '유휴',
   unknown: '상태 미확인',
   running: '실행 중',
@@ -63,7 +65,7 @@ function compare(a, b, order) {
 }
 function State({ agent }) {
   return (
-    <span className="agent-state" data-state={agent.status}>
+    <span className="agent-state" data-state={agent.retry || agent.status}>
       {['working', 'running'].includes(agent.status) ? (
         <span className="agent-spinner" aria-hidden="true" />
       ) : (
@@ -274,7 +276,7 @@ export function Agents({ ui, bar = false }) {
                   <time>{elapsed(agent.since, now)}</time>
                 </span>
                 <span className="agent-desc">
-                  {statusText[agent.status]} · {surfaceTitle(t) || w.name}{w.background && ' · Background'}
+                  {statusText[agent.retry || agent.status]} · {surfaceTitle(t) || w.name}{w.background && ' · Background'}
                 </span>
               </span>
             </button>

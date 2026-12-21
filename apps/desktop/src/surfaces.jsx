@@ -267,6 +267,8 @@ export function viewEvent(event) {
       c.folds = event.folds
     }
     if (event.model) c.currentModel = event.model
+    if (event.retry !== undefined) c.retry = event.retry
+    if (event.status || event.approval !== undefined) c.retry = null
     if (event.approval !== undefined) c.approval = event.approval
     if (event.receipt) {
       const owner = c.messages.findLast((m) => m.own && !m.steered)
@@ -510,6 +512,13 @@ const chatLabels = {
   agy: 'Antigravity',
   cline: 'Cline',
 }
+const retries = {
+  reconnecting: {
+    label: 'Reconnecting…',
+    notice: 'Codex lost its connection and is retrying. Check your network or proxy.',
+  },
+  retrying: { label: 'Retrying…', notice: 'Codex is retrying this request.' },
+}
 function chatControlState(c) {
   if (c?.loading) return 'loading'
   if (c?.status !== 'working') return 'ready'
@@ -619,7 +628,7 @@ export async function controlChat(q, layout) {
       state: chatControlState(c),
       queued: c?.queue.length || 0,
       queue_paused: queuePaused(c),
-      notice: c?.branchError || accessNotice(c) || null,
+      notice: c?.branchError || accessNotice(c) || retries[c?.retry]?.notice || null,
       context: c?.context ? { used: c.context.used, window: c.context.window } : null,
     }
   }
@@ -1808,7 +1817,7 @@ export function Chat({ tab, pane, ui }) {
                   ? c.approval.questions
                     ? 'Waiting for answer'
                     : 'Waiting for approval'
-                  : 'Working…'
+                  : retries[c.retry]?.label || 'Working…'
                 : c.status === 'blocked'
                   ? 'Error'
                   : c.sessionId
@@ -1907,7 +1916,12 @@ export function Chat({ tab, pane, ui }) {
         )}
       </Transcript>
       {c.approval && <Approval key={c.approval.key} id={id} request={c.approval} />}
-      {!c.approval && c.activity && c.status !== 'idle' && (
+      {c.retry && (
+        <div className="chat-limit" role="status">
+          {retries[c.retry].notice}
+        </div>
+      )}
+      {!c.retry && !c.approval && c.activity && c.status !== 'idle' && (
         <div className="chat-activity" title={c.activity}>
           {c.activity}
         </div>
