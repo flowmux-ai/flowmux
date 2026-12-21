@@ -139,6 +139,10 @@ for (const [agent, session, shell] of providers) {
     session,
   )
   insert.run(id, JSON.stringify({ type: 'begin', prompt: 'Hello ' + agent }))
+  if (agent === 'OpenCode') {
+    insert.run(id, JSON.stringify({ type: 'text', id: 'answer', kind: 'answer', text: 'Hello' }))
+    insert.run(id, JSON.stringify({ type: 'finished', status: 'Completed', elapsed: 90 }))
+  }
   fs.writeFileSync(
     path.join(source, agent.toLowerCase() + '.json'),
     JSON.stringify({ [terminal]: shell }),
@@ -247,6 +251,7 @@ assert.deepEqual(read(path.join(sshAgain, 'layout.json')).ssh[remote], layout.ss
 assert.deepEqual(Object.values(read(path.join(sshAgain, 'ssh-ports.json'))), [config.forwards])
 assert.equal(read(path.join(sshAgain, 'chat-history.json')).ses_test01[0].body, 'Hello OpenCode')
 const roundTripChats = read(path.join(sshAgain, 'chat-history.json'))
+assert.equal(roundTripChats.ses_test01[1].stats.elapsed, 90)
 assert.equal(roundTripChats[sharedChat][0].body, 'Hello Antigravity')
 assert.equal(roundTripChats['gemini/' + sharedChat][0].body, 'Hello Gemini')
 launch('ssh')

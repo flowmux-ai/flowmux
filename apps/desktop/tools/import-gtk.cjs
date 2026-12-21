@@ -130,9 +130,12 @@ function transcript(db, chat) {
   }
   let turn
   const pending = new Map()
-  function finish(status, elapsed = 0) {
+  function finish(status, elapsed) {
+    if (turn && status === 'Completed' && Number.isSafeInteger(elapsed) && elapsed >= 0)
+      rows.at(-1).stats = { elapsed }
     if (turn && ['Failed', 'Disconnected', 'Interrupted', 'Stopped'].includes(status)) {
       rows.at(-1).outcome = status
+      elapsed ??= 0
       if (Number.isSafeInteger(elapsed) && elapsed >= 0) rows.at(-1).outcomeSeconds = elapsed
     }
     // No live provider is attached to an offline snapshot. Unresolved

@@ -85,13 +85,11 @@ function writeChats(stage, sessions, messages, open, warnings) {
           : last.own
             ? 'Interrupted'
             : 'Completed'
+        const elapsed = status === 'Completed' ? last.stats?.elapsed : last.outcomeSeconds
         add({
           type: 'finished',
           status,
-          elapsed:
-            Number.isSafeInteger(last.outcomeSeconds) && last.outcomeSeconds > 0
-              ? last.outcomeSeconds
-              : 0,
+          elapsed: Number.isSafeInteger(elapsed) && elapsed >= 0 ? elapsed : 0,
         })
       }
       for (const [index, row] of rows.entries()) {
