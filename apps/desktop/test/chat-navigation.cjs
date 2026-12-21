@@ -214,6 +214,19 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   )
   await wait(rail + ".querySelector('.current').dataset.index==='1'")
   await wait(history + '.scrollTop>30')
+  const switchAway = async () => {
+    await js("document.querySelector('.tab:not(.is-active) [role=tab]').click()")
+    await count('.conversation', 0)
+  }
+  const returnToChat = async () => {
+    await js(`window.flowmux.send({op:'activate', id:${JSON.stringify(id)}})`)
+    await count('.conversation', 1)
+  }
+  await switchAway()
+  await returnToChat()
+  assert.equal(await js("document.querySelectorAll('.chat-turn').length"), 80)
+  await wait(rail + ".querySelector('.current').dataset.index==='1'")
+  await wait("Math.abs(document.querySelector('[data-turn=\"1\"]').offsetTop-" + history + ".scrollTop)<2")
   console.log('Rail sampling, keyboard, prompt preview and wheel navigation passed')
   await click('Jump to latest')
   await count('.chat-turn', 24)
@@ -269,7 +282,9 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await js(history + '.scrollTop-=120')
   await count('.chat-latest', 1)
   const old = (await state())[0]
+  await switchAway()
   post({ chat: id, automatic: '현재 작업 위치를 어떻게 확인해?', status: 'working', delta: longReply })
+  await returnToChat()
   await count('.chat-turn > .reply', 1)
   await count('.chat-turn:last-child [data-final], .warning[data-final], .question[data-final]', 0)
   const timer = "document.querySelector('.chat-turn:last-child > .reply + .chat-turn-time')"

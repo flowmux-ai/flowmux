@@ -1178,9 +1178,7 @@ export function Chat({ tab, pane, ui }) {
   useEffect(() => {
     loadTranscript(id, c)
   }, [id, c, c.sessionId, c.loading])
-  const input = useRef(),
-    scroll = useRef(),
-    follow = useRef(true)
+  const input = useRef()
   useLayoutEffect(() => {
     if (!c.restoreCaret || !input.current) return
     c.restoreCaret = false
@@ -2105,8 +2103,6 @@ export function Chat({ tab, pane, ui }) {
         navigation={navigation}
         turns={turns}
         messages={c.messages}
-        scroll={scroll}
-        follow={follow}
         partial={partial}
         match={hit?.i}
         query={query}

@@ -224,10 +224,10 @@ function Rail({ turns, current, visible, focused, jump }) {
   )
 }
 
+// A new branch or restored conversation gets a new message array and its own position.
+const reading = new WeakMap()
 export function Transcript({
   navigation,
-  scroll,
-  follow,
   turns,
   messages,
   match,
@@ -240,18 +240,21 @@ export function Transcript({
   onKeyDown,
   children,
 }) {
-  const stage = useRef(),
+  const [resume] = useState(() => reading.get(messages))
+  const scroll = useRef(),
+    follow = useRef(!resume),
+    stage = useRef(),
     history = useRef(),
     target = useRef(),
     pending = useRef(),
     lastScroll = useRef(0),
     timer = useRef()
-  const [first, showFrom] = useState(null)
-  const [active, select] = useState(-1)
+  const [first, showFrom] = useState(resume?.first ?? null)
+  const [active, select] = useState(resume?.at ?? -1)
   const [focused, focus] = useState(-1)
   const [visible, setVisible] = useState([-1, -1])
-  const [unread, mark] = useState(false)
-  const [latest, showLatest] = useState(false)
+  const [unread, mark] = useState(!!resume && resume.last !== messages.at(-1))
+  const [latest, showLatest] = useState(!!resume)
   const end = turns.length - 1
   const page = Math.max(0, turns.length - PAGE)
   const firstIndex =
@@ -290,7 +293,17 @@ export function Transcript({
         to = index
       }
     }
-    if (!follow.current && !target.current) select(at)
+    if (follow.current) reading.delete(messages)
+    else {
+      if (!target.current) select(at)
+      const row = history.current.querySelector('[data-turn="' + at + '"]')
+      if (row) reading.set(messages, {
+        first: turns[start].question,
+        at,
+        offset: top - row.offsetTop,
+        last: reading.get(messages)?.last ?? messages.at(-1),
+      })
+    }
     setVisible((old) => (old[0] === from && old[1] === to ? old : [from, to]))
   }
   function position(top) {
@@ -356,6 +369,10 @@ export function Transcript({
       refresh.current()
     }
     resize()
+    if (resume) {
+      const row = history.current.querySelector('[data-turn="' + resume.at + '"]')
+      if (row) position(row.offsetTop + resume.offset)
+    }
     const observer = new ResizeObserver(resize)
     for (const el of [root, history.current, scroll.current]) observer.observe(el)
     return () => {
