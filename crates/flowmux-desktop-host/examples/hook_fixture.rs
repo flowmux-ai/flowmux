@@ -40,7 +40,7 @@ fn main() -> Result<()> {
     if args == ["--screen-only"] {
         for (step, frame) in [
             ("idle", "› Ask Codex to do anything"),
-            ("working", "• Working (2s • esc to interrupt)"),
+            ("working", "• Checking files (2s • esc to interrupt)"),
             ("blocked", "Do you want to approve this command?"),
             ("resumed", "• Working (3s • esc to interrupt)"),
             (
@@ -156,11 +156,20 @@ fn main() -> Result<()> {
     if parent {
         if agent == "codex" {
             emit("turn-start", json!({"turn_id":"root"}))?;
+            if root.join("check-progress").exists() {
+                println!("• Reviewing changes (3s • esc to interrupt)");
+                wait("run-tool")?;
+                emit("running", json!({"turn_id":"root","tool_name":"shell"}))?;
+                wait("start-child")?;
+            }
             emit(
                 "subagent-start",
                 json!({"agent_id":"worker","turn_id":"child"}),
             )?;
-            emit("stop", json!({"turn_id":"root"}))?;
+            emit(
+                "stop",
+                json!({"turn_id":"root","last_assistant_message":"Checked files"}),
+            )?;
             fs::write("waiting", "")?;
             wait("settle")?;
             emit(
@@ -185,7 +194,7 @@ fn main() -> Result<()> {
             fs::write("waiting", "")?;
             wait("settle")?;
             emit("post-tool-batch", json!({}))?;
-            emit("stop", json!({}))?;
+            emit("stop", json!({"last_assistant_message":"Checked files"}))?;
         }
         fs::write("parent-ready", "")?;
         wait("end-parent")?;

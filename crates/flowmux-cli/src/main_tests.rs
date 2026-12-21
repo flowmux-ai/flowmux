@@ -2851,7 +2851,9 @@ async fn codex_root_tool_progress_keeps_root_turn_identity() {
         &AgentHookEvent::Running(HookArgs {
             pane: Some(pane),
             surface: Some(surface),
-            args: vec![r#"{"session_id":"session-1","turn_id":"root-turn-2"}"#.into()],
+            args: vec![
+                r#"{"session_id":"session-1","turn_id":"root-turn-2","tool_name":"shell"}"#.into(),
+            ],
         }),
         Some(socket),
     )
@@ -2873,7 +2875,7 @@ async fn codex_root_tool_progress_keeps_root_turn_identity() {
             && agent == "codex"
             && session_id == "session-1"
             && turn_id == "root-turn-2"
-            && status_text == "Working"
+            && status_text == "Using shell"
     ));
 }
 

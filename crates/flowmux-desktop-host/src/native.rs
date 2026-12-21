@@ -16,6 +16,7 @@ pub struct Hook {
     agent: String,
     session: String,
     event: String,
+    detail: Option<String>,
     seq: String,
     turn: String,
     child: String,
@@ -59,6 +60,8 @@ struct Turn {
     id: String,
     start: u64,
     progress: u64,
+    progress_text: Option<String>,
+    result_text: Option<String>,
     stop: Option<(u64, Instant)>,
     ready: bool,
     done: bool,
@@ -160,6 +163,7 @@ impl Turn {
                 id: h.turn.clone(),
                 start: seq,
                 progress: seq,
+                progress_text: h.detail.clone(),
                 ..Default::default()
             };
             return true;
@@ -215,6 +219,7 @@ impl Turn {
                 }
                 *self = Self {
                     done: true,
+                    result_text: h.detail.clone(),
                     interrupted: h.event == "codex_turn_interrupted",
                     id: self.id.clone(),
                     start: seq,
@@ -228,6 +233,7 @@ impl Turn {
                     return false;
                 }
                 self.stop = Some((seq, Instant::now() + Duration::from_millis(600)));
+                self.result_text = h.detail.clone();
                 return true;
             }
             "permission_wait_started" => {
@@ -308,6 +314,8 @@ impl Turn {
         if root && seq > self.progress {
             self.progress = seq;
             self.stop = None;
+            self.result_text = None;
+            self.progress_text = h.detail.clone();
         }
         true
     }
@@ -362,7 +370,19 @@ impl Binding {
             "session_id":self.live().then_some(&self.session)})
     }
     pub fn event(&self, id: SurfaceId) -> Value {
-        json!({"presence":id,"name":self.provider.name,"status":self.status(),"process":true,
+        let status = self.status();
+        let detail = match status {
+            "blocked" => self
+                .turn
+                .pending_waits()
+                .iter()
+                .find_map(AgentWaitSummary::status_text),
+            "done" => self.turn.result_text.as_deref(),
+            "working" if self.turn.working() => Some("Running subagents"),
+            "working" => self.turn.progress_text.as_deref(),
+            _ => None,
+        };
+        json!({"presence":id,"name":self.provider.name,"status":status,"process":true,"detail":detail,
             "sessionId":self.live().then_some(&self.session),"parentId":self.parent,"forkable":self.live()&&matches!(self.status(),"idle"|"done")&&fork_args(&self.provider.name,&self.session).is_ok()})
     }
 }
@@ -442,6 +462,11 @@ impl Host {
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
         let h = Hook {
             agent: agent.to_string(),
+            detail: display_text(
+                l["status_text"]
+                    .as_str()
+                    .or_else(|| q["custom_status"].as_str()),
+            ),
             session: text(&q["session_id"]),
             event: event.to_string(),
             seq: q["seq"]
@@ -584,7 +609,7 @@ impl Host {
             agent["status_source"] = json!("hook");
             return;
         }
-        let (status, source) = if let Some(status) = self.screens.get(&id) {
+        let (status, source) = if let Some((status, _)) = self.screens.get(&id) {
             (*status, "screen")
         } else if let Some(status) = self
             .titles
@@ -612,19 +637,37 @@ impl Host {
             .map(|b| b.event(id))
             .unwrap_or_else(|| json!({"presence":id,"name":proc.name,"process":true}));
         self.apply_activity(id, &mut event);
+        if let Some((_, progress)) = self.screens.get(&id) {
+            event["progress"] = json!(progress);
+        }
         event["pid"] = json!(proc.pid);
         self.out.json(&event)
     }
 
     pub fn agent_screen(&mut self, id: SurfaceId, pid: u32, text: &str) -> Result<()> {
-        if text.len() > 64 * 1024
-            || !self.needs_screen(id)
-            || self.detected.get(&id).is_none_or(|proc| proc.pid != pid)
-        {
+        if text.len() > 64 * 1024 || self.detected.get(&id).is_none_or(|proc| proc.pid != pid) {
             return Ok(());
         }
-        let status = screen_activity(text);
-        if self.screens.get(&id).copied() == status {
+        let fallback = self.needs_screen(id);
+        if !fallback && self.bindings[&id].status() != "working" {
+            return Ok(());
+        }
+        // A hook-owned turn can borrow a progress label, never a grid transition.
+        let status = screen_activity(text)
+            .filter(|status| fallback || *status == flowmux_core::AgentStatus::Working)
+            .map(|status| {
+                let detail = match status {
+                    flowmux_core::AgentStatus::Working => {
+                        flowmux_core::detect_agent_progress_text(Some(text))
+                    }
+                    flowmux_core::AgentStatus::Blocked => {
+                        flowmux_core::detect_agent_usage_limit_text(Some(text))
+                    }
+                    _ => None,
+                };
+                (status, display_text(detail))
+            });
+        if self.screens.get(&id) == status.as_ref() {
             return Ok(());
         }
         if let Some(status) = status {
@@ -691,6 +734,18 @@ impl Host {
         self.forks.insert(ctx.id, fork);
         Ok(())
     }
+}
+
+pub(super) fn display_text(value: Option<&str>) -> Option<String> {
+    let text = value?.trim();
+    let text = text.strip_prefix("Completed: ").unwrap_or(text);
+    if matches!(
+        text,
+        "" | "Working" | "Starting turn" | "Completed" | "Ready"
+    ) {
+        return None;
+    }
+    Some(text.chars().filter(|c| !c.is_control()).take(160).collect())
 }
 
 // Native event order matters even when the tab is hidden. Never treat an

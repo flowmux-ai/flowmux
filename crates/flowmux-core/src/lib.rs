@@ -3700,6 +3700,19 @@ fn starts_with_elapsed_duration(text: &str) -> bool {
         && bytes[..bytes.len() - 1].iter().all(u8::is_ascii_digit)
 }
 
+pub fn tool_activity_text(tool_name: Option<&str>) -> String {
+    let Some(tool_name) = tool_name.map(str::trim).filter(|name| {
+        !name.is_empty()
+            && name.chars().count() <= 48
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+    }) else {
+        return "Working".into();
+    };
+    format!("Using {tool_name}")
+}
+
 pub fn detect_agent_progress_text(screen_text: Option<&str>) -> Option<&str> {
     agent_status_screen_lines(screen_text?).find_map(|line| {
         is_agent_working_status_line(line).then(|| {

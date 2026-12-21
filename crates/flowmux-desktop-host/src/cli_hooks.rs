@@ -31,6 +31,11 @@ struct Input {
     notification_type: Option<String>,
     error: Option<String>,
     message: Option<String>,
+    #[serde(
+        alias = "last-assistant-message",
+        alias = "prompt_response",
+        alias = "finalModelOutput"
+    )]
     last_assistant_message: Option<String>,
     permission_mode: Option<String>,
     cwd: Option<PathBuf>,
@@ -290,8 +295,16 @@ fn transition(agent: &str, action: &str, h: &Input) -> Result<Option<Value>> {
     } else {
         None
     };
+    let status_text = match event {
+        "progress_observed" | "codex_root_progress_observed" => {
+            Some(flowmux_core::tool_activity_text(h.tool_name.as_deref()))
+        }
+        "codex_turn_stopped" | "turn_stop_requested" => text(h.last_assistant_message.as_deref()),
+        _ => None,
+    };
     Ok(Some(
         json!({"event":event,"turn_id":h.turn_id,"agent_id":h.agent_id,"scope":scope,"item_id":h.tool_use_id,
+        "status_text":status_text,
         "resume":h.notification_type.as_deref()==Some("quota_auto_resume_fired")}),
     ))
 }

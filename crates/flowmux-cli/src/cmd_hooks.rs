@@ -1516,6 +1516,7 @@ pub(crate) async fn run_generic_agent_hook_event(
             ));
         }
         AgentHookEvent::Running(_) => {
+            let status_text = tool_activity_text(input.tool_name.as_deref());
             if reported_agent.eq_ignore_ascii_case("codex") {
                 if let (Some(surface), Some(session_id)) = (surface, input.session_id.as_deref()) {
                     let lifecycle = match (input.agent_id.as_deref(), input.turn_id.as_deref()) {
@@ -1527,11 +1528,9 @@ pub(crate) async fn run_generic_agent_hook_event(
                         }
                         (None, Some(turn_id)) => AgentLifecycleEvent::CodexRootProgressObserved {
                             turn_id: turn_id.to_string(),
-                            status_text: "Working".into(),
+                            status_text,
                         },
-                        _ => AgentLifecycleEvent::ProgressObserved {
-                            status_text: "Working".into(),
-                        },
+                        _ => AgentLifecycleEvent::ProgressObserved { status_text },
                     };
                     reqs.push(build_runtime_lifecycle_update(
                         &agent, pid, pane, surface, session_id, lifecycle,
@@ -1544,7 +1543,7 @@ pub(crate) async fn run_generic_agent_hook_event(
                         pane,
                         surface,
                         None,
-                        Some("Working"),
+                        Some(&status_text),
                         input.session_id.as_deref(),
                     ));
                 }
@@ -1555,12 +1554,10 @@ pub(crate) async fn run_generic_agent_hook_event(
                 let lifecycle = if is_turn_start {
                     AgentLifecycleEvent::TurnStarted {
                         turn_id: None,
-                        status_text: "Working".into(),
+                        status_text,
                     }
                 } else {
-                    AgentLifecycleEvent::ProgressObserved {
-                        status_text: "Working".into(),
-                    }
+                    AgentLifecycleEvent::ProgressObserved { status_text }
                 };
                 reqs.push(build_runtime_lifecycle_update(
                     &agent, pid, pane, surface, session_id, lifecycle,
@@ -1573,7 +1570,7 @@ pub(crate) async fn run_generic_agent_hook_event(
                     pane,
                     surface,
                     None,
-                    Some("Working"),
+                    Some(&status_text),
                     input.session_id.as_deref(),
                 ));
             }

@@ -7,6 +7,7 @@
 //! for the command handlers. Correlated lifecycle reports carry their notification
 //! effects; standalone notifications retain their own IPC requests.
 
+pub use flowmux_core::tool_activity_text;
 use flowmux_core::{AgentActivity, NotificationLevel, PaneId, SurfaceId};
 use flowmux_ipc::{
     client::Client,
@@ -425,19 +426,6 @@ pub fn completed_activity_text(message: Option<&str>) -> String {
     normalized_activity_text(message)
         .map(|message| format!("Completed: {message}"))
         .unwrap_or_else(|| "Completed".into())
-}
-
-pub fn tool_activity_text(tool_name: Option<&str>) -> String {
-    let Some(tool_name) = tool_name.map(str::trim).filter(|name| {
-        !name.is_empty()
-            && name.chars().count() <= 48
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
-    }) else {
-        return "Working".into();
-    };
-    format!("Using {tool_name}")
 }
 
 pub fn claude_tool_needs_input(tool_name: Option<&str>) -> bool {

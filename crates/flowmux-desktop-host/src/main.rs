@@ -846,8 +846,8 @@ struct Host {
     out: Output,
     events: Events,
     detected: HashMap<SurfaceId, activity::Provider>,
-    // Store only the classification, never the text of an agent's prompt.
-    screens: HashMap<SurfaceId, flowmux_core::AgentStatus>,
+    // Retain only the classification and recognized status line, never the prompt.
+    screens: HashMap<SurfaceId, (flowmux_core::AgentStatus, Option<String>)>,
     // Last OSC title per terminal. ConPTY repeats it when it repaints.
     titles: HashMap<SurfaceId, String>,
     bindings: HashMap<SurfaceId, native::Binding>,
