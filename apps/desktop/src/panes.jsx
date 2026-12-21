@@ -193,7 +193,11 @@ function Review({ id, back, ui }) {
     select(lines)
     list(false)
     requestAnimationFrame(() => {
-      if (lines) diff.current?.querySelector('.selected')?.scrollIntoView({ block: 'center' })
+      const card = Array.from(diff.current?.querySelectorAll('[data-note]') || []).find(
+        (el) => el.dataset.note === n.id,
+      )
+      if (card) card.scrollIntoView({ block: 'center' })
+      else if (lines) diff.current?.querySelector('.selected')?.scrollIntoView({ block: 'center' })
       else diff.current?.scrollTo(0, 0)
     })
     return { file: next, selection: lines }
@@ -207,6 +211,48 @@ function Review({ id, back, ui }) {
       )
     } catch (e) {
       setStatus(e.message)
+    }
+  }
+  function noteActions(n, changed) {
+    if (draft) return null
+    return (
+      <>
+        {changed && (
+          <button
+            title="Attach to selected lines"
+            disabled={saved.saving || !range || current?.name !== n.path}
+            onClick={() => reattach(n)}
+          >
+            Reattach
+          </button>
+        )}
+        <button
+          disabled={saved.saving}
+          onClick={() => setDraft({ id: n.id, text: n.text, original: n.text, commit, result, ...jump(n) })}
+        >
+          Edit
+        </button>
+        <button disabled={saved.saving} onClick={() => save(all.filter((x) => x !== n), 'Comment deleted')}>
+          Delete
+        </button>
+      </>
+    )
+  }
+  const cards = new Map()
+  if (current && notes.length) {
+    const hash = fingerprint(current.text)
+    for (const n of notes) {
+      if (n.path !== current.name || draft?.id === n.id) continue
+      const changed = n.fingerprint !== hash
+      const line = changed || !n.range ? -1 : n.range[1]
+      if (!cards.has(line)) cards.set(line, [])
+      cards.get(line).push(
+        <section className="review-card" key={n.id} data-note={n.id}>
+          <small>{changed ? 'Code changed · review this comment' : n.location}</small>
+          <p>{n.text}</p>
+          <footer className="row">{noteActions(n, changed)}</footer>
+        </section>,
+      )
     }
   }
   function send() {
@@ -296,33 +342,7 @@ function Review({ id, back, ui }) {
                 {n.path} · {n.location}
                 <small>{n.text.split('\n')[0]}</small>
               </button>
-              {result?.files && stale(n, result.files) && (
-                <button
-                  title="Attach to selected lines"
-                  disabled={!range || current?.name !== n.path}
-                  onClick={() => reattach(n)}
-                >
-                  Reattach
-                </button>
-              )}
-              <button
-                onClick={() => {
-                  if (!ready || saved.saving) return
-                  setDraft({ id: n.id, text: n.text, original: n.text, commit, result, ...jump(n) })
-                }}
-              >
-                Edit
-              </button>
-              <button
-                onClick={() =>
-                  save(
-                    all.filter((x) => x !== n),
-                    'Comment deleted',
-                  )
-                }
-              >
-                Delete
-              </button>
+              {noteActions(n, stale(n, result.files))}
             </div>
           ))}
           <button disabled={saved.saving} onClick={() => loadComments(saved)}>Reload saved comments</button>
@@ -377,24 +397,27 @@ function Review({ id, back, ui }) {
               }
             }}
           >
+            {cards.get(-1)}
             {current?.rows.map((row, i) => (
-              <div
-                key={i}
-                className={
-                  (row.text[0] === '+' && row.new
-                    ? 'add'
-                    : row.text[0] === '-' && row.old
-                      ? 'del'
-                      : '') + (range && i >= range[0] && i <= range[1] ? ' selected' : '')
-                }
-                onClick={(e) =>
-                  !draft && select(e.shiftKey && selection ? [selection[0], i] : [i, i])
-                }
-              >
-                <span className="ln">{row.old ?? ''}</span>
-                <span className="ln">{row.new ?? ''}</span>
-                {row.text || ' '}
-              </div>
+              <React.Fragment key={i}>
+                <div
+                  className={
+                    (row.text[0] === '+' && row.new
+                      ? 'add'
+                      : row.text[0] === '-' && row.old
+                        ? 'del'
+                        : '') + (range && i >= range[0] && i <= range[1] ? ' selected' : '')
+                  }
+                  onClick={(e) =>
+                    !draft && select(e.shiftKey && selection ? [selection[0], i] : [i, i])
+                  }
+                >
+                  <span className="ln">{row.old ?? ''}</span>
+                  <span className="ln">{row.new ?? ''}</span>
+                  {row.text || ' '}
+                </div>
+                {cards.get(i)}
+              </React.Fragment>
             ))}
           </pre>
         </div>

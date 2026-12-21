@@ -644,6 +644,14 @@ module.exports = async ({
   await wait(
     "document.querySelector('.review-head button[aria-expanded]')?.innerText==='Comments · 2'",
   )
+  await count('.review .diff .review-card', 2)
+  assert.equal(await js("document.querySelector('.diff > .review-card:first-child p').innerText"), 'whole file note')
+  assert.equal(await js("document.querySelector('.diff .add + .review-card p').innerText"), 'review draft')
+  await capture('review-inline-comments')
+  await js("document.querySelector('.diff .add + .review-card button').click()")
+  await wait("document.querySelector('.review-notes textarea')?.value==='review draft'")
+  await button('Cancel')
+  await count('.review .diff .review-card', 2)
   // A host layout refresh must leave the repository's comments intact.
   await command({ op: 'rename', id: await id(), title: 'Review target' })
   await wait("document.querySelector('.tab.is-active')?.innerText.includes('Review target')")
@@ -705,6 +713,7 @@ module.exports = async ({
   await wait(
     "document.querySelector('.review-head button[aria-expanded]')?.innerText==='Comments · 1'",
   )
+  await count('.review .diff .review-card', 1)
   if (process.platform !== 'win32') {
     // A terminal agent receives feedback only at an empty prompt while idle.
     const reviewed = await id()

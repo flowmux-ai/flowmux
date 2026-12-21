@@ -5,6 +5,15 @@ dialog.alert:has(.keep) {
 dialog.alert .keep {
   white-space: nowrap;
 }
+.review-head,
+.review-notes,
+.review-card footer {
+  flex-wrap: wrap;
+}
+.review select {
+  max-width: 100%;
+  min-width: 0;
+}
 .review-notes {
   padding: 10px;
   border-top: 1px solid var(--line);
@@ -16,6 +25,29 @@ dialog.alert .keep {
 }
 .light .review {
   background: var(--side-bg);
+}
+.review .diff {
+  background: var(--bg);
+  color: var(--ink);
+}
+.review-card {
+  position: sticky;
+  left: 0;
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--focus);
+  border-radius: var(--radius);
+  background: var(--side-bg);
+  font-family: 'Inter Variable', 'Noto Sans KR Variable', sans-serif;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.review-card small {
+  color: var(--dim);
+}
+.review-card p {
+  margin: 4px 0;
 }
 .review .diff > div {
   cursor: text;
@@ -734,10 +766,12 @@ dialog.bookmarks > button {
   background: light-dark(#ddedfc, #203750);
   color: light-dark(#18528a, #a9d4ff);
 }
+.light .review .diff .add,
 .light .chat-diff .add {
   background: #daf5e3;
   color: #14602e;
 }
+.light .review .diff .del,
 .light .chat-diff .del {
   background: #ffe5e5;
   color: #992b32;
