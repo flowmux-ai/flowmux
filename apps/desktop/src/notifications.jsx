@@ -98,19 +98,23 @@ export function Inbox({ items, update, open, spaces }) {
       </div>
       <div className="notice-list">
         {visible.map((x) => (
-          <button key={x.uid} onClick={() => open(x)}>
-            <Icon name="term" />
-            <div className="grow">
-              <div className="row">
-                <b>{x.kind}</b>
-                {!x.read && <i aria-label="Unread">●</i>}
-                <time>{new Date(x.time).toLocaleTimeString()}</time>
+          <div key={x.uid} className="row">
+            <button className="notice-open grow" onClick={() => open(x)}>
+              <Icon name="term" />
+              <div className="grow">
+                <div className="row">
+                  <b>{x.kind}</b>
+                  {!x.read && <i aria-label="Unread">●</i>}
+                  <time>{new Date(x.time).toLocaleTimeString()}</time>
+                </div>
+                <strong>{x.title}</strong>
+                <small>{x.source}</small>
+                <span>{x.message}</span>
               </div>
-              <strong>{x.title}</strong>
-              <small>{x.source}</small>
-              <span>{x.message}</span>
-            </div>
-          </button>
+            </button>
+            <Tool name="x" label={'Delete notification · ' + x.title}
+              run={() => update(old => old.filter(item => item.uid !== x.uid))} />
+          </div>
         ))}
         {!visible.length && (
           <p>{items.length ? 'No notifications match these filters.' : 'No notifications yet.'}</p>

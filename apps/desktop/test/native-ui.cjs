@@ -200,7 +200,7 @@ module.exports = async ({ state: layout, post, js, wait, count, context, capture
     }
     await delay(650)
     await click('Notifications')
-    await count('.notice-list button', 2)
+    await count('.notice-list .notice-open', 2)
     assert.deepEqual(
       await js("Array.from(document.querySelectorAll('.notice-list b'), b => b.innerText)"),
       ['Completed', 'Input request'],

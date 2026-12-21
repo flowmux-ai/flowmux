@@ -115,6 +115,9 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     await js("Array.from(document.querySelectorAll('.notice-list b'), b => b.innerText)"),
     ['Completed', 'Input request'],
   )
+  await js("document.querySelector('.notice-list .tool').click()")
+  await count('.notice-list .notice-open', 1)
+  assert.equal(await js("document.querySelector('.notice-list b').innerText"), 'Input request')
   await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
   assert.match(await js(work + '.innerText'), /1 read · 1 command · 1 file change · 1 failed/)
   assert.match(await js(work + '.innerText'), /Failed · Command · npm test/)

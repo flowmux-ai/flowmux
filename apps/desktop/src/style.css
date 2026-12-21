@@ -1300,7 +1300,7 @@ dialog.notifications::backdrop {
   max-height: min(380px, 50vh);
   min-height: 65px;
 }
-.notice-list button {
+.notice-list .notice-open {
   width: 100%;
   gap: 12px;
   align-items: flex-start;
