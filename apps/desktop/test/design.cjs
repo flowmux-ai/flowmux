@@ -227,33 +227,23 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   const chatTab = await active()
   const item = (label) =>
     js(
-      "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]')).find(b=>b.textContent.trim()===" +
+      "Array.from(document.querySelectorAll('dialog.menu [role^=menuitem]')).find(b=>b.textContent.trim()===" +
         JSON.stringify(label) +
         ').click()',
     )
   await click('Chat settings')
   await count('dialog.menu', 1)
   assert.deepEqual(
-    await js(
-      "Array.from(document.querySelectorAll('dialog.menu [role=menuitem]'), el=>el.textContent.trim())",
-    ),
-    [
-      'Model',
-      'Access',
-      'Plan',
-      'New conversation',
-      'Fork conversation',
-      'Hand off to another agent',
-      'Copy session ID',
-      'Continue in a terminal',
-      'End session',
-    ],
+    await js("Array.from(document.querySelectorAll('dialog.menu .menu-group'), el=>el.innerText)"),
+    ['Model', 'Access'],
   )
-  await item('Access')
+  assert.deepEqual(
+    await js("Array.from(document.querySelectorAll('dialog.menu [aria-checked=true]'), el=>el.textContent)"),
+    ['GPT Mini', 'Full Access'],
+  )
   await item('Workspace')
   await wait(summary + ".includes('GPT Mini · Workspace')")
   await click('Chat settings')
-  await item('Access')
   await item('Full Access')
   await wait(summary + ".includes('GPT Mini · Full Access')")
   // A changed access is confirmed again when a message is sent; Cancel keeps the draft.

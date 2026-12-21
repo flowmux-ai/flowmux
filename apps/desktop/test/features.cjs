@@ -1096,7 +1096,7 @@ module.exports = async ({
   await click('Chat settings')
   await wait("document.querySelector('dialog')?.innerText.includes('Continue in a terminal')")
   await capture('chat-settings')
-  await button('Reasoning intensity')
+  await wait("document.querySelector('[aria-label=\"Reasoning intensity · high\"]')?.ariaChecked === 'true'")
   await button('low')
   await wait("document.querySelector('.chat-settings').innerText.includes('GPT Test · low')")
   await click('Chat settings')

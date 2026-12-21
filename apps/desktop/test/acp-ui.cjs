@@ -99,7 +99,6 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     if (provider === 'agy' && !process.env.FLOWMUX_TEST_ORCHESTRATOR) {
       const access = async (label) => {
         await click('Chat settings')
-        await button('Access')
         await button(label)
       }
       await access('Full Access')

@@ -1078,6 +1078,23 @@ dialog.menu:is([data-surface-menu='tab'], [data-surface-menu='workspace']) {
     display: none;
   }
 }
+.menu-group {
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-weight: 600;
+  padding: 6px 10px 3px;
+}
+.menu-group:first-child {
+  border: none;
+}
+dialog.menu [role='menuitemradio'] {
+  padding-block: 4px;
+}
+.menu [aria-checked='true']::after {
+  content: '✓';
+  margin-left: auto;
+  color: var(--accent, #ec8657);
+}
 .menu button[data-separator] {
   margin-top: 1px;
   position: relative;

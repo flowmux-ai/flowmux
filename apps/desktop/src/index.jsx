@@ -923,7 +923,7 @@ function App({
     e.preventDefault()
     const r = e.currentTarget.getBoundingClientRect(),
       atPointer = e.type === 'contextmenu'
-    const surface = ['workspace', 'tab', 'screen', 'transcript'].find((name) =>
+    const surface = ['workspace', 'tab', 'screen', 'transcript', 'chat-settings'].find((name) =>
       e.currentTarget.classList.contains(name),
     )
     setPopup({
@@ -937,6 +937,7 @@ function App({
       y: atPointer ? e.clientY : r.bottom + 3,
       items,
     })
+    return (next) => setPopup((open) => open?.items === items ? { ...open, items: next } : open)
   }
   const closeWorkspace = (x) =>
     confirmClose(workspaceTabs([x]), () => send({ op: 'closeWorkspace', workspace: x.id }), {

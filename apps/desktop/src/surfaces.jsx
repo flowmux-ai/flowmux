@@ -1549,7 +1549,7 @@ export function Chat({ tab, pane, ui }) {
     if (c.catalog !== undefined) return
     c.catalog = null
     const request = { op: 'chatCatalog', provider: kind.agent, cwd: kind.cwd }
-    service({ ...request, cached: true })
+    c.catalogRequest = service({ ...request, cached: true })
       .then((cached) => cached || service(request))
       .then((catalog) => {
         c.catalog = catalog
@@ -1566,13 +1566,8 @@ export function Chat({ tab, pane, ui }) {
     redraw()
     focus()
   }
-  const list = (choices, current, choose) =>
-    choices.map((x) => [
-      (x.id === current ? '✓ ' : '') + x.label,
-      pick(choose(x)),
-      '',
-      x.description,
-    ])
+  const list = (group, choices, current, choose) =>
+    choices.map((x) => [x.label, pick(choose(x)), '', x.description, group, x.id === current])
   const continueInTerminal = async () => {
     if (!c.sessionId) return fail('This chat has no agent session yet.')
     if (busy) return fail('Wait for the turn to end before continuing in a terminal.')
@@ -1592,32 +1587,28 @@ export function Chat({ tab, pane, ui }) {
   // GTK's chat settings popover: the agent's own choices, Plan, then actions.
   const settings = (e) => {
     loadCatalog()
-    const { models, model, efforts, effort, speeds, speed, accesses, access } = options
+    const update = ui.menu(e, settingsItems())
+    if (c.catalog === null) c.catalogRequest.then(() => update(settingsItems()))
+  }
+  function settingsItems() {
+    const { models, model, efforts, effort, speeds, speed, accesses, access } = chatOptions(c)
     const roles = roleSettings(c.catalog, model?.id, c.orchestrator)
-    ui.menu(e, [
+    return [
       ...(c.catalog === null ? [['Loading agent settings…', null]] : []),
-      ...(models.length
-        ? [
-            [
-              'Model',
-              list(models, model?.id, (m) => {
-                const next = chatOptions({ ...c, model: m.default ? '' : m.id })
-                return {
-                  model: m.default && !m.managesEffort ? '' : m.id,
-                  orchestrator: roleSettings(c.catalog, m.id, c.orchestrator),
-                  // A level or speed the new model lacks falls back to its own.
-                  effort: next.efforts.some((x) => x.id === c.effort) ? c.effort : '',
-                  speed: next.speeds.some((x) => x.id === c.speed) ? c.speed : '',
-                }
-              }),
-            ],
-          ]
-        : []),
+      ...list('Model', models, model?.id, (m) => {
+        const next = chatOptions({ ...c, model: m.default ? '' : m.id })
+        return {
+          model: m.default && !m.managesEffort ? '' : m.id,
+          orchestrator: roleSettings(c.catalog, m.id, c.orchestrator),
+          effort: next.efforts.some((x) => x.id === c.effort) ? c.effort : '',
+          speed: next.speeds.some((x) => x.id === c.speed) ? c.speed : '',
+        }
+      }),
       ...(roles
-        ? ['planner', 'executor'].map((role) => [
-            role === 'planner' ? 'Planner' : 'Executor',
+        ? ['planner', 'executor'].flatMap((role) =>
             c.catalog.orchestrator[role].flatMap((m) =>
               list(
+                role === 'planner' ? 'Planner' : 'Executor',
                 m.levels.map((v) => ({ id: v.id, label: v.id })),
                 roles[role],
                 (v) => ({
@@ -1626,24 +1617,14 @@ export function Chat({ tab, pane, ui }) {
                 }),
               ),
             ),
-          ])
+          )
         : []),
-      ...(efforts.length
-        ? [['Reasoning intensity', list(efforts, effort, (x) => ({ effort: x.id }))]]
-        : []),
-      ...(speeds.length ? [['Speed', list(speeds, speed, (x) => ({ speed: x.id }))]] : []),
-      ...(accesses.length
-        ? [
-            [
-              'Access',
-              list(accesses, access, (x) => ({
-                access: x.id,
-                // A changed access is confirmed again.
-                allowedAccess: x.id === c.allowedAccess ? c.allowedAccess : undefined,
-              })),
-            ],
-          ]
-        : []),
+      ...list('Reasoning intensity', efforts, effort, (x) => ({ effort: x.id })),
+      ...list('Speed', speeds, speed, (x) => ({ speed: x.id })),
+      ...list('Access', accesses, access, (x) => ({
+        access: x.id,
+        allowedAccess: x.id === c.allowedAccess ? c.allowedAccess : undefined,
+      })),
       ...(!supportsPlan(kind.agent) && !c.plan
         ? []
         : [
@@ -1708,7 +1689,7 @@ export function Chat({ tab, pane, ui }) {
             ],
           ]),
       ['End session', busy ? () => service({ op: 'stopChat', id }) : () => ui.closeTab(ui.p, tab)],
-    ])
+    ]
   }
   useEffect(() => {
     if (kind.agent === 'cline') loadCatalog()

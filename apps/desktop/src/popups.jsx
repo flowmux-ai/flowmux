@@ -138,6 +138,8 @@ export function Popup({ model, close, onCancel, children }) {
     const window = d.ownerDocument.defaultView
     const position = () => {
       const { innerWidth, innerHeight } = window
+      if (model.surface === 'chat-settings')
+        d.style.maxHeight = Math.max(model.above, innerHeight - model.y) - 8 + 'px'
       const x = Math.min(model.x, innerWidth - d.offsetWidth - 6)
       let y = model.y
       if (y + d.offsetHeight > innerHeight && model.above >= d.offsetHeight)
@@ -169,7 +171,7 @@ export function Popup({ model, close, onCancel, children }) {
       window.removeEventListener('resize', position)
     }
   }, [model])
-  const focusItem = (i) => list.current?.querySelectorAll('[role=menuitem]')[i]?.focus()
+  const focusItem = (i) => list.current?.querySelectorAll('[role^=menuitem]')[i]?.focus()
   useLayoutEffect(() => {
     if (menu) focusItem(selected)
   }, [sub])
@@ -206,11 +208,13 @@ export function Popup({ model, close, onCancel, children }) {
     setIndex(next)
     if (menu) focusItem(next)
   }
-  const item = ([name, fn, key, title], i) => (
+  const item = ([name, fn, key, title, group, checked], i) => (
     <button
       key={i}
       title={title || undefined}
-      role={menu ? 'menuitem' : undefined}
+      role={group ? 'menuitemradio' : menu ? 'menuitem' : undefined}
+      aria-checked={checked}
+      aria-label={group ? group + ' · ' + name : undefined}
       aria-haspopup={Array.isArray(fn) ? 'menu' : undefined}
       data-separator={key === 'separator' || undefined}
       onPointerMove={(e) => {
@@ -303,7 +307,14 @@ export function Popup({ model, close, onCancel, children }) {
                 </div>
               </>
             ) : (
-              rows.map(item)
+              rows.map((row, i) =>
+                row[4] && row[4] !== rows[i - 1]?.[4] ? (
+                  <React.Fragment key={i}>
+                    <div className="menu-group" role="presentation">{row[4]}</div>
+                    {item(row, i)}
+                  </React.Fragment>
+                ) : item(row, i),
+              )
             )}
             {!rows.length && <p>No matching commands</p>}
           </div>
