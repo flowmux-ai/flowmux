@@ -1471,7 +1471,7 @@ function App({
   const showLimits =
     platform !== 'win32' ||
     plans != null ||
-    ui.agents.length > 0 ||
+    ui.chats.length > 0 ||
     Object.values(options.usage_bar_pins || {}).some((pins) => pins?.length)
   return (
     <>

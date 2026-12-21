@@ -1268,6 +1268,8 @@ module.exports = async (win, paths, post, state, connection) => {
     )
   }
   await checkAgents()
+  // A recognized terminal title must not start a Windows chat CLI to fetch quotas.
+  if (process.platform === 'win32') await count('.usage-strip', 0)
   await wait("document.querySelector('.agent-entry strong').innerText==='claude'")
   await click('Sort: input, failures, results, then activity')
   await wait("document.querySelector('.agent-entry strong').innerText==='codex'")

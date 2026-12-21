@@ -291,7 +291,8 @@ async function smoke() {
     for (let i = 0; i < 100 && child.exitCode === null; i++) await delay(100)
     assert.equal(child.exitCode, 0)
     assert.ok(!fs.existsSync(marker))
-    if (win) assert.ok(!fs.existsSync(probe), 'Unexpected chat CLI during terminal startup')
+    if (win && fs.existsSync(probe))
+      assert.fail('Unexpected chat CLI during terminal startup: ' + fs.readFileSync(probe, 'utf8').trim())
     assert.ok(!fs.existsSync(path.join(profile, 'layout.json')), 'Closed shell would reopen')
     assert.equal(
       fs.realpathSync.native(fs.readFileSync(found, 'utf8').trim()),
