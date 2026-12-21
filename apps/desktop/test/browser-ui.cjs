@@ -996,8 +996,11 @@ module.exports = async ({ win, post, state, connection, js, count, capture, cont
 
 async function checkTerminalLinks({ win, post, terminal, js, wait, count, capture, base, cmd, p }) {
   const url = base + '/terminal?q=' + 'a'.repeat(120) + '#end'
+  const parts = [base + '/docs/', 'terminal/links?query=abc', '&page=12345#heading']
+  const split = parts.join('')
   const bytes = Buffer.from(
-    '\x1b[2J\x1b[H\x1b]8;;' + base + '/label\x07Open page\x1b]8;;\x07\r\n링크 (' + url + ').',
+    '\x1b[2J\x1b[H\x1b]8;;' + base + '/label\x07Open page\x1b]8;;\x07\r\n링크 (' +
+      parts.join('\r\n') + ').\r\n' + url,
   )
   post({ id: terminal, bytes, fixture: 'last' })
   await wait('document.documentElement.dataset.rows !== undefined')
@@ -1005,6 +1008,9 @@ async function checkTerminalLinks({ win, post, terminal, js, wait, count, captur
     const r = document.querySelector('.xterm-screen').getBoundingClientRect()
     return { x: Math.round(r.x + 105), y: Math.round(r.y + 29) }
   })()`)
+  const rowHeight = await js(
+    "document.querySelector('.xterm-rows > div')?.offsetHeight || document.querySelector('.xterm-helper-textarea').offsetHeight || 18",
+  )
   const mouse = (type, modifiers = []) =>
     win.webContents.sendInputEvent({ type, ...point, modifiers, button: 'left', clickCount: 1 })
   const press = (modifiers) => {
@@ -1020,27 +1026,38 @@ async function checkTerminalLinks({ win, post, terminal, js, wait, count, captur
     mouse('mouseMove')
     await count('.xterm-cursor-pointer', 1)
     if (await js("!!document.querySelector('.xterm-rows')"))
-      await wait("!!document.querySelector('.xterm-rows span[style*=underline]')")
+      await wait("document.querySelectorAll('.xterm-rows > div:has(span[style*=underline])').length === 3")
     await capture('terminal-link')
     press([])
     await wait("document.activeElement.matches('.xterm-helper-textarea')")
     await count('.tab', tabs)
     assert.deepEqual(opened, [])
-    press(['control', 'shift'])
-    for (let i = 0; !opened.length && i < 100; i++) await delay(20)
-    assert.deepEqual(opened, [url])
+    for (const [index, target] of [split, split, split, url, url].entries()) {
+      if (index) point.y += rowHeight
+      mouse('mouseMove')
+      await count('.xterm-cursor-pointer', 1)
+      press(['control', 'shift'])
+      for (let i = 0; opened.length <= index && i < 100; i++) await delay(20)
+      assert.equal(opened[index], target)
+    }
+    assert.equal(opened.length, 5)
     await count('.tab', tabs)
     press(['control'])
     await count('.tab', tabs + 1)
     assert.equal(await cmd('wait', p, '--url', url), 'true')
+    point.y -= 3 * rowHeight
+    mouse('mouseMove')
+    press(['control'])
+    await count('.tab', tabs + 2)
+    assert.equal(await cmd('wait', p, '--url', split), 'true')
     point.x -= 80
-    point.y -= 22
+    point.y -= 22 + rowHeight
     mouse('mouseMove')
     await count('.xterm-cursor-pointer', 1)
     press(['control'])
-    await count('.tab', tabs + 2)
+    await count('.tab', tabs + 3)
     assert.equal(await cmd('wait', p, '--url', base + '/label'), 'true')
-    console.log('Wrapped terminal URL and OSC 8 label opened in the right pane, Ctrl+Shift used the system browser')
+    console.log('Hard and soft wrapped URLs opened intact in both browsers, and OSC 8 labels still opened in the right pane')
   } finally {
     shell.openExternal = original
   }

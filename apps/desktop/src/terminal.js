@@ -10,7 +10,7 @@ import { oscDirectory, oscStatus } from '../osc-directory.cjs'
 import { shortcut } from './options'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { WebLinksAddon } from '@xterm/addon-web-links'
+import { terminalLinks } from '../terminal-links.cjs'
 import { WebglAddon, setBlinkInterval } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 
@@ -159,7 +159,9 @@ function make(id) {
     linkHandler: { activate },
     ...style(),
   })
-  term.loadAddon(new WebLinksAddon(activate))
+  term.registerLinkProvider({
+    provideLinks: (y, done) => done(terminalLinks(term.buffer.active, y, activate)),
+  })
   const fit = new FitAddon()
   term.loadAddon(fit)
   const el = document.createElement('div')
