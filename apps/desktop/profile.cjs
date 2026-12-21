@@ -336,6 +336,14 @@ function profile(dir, test, screen) {
           }
         })
     },
+    // Keep a receipt, never a cancelled prompt, error payload or tool arguments.
+    recordOutcome(provider, session, outcome, seconds) {
+      const key = this.sessionKey(provider, session)
+      archive.append(dir, load('chat-history'), key, [{
+        own: true, automatic: true, receiptOnly: true,
+        body: 'Request ' + outcome.toLowerCase(), outcome, outcomeSeconds: seconds,
+      }])
+    },
     transcript(key, through) {
       const rows = archive.transcript(dir, key) || load('chat-history')[key] || []
       if (through === undefined) return rows

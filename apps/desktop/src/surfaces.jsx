@@ -1920,7 +1920,8 @@ export function Chat({ tab, pane, ui }) {
                 query={find && matches[position] === i ? find.toLowerCase() : ''}
               />
             )}
-            {m.outcome && recoveryActions(m, i)}
+            {m.receiptOnly ? <small>{m.outcome} · {durationLabel(m.outcomeSeconds)}</small>
+              : m.outcome && recoveryActions(m, i)}
           </div>
         )}
       >

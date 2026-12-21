@@ -234,6 +234,11 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     const dead = !child.stdin.writable || child.exitCode != null
     if (reason || !session.persistent || dead)
       close(id, !!reason, (!!reason && !turn.stopped) || (session.persistent && dead))
+    const elapsed = Math.floor((performance.now() - turn.start) / 1000)
+    if (session.thread && (turn.stopped || reason || !turn.transcript.length && !turn.partial)) {
+      const outcome = turn.stopped ? 'Stopped' : dead ? 'Disconnected' : 'Failed'
+      update({ sessionId: session.thread, outcome, elapsed })
+    }
     if (turn.stopped) {
       update({ name: provider, status: 'idle', activity: 'Stopped' })
       return
@@ -242,7 +247,6 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       turn.transcript.push(turn.partial)
       update({ text: turn.partial })
     }
-    const elapsed = Math.floor((performance.now() - turn.start) / 1000)
     if (!reason && turn.transcript.length && session.thread)
       update({
         sessionId: session.thread,

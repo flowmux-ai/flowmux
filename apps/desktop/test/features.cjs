@@ -1081,6 +1081,9 @@ module.exports = async ({
     'utf8',
   )
   assert.ok(!persisted.includes('Wait for Stop'))
+  const journal = require('../transcript-store.cjs').transcript(process.env.FLOWMUX_DESKTOP_PROFILE, 'test-session')
+  assert.ok(journal.some(row => row.receiptOnly && row.outcome === 'Stopped'))
+  assert.ok(!JSON.stringify(journal).includes('Wait for Stop'))
   const history = JSON.parse(persisted)['test-session']
   assert.equal(history.length, 5)
   assert.equal(history[0].checkpoint, 'test-turn')

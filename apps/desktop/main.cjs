@@ -700,6 +700,10 @@ app.whenReady().then(async () => {
             },
             event.turn && { ...event.turn, stats: event.stats },
           )
+          if (event.outcome) {
+            settings.recordOutcome(t.kind.agent, event.sessionId, event.outcome, event.elapsed)
+            return
+          }
           if (event.turn?.checkpoint || event.turn?.pulls)
             wc.send('desktop:event', {
               chat: t.id,
