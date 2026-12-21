@@ -263,8 +263,12 @@ aside header .tool.bell {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  row-gap: 0;
   width: 100%;
-  padding: 0;
+  padding: 0 19px 0 0;
+}
+.ws-target:has(.notice-dot) {
+  padding-right: 28px;
 }
 .ws-target:before {
   content: '';
@@ -296,14 +300,12 @@ aside header .tool.bell {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding-right: 19px;
 }
 .ws-target strong {
   flex: 1;
   font-weight: 600;
   font-size: 14px;
   line-height: 20px;
-  padding-right: 19px;
 }
 .ws-agent,
 .ws-path,
