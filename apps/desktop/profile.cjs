@@ -356,7 +356,8 @@ function profile(dir, test, screen) {
       while (end < rows.length && (!rows[end].own || rows[end].steered)) end++
       if (!through || i < 0 || !rows.slice(i + 1, end).some((row) => !row.own))
         throw Error('This turn is no longer available.')
-      return rows.slice(0, end)
+      // Status-only receipts belong to the original session, never to a provider checkpoint.
+      return rows.slice(0, end).filter(row => !row.receiptOnly)
     },
     rewind(key, checkpoint) {
       if (!checkpoint) throw Error('A saved turn is required to rewind.')
