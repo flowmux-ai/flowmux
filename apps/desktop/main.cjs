@@ -861,7 +861,8 @@ app.whenReady().then(async () => {
   const fixture =
     test && process.env.FLOWMUX_TEST_UPDATES ? require('./test/update-fixture.cjs')() : null
   const fetchRelease = test ? fixture?.fetch : (...args) => net.fetch(...args)
-  const publicKey = app.isPackaged && require('./package.json').updateKey
+  const flatpak = process.platform === 'linux' && process.env.FLATPAK_ID === 'com.flowmux.App'
+  const publicKey = app.isPackaged && !flatpak && require('./package.json').updateKey
   const installer = publicKey
     ? require('./installer.cjs').installer({
         publicKey,
@@ -911,7 +912,7 @@ app.whenReady().then(async () => {
     },
     open: test ? fixture?.open : (url) => shell.openExternal(url),
     settings,
-    notify: (release) => post({ release }),
+    notify: (release) => post({ release: { ...release, flatpak } }),
   })
   win.once('closed', () => {
     clearInterval(teamTimer)

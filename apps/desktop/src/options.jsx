@@ -380,7 +380,9 @@ function SystemSettings({ section, release }) {
         <>
           <h4>Software Update</h4>
           <p>
-            {release.sourceRoot
+            {release.flatpak
+              ? 'Flatpak installation. Install a newer Flowmux.flatpak bundle or update from your configured Flatpak remote.'
+              : release.sourceRoot
               ? 'Source installation. Update the checkout to the desired revision first. Rebuilding runs ./install.sh from that folder.'
               : release.canInstall
               ? 'Download a signed Desktop installer and complete installation in your system installer.'
