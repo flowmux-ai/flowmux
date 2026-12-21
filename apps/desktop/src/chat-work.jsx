@@ -2,20 +2,26 @@
 import React, { useLayoutEffect, useRef } from 'react'
 import { summary, matchesWork } from '../transcript-work.cjs'
 
-export function ChangedFiles({ rows, tab, toast }) {
+export function ChangedFiles({ rows, tab, toast, open, insert, review }) {
   const files = new Map()
   const [undone, setUndone] = React.useState([])
   for (const row of rows) {
     if (row.failed || row.running || row.interrupted) continue
-    for (const change of row.changes || []) files.set(change.path, row.editKey)
+    for (const change of row.changes || []) {
+      if (!files.has(change.path)) files.set(change.path, { key: row.editKey, diffs: [] })
+      files.get(change.path).diffs.push(change.diff)
+    }
   }
   if (!files.size) return null
   return <details className="chat-work chat-changes" open>
     <summary>Changed files · {files.size}</summary>
-    {[...files].map(([path, key]) => (
-      <div key={path} className="row">
-        <span className="grow" style={{ overflowWrap: 'anywhere' }}>{path}</span>
-        {key && <button disabled={undone.includes(key + path)} onClick={async () => {
+    <button onClick={review}>Review changes</button>
+    {[...files].map(([path, { key, diffs }]) => (
+      <div key={path} className="row" style={{ flexWrap: 'wrap' }}>
+        <button className="grow" style={{ overflowWrap: 'anywhere' }} onClick={() => open(path)}>{path}</button>
+        <button title="Mention file" onClick={() => insert('@' + path + ' ')}>@</button>
+        <button onClick={() => insert('In ' + path + ':\n```diff\n' + diffs.join('\n') + '\n```\n')}>Quote diff</button>
+        {key && <button className="undo-edit" disabled={undone.includes(key + path)} onClick={async () => {
           try {
             if (await window.flowmux.service({ op: 'undoChatFile', id: tab, key, path }))
               setUndone(old => [...old, key + path])

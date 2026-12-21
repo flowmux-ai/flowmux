@@ -744,6 +744,14 @@ export async function controlChat(q, layout) {
   throw Error('Unsupported chat request')
 }
 let markdown
+const revealLines = new Map()
+function fileLink(name, html) {
+  if (!name || /^(?:[a-z][\w+.-]*:(?![0-9])|#|\/\/)/i.test(name) && !/^[a-z]:[\\/]/i.test(name))
+    return html || '<span>'
+  const target = markdown.utils.escapeHtml(name)
+  const link = '<span class="chat-link" role="link" tabindex="0" data-file="' + target + '" title="' + target + '">'
+  return html ? link + html + '</span>' : link
+}
 // Translate only these inline forms to Markdown tokens. Code spans and escaped tags stay literal.
 function chatTags(state, silent) {
   if (state.src[state.pos] !== '<') return false
@@ -779,9 +787,19 @@ function renderAnswer(text) {
       )
       return '<pre><code class="chat-diff">' + lines.join('') + '</code></pre>'
     }
+    const inline = markdown.renderer.rules.code_inline
+    markdown.renderer.rules.code_inline = (tokens, i, ...rest) => {
+      const html = inline(tokens, i, ...rest)
+      const name = tokens[i].content
+      return tokens[i - 1]?.type !== 'link_open' && /^(?:[.\w@-]+[\\/])*[^\s<>]+\.[\w-]+(?:(?:#L|:)\d+(?::\d+)?)?$/u.test(name)
+        ? fileLink(name, html) : html
+    }
     markdown.renderer.rules.link_open = (tokens, i) => {
       const url = webUrl(tokens[i].attrGet('href'))
-      if (!url) return '<span>'
+      if (!url) {
+        try { return fileLink(decodeURIComponent(tokens[i].attrGet('href'))) }
+        catch { return '<span>' }
+      }
       const escape = markdown.utils.escapeHtml
       return (
         '<span class="chat-link" role="link" tabindex="0" data-url="' +
@@ -1838,9 +1856,21 @@ export function Chat({ tab, pane, ui }) {
         delete link.dataset.loading
       })
   }
+  async function openProjectFile(path) {
+    try {
+      const { file, line } = await service({ op: 'chatFile', id, path })
+      if (line > 1) revealLines.set(file, line - 1)
+      send({ op: 'surface', pane: pane.id, kind: 'editor', value: file })
+    } catch (e) { ui.toast(e.message) }
+  }
   function openLink(e) {
     if (e.type === 'keydown' && (e.key !== 'Enter' || e.repeat)) return
-    const url = webUrl(e.target.closest('.chat-link, .chat-pr')?.dataset.url)
+    const link = e.target.closest('.chat-link, .chat-pr')
+    if (link?.dataset.file) {
+      e.preventDefault()
+      return openProjectFile(link.dataset.file)
+    }
+    const url = webUrl(link?.dataset.url)
     if (!url) return
     e.preventDefault()
     const pane = e.currentTarget.closest('[data-pane]').dataset.pane
@@ -1909,7 +1939,7 @@ export function Chat({ tab, pane, ui }) {
             />
           ) : turn.status === 'Completed' ? (
             <>
-              <ChangedFiles tab={id} rows={c.messages.slice(turn.start, turn.end).flatMap(m => m.work || [])} toast={ui.toast} />
+              <ChangedFiles open={openProjectFile} insert={text => insertSnippet(id, text)} review={() => ui.toggleReview(pane)} tab={id} rows={c.messages.slice(turn.start, turn.end).flatMap(m => m.work || [])} toast={ui.toast} />
               <TurnTime elapsed={turn.elapsed} caption="Completed" />
             </>
           ) : null
@@ -3169,6 +3199,13 @@ export function Editor({ tab, ui }) {
         if (m.type === 'set_active_document') select(m.documentId)
         if (m.type === 'close_document') files.delete(m.documentId)
         emit(m)
+        if (m.type === 'initialize_editor' && revealLines.has(file)) {
+          const doc = m.documents.find(item => item.id === active)
+          const line = revealLines.get(file)
+          revealLines.delete(file)
+          if (doc) emit({ type: 'reveal_range', documentId: active, documentVersion: doc.version,
+            line, column: 0, length: 0 })
+        }
       }
     }
     view.flush = () =>

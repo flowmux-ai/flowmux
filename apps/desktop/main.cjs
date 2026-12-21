@@ -1295,6 +1295,13 @@ app.whenReady().then(async () => {
     if (tab.kind.type === 'chat') {
       if (attachingChat) await attachingChat
       conversations()
+      if (q.op === 'chatFile') {
+        const name = String(q.path || '')
+        const match = /(?:#L(\d+)(?:[-C]\d+)?|:(\d+)(?::\d+)?)$/.exec(name)
+        const { target } = await require('./chat-files.cjs').localFile(tab.kind.cwd,
+          match ? name.slice(0, match.index) : name)
+        return { file: target, line: Number(match?.[1] || match?.[2]) || 1 }
+      }
       if (q.op === 'stopChatTask') return chat.stopTask(q.id, q.task)
       if (q.op === 'undoChatFile') {
         const turn = edits.get(q.id)
