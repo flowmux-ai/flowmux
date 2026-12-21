@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { bubbles } from '../office.cjs'
-import { Tool } from './icons'
-import { Emblem } from './agents'
+import { Emblem, Tool } from './icons'
 import { useEngine, useScene } from './office-engine'
 import './office.css'
 

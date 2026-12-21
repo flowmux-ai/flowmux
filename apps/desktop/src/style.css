@@ -266,6 +266,9 @@ aside header .tool.bell {
   row-gap: 0;
   width: 100%;
   padding: 0 19px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
 }
 .ws-target:has(.notice-dot) {
   padding-right: 28px;
@@ -291,6 +294,7 @@ aside header .tool.bell {
 .ws-team {
   flex-basis: 100%;
   font-size: 12px;
+  font-weight: 400;
   line-height: 16px;
   color: var(--accent, #ec8657);
 }
@@ -303,9 +307,6 @@ aside header .tool.bell {
 }
 .ws-target strong {
   flex: 1;
-  font-weight: 600;
-  font-size: 14px;
-  line-height: 20px;
 }
 .ws-agent,
 .ws-path,
@@ -1455,19 +1456,13 @@ dialog.notifications::backdrop {
   color: #9ad5a5;
 }
 .emblem {
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
   flex: none;
-  mask-size: contain;
-  background: currentColor;
 }
 .emblem.blossom {
+  background: currentColor;
   mask: url('../../../resources/icons/openai-blossom.svg') center / contain no-repeat;
-}
-.emblem.crab {
-  stroke: none;
-  fill: #df8863;
-  background: transparent;
 }
 aside header strong {
   max-width: calc(100% - 108px);
@@ -1578,13 +1573,6 @@ dialog.output[open] {
       top: 17px;
       bottom: 17px;
       width: 4px;
-    }
-    & strong {
-      font-size: 16px;
-      font-weight: 700;
-    }
-    & .ws-path {
-      font-size: 13px;
     }
   }
 }

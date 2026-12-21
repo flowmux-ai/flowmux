@@ -36,6 +36,7 @@ import {
 import { SessionFlow } from './flow'
 import { Office } from './office'
 import { Agents, presence } from './agents'
+import { chatDetail } from '../transcript-work.cjs'
 import { Destination, destinations } from './handoff'
 import Sidebar from './sidebar'
 import { Bookmarks, Downloads, browserUrl, controlChat, openChat, readerFiles } from './surfaces'
@@ -194,7 +195,8 @@ function Desktop() {
       setNotices((old) => [notice, ...old].slice(0, 50))
     })
     onChatStatus((id, name, status, error) => {
-      setSignals((old) => presence(old, { presence: id, name, status }))
+      const detail = chatDetail(thread(id))
+      setSignals((old) => presence(old, { presence: id, name, status, detail }))
       if (error) notice(id, error, undefined, 'error')
       else if (status === 'done')
         notice(id, name + ' · Response completed', undefined, 'turn_completed')
@@ -319,19 +321,25 @@ function Desktop() {
       }
       if (event.chat || event.browser) {
         viewEvent(event)
-        if (event.retry !== undefined) {
+        if (event.chat && (event.retry !== undefined || event.work || event.activity)) {
+          const chat = thread(event.chat)
+          const detail = chatDetail(chat)
+          const retry = chat.retry
           setSignals((old) => {
             const agent = old[event.chat]
-            if (agent?.status !== 'working') return old
-            return { ...old, [event.chat]: { ...agent, retry: event.retry } }
+            if (agent?.status !== 'working' || (agent.detail === detail && agent.retry === retry))
+              return old
+            return { ...old, [event.chat]: { ...agent, retry, detail } }
           })
         }
         if (event.approval !== undefined) {
+          const detail = chatDetail(thread(event.chat))
           setSignals((old) =>
             presence(old, {
               presence: event.chat,
               name: event.name,
               status: event.approval ? 'blocked' : 'working',
+              detail,
             }),
           )
           if (event.approval) notice(event.chat, event.approval.title, undefined, 'needs_input')

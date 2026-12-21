@@ -190,6 +190,8 @@ module.exports = async ({ state: layout, post, js, wait, count, context, capture
     for (const step of ['idle', 'working', 'blocked', 'resumed', 'done']) {
       const status = step === 'resumed' ? 'working' : step
       await state(status)
+      if (step === 'working')
+        await wait("document.querySelector('.agent-desc')?.innerText.includes('Checking files')")
       const [row] = await inspect('--explain', '--surface', source)
       assert.equal(row.status, status)
       assert.equal(row.status_source, 'screen')
@@ -206,9 +208,18 @@ module.exports = async ({ state: layout, post, js, wait, count, context, capture
     await cancel()
     signal('repeat')
     await count('.agent-entry', 0)
+    signal('check-progress')
     console.log('Without hooks, the live grid, CLI and two unique inbox events agree')
   }
   await send({ op: 'input', id: source, data: cmd + '\r' })
+  if (!mode) await click('Agents bar')
+  const description = "document.querySelector('.agents-bar .agent-desc')?.innerText"
+  if (!mode && provider === 'codex') {
+    await wait(description + ".includes('Reviewing changes')")
+    signal('run-tool')
+    await wait(description + ".includes('Using shell')")
+    signal('start-child')
+  }
   await ready('waiting')
   const waiting = provider === 'codex' ? 'working' : 'blocked'
   await state(waiting)
@@ -224,6 +235,11 @@ module.exports = async ({ state: layout, post, js, wait, count, context, capture
   await send({ op: 'titleSignal', id: source, title: 'Gemini • Done' })
   await delay(3400)
   await state(waiting)
+  if (!mode) {
+    const detail = provider === 'codex' ? 'Running subagents' : 'Waiting for approval'
+    await wait(description + `.includes('${detail}')`)
+    assert.doesNotMatch(await js("document.querySelector('.agent-desc').innerText"), /Checked files/)
+  }
   const [evidence] = await inspect('--explain', '--surface', source)
   assert.equal(evidence.status, waiting)
   if (provider === 'codex') {
@@ -243,6 +259,10 @@ module.exports = async ({ state: layout, post, js, wait, count, context, capture
   signal('settle')
   await ready('parent-ready')
   await state('done')
+  if (!mode) {
+    await wait(description + ".includes('Checked files')")
+    await click('Agents bar')
+  }
   await click('Notifications')
   await wait("document.querySelector('.notice-list b')?.innerText==='Completed'")
   await cancel()

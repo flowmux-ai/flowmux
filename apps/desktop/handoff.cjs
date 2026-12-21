@@ -21,6 +21,7 @@ function describe(a, pids) {
   return {
     key: selection(a),
     provider,
+    detail: a.presence?.detail,
     label: a.label,
     cwd: a.cwd,
     instance: a.instance,

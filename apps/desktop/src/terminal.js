@@ -104,12 +104,12 @@ export const onNotice = (fn) => {
   notify = fn
 }
 export const getSession = (id) => sessions.get(id)
-// Read only live rows of a verified provider without a definitive hook state.
+// A hook owns the state but can omit the current action.
 // No polling, no scrollback, and at most one sample per 300 ms of output.
-export function observeAgent({ presence: id, pid, status_source: source }) {
+export function observeAgent({ presence: id, pid, status_source: source, status, detail }) {
   const s = sessions.get(id)
   if (!s) return
-  const probe = source === 'hook' ? undefined : pid
+  const probe = source !== 'hook' || (status === 'working' && !detail) ? pid : undefined
   if (s.probe === probe) return
   s.stopProbe?.()
   if (!probe) return
@@ -120,8 +120,9 @@ export function observeAgent({ presence: id, pid, status_source: source }) {
     const b = s.term.buffer.active
     const rows = []
     for (let i = b.baseY + s.term.rows - 1; i >= b.baseY && rows.length < 24; i--) {
-      const line = b.getLine(i)?.translateToString(true).trim()
-      if (line) rows.push(line.slice(0, 640).toWellFormed())
+      // The core recognizer uses indentation to exclude an editable composer.
+      const line = b.getLine(i)?.translateToString(true)
+      if (line?.trim()) rows.push(line.slice(0, 640).toWellFormed())
     }
     const text = rows.reverse().join('\n')
     if (text === last) return

@@ -10,10 +10,9 @@ export default function Sidebar({ ui }) {
   const document = ui.document
   const rank = new Map(ui.recentPanes.map((id, index) => [id, index]))
   if (ui.p) rank.set(ui.p.id, -1)
-  const agents = new Map()
-  for (const entry of ui.agents) {
-    if (!agents.has(entry.w)) agents.set(entry.w, [])
-    agents.get(entry.w).push(entry)
+  const agents = new Map(ui.agents.map(({ t, agent }) => [t.id, agent]))
+  for (const row of ui.managed) {
+    if (row.local) agents.set(row.local, { name: row.provider, status: 'running' })
   }
   const current = useRef(null)
   useLayoutEffect(() => {
@@ -87,12 +86,7 @@ export default function Sidebar({ ui }) {
         {ui.spaces.map((w, index) => {
           const panes = leaves(w.root)
           const title = surfaceTitle(activeTab(panes.find((p) => p.id === w.focus) || panes[0])) || w.name
-          const { entries, overflow, paths } = sidebarDetails(
-            panes,
-            agents.get(w) || [],
-            rank,
-            ui.ssh,
-          )
+          const { entries, overflow, paths } = sidebarDetails(panes, agents, rank, ui.ssh)
           const focused = ui.w?.id === w.id
           return (
             <div
@@ -175,7 +169,7 @@ export default function Sidebar({ ui }) {
               >
                 {w.team && <span className="ws-team">Team</span>}
                 <strong>{title}</strong>
-                {title !== w.name && <small className="ws-name">{w.name}</small>}
+                {title !== w.name && <span className="ws-name">{w.name}</span>}
                 {ui.notices.some((x) => x.workspace === w.id) && (
                   <i className="notice-dot" aria-label="Unread" />
                 )}

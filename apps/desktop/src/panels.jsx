@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useEffect, useRef, useState } from 'react'
 import { roleSettings } from './orchestrator'
-import { Tool } from './icons'
+import { Emblem, Tool } from './icons'
 import { AgentLabel, statusText } from './agents'
 import { Files } from './files'
-import { SessionPanel, providerIcon } from './session-panel'
+import { SessionPanel } from './session-panel'
 import { terminalFont, terminalPixels } from '../display.cjs'
 const { service } = window.flowmux
 function resets(at) {
@@ -136,7 +136,7 @@ export function PinnedLimits({ options, plans, setPlans }) {
         if (!windows.length && !summary) return null
         return (
           <span key={name} data-provider={name} role="group" aria-label={name} title={name}>
-            {providerIcon(pinKeys[name])}
+            <Emblem name={pinKeys[name]} />
             {summary && (
               <span title={name + ' tokens today · ' + plan.today}>{compact(plan.today)} tokens</span>
             )}

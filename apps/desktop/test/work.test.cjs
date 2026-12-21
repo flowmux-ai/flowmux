@@ -2,8 +2,22 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { codexWork, commandStream, claudeWork } = require('../work.cjs')
-const { summary, updateWork, finishWork, matchesWork } = require('../transcript-work.cjs')
+const { chatDetail, summary, updateWork, finishWork, matchesWork } = require('../transcript-work.cjs')
 const command = { id: 'run', type: 'commandExecution', command: 'npm test' }
+test('Agents show live tool titles, never drafts, tool output or a previous turn', () => {
+  const chat = { status: 'working', messages: [{ own: true, body: 'private' }] }
+  updateWork(chat, codexWork({ ...command, aggregatedOutput: 'secret' }, true))
+  chat.messages.push({ own: true, steered: true, body: 'private' })
+  assert.equal(chatDetail(chat), 'Command · npm test')
+  finishWork(chat, 'done')
+  chat.status = 'done'
+  assert.equal(chatDetail(chat), undefined)
+  chat.messages.push({ body: 'Tests\npassed' })
+  assert.equal(chatDetail(chat), 'Tests passed')
+  chat.messages.push({ own: true, body: 'new request' })
+  chat.status = 'working'
+  assert.equal(chatDetail(chat), undefined)
+})
 test('Codex groups reads, commands, edits, agents and calls in GTK order', () => {
   const rows = [
     codexWork(

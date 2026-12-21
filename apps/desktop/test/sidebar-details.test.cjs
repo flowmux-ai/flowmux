@@ -48,7 +48,7 @@ test('Workspace lines match active surfaces, pane recency and the native three-l
   ]
   const { paths } = sidebarDetails(
     panes,
-    [],
+    new Map(),
     new Map([
       ['ssh', 0],
       ['draft', 1],
@@ -59,7 +59,7 @@ test('Workspace lines match active surfaces, pane recency and the native three-l
     paths.map((x) => x.text),
     ['SSH-ssh', 'Editor-draft', 'Browser-web'],
   )
-  const same = sidebarDetails([pane('a', 'terminal'), pane('b', 'terminal')], [], new Map())
+  const same = sidebarDetails([pane('a', 'terminal'), pane('b', 'terminal')], new Map(), new Map())
   assert.deepEqual(
     same.paths.map((x) => x.text),
     ['.../dev/ws/flowmux', '.../dev/ws/flowmux'],
@@ -70,11 +70,11 @@ test('Workspace lines match active surfaces, pane recency and the native three-l
 })
 test('Only four visible agent blocks suppress their own pane paths, in status and recency order', () => {
   const panes = ['a', 'b', 'c', 'd', 'e'].map((id) => pane(id, 'terminal'))
-  const agents = panes.map((p, i) => ({
-    p,
-    t: p.content.surfaces[1],
-    agent: { name: p.id, status: ['idle', 'working', 'blocked', 'done', 'blocked'][i] },
-  }))
+  const agents = new Map(panes.map((p, i) => [
+    p.id,
+    { name: p.id, status: ['idle', 'working', 'blocked', 'done', 'blocked'][i] },
+  ]))
+  agents.set('other-workspace', { name: 'codex', status: 'blocked' })
   const result = sidebarDetails(panes, agents, new Map([['e', 0]]))
   assert.deepEqual(
     result.entries.map((x) => x.agent.name),

@@ -72,6 +72,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await count('.chat-work pre', 1)
   assert.match(await js(work + '.innerText'), /Running · Read · Get-Content/)
   await wait(transcript + ".innerText.includes('Flowmux project')")
+  await wait("document.querySelector('.agent-desc')?.innerText.includes('Allow command')")
   assert.doesNotMatch(await js(transcript + '.textContent'), /incorrect turn/)
   await ask('Rewind example')
   await count('.queued', 1)
@@ -82,6 +83,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await wait(transcript + ".innerText.includes('The test command failed.')")
   await wait(transcript + ".innerText.includes('Second response')")
   await count('[aria-label="Stop"]', 0)
+  await wait("document.querySelector('.agent-desc')?.innerText.includes('Second response')")
   await click('Notifications')
   await count('.notice-list', 1)
   assert.deepEqual(

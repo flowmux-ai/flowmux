@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useRef, useMemo } from 'react'
-import { Tool } from './icons'
+import { Emblem, providerKey, Tool } from './icons'
 import './session-panel.css'
 
 const providers = {
@@ -11,16 +11,8 @@ const providers = {
   cline: 'Cline',
   gemini: 'Gemini',
 }
-const providerKey = (name) => (name === 'agy' ? 'antigravity' : name)
 const request = (id, action, params) =>
   window.flowmux.service({ op: 'sessionHistory', id, action, ...params })
-export function providerIcon(name) {
-  return name === 'codex' ? (
-    <span className="emblem blossom" aria-hidden="true" />
-  ) : (
-    <img width="16" height="16" alt="" src={FLOWMUX_AGENT_ICONS[name]} />
-  )
-}
 function date(ms) {
   const d = new Date(ms),
     pad = (n) => String(n).padStart(2, '0')
@@ -104,7 +96,7 @@ function SessionList({ rows, current, select, hosted }) {
           onClick={() => select(s)}
         >
           <i style={{ backgroundColor: s.color }} />
-          {providerIcon(providerKey(s.provider))}
+          <Emblem name={s.provider} />
           <span>
             <strong>{s.title}</strong>
             <small>
@@ -133,7 +125,7 @@ export function SessionPanel({ ui, tab, hosted }) {
     [busy, setBusy] = useState(false),
     [error, fail] = useState('')
   const focused = providerKey(
-    tab.kind.agent || ui.agents.find((x) => x.t.id === tab.id)?.agent.name?.toLowerCase(),
+    tab.kind.agent || ui.agents.find((x) => x.t.id === tab.id)?.agent.name,
   )
   const provider = pinned || (!ui.w.ssh && Object.hasOwn(providers, focused) ? focused : '')
   const first = useRef(null),
@@ -248,7 +240,7 @@ export function SessionPanel({ ui, tab, hosted }) {
             aria-pressed={pinned === id}
             onClick={() => pin(pinned === id ? '' : id)}
           >
-            {providerIcon(id)}
+            <Emblem name={id} />
           </button>
         ))}
       </div>

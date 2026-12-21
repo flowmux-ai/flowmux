@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react'
-import { Icon, Tool } from './icons'
+import { Emblem, Icon, Tool } from './icons'
 import { priority, elapsed, nextAgentTick, surfaceTitle } from '../sidebar-details.cjs'
 const lastScroll = { bar: 0, list: 0 }
 const modes = ['attention', 'workspace', 'recently_finished', 'oldest_finished']
@@ -32,21 +32,22 @@ export function presence(old, event) {
   const status = event.process && event.status === 'unknown' ? 'running' : event.status
   const last = old[id]
   const { sessionId, parentId, forkable } = event
-  if (
-    (!name && !last) ||
-    (last?.name === name &&
-      last.status === (status || 'unknown') &&
-      last.sessionId === sessionId &&
-      last.parentId === parentId &&
-      last.forkable === forkable)
-  )
-    return old
+  const detail = event.detail || event.progress
+  if (!name && !last) return old
+  const same =
+    last?.name === name &&
+    last.status === (status || 'unknown') &&
+    last.sessionId === sessionId &&
+    last.parentId === parentId &&
+    last.forkable === forkable
+  if (same && last.detail === detail) return old
   const next = { ...old }
   if (name)
     next[id] = {
       name,
       status: status || 'unknown',
-      since: Date.now(),
+      since: same ? last.since : Date.now(),
+      detail,
       sessionId,
       parentId,
       forkable,
@@ -73,19 +74,6 @@ function State({ agent }) {
       )}
     </span>
   )
-}
-export function Emblem({ name }) {
-  if (name === 'codex') return <span className="emblem blossom" aria-hidden="true" />
-  if (name === 'claude')
-    return (
-      <svg className="emblem crab" aria-hidden="true" viewBox="0 0 18 15">
-        <path
-          fillRule="evenodd"
-          d="M2 2H16V6H18V10H16V13H14V10H12V13H10V10H8V13H6V10H4V13H2V10H0V6H2ZM5 4V7H6V4ZM12 4V7H13V4Z"
-        />
-      </svg>
-    )
-  return <Icon name="term" />
 }
 export function AgentLabel({ agent, overflow = 0 }) {
   return (
@@ -243,7 +231,9 @@ export function Agents({ ui, bar = false }) {
                   {row.provider} · {row.label}
                 </strong>
               </span>
-              <span className="agent-desc">{row.status}</span>
+              <span className="agent-desc" title={row.detail}>
+                {row.detail ? row.detail + ' · ' : ''}{row.status}
+              </span>
             </span>
           </button>
         ))}
@@ -276,8 +266,8 @@ export function Agents({ ui, bar = false }) {
                   {tokens > 0 && <small>{tokens.toLocaleString()} tokens</small>}
                   <time>{elapsed(agent.since, now)}</time>
                 </span>
-                <span className="agent-desc">
-                  {statusText[agent.retry || agent.status]} · {surfaceTitle(t) || w.name}{w.background && ' · Background'}
+                <span className="agent-desc" title={agent.detail || undefined}>
+                  {statusText[agent.retry || agent.status]} · {(!agent.retry && agent.detail) || surfaceTitle(t) || w.name}{w.background && ' · Background'}
                 </span>
               </span>
             </button>

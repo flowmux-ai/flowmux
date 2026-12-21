@@ -16,8 +16,6 @@
   padding: 6px 0;
 }
 .session-panel .blossom {
-  width: 16px;
-  height: 16px;
   color: var(--ink);
 }
 .session-panel button[aria-pressed='true'] {
@@ -65,10 +63,8 @@
   align-self: stretch;
   flex: none;
 }
-.session-list img,
-.session-list .blossom {
+.session-list .emblem {
   margin-top: 2px;
-  flex: none;
 }
 .session-list > button > span:last-child,
 .session-list small > span:first-child {

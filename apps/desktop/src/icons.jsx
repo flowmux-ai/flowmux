@@ -70,6 +70,18 @@ Object.assign(icons, {
   restore: 'M9 3V9H3M15 3V9H21M9 21V15H3M15 21V15H21',
 })
 
+export function providerKey(name) {
+  const key = name?.toLowerCase()
+  return key === 'agy' ? 'antigravity' : key
+}
+
+export function Emblem({ name }) {
+  const key = providerKey(name)
+  if (key === 'codex') return <span className="emblem blossom" aria-hidden="true" />
+  const src = FLOWMUX_AGENT_ICONS[key]
+  return typeof src === 'string' ? <img className="emblem" alt="" src={src} /> : <Icon name="term" />
+}
+
 export function Icon({ name }) {
   return (
     // Prefixed so layout rules for elements such as .split or .bell never match an icon.

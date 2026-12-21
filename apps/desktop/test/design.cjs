@@ -50,6 +50,12 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   }
   await send({ op: 'activate', id: initial })
   await count('.tab', 3)
+  const fonts = () =>
+    js(`Array.from(document.querySelectorAll('.ws-target strong, .ws-name, .ws-path, .ws-agent .path'), el => {
+      const {fontSize, fontWeight} = getComputedStyle(el)
+      return [el.closest('.ws-target') ? 'title' : 'detail', fontSize, fontWeight]
+    })`)
+  const before = await fonts()
   if (process.platform === 'win32') {
     // Each new ConPTY can publish its initial title late and retire a
     // synthetic presence. Wait for output acknowledged by the renderer.
@@ -89,9 +95,10 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await send({ op: 'activate', id: initial })
   await count('.tab', 3)
   const statuses = ['done', 'blocked', 'working', 'idle', 'done']
-  signals.forEach((presence, i) =>
-    post({ presence, name: i === 1 || i === 4 ? 'claude' : 'codex', status: statuses[i] }),
-  )
+  const showAgents = (providers) =>
+    signals.forEach((presence, i) => post({ presence, name: providers[i], status: statuses[i] }))
+  const original = ['codex', 'claude', 'codex', 'codex', 'claude']
+  showAgents(original)
   await count('.agent-entry', 5)
   // A repainting console repeats its last title. That must not retire an agent.
   await send({ op: 'titleSignal', id: signals[4], title: 'flowmux-design-ready' })
@@ -106,6 +113,8 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await wait("document.querySelector('.workspace.active strong').innerText === 'flowmux'")
   await count('.workspace.active .ws-agent', 2)
   await count('.workspace.active .ws-agent .path', 4)
+  for (const [type, size, weight] of [...before, ...(await fonts())])
+    assert.deepEqual([size, weight], type === 'title' ? ['14px', '600'] : ['12px', '400'])
   await count('.agent-entry .emblem', 5)
   await count('.ws-agent .agent-spinner', 1)
   await count('.agents .agent-spinner', 1)
@@ -151,6 +160,18 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
     return style.borderTopWidth === '2px' && style.borderTopColor !== 'rgba(0, 0, 0, 0)'
   })()`), 'The active tab in a multi-tab pane has a stripe')
   await capture('reference')
+  showAgents(['claude', 'opencode', 'codex', 'cline', 'agy'])
+  post({ hosted: [{ instance: 'fixture', local: signals[2], provider: 'Gemini', ready: true }] })
+  await count('.ws-agent img.emblem', 5)
+  await count('.ws-agent', 5)
+  await count('.agent-entry', 5)
+  const icons = "[...document.querySelectorAll('.ws-agent img.emblem')]"
+  await wait(icons + '.every(img => img.naturalWidth > 0)')
+  assert.equal(await js(`new Set(${icons}.map(img => img.src)).size`), 5)
+  await capture('workspace-providers')
+  post({ hosted: [] })
+  showAgents(original)
+  await count('.ws-agent .blossom', 3)
   const heights = await js(`(() => {
     const grip = document.querySelector('.agent-divider')
     grip.focus()

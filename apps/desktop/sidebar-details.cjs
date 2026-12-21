@@ -23,11 +23,17 @@ function describe(t, ssh) {
   if (t.kind.type === 'editor') return 'Editor-' + t.title
   return t.kind.cwd
 }
-function sidebarDetails(panes, agents, rank, ssh) {
+function sidebarDetails(panes, bySurface, rank, ssh) {
   const recent = (id) => rank.get(id) ?? Infinity
   const compare = (a, b) => (a === b ? 0 : a < b ? -1 : 1)
+  const agents = []
+  for (const p of panes) {
+    for (const t of p.content.surfaces) {
+      const agent = bySurface.get(t.id)
+      if (agent) agents.push({ p, t, agent })
+    }
+  }
   const entries = agents
-    .slice()
     .sort(
       (a, b) =>
         (priority[a.agent.status] ?? 4) - (priority[b.agent.status] ?? 4) ||
