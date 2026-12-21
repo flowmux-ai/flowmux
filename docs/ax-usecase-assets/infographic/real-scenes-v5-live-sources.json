@@ -1,0 +1,108 @@
+{
+  "status": "Local draft only. No upload, submission, comment or Word document changes.",
+  "method": "Real X11 window captures embedded in SVG. No generated, painted or composited fake application UI.",
+  "flowmux_version": "0.14.1",
+  "capture_date": "2026-11-12",
+  "native_screenshot_size": [
+    3840,
+    2400
+  ],
+  "export_size": [
+    7200,
+    10980
+  ],
+  "live_scenes": [
+    "main",
+    "WORKSPACE",
+    "AGENT CLI"
+  ],
+  "legacy_scene_sources": "real-scenes-v3-draft-sources.json",
+  "limitations": [
+    "The local Workboard uses explicitly labelled demonstration data.",
+    "Claude Code and Codex are real sessions. The screenshot shows their completed responses, not simultaneous ongoing work.",
+    "Codex context lookup hit a read-only cache path; its requested six tests did run and pass. This limitation is retained in the actual screenshot.",
+    "Seven lower feature cards retain older public demonstration footage.",
+    "SVG/PDF text and shapes remain vector; screenshots retain their native raster detail."
+  ],
+  "embedded_images": [
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/flowmux.svg",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/live-v0141/flowmux-live-main-3840.png",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/live-v0141/flowmux-live-overview-3840.png",
+      "crop_xywh": [
+        330,
+        90,
+        3180,
+        1370
+      ]
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/live-v0141/flowmux-live-main-3840.png",
+      "crop_xywh": [
+        530,
+        1230,
+        1650,
+        1120
+      ]
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/code-review.png",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/42d0wK8LRLQ-24.png",
+      "crop_xywh": [
+        360,
+        95,
+        1536,
+        680
+      ]
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/i0eK5eLPhr0-020.png",
+      "crop_xywh": [
+        850,
+        50,
+        1060,
+        630
+      ]
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/team-office.png",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/images/03-files-editor.png",
+      "crop_xywh": [
+        233,
+        35,
+        965,
+        710
+      ]
+    },
+    {
+      "file": "docs/ax-usecase-assets/images/04-agent-notifications.png",
+      "crop_xywh": [
+        0,
+        0,
+        900,
+        520
+      ]
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/IWPEQMiBXTc-040.png",
+      "crop_xywh": [
+        590,
+        160,
+        1105,
+        770
+      ]
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "collected": "2026-11-17",
+  "wait_for_user": {
+    "rule": "turn end to next typed user input; automatic turns excluded; percentiles over answers within 10 minutes",
+    "claude_code": {
+      "samples": 1383,
+      "within_10_min": 1028,
+      "share_over_10_min_pct": 25.7,
+      "p25_s": 50,
+      "median_s": 108,
+      "p75_s": 237,
+      "median_all_s": 189
+    },
+    "codex": {
+      "samples": 335,
+      "within_10_min": 214,
+      "share_over_10_min_pct": 36.1,
+      "p25_s": 70,
+      "median_s": 132,
+      "p75_s": 260,
+      "median_all_s": 285
+    }
+  },
+  "team_jobs_until_2026-11-12": {
+    "jobs": 62,
+    "by_worker": {
+      "codex": 43,
+      "claude": 18,
+      "gemini": 1
+    },
+    "review_roles": 28,
+    "completed": 53,
+    "request_to_result_minutes": {
+      "n": 53,
+      "p25": 1.1,
+      "median": 1.6,
+      "p75": 3.5
+    }
+  },
+  "flowmux_log_days": {
+    "days": 75,
+    "first": "2026-07-20",
+    "last": "2026-11-17"
+  }
+}

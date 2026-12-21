@@ -1,0 +1,32 @@
+$ flowmux tree
+workspace 192c61af "proj" (/work/proj)
+  pane 100211c1
+    * [terminal] 90ed1f32 "proj"
+  pane 26eb90b7
+    * [terminal] 2c0a1525 "proj"
+$ flowmux send-keys pane:100211c1 'sh run.sh 1'
+$ flowmux send-key Enter --pane pane:100211c1
+$ flowmux read-screen pane:100211c1
+bash-5.2$ sh run.sh 1
+[server] request 1 handled
+[server] request 2 handled
+[server] request 3 handled
+ERROR E100: handler_0 failed at src/handler_0.rs:10
+RESULT run=1 status=FAIL
+bash-5.2$
+# (에이전트가 오류 줄을 읽고 src/handler_0.rs를 수정)
+$ flowmux send-keys pane:100211c1 'sh run.sh 2'
+$ flowmux send-key Enter --pane pane:100211c1
+$ flowmux read-screen pane:100211c1
+bash-5.2$ sh run.sh 1
+[server] request 1 handled
+[server] request 2 handled
+[server] request 3 handled
+ERROR E100: handler_0 failed at src/handler_0.rs:10
+RESULT run=1 status=FAIL
+bash-5.2$ sh run.sh 2
+[server] request 1 handled
+[server] request 2 handled
+[server] request 3 handled
+RESULT run=2 status=PASS
+bash-5.2$

@@ -1,0 +1,290 @@
+{
+  "started_at": "2026-11-13T20:07:31+0900",
+  "baseline": "plain terminal emulator + one agent CLI, no multiplexer, no browser tool",
+  "binary": {
+    "gui": {
+      "path": "/home/junsu/.local/bin/flowmux",
+      "sha256": "885717aaafe28ca0ca9ddc3530f9f0cea1256d610b1d66c8d39b4bdeabd447e8"
+    },
+    "cli": {
+      "path": "/home/junsu/.local/bin/flowmuxctl",
+      "sha256": "e33483b7aa2c7bd5918226cb3e21247fed08a5da59b64c879b80d5f1aa1ca1a8"
+    }
+  },
+  "version": "flowmux 0.14.1",
+  "repo_head": "0e4fc4e646f29cfa662950f73c008d6e9b57de5a",
+  "host": {
+    "kernel": "7.0.0-42-generic",
+    "machine": "x86_64",
+    "display": "Xvfb 1600x1000, GSK_RENDERER=cairo"
+  },
+  "cross_pane_loop": {
+    "scenario": "5 fix-and-rerun rounds against a server log in another terminal",
+    "repeats": 10,
+    "manual_operations_plain_terminal_model": 25,
+    "manual_operations_flowmux": 0,
+    "elapsed_ms": {
+      "n": 10,
+      "p50": 153.34,
+      "min": 151.27,
+      "max": 166.39,
+      "p95": 166.39
+    },
+    "cli_calls_per_scenario": {
+      "n": 10,
+      "p50": 20.0,
+      "min": 20,
+      "max": 20,
+      "p95": 20
+    },
+    "bytes_per_scenario": {
+      "n": 10,
+      "p50": 9820.5,
+      "min": 8865,
+      "max": 9831,
+      "p95": 9831
+    },
+    "cli_latency_ms": {
+      "read-screen": {
+        "n": 100,
+        "p50": 2.24,
+        "min": 1.63,
+        "max": 2.98,
+        "p95": 2.64
+      },
+      "send-keys": {
+        "n": 100,
+        "p50": 2.22,
+        "min": 1.59,
+        "max": 4.45,
+        "p95": 2.81
+      },
+      "tree": {
+        "n": 100,
+        "p50": 2.18,
+        "min": 1.57,
+        "max": 2.89,
+        "p95": 2.55
+      }
+    },
+    "final_status": "PASS in every repeat"
+  },
+  "locate_finished": {
+    "scenario": "one of 8 terminals in 4 background workspaces reports completion",
+    "trials": 30,
+    "hook_call_to_listed_ms": {
+      "n": 30,
+      "p50": 5.88,
+      "min": 5.12,
+      "max": 9.81,
+      "p95": 7.93
+    },
+    "notification_listing": {
+      "cli_calls": 1,
+      "bytes": {
+        "n": 30,
+        "p50": 357.0,
+        "min": 357,
+        "max": 357,
+        "p95": 357
+      }
+    },
+    "screen_scan_of_all_panes": {
+      "cli_calls": 8,
+      "elapsed_ms": 18.1
+    },
+    "terminals_checked_plain_terminal_model": {
+      "expected": 4.5,
+      "worst": 8
+    },
+    "terminals_checked_flowmux": 1,
+    "listing_sample": "{\"notifications\": {\"entries\": [{\"id\": \"cd04c0be-4e6d-43f3-af66-1b5fcfc1fa4f\", \"title\": \"Claude ready\", \"body\": \"task complete\", \"level\": \"turn_completed\", \"created_at\": \"2026-11-13T11:07:36.173205247Z\", \"read\": false, \"pane\": \"b07479ba-6f2c-4329-82af-4b6991f33363\", \"surface\": null, \"workspace\": \"0c061039-049d-4ff2-9779-fa26cc2e02d3\"}], \"unread_count\": 1}}"
+  },
+  "reference_lookup": {
+    "scenario": "find one API detail on each of 5 offline Rust documentation pages",
+    "pages": [
+      {
+        "page": "std/vec/struct.Vec.html",
+        "lookup": "fn with_capacity(",
+        "answer_found": "with at least the specified capacity",
+        "raw_html_bytes": 951960,
+        "rendered_text_bytes": 222874,
+        "flowmux_lookup": {
+          "cli_calls": 2,
+          "bytes": 1880,
+          "elapsed_ms": 103.8
+        },
+        "dense_viewport_snapshot_bytes": 1419,
+        "reduction_vs_raw_html_pct": 99.8
+      },
+      {
+        "page": "std/collections/struct.HashMap.html",
+        "lookup": "fn contains_key",
+        "answer_found": "contains a value for the specified key",
+        "raw_html_bytes": 196067,
+        "rendered_text_bytes": 40528,
+        "flowmux_lookup": {
+          "cli_calls": 2,
+          "bytes": 1970,
+          "elapsed_ms": 30.1
+        },
+        "dense_viewport_snapshot_bytes": 1426,
+        "reduction_vs_raw_html_pct": 99.0
+      },
+      {
+        "page": "std/fs/struct.File.html",
+        "lookup": "fn sync_all(",
+        "answer_found": "sync all OS-internal",
+        "raw_html_bytes": 189085,
+        "rendered_text_bytes": 39824,
+        "flowmux_lookup": {
+          "cli_calls": 2,
+          "bytes": 1838,
+          "elapsed_ms": 28.1
+        },
+        "dense_viewport_snapshot_bytes": 1582,
+        "reduction_vs_raw_html_pct": 99.0
+      },
+      {
+        "page": "std/process/struct.Command.html",
+        "lookup": "fn current_dir",
+        "answer_found": "working directory for the child process",
+        "raw_html_bytes": 111765,
+        "rendered_text_bytes": 25507,
+        "flowmux_lookup": {
+          "cli_calls": 2,
+          "bytes": 1970,
+          "elapsed_ms": 21.4
+        },
+        "dense_viewport_snapshot_bytes": 1284,
+        "reduction_vs_raw_html_pct": 98.2
+      },
+      {
+        "page": "book/ch04-01-what-is-ownership.html",
+        "lookup": "Ownership Rules",
+        "answer_found": "Each value in Rust has an owner",
+        "raw_html_bytes": 56185,
+        "rendered_text_bytes": 25544,
+        "flowmux_lookup": {
+          "cli_calls": 2,
+          "bytes": 1913,
+          "elapsed_ms": 17.1
+        },
+        "dense_viewport_snapshot_bytes": 1189,
+        "reduction_vs_raw_html_pct": 96.6
+      }
+    ],
+    "total_raw_html_bytes": 1505062,
+    "total_rendered_text_bytes": 354277,
+    "total_flowmux_lookup_bytes": 9571,
+    "reduction_vs_raw_html_pct": 99.4,
+    "reduction_vs_rendered_text_pct": 97.3
+  },
+  "browser_actions": {
+    "samples": 20,
+    "warmup": 3,
+    "find_one_of_500": {
+      "whole_page_snapshot": {
+        "elapsed_ms": {
+          "n": 20,
+          "p50": 18.06,
+          "min": 16.32,
+          "max": 23.92,
+          "p95": 23.32
+        },
+        "cli_calls": 1.0,
+        "bytes": 204005
+      },
+      "targeted_find": {
+        "elapsed_ms": {
+          "n": 20,
+          "p50": 10.65,
+          "min": 8.83,
+          "max": 29.27,
+          "p95": 28.53
+        },
+        "cli_calls": 1.0,
+        "bytes": 598
+      },
+      "reduction_pct": {
+        "cli_calls": 0.0,
+        "bytes": 99.7,
+        "elapsed_p50": 41.0
+      }
+    },
+    "fill_5_fields": {
+      "one_call_per_field": {
+        "elapsed_ms": {
+          "n": 20,
+          "p50": 29.21,
+          "min": 26.4,
+          "max": 33.87,
+          "p95": 33.19
+        },
+        "cli_calls": 5.0,
+        "bytes": 65
+      },
+      "form_batch": {
+        "elapsed_ms": {
+          "n": 20,
+          "p50": 16.83,
+          "min": 14.09,
+          "max": 23.31,
+          "p95": 18.8
+        },
+        "cli_calls": 1.0,
+        "bytes": 817
+      },
+      "reduction_pct": {
+        "cli_calls": 80.0,
+        "bytes": -1156.9,
+        "elapsed_p50": 42.4
+      }
+    },
+    "wait_for_250ms_change": {
+      "snapshot_polling": {
+        "elapsed_ms": {
+          "n": 20,
+          "p50": 271.45,
+          "min": 265.35,
+          "max": 275.5,
+          "p95": 275.4
+        },
+        "cli_calls": 10.0,
+        "bytes": 3181
+      },
+      "typed_wait": {
+        "elapsed_ms": {
+          "n": 20,
+          "p50": 263.38,
+          "min": 261.41,
+          "max": 266.48,
+          "p95": 266.01
+        },
+        "cli_calls": 1.0,
+        "bytes": 39
+      },
+      "reduction_pct": {
+        "cli_calls": 90.0,
+        "bytes": 98.8,
+        "elapsed_p50": 3.0
+      }
+    }
+  },
+  "restore": {
+    "scenario": "relaunch after closing the window",
+    "rounds": 5,
+    "workspaces": 5,
+    "panes": 11,
+    "launch_to_restored_layout_ms": {
+      "n": 5,
+      "p50": 33.85,
+      "min": 33.72,
+      "max": 44.21,
+      "p95": 44.21
+    },
+    "terminals_in_their_workspace_directory_after_restore": 10,
+    "manual_commands_plain_terminal_model": 22,
+    "manual_commands_flowmux": 0
+  }
+}

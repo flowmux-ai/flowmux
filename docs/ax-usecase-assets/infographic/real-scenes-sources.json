@@ -1,0 +1,61 @@
+{
+  "method": "Original SVG logo and unaltered video-frame pixels composed in editable SVG; PNG rendered with CairoSVG. No generated app UI.",
+  "logo": "https://flowmux.org/assets/flowmux.svg",
+  "website": "https://flowmux.org/",
+  "feature_release": "v0.14.1",
+  "frame_note": "Official public demonstration recordings; capture dates may differ from latest release. Crops remove video captions or outer margins, never fabricate UI.",
+  "scenes": [
+    {
+      "file": "hero-agent-cli.png",
+      "url": "https://www.youtube.com/watch?v=Cs9xogILOjs",
+      "title": "AI에게 개발 서버와 테스트까지 맡겨봤습니다",
+      "seconds": 38,
+      "crop_xywh": [
+        214,
+        60,
+        1492,
+        837
+      ],
+      "observed": "Agent creates server and test panes, reads import failure, fixes code, restarts server, then runs tests."
+    },
+    {
+      "file": "workspaces.png",
+      "url": "https://www.youtube.com/watch?v=7-r-V--ozLA",
+      "title": "개발할 때 창만 늘어난다면? 터미널 하나로 정리해봤습니다",
+      "seconds": 24,
+      "crop_xywh": [
+        0,
+        0,
+        1920,
+        800
+      ],
+      "observed": "Overview shows six workspaces and supports switching between tasks."
+    },
+    {
+      "file": "code-review.png",
+      "url": "https://www.youtube.com/watch?v=uUszNX9y-70",
+      "title": "AI가 짠 코드, 리뷰 코멘트만 남기면 다시 고칩니다",
+      "seconds": 24,
+      "crop_xywh": [
+        384,
+        0,
+        1536,
+        910
+      ],
+      "observed": "Inline feedback attached to changed code, with Send action; subsequent video shows fixes."
+    },
+    {
+      "file": "team-office.png",
+      "url": "https://www.youtube.com/watch?v=pvXs1X_cj7c",
+      "title": "Claude와 Codex를 한 팀으로 돌려봤습니다",
+      "seconds": 36,
+      "crop_xywh": [
+        0,
+        0,
+        1920,
+        930
+      ],
+      "observed": "Codex lead delegates research, review and writing; AgentOffice displays worker states."
+    }
+  ]
+}

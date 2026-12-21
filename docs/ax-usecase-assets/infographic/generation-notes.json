@@ -1,0 +1,15 @@
+{
+  "type": "AI-generated explanatory infographic",
+  "tool": "built-in image_gen",
+  "release": "v0.14.1",
+  "checked_at": "2026-11-12",
+  "release_url": "https://github.com/flowmux-ai/flowmux/releases/tag/v0.14.1",
+  "feature_source": "https://github.com/flowmux-ai/flowmux/blob/v0.14.1/README.md",
+  "image": "/home/junsu/dev/os/flowmux/docs/ax-usecase-assets/images/00-flowmux-infographic-v0.14.1.png",
+  "size": [
+    1536,
+    1024
+  ],
+  "note": "Conceptual arrangement, not an actual screenshot or measured productivity result.",
+  "prompt": "generation-prompt.txt"
+}

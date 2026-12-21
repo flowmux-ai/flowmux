@@ -1,0 +1,122 @@
+[
+  {
+    "file": "images/01-overview.jpg",
+    "title": "README의 유튜브 소개 영상 미리보기",
+    "source": "resources/screenshot/flowmux-intro-preview.jpg",
+    "frame_zero_based": null,
+    "time_seconds": null,
+    "width": 850,
+    "height": 507,
+    "sha256": "2f737264158873ec568d5a5966f8eb75fba1340d577b05f922c5ae29a633a11d"
+  },
+  {
+    "file": "images/02-workspace-splits.png",
+    "title": "작업 공간과 터미널 분할",
+    "source": "resources/screenshot/view_split.gif",
+    "frame_zero_based": 234,
+    "time_seconds": 19.5,
+    "width": 1200,
+    "height": 815,
+    "sha256": "e3f86ad6f2a76b46e341e8901ba856e641bbd5a92a4464816873f77cdc4afd21"
+  },
+  {
+    "file": "images/03-files-editor.png",
+    "title": "파일 탐색과 내장 에디터",
+    "source": "resources/screenshot/usage_fileview_worktreeview.gif",
+    "frame_zero_based": 157,
+    "time_seconds": 13.08,
+    "width": 1200,
+    "height": 815,
+    "sha256": "34485c4940a09df869e2e95db3c39df21fd04b6dae9c26329aaf7345f67fcd66"
+  },
+  {
+    "file": "images/04-agent-notifications.png",
+    "title": "입력 요청 알림과 원본 터미널 이동",
+    "source": "resources/screenshot/claude_notification.gif",
+    "frame_zero_based": 135,
+    "time_seconds": 11.25,
+    "width": 1200,
+    "height": 815,
+    "sha256": "cedfdf289005fbcdca0b8f2b3341e6eed7da0b3a34d4859f34cb0d1b4d266190"
+  },
+  {
+    "file": "images/05-ai-usage.png",
+    "title": "Claude·Codex 사용량과 worktree 확인",
+    "source": "resources/screenshot/usage_fileview_worktreeview.gif",
+    "frame_zero_based": 327,
+    "time_seconds": 27.25,
+    "width": 1200,
+    "height": 815,
+    "sha256": "386bbf8277f52f1a3b0780657eb6162f719fe7d789ee92d86054ca9a0c11da4d"
+  },
+  {
+    "file": "images/06-agent-sessions.png",
+    "title": "온보딩용 Agent sessions 예시 화면",
+    "source": "resources/welcome/sessions.png",
+    "frame_zero_based": null,
+    "time_seconds": null,
+    "width": 1440,
+    "height": 900,
+    "sha256": "31bf5164e0e307f9cf28dfc46616e47e27eb0041a1ab4b47cf385b8af8dbdb2c"
+  },
+  {
+    "file": "images/07-session-flow.png",
+    "title": "분기된 대화의 관계를 표시하는 Session Flow",
+    "source": "resources/screenshot/flowmux-session-flow.gif",
+    "frame_zero_based": 252,
+    "time_seconds": 21.0,
+    "width": 1200,
+    "height": 815,
+    "sha256": "a55027f97fede57968f936aa5c447ae0a5c0fc8bbd9feb54f8616fc992001c0c"
+  },
+  {
+    "file": "images/08-browser-control.png",
+    "title": "에이전트의 브라우저 입력과 결과 확인",
+    "source": "resources/screenshot/video_control_browser.gif",
+    "frame_zero_based": 228,
+    "time_seconds": 19.0,
+    "width": 1200,
+    "height": 815,
+    "sha256": "03e06de640decbf4c6de79f8179fded6b7330e10663275f389443f31ffe3156e"
+  },
+  {
+    "file": "images/09-code-review.png",
+    "title": "코드 리뷰 의견을 에이전트로 전달",
+    "source": "resources/screenshot/flowmux-code-review.gif",
+    "frame_zero_based": 245,
+    "time_seconds": 20.42,
+    "width": 1200,
+    "height": 815,
+    "sha256": "6baf15032b2c751303c5f7871408e5a08c4966a554596e9bea83d6b39cdab7b9"
+  },
+  {
+    "file": "images/10-team-workspace.png",
+    "title": "Codex 리드·조사 작업자와 Claude 검토 작업자",
+    "source": "resources/screenshot/flowmux-team-workspace.gif",
+    "frame_zero_based": 410,
+    "time_seconds": 34.17,
+    "width": 1200,
+    "height": 815,
+    "sha256": "0c608f74ade34919f9ba95d4268d575623d29bfab841d79ebfa7755c201a4993"
+  },
+  {
+    "file": "images/11-markdown-preview.png",
+    "title": "Markdown 편집과 미리보기",
+    "source": "resources/screenshot/md_viewer.gif",
+    "frame_zero_based": 377,
+    "time_seconds": 31.42,
+    "width": 1200,
+    "height": 734,
+    "sha256": "55d657dcf28c7cebc2258a0b1f5a14b93eb92539b04a143e1cd1bd9bc623dd60"
+  },
+  {
+    "file": "images/12-terminal-search.png",
+    "title": "여러 터미널의 출력 검색",
+    "source": "resources/screenshot/flowmux-search-terminals.gif",
+    "frame_zero_based": 70,
+    "time_seconds": 5.83,
+    "width": 1200,
+    "height": 815,
+    "sha256": "28d9cc889d4532950df0e9d6e168214cfb57d4cd0b0623bfdc97382c7b8bf279"
+  }
+]

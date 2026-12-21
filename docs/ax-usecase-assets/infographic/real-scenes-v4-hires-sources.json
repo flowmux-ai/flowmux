@@ -1,0 +1,117 @@
+{
+  "status": "Local draft only; do not publish or update the submission until requested.",
+  "method": "Existing SVG composition extended using original logo and real screenshots. Screenshots are embedded unchanged and cropped with SVG viewBox; no fabricated UI.",
+  "logo": "https://flowmux.org/assets/flowmux.svg",
+  "hero": {
+    "source": "/home/junsu/Videos/Screencasts/Screencast from 2026-07-31 19-36-56.webm",
+    "seconds": 10,
+    "width": 2297,
+    "height": 1371,
+    "observed": "Same scene as the earlier reduced GIF; original recording preserves terminal text detail."
+  },
+  "existing_scene_sources": "real-scenes-sources.json",
+  "existing_asset_sources": "../image-manifest.json",
+  "new_video_sources": [
+    {
+      "url": "https://www.youtube.com/watch?v=42d0wK8LRLQ",
+      "seconds": 24,
+      "use": "Session Flow"
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=i0eK5eLPhr0",
+      "seconds": 20,
+      "use": "Agent Sessions"
+    },
+    {
+      "url": "https://www.youtube.com/watch?v=IWPEQMiBXTc",
+      "seconds": 40,
+      "use": "Document viewer"
+    }
+  ],
+  "embedded_images": [
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/flowmux.svg",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/hero-original-2297x1371.png",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/workspaces.png",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/workspaces.png",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/hero-agent-cli.png",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/code-review.png",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/42d0wK8LRLQ-24.png",
+      "crop_xywh": [
+        360,
+        95,
+        1536,
+        680
+      ]
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/i0eK5eLPhr0-020.png",
+      "crop_xywh": [
+        850,
+        50,
+        1060,
+        630
+      ]
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/team-office.png",
+      "crop_xywh": null
+    },
+    {
+      "file": "docs/ax-usecase-assets/images/03-files-editor.png",
+      "crop_xywh": [
+        233,
+        35,
+        965,
+        710
+      ]
+    },
+    {
+      "file": "docs/ax-usecase-assets/images/04-agent-notifications.png",
+      "crop_xywh": [
+        0,
+        0,
+        900,
+        520
+      ]
+    },
+    {
+      "file": "docs/ax-usecase-assets/infographic/references/IWPEQMiBXTc-040.png",
+      "crop_xywh": [
+        590,
+        160,
+        1105,
+        770
+      ]
+    }
+  ],
+  "output": {
+    "png": [
+      7200,
+      9720
+    ],
+    "preview": [
+      2400,
+      3240
+    ],
+    "pdf": "Vector text and shapes; screenshots retain source resolution."
+  }
+}

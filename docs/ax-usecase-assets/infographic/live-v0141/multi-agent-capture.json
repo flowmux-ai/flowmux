@@ -1,0 +1,408 @@
+{
+  "agents": [
+    {
+      "workspace": "◐ Flowmux 데모 · UI 설계",
+      "pane": "5f57e11f-14b4-4daf-bfc5-119e32642d48",
+      "name": "claude",
+      "status": "working",
+      "activity": "running",
+      "source": "flowmux:hook",
+      "status_evidence": {
+        "source": "hook",
+        "since": "2026-11-12T07:53:02.618091634Z"
+      },
+      "status_text": "Starting turn",
+      "seq": 1794469982611691403,
+      "custom_status": "Starting turn",
+      "session_id": "92e4d9c9-de93-410a-9888-2fb3afc38c33",
+      "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/412484.sock"
+    },
+    {
+      "workspace": "◐ Flowmux 데모 · UI 설계",
+      "pane": "7506ab69-377d-4445-a2d9-b790e461074a",
+      "name": "codex",
+      "status": "working",
+      "activity": "running",
+      "source": "flowmux:hook",
+      "status_evidence": {
+        "source": "hook",
+        "since": "2026-11-12T07:53:03.273732888Z"
+      },
+      "status_text": "Starting turn",
+      "seq": 1794469983269341654,
+      "custom_status": "Starting turn",
+      "session_id": "01a1ceb0-fbb1-73b2-8545-f7f00451d030"
+    },
+    {
+      "workspace": "◑ Core · 상태 설계",
+      "pane": "df246324-5c18-4b31-95f2-5eb982fc30af",
+      "name": "claude",
+      "status": "working",
+      "activity": "running",
+      "source": "flowmux:hook",
+      "status_evidence": {
+        "source": "hook",
+        "since": "2026-11-12T07:52:58.288882594Z"
+      },
+      "status_text": "Starting turn",
+      "seq": 1794469978287693309,
+      "custom_status": "Starting turn",
+      "session_id": "795576d3-4fff-4376-bb85-068a9de15910",
+      "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/442049.sock"
+    },
+    {
+      "workspace": "◐ Browser · 자동화 설계",
+      "pane": "f858b4af-2e93-4788-8e2b-6da7b5739816",
+      "name": "claude",
+      "status": "working",
+      "activity": "running",
+      "source": "flowmux:hook",
+      "status_evidence": {
+        "source": "hook",
+        "since": "2026-11-12T07:52:59.305688951Z"
+      },
+      "status_text": "Starting turn",
+      "seq": 1794469979304872587,
+      "custom_status": "Starting turn",
+      "session_id": "63510c2c-6dd2-4900-ae5e-6b1f8308b1cd",
+      "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/442087.sock"
+    },
+    {
+      "workspace": "◑ Editor · 저장 설계",
+      "pane": "25c8fb01-106c-4ba7-a776-80ce99ce115e",
+      "name": "claude",
+      "status": "working",
+      "activity": "running",
+      "source": "flowmux:hook",
+      "status_evidence": {
+        "source": "hook",
+        "since": "2026-11-12T07:53:00.081034467Z"
+      },
+      "status_text": "Starting turn",
+      "seq": 1794469980074583087,
+      "custom_status": "Starting turn",
+      "session_id": "31aecac4-349a-4f99-a2b6-84a03ee13049",
+      "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/442118.sock"
+    },
+    {
+      "workspace": "◑ Docs · 온보딩 설계",
+      "pane": "c5d38541-b509-457f-ba63-a466998b4d61",
+      "name": "claude",
+      "status": "working",
+      "activity": "running",
+      "source": "flowmux:hook",
+      "status_evidence": {
+        "source": "hook",
+        "since": "2026-11-12T07:53:00.822632851Z"
+      },
+      "status_text": "Starting turn",
+      "seq": 1794469980818915202,
+      "custom_status": "Starting turn",
+      "session_id": "e79b59f6-ee80-4e96-b792-03ebb8b8d2fd",
+      "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/442161.sock"
+    },
+    {
+      "workspace": "◐ QA · 검증 계획",
+      "pane": "e611db3f-9f4b-4666-80cb-0cc4605d0f49",
+      "name": "claude",
+      "status": "working",
+      "activity": "running",
+      "source": "flowmux:hook",
+      "status_evidence": {
+        "source": "hook",
+        "since": "2026-11-12T07:53:01.614408104Z"
+      },
+      "status_text": "Starting turn",
+      "seq": 1794469981613917637,
+      "custom_status": "Starting turn",
+      "session_id": "c0c3d0f2-1bc3-4a9b-8e0b-6b2412e80ee1",
+      "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/442202.sock"
+    }
+  ],
+  "active_count": 7,
+  "agent_count": 7,
+  "tree": {
+    "workspaces": [
+      {
+        "id": "94674eb2-534a-4595-909a-4bfc0549a7a3",
+        "name": "◐ Flowmux 데모 · UI 설계",
+        "root": "/home/junsu/dev/os/flowmux",
+        "location": {
+          "type": "local",
+          "root_dir": "/home/junsu/dev/os/flowmux"
+        },
+        "panes": [
+          {
+            "id": "5f57e11f-14b4-4daf-bfc5-119e32642d48",
+            "tabs": [
+              {
+                "id": "26dbccc8-0622-45c7-9592-b1a49bd9e140",
+                "title": "◐ Flowmux 데모 · UI 설계",
+                "kind": "terminal",
+                "active": true,
+                "agent": {
+                  "name": "claude",
+                  "status": "working",
+                  "activity": "running",
+                  "source": "flowmux:hook",
+                  "status_evidence": {
+                    "source": "hook",
+                    "since": "2026-11-12T07:53:02.618091634Z"
+                  },
+                  "status_text": "Starting turn",
+                  "seq": 1794469982611691403,
+                  "custom_status": "Starting turn",
+                  "session_id": "92e4d9c9-de93-410a-9888-2fb3afc38c33",
+                  "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/412484.sock"
+                }
+              }
+            ]
+          },
+          {
+            "id": "b2e26a89-7225-427e-8340-406abf4b8320",
+            "tabs": [
+              {
+                "id": "6106fd92-97a4-4b36-828c-e5357d724803",
+                "title": "workboard",
+                "kind": "terminal",
+                "active": true
+              }
+            ]
+          },
+          {
+            "id": "07018631-4b2e-4e09-9c60-44edc80b3333",
+            "tabs": [
+              {
+                "id": "c6a494f1-9ee8-42b8-b926-ff97b1079e73",
+                "title": "workboard",
+                "kind": "terminal",
+                "active": true
+              }
+            ]
+          },
+          {
+            "id": "7506ab69-377d-4445-a2d9-b790e461074a",
+            "tabs": [
+              {
+                "id": "e292a64f-2219-41ee-a766-23b16e0561c1",
+                "title": "⠼ 실행하세요 작업 보드 테스트 | flowmux",
+                "kind": "terminal",
+                "active": true,
+                "agent": {
+                  "name": "codex",
+                  "status": "working",
+                  "activity": "running",
+                  "source": "flowmux:hook",
+                  "status_evidence": {
+                    "source": "hook",
+                    "since": "2026-11-12T07:53:03.273732888Z"
+                  },
+                  "status_text": "Starting turn",
+                  "seq": 1794469983269341654,
+                  "custom_status": "Starting turn",
+                  "session_id": "01a1ceb0-fbb1-73b2-8545-f7f00451d030"
+                }
+              }
+            ]
+          },
+          {
+            "id": "b328be79-db4a-4006-990d-414fce6c6c96",
+            "tabs": [
+              {
+                "id": "fea033b1-d672-47aa-b0ed-363410ea3a71",
+                "title": "Workboard · Flowmux Demo",
+                "kind": "browser",
+                "active": true
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "30ff4caa-1c9a-495d-aca5-29d804924f7c",
+        "name": "◑ Core · 상태 설계",
+        "root": "/home/junsu/dev/os/flowmux/crates/flowmux-core",
+        "location": {
+          "type": "local",
+          "root_dir": "/home/junsu/dev/os/flowmux/crates/flowmux-core"
+        },
+        "panes": [
+          {
+            "id": "df246324-5c18-4b31-95f2-5eb982fc30af",
+            "tabs": [
+              {
+                "id": "48f11b94-35d5-4294-9606-da0f70f562b9",
+                "title": "◑ Core · 상태 설계",
+                "kind": "terminal",
+                "active": true,
+                "agent": {
+                  "name": "claude",
+                  "status": "working",
+                  "activity": "running",
+                  "source": "flowmux:hook",
+                  "status_evidence": {
+                    "source": "hook",
+                    "since": "2026-11-12T07:52:58.288882594Z"
+                  },
+                  "status_text": "Starting turn",
+                  "seq": 1794469978287693309,
+                  "custom_status": "Starting turn",
+                  "session_id": "795576d3-4fff-4376-bb85-068a9de15910",
+                  "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/442049.sock"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "0d247813-5a09-455b-8126-18a17b38ce63",
+        "name": "◐ Browser · 자동화 설계",
+        "root": "/home/junsu/dev/os/flowmux/crates/flowmux-browser",
+        "location": {
+          "type": "local",
+          "root_dir": "/home/junsu/dev/os/flowmux/crates/flowmux-browser"
+        },
+        "panes": [
+          {
+            "id": "f858b4af-2e93-4788-8e2b-6da7b5739816",
+            "tabs": [
+              {
+                "id": "e3ad3f50-35da-4cab-8046-45ee63cf33b1",
+                "title": "◐ Browser · 자동화 설계",
+                "kind": "terminal",
+                "active": true,
+                "agent": {
+                  "name": "claude",
+                  "status": "working",
+                  "activity": "running",
+                  "source": "flowmux:hook",
+                  "status_evidence": {
+                    "source": "hook",
+                    "since": "2026-11-12T07:52:59.305688951Z"
+                  },
+                  "status_text": "Starting turn",
+                  "seq": 1794469979304872587,
+                  "custom_status": "Starting turn",
+                  "session_id": "63510c2c-6dd2-4900-ae5e-6b1f8308b1cd",
+                  "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/442087.sock"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "230644b2-dc3e-404e-a73a-c3a73ff03ccd",
+        "name": "◑ Editor · 저장 설계",
+        "root": "/home/junsu/dev/os/flowmux/crates/flowmux-editor",
+        "location": {
+          "type": "local",
+          "root_dir": "/home/junsu/dev/os/flowmux/crates/flowmux-editor"
+        },
+        "panes": [
+          {
+            "id": "25c8fb01-106c-4ba7-a776-80ce99ce115e",
+            "tabs": [
+              {
+                "id": "84550e33-b8b8-4d69-beb6-bd0c90e3477f",
+                "title": "◑ Editor · 저장 설계",
+                "kind": "terminal",
+                "active": true,
+                "agent": {
+                  "name": "claude",
+                  "status": "working",
+                  "activity": "running",
+                  "source": "flowmux:hook",
+                  "status_evidence": {
+                    "source": "hook",
+                    "since": "2026-11-12T07:53:00.081034467Z"
+                  },
+                  "status_text": "Starting turn",
+                  "seq": 1794469980074583087,
+                  "custom_status": "Starting turn",
+                  "session_id": "31aecac4-349a-4f99-a2b6-84a03ee13049",
+                  "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/442118.sock"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "0f9d420f-8188-462d-91fb-d3d389fd080b",
+        "name": "◑ Docs · 온보딩 설계",
+        "root": "/home/junsu/dev/os/flowmux/docs",
+        "location": {
+          "type": "local",
+          "root_dir": "/home/junsu/dev/os/flowmux/docs"
+        },
+        "panes": [
+          {
+            "id": "c5d38541-b509-457f-ba63-a466998b4d61",
+            "tabs": [
+              {
+                "id": "9999f81a-6e17-4ef9-9f70-d507bd68e173",
+                "title": "◑ Docs · 온보딩 설계",
+                "kind": "terminal",
+                "active": true,
+                "agent": {
+                  "name": "claude",
+                  "status": "working",
+                  "activity": "running",
+                  "source": "flowmux:hook",
+                  "status_evidence": {
+                    "source": "hook",
+                    "since": "2026-11-12T07:53:00.822632851Z"
+                  },
+                  "status_text": "Starting turn",
+                  "seq": 1794469980818915202,
+                  "custom_status": "Starting turn",
+                  "session_id": "e79b59f6-ee80-4e96-b792-03ebb8b8d2fd",
+                  "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/442161.sock"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "7f395e99-68ec-4181-8be4-935a57d96b17",
+        "name": "◐ QA · 검증 계획",
+        "root": "/home/junsu/dev/os/flowmux",
+        "location": {
+          "type": "local",
+          "root_dir": "/home/junsu/dev/os/flowmux"
+        },
+        "panes": [
+          {
+            "id": "e611db3f-9f4b-4666-80cb-0cc4605d0f49",
+            "tabs": [
+              {
+                "id": "e96cdf92-487a-4ec5-937c-202197797183",
+                "title": "◐ QA · 검증 계획",
+                "kind": "terminal",
+                "active": true,
+                "agent": {
+                  "name": "claude",
+                  "status": "working",
+                  "activity": "running",
+                  "source": "flowmux:hook",
+                  "status_evidence": {
+                    "source": "hook",
+                    "since": "2026-11-12T07:53:01.614408104Z"
+                  },
+                  "status_text": "Starting turn",
+                  "seq": 1794469981613917637,
+                  "custom_status": "Starting turn",
+                  "session_id": "c0c3d0f2-1bc3-4a9b-8e0b-6b2412e80ee1",
+                  "messaging_socket": "/tmp/fm-gui-vm46oq_h/run/cc-socks/442202.sock"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "version": "flowmux 0.14.1",
+  "workspaces": 6,
+  "main_panes": 5,
+  "api_summary": {
+    "todo": 2,
+    "doing": 2,
+    "done": 2,
+    "total": 6,
+    "completion": 33
+  },
+  "rendered_metrics": {
+    "total": "6",
+    "doing": "2",
+    "completion": "33%",
+    "error": ""
+  },
+  "terminal_screens": {
+    "claude": "❯ 앞선 검토를 소개 화면에 읽기 쉽게 요약해주세요. 제목은 \"작업 보드 · UI      \n  설계\". 상태 라벨, 키보드 조작, 변경 알림, 날짜 입력, 담당자 필터를 각각     \n  1줄씩, 전체 8줄 이내로 작성하세요. 도구를 사용하거나 파일을 변경하지        \n  마세요.                                                                     \n\n● 작업 보드 · UI 설계\n  \n  - 상태 라벨: todo/doing/done을 색상과 함께 텍스트·아이콘으로도 구분합니다\n    (명암비 4.5:1 이상)\n  - 키보드 조작: 드래그 없이도 메뉴나 단축키로 상태를 바꿀 수 있고, 포커스가\n    항상 보입니다\n  - 변경 알림: 카드를 옮기거나 담당자를 바꾸면 aria-live로 스크린리더에\n    알립니다\n  - 날짜 입력: 네이티브 날짜 선택기를 쓰고, 남은 기간과 기한 초과를 텍스트로도\n    표시합니다\n  - 담당자 필터: 미지정 담당자를 표시하고, \"내 작업만 보기\"로 빠르게 훑어볼 수\n    있습니다\n\n✻ Cooked for 4s · done 4:37 PM\n                                                           [ TokenPanel ] [-]\n\n───────────────────────────────────────────────────── Flowmux 데모 · UI 설계 ─\n❯ \n──────────────────────────────────────────────────────────────────────────────\n  Opus 5.5 | xhi | flowmux | ░░░░░░░░░░ 3% | ContextQ:S(98)\n  Eff:S(92) | Compacts:0 | 3m | 5h:6% ↺8:10p | 7d:78%\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents\n",
+    "codex": "  없이, 작업 보드의 상태 집계와 입력 검증에 관해 통과한 테스트 6개의 이름과\n  의미를 각각 한 줄로 쓰고 마지막에 총 통과 수를 적어 주세요. 이전 컨텍스트\n  확인 오류와 실제 화면 미검증은 테스트 결과와 별개인 제한으로 마지막에 짧게\n  밝혀 주세요.\n\n\n• 이전 실행 결과를 기준으로 정리하겠습니다. 다만 상위 실행 지침에서 매 작업\n  전 Flowmux 컨텍스트 확인을 요구하므로, 해당 확인만 수행하고 테스트 재실행이\n  나 파일 수정은 하지 않겠습니다.\n\n• • test_all_complete: 모든 작업이 완료된 경우의 집계 확인 — 통과\n  • test_duplicate_id: 중복 ID 입력 검증 — 통과\n  • test_empty_board: 빈 작업 목록 처리 확인 — 통과\n  • test_input_is_unchanged: 처리 후 원본 입력 유지 확인 — 통과\n  • test_status_counts: 상태별 작업 수 집계 확인 — 통과\n  • test_unknown_status: 잘못된 상태 입력 검증 — 통과\n\n  총 통과 수: 6개 / 6개\n  별도 제한: Flowmux 컨텍스트 확인은 읽기 전용 경로 오류로 실패했으며, 실제\n  화면은 검증하지 않았습니다.\n\n  Worked for 11s • 16:42\n \n \n› Ask Codex to do anything\n \n  GPT-6-Astra high Fast · ~/dev/os/flowmux · 실행…  ⚠ 1 warning · f2 to view\n",
+    "server": "workboard $ rtk proxy python3 -u app.py\nFlowmux Demo · Workboard API\nhttp://127.0.0.1:48631\nGET /api/tasks  ·  GET /health\n16:43:08 \"GET / HTTP/1.1\" 200 -\n16:43:08 \"GET /api/tasks HTTP/1.1\" 200 -\n16:43:23 \"GET /api/tasks HTTP/1.1\" 200 -\n16:43:38 \"GET /api/tasks HTTP/1.1\" 200 -\n16:43:53 \"GET /api/tasks HTTP/1.1\" 200 -\n16:44:08 \"GET /api/tasks HTTP/1.1\" 200 -\n16:44:23 \"GET /api/tasks HTTP/1.1\" 200 -\n16:44:27 \"GET /api/tasks HTTP/1.1\" 200 -\n\n\n\n\n\n\n\n",
+    "tests": "workboard $ rtk proxy python3 -m unittest\n......\n----------------------------------------------------------------------\nRan 6 tests in 0.000s\n\nOK\nworkboard $ \n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+  }
+}
