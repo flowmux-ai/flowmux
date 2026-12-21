@@ -67,6 +67,50 @@ fn tab_location(
     })
 }
 
+pub(crate) async fn refresh_desktop_chat(cmd: &Cmd, socket: Option<&Path>) -> anyhow::Result<bool> {
+    let (session, agent) = match cmd {
+        Cmd::Identify { session, agent } => (session.as_deref(), agent.as_deref()),
+        // Local commands must also work when the window is offline.
+        Cmd::Hooks { .. }
+        | Cmd::Capabilities
+        | Cmd::Theme { .. }
+        | Cmd::ListBrowsers
+        | Cmd::Doctor
+        | Cmd::Fix
+        | Cmd::AgentRelay(_) => return Ok(false),
+        Cmd::Agent { op } if !matches!(op, AgentOp::Open { .. }) => return Ok(false),
+        Cmd::TmuxCompat { args } if args.first().map(String::as_str) == Some("-V") => {
+            return Ok(false)
+        }
+        _ => (None, None),
+    };
+    let Some(chat) = chat_io::DesktopChat::current(session, agent)? else {
+        return Ok(false);
+    };
+    let socket = socket.context("Missing desktop chat socket")?;
+    anyhow::ensure!(
+        std::env::var_os("FLOWMUX_SOCKET_PATH").as_deref() == Some(socket.as_os_str()),
+        "Chat belongs to another desktop"
+    );
+    let request = Request::Chat {
+        request: flowmux_ipc::protocol::ChatRequest::ResolveSession {
+            surface: chat.surface,
+            instance: chat.instance,
+            agent: chat.agent.clone(),
+            session_id: chat.session_id.clone(),
+        },
+    };
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        Client::connect(socket).await?.call(request).await
+    })
+    .await??;
+    let Response::Chat { value } = reply else {
+        anyhow::bail!("No matching live chat session");
+    };
+    chat.apply(&value)?;
+    Ok(true)
+}
+
 pub(crate) async fn run_identify(
     json: bool,
     session: Option<&str>,

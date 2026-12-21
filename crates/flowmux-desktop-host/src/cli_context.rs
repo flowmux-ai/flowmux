@@ -66,6 +66,25 @@ fn location<'a>(
     Ok((workspace, actual["id"].as_str().context("Missing pane")?))
 }
 
+pub fn refresh_chat(action: &Action) -> Result<bool> {
+    let (session, agent) = match action {
+        Action::Identify { session, agent } => (session.as_deref(), agent.as_deref()),
+        Action::Hooks(_) | Action::Capabilities | Action::Theme(_) | Action::ListBrowsers => {
+            return Ok(false)
+        }
+        _ => (None, None),
+    };
+    let Some(chat) = chat_io::DesktopChat::current(session, agent)? else {
+        return Ok(false);
+    };
+    let reply = exchange(packet(json!({"verb":"chat","request":{
+        "op":"resolve_session","surface":chat.surface,"instance":chat.instance,
+        "agent":chat.agent,"session_id":chat.session_id
+    }}))?)?;
+    chat.apply(&reply["chat"]["value"])?;
+    Ok(true)
+}
+
 pub fn identify(session: Option<&str>, agent: Option<&str>, name: bool, json: bool) -> Result<()> {
     // Never fall back to an inherited tab or the focused pane for an agent query.
     let verified = if let Some(session) = session {

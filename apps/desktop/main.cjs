@@ -648,6 +648,15 @@ app.whenReady().then(async () => {
     async (q) => sshPorts(q),
     () => handoff,
     skills.integrations,
+    async ({ surface, instance, agent, session_id }) => {
+      const kind = tabs.get(surface)?.kind
+      if (kind?.type !== 'chat' || (agent != null && agent !== kind.agent) ||
+          !(await chat?.matches(surface, instance, kind.agent, session_id)))
+        throw Error('No matching live chat session')
+      const location = surfaceLocation(surface)
+      if (!location || tabs.get(surface)?.kind.agent !== kind.agent) throw Error('Chat closed')
+      return location
+    },
   )
   process.env.FLOWMUX_DESKTOP_SOCKET = ctl.endpoint
   const handoff =

@@ -359,7 +359,7 @@ function answer(
       return { error: { code: 'unimplemented', message: 'Unsupported desktop request' } }
   }
 }
-function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, getHandoff, integrations) {
+function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, getHandoff, integrations, resolveChat) {
   const win = process.platform === 'win32'
   const dir = win || stableEndpoint ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-'))
   const endpoint =
@@ -376,7 +376,10 @@ function control(layout, send, post, pages, stableEndpoint, cliToken, sshPorts, 
         post({ notices: { request, verb, unread_only: unread_only === true, notification_id } }),
     )
   const chat = (request) =>
-    wait(
+    request.op === 'resolve_session' ? resolveChat(request).then(
+      value => ({ chat: { value } }),
+      e => ({ error: { code: 'not_found', message: e.message } }),
+    ) : wait(
       (e) => ({ chat: { value: e.value } }),
       (id) => post({ chatControl: { id, request } }),
       30000,

@@ -1365,6 +1365,7 @@ fn main() -> anyhow::Result<()> {
 
 async fn run_cli(mut cli: Cli) -> anyhow::Result<()> {
     let mut cmd = cli.cmd;
+    let desktop_chat = refresh_desktop_chat(&cmd, cli.socket.as_deref()).await?;
 
     // Local-only commands — handled before the daemon connect so they
     // work without a running flowmux GUI.
@@ -1474,6 +1475,9 @@ async fn run_cli(mut cli: Cli) -> anyhow::Result<()> {
         // Plain identity/capability probes work offline. Session identity
         // resolves a live binding instead of the shared server environment.
         Cmd::Identify { session, agent } => {
+            if desktop_chat {
+                return run_identify(cli.json, None, None, cli.socket).await;
+            }
             let socket = follow_hosted_tab(cli.socket.as_deref())
                 .await
                 .or(cli.socket);
@@ -1557,7 +1561,7 @@ async fn run_cli(mut cli: Cli) -> anyhow::Result<()> {
         Cmd::Browser {
             op: BrowserOp::Open { pane: None, .. },
             ..
-        } => std::env::var("CODEX_THREAD_ID")
+        } if !desktop_chat => std::env::var("CODEX_THREAD_ID")
             .or_else(|_| std::env::var("CODEX_SESSION_ID"))
             .ok(),
         _ => None,

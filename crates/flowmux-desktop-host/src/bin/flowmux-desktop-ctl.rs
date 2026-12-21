@@ -898,17 +898,26 @@ fn main() -> Result<()> {
     let args = Cli::parse();
     // Resolve the override once before starting any readers or dispatching
     // identify, hooks or batch operations. All use the same authenticated IPC.
-    if let Some(endpoint) = args.socket {
+    if let Some(endpoint) = &args.socket {
         if std::env::var_os("FLOWMUX_CLI_TOKEN").is_some() {
             if let Ok(inherited) = std::env::var("FLOWMUX_SOCKET_PATH") {
                 ensure!(
-                    endpoint == inherited,
+                    endpoint == &inherited,
                     "Cannot forward a terminal token to another desktop"
                 );
             }
         }
         std::env::set_var("FLOWMUX_SOCKET_PATH", endpoint);
     }
+    // Clap reads pane defaults from the environment. Reparse after following a moved chat.
+    let args = if cli_context::refresh_chat(&args.command)? {
+        if matches!(args.command, Action::Identify { .. }) {
+            return cli_context::identify(None, None, false, args.json);
+        }
+        Cli::parse()
+    } else {
+        args
+    };
     match &args.command {
         Action::NotifyStream { pane } => return cli_local::notify_stream(pane.as_deref()),
         Action::ListBrowsers => {

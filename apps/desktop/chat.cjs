@@ -151,6 +151,8 @@ const inherited = [
   'FLOWMUX_TAB_ID',
   'FLOWMUX_SOCKET_PATH',
   'FLOWMUX_CHAT_ID',
+  'FLOWMUX_CHAT_INSTANCE',
+  'FLOWMUX_HOSTED_SHELL',
   'FLOWMUX_CLI_TOKEN',
   'FLOWMUX_DESKTOP_CLI_TOKEN',
   'FLOWMUX_BUNDLED_CLI_PATH',
@@ -311,6 +313,9 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile) {
       env: chatEnv(provider, process.env, cliContext),
       ...(bin.shell ? { shell: true } : {}),
     }
+    // A surface may outlive several providers. Only its current process owns this binding.
+    const instance = cliContext?.socket && cliContext.surface === id ? randomUUID() : undefined
+    if (instance) options.env.FLOWMUX_CHAT_INSTANCE = instance
     const clineAcp = provider === 'cline' && args[0] === '--acp'
     const launched =
       provider === 'cline' && !clineAcp && clineChat.launch(spawnChild, bin, args, options)
@@ -325,6 +330,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile) {
     if (launched) groups.add(child)
     const session = {
       id,
+      instance,
       provider,
       cwd,
       plan,
@@ -503,7 +509,10 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile) {
       if (msg.usageId) turn.usageId = msg.usageId
       if (msg.usage) turn.usage = msg.usage
       if (msg.context) turn.context = msg.context
-      if (msg.sessionId) session.thread = msg.sessionId
+      if (msg.sessionId) {
+        session.thread = msg.sessionId
+        session.confirmedThread = msg.sessionId
+      }
       if (msg.receipt) appendReceipt(turn, msg.receipt)
       if (msg.delta) turn.partial += msg.delta
       if (msg.text) {
@@ -562,6 +571,12 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile) {
   }
   return {
     start,
+    matches(id, instance, provider, thread) {
+      const s = sessions.get(id)
+      return !!instance && s?.instance === instance && s.provider === provider &&
+        s.child.exitCode == null && s.child.signalCode == null && !s.child.killed &&
+        (thread == null || (provider === 'codex' && !!thread && thread === s.confirmedThread))
+    },
     busy: (id) => !!sessions.get(id)?.turn,
     refreshPermissions() {
       for (const session of sessions.values()) if (session.turn) session.rpc.refreshPermissions()

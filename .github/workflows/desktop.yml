@@ -165,6 +165,7 @@ jobs:
           fi
           # Windows runs the cwd case through PowerShell and OSC 9;9.
           FLOWMUX_TEST_CWD=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_CHAT_HOST=1 FLOWMUX_TEST_CHAT_CLI=1 "${run[@]}" node test/run-ui.cjs
           if [[ "$RUNNER_OS" = Windows ]]; then
             FLOWMUX_TEST_MENU_REFERENCE=1 node test/run-ui.cjs
           fi

@@ -86,7 +86,7 @@ function serve(file, fixture) {
         }
         runtime.prune(active)
       } else {
-        if (!['start','stop','answer','stopTask','steer','detach','prune','refreshPermissions'].includes(method))
+        if (!['start','stop','answer','stopTask','steer','detach','prune','refreshPermissions','matches'].includes(method))
           throw Error('Unknown chat action')
         if (method === 'start') {
           const [key, agent, cwd, prompt, session, settings] = args
@@ -227,6 +227,7 @@ function chatHost(dir, post, preferences, fixture) {
     busy: id => busy.has(id),
     restore: tabs => call('restore', [...tabs].filter(([, t]) => t.kind.type === 'chat').map(([id,t]) => [id,t.kind])),
     start: (...args) => call('start', args),
+    matches: (...args) => call('matches', args),
     steer: (...args) => call('steer', args),
     answer: (...args) => call('answer', args),
     stopTask: (...args) => call('stopTask', args),

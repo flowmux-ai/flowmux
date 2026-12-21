@@ -727,6 +727,8 @@ module.exports = async (win, paths, post, state, connection) => {
   }
   if (process.env.FLOWMUX_TEST_FONTS)
     return require('./font-ui.cjs')({ win, js, click, count, wait, capture })
+  if (process.env.FLOWMUX_TEST_CHAT_CLI)
+    return require('./chat-cli-ui.cjs').run({ js, state, count })
   if (process.env.FLOWMUX_TEST_GITHUB)
     return require('./github-ui.cjs')({ js, state, click, count, wait, capture })
   if (process.env.FLOWMUX_TEST_SSH_PORTS)

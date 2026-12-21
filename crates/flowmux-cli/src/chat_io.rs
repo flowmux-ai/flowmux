@@ -1,6 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use anyhow::{ensure, Context};
+use flowmux_core::{PaneId, SurfaceId, WorkspaceId};
 use serde_json::Value;
 use std::io::Read;
+
+pub(crate) struct DesktopChat {
+    pub surface: SurfaceId,
+    pub instance: uuid::Uuid,
+    pub agent: Option<String>,
+    pub session_id: Option<String>,
+}
+
+impl DesktopChat {
+    pub fn current(session: Option<&str>, agent: Option<&str>) -> anyhow::Result<Option<Self>> {
+        let Some(instance) = std::env::var_os("FLOWMUX_CHAT_INSTANCE") else {
+            return Ok(None);
+        };
+        let current = std::env::var("CODEX_THREAD_ID")
+            .or_else(|_| std::env::var("CODEX_SESSION_ID"))
+            .ok();
+        if let (Some(requested), Some(current)) = (session, current.as_deref()) {
+            ensure!(requested == current, "Different Codex chat session");
+        }
+        Ok(Some(Self {
+            surface: std::env::var("FLOWMUX_SURFACE_ID")?.parse()?,
+            instance: instance
+                .to_str()
+                .context("Invalid chat instance")?
+                .parse()?,
+            agent: agent.map(str::to_owned),
+            session_id: session.map(str::to_owned).or(current),
+        }))
+    }
+
+    /// Refresh only this CLI invocation. The long-lived provider keeps its original environment.
+    pub fn apply(&self, location: &Value) -> anyhow::Result<()> {
+        ensure!(
+            location["surface"] == self.surface.to_string(),
+            "No matching live chat session"
+        );
+        let pane: PaneId = serde_json::from_value(location["pane"].clone())?;
+        let workspace: WorkspaceId = serde_json::from_value(location["workspace"].clone())?;
+        std::env::set_var("FLOWMUX_PANE_ID", pane.to_string());
+        std::env::set_var("FLOWMUX_WORKSPACE_ID", workspace.to_string());
+        std::env::set_var("FLOWMUX_TAB_ID", workspace.to_string());
+        Ok(())
+    }
+}
 
 pub(crate) fn message(text: String) -> anyhow::Result<String> {
     const LIMIT: usize = 128 * 1024;

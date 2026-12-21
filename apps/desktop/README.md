@@ -24,6 +24,8 @@ npm ci
 npm start
 ```
 
+For chat CLI support on Linux and macOS, add `-p flowmux-cli` to the Cargo command above. Windows builds the CLI with the host. Keep the two binaries in the same build profile. Each chat CLI command checks the running provider and looks up the tab's current pane, so moving a tab keeps the same conversation. To test this with a simulated Codex turn, set `FLOWMUX_TEST_CHAT_HOST=1` and `FLOWMUX_TEST_CHAT_CLI=1` and run `npm run test:ui` in `apps/desktop`.
+
 On Windows, use **Options → General → Default shell** to select PowerShell, Command Prompt (`cmd.exe`), or a custom executable. Changing the selection affects new terminals. Existing tabs keep their running shell. The cmd preset uses the system executable and reports directory changes through its prompt. Agent commands that require PowerShell syntax still use PowerShell.
 
 If npm disabled install scripts, run `node node_modules/electron/install.js` before starting. On Windows the desktop uses the configured shell first, then `FLOWMUX_DESKTOP_SHELL`, then a PowerShell 7 installation in Program Files or a matching PowerShell directory on PATH, with Windows PowerShell 5.1 as fallback. This changes the default for new shells on machines with both installations. PowerShell 7 and 5.1 use different profiles and modules. Running sessions are left intact. Unix keeps its login shell from `$SHELL`. Set `FLOWMUX_DESKTOP_CWD` to an absolute start directory or `FLOWMUX_DESKTOP_SHELL` to an executable path to override the defaults. The host lookup order is `FLOWMUX_DESKTOP_HOST`, a staged binary in `apps/desktop/bin`, then release and debug Cargo targets. When cross-compiling, stage the executable for the OS where Electron runs. Keep a staged binary in sync with the checked-out sources.

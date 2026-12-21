@@ -13,6 +13,8 @@ test('A chat does not inherit the launching terminal or agent context', () => {
     FLOWMUX_SURFACE_ID: 's',
     FLOWMUX_SOCKET_PATH: '/tmp/gtk.sock',
     FLOWMUX_CHAT_ID: 'parent',
+    FLOWMUX_CHAT_INSTANCE: 'parent-instance',
+    FLOWMUX_HOSTED_SHELL: '1',
     FLOWMUX_CLI_TOKEN: 'parent-token',
     FLOWMUX_DESKTOP_CLI_TOKEN: 'host-token',
     FLOWMUX_BUNDLED_CLI_PATH: '/parent/flowmux',

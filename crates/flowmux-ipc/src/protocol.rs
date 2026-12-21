@@ -487,6 +487,13 @@ pub enum ChatRequest {
     Resolve {
         history: SurfaceId,
     },
+    /// Match a running desktop provider before locating its possibly moved chat tab.
+    ResolveSession {
+        surface: SurfaceId,
+        instance: uuid::Uuid,
+        agent: Option<String>,
+        session_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

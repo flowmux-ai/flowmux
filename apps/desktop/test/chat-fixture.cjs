@@ -16,7 +16,7 @@ if (require.main === module) {
     send({ method, params: { threadId, turnId, ...params }, id })
   require('node:readline')
     .createInterface({ input: process.stdin })
-    .on('line', (line) => {
+    .on('line', async (line) => {
       const { method, params, id, result } = JSON.parse(line)
       if (method === 'initialize') {
         if (initialized) process.exit(4)
@@ -340,6 +340,7 @@ if (require.main === module) {
         })
         event('turn/completed', { turnId, turn: { id: turnId, status: 'completed' } })
       } else if (method === 'turn/start' && params.input[0].text?.endsWith('Later message')) {
+        if (process.env.FLOWMUX_TEST_CHAT_CLI) await require('./chat-cli-ui.cjs').probe(threadId)
         const turnId = 'later'
         event('turn/completed', { turn: { id: 'test-turn', status: 'completed' } })
         event('item/completed', {

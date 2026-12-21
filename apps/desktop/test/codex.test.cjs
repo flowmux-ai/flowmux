@@ -161,7 +161,7 @@ function conversation(t, readOptions) {
     (name, args, opts) => {
       const child = require('./chat-fixture.cjs')(name, args, opts)
       const closed = new Promise((resolve) => child.once('close', resolve))
-      children.push({ child, closed })
+      children.push({ child, closed, instance: opts.env.FLOWMUX_CHAT_INSTANCE })
       return child
     },
     readOptions,
@@ -203,6 +203,20 @@ function conversation(t, readOptions) {
   }
   return { cli, children, messages, approval, finished, start, answer, grant, later }
 }
+test('Only the live Codex process can claim its confirmed thread', { timeout: 10000 }, async (t) => {
+  const { cli, children, later } = conversation(t)
+  const settings = { cliContext: { surface: 'tab', socket: 'test' } }
+  const matches = (index) => cli.matches('tab', children[index].instance, 'codex', 'test-session')
+  const first = later(settings)
+  assert.equal(matches(0), false)
+  await first
+  assert.equal(matches(0), true)
+  await later({ ...settings, plan: true })
+  assert.equal(matches(0), false)
+  assert.equal(matches(1), true)
+  cli.detach('tab')
+  assert.equal(matches(1), false)
+})
 test(
   'Chat permissions apply to selected agents, including existing requests, without a session grant',
   { timeout: 15000 },

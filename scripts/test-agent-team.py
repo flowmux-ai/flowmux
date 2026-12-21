@@ -409,7 +409,7 @@ class TeamTests(unittest.TestCase):
 
     def test_partial_managed_context_does_not_fall_back_to_ordinary_pane(self):
         args = type('Args', (), dict(socket=None, pane=None))()
-        for marker in ('FLOWMUX_AGENT_INSTANCE_ID', 'FLOWMUX_AGENT_HOST_EPOCH'):
+        for marker in ('FLOWMUX_AGENT_INSTANCE_ID', 'FLOWMUX_AGENT_HOST_EPOCH', 'FLOWMUX_CHAT_INSTANCE'):
             with self.subTest(marker=marker), \
                     patch.dict(os.environ, {marker: 'partial', 'FLOWMUX_PANE_ID': 'stale',
                                            'FLOWMUX_SOCKET_PATH': str(self.socket)}), \

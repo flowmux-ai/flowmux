@@ -280,6 +280,10 @@ def source_context(args, cli):
         origin = flowmux(cli, args.socket or os.environ.get("FLOWMUX_SOCKET_PATH"),
                          "identify", "--agent", "claude")
         socket, pane = origin["socket"], origin["pane"]
+    elif "FLOWMUX_CHAT_INSTANCE" in os.environ:
+        # A persistent chat can move without restarting the provider.
+        origin = flowmux(cli, os.environ.get("FLOWMUX_SOCKET_PATH"), "identify")
+        socket, pane = origin["socket"], origin["pane"]
     else:
         socket, pane = os.environ.get("FLOWMUX_SOCKET_PATH"), os.environ.get("FLOWMUX_PANE_ID")
     def endpoint(value):
