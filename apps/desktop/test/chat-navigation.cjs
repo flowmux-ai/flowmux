@@ -17,12 +17,14 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
       ',files:[],bytes,preview:bytes})})()',
   )
   const rows = []
+  const patch = '@@ -1 +1 @@\n- old\n+ <img src=x onerror=alert(1)>\n'
   const longReply =
     '현재 작업 디렉터리는 프로젝트 루트입니다. 새 탭에서도 같은 위치에서 작업을 이어갈 수 있습니다. ' +
     '터미널에서 아래 명령을 실행하면 현재 경로를 확인할 수 있습니다.\n\n' +
     '| 환경 | 명령어와 참고 문서 |\n| --- | --- |\n' +
     '| Bash | **pwd**<br>[GNU Bash 매뉴얼](https://www.gnu.org/software/bash/manual/) |\n' +
-    '| PowerShell | **Get-Location**<br />https://learn.microsoft.com/powershell/ |'
+    '| PowerShell | **Get-Location**<br />https://learn.microsoft.com/powershell/ |\n\n' +
+    '```diff\n' + patch + '```'
   const replies = {
     1: 'Only in the reply · 첫 답변',
     2: 'Earlier reply',
@@ -187,6 +189,8 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await count('.chat-turn > .reply', 1)
   await count('.chat-turn > .reply td br', 2)
   await count('.chat-turn > .reply td .chat-link', 2)
+  await count('.chat-turn > .reply .chat-diff .add', 1)
+  await count('.chat-turn > .reply img', 0)
   await checkReplies()
   await wait("document.querySelector('.chat-latest')?.innerText.includes('New messages')")
   assert.ok(Math.abs((await state())[0] - old) < 2)
@@ -195,9 +199,11 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await capture('rail-unread')
   await click('Jump to latest')
   await count('.chat-rail .waiting.current', 1)
-  post({ chat: id, approval: null, status: 'done', text: longReply + '\n\n```sh\npwd\n```' })
+  post({ chat: id, approval: null, status: 'done', text: longReply })
   await count('.chat-rail .waiting', 0)
   await count('.chat-message.reply td .chat-link', 2)
+  await count('.chat-message.reply .chat-diff .del', 1)
+  assert.equal(await js("document.querySelector('.reply .chat-diff').textContent"), patch)
   await count('.chat-turn', 24)
   await capture('chat-replies')
   const pane = "document.querySelector('.conversation').clientWidth"

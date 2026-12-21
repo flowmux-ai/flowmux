@@ -6,6 +6,21 @@ const { claude, permission } = require('../claude.cjs')
 const { parse } = require('../chat.cjs')
 const { questions } = require('../prompts.cjs')
 const tool = (tool_name, input) => ({ subtype: 'can_use_tool', tool_name, input })
+test('Patch previews keep permission scope and metadata, escaping control characters', () => {
+  const { approval } = require('../codex.cjs')
+  const method = 'item/fileChange/requestApproval'
+  const changes = [
+    { path: 'old', kind: { move_path: 'new' }, diff: '- old\n+ new\u202e' },
+    { path: 'two', diff: '+ next' },
+  ]
+  const preview = approval(method, { grantRoot: '/project' }, { changes })
+  assert.equal(preview.diff, true)
+  assert.match(preview.detail, /grantRoot.*\/project[\s\S]*move_path.*new.*\n- old\n\+ new\\u202e\n.*two.*\n\+ next/)
+  assert.equal(preview.once, undefined)
+  const unknown = approval(method, {}, { changes: [{ path: 'foo', diff: { type: 'binary' } }] })
+  assert.equal(unknown.diff, false)
+  assert.match(unknown.detail, /binary/)
+})
 test('Oversized approvals clip only the preview and keep existing permission restrictions', () => {
   const { approval } = require('../codex.cjs')
   const { promptQueue } = require('../prompts.cjs')

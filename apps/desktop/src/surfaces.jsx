@@ -11,7 +11,7 @@ import { CookieImport, ElementFeedback } from './browser-tools'
 import { compatible, maxPromptLength } from '../steer.cjs'
 import { notice as limitNotice, afterReset } from '../chat-limit.cjs'
 import * as composer from '../composer.cjs'
-import { ChatWork } from './chat-work'
+import { ChatWork, diffClass, WorkDetail } from './chat-work'
 import { Transcript, Outline } from './chat-navigation'
 import { turnsOf } from '../chat-navigation.cjs'
 import { appendReceipt, matchesReceipt } from '../receipts.cjs'
@@ -767,6 +767,13 @@ function renderAnswer(text) {
     markdown = new MarkdownIt({ html: false, breaks: true, linkify: true }).disable('image')
     markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
     markdown.inline.ruler.before('html_inline', 'chat_tags', chatTags)
+    markdown.options.highlight = (text, language) => {
+      if (!/^(diff|patch)$/i.test(language)) return ''
+      const lines = text.split(/(?<=\n)/).map((line) =>
+        '<span class="' + (diffClass(line) || '') + '">' + markdown.utils.escapeHtml(line) + '</span>',
+      )
+      return '<pre><code class="chat-diff">' + lines.join('') + '</code></pre>'
+    }
     markdown.renderer.rules.link_open = (tokens, i) => {
       const url = webUrl(tokens[i].attrGet('href'))
       if (!url) return '<span>'
@@ -906,9 +913,7 @@ function Approval({ id, request }) {
         />
       ) : (
         request.detail && (
-          <pre dir="ltr" tabIndex={0}>
-            {request.detail}
-          </pre>
+          <WorkDetail text={request.detail} diff={request.diff} dir="ltr" tabIndex={0} />
         )
       )}
       {questions.map((question, i) => (

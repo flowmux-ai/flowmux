@@ -53,18 +53,27 @@ function approval(method, params, item, plan) {
     title = 'Allow file changes'
     known = !!(item?.changes?.length || params.grantRoot)
   }
+  const diff =
+    file &&
+    Array.isArray(item?.changes) &&
+    item.changes.length > 0 &&
+    item.changes.every((change) => typeof change?.diff === 'string')
   const context = {
     grantRoot: params.grantRoot,
     permissions: params.permissions,
     network: params.networkApprovalContext,
     additionalPermissions: params.additionalPermissions,
-    changes: item?.changes,
+    changes: diff ? undefined : item?.changes,
   }
   detail = [
     params.reason,
     params.cwd || item?.cwd,
     params.command || item?.command,
     Object.values(context).some((v) => v != null) ? JSON.stringify(context, null, 2) : '',
+    // Keep path, operation and any extra metadata visible beside each literal patch.
+    ...(diff
+      ? item.changes.map(({ diff, ...metadata }) => JSON.stringify(metadata) + '\n' + diff)
+      : []),
   ]
     .filter(Boolean)
     .join('\n')
@@ -97,7 +106,7 @@ function approval(method, params, item, plan) {
     }
   }
   choices.push(['Deny', deny])
-  return { title, detail, choices, once }
+  return { title, detail, choices, once, diff }
 }
 function inputItems(text, files = []) {
   const images = files

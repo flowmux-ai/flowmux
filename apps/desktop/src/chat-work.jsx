@@ -2,17 +2,17 @@
 import React, { useLayoutEffect, useRef } from 'react'
 import { summary, matchesWork } from '../transcript-work.cjs'
 
-function diffClass(line) {
+export function diffClass(line) {
   if (/^(?:diff --git|---|\+\+\+)[ \t]/.test(line)) return 'diff-header'
   if (line.startsWith('@@')) return 'diff-hunk'
   if (line.startsWith('+')) return 'add'
   if (line.startsWith('-')) return 'del'
 }
 
-const WorkDetail = React.memo(function WorkDetail({ text, diff }) {
-  if (!diff) return <pre>{text}</pre>
+export const WorkDetail = React.memo(function WorkDetail({ text, diff, ...props }) {
+  if (!diff) return <pre {...props}>{text}</pre>
   return (
-    <pre className="chat-diff">
+    <pre className="chat-diff" {...props}>
       {text.split(/(?<=\n)/).map((line, i) => (
         <span key={i} className={diffClass(line)}>
           {line}

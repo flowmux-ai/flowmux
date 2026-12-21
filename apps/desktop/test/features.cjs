@@ -976,6 +976,8 @@ module.exports = async ({
   await capture('chat-steer')
   await button('Allow for this session')
   await wait("document.querySelector('.chat-approval strong')?.innerText==='Allow file changes'")
+  await count('.chat-approval .chat-diff .add', 1)
+  assert.match(await js("document.querySelector('.chat-approval pre').textContent"), /hello\.md[\s\S]*\n\+ example/)
   await button('Deny')
   await count('.chat-approval fieldset', 2)
   await button('Answer')

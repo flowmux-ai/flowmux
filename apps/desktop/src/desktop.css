@@ -708,8 +708,13 @@ dialog.bookmarks > button {
   color: var(--ink);
   font-size: 0.95em;
 }
-.chat-work > .chat-diff {
+.chat-work > .chat-diff,
+.conversation .chat-approval pre.chat-diff {
   padding-inline: 0;
+}
+.chat-md code.chat-diff {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .chat-diff > span {
   /* Block boxes would insert extra line breaks when copying the patch. */
