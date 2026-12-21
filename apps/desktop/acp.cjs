@@ -192,6 +192,7 @@ function acp(child, provider) {
       throw Error(
         name + ' is set to skip permission prompts. Choose a less permissive mode for this chat.',
       )
+    if (settings.connectOnly) return end()
     const prompt = []
     if (input.trim() || !settings.files?.length) prompt.push({ type: 'text', text: input })
     if (settings.files?.length && !images) throw Error(name + ' does not accept images.')

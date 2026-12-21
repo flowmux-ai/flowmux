@@ -72,6 +72,12 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     await click('Send')
   }
   await open('codex')
+  await js("document.querySelector('.compose textarea').focus()")
+  await js("document.execCommand('insertText', false, 'draft only')")
+  await click('Connect')
+  await wait("document.querySelector('.location [role=status]')?.innerText === 'Connected'")
+  assert.equal(await js("document.querySelector('.compose textarea').value"), 'draft only')
+  await count('.chat-turn', 0)
   await ask('Check workspace')
   await wait(work + "?.innerText.includes('Running · Read')")
   await count('.chat-work pre', 1)

@@ -305,7 +305,12 @@ export function viewEvent(event) {
     if (event.text || event.error) c.partial = ''
     if (event.steerKey !== undefined) c.steerKey = event.steerKey
     // GTK confirms an elevated access for one connection, which has ended.
+    if (event.disconnected || event.status === 'working' || event.branch) c.connection = c.connectionError = ''
     if (event.disconnected) c.allowedAccess = undefined
+    if (event.connection) {
+      c.connection = event.connection
+      c.connectionError = event.connectionError
+    }
     const wasRunning = c.started != null
     if (event.status) {
       if (event.status === 'working') {
@@ -327,7 +332,7 @@ export function viewEvent(event) {
       if (c.status === 'idle') c.partial = ''
     }
     if (event.sessionId) {
-      if (!c.sessionId && !c.messages.length && !event.text) c.loading = true
+      if (!c.sessionId && !c.messages.length && !event.text && !event.connection) c.loading = true
       c.sessionId = event.sessionId
     }
     if (event.usage || event.context) account(c, event)
@@ -1358,7 +1363,20 @@ export function Chat({ tab, pane, ui }) {
   const empty = !c.draft.trim() && !c.files.length
   const latestSubmit = useRef()
   latestSubmit.current = submit
+  const connecting = c.connection === 'connecting'
+  async function connect() {
+    if (c.connection === 'connecting' || c.status === 'working' || c.branching || c.loading) return
+    if (needsConfirmation(c, preferences())) return authorize(connect)
+    fail('')
+    viewEvent({ chat: id, connection: 'connecting' })
+    try {
+      await service({ op: 'chat', id, ...preferences(), connectOnly: true, prompt: '', resume: c.sessionId })
+    } catch (e) {
+      viewEvent({ chat: id, connection: 'error', connectionError: e.message })
+    }
+  }
   async function submit() {
+    if (connecting) return
     if (c.assigning || c.pasting || c.continuing || empty || c.loading || (!busy && c.steering))
       return
     if (forking) return
@@ -1970,8 +1988,11 @@ export function Chat({ tab, pane, ui }) {
         <span title={kind.cwd} className="grow">
           {kind.cwd}
         </span>
+        {!busy && !forking && !c.loading && !c.sessionId && c.connection !== 'connected' &&
+          <button aria-label="Connect" disabled={connecting} onClick={connect}>{connecting ? 'Connecting…' : 'Connect'}</button>}
         <small role="status">
-          {forking
+          {c.connectionError || (c.connection === 'connected' ? 'Connected' :
+            c.connection === 'checked' ? 'Connection checked' : connecting ? 'Connecting…' : forking
             ? 'Forking…'
             : c.loading
               ? 'Loading history…'
@@ -1985,7 +2006,7 @@ export function Chat({ tab, pane, ui }) {
                   ? 'Error'
                   : c.sessionId
                     ? 'Ready'
-                    : 'Ready to connect'}
+                    : 'Ready to connect')}
         </small>
         {turns.length > 0 && (
           <Outline turns={turns} messages={c.messages} navigation={navigation} />
@@ -2558,7 +2579,7 @@ export function Chat({ tab, pane, ui }) {
               aria-label={c.editing ? 'Save queued message' : 'Send'}
               onMouseDown={(e) => e.preventDefault()}
               onClick={submit}
-              disabled={forking || c.loading || c.pasting || c.assigning || empty}
+              disabled={connecting || forking || c.loading || c.pasting || c.assigning || empty}
             >
               {c.editing ? <Icon name="check" /> : tasks?.size ? 'Assign' : 'Send'}
             </button>

@@ -153,7 +153,7 @@ function codex(child, automatic) {
     if (current || (thread && context.resume !== thread)) throw Error('Unexpected Codex session')
     if (!thread) total = context.resume ? context.settings.usageTotal : { input: 0, output: 0 }
     begin(context, emit, finish)
-    if (thread) return submit()
+    if (thread) return context.settings.connectOnly ? end() : submit()
     call('initialize', {
       clientInfo: { name: 'flowmux', title: 'Flowmux', version: require('./package.json').version },
       capabilities: { experimentalApi: true },
@@ -301,6 +301,7 @@ function codex(child, automatic) {
       )
         return end('Unexpected Codex thread')
       current.emit({ sessionId: thread, model: result.model })
+      if (current.context.settings.connectOnly) return end()
       if (current.stopping) return end('Stopped before submitting a turn')
       submit()
     } else if (method.startsWith('thread/goal/')) {

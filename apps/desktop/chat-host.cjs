@@ -91,7 +91,7 @@ function serve(file, fixture) {
         if (method === 'start') {
           const [key, agent, cwd, prompt, session, settings] = args
           if (runtime.busy(key)) throw Error('Already working')
-          active.set(key, { agent, cwd, session, started: Date.now(), partial: '', answers: [], pending: [],
+          if (!settings.connectOnly) active.set(key, { agent, cwd, session, started: Date.now(), partial: '', answers: [], pending: [],
             messages: [{ body: prompt, own: true, files: settings.imageIds }] })
         }
         if (method === 'prune') {

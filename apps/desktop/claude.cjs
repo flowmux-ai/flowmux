@@ -142,6 +142,7 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       clearTimeout(timer)
       if (Array.isArray(response.response?.commands))
         emit({ commands: require('./chat-commands.cjs').catalog(response.response.commands) })
+      if (settings.connectOnly) return end()
       send({
         type: 'user',
         message: { role: 'user', content: content(input, settings.images) },

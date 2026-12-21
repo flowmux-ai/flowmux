@@ -234,6 +234,11 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     const dead = !child.stdin.writable || child.exitCode != null
     if (reason || !session.persistent || dead)
       close(id, !!reason, (!!reason && !turn.stopped) || (session.persistent && dead))
+    if (turn.settings.connectOnly) {
+      update({ connection: reason ? 'error' : session.persistent ? 'connected' : 'checked',
+        connectionError: reason || '' })
+      return
+    }
     const elapsed = Math.floor((performance.now() - turn.start) / 1000)
     if (session.thread && (turn.stopped || reason || !turn.transcript.length && !turn.partial)) {
       const outcome = turn.stopped ? 'Stopped' : dead ? 'Disconnected' : 'Failed'
@@ -370,7 +375,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
       !providers.includes(provider) ||
       session?.turn ||
       typeof prompt !== 'string' ||
-      (!prompt.trim() && !settings.files?.length) ||
+      (!prompt.trim() && !settings.files?.length && !settings.connectOnly) ||
       prompt.length > maxPromptLength
     )
       throw Error('Invalid chat turn')
@@ -378,6 +383,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
     if (provider === 'cline') {
       if (prompt.includes('\0')) throw Error('Cline chat does not accept NUL characters.')
       if (!settings.clineAcp) {
+        if (settings.connectOnly) throw Error('Connect requires a Cline version with ACP support.')
         if (settings.files?.length || settings.images?.length || settings.imageIds?.length)
           throw Error('Cline image attachments require an image-capable ACP provider.')
         args.push('--', prompt)
@@ -484,7 +490,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         turn.error = msg.error
         return
       }
-      post({ chat: id, ...msg })
+      post({ chat: id, ...msg, ...(settings.connectOnly ? { connection: 'connecting' } : {}) })
     }
     // Read the saved preference at decision time, never from turn input.
     function autoAllow() {
@@ -527,7 +533,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({})) {
         shutdown(session.child)
       } else complete(session, reason)
     }
-    emit({ status: 'working', name: provider, ...(automatic ? { automatic: prompt } : {}) })
+    if (!settings.connectOnly) emit({ status: 'working', name: provider, ...(automatic ? { automatic: prompt } : {}) })
     return { context, emit, finish }
   }
   return {

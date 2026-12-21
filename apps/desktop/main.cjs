@@ -1624,6 +1624,7 @@ app.whenReady().then(async () => {
         throw Error('Resume this conversation from Agent sessions')
       await chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
         acpArgs,
+        connectOnly: q.connectOnly === true,
         orchestrator,
         clineAcp,
         model: q.model,
