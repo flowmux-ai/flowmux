@@ -1,7 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+members = [
+    "crates/flowmux-browser",
+    "crates/flowmux-cli",
+    "crates/flowmux-config",
+    "crates/flowmux-cookies",
+    "crates/flowmux-core",
+    "crates/flowmux-daemon",
+    "crates/flowmux-desktop-host",
+    "crates/flowmux-editor",
+    "crates/flowmux-ipc",
+    "crates/flowmux-notify",
+    "crates/flowmux-procmon",
+    "crates/flowmux-session-history",
+    "crates/flowmux-state",
+    "crates/flowmux-terminal",
+    "crates/flowmux-vcs",
+]
 exclude = ["vendor/alacritty_terminal"]
 [workspace.package]
 version = "0.17.0"

@@ -4,8 +4,8 @@
 # Build and install the Flowmux desktop app on macOS.
 #
 # Usage:
-#   scripts/install-macos.sh [--check] [--launch] [--app-dir DIR] [--bin-dir DIR]
-#                            [--bundle-only]
+#   scripts/install-macos.sh [--check] [--yes] [--launch] [--app-dir DIR]
+#                            [--bin-dir DIR] [--bundle-only]
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,6 +13,7 @@ APP_DIR="${FLOWMUX_MACOS_APP_DIR:-$HOME/Applications}"
 BIN_DIR="${FLOWMUX_MACOS_BIN_DIR:-$HOME/.local/bin}"
 NODE_MAJOR=24
 CHECK_ONLY=false
+ASSUME_YES=false
 BUNDLE_ONLY=false
 LAUNCH=false
 
@@ -24,6 +25,10 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --check)
             CHECK_ONLY=true
+            shift
+            ;;
+        -y|--yes)
+            ASSUME_YES=true
             shift
             ;;
         # Older callers choose a Cargo profile. The app always uses release builds.
@@ -64,6 +69,9 @@ fi
 
 confirm() {
     local answer
+    if [ "$ASSUME_YES" = true ]; then
+        return 0
+    fi
     if ! ( : </dev/tty ) 2>/dev/null; then
         echo "error: dependency installation needs a terminal; rerun ./install.sh in a terminal" >&2
         exit 1
@@ -172,7 +180,8 @@ cd "$REPO_ROOT"
 echo "==> building flowmux (release)"
 cargo build --release --locked -p flowmux-desktop-host -p flowmux-cli -p flowmux-daemon
 work=$(mktemp -d /tmp/flowmux-package.XXXXXX)
-trap 'rm -rf "$work"' EXIT
+bundle_pending=""
+trap 'rm -rf "$work" "${bundle_pending:-}"' EXIT
 (
     cd apps/desktop
     npm ci --no-audit --no-fund
@@ -242,6 +251,10 @@ bundle_pending=$(mktemp -d "$APP_DIR/.Flowmux.app.previous.XXXXXX")
 echo "==> installing app to $bundle_dest"
 cp -R "$bundle_work/Contents" "$bundle_pending/Contents"
 codesign --verify --deep --strict "$bundle_pending"
+bundle_dest_existed=false
+if [ -e "$bundle_dest" ]; then
+    bundle_dest_existed=true
+fi
 # Keep the outer app directory for Dock bookmarks and retain old mapped files.
 python3 - "$bundle_pending" "$bundle_dest" <<'PYTHON'
 import ctypes
@@ -261,6 +274,24 @@ if os.path.exists(destination):
 else:
     os.rename(pending, destination)
 PYTHON
+retained=""
+if [ "$bundle_dest_existed" = true ]; then
+    retained="$bundle_pending"
+fi
+bundle_pending=""
+# Drop retained copies from earlier updates once no process maps them.
+for previous in "$APP_DIR"/.Flowmux.app.previous.*; do
+    [ -d "$previous" ] && [ "$previous" != "$retained" ] || continue
+    users=$(lsof -t -- \
+        "$previous/Contents/MacOS/FlowmuxDesktop" \
+        "$previous/Contents/MacOS/flowmux" \
+        "$previous/Contents/MacOS/flowmuxctl" \
+        "$previous/Contents/MacOS/flowmux-md-viewer" \
+        "$previous/Contents/MacOS/flowmux-daemon" \
+        "$previous/Contents/Resources/app/bin/flowmux-desktop-host" \
+        2>/dev/null || true)
+    [ -n "$users" ] || rm -rf "$previous"
+done
 # Link the CLI from the app so a bare flowmux finds and opens it.
 for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
     ln -sfn "$bundle_dest/Contents/Resources/app/bin/cli/$binary" "$BIN_DIR/$binary"

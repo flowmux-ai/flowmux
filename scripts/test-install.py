@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -82,6 +83,119 @@ else: sys.exit(99)  # --check must never install packages.
         self.assertIn("unsupported", result.stderr)
         self.assertEqual((self.root / "calls").read_text().splitlines(), ["uname"])
         self.assertFalse((self.root / "macos-args").exists())
+
+    def test_workspace_members_are_explicit_so_orphan_crate_dirs_never_break_builds(self):
+        manifest = tomllib.loads((REPO / "Cargo.toml").read_text())
+        members = manifest["workspace"]["members"]
+        self.assertNotIn("crates/*", members)
+        self.assertNotIn("crates/flowmux", members)
+        expected = sorted(
+            f"crates/{path.parent.name}"
+            for path in (REPO / "crates").glob("*/Cargo.toml")
+        )
+        self.assertEqual(sorted(members), expected)
+
+    def test_linux_accepts_ubuntu_2204_package_names(self):
+        stubs = self.root / "bin"
+        (stubs / "dpkg-query").write_text(f"#!{sys.executable}\n" + '''import os, sys
+pkg = sys.argv[-1]
+if pkg in ("libgtk-3-0t64", "libasound2t64"):
+    sys.exit(1)
+if os.environ.get("MISSING_GTK3") and pkg == "libgtk-3-0":
+    sys.exit(1)
+print("install ok installed")
+''')
+        (stubs / "dpkg-query").chmod(0o755)
+        (stubs / "apt-cache").write_text(f"#!{sys.executable}\n" + '''import sys
+pkg = sys.argv[-1]
+sys.exit(0 if pkg == "libgtk-3-0" else 1)
+''')
+        (stubs / "apt-cache").chmod(0o755)
+        result = self.run_installer("Linux", "--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("prerequisites OK", result.stdout)
+        env = dict(self.env, TEST_OS="Linux", MISSING_GTK3="1")
+        missing = subprocess.run(
+            ["/bin/bash", str(self.source / "install.sh"), "--check"],
+            env=env, cwd=self.root, text=True, capture_output=True, timeout=10,
+        )
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("libgtk-3-0", missing.stderr)
+        self.assertNotIn("libgtk-3-0t64", missing.stderr)
+
+    def test_linux_upgrade_replaces_legacy_cargo_bin_and_preserves_fresh_installs(self):
+        stubs = self.root / "bin"
+        (self.source / "apps/desktop").mkdir(parents=True)
+        (self.source / "packaging/desktop").mkdir(parents=True)
+        (self.source / "packaging/apparmor").mkdir(parents=True)
+        (self.source / "resources/icons").mkdir(parents=True)
+        (self.source / "packaging/desktop/flowmux-desktop.desktop").write_text(
+            "[Desktop Entry]\nName=Flowmux\nExec=flowmux-desktop %F\n"
+        )
+        (self.source / "packaging/apparmor/flowmux-desktop-user").write_text("# stub\n")
+        (self.source / "resources/icons/flowmux.svg").write_text("<svg/>")
+        for size in (16, 24, 32, 48, 64, 96, 128, 256, 512):
+            (self.source / f"resources/icons/flowmux-{size}.png").write_bytes(b"png")
+
+        (stubs / "cargo").write_text(f"#!{sys.executable}\n" + '''import sys
+if "--version" in sys.argv:
+    print("cargo 1.99.0")
+''')
+        (stubs / "cargo").chmod(0o755)
+        (stubs / "npm").write_text(f"#!{sys.executable}\n" + '''import os, pathlib, sys
+if "package" in sys.argv:
+    out = pathlib.Path(os.environ["FLOWMUX_PACKAGE_OUT"]) / "Flowmux-linux-x64"
+    cli = out / "resources/app/bin/cli"
+    cli.mkdir(parents=True, exist_ok=True)
+    for rel in [out / "flowmux-desktop", cli / "flowmux", cli / "flowmuxctl",
+                cli / "flowmux-daemon", cli / "flowmux-md-viewer"]:
+        rel.write_text("#!/bin/sh\\nexit 0\\n")
+        rel.chmod(0o755)
+''')
+        (stubs / "npm").chmod(0o755)
+        (stubs / "sudo").write_text("#!/bin/sh\nexit 0\n")
+        (stubs / "sudo").chmod(0o755)
+
+        home = self.root / "home"
+        data_dir = home / ".local/share"
+        cargo_bin = home / ".cargo/bin"
+        cargo_bin.mkdir(parents=True)
+        for name in ("flowmux", "flowmuxctl", "flowmux-daemon", "flowmux-md-viewer"):
+            old = cargo_bin / name
+            old.write_text("legacy-gtk-binary")
+            old.chmod(0o755)
+        stale_prev = data_dir / "flowmux/.app.previous.unused"
+        stale_prev.mkdir(parents=True)
+        existing_app = data_dir / "flowmux/app"
+        existing_app.mkdir(parents=True)
+        (existing_app / "marker").write_text("previous-release")
+        old_md_desktop = data_dir / "applications/com.flowmux.App.Markdown.desktop"
+        old_md_desktop.parent.mkdir(parents=True, exist_ok=True)
+        old_md_desktop.write_text("[Desktop Entry]\n")
+
+        result = self.run_installer("Linux", "--yes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        app_dir = data_dir / "flowmux/app"
+        for bin_dir in (home / ".local/bin", cargo_bin):
+            for name in ("flowmux", "flowmuxctl", "flowmux-daemon", "flowmux-md-viewer"):
+                link = bin_dir / name
+                self.assertTrue(link.is_symlink(), f"{link} should be a symlink")
+                self.assertEqual(link.resolve(), (app_dir / "resources/app/bin/cli" / name).resolve())
+            desktop_link = bin_dir / "flowmux-desktop"
+            self.assertTrue(desktop_link.is_symlink())
+            self.assertEqual(desktop_link.resolve(), (app_dir / "flowmux-desktop").resolve())
+        self.assertFalse(stale_prev.exists(), "unused previous copy should be removed")
+        retained = list((data_dir / "flowmux").glob(".app.previous.*"))
+        self.assertEqual(len(retained), 1)
+        self.assertEqual((retained[0] / "app/marker").read_text(), "previous-release")
+        self.assertFalse(old_md_desktop.exists())
+
+        # Fresh install with an empty ~/.cargo/bin must not create links there.
+        for item in cargo_bin.iterdir():
+            item.unlink()
+        fresh = self.run_installer("Linux", "--yes")
+        self.assertEqual(fresh.returncode, 0, fresh.stdout + fresh.stderr)
+        self.assertEqual(list(cargo_bin.iterdir()), [])
 
 
 class MacosDependencyTests(unittest.TestCase):
@@ -187,6 +301,12 @@ elif name == "cargo": sys.exit(23)  # Stop before any real build or app mutation
         self.assertIn("needs a terminal", result.stderr)
         self.assertNotIn("brew install", self.calls())
         self.assertNotIn("cargo build", self.calls())
+
+    def test_yes_flag_installs_missing_dependencies_without_tty(self):
+        result = self.run_installer("--yes")
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertIn("brew install node@24", self.calls())
+        self.assertLess(self.calls().index("brew install"), self.calls().index("cargo build"))
 
     def test_decline_stops_before_install_or_build(self):
         result = self.run_installer(answer=b"n\n")

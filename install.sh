@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Build and install the Flowmux desktop app on macOS or apt-based Linux
-# (Ubuntu 24.04+). macOS delegates to scripts/install-macos.sh with all
+# (Ubuntu 22.04+). macOS delegates to scripts/install-macos.sh with all
 # arguments unchanged. Linux installs the app under ~/.local/share/flowmux,
 # links its CLI into ~/.local/bin and adds a launcher entry and icons.
 #
@@ -83,21 +83,44 @@ if [ -r /etc/os-release ]; then
     # shellcheck disable=SC1091
     . /etc/os-release
     if [ "${ID:-}" = ubuntu ] \
-        && dpkg --compare-versions "${VERSION_ID:-0}" lt 24.04; then
-        echo "error: Ubuntu ${VERSION_ID:-unknown} is below flowmux's native-build floor (24.04)." >&2
+        && dpkg --compare-versions "${VERSION_ID:-0}" lt 22.04; then
+        echo "error: Ubuntu ${VERSION_ID:-unknown} is below flowmux's native-build floor (22.04)." >&2
         exit 1
     fi
 fi
 
 REQUIRED_APT_PACKAGES=(
     ca-certificates curl git xz-utils build-essential pkg-config libdbus-1-dev
-    libgtk-3-0t64 libnss3 libasound2t64 libgbm1 xdg-utils
+    "libgtk-3-0t64|libgtk-3-0" libnss3 "libasound2t64|libasound2" libgbm1 xdg-utils
 )
+package_installed() {
+    dpkg-query -W -f='${Status}' "$1" 2>/dev/null \
+        | grep -q '^install ok installed$'
+}
+resolve_missing_package() {
+    local spec="$1" candidate first=""
+    local IFS='|'
+    for candidate in $spec; do
+        [ -n "$first" ] || first="$candidate"
+        if package_installed "$candidate"; then
+            return 1
+        fi
+    done
+    if command -v apt-cache >/dev/null 2>&1; then
+        for candidate in $spec; do
+            if apt-cache show "$candidate" >/dev/null 2>&1; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    fi
+    printf '%s\n' "$first"
+    return 0
+}
 MISSING_APT_PACKAGES=()
 for package in "${REQUIRED_APT_PACKAGES[@]}"; do
-    if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null \
-        | grep -q '^install ok installed$'; then
-        MISSING_APT_PACKAGES+=("$package")
+    if resolved=$(resolve_missing_package "$package"); then
+        MISSING_APT_PACKAGES+=("$resolved")
     fi
 done
 
@@ -206,7 +229,8 @@ fi
 echo "==> building flowmux (release)"
 cargo build --release --locked -p flowmux-desktop-host -p flowmux-cli -p flowmux-daemon
 work=$(mktemp -d)
-trap 'rm -rf "$work" "${node_work:-}"' EXIT
+pending=""
+trap 'rm -rf "$work" "${node_work:-}" "${pending:-}"' EXIT
 (
     cd apps/desktop
     npm ci --no-audit --no-fund
@@ -221,22 +245,57 @@ echo "==> installing app to $APP_DIR"
 mkdir -p "$APP_ROOT"
 pending=$(mktemp -d "$APP_ROOT/.app.pending.XXXXXX")
 cp -a "$packaged/." "$pending/"
+dir_in_use() {
+    local dir="$1" exe target
+    for exe in /proc/[0-9]*/exe; do
+        target=$(readlink "$exe" 2>/dev/null || true)
+        case "$target" in
+            "$dir"/*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 # Running windows keep their files in the retained copy; the next launch uses the new one.
 for previous in "$APP_ROOT"/.app.previous.*; do
-    [ -d "$previous" ] && rm -rf "$previous"
+    if [ -d "$previous" ] && ! dir_in_use "$previous"; then
+        rm -rf "$previous"
+    fi
 done
 if [ -d "$APP_DIR" ]; then
     mv "$APP_DIR" "$(mktemp -d "$APP_ROOT/.app.previous.XXXXXX")/app"
 fi
 mv "$pending" "$APP_DIR"
+pending=""
 
 # Link the CLI from the app so a bare flowmux finds and opens it.
+link_binaries() {
+    local dir="$1" binary
+    for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
+        ln -sfn "$APP_DIR/resources/app/bin/cli/$binary" "$dir/$binary"
+    done
+    ln -sfn "$APP_DIR/flowmux-desktop" "$dir/flowmux-desktop"
+}
+
 BIN_DIR="$HOME/.local/bin"
 install -d "$BIN_DIR"
-for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
-    ln -sfn "$APP_DIR/resources/app/bin/cli/$binary" "$BIN_DIR/$binary"
-done
-ln -sfn "$APP_DIR/flowmux-desktop" "$BIN_DIR/flowmux-desktop"
+link_binaries "$BIN_DIR"
+# Earlier GTK releases also installed copies into ~/.cargo/bin. Replace any
+# existing entries there so ~/.cargo/bin on PATH cannot shadow the new app.
+CARGO_BIN_DIR="$HOME/.cargo/bin"
+if [ -d "$CARGO_BIN_DIR" ]; then
+    has_legacy_cargo_bins=false
+    for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer flowmux-desktop; do
+        if [ -e "$CARGO_BIN_DIR/$binary" ] || [ -L "$CARGO_BIN_DIR/$binary" ]; then
+            has_legacy_cargo_bins=true
+            break
+        fi
+    done
+    if [ "$has_legacy_cargo_bins" = true ]; then
+        link_binaries "$CARGO_BIN_DIR"
+        echo "==> updated legacy links in $CARGO_BIN_DIR"
+    fi
+fi
 # The Markdown reader is part of the app now.
 rm -f "$DATA_DIR/applications/com.flowmux.App.Markdown.desktop" \
     "$DATA_DIR/icons/hicolor/scalable/apps/com.flowmux.App.Markdown.svg"
@@ -248,8 +307,16 @@ if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] \
     && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ] \
     && [ ! -e /etc/apparmor.d/flowmux-desktop-user ]; then
     confirm "Install the Flowmux AppArmor profile to enable Chromium's sandbox?"
-    sudo install -m644 packaging/apparmor/flowmux-desktop-user /etc/apparmor.d/flowmux-desktop-user
-    sudo apparmor_parser -r /etc/apparmor.d/flowmux-desktop-user
+    SUDO=()
+    if [ "$(id -u)" -ne 0 ]; then
+        if ! command -v sudo >/dev/null 2>&1; then
+            echo "error: sudo is required to install the AppArmor profile" >&2
+            exit 1
+        fi
+        SUDO=(sudo)
+    fi
+    "${SUDO[@]}" install -m644 packaging/apparmor/flowmux-desktop-user /etc/apparmor.d/flowmux-desktop-user
+    "${SUDO[@]}" apparmor_parser -r /etc/apparmor.d/flowmux-desktop-user
 fi
 
 # A .desktop file alone is not enough: the launcher resolves
