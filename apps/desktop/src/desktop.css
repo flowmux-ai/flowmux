@@ -468,9 +468,8 @@ dialog.bookmarks > button {
   margin-left: auto;
 }
 .reply {
-  width: fit-content;
-  min-width: 60%;
-  max-width: min(95%, calc(100% - 32px));
+  /* Keep streamed and completed replies aligned, with room for the copy button. */
+  width: min(95%, calc(100% - 32px), 1092px);
 }
 .reply,
 .compose {
@@ -791,8 +790,7 @@ dialog.bookmarks > button {
 .chat-md {
   white-space: normal;
 }
-/* Keep prose readable while wider tables and code can use the rest of the bubble. */
-.chat-md > :is(p, ul, ol, blockquote) {
+.question .chat-md > :is(p, ul, ol, blockquote) {
   max-width: 46em;
 }
 .chat-md > :first-child {

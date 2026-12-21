@@ -125,24 +125,26 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     assert.ok(await js(`Array.from(document.querySelectorAll('.transcript .reply')).every(el => {
       const row = el.parentElement.getBoundingClientRect()
       const bubble = el.getBoundingClientRect()
-      const min = row.width * .6
-      const max = Math.min(row.width * .95, row.width - 32)
-      if (bubble.left !== row.left || bubble.width < min - 1 || bubble.width > max + 1) return false
+      const width = Math.min(row.width * .95, row.width - 32, 1092)
+      if (bubble.left !== row.left || Math.abs(bubble.width - width) > 1) return false
       const code = el.querySelector('pre > code')
       if (code && code.getBoundingClientRect().right > el.querySelector('.code-copy').getBoundingClientRect().left)
         return false
       if (!el.classList.contains('chat-message')) return true
       const copy = el.querySelector(':scope > .tool').getBoundingClientRect()
       return copy.left > bubble.right && copy.right <= row.right && copy.width >= 24
-    })`), 'Agent replies should leave a separate copy button area on the right')
-    const [row, short, prose, code] = await js(`[
-      document.querySelector('.chat-turn').clientWidth,
-      ...[76, 77, 78].map(i => document.querySelector('[data-turn="' + i + '"] .reply').offsetWidth)
-    ]`)
-    assert.ok(Math.abs(short - row * 0.6) <= 1)
-    assert.ok(Math.abs(code - Math.min(row * 0.95, row - 32)) <= 1)
-    assert.ok(short <= prose && prose <= code)
-    console.log('Reply widths in pixels', { row, short, prose, code })
+    })`), 'All replies should share the available width and leave room for the copy button')
+    const sizes = await js(`(() => {
+      const md = document.querySelector('[data-turn="77"] .reply .chat-md')
+      return {
+        row: md.closest('.chat-turn').clientWidth,
+        bubble: md.closest('.reply').offsetWidth,
+        body: md.clientWidth,
+        paragraph: md.querySelector('p').offsetWidth,
+      }
+    })()`)
+    assert.equal(sizes.paragraph, sizes.body, 'Prose should wrap at the inside edge of the reply')
+    console.log('Reply widths in pixels', sizes)
   }
   async function sample(name) {
     await delay(120)
@@ -300,4 +302,8 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   assert.ok(await js(history + '.scrollWidth<=' + history + '.clientWidth'))
   await tap('Escape')
   console.log('Unread marker, pending approval, follow and narrow outline passed')
+  win.setContentSize(frame + 1400, 720)
+  await wait(pane + ' > 511')
+  await checkReplies()
+  await capture('chat-replies-wide')
 }
