@@ -802,14 +802,20 @@ module.exports = async ({
     }
     const preview = () =>
       win.webContents.mainFrame.frames.find((f) => f.url.endsWith('/markdown.html'))
-    for (let i = 0; i < 120; i++) {
-      if (
-        preview() &&
-        (await preview().executeJavaScript("!!document.querySelector('.mermaid-chart svg')"))
-      )
-        break
-      await delay(80)
+    const waitForPreview = async (selector, previous) => {
+      for (let i = 0; i < 120; i++) {
+        const frame = preview()
+        if (
+          frame &&
+          frame !== previous &&
+          (await frame.executeJavaScript(`!!document.querySelector('${selector}')`))
+        )
+          return
+        await delay(80)
+      }
+      assert.fail('Missing Markdown preview element: ' + selector)
     }
+    await waitForPreview('.mermaid-chart svg')
     assert.equal(
       await preview().executeJavaScript("document.querySelector('main h1')?.innerText"),
       'Flowmux',
@@ -820,8 +826,26 @@ module.exports = async ({
       ),
     )
     await capture('markdown')
+    const refresh = async (text) => {
+      const file = path.join(root, 'hello.md')
+      fs.writeFileSync(file, text)
+      // Identical size and mtime would let the background poll skip the second change.
+      fs.utimesSync(file, 1700000000, 1700000000)
+      await click('Refresh document')
+    }
+    const previous = preview()
+    await refresh('# Preview update')
+    await waitForPreview('main h1', previous)
+    assert.equal(
+      await preview().executeJavaScript("document.querySelector('main h1')?.innerText"),
+      'Preview update',
+    )
     await button('Edit')
     await count('iframe.markdown', 0)
+    await refresh('# Editor refresh')
+    await wait(
+      "document.querySelector('iframe.editor').contentDocument?.querySelector('.view-lines')?.textContent.includes('refresh')",
+    )
   }
   await require('./editor-ui.cjs')({ win, root, js, wait, capture })
   await click('Close File browser')

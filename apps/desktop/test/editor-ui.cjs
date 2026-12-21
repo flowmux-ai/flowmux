@@ -104,7 +104,22 @@ module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen
       await capture('editor-recovery')
       await inside("d.querySelector('#recovery-dialog-restore').click()")
       await until("d.querySelector('.view-lines')?.textContent.includes('Restored')")
-    } else await replace('# Restored')
+    } else {
+      await replace('# Restored')
+      const toggle = () => js("document.querySelector('.md-actions button:not(.tool)').click()")
+      await toggle()
+      await wait("!!document.querySelector('iframe.markdown')")
+      fs.writeFileSync(path.join(root, 'hello.md'), '# External')
+      await js(`document.querySelector('[aria-label="Refresh document"]').click()`)
+      await wait("document.querySelector('.md-actions')?.innerText.includes('changed on disk')")
+      await toggle()
+      await until("!d.querySelector('#conflict-banner').hidden")
+      await until("d.querySelector('.view-lines')?.textContent.includes('Restored')")
+      await disk('hello.md', '# External')
+      fs.writeFileSync(path.join(root, 'hello.md'), '# Saved')
+      await js(`document.querySelector('[aria-label="Refresh document"]').click()`)
+      await until("d.querySelector('#conflict-banner').hidden")
+    }
     const close = () =>
       js('document.querySelector(\'.tab.is-active [aria-label="Close tab"]\').click()')
     if (cliClose && !reopen) {
@@ -195,7 +210,9 @@ module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen
   await replace('Unsaved revision')
   await delay(300)
   fs.writeFileSync(sample, 'External revision')
+  await js(`document.querySelector('[aria-label="Refresh document"]').click()`)
   await until("!d.querySelector('#conflict-banner').hidden")
+  await until("d.querySelector('.view-lines')?.textContent.includes('Unsaved')")
   await inside("d.querySelector('#conflict-compare').click()")
   await until(
     "!d.querySelector('#conflict-close-diff').hidden && d.querySelector('#diff-editor').textContent.includes('External')",

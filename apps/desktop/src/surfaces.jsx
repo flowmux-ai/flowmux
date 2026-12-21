@@ -3265,7 +3265,7 @@ export function Editor({ tab, ui }) {
   const frame = useRef(),
     current = useRef(ui)
   current.current = ui
-  const [preview, showPreview] = useState(false)
+  const [preview, showPreview] = useState(null)
   const [image, setImage] = useState()
   const [name, setName] = useState('')
   const [error, fail] = useState('')
@@ -3328,6 +3328,8 @@ export function Editor({ tab, ui }) {
       // in Monaco and the native document service.
       files.set(doc.id, {
         name: doc.name,
+        version: doc.version,
+        externalChange: doc.externalChange,
         content: /\.(md|markdown|mdown)$/i.test(doc.name) ? doc.content : undefined,
       })
     }
@@ -3344,7 +3346,7 @@ export function Editor({ tab, ui }) {
       active = key
       const doc = files.get(key)
       setName(doc?.name || '')
-      showPreview(view.previewId === key ? (doc?.content ?? false) : false)
+      showPreview(view.previewId === key ? doc : null)
     }
     child.webkit = {
       messageHandlers: {
@@ -3395,6 +3397,14 @@ export function Editor({ tab, ui }) {
           remember(m.document)
           select(m.document.id)
         }
+        if (m.type === 'document_disk_status' || m.type === 'save_completed') {
+          const doc = files.get(m.documentId)
+          if (doc) {
+            const externalChange = m.type === 'document_disk_status' && m.status !== 'unchanged'
+            files.set(m.documentId, { ...doc, externalChange })
+            if (m.documentId === active) select(active)
+          }
+        }
         if (m.type === 'set_active_document') select(m.documentId)
         if (m.type === 'close_document') files.delete(m.documentId)
         emit(m)
@@ -3424,6 +3434,14 @@ export function Editor({ tab, ui }) {
       if (view.initialized && !current.current.suspended) request('poll')
     }, 1600)
     mount.current = {
+      async refresh() {
+        try {
+          await view.flush()
+          if (view.deliver) request('refresh')
+        } catch (e) {
+          if (view.deliver) fail(e.message)
+        }
+      },
       togglePreview() {
         if (view.previewId === active) view.previewId = undefined
         else {
@@ -3474,28 +3492,38 @@ export function Editor({ tab, ui }) {
         </div>
       ) : (
         <>
-          {markdown && (
+          {name && (
             <div className="row md-actions">
-              <button
-                type="button"
-                className={preview !== false ? 'highlight' : ''}
-                onClick={() => mount.current.togglePreview()}
-              >
-                {preview !== false ? 'Edit' : 'Markdown Preview'}
-              </button>
+              {preview?.externalChange && <span>File changed on disk. Select Edit to review.</span>}
+              <Tool
+                name="refresh"
+                label="Refresh document"
+                run={stopped ? null : () => mount.current.refresh()}
+              />
+              {markdown && (
+                <button
+                  type="button"
+                  className={preview ? 'highlight' : ''}
+                  onClick={() => mount.current.togglePreview()}
+                >
+                  {preview ? 'Edit' : 'Markdown Preview'}
+                </button>
+              )}
             </div>
           )}
-          {markdown && preview !== false && (
+          {/* The sandbox accepts one message per load. */}
+          {markdown && preview && (
             <iframe
+              key={preview.version}
               className="editor markdown"
               sandbox="allow-scripts"
               title="Markdown Preview"
               src="flowmux-doc://preview/markdown.html"
-              onLoad={(e) => e.currentTarget.contentWindow.postMessage(preview, '*')}
+              onLoad={(e) => e.currentTarget.contentWindow.postMessage(preview.content, '*')}
             />
           )}
           <iframe
-            style={{ display: markdown && preview !== false ? 'none' : undefined }}
+            style={{ display: markdown && preview ? 'none' : undefined }}
             ref={frame}
             className="editor"
             src={editorURL.href + '?surface=' + id}

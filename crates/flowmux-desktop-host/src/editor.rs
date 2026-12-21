@@ -35,6 +35,7 @@ enum Action {
         raw: String,
     },
     Poll,
+    Refresh,
     Finish {
         request: String,
         choice: Choice,
@@ -308,8 +309,12 @@ impl Editor {
                 finish = Some((request, error));
                 messages
             }
-            Action::Poll => {
-                let (messages, result) = self.session.poll_external_changes();
+            Action::Poll | Action::Refresh => {
+                let (messages, result) = if matches!(action, Action::Refresh) {
+                    self.session.poll_external_changes_after_fs_event()
+                } else {
+                    self.session.poll_external_changes()
+                };
                 result?;
                 if messages.is_empty() {
                     return Ok(());

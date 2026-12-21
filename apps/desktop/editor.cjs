@@ -80,7 +80,9 @@ module.exports = function editors(profile, tabs, post, update) {
         write({ id, epoch, action, request, choice })
       } else if (
         mounted.get(id) === epoch &&
-        (action === 'poll' || (action === 'message' && typeof raw === 'string'))
+        (action === 'poll' ||
+          action === 'refresh' ||
+          (action === 'message' && typeof raw === 'string'))
       )
         write({ id, epoch, action, raw })
     },
