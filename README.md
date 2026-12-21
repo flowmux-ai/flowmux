@@ -199,9 +199,14 @@ From a repository checkout on macOS or Ubuntu 22.04+:
 ./install.sh
 ```
 
-The script detects the OS and runs the matching source installer. See the
-[setup guide](docs/setup.md#build-from-source) for prerequisites and platform
-options.
+On Windows x64, quit Flowmux and run this command from the repository root in a separate Command Prompt.
+
+```bat
+install.cmd
+```
+
+The Windows script builds and installs an unsigned copy for your account.
+See the [setup guide](docs/setup.md#build-from-source) for prerequisites and platform options.
 
 ## Verify & repair
 
