@@ -176,6 +176,7 @@ test('Git history, diff, worktree create, dirty refusal and clean removal', asyn
   await fs.writeFile(path.join(cwd, 'sample.md'), 'changed\n')
   assert.match(await project(cwd, { op: 'review' }), /\+changed/)
   const [line] = await project(cwd, { op: 'history' })
+  assert.deepEqual(await project(cwd, { op: 'history', skip: 50 }), [])
   assert.match(await project(cwd, { op: 'review', commit: line.split('\t')[0] }), /\+original/)
   await git(cwd, 'update-ref', 'refs/pull/41/head', 'HEAD')
   await git(cwd, 'update-ref', 'refs/pull/42/merge', 'HEAD')

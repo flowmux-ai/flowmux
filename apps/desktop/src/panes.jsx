@@ -51,15 +51,23 @@ function Review({ id, back, ui }) {
     [commit, setCommit] = useState(draft?.commit || '')
   const [target, setTarget] = useState(''),
     [, redraw] = useState(0)
+  const [revision, bump] = useState(0)
+  const [offset, page] = useState(0)
+  const [historyState, historyStatus] = useState('')
   useEffect(() => {
-    window.flowmux
-      .service({ op: 'history', id })
-      .then(setHistory)
-      .catch(() => setHistory([]))
-  }, [id])
+    let live = true
+    historyStatus('Loading…')
+    window.flowmux.service({ op: 'history', id, skip: offset })
+      .then(rows => {
+        if (!live) return
+        setHistory(old => offset ? [...new Set([...old, ...rows])] : rows)
+        historyStatus(rows.length === 50 ? 'Load 50 more' : '')
+      })
+      .catch(() => { if (live) historyStatus('Retry history') })
+    return () => { live = false }
+  }, [id, offset, revision])
   const [file, setFile] = useState(draft?.file || 0),
-    [query, setQuery] = useState(''),
-    [revision, bump] = useState(0)
+    [query, setQuery] = useState('')
   const [result, setResult] = useState(draft?.result || null)
   // Comments belong to the repository and are saved, as in GTK.
   const [saved, setSaved] = useState(null)
@@ -244,6 +252,10 @@ function Review({ id, back, ui }) {
             </option>
           ))}
         </select>
+        {historyState && <button disabled={historyState === 'Loading…'}
+          onClick={() => historyState === 'Retry history' ? bump(n => n + 1) : page(offset + 50)}>
+          {historyState}
+        </button>}
         <button
           disabled={!!draft || saved?.saving}
           aria-expanded={listing}

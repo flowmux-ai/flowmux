@@ -350,7 +350,8 @@ async function project(cwd, q, spaces) {
       return pulls.size ? [...pulls].join(' · ') + '\n' + status : status
     }
     case 'history':
-      return (await git(root, 'log', '-30', '--format=%H%x09%s')).trim().split('\n')
+      return (await git(root, 'log', '-50', '--skip=' + (Number.isSafeInteger(q.skip) && q.skip >= 0 ? q.skip : 0),
+        '--format=%H%x09%s')).trimEnd().split('\n').filter(Boolean)
     case 'review': {
       const opts = ['--no-ext-diff', '--no-textconv', '--no-color']
       // Compare a commit with its first parent, as GTK does, so a merge shows its changes.
