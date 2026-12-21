@@ -789,9 +789,17 @@ module.exports = async ({
   )
   await capture('editor')
   await sample('editor')
+  const editorId = await id()
   if (!process.env.FLOWMUX_MIXED_BENCH) {
     await button('Markdown Preview')
     await count('iframe.markdown', 1)
+    // Leave via another tab, then another workspace. Both remount the editor.
+    for (const other of [terminal, initial]) {
+      await command({ op: 'activate', id: other })
+      await count('iframe.editor', 0)
+      await command({ op: 'activate', id: editorId })
+      await count('iframe.markdown', 1)
+    }
     const preview = () =>
       win.webContents.mainFrame.frames.find((f) => f.url.endsWith('/markdown.html'))
     for (let i = 0; i < 120; i++) {
@@ -815,7 +823,6 @@ module.exports = async ({
     await button('Edit')
     await count('iframe.markdown', 0)
   }
-  const editorId = await id()
   await require('./editor-ui.cjs')({ win, root, js, wait, capture })
   await click('Close File browser')
   await command({ op: 'activate', id: terminal })

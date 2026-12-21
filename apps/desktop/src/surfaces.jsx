@@ -3333,7 +3333,7 @@ export function Editor({ tab, ui }) {
     }
     const pending = new Map()
     let flushId = 2
-    const view = { epoch, dirty: dirty(id) || false }
+    const view = { epoch, dirty: dirty(id) || false, previewId: docs.get(id)?.previewId }
     view.visibleLines = () =>
       Array.from(child.document?.querySelectorAll('.view-line') || [])
         .slice(0, 32)
@@ -3342,7 +3342,9 @@ export function Editor({ tab, ui }) {
     docs.set(id, view)
     const select = (key) => {
       active = key
-      setName(files.get(key)?.name || '')
+      const doc = files.get(key)
+      setName(doc?.name || '')
+      showPreview(view.previewId === key ? (doc?.content ?? false) : false)
     }
     child.webkit = {
       messageHandlers: {
@@ -3386,9 +3388,8 @@ export function Editor({ tab, ui }) {
           view.initialized = true
           files.clear()
           m.documents.forEach(remember)
+          if (readerFiles.delete(file)) view.previewId = m.activeDocumentId
           select(m.activeDocumentId)
-          if (readerFiles.delete(tab.kind.session?.active_file))
-            showPreview(files.get(active)?.content ?? '')
         }
         if (m.document) {
           remember(m.document)
@@ -3423,9 +3424,13 @@ export function Editor({ tab, ui }) {
       if (view.initialized && !current.current.suspended) request('poll')
     }, 1600)
     mount.current = {
-      preview() {
-        emit({ type: 'flush_changes', requestId: 1 })
-        return files.get(active)?.content
+      togglePreview() {
+        if (view.previewId === active) view.previewId = undefined
+        else {
+          emit({ type: 'flush_changes', requestId: 1 })
+          view.previewId = active
+        }
+        select(active)
       },
       dispose() {
         clearInterval(timer)
@@ -3474,9 +3479,7 @@ export function Editor({ tab, ui }) {
               <button
                 type="button"
                 className={preview !== false ? 'highlight' : ''}
-                onClick={() =>
-                  showPreview(preview === false ? (mount.current.preview() ?? '') : false)
-                }
+                onClick={() => mount.current.togglePreview()}
               >
                 {preview !== false ? 'Edit' : 'Markdown Preview'}
               </button>
