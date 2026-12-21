@@ -817,11 +817,21 @@ dialog.bookmarks > button {
   border-collapse: collapse;
   display: block;
   overflow: auto;
+  overflow-wrap: normal;
+  margin-block: 0.75em;
+}
+.chat-md table .chat-link {
+  overflow-wrap: anywhere;
+}
+.chat-md th {
+  background: var(--chat-fill);
+  text-align: start;
 }
 .chat-md th,
 .chat-md td {
   border: 1px solid var(--chat-rule);
   padding: 4px 8px;
+  vertical-align: top;
 }
 .chat-md blockquote {
   border-left: 3px solid var(--chat-rule);

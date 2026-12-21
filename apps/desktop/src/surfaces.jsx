@@ -739,10 +739,34 @@ export async function controlChat(q, layout) {
   throw Error('Unsupported chat request')
 }
 let markdown
+// Translate only these inline forms to Markdown tokens. Code spans and escaped tags stay literal.
+function chatTags(state, silent) {
+  if (state.src[state.pos] !== '<') return false
+  const source = state.src.slice(state.pos, state.posMax)
+  const br = /^<br\s*\/?>/i.exec(source)
+  if (br) {
+    if (!silent) state.push('hardbreak', 'br', 0)
+    state.pos += br[0].length
+    return true
+  }
+  if (state.linkLevel) return false
+  const link = /^<a\s+href\s*=\s*(["'])([^"'<>]+)\1\s*>([^<]+)<\/a\s*>/i.exec(source)
+  if (!link) return false
+  if (!silent) {
+    const { unescapeAll } = state.md.utils
+    state.push('link_open', 'a', 1).attrSet('href', unescapeAll(link[2]))
+    state.push('text', '', 0).content = unescapeAll(link[3])
+    state.push('link_close', 'a', -1)
+  }
+  state.pos += link[0].length
+  return true
+}
 function renderAnswer(text) {
   if (!markdown) {
     const MarkdownIt = require('markdown-it')
-    markdown = new MarkdownIt({ html: false, breaks: true }).disable('image')
+    markdown = new MarkdownIt({ html: false, breaks: true, linkify: true }).disable('image')
+    markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
+    markdown.inline.ruler.before('html_inline', 'chat_tags', chatTags)
     markdown.renderer.rules.link_open = (tokens, i) => {
       const url = webUrl(tokens[i].attrGet('href'))
       if (!url) return '<span>'
@@ -800,6 +824,9 @@ const ReplyBody = React.memo(function ReplyBody({ body }) {
   }, [html])
   return <div ref={ref} className="chat-md" dangerouslySetInnerHTML={{ __html: html }} />
 })
+function answerBody(body) {
+  return !body || body.length > 200000 ? body : <ReplyBody body={body} />
+}
 const Message = React.memo(function Message({ message: m, fork, rewind, tab, final }) {
   return (
     <div className={'chat-message ' + (m.own ? 'question' : m.error ? 'reply warning' : 'reply')}>
@@ -810,7 +837,7 @@ const Message = React.memo(function Message({ message: m, fork, rewind, tab, fin
         label={final ? 'Copy response' : 'Copy message'}
         run={() => window.flowmux.copy(m.body)}
       />
-      {m.own || m.error || m.body.length > 200000 ? m.body : <ReplyBody body={m.body} />}
+      {m.own || m.error ? m.body : answerBody(m.body)}
       {Array.isArray(m.pulls) && m.pulls.length > 0 && (
         <details className="chat-pulls" open>
           <summary>Pull requests · {m.pulls.length}</summary>
@@ -947,6 +974,7 @@ export function Chat({ tab, pane, ui }) {
   const { id, kind } = tab
   useView(id)
   const c = conversation(id)
+  const partial = React.useMemo(() => answerBody(c.partial), [c.partial])
   const busy = c.status === 'working'
   const warning = c.queue.find((entry) => entry.warning)?.warning || accessNotice(c)
   useEffect(() => {
@@ -1845,7 +1873,7 @@ export function Chat({ tab, pane, ui }) {
         messages={c.messages}
         scroll={scroll}
         follow={follow}
-        partial={c.partial}
+        partial={partial}
         match={matches[position]}
         onContextMenu={transcriptMenu}
         onKeyDown={transcriptKey}

@@ -295,10 +295,15 @@ if (require.main === module) {
             },
           })
         }
-        const text =
-          '[Sidebar fix](https://github.com/flowmux-ai/flowmux/pull/16) · [Local preview](http://127.0.0.1:' +
-          port +
-          '/preview)'
+        const text = [
+          '| 항목 | 관련 링크 |',
+          '| --- | --- |',
+          '| 작업 내역 | [Sidebar fix](https://github.com/flowmux-ai/flowmux/pull/16)<br>[Local preview](http://127.0.0.1:' + port + '/preview) |',
+          '| 참고 자료 | https://example.org/docs<br/><a href="https://example.org/search?q=1&amp;p=2">검색</a> |',
+          '| 문법 | `<br>`<BR />두 번째 줄 |',
+          '',
+          '<script>bad()</script> <img src=x onerror=bad()> <a href="javascript:bad()">bad</a>',
+        ].join('\n')
         event('item/completed', { turnId, item: { type: 'agentMessage', text } })
         event('turn/completed', { turnId, turn: { id: turnId, status: 'completed' } })
       } else if (

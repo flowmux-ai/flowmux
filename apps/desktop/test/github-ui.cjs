@@ -38,7 +38,22 @@ module.exports = async ({ js, state, click, count, wait, capture }) => {
       el.dispatchEvent(new Event('input',{bubbles:true}))
     }`)
     await click('Send')
-    await count('.reply .chat-link', 2)
+    await count('.reply .chat-md table', 1)
+    await capture('chat-table')
+    await count('.reply .chat-link', 4)
+    await count('.reply td .chat-link', 4)
+    await count('.reply td br', 3)
+    await count('.reply :is(script, img, a, [onerror])', 0)
+    assert.equal(await js("document.querySelector('.reply td code').textContent"), '<br>')
+    assert.deepEqual(
+      await js(
+        "Array.from(document.querySelectorAll('.reply tr:nth-child(2) .chat-link'), a => [a.innerText, a.dataset.url])",
+      ),
+      [
+        ['https://example.org/docs', 'https://example.org/docs'],
+        ['검색', 'https://example.org/search?q=1&p=2'],
+      ],
+    )
     await count('.chat-pulls[open] .chat-pr', 1)
     const pr = 'document.querySelector(".chat-pr")'
     assert.equal(await js(pr + '.title'), 'https://github.com/flowmux-ai/flowmux/pull/16')
