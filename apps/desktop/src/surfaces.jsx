@@ -1007,7 +1007,10 @@ const Message = React.memo(function Message({ message: m, fork, rewind, tab, fin
       return lines.slice(0, 12).join('\n') + '…'
   }, [m.own, m.body])
   return (
-    <div className={'chat-message ' + (m.own ? 'question' : m.error ? 'reply warning' : 'reply')}>
+    <div
+      className={'chat-message ' + (m.own ? 'question' : m.error ? 'reply warning' : 'reply')}
+      data-final={final && !m.outcome ? '' : undefined}
+    >
       {rewind && <Tool name="reset" label="Rewind to this message" run={rewind} />}
       {fork && <Tool name="branch" label="Fork from here" run={() => fork(m.checkpoint)} />}
       <Tool

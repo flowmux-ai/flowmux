@@ -271,6 +271,7 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   const old = (await state())[0]
   post({ chat: id, automatic: '현재 작업 위치를 어떻게 확인해?', status: 'working', delta: longReply })
   await count('.chat-turn > .reply', 1)
+  await count('.chat-turn:last-child [data-final], .warning[data-final], .question[data-final]', 0)
   const timer = "document.querySelector('.chat-turn:last-child > .reply + .chat-turn-time')"
   await wait(timer + "?.innerText.startsWith('Working… · ')")
   const initial = await js(timer + '.innerText')
@@ -297,9 +298,18 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   )
   await count('.chat-message.reply td .chat-link', 2)
   await count('.chat-message.reply .chat-diff .del', 1)
+  await count('.chat-turn:last-child .reply[data-final]', 1)
+  const border = selector => js(`getComputedStyle(document.querySelector('${selector}')).borderTopColor`)
+  const finalReply = '.chat-turn:last-child .reply'
+  const normal = await border(finalReply)
+  assert.notEqual(normal, await border('.reply.warning'))
   assert.equal(await js("document.querySelector('.reply .chat-diff').textContent"), patch)
   await count('.chat-turn', 24)
   await capture('chat-replies')
+  const light = await js("document.documentElement.classList.toggle('light')")
+  assert.notEqual(await border(finalReply), normal)
+  await capture('chat-replies-alt-theme')
+  await js("document.documentElement.classList.toggle('light', " + !light + ")")
   const pane = "document.querySelector('.conversation').clientWidth"
   const frame = win.getContentSize()[0] - (await js(pane))
   win.setContentSize(frame + 512, 720)

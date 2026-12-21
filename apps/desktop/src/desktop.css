@@ -774,6 +774,9 @@ dialog.bookmarks > button {
   background: var(--chat-fill);
   margin: 6px 0;
 }
+.chat-message.reply[data-final] {
+  border-color: color-mix(in srgb, var(--focus) 70%, transparent);
+}
 .chat-message.question > .tool[aria-label='Copy message'] {
   left: -30px;
   padding: 5px;
