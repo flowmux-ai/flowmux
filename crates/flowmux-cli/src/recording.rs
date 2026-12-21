@@ -2,7 +2,11 @@
 //! Bounded viewport recording through the existing, surface-pinned capture API.
 // shortcut: native snapshots can omit accelerated layers; use compositor capture for video/WebGL coverage.
 use super::*;
-use std::{io::Write, process::Stdio, time::Duration};
+use flowmux_browser::recording::{encoder, unsupported_options};
+use std::{
+    io::{Read, Seek, Write},
+    time::Duration,
+};
 use tokio::time::{timeout, Instant};
 
 pub(crate) async fn diagnose() -> serde_json::Value {
@@ -133,43 +137,25 @@ pub(crate) async fn record(
         )?;
     }
     writeln!(manifest, "file '{}'", captured.last().unwrap().0)?;
-    let (width, height) = dimensions.unwrap();
-    let fit = format!("scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1");
-    let errors = tempfile::tempfile()?;
-    let mut encoder = tokio::process::Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-y", "-f", "concat", "-i"])
-        .arg(frames.path().join("frames.txt"))
-        .args([
-            "-an",
-            "-vf",
-            &fit,
-            "-fps_mode",
-            "vfr",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            "-f",
-            "mp4",
-        ])
-        .arg(output.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(errors.try_clone()?)
-        .kill_on_drop(true)
-        .spawn()
-        .context("browser recording requires ffmpeg with the libx264 encoder on PATH")?;
-    let status = timeout(Duration::from_secs(30), encoder.wait()).await??;
-    if !status.success() {
-        use std::io::{Read, Seek};
-        let mut errors = errors;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    for legacy in [false, true] {
+        let mut errors = tempfile::tempfile()?;
+        let command = encoder(frames.path(), output.path(), dimensions.unwrap(), legacy);
+        let mut child = tokio::process::Command::from(command)
+            .stderr(errors.try_clone()?)
+            .kill_on_drop(true)
+            .spawn()
+            .context("browser recording requires ffmpeg with the libx264 encoder on PATH")?;
+        let status = tokio::time::timeout_at(deadline, child.wait()).await??;
+        if status.success() {
+            break;
+        }
         errors.rewind()?;
         let mut message = String::new();
         errors.take(8192).read_to_string(&mut message)?;
+        if !legacy && unsupported_options(&message) && Instant::now() < deadline {
+            continue;
+        }
         anyhow::bail!("browser recording encoder failed: {message}");
     }
     output

@@ -817,6 +817,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs",
+ "flowmux-browser",
  "flowmux-config",
  "flowmux-cookies",
  "flowmux-core",

@@ -6,6 +6,7 @@ pub mod bookmarks;
 pub mod controller;
 pub mod input;
 pub mod profile;
+pub mod recording;
 pub mod refs;
 pub mod scripts;
 pub mod snapshot;

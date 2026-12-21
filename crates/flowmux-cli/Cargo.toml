@@ -12,6 +12,7 @@ name = "flowmuxctl"
 path = "src/main.rs"
 
 [dependencies]
+flowmux-browser.workspace = true
 uuid = { workspace = true }
 flowmux-core = { workspace = true }
 flowmux-config = { workspace = true }
