@@ -1155,6 +1155,7 @@ export function Chat({ tab, pane, ui }) {
   })
   const [find, setFind] = useState(null),
     [match, selectMatch] = useState(0)
+  const [verifyQuestion, setVerifyQuestion] = useState(null)
   const [open, setOpen] = useState(false),
     [error, fail] = useState('')
   const forking = c.branching
@@ -1641,9 +1642,13 @@ export function Chat({ tab, pane, ui }) {
   function transcriptMenu(e) {
     // Opening a modal moves focus and can collapse the selection.
     const text = transcriptSelection(e.currentTarget)
+    const turn = turns[e.target.closest('.chat-message.reply')?.closest('[data-turn]')?.dataset.turn]
     ui.paneMenu(e, pane, [
       ['Copy', text && (() => window.flowmux.copy(text))],
       ['Quote in Reply', text && (() => quote(text))],
+      ...(turn?.status === 'Completed'
+        ? [['Run check or compare PNGs…', () => setVerifyQuestion(turn.question)]]
+        : []),
       [
         'Paste',
         () =>
@@ -2084,7 +2089,8 @@ export function Chat({ tab, pane, ui }) {
             {complete && <>
               <ChangedFiles latest={latest} open={openProjectFile} insert={text => insertSnippet(id, text)}
                 review={() => ui.toggleReview(pane)} tab={id} rows={work} toast={ui.toast} />
-              <Verify id={id} sessionId={c.sessionId} turn={turn.question} index={turn.start} toast={ui.toast} />
+              <Verify id={id} sessionId={c.sessionId} turn={turn.question} index={turn.start} toast={ui.toast}
+                open={verifyQuestion === turn.question} setVerifyQuestion={setVerifyQuestion} />
             </>}
             <TurnTime work={work} started={running ? c.started : null} elapsed={turn.elapsed}
               caption={running ? retries[c.retry]?.label || (turn.pending ? turn.status : 'Working…') : turn.status} />

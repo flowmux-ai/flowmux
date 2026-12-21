@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useRef } from 'react'
 
-export function Verify({ id, sessionId, turn, index, toast }) {
+export function Verify({ id, sessionId, turn, index, toast, open, setVerifyQuestion }) {
   const dialog = useRef()
-  const [open, show] = useState(false)
   React.useLayoutEffect(() => { if (open) dialog.current.showModal() }, [open])
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(turn.verifications?.at(-1))
@@ -20,12 +19,10 @@ export function Verify({ id, sessionId, turn, index, toast }) {
     } catch (e) { toast(e.message) }
     finally { setBusy(false) }
   }
-  return <>
-    <button className="verify-turn" onClick={() => show(true)}>
-      {busy ? 'Checking…' : result ? 'Verify again' : 'Verify'}
-    </button>
-    {open && <dialog onClose={() => show(false)} ref={dialog} className="agent-detail">
-      <h3>Verify this response</h3>
+  if (!open) return busy ? <button onClick={() => setVerifyQuestion(turn)}>Checking…</button> : null
+  return (
+    <dialog onClose={() => setVerifyQuestion(null)} ref={dialog} className="agent-detail">
+      <h3>Run a check or compare PNGs</h3>
       <p>Commands, output and image differences may be saved in this chat.</p>
       <label>Local command
         <input className="grow" value={text} disabled={busy} onChange={e => change(e.target.value)} />
@@ -45,6 +42,6 @@ export function Verify({ id, sessionId, turn, index, toast }) {
         {result.diff && <details><summary>View diff</summary>
           <img style={{ maxWidth: '100%' }} src={result.diff} alt="Changed pixels" /></details>}
       </>}
-    </dialog>}
-  </>
+    </dialog>
+  )
 }

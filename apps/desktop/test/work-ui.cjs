@@ -9,6 +9,18 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     js("Array.from(document.querySelectorAll('.chat-turn-time'), el => el.innerText)")
   const root = process.env.FLOWMUX_DESKTOP_PROFILE
   const saved = () => fs.readFileSync(path.join(root, 'chat-history.json'), 'utf8')
+  async function openCheck() {
+    assert.doesNotMatch(await js(transcript + '.innerText'), /^Verify( again)?$/m)
+    await js(`{
+      const reply = [...document.querySelectorAll('.chat-message.reply')]
+        .find(el => el.innerText.includes('The test command failed.'))
+      reply.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    }`)
+    const action = "[...document.querySelectorAll('dialog.menu [role=menuitem]')].find(b => b.innerText === 'Run check or compare PNGs…')"
+    await wait('!!' + action)
+    await js(action + '.click()')
+    await count('dialog.menu', 0)
+  }
   if (process.env.FLOWMUX_TEST_REOPEN) {
     await count('.tab [role=tab]', 3)
     const cli = process.env.FLOWMUX_TEST_CLI
@@ -40,8 +52,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     await js("document.querySelectorAll('.tab [role=tab]')[1].click()")
     await wait(transcript + "?.innerText.includes('The test command failed.')")
     await count('button[aria-label=Connect]', 1)
-    await wait("document.querySelector('.verify-turn').innerText==='Verify again'")
-    await js("document.querySelector('.verify-turn').click()")
+    await openCheck()
     await wait("document.querySelector('.agent-detail[open] pre')?.innerText.includes('verify-fixture')")
     await js("document.querySelector('.agent-detail[open]').close()")
     assert.equal((await times()).filter((s) => s.startsWith('Completed · ')).length, 2)
@@ -112,7 +123,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   dialog.showMessageBox = async (_, opts) => ({ response: Number(opts.detail.includes('echo verify-fixture')) })
   dialog.showOpenDialog = async () => ({ filePaths: [image] })
   try {
-    await js("document.querySelector('.verify-turn').click()")
+    await openCheck()
     const verify = "document.querySelector('.agent-detail[open]')"
     await wait(verify + "?.innerText.includes('Compare PNGs')")
     await js(verify + ".querySelectorAll('button')[1].click()")
