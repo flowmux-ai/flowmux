@@ -1022,6 +1022,9 @@ async function checkTerminalLinks({ win, post, terminal, js, wait, count, captur
       await wait("!!document.querySelector('.xterm-rows span[style*=underline]')")
     await capture('terminal-link')
     press([])
+    await wait("document.activeElement.matches('.xterm-helper-textarea')")
+    await count('.tab', tabs)
+    assert.deepEqual(opened, [])
     press(['control', 'shift'])
     for (let i = 0; !opened.length && i < 100; i++) await delay(20)
     assert.deepEqual(opened, [url])
@@ -1032,6 +1035,7 @@ async function checkTerminalLinks({ win, post, terminal, js, wait, count, captur
     point.x -= 80
     point.y -= 22
     mouse('mouseMove')
+    await count('.xterm-cursor-pointer', 1)
     press(['control'])
     await count('.tab', tabs + 2)
     assert.equal(await cmd('wait', p, '--url', base + '/label'), 'true')

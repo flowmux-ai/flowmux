@@ -143,9 +143,13 @@ export function observeAgent({ presence: id, pid, status_source: source, status,
 }
 export const focusTerminal = (id) => sessions.get(id)?.term.focus()
 
+// macOS can report Control-click as a secondary click.
+const linkButton = (e) =>
+  e.button === 0 || (window.flowmux.platform === 'darwin' && e.button === 2 && e.ctrlKey)
+
 function make(id) {
   function activate(event, url) {
-    if (event.button !== 0 || state.linkExternal == null) return
+    if (!linkButton(event) || state.linkExternal == null) return
     send({ op: 'terminalLink', id, url, external: state.linkExternal })
     state.linkExternal = null
   }
@@ -445,12 +449,19 @@ export function mount(id, host, canvas) {
       const screen = el.querySelector('.xterm-screen')
       screen.addEventListener('mousedown', (e) => {
         s.linkExternal = null
-        if (e.button !== 0 || !e.ctrlKey || !screen.classList.contains('xterm-cursor-pointer')) return
+        if (!linkButton(e) || !e.ctrlKey || !screen.classList.contains('xterm-cursor-pointer')) return
         s.linkExternal = e.shiftKey
         e.preventDefault()
         e.stopPropagation()
         term.focus()
       })
+      // A context menu between the press and release steals xterm's mouseup.
+      if (window.flowmux.platform === 'darwin')
+        screen.addEventListener('contextmenu', (e) => {
+          if (!e.ctrlKey || !screen.classList.contains('xterm-cursor-pointer')) return
+          e.preventDefault()
+          e.stopPropagation()
+        })
     }
     if (moved) term.refresh(0, term.rows - 1)
     s.opened = true
