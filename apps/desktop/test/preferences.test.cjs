@@ -165,7 +165,16 @@ test('Field edits merge with live preferences and reset only their own controls 
     theme_overrides: { background: '#fffaaa' },
   })
   instance.configure({ keybindings: { old: null }, theme_overrides: { cursor: null } })
-  instance.configure({ default_shell: '/bin/sh', agent_bar_mode: true })
+  instance.configure({
+    default_shell: '/bin/sh',
+    agent_bar_mode: true,
+    default_browser_engine: { kind: 'custom', name: 'work' },
+    agent_notification_target: 'both',
+    process_isolation: 'off',
+    child_oom_score_adj: 300,
+    pane_memory_high: '1G',
+    pane_memory_max: '2G',
+  })
   instance.configure(undefined, true)
   const reopened = profile(root, true, {})
   assert.deepEqual(reopened.options, {
