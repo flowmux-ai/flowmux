@@ -1308,6 +1308,22 @@ app.whenReady().then(async () => {
     if (tab.kind.type === 'chat') {
       if (attachingChat) await attachingChat
       conversations()
+      if (q.op === 'chatMedia') {
+        const { target } = await require('./chat-files.cjs').localFile(tab.kind.cwd, q.path)
+        const ext = path.extname(target).toLowerCase()
+        if (['.webm', '.mp4', '.ogv'].includes(ext)) {
+          const bytes = await require('./project.cjs').previewBytes(target, 32 * 1024 * 1024, 'Video exceeds 32 MiB')
+          return 'data:video/' + (ext === '.ogv' ? 'ogg' : ext.slice(1)) + ';base64,' + bytes.toString('base64')
+        }
+        if (!/^\.(png|gif|jpe?g|webp|bmp|svg)$/.test(ext)) throw Error('Unsupported media')
+        const url = await imageData(target)
+        if (q.copy) {
+          const image = require('electron').nativeImage.createFromDataURL(url)
+          if (image.isEmpty()) throw Error('Image copy unavailable')
+          return clipboard.writeImage(image)
+        }
+        return url
+      }
       if (q.op === 'chatFile') {
         const name = String(q.path || '')
         const match = /(?:#L(\d+)(?:[-C]\d+)?|:(\d+)(?::\d+)?)$/.exec(name)

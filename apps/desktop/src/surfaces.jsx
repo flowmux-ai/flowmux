@@ -778,7 +778,15 @@ function chatTags(state, silent) {
 function renderAnswer(text) {
   if (!markdown) {
     const MarkdownIt = require('markdown-it')
-    markdown = new MarkdownIt({ html: false, breaks: true, linkify: true }).disable('image')
+    markdown = new MarkdownIt({ html: false, breaks: true, linkify: true })
+    markdown.renderer.rules.image = (tokens, i) => {
+      const escape = markdown.utils.escapeHtml
+      const alt = escape(tokens[i].content || 'Media')
+      let name
+      try { name = decodeURIComponent(tokens[i].attrGet('src')) } catch { return alt }
+      if (/^(?:[a-z][\w+.-]*:|\/\/)/i.test(name)) return alt
+      return '<span class="chat-media" data-media="' + escape(name) + '">' + alt + '</span>'
+    }
     markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
     markdown.inline.ruler.before('html_inline', 'chat_tags', chatTags)
     markdown.options.highlight = (text, language) => {
@@ -838,9 +846,14 @@ function PullItem({ url, tab }) {
 }
 // Updating turn controls must not replace the Markdown subtree and its
 // per-block copy buttons when a streaming reply becomes the final answer.
-const ReplyBody = React.memo(function ReplyBody({ body }) {
+const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
   const ref = useRef()
   const [preview, show] = useState(null)
+  const [media, enlarge] = useState(null)
+  const gallery = useRef()
+  useLayoutEffect(() => {
+    if (media && !gallery.current.open) gallery.current.showModal()
+  }, [media])
   const html = React.useMemo(() => renderAnswer(body), [body])
   useLayoutEffect(() => {
     const buttons = []
@@ -860,18 +873,62 @@ const ReplyBody = React.memo(function ReplyBody({ body }) {
         buttons.push(view)
       }
     }
-    return () => buttons.forEach((button) => button.remove())
-  }, [html])
+    const nodes = Array.from(ref.current.querySelectorAll('[data-media]'))
+    let disposed = false
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        const node = entry.target
+        observer.unobserve(node)
+        const path = node.dataset.media
+        service({ op: 'chatMedia', id: tab, path }).then(src => {
+          if (disposed) return
+          const video = src.startsWith('data:video/')
+          const el = node.ownerDocument.createElement(video ? 'video' : 'img')
+          el.src = src
+          el.alt = node.textContent
+          if (video) el.controls = true
+          else {
+            node.tabIndex = 0
+            node.setAttribute('role', 'button')
+            node.onclick = () => enlarge({ images: nodes.filter(n => n.querySelector('img')), node })
+            node.onkeydown = e => { if (e.key === 'Enter') node.click() }
+          }
+          node.replaceChildren(el)
+        }).catch(e => { node.title = e.message })
+      }
+    })
+    nodes.forEach(node => observer.observe(node))
+    return () => {
+      disposed = true
+      observer.disconnect()
+      buttons.forEach(button => button.remove())
+    }
+  }, [html, tab])
   const content = React.useMemo(() => ({ __html: html }), [html])
   return <>
     <div ref={ref} className="chat-md" dangerouslySetInnerHTML={content} />
+    {media && <dialog className="chat-preview" ref={gallery} onClose={() => enlarge(null)}>
+      <div className="row">
+        {media.images.length > 1 && [-1, 1].map(step =>
+          <button key={step} onClick={() => enlarge({ ...media, node: media.images[
+            (media.images.indexOf(media.node) + step + media.images.length) % media.images.length] })}>
+            {step < 0 ? 'Previous' : 'Next'}
+          </button>)}
+        <button onClick={() => service({ op: 'chatMedia', id: tab, path: media.node.dataset.media, copy: true })
+          .catch(e => { gallery.current.querySelector('output').textContent = e.message })}>Copy image</button>
+        <output className="grow" />
+        <button onClick={() => gallery.current.close()}>Close</button>
+      </div>
+      <img src={media.node.querySelector('img')?.src} alt={media.node.dataset.media} />
+    </dialog>}
     {preview && <Preview {...preview} close={() => show(null)} />}
   </>
 })
-function answerBody(body) {
+function answerBody(body, tab) {
   // Bound each parser pass, preserving whole paragraphs when possible.
   if (!body) return body
-  if (body.length <= 1024 * 1024) return <ReplyBody body={body} />
+  if (body.length <= 1024 * 1024) return <ReplyBody tab={tab} body={body} />
   const parts = []
   for (let i = 0; i < body.length;) {
     let end = Math.min(body.length, i + 1024 * 1024)
@@ -880,7 +937,7 @@ function answerBody(body) {
       if (paragraph > i + 512 * 1024) end = paragraph + 2
       if (/[\uD800-\uDBFF]/.test(body[end - 1])) end--
     }
-    parts.push(<ReplyBody key={i} body={body.slice(i, end)} />)
+    parts.push(<ReplyBody tab={tab} key={i} body={body.slice(i, end)} />)
     i = end
   }
   return parts
@@ -895,7 +952,7 @@ const Message = React.memo(function Message({ message: m, fork, rewind, tab, fin
         label={final ? 'Copy response' : 'Copy message'}
         run={() => window.flowmux.copy(m.body)}
       />
-      {m.error || (m.own && m.body.startsWith('/')) ? m.body : answerBody(m.body)}
+      {m.error || (m.own && m.body.startsWith('/')) ? m.body : answerBody(m.body, tab)}
       {Array.isArray(m.pulls) && m.pulls.length > 0 && (
         <details className="chat-pulls" open>
           <summary>Pull requests · {m.pulls.length}</summary>
@@ -1030,7 +1087,7 @@ export function Chat({ tab, pane, ui }) {
   const { id, kind } = tab
   useView(id)
   const c = conversation(id)
-  const partial = React.useMemo(() => answerBody(c.partial), [c.partial])
+  const partial = React.useMemo(() => answerBody(c.partial, id), [c.partial, id])
   const busy = c.status === 'working'
   const warning = c.queue.find((entry) => entry.warning)?.warning || accessNotice(c)
   useEffect(() => {
