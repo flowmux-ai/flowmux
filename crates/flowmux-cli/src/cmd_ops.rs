@@ -88,8 +88,10 @@ pub(crate) async fn refresh_desktop_chat(cmd: &Cmd, socket: Option<&Path>) -> an
         return Ok(false);
     };
     let socket = socket.context("Missing desktop chat socket")?;
+    let origin = std::env::var_os("FLOWMUX_SOCKET_PATH").context("Missing desktop chat origin")?;
+    // Team resolves symlinks before calling the CLI. On macOS /tmp names /private/tmp.
     anyhow::ensure!(
-        std::env::var_os("FLOWMUX_SOCKET_PATH").as_deref() == Some(socket.as_os_str()),
+        origin == socket.as_os_str() || std::fs::canonicalize(origin)? == socket.canonicalize()?,
         "Chat belongs to another desktop"
     );
     let request = Request::Chat {

@@ -32,6 +32,50 @@ fn window(socket: std::path::PathBuf, shows: Option<Value>) -> std::thread::Join
     })
 }
 
+#[test]
+fn desktop_chat_accepts_socket_aliases_but_rejects_another_window() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+    let socket = dir.path().join("origin");
+    let surface = "44444444-4444-4444-8444-444444444444";
+    let server = window(
+        socket.clone(),
+        Some(json!({
+            "surface": surface,
+            "pane": "33333333-3333-4333-8333-333333333333",
+            "workspace": "55555555-5555-4555-8555-555555555555"
+        })),
+    );
+    let identify = |path: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_flowmuxctl"))
+            .env_clear()
+            .env("HOME", dir.path())
+            .env(
+                "FLOWMUX_CHAT_INSTANCE",
+                "22222222-2222-4222-8222-222222222222",
+            )
+            .env("FLOWMUX_SURFACE_ID", surface)
+            .env("FLOWMUX_SOCKET_PATH", alias.join("origin"))
+            .arg("--socket")
+            .arg(path)
+            .arg("identify")
+            .output()
+            .unwrap()
+    };
+    let other = dir.path().join("other");
+    std::fs::write(&other, "").unwrap();
+    let denied = identify(&other);
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("Chat belongs to another desktop"));
+    let result = identify(&socket.canonicalize().unwrap());
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    server.join().unwrap();
+}
+
 /// A chat agent's `identify` finds the window that shows its chat, though the stable socket
 /// may name another, later window.
 #[test]
