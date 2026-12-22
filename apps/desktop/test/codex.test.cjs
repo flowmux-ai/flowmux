@@ -98,6 +98,9 @@ test('Codex resume binds model, effort, image, thread, turn and one-shot respons
   rpc.answer(key, 'Allow once')
   assert.deepEqual(calls.at(-1), { id: 5, result: { decision: 'accept' } })
   assert.throws(() => rpc.answer(key, 'Allow once'))
+  for (let id = 100; id <= 228; id++) rpc.receive({ id, method, params })
+  assert.equal(calls.at(-1).id, 228)
+  assert.match(calls.at(-1).error.message, /Too many requests/)
 })
 test(
   'Codex subprocess queues approvals, rejects stale replies and streams one answer',

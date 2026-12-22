@@ -263,3 +263,24 @@ test('read-only Plan cannot start an ACP turn with inherited elevated access', (
   }
   assert.deepEqual(programs, [])
 })
+
+test('An ACP agent gets a cancellation when too many permissions are waiting', async (t) => {
+  const sent = []
+  const results = { initialize: { protocolVersion: 1 }, 'session/new': { sessionId: 'ses_test01' } }
+  const stdin = { writable: true, write(line) {
+    const m = JSON.parse(line)
+    sent.push(m)
+    if (results[m.method]) queueMicrotask(() => rpc.receive({ id: m.id, result: results[m.method] }))
+  } }
+  const rpc = require('../acp.cjs').acp({ stdin }, 'opencode')
+  t.after(() => rpc.dispose())
+  const ends = []
+  rpc.start({ cwd: process.cwd(), input: 'work', settings: {} }, () => {}, (e) => ends.push(e))
+  while (!sent.some((m) => m.method === 'session/prompt')) await new Promise(setImmediate)
+  const options = [{ optionId: 'yes', kind: 'allow_once', name: 'Allow once' }]
+  const params = { sessionId: 'ses_test01', toolCall: { title: 'Run', rawInput: { command: 'pwd' } }, options }
+  for (let id = 100; id <= 228; id++) rpc.receive({ id, method: 'session/request_permission', params })
+  assert.deepEqual(sent.at(-1), { jsonrpc: '2.0', id: 228, result: { outcome: { outcome: 'cancelled' } } })
+  assert.equal(sent.filter((m) => m.id >= 100).length, 1)
+  assert.deepEqual(ends, [])
+})

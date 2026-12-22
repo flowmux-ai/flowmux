@@ -218,6 +218,7 @@ if "package" in sys.argv:
         self.assertNotIn("still running", fresh.stdout)
         self.assertEqual(list(cargo_bin.iterdir()), [])
 
+    @unittest.skipUnless(sys.platform == "linux", "AppArmor is Linux-only")
     def test_apparmor_profile_attaches_to_the_real_app_directory(self):
         def attachment(path):
             script = "sed -n '/^apparmor_attachment()/,/^}/p' \"$1\"; echo 'apparmor_attachment \"$1\"'"
