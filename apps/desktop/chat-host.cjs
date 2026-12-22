@@ -40,7 +40,10 @@ function serve(file, fixture) {
   function shutdown() {
     runtime.prune(new Set())
     server.close()
-    client?.destroy()
+    // Its close event must not start another idle timer.
+    const socket = client
+    client = null
+    socket?.destroy()
     try {
       if (JSON.parse(fs.readFileSync(file)).secret === secret) fs.unlinkSync(file)
     } catch {}
@@ -117,15 +120,23 @@ function serve(file, fixture) {
       send(socket, { id, error: e.message })
     }
   }
+  function admit(socket) {
+    if (client || !server.listening) return socket.destroy()
+    if (socket.destroyed) return
+    socket.setTimeout(0)
+    clearTimeout(idle)
+    client = socket
+    send(socket, { ready: true })
+  }
   const server = net.createServer(socket => {
     socket.setTimeout(5000, () => socket.destroy())
     listen(socket, message => {
       if (client === socket) return dispatch(socket, message)
-      if (client || message.secret !== secret) return socket.destroy()
-      socket.setTimeout(0)
-      clearTimeout(idle)
-      client = socket
-      send(socket, { ready: true })
+      if (message.secret !== secret) return socket.destroy()
+      // A reopened app can connect before the previous connection has closed.
+      // Wait for it. A client that stays connected leaves this one to time out.
+      if (client) return client.once('close', () => admit(socket))
+      admit(socket)
     })
     socket.once('close', () => {
       if (client !== socket) return

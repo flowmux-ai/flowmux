@@ -3,6 +3,8 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const { execFileSync } = require('node:child_process')
+const { setTimeout: delay } = require('node:timers/promises')
 const { chatHost } = require('../chat-host.cjs')
 
 test('Reconnect keeps a pending automatic Codex goal turn', {
@@ -20,10 +22,15 @@ test('Reconnect keeps a pending automatic Codex goal turn', {
   })
   await host.start('tab', 'codex', cwd, '/goal Reconnect', null, {})
   const approval = await ready.promise
-  host.close(true)
+  // A reopened app can connect before the host sees the previous one close.
+  const previous = host
   const events = []
   host = chatHost(cwd, e => events.push(e), () => ({}), true)
-  await host.restore([['tab', { kind: { type: 'chat', agent: 'codex', cwd } }]])
+  const restoring = host.restore([['tab', { kind: { type: 'chat', agent: 'codex', cwd } }]])
+  await delay(200)
+  assert.deepEqual(events, [])
+  previous.close(true)
+  await restoring
   assert.equal(host.busy('tab'), true)
   const restored = events.find(e => e.reattached)
   assert.equal(restored.reattached.sessionId, 'test-session')
@@ -33,4 +40,8 @@ test('Reconnect keeps a pending automatic Codex goal turn', {
   assert.equal(restored.reattached.prompt.work[0].running, true)
   assert.deepEqual(restored.approval, approval)
   await host.stop('tab')
+  host.close(false)
+  const running = () => execFileSync('ps', ['-axww', '-o', 'args='], { encoding: 'utf8' }).includes(cwd)
+  for (let i = 0; i < 50 && running(); i++) await delay(100)
+  assert.equal(running(), false, 'The closed host is still running')
 })
