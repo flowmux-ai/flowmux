@@ -109,6 +109,7 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
     followUp = setTimeout(end, 10000)
   }
   let ready = false,
+    received = false,
     done = false
   const send = (data) => {
     if (!done && child.stdin.writable) child.stdin.write(JSON.stringify(data) + '\n')
@@ -195,6 +196,7 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       clearTimeout(followUp)
     }
     if (type === 'user' && event.isReplay === true && event.parent_tool_use_id == null) {
+      received = true
       if (require('./fork.cjs').uuid.test(event.uuid)) emit({ filesFrom: event.uuid })
       return
     }
@@ -251,6 +253,12 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       if (spent)
         for (const key of ['input_tokens', 'output_tokens']) msg.usage[key] += spent[key]
       spent = msg.usage
+    }
+    // A resumed session first reports background commands that ended with the
+    // previous process. That result does not answer the submitted prompt.
+    if (type === 'result' && !event.is_error && !received && event.origin?.kind === 'task-notification') {
+      if (msg?.text) emit({ text: msg.text })
+      return
     }
     if (type === 'result' && used) {
       const window = Object.values(event.modelUsage || {}).reduce(

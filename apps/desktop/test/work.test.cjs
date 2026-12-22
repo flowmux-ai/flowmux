@@ -163,6 +163,26 @@ test('Claude child remains stoppable after its parent delivers the result', () =
   assert.equal(events.at(-1).work.interrupted, 'Stopped')
 })
 
+test('Claude waits for the answer after a resumed session reports an unfinished command', () => {
+  const sent = [], events = [], ends = []
+  const stdin = { writable: true, write: (data) => sent.push(JSON.parse(data)) }
+  const rpc = require('../claude.cjs').claude({ stdin }, { input: 'work', resume: 'session' },
+    (e) => events.push(e), (e) => ends.push(e), require('../chat.cjs').parse)
+  rpc.receive({ type: 'control_response', response: { request_id: sent[0].request_id, subtype: 'success' } })
+  // Frame order recorded from Claude Code 2.1.355.
+  const origin = { kind: 'task-notification' }
+  rpc.receive({ type: 'system', subtype: 'task_notification', task_id: 'old', status: 'stopped',
+    reason: 'unfinished_at_resume' })
+  rpc.receive({ type: 'system', subtype: 'init', session_id: 'session' })
+  rpc.receive({ type: 'result', result: '', num_turns: 0, origin })
+  assert.deepEqual(ends, [])
+  rpc.receive({ type: 'system', subtype: 'init', session_id: 'session' })
+  rpc.receive({ type: 'user', isReplay: true, message: { content: [{ type: 'text', text: 'work' }] } })
+  rpc.receive({ type: 'result', result: 'PONG' })
+  assert.deepEqual(ends, [null])
+  assert.deepEqual(events.filter((e) => 'text' in e).map((e) => e.text), ['PONG'])
+})
+
 test('Claude reports on a finished background agent before the turn ends', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   // Frame order recorded from Claude Code: system/task_updated and the notification
