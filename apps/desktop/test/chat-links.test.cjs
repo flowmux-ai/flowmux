@@ -4,8 +4,8 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
-const { install, filePath } = require('../chat-links.cjs')
-const { linkedFile } = require('../chat-files.cjs')
+const { install, filePath, spacedCode } = require('../chat-links.cjs')
+const { linkedFile, existingFiles } = require('../chat-files.cjs')
 
 const md = require('markdown-it')({ html: false, breaks: true, linkify: true })
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
@@ -33,6 +33,8 @@ test('Local Markdown links render from URLs, spaced paths and bare paths', () =>
     ['(~/notes/한글.md:3).', ['~/notes/한글.md:3', '~/notes/한글.md:3']],
     ['file:///home/u/a.md 참고', ['file:///home/u/a.md', '/home/u/a.md']],
     ['**/h/a.md** · [/h/b.md](/h/b.md)', ['/h/a.md', '/h/a.md'], ['/h/b.md', '/h/b.md']],
+    ['[a](docs/보고서 (1).md), [b](/h/a b.pdf:3)', ['a', 'docs/보고서 (1).md'], ['b', '/h/a b.pdf:3']],
+    ['/plan 다음 /h/a.md', ['/h/a.md', '/h/a.md']],
     ['| x |\n|---|\n| /h/a.md |', ['/h/a.md', '/h/a.md']],
   ])
     assert.deepEqual(links(text), expected, text)
@@ -46,6 +48,7 @@ test('Local Markdown links render from URLs, spaced paths and bare paths', () =>
     '`/home/u/a.md`',
     '[a](javascript:alert(1) b.md)',
     '[a](file://host/share/a.md)',
+    'list[i](x, y.z)',
   ])
     assert.deepEqual(links(text), [], text)
   assert.deepEqual(links('https://example.org/a.md'), [
@@ -53,7 +56,25 @@ test('Local Markdown links render from URLs, spaced paths and bare paths', () =>
   ])
   const start = Date.now()
   md.render('(/a'.repeat(100000) + '[a](b '.repeat(50000))
+  md.render('/a b '.repeat(50000) + '[a](/' + 'b ('.repeat(50000))
   assert.ok(Date.now() - start < 4000)
+})
+
+test('Paths with spaces wait for a file check and keep other Markdown', () => {
+  const paths = (text) =>
+    [...md.renderInline(text).matchAll(/data-path="([^"]*)">([^<]*)</g)].map((m) => m.slice(1))
+  for (const [text, ...expected] of [
+    ['문서: /h/한글 문서.md를 확인', ['/h/한글 문서.md', '/h/한글 문서.md']],
+    ['(~/a b (1).md:3), /h/c d.md', ['~/a b (1).md:3', '~/a b (1).md:3'], ['/h/c d.md', '/h/c d.md']],
+    ['file:///h/a%20b c.md', ['/h/a b c.md', 'file:///h/a%20b c.md']],
+    ['/h/a.md b.md'],
+    ['/plan 후 **README.md** 확인'],
+    ['/plan 후 `README.md` 확인'],
+  ])
+    assert.deepEqual(paths(text), expected, text)
+  assert.match(md.renderInline('/plan 후 **README.md**'), /<strong>/)
+  for (const text of ['docs/a b.md', '/h/a b.txt:3', 'C:\\my docs\\a.md', 'cat a.md']) assert.ok(spacedCode(text), text)
+  for (const text of ['a.md', 'npm test', '\\\\host\\a b.md', 'https://x.org/a b.md']) assert.ok(!spacedCode(text), text)
 })
 
 test('A chat link opens home paths and headings, and stays inside the project', async (t) => {
@@ -66,5 +87,7 @@ test('A chat link opens home paths and headings, and stays inside the project', 
   assert.deepEqual(await linkedFile(root, 'a b.md#제목'), { file, line: 1 })
   assert.deepEqual(await linkedFile(root, file + ':12:3'), { file, line: 12 })
   assert.deepEqual(await linkedFile(root, file + '#L7-L9'), { file, line: 7 })
+  const names = ['a b.md', '~/a b.md:3', file + '#제목', 'cat a b.md', '.', '//host/a b.md', null]
+  assert.deepEqual(await existingFiles(root, names), names.slice(0, 3))
   await assert.rejects(linkedFile(root, path.join(root, '..', 'x.md')), /inside the chat project/)
 })

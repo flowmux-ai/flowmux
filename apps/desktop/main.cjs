@@ -1436,6 +1436,9 @@ app.whenReady().then(async () => {
         }
         return url
       }
+      if (q.op === 'chatPaths') {
+        return require('./chat-files.cjs').existingFiles(tab.kind.cwd, q.paths)
+      }
       if (q.op === 'chatFile') {
         return require('./chat-files.cjs').linkedFile(tab.kind.cwd, String(q.path || ''))
       }

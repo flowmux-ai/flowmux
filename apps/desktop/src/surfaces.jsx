@@ -775,7 +775,7 @@ function renderAnswer(text) {
     const MarkdownIt = require('markdown-it')
     markdown = new MarkdownIt({ html: false, breaks: true, linkify: true })
     require('../chat-math.cjs').install(markdown)
-    const { install, filePath } = require('../chat-links.cjs')
+    const { install, filePath, possibleFile, spacedCode } = require('../chat-links.cjs')
     markdown.renderer.rules.image = (tokens, i) => {
       const escape = markdown.utils.escapeHtml
       const alt = escape(tokens[i].content || 'Media')
@@ -803,6 +803,7 @@ function renderAnswer(text) {
     markdown.renderer.rules.code_inline = (tokens, i, ...rest) => {
       const html = inline(tokens, i, ...rest)
       const name = tokens[i].content
+      if (spacedCode(name)) return possibleFile(markdown, name, html)
       return tokens[i - 1]?.type !== 'link_open' && /^(?:[.\w@-]+[\\/])*[^\s<>]+\.[\w-]+(?:(?:#L|:)\d+(?::\d+)?)?$/u.test(name)
         ? fileLink(name, html) : html
     }
@@ -847,6 +848,26 @@ function PullItem({ url, tab }) {
     </button>
   )
 }
+// Files already found, so that a streaming reply does not lose its links on each delta.
+const foundPaths = new Set()
+function linkFiles(root, tab) {
+  const nodes = Array.from(root.querySelectorAll('[data-path]')).filter(node => !node.closest('.chat-link'))
+  const key = node => tab + '\n' + node.dataset.path
+  const link = () => nodes.filter(node => {
+    if (!foundPaths.has(key(node))) return true
+    node.className = 'chat-link'
+    node.setAttribute('role', 'link')
+    node.tabIndex = 0
+    node.title = node.dataset.file = node.dataset.path
+    return false
+  })
+  const paths = [...new Set(link().map(node => node.dataset.path))]
+  if (paths.length)
+    service({ op: 'chatPaths', id: tab, paths }).then(found => {
+      found.forEach(path => foundPaths.add(tab + '\n' + path))
+      link()
+    }).catch(() => {})
+}
 // Updating turn controls must not replace the Markdown subtree and its
 // per-block copy buttons when a streaming reply becomes the final answer.
 const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
@@ -885,6 +906,7 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
         if (language === 'mermaid') diagrams.push(block)
       }
     }
+    linkFiles(ref.current, tab)
     const nodes = Array.from(ref.current.querySelectorAll('[data-media]'))
     const diagramsInFlight = []
     let disposed = false

@@ -22,11 +22,23 @@ async function localFile(cwd, name, missing = false) {
 }
 
 // Agents append #L12 or :12:3 to a file, or a heading to a Markdown file.
-async function linkedFile(cwd, name) {
+function fileAndLine(name) {
   name = name.replace(/^~(?=[\\/])/, () => os.homedir())
   const match = /(?:#L(\d+)(?:-?[LC]?\d+)?|:(\d+)(?::\d+)?|(?<=\.(?:md|markdown|mdown))#[^\\/]*)$/i.exec(name)
-  const { target } = await localFile(cwd, match ? name.slice(0, match.index) : name)
-  return { file: target, line: Number(match?.[1] || match?.[2]) || 1 }
+  return { file: match ? name.slice(0, match.index) : name, line: Number(match?.[1] || match?.[2]) || 1 }
+}
+async function linkedFile(cwd, name) {
+  const { file, line } = fileAndLine(name)
+  return { file: (await localFile(cwd, file)).target, line }
+}
+// Only for display. Opening a file still checks that it is inside the project.
+async function existingFiles(cwd, names) {
+  const found = await Promise.all(names.slice(0, 200).map(async (name) => {
+    // Looking up a network share could send the user's credentials to it.
+    if (typeof name !== 'string' || /^[\\/]{2}/.test(name)) return false
+    return fs.stat(path.resolve(cwd, fileAndLine(name).file)).then(stat => stat.isFile(), () => false)
+  }))
+  return names.filter((_, i) => found[i])
 }
 
 async function readEdit(cwd, name) {
@@ -69,4 +81,4 @@ async function undo(cwd, name, diffs, confirm) {
     await fs.rm(temp, { force: true })
   }
 }
-module.exports = { localFile, linkedFile, undo }
+module.exports = { localFile, linkedFile, existingFiles, undo }

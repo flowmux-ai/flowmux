@@ -66,7 +66,7 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     await count('.chat-preview[open] pre code', 1)
     assert.equal(await js("document.querySelector('.chat-preview code').textContent"), source)
     await capture('chat-mermaid-source')
-    const { clipboard } = require('electron')
+    const { app, clipboard } = require('electron')
     const write = clipboard.writeText
     let copied
     clipboard.writeText = text => { copied = text }
@@ -90,11 +90,14 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     await count('.diagram-renderer', 0)
     const readme = require('node:path').resolve(__dirname, '../README.md').replaceAll('\\', '/')
     const fileUrl = require('node:url').pathToFileURL(readme).href
-    const answer = '[보고서](' + fileUrl + ')\n\n[한글 문서](docs/한글 문서.md)\n\n`README.md`'
+    const spaced = require('node:path').join(app.getPath('userData'), '한글 문서.md').replaceAll('\\', '/')
+    require('node:fs').writeFileSync(spaced, '')
+    const answer = '[보고서](' + fileUrl + ')\n\n[한글 문서](docs/한글 문서.md)\n\n`README.md`\n\n' +
+      spaced + ' 확인\n\n`' + spaced + '`\n\n/plan 없는 파일.md `cat README.md`'
     post({ chat: id, status: 'working', automatic: '문서 확인: ~/notes/한글.md:3' })
     post({ chat: id, status: 'done', elapsed: 1, text: answer })
     const last = ".chat-turn:last-child .chat-link[data-file]"
-    await count(last, 4)
+    await count(last, 6)
     assert.deepEqual(
       await js(`Array.from(document.querySelectorAll('${last}'), a => [a.innerText, a.dataset.file])`),
       [
@@ -102,6 +105,8 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
         ['보고서', readme],
         ['한글 문서', 'docs/한글 문서.md'],
         ['README.md', 'README.md'],
+        [spaced, spaced],
+        [spaced, spaced],
       ],
     )
     await capture('chat-file-links')
