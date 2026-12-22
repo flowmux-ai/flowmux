@@ -199,10 +199,12 @@ export function mountScene(el, { layout, view, on }) {
     last = 0
     frame = win.requestAnimationFrame(function tick(now) {
       frame = win.requestAnimationFrame(tick)
-      // GTK steps once per 60 Hz frame. A faster display must not run it faster.
+      // GTK steps once per 60 Hz frame. Other frame rates keep that speed.
       if (now - last < 15) return
+      const steps = last ? Math.min(60, Math.round((now - last) * 0.06)) : 1
       last = now
-      const active = layout.step(graph.lineage, drag?.key)
+      let active = true
+      for (let i = 0; i < steps && active; i++) active = layout.step(graph.lineage, drag?.key)
       if (settle) {
         fitAll()
         settle = active

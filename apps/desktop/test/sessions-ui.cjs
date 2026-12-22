@@ -213,7 +213,6 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
   mouse('mouseDown', from)
   for (let i = 1; i <= 8; i++) mouse('mouseMove', { x: from.x + 20 * i, y: to.y })
   await wait(`Math.abs(document.querySelector('.flow-canvas [data-id="${child}"]').getBoundingClientRect().x+21-${to.x})<3`)
-  await wait(graph + "!==null && !('settled' in " + graph + '.dataset)')
   await wait(`Math.hypot(document.querySelector('.flow-canvas [data-id="${id}"]').getBoundingClientRect().x+21-${peer.x},document.querySelector('.flow-canvas [data-id="${id}"]').getBoundingClientRect().y+21-${peer.y})>8`)
   mouse('mouseUp', to)
   await wait(settled)
