@@ -596,7 +596,15 @@ impl Layout {
     }
     fn remove_space(&mut self, i: usize) {
         if self.current == Some(self.spaces.remove(i).id) {
-            self.current = self.spaces.get(i.saturating_sub(1)).map(|s| s.id)
+            // Prefer the nearest visible neighbor. A parked workspace is out of view.
+            let (before, after) = self.spaces.split_at(i);
+            self.current = before
+                .iter()
+                .rev()
+                .chain(after)
+                .find(|s| s.background.is_none())
+                .or(self.spaces.first())
+                .map(|s| s.id)
         }
     }
     fn remove_pane(&mut self, i: usize, pane: PaneId) {

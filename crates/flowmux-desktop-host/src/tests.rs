@@ -68,6 +68,23 @@ fn ssh_moves_stay_in_workspace_and_parked_tabs_can_return() {
 }
 
 #[test]
+fn closing_a_workspace_selects_a_visible_one() {
+    let mut layout = Layout::default();
+    for _ in 0..4 {
+        layout.add(None, None).unwrap();
+    }
+    layout.spaces[1].background = Some(layout.spaces[1].focus);
+    let ids: Vec<_> = layout.spaces.iter().map(|s| s.id).collect();
+    layout.current = Some(ids[2]);
+    layout.remove_space(2);
+    assert_eq!(layout.current, Some(ids[0]));
+    layout.remove_space(0);
+    assert_eq!(layout.current, Some(ids[3]));
+    layout.remove_space(1);
+    assert_eq!(layout.current, Some(ids[1]));
+}
+
+#[test]
 fn split_drop_keeps_the_surface_and_refuses_a_stale_or_empty_target() {
     let mut layout = Layout::default();
     let a = layout.add(None, None).unwrap();
