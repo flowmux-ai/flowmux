@@ -640,6 +640,8 @@ module.exports = async (win, paths, post, state, connection) => {
       wc.debugger.detach()
     }
   }
+  if (process.env.FLOWMUX_TEST_NAVIGATION)
+    return require('./navigation-ui.cjs')({ wc, js, wait, count, click, state, post })
   if (process.env.FLOWMUX_TEST_GTK === '1')
     return require('./handoff-ui.cjs')({ js, wait, count, state, capture, click })
   if (process.env.FLOWMUX_TEST_UTF8) {

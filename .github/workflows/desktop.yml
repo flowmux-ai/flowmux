@@ -180,6 +180,7 @@ jobs:
           if [[ "$RUNNER_OS" = Linux ]]; then
             FLOWMUX_TEST_UPDATES=1 FLOWMUX_TEST_SOURCE_BUILD=1 "${run[@]}" node test/run-ui.cjs
             FLOWMUX_TEST_RAIL=1 FLOWMUX_TEST_RICH=1 "${run[@]}" node test/run-ui.cjs
+            FLOWMUX_TEST_NAVIGATION=1 "${run[@]}" node test/run-ui.cjs
             FLOWMUX_TEST_BROWSER=1 FLOWMUX_TEST_SITE_TOOLS=1 "${run[@]}" node test/run-ui.cjs
             "${run[@]}" node_modules/.bin/electron test/browser-parity-ui.cjs
           fi

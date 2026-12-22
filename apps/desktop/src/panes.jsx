@@ -4,13 +4,17 @@ import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { beginDrag, endDrag, acceptDrop } from './windows'
 import { Browser, Editor, Chat, reviewDrafts, prepareReview } from './surfaces'
 import { FindBar } from './search'
+import { switchTo } from './switching'
 import { Icon, Tool } from './icons'
 import { mount, focusTerminal, pasteToAgent } from './terminal'
 import { files, note, anchor, fingerprint, stale, prompt, refresh } from '../review-notes.cjs'
 const { send } = window.flowmux
 export const leaves = (n) => (n.kind === 'leaf' ? [n] : [...leaves(n.first), ...leaves(n.second)])
 export const activeTab = (p) => p.content.surfaces.find((t) => t.id === p.content.active)
-export const activate = (id) => send({ op: 'activate', id })
+export const activate = (id) => {
+  switchTo({ id })
+  send({ op: 'activate', id })
+}
 export const move = (id, pane, index) => send({ op: 'move', id, pane, index })
 function Terminal({ id, menu, suspended }) {
   const ref = useRef(null),

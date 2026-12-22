@@ -15,6 +15,7 @@ import {
 } from './windows'
 import { createRoot } from 'react-dom/client'
 import { Tree, leaves, activeTab, activate } from './panes'
+import { hostLayout, switchTo } from './switching'
 import {
   syncSessions,
   observeAgent,
@@ -312,7 +313,7 @@ function Desktop() {
         return revealNotification(id)
       }
       if (event.focusSurface) {
-        send({ op: 'activate', id: event.focusSurface })
+        activate(event.focusSurface)
         return
       }
       if (event.notice) return notice(event.notice, event.message, event.detail)
@@ -449,7 +450,7 @@ function Desktop() {
         send({ op: 'historyApplied' })
       }
       layoutRef.current = event
-      setLayout(event)
+      hostLayout(event, setLayout)
     })
   }, [])
   useEffect(() => {
@@ -949,6 +950,7 @@ function App({
     // Picking the current workspace keeps its zoomed pane, as in GTK.
     if (space.id === layout.current) return
     setZoom(null)
+    switchTo({ workspace: space.id })
     send({ op: 'select', workspace: space.id })
   }
   const menu = (e, items, kind = 'menu', browser) => {
