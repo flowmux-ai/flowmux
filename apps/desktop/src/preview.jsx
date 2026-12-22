@@ -2,7 +2,7 @@
 import React, { useLayoutEffect, useRef } from 'react'
 import { webUrl } from '../github-links.cjs'
 
-export function MarkdownFrame({ source, id, openFile, fragment, onError, className }) {
+export function MarkdownFrame({ source, id, openFile, fragment, at, onRead, onError, className }) {
   const channel = useRef()
   useLayoutEffect(() => () => channel.current?.close(), [])
   function load({ currentTarget: frame }) {
@@ -10,6 +10,7 @@ export function MarkdownFrame({ source, id, openFile, fragment, onError, classNa
     channel.current?.close()
     channel.current = port1
     port1.onmessage = async ({ data }) => {
+      if (data?.at) return onRead?.(data.at)
       const pane = frame.closest('[data-pane]')?.dataset.pane
       if (!frame.isConnected || !pane || typeof data?.href !== 'string') return
       const url = webUrl(data.href)
@@ -21,7 +22,7 @@ export function MarkdownFrame({ source, id, openFile, fragment, onError, classNa
         onError(error.message)
       }
     }
-    frame.contentWindow.postMessage({ source, files: !!openFile, fragment }, '*', [port2])
+    frame.contentWindow.postMessage({ source, files: !!openFile, fragment, at }, '*', [port2])
   }
   return <iframe className={className} title={openFile ? 'Markdown Preview' : 'Markdown document'}
     sandbox="allow-scripts" src="flowmux-doc://preview/markdown.html" onLoad={load} />

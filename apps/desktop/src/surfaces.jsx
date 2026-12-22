@@ -3341,7 +3341,7 @@ export function Editor({ tab, ui }) {
     }
     const pending = new Map()
     let flushId = 2
-    const view = { epoch, dirty: dirty(id) || false, previewId: docs.get(id)?.previewId }
+    const view = { epoch, dirty: dirty(id) || false, previewId: docs.get(id)?.previewId, reading: docs.get(id)?.reading }
     view.visibleLines = () =>
       Array.from(child.document?.querySelectorAll('.view-line') || [])
         .slice(0, 32)
@@ -3399,6 +3399,7 @@ export function Editor({ tab, ui }) {
           if (readerFiles.has(file) && files.has(m.activeDocumentId)) {
             view.previewId = m.activeDocumentId
             files.get(view.previewId).fragment = readerFiles.get(file)
+            if (readerFiles.get(file)) view.reading = undefined
             readerFiles.delete(file)
           }
           select(m.activeDocumentId)
@@ -3538,6 +3539,11 @@ export function Editor({ tab, ui }) {
               id={id}
               source={preview.content}
               fragment={preview.fragment}
+              at={docs.get(id)?.reading?.[preview.id]}
+              onRead={(at) => {
+                const view = docs.get(id)
+                if (view) view.reading = { [preview.id]: at }
+              }}
               openFile={openMarkdownFile}
               onError={fail}
             />

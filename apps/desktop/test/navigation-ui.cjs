@@ -119,5 +119,17 @@ module.exports = async ({ wc, js, wait, count, click, state, post }) => {
     wc.debugger.detach()
   }
   await heading('Section two')
-  console.log('Navigation: keys follow the switch and links open at their heading')
+  // Saving the file loads a new version. Stay at the part being read.
+  const reading = () => reader()?.executeJavaScript(
+    `[Array.from(document.querySelectorAll('h2'))[0]?.getBoundingClientRect().top, innerHeight, document.body.innerText.includes('added line')]`,
+  ).catch(() => null)
+  const reader = () => readers().at(-1)
+  await reader().executeJavaScript('scrollBy(0, -300)')
+  await delay(300)
+  const [before] = await reading()
+  fs.appendFileSync(path.join(root, 'c.md'), 'added line\n')
+  const [after] = await until(reading, (value) => value?.[1] && value[2], 'The reader did not reload')
+  await delay(300)
+  assert.ok(before > 200 && Math.abs((await reading())[0] - before) < 5, `Reload moved the heading from ${before} to ${after}`)
+  console.log('Navigation: keys follow the switch and links open at their heading, and reloads keep it')
 }

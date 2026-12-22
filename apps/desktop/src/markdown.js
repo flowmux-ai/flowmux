@@ -7,7 +7,7 @@ const md = new MarkdownIt({ html: false, linkify: true }).disable('image')
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
 md.inline.ruler.before('html_inline', 'markdown_tags', markdownTags)
 
-function links(main, port, files, fragment) {
+function links(main, port, files, fragment, at) {
   const headings = new Map(), suffixes = new Map()
   for (const h of main.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
     const base = h.textContent.trim().toLowerCase()
@@ -41,9 +41,20 @@ function links(main, port, files, fragment) {
       else if (url) window.location.assign(url)
     })
   }
+  function start() {
+    const block = at && main.children[Math.min(at[0], main.children.length - 1)]
+    if (block) scrollBy(0, block.getBoundingClientRect().top - at[1])
+    else if (fragment) jump(fragment)
+  }
   // The frame can load before it has a viewport, and then nothing scrolls.
-  if (fragment && innerHeight) jump(fragment)
-  else if (fragment) addEventListener('resize', () => jump(fragment), { once: true })
+  if (innerHeight) start()
+  else addEventListener('resize', start, { once: true })
+  // Every new version loads a new frame. Report the block being read, because
+  // diagrams above it change the height of the page.
+  addEventListener('scrollend', () => {
+    const index = Array.from(main.children).findIndex((el) => el.getBoundingClientRect().bottom > 0)
+    if (index >= 0) port?.postMessage({ at: [index, main.children[index].getBoundingClientRect().top] })
+  })
 }
 
 function show(event) {
@@ -65,7 +76,7 @@ function show(event) {
     main.appendChild(document.createElement('pre')).append(code)
   } else {
     main.innerHTML = md.render(text)
-    links(main, event.ports[0], event.data.files, event.data.fragment)
+    links(main, event.ports[0], event.data.files, event.data.fragment, event.data.at)
   }
   if (main.querySelector('pre > code.language-mermaid')) {
     const script = document.createElement('script')
