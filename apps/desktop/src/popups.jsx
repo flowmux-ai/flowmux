@@ -205,7 +205,18 @@ export function Popup({ model, close, onCancel, children }) {
   useEffect(() => {
     if (palette) list.current?.children[selected]?.scrollIntoView({ block: 'nearest' })
   }, [selected])
+  // Arrows move between a dialog's buttons, like Tab but without leaving them.
+  function moveButton(e) {
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[e.key]
+    const actions = e.target.closest('.actions')
+    if (!step || !actions || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return
+    if (/Up|Down/.test(e.key) && !actions.classList.contains('stacked')) return
+    e.preventDefault()
+    const buttons = [...actions.querySelectorAll('button:not(:disabled)')]
+    buttons[buttons.indexOf(e.target) + step]?.focus()
+  }
   function keys(e) {
+    moveButton(e)
     if (composing(e) || !rows.length || !(palette || menu)) return
     if (initialPointer) setInitialPointer(false)
     if (menu && e.key === 'ArrowRight' && Array.isArray(rows[selected]?.[1])) {

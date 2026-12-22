@@ -334,6 +334,17 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
     await js("document.querySelector('dialog button.danger').textContent"),
     'Allow for this chat',
   )
+  const { webContents } = require('electron').BrowserWindow.getAllWindows()[0]
+  for (const [keyCode, label] of [
+    ['Right', 'Allow for this chat'],
+    ['Right', 'Allow for this chat'],
+    ['Left', 'Cancel'],
+    ['Left', 'Cancel'],
+  ]) {
+    for (const type of ['keyDown', 'keyUp']) webContents.sendInputEvent({ type, keyCode })
+    await delay(50)
+    assert.equal(await js('document.activeElement.innerText'), label)
+  }
   await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
   await count('dialog', 0)
   assert.equal(await js("document.querySelector('.compose textarea').value"), 'Check access')
