@@ -171,6 +171,11 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
         }) +
         '\n',
     )
+  // The nodes move only when the system allows animation, which CI images turn off.
+  if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
+  await wc.debugger.sendCommand('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+  })
   branch({ forked_from_id: id })
   await click('Session Flow')
   await count('.flow-canvas line', 1)
