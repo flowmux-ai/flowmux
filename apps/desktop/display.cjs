@@ -2,11 +2,13 @@
 // GTK stores font sizes in points. Chromium applies page zoom to the
 // entire window, so compensate for it after rounding the VTE point size.
 const defaultPoints = 11
-function terminalPixels(size, percent) {
+// A point is one pixel on macOS (72 DPI) and 4/3 pixels elsewhere (96 DPI).
+function terminalPixels(size, percent, platform) {
   const points = Math.min(96, Math.max(4, Number(size) || defaultPoints))
   const zoom = Math.min(200, Math.max(50, Number(percent) || 100)) / 100
   const scaled = zoom === 1 ? points : Math.round(points * zoom)
-  return (scaled * 96) / (72 * zoom)
+  const dpi = platform === 'darwin' ? 72 : 96
+  return (scaled * dpi) / (72 * zoom)
 }
 
 // Keep the choices aligned with valid_zoom_percentages in options_dialog.rs.

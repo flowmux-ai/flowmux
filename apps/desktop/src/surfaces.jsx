@@ -3606,8 +3606,11 @@ function appearance(child, opt, id) {
       selectionForeground: colors.selectionForeground || colors.foreground,
       minimapEnabled: opt.editor_minimap_enabled !== false,
       fontFamily: opt.font_family || 'monospace',
-      // Monaco accepts CSS pixels up to 96. Chromium applies page zoom once.
-      fontSize: Math.min(96, terminalPixels(opt.font_size ?? 12, opt.zoom_percent)),
+      // Monaco accepts 4 to 96 CSS pixels. Chromium applies page zoom once.
+      fontSize: Math.min(
+        96,
+        Math.max(4, terminalPixels(opt.font_size ?? 12, opt.zoom_percent, window.flowmux.platform)),
+      ),
     },
   })
 }

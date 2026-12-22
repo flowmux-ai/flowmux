@@ -120,7 +120,8 @@ export function PinnedLimits({ options, plans, setPlans }) {
       className="usage-strip"
       style={{
         fontFamily: terminalFont(options.font_family, window.flowmux.platform),
-        fontSize: terminalPixels(options.font_size, options.zoom_percent) * 0.8,
+        fontSize:
+          terminalPixels(options.font_size, options.zoom_percent, window.flowmux.platform) * 0.8,
       }}
       onWheel={(e) => {
         if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX))

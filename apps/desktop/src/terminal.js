@@ -27,7 +27,7 @@ function setBlinkCycle(el) {
 let notify = () => {}
 export const notice = (id, message, detail, level) => notify(id, message, detail, level)
 const style = () => {
-  const fontSize = terminalPixels(options.font_size, options.zoom_percent)
+  const fontSize = terminalPixels(options.font_size, options.zoom_percent, window.flowmux.platform)
   return {
     fontSize,
     fontFamily: terminalFont(options.font_family, window.flowmux.platform),

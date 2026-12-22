@@ -51,6 +51,15 @@ test('Terminal uses GTK point sizes with the page zoom applied once', () => {
   assert.ok(Math.abs(terminalPixels(12, 108) * 1.08 - (13 * 96) / 72) < 1e-6)
   assert.deepEqual(zoomChoices(), zoomChoices(11))
 })
+test('A point is one pixel on macOS and 4/3 pixels on Linux and Windows', () => {
+  assert.equal(terminalPixels(undefined, 100, 'darwin'), 11)
+  assert.equal(terminalPixels(16, 75, 'darwin') * 0.75, 12)
+  assert.equal(terminalPixels(12, 150, 'darwin') * 1.5, 18)
+  for (const platform of ['linux', 'win32']) {
+    assert.equal(terminalPixels(12, 100, platform), 16)
+    assert.equal(terminalPixels(16, 75, platform) * 0.75, 16)
+  }
+})
 test('Zoom matches the GTK reference at 12 pt and keeps a saved zoom after a font change', () => {
   assert.deepEqual(
     zoomChoices(12),

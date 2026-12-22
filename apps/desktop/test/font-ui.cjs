@@ -51,11 +51,13 @@ module.exports = async ({ win, js, click, count, wait, capture }) => {
   }
   const zoom = (value) =>
     js("window.flowmux.service({op:'options',options:{zoom_percent:" + value + "}})")
+  // 11 pt, rounded to 8 pt at 75% zoom.
+  const [zoomed, normal] = process.platform === 'darwin' ? [10.67, 11] : [14.22, 14.67]
   await zoom(75)
-  await wait("window.measured.some(font => Math.abs(parseFloat(font) - 14.22) < 0.01)")
+  await wait(`window.measured.some(font => Math.abs(parseFloat(font) - ${zoomed}) < 0.01)`)
   assert.ok(Math.abs(win.webContents.getZoomFactor() - 0.75) < 0.01)
   await zoom(100)
-  await wait("window.measured.some(font => Math.abs(parseFloat(font) - 14.67) < 0.01)")
+  await wait(`window.measured.some(font => Math.abs(parseFloat(font) - ${normal}) < 0.01)`)
   await open()
   const names = await js(
     'Array.from(document.querySelectorAll(".font-menu [role=option]"),el=>el.textContent)',
