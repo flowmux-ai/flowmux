@@ -218,6 +218,32 @@ if "package" in sys.argv:
         self.assertNotIn("still running", fresh.stdout)
         self.assertEqual(list(cargo_bin.iterdir()), [])
 
+    def test_apparmor_profile_attaches_to_the_real_app_directory(self):
+        def attachment(path):
+            script = "sed -n '/^apparmor_attachment()/,/^}/p' \"$1\"; echo 'apparmor_attachment \"$1\"'"
+            source = subprocess.run(["/bin/bash", "-c", script, "-", str(REPO / "install.sh")],
+                                    text=True, capture_output=True, check=True).stdout
+            return subprocess.run(["/bin/bash", "-c", "realpath() { readlink -m -- \"$1\"; }\n" + source,
+                                   "-", str(path)], text=True, capture_output=True, check=True).stdout
+
+        default = "/home/*/.local/share/flowmux/app/flowmux-desktop"
+        self.assertEqual(attachment("/home/nobody-here/.local/share/flowmux/app"), default)
+        profile = (REPO / "packaging/apparmor/flowmux-desktop-user").read_text()
+        self.assertIn(f"profile flowmux-desktop-user {default} flags=(unconfined) {{\n", profile)
+        self.assertEqual(attachment("/home/a/b/.local/share/flowmux/app"),
+                         '"/home/a/b/.local/share/flowmux/app/flowmux-desktop"')
+        real = (self.root / "data [x] {y}").resolve()
+        real.mkdir()
+        link = self.root / "link"
+        link.symlink_to(real)
+        custom = attachment(link)
+        self.assertTrue(custom.endswith('/data \\[x\\] \\{y\\}/flowmux-desktop"'), custom)
+        parser = shutil.which("apparmor_parser", path="/usr/sbin:/sbin:/usr/bin")
+        if parser:
+            text = profile.replace(default, custom)
+            check = subprocess.run([parser, "-QK"], input=text, text=True, capture_output=True)
+            self.assertEqual(check.returncode, 0, check.stderr)
+
 
 class MacosDependencyTests(unittest.TestCase):
     def setUp(self):

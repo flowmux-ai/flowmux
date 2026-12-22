@@ -301,11 +301,31 @@ rm -f "$DATA_DIR/applications/com.flowmux.App.Markdown.desktop" \
     "$DATA_DIR/icons/hicolor/scalable/apps/com.flowmux.App.Markdown.svg"
 echo "==> installed to $BIN_DIR"
 
+# The packaged profile covers the default data directory only. Print the
+# executable pattern that a profile for this app directory needs.
+apparmor_attachment() {
+    local dir
+    dir=$(realpath "$1") # AppArmor matches the path after resolving symlinks.
+    if [[ "$dir" =~ ^/home/[^/]+/\.local/share/flowmux/app$ ]]; then
+        printf '%s' '/home/*/.local/share/flowmux/app/flowmux-desktop'
+    else
+        printf '"%s/flowmux-desktop"' "$(printf '%s' "$dir" | sed 's/[][*?{}^"\\]/\\&/g')"
+    fi
+}
+
 # Ubuntu restricts unprivileged user namespaces, which Chromium's sandbox needs.
 # An existing profile is managed by the administrator and AppArmor service.
-if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] \
-    && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ] \
-    && [ ! -e /etc/apparmor.d/flowmux-desktop-user ]; then
+APPARMOR_PROFILE=/etc/apparmor.d/flowmux-desktop-user
+if [ ! -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] \
+    || [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" != 1 ]; then
+    :
+elif [ -e "$APPARMOR_PROFILE" ]; then
+    attachment=$(apparmor_attachment "$APP_DIR")
+    if ! grep -qsF -- "$attachment" "$APPARMOR_PROFILE"; then
+        echo "warning: $APPARMOR_PROFILE may not cover this installation." >&2
+        echo "         If Flowmux does not start, add a profile for $attachment." >&2
+    fi
+else
     confirm "Install the Flowmux AppArmor profile to enable Chromium's sandbox?"
     SUDO=()
     if [ "$(id -u)" -ne 0 ]; then
@@ -315,8 +335,16 @@ if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] \
         fi
         SUDO=(sudo)
     fi
-    "${SUDO[@]}" install -m644 packaging/apparmor/flowmux-desktop-user /etc/apparmor.d/flowmux-desktop-user
-    "${SUDO[@]}" apparmor_parser -r /etc/apparmor.d/flowmux-desktop-user
+    attachment=$(apparmor_attachment "$APP_DIR")
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "profile flowmux-desktop-user "*)
+                line="profile flowmux-desktop-user $attachment flags=(unconfined) {" ;;
+        esac
+        printf '%s\n' "$line"
+    done < packaging/apparmor/flowmux-desktop-user > "$work/flowmux-desktop-user"
+    "${SUDO[@]}" install -m644 "$work/flowmux-desktop-user" "$APPARMOR_PROFILE"
+    "${SUDO[@]}" apparmor_parser -r "$APPARMOR_PROFILE"
 fi
 
 # A .desktop file alone is not enough: the launcher resolves
