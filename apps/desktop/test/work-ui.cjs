@@ -108,10 +108,12 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     const { webContents } = require('electron').BrowserWindow.getAllWindows()[0]
     for (const type of ['keyDown', 'keyUp']) webContents.sendInputEvent({ type, keyCode, modifiers })
   }
-  await js("{const f=document.querySelector('.compose textarea');f.focus();f.setSelectionRange(10,10)}")
+  await js("{const f=document.querySelector('.compose textarea');f.focus();f.setSelectionRange(10,10);f.addEventListener('keydown',e=>{if(e.key==='ArrowLeft')f.dataset.native=!e.defaultPrevented})}")
   chord('Left')
   const selected = "(f=>f?.value.slice(f.selectionStart,f.selectionEnd))(document.querySelector('.compose textarea'))"
-  await wait(selected + (process.platform === 'darwin' ? "==='draft only'" : "==='only'"))
+  // macOS selects through native key bindings, which synthetic input does not reach.
+  await wait("document.querySelector('.compose textarea')?.dataset.native==='true'")
+  if (process.platform !== 'darwin') await wait(selected + "==='only'")
   assert.equal(await active(), chatTab)
   await js('document.activeElement.blur()')
   chord('Left')

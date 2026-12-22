@@ -240,7 +240,8 @@ if "package" in sys.argv:
         custom = attachment(link)
         self.assertTrue(custom.endswith('/data \\[x\\] \\{y\\}/flowmux-desktop"'), custom)
         parser = shutil.which("apparmor_parser", path="/usr/sbin:/sbin:/usr/bin")
-        if parser:
+        # Older releases, such as Ubuntu 22.04, lack the ABI that the profile names.
+        if parser and Path("/etc/apparmor.d/abi/4.0").exists():
             text = profile.replace(default, custom)
             check = subprocess.run([parser, "-QK"], input=text, text=True, capture_output=True)
             self.assertEqual(check.returncode, 0, check.stderr)
