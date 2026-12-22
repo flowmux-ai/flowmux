@@ -18,7 +18,7 @@ import { ChangedFiles, ChatWork, diffClass, WorkDetail } from './chat-work'
 import { Transcript, Outline } from './chat-navigation'
 import { turnsOf } from '../chat-navigation.cjs'
 import { appendReceipt, matchesReceipt } from '../receipts.cjs'
-import { updateWork, finishWork, matchesWork, mergeWork, outputImage } from '../transcript-work.cjs'
+import { account, updateWork, finishWork, matchesWork, mergeWork, outputImage } from '../transcript-work.cjs'
 import { reference, webUrl } from '../github-links.cjs'
 import { Icon, Tool } from './icons'
 const { service, send } = window.flowmux
@@ -135,24 +135,6 @@ function settingsSummary(provider, c, options) {
 function conversation(id) {
   if (!chats.has(id)) chats.set(id, { messages: [], draft: '', tokens: 0, files: [], queue: [] })
   return chats.get(id)
-}
-function account(c, { context, usage, elapsed }) {
-  if (
-    Number.isSafeInteger(context?.used) &&
-    context.used >= 0 &&
-    Number.isSafeInteger(context.window) &&
-    context.window > 0
-  )
-    c.context = context
-  if (Number.isSafeInteger(elapsed) && elapsed >= 0) c.elapsed = elapsed
-  if (!usage) return
-  const { input_tokens: input, output_tokens: output, cost } = usage
-  if (![input, output].every((n) => Number.isSafeInteger(n) && n >= 0)) return
-  if (!c.tokens) c.cost = 0
-  c.cost = Number.isFinite(c.cost) && Number.isFinite(cost) ? c.cost + cost : undefined
-  c.input = (c.input || 0) + input
-  c.output = (c.output || 0) + output
-  c.tokens = c.input + c.output
 }
 function tokens(count, detail = false) {
   if (count < 1000) return String(count)
@@ -363,7 +345,7 @@ export function viewEvent(event) {
       if (!c.sessionId && !c.messages.length && !event.text && !event.connection) c.loading = true
       c.sessionId = event.sessionId
     }
-    if (event.usage || event.context) account(c, event)
+    if (event.usage || event.context) account(c, event, c.turnUsage)
     if (event.usage) c.turnUsage = event.usage
     if (event.text || event.error)
       c.messages.push({ body: event.text || event.error, error: !!event.error })

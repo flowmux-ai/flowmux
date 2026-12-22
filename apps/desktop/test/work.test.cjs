@@ -194,6 +194,16 @@ test('Claude reports on a finished background agent before the turn ends', (t) =
   assert.ok(late.events.some((e) => e.text === 'final: child-ok'))
   const { usage } = late.events.findLast((e) => e.usage)
   assert.equal(usage.output_tokens, 10)
+  const { account } = require('../transcript-work.cjs')
+  const chat = {}
+  account(chat, { usage: { input_tokens: 1, output_tokens: 1, cost: 1 } })
+  let previous
+  for (const e of late.events.filter((e) => e.usage)) {
+    account(chat, e, previous)
+    previous = e.usage
+  }
+  assert.equal(chat.tokens, 32)
+  assert.ok(Math.abs(chat.cost - 1.2) < 1e-9)
 
   const seen = run()
   seen.finish()

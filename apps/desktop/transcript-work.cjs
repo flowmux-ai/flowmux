@@ -107,4 +107,24 @@ function finishWork(chat, status) {
 }
 const matchesWork = (row, query) =>
   query && (row.title.toLowerCase().includes(query) || row.detail.toLowerCase().includes(query))
-module.exports = { chatDetail, outputImage, summary, updateWork, finishWork, matchesWork, mergeWork }
+// Add usage to the chat's totals. A turn may report again after its background
+// agents finish. That usage includes the previous report, so count the difference.
+function account(c, { context, usage, elapsed }, previous) {
+  if (
+    Number.isSafeInteger(context?.used) &&
+    context.used >= 0 &&
+    Number.isSafeInteger(context.window) &&
+    context.window > 0
+  )
+    c.context = context
+  if (Number.isSafeInteger(elapsed) && elapsed >= 0) c.elapsed = elapsed
+  if (!usage) return
+  const { input_tokens: input, output_tokens: output, cost } = usage
+  if (![input, output].every((n) => Number.isSafeInteger(n) && n >= 0)) return
+  if (!c.tokens) c.cost = 0
+  c.cost = Number.isFinite(c.cost) && Number.isFinite(cost) ? c.cost + cost - (previous?.cost || 0) : undefined
+  c.input = (c.input || 0) + input - (previous?.input_tokens || 0)
+  c.output = (c.output || 0) + output - (previous?.output_tokens || 0)
+  c.tokens = c.input + c.output
+}
+module.exports = { account, chatDetail, outputImage, summary, updateWork, finishWork, matchesWork, mergeWork }
