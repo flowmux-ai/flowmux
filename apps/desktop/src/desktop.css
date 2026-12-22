@@ -611,7 +611,7 @@ dialog.bookmarks > button {
 .chat-recovery button:hover:not(:disabled) {
   background: var(--chat-rule);
 }
-.conversation .chat-approval pre {
+.conversation :is(.chat-approval, .chat-receipt) pre {
   margin: 9px 0 10px;
   border-radius: 7px;
   padding: 10px 12px;
@@ -620,6 +620,9 @@ dialog.bookmarks > button {
   font-size: 0.92em;
   max-height: 18vh;
   overflow: auto;
+}
+.conversation .chat-receipt pre {
+  margin: 0;
 }
 .chat-approval fieldset {
   margin: 12px 0;

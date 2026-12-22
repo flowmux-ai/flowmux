@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { compatible, maxPromptLength } = require('./steer.cjs')
-const { appendReceipt } = require('./receipts.cjs')
+const { appendReceipt, savedReceipt } = require('./receipts.cjs')
 const { createInterface } = require('node:readline')
 const acpChat = require('./acp.cjs')
 const clineChat = require('./cline.cjs')
@@ -515,7 +515,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
         session.thread = msg.sessionId
         session.confirmedThread = msg.sessionId
       }
-      if (msg.receipt) appendReceipt(turn, msg.receipt)
+      if (msg.receipt) appendReceipt(turn, savedReceipt(msg.receipt))
       if (msg.delta) turn.partial += msg.delta
       if (msg.text) {
         turn.transcript.push(msg.text)

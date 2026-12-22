@@ -250,10 +250,11 @@ function acp(child, provider) {
   }
   function permission(id, params) {
     const call = params?.toolCall || {}
-    const detail =
-      call.rawInput == null
-        ? current.work.get(str(call.toolCallId))?.detail || ''
-        : str(call.title) + '\n' + JSON.stringify(call.rawInput, null, 2)
+    const row = current.work.get(str(call.toolCallId))
+    const input =
+      call.rawInput == null ? row?.detail || '' : JSON.stringify(call.rawInput, null, 2)
+    // Name the tool even when its input is unknown and it cannot be allowed.
+    const detail = [str(call.title) || row?.title, input].filter(Boolean).join('\n')
     const choices = []
     let once
     for (const option of Array.isArray(params?.options) ? params.options : []) {
@@ -261,7 +262,7 @@ function acp(child, provider) {
       if (typeof option?.optionId !== 'string') continue
       if (['reject_once', 'reject_always'].includes(option.kind))
         choices.push([str(option.name) || 'Deny', reply])
-      else if (option.kind === 'allow_once' && detail) {
+      else if (option.kind === 'allow_once' && input) {
         choices.push([str(option.name) || 'Allow once', reply])
         once = reply
       }

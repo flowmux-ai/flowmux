@@ -88,6 +88,14 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     await count('code.language-mermaid[title]', 1)
     assert.equal(await js("document.querySelector('code.language-mermaid[title]').innerText.trim()"), 'not a diagram')
     await count('.diagram-renderer', 0)
+    post({ chat: id, status: 'working', automatic: 'Permission' })
+    const request = 'Run command\n{\n  "command": "git status"\n}'
+    const label = 'Allow once · Allowed automatically by an experimental option'
+    post({ chat: id, receipt: { title: 'Agent permission request', detail: request, label } })
+    await count('.chat-receipt pre', 1)
+    assert.equal(await js("document.querySelector('.chat-receipt pre').textContent"), request)
+    await capture('chat-automatic-approval')
+    post({ chat: id, status: 'done', elapsed: 1, text: 'OK' })
     const readme = require('node:path').resolve(__dirname, '../README.md').replaceAll('\\', '/')
     const fileUrl = require('node:url').pathToFileURL(readme).href
     const spaced = require('node:path').join(app.getPath('userData'), '한글 문서.md').replaceAll('\\', '/')

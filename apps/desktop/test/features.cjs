@@ -1098,7 +1098,7 @@ module.exports = async ({
   const decisions = await js(
     "Array.from(document.querySelectorAll('.chat-receipt'), el=>el.innerText)",
   )
-  assert.match(decisions[0], /Allow for this session/)
+  assert.match(decisions[0], /Get-Location[\s\S]*Allow for this session/)
   assert.match(decisions[1], /Deny/)
   assert.match(decisions[2], /PowerShell[\s\S]*••••••/)
   assert.doesNotMatch(decisions.join(' '), /local-only-test/)

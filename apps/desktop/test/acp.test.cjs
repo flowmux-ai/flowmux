@@ -85,6 +85,10 @@ for (const input of ['oversized permission', 'fallback permission', 'empty permi
         posts.filter((m) => m.activity?.includes('Automatically allowed once')).length,
         manual ? 0 : 1,
       )
+      const { receipt } = posts.find((m) => m.receipt)
+      assert.equal(receipt.title, 'Agent permission request')
+      assert.match(receipt.detail, input === 'empty permission' ? /^Write file$/ : /^Write file\n[^]*a\.txt/)
+      assert.ok(posts.findLast((m) => m.turn).turn.receipts.every((r) => !('detail' in r)))
     })
   }
 }

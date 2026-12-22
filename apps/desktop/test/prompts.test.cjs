@@ -177,6 +177,24 @@ test('A queued question stays active across a permission change and replies neve
   assert.equal(events.at(-2).receipt.label, 'Skip')
   assert.equal(events.at(-1).approval, null)
 })
+test('A decision shows its request, without rules, and history leaves it out', () => {
+  const { savedReceipt, appendReceipt } = require('../receipts.cjs')
+  const events = []
+  const q = require('../prompts.cjs').promptQueue('claude', (e) => events.push(e), () => {}, () => true)
+  q.add('a', permission({
+    ...tool('Bash', { command: 'git status' }),
+    permission_suggestions: [{ type: 'addRules' }],
+  }))
+  q.add('b', permission(tool('Write', { content: 'x'.repeat(40000) })))
+  const [bash, write] = events.map((e) => e.receipt)
+  assert.match(bash.detail, /git status/)
+  assert.doesNotMatch(bash.detail, /addRules/)
+  assert.equal(write.detail.length, 4096)
+  assert.doesNotMatch(JSON.stringify(savedReceipt(bash)), /git status/)
+  const target = {}
+  for (let i = 0; i < 20; i++) appendReceipt(target, write)
+  assert.equal(target.receipts.length, 20)
+})
 test('History keeps recent decisions and never indexes secret answers or raw request keys', () => {
   const { receipt, appendReceipt, matchesReceipt } = require('../receipts.cjs')
   const target = {}

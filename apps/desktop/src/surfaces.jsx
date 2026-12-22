@@ -1047,6 +1047,7 @@ function Receipt({ entry }) {
   return (
     <section className="chat-receipt" aria-label={entry.title}>
       <strong>{entry.title}</strong>
+      {entry.detail && <WorkDetail text={entry.detail} diff={entry.diff} dir="ltr" tabIndex={0} />}
       {entry.questions?.map((q, i) => (
         <div key={i}>
           {q.title}

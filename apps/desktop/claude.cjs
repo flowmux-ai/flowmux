@@ -52,7 +52,8 @@ function permission(request) {
   ].includes(name)
   const once =
     ordinary && !input.dangerouslyDisableSandbox && request.blocked_path == null ? allow : undefined
-  return { title: 'Allow ' + name, detail: text, choices, once }
+  // The record of a decision shows the request without the offered rules.
+  return { title: 'Allow ' + name, detail: text, request: detail, choices, once }
 }
 function content(text, images = []) {
   const items = images.map((data) => ({
