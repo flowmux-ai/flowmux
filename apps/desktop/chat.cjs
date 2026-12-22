@@ -339,7 +339,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
       persistent: clineAcp || persistent(provider),
       approvalDir: launched?.dir,
       turn: null,
-      total: 0,
+      pending: 0,
     }
     if (provider === 'codex')
       session.rpc = require('./codex.cjs').codex(child, (prompt) => {
@@ -362,8 +362,11 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
       if (session.turn) session.turn.error = (session.turn.error + b.toString()).slice(-1600)
     })
     child.stdout.on('data', (b) => {
-      session.total += b.length
-      if (session.total > 8 * 1024 * 1024) fail('Chat response too large')
+      // Bound one unterminated line, as the native runtime does. A long turn
+      // can stream any amount of output in smaller events.
+      const end = b.lastIndexOf(10)
+      session.pending = end < 0 ? session.pending + b.length : b.length - end - 1
+      if (session.pending > 8 * 1024 * 1024) fail('Chat response too large')
     })
     createInterface({ input: child.stdout }).on('line', (line) => {
       if (sessions.get(id) !== session) return
@@ -456,7 +459,6 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
   }
   function begin(session, prompt, settings, automatic = false) {
     const { id, provider, cwd, thread: resume } = session
-    session.total = 0
     const turn = {
       prompt,
       automatic,

@@ -268,12 +268,10 @@ function acp(child, provider) {
     }
     if (!choices.length) return send({ id, result: { outcome: { outcome: 'cancelled' } } })
     current.permissions.add(id)
-    current.queue.add(id, {
-      title: 'Agent permission request',
-      detail,
-      choices,
-      once,
-    })
+    if (!current.queue.add(id, { title: 'Agent permission request', detail, choices, once })) {
+      current.permissions.delete(id)
+      send({ id, result: { outcome: { outcome: 'cancelled' } } })
+    }
   }
   // The agent's own mode and option changes, as GTK's frame. Keep them for
   // choose() and the permission check, and report the menus they change.

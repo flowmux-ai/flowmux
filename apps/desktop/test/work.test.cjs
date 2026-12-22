@@ -162,3 +162,50 @@ test('Claude child remains stoppable after its parent delivers the result', () =
   assert.equal(ended, 1)
   assert.equal(events.at(-1).work.interrupted, 'Stopped')
 })
+
+test('Claude reports on a finished background agent before the turn ends', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  // Frame order recorded from Claude Code: system/task_updated and the notification
+  // are followed by another request, unless a request in the same turn already saw them.
+  function run() {
+    const sent = [], events = [], ends = []
+    const stdin = { writable: true, write: (data) => sent.push(JSON.parse(data)) }
+    const rpc = require('../claude.cjs').claude({ stdin }, { input: 'work' },
+      (e) => events.push(e), (e) => ends.push(e), require('../chat.cjs').parse)
+    const system = (fields) => rpc.receive({ type: 'system', ...fields })
+    rpc.receive({ type: 'control_response', response: { request_id: sent[0].request_id, subtype: 'success' } })
+    system({ subtype: 'task_started', task_id: 'child', tool_use_id: 'agent',
+      task_type: 'local_agent', is_backgrounded: true })
+    return { events, ends, system,
+      finish: () => system({ subtype: 'task_notification', task_id: 'child', status: 'completed' }),
+      request: () => system({ subtype: 'status', status: 'requesting' }),
+      result: (text, cost) => rpc.receive({ type: 'result', result: text, total_cost_usd: cost,
+        usage: { input_tokens: 10, output_tokens: 5 } }) }
+  }
+  const late = run()
+  late.result('started', 0.1)
+  late.finish()
+  assert.equal(late.ends.length, 0)
+  late.request()
+  t.mock.timers.tick(20000)
+  assert.equal(late.ends.length, 0)
+  late.result('final: child-ok', 0.2)
+  assert.deepEqual(late.ends, [null])
+  assert.ok(late.events.some((e) => e.text === 'final: child-ok'))
+  const { usage } = late.events.findLast((e) => e.usage)
+  assert.equal(usage.output_tokens, 10)
+
+  const seen = run()
+  seen.finish()
+  seen.request()
+  seen.result('child-ok')
+  assert.deepEqual(seen.ends, [null])
+
+  const silent = run()
+  silent.finish()
+  silent.result('done')
+  t.mock.timers.tick(9999)
+  assert.equal(silent.ends.length, 0)
+  t.mock.timers.tick(1)
+  assert.equal(silent.ends.length, 1)
+})

@@ -282,3 +282,47 @@ test('Claude prompts are cancelable, single use and ordered across questions and
   ask('unexpected', { subtype: 'unsupported' })
   assert.equal(calls.at(-1).response.subtype, 'error')
 })
+
+test('A full approval queue refuses the new request and keeps the waiting ones', () => {
+  const sent = [], events = [], ends = []
+  const stdin = { writable: true, write: (data) => sent.push(JSON.parse(data)) }
+  const rpc = claude({ stdin }, { input: 'work' }, (e) => events.push(e), (e) => ends.push(e), parse)
+  rpc.receive({ type: 'control_response', response: { request_id: sent[0].request_id, subtype: 'success' } })
+  const ask = (i) => rpc.receive({ type: 'control_request', request_id: 'r' + i,
+    request: tool('Write', { file_path: i + '.txt', content: 'x' }) })
+  for (let i = 0; i < 128; i++) ask(i)
+  assert.equal(sent.filter((m) => m.type === 'control_response').length, 0)
+  ask(128)
+  const refused = sent.at(-1).response
+  assert.equal(refused.request_id, 'r128')
+  assert.equal(refused.subtype, 'error')
+  assert.deepEqual(ends, [])
+  const { approval } = events.findLast((e) => e.approval)
+  rpc.answer(approval.key, 'Allow once')
+  assert.equal(sent.at(-1).response.request_id, 'r0')
+  rpc.dispose()
+})
+test('A long turn may stream more than 8 MiB, but one line may not', { timeout: 20000 }, async (t) => {
+  for (const [script, status] of [
+    [`process.stdin.once('data', (data) => {
+      const send = (event) => process.stdout.write(JSON.stringify(event) + '\\n')
+      const { request_id } = JSON.parse(String(data))
+      send({ type: 'control_response', response: { request_id, subtype: 'success' } })
+      for (let i = 0; i < 160; i++) send({ type: 'noise', x: 'x'.repeat(65536) })
+      send({ type: 'result', result: 'end' })
+    })`, 'done'],
+    ["process.stdout.write('x'.repeat(9*1024*1024));setTimeout(()=>{},15000)", 'blocked'],
+  ]) {
+    const done = Promise.withResolvers()
+    const worker = require('../chat.cjs').chat(
+      (e) => ['done', 'blocked'].includes(e.status) && done.resolve(e),
+      () => require('node:child_process').spawn(process.execPath, ['-e', script]),
+      () => ({}),
+    )
+    t.after(() => worker.prune(new Set()))
+    worker.start('large', 'claude', process.cwd(), 'Go')
+    const end = await done.promise
+    assert.equal(end.status, status, end.error)
+    if (status === 'blocked') assert.match(end.error, /too large/)
+  }
+})

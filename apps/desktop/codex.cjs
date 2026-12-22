@@ -251,7 +251,8 @@ function codex(child, automatic) {
       return send({ id, error: { code: -32602, message: 'Unknown turn' } })
     const prompt = approval(method, params, items.get(params.itemId), context.settings.plan)
     if (!prompt) return send({ id, error: { code: -32601, message: 'Unsupported request' } })
-    queue.add(id, prompt)
+    if (!queue.add(id, prompt))
+      send({ id, error: { code: -32000, message: 'Too many requests are waiting for approval' } })
   }
   function response({ id, result, error }) {
     if (current.accountRequest && id === current.accountRequest) {

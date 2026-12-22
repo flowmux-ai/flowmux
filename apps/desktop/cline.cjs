@@ -225,7 +225,8 @@ function cline(child, dir, { resume, autoAllow }, emit, finish, kill) {
         seen.add(name)
         pending.set(id, path.join(dir, name.replace('.request.', '.decision.')))
         if (automatic.includes(request.toolName)) decide(id, { approved: true })
-        else queue.add(id, permission(request))
+        else if (!queue.add(id, permission(request)))
+          decide(id, { approved: false, reason: 'Too many requests are waiting for approval' })
       }
     } catch (error) {
       end(error.message)

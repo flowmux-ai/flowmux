@@ -69,7 +69,13 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
   const pendingPulls = new Set()
   const visibleTools = new Set()
   const tasks = new Map()
-  let waitingForChildren = false
+  // When a background agent finishes after the last model request, Claude starts
+  // another turn to report on it. Keep the process until that turn's result, but
+  // stop waiting if it does not start.
+  let idle = false,
+    reported = false,
+    followUp,
+    spent
   function task(event) {
     const id = event.tool_use_id
     if (event.subtype === 'task_started' && id && event.task_id &&
@@ -93,7 +99,13 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       activity: event.description || event.summary, tokens: event.usage?.total_tokens,
       ...(ended ? { output: String(event.summary || status || ''), duration: Date.now() - entry.started,
         interrupted: ['stopped', 'killed'].includes(status) ? 'Stopped' : undefined } : {}) } })
-    if (waitingForChildren && !tasks.size) end()
+    if (ended && entry.background && !['stopped', 'killed'].includes(status)) reported = true
+    if (idle && !tasks.size) awaitFollowUp()
+  }
+  function awaitFollowUp() {
+    clearTimeout(followUp)
+    if (!reported) return end()
+    followUp = setTimeout(end, 10000)
   }
   let ready = false,
     done = false
@@ -112,6 +124,7 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
   function dispose() {
     done = true
     clearTimeout(timer)
+    clearTimeout(followUp)
     queue.clear()
   }
   function end(reason) {
@@ -163,10 +176,23 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       const prompt = ready && request && permission(request)
       if (!prompt)
         return reply(id, { subtype: 'error', error: 'Request unavailable in Flowmux Chat' })
-      return queue.add(id, prompt)
+      if (!queue.add(id, prompt))
+        reply(id, { subtype: 'error', error: 'Too many requests are waiting for approval' })
+      return
     }
     if (!ready) return
     if (type === 'system' && event.subtype?.startsWith('task_')) return task(event)
+    // Each model request already includes the agents that finished before it.
+    if (
+      !event.parent_tool_use_id &&
+      ((type === 'system' && event.status === 'requesting') ||
+        (idle &&
+          (['assistant', 'stream_event'].includes(type) ||
+            (type === 'system' && event.subtype === 'init'))))
+    ) {
+      idle = reported = false
+      clearTimeout(followUp)
+    }
     if (type === 'user' && event.isReplay === true && event.parent_tool_use_id == null) {
       if (require('./fork.cjs').uuid.test(event.uuid)) emit({ filesFrom: event.uuid })
       return
@@ -219,6 +245,12 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       used = msg.used
       return
     }
+    // Each result counts only its own tokens; the cost already covers the process.
+    if (type === 'result' && msg?.usage) {
+      if (spent)
+        for (const key of ['input_tokens', 'output_tokens']) msg.usage[key] += spent[key]
+      spent = msg.usage
+    }
     if (type === 'result' && used) {
       const window = Object.values(event.modelUsage || {}).reduce(
         (max, m) => (Number.isSafeInteger(m?.contextWindow) ? Math.max(max, m.contextWindow) : max),
@@ -230,10 +262,17 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       thread = msg.sessionId
       emit({ ...msg, steerReady: true })
     } else if (msg) emit(msg)
-    if (type === 'result' && !event.is_error && [...tasks.values()].some(t => t.background)) {
-      waitingForChildren = true
-      emit({ activity: 'Waiting for background agents…', steerReady: false })
-      return
+    if (type === 'result' && !event.is_error) {
+      const running = [...tasks.values()].some((t) => t.background)
+      if (running || reported) {
+        idle = true
+        emit({
+          activity: running ? 'Waiting for background agents…' : 'Waiting for the final answer…',
+          steerReady: false,
+        })
+        if (!running) awaitFollowUp()
+        return
+      }
     }
     if (type === 'result')
       end(event.is_error ? event.result || event.errors?.join('\n') || 'Claude turn failed' : null)

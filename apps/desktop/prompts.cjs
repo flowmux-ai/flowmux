@@ -73,13 +73,18 @@ function promptQueue(name, emit, send, autoAllow = () => false) {
       }
       if (queue[0] !== head) show()
     },
+    // Returns false when full. The caller must refuse that request itself, so
+    // the turn and the approvals already waiting survive.
     add(id, prompt) {
-      if (queue.length >= 16) throw Error('Too many simultaneous approval requests')
       const { choices, once, ...fields } = prompt
       // Clip the preview only; provider replies retain the complete original input.
       if (fields.detail?.length > 32768)
         fields.detail = fields.detail.slice(0, 32768) + '\n… (truncated)'
-      if (tryOnce(id, once, fields, choices)) return
+      if (tryOnce(id, once, fields, choices)) return true
+      if (queue.length >= 128) {
+        emit({ name, receipt: receipt(fields, 'Refused · too many requests waiting') })
+        return false
+      }
       queue.push({
         id,
         once,
@@ -87,6 +92,7 @@ function promptQueue(name, emit, send, autoAllow = () => false) {
         view: { ...fields, key: randomUUID(), labels: choices.map((c) => c[0]) },
       })
       if (queue.length === 1) show()
+      return true
     },
     remove(id) {
       const i = queue.findIndex((q) => q.id === id)
