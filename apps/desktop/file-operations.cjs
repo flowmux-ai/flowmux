@@ -100,24 +100,28 @@ async function copyTree(from, to, info, job, created, moved) {
   moved?.push([from, info])
 }
 
+// exFAT, some network mounts and FUSE have no hard links. Copy exclusively instead.
+const linkUnsupported = (e) => ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(e.code)
+
 async function transfer(from, to, info, cut, job) {
   const { signal } = job.controller
   if (cut) {
+    let moved = true
     try {
-      if (info.isDirectory()) await fs.rename(from, to)
-      else {
-        // link is exclusive even where rename replaces files.
-        await fs.link(from, to)
-        try {
-          await fs.unlink(from)
-        } catch (e) {
-          await fs.unlink(to).catch(() => {})
-          throw e
-        }
-      }
-      return
+      // link is exclusive even where rename replaces files.
+      await (info.isDirectory() ? fs.rename(from, to) : fs.link(from, to))
     } catch (e) {
-      if (e.code !== 'EXDEV') throw e
+      if (e.code !== 'EXDEV' && (info.isDirectory() || !linkUnsupported(e))) throw e
+      moved = false
+    }
+    if (moved) {
+      if (info.isDirectory()) return
+      try {
+        return await fs.unlink(from)
+      } catch (e) {
+        await fs.unlink(to).catch(() => {})
+        throw e
+      }
     }
   }
   const created = []
@@ -228,4 +232,4 @@ async function fileOperation(cwd, q) {
   }
   return result
 }
-module.exports = { contains, fileOperation, fileControl, pruneFileJobs }
+module.exports = { contains, fileOperation, fileControl, pruneFileJobs, linkUnsupported }

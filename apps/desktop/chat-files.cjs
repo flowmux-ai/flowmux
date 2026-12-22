@@ -49,7 +49,11 @@ async function undo(cwd, name, diffs, confirm) {
     if (before.target !== after.target || before.text !== after.text || before.stat?.ino !== after.stat?.ino)
       throw Error('The file changed while waiting for confirmation.')
     if (text === null) await fs.unlink(after.target)
-    else if (!after.stat) await fs.link(temp, after.target)
+    else if (!after.stat)
+      await fs.link(temp, after.target).catch((e) => {
+        if (!require('./file-operations.cjs').linkUnsupported(e)) throw e
+        return fs.copyFile(temp, after.target, fs.constants.COPYFILE_EXCL)
+      })
     else await fs.rename(temp, after.target)
     return true
   } finally {

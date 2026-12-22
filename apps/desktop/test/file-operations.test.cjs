@@ -191,3 +191,16 @@ test(
     assert.equal(await fs.readlink(path.join(dir + ' copy', 'loop')), '.')
   },
 )
+
+test('Moving a file works on a volume without hard links and still never replaces one', async (t) => {
+  const { root, dir, child, sibling, run } = await fixture(t)
+  t.mock.method(fs, 'link', async () => {
+    throw Object.assign(Error('no links'), { code: 'EPERM' })
+  })
+  const { error, moved } = await run('cut', [sibling], dir)
+  assert.equal(error, '')
+  assert.notEqual(moved[0][1], child)
+  assert.equal(await fs.readFile(child, 'utf8'), 'one')
+  assert.equal(await fs.readFile(moved[0][1], 'utf8'), 'two')
+  await assert.rejects(fs.stat(sibling), { code: 'ENOENT' })
+})

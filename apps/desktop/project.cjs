@@ -353,16 +353,20 @@ async function project(cwd, q, spaces) {
       const dest = path.join(q.op === 'create' ? file : path.dirname(file), q.name)
       if (q.op === 'create')
         return q.folder ? fs.mkdir(dest) : fs.writeFile(dest, '', { flag: 'wx' })
-      if (
-        await fs.lstat(dest).then(
-          () => true,
-          (e) => {
-            if (e.code !== 'ENOENT') throw e
-            return false
-          },
+      const existing = await fs.lstat(dest).catch((e) => {
+        if (e.code !== 'ENOENT') throw e
+      })
+      if (existing) {
+        // On a case-insensitive volume README.md also finds readme.md itself. A
+        // hard link has the same inode, but then the folder lists the new name.
+        const source = await fs.lstat(file)
+        if (
+          existing.dev !== source.dev ||
+          existing.ino !== source.ino ||
+          (await fs.readdir(path.dirname(file))).includes(q.name)
         )
-      )
-        throw Error('Already exists')
+          throw Error('Already exists')
+      }
       return fs.rename(file, dest)
     }
     case 'worktrees':

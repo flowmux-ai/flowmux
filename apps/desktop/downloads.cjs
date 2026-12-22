@@ -34,7 +34,7 @@ async function destination(dir, filename, staging) {
       await fs.promises.link(staging, file)
     } catch (e) {
       if (e.code === 'EEXIST') continue
-      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(e.code)) throw e
+      if (!require('./file-operations.cjs').linkUnsupported(e)) throw e
       try {
         await fs.promises.copyFile(staging, file, fs.constants.COPYFILE_EXCL)
       } catch (error) {

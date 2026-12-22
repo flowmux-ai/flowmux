@@ -390,3 +390,20 @@ test('File opens preserve UTF-16 and image viewers, and flag binary payloads', a
   }
   await assert.rejects(project(root, { op: 'fileKind', path: __filename }), /Outside workspace/)
 })
+
+test('A case-only rename works where the new name already finds the file', async (t) => {
+  const cwd = await folder(t)
+  const file = path.join(cwd, 'readme.md')
+  await fs.writeFile(file, 'text')
+  // Act like a case-insensitive volume.
+  const lstat = fs.lstat
+  const alias = t.mock.method(fs, 'lstat', (name, ...rest) =>
+    lstat(path.basename(String(name)) === 'README.md' ? file : name, ...rest))
+  await project(cwd, { op: 'rename', path: file, name: 'README.md' })
+  alias.mock.restore()
+  assert.deepEqual(await fs.readdir(cwd), ['README.md'])
+  const hard = path.join(cwd, 'hard.md')
+  await fs.link(path.join(cwd, 'README.md'), hard)
+  await assert.rejects(project(cwd, { op: 'rename', path: hard, name: 'README.md' }), /Already exists/)
+  assert.equal((await fs.readdir(cwd)).length, 2)
+})
