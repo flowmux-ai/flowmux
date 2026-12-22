@@ -29,7 +29,7 @@ async function review({ socket, workspace, cwd }, q, run = promisify(execFile)) 
     command = `if git rev-parse --verify --quiet HEAD >/dev/null; then
       ${git} diff ${flags} HEAD --
     else
-      ${git} diff ${flags} --cached -- && ${git} diff ${flags} --
+      empty=$(git hash-object -t tree --stdin </dev/null) && ${git} diff ${flags} "$empty" --
     fi || exit 1
     git ls-files -z --others --exclude-standard | xargs -0 sh -c '
       for file do

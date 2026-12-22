@@ -112,25 +112,26 @@ async function imageData(name) {
   return 'data:image/' + type + ';base64,' + bytes.toString('base64')
 }
 async function git(cwd, ...args) {
-  const { stdout } = await promisify(execFile)(
+  const result = promisify(execFile)(
     'git',
     ['--no-pager', '-c', 'core.quotepath=false', ...args],
     { cwd, maxBuffer: limit, timeout: 20000, windowsHide: true },
   )
-  return stdout
+  result.child.stdin.end()
+  return (await result).stdout
 }
 // Read untracked paths without staging them, running Git filters, or following
 // symlinks. Keep large repositories from producing unbounded renderer messages.
 async function workingDiff(cwd, opts) {
   const base = (await git(cwd, 'rev-parse', '--show-toplevel')).trimEnd()
   const head = await git(base, 'rev-parse', '--verify', '--quiet', 'HEAD').catch((e) => {
-    if (e.code === 1) return ''
+    // Compute the empty tree in the repository's object format without writing it.
+    if (e.code === 1) return git(base, 'hash-object', '-t', 'tree', '--stdin')
     throw e
   })
-  const tracked = await git(base, 'diff', ...opts, ...(head ? ['HEAD'] : []), '--')
-  const staged = head ? '' : await git(base, 'diff', '--cached', ...opts, '--')
-  const parts = [tracked, staged]
-  let bytes = Buffer.byteLength(tracked) + Buffer.byteLength(staged)
+  const tracked = await git(base, 'diff', ...opts, head.trim(), '--')
+  const parts = [tracked]
+  let bytes = Buffer.byteLength(tracked)
   if (bytes > limit) throw Error('Diff exceeds 4 MiB')
   const files = (await git(base, 'ls-files', '-z', '--others', '--exclude-standard'))
     .split('\0')

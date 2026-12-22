@@ -154,6 +154,18 @@ test('Review includes untracked UTF-8 changes without staging files, ignored pat
   assert.match(diff, /Binary file/)
   assert.equal(await git(cwd, 'status', '--porcelain'), before)
 })
+test('Review before the first commit shows the working copy once and preserves staging', async (t) => {
+  const cwd = await folder(t)
+  await git(cwd, 'init', '-q')
+  await fs.writeFile(path.join(cwd, 'a'), 'staged\n')
+  await git(cwd, 'add', 'a')
+  await fs.writeFile(path.join(cwd, 'a'), 'edited\n')
+  const diff = await project(cwd, { op: 'review' })
+  assert.equal(diff.match(/^diff --git /gm).length, 1)
+  assert.match(diff, /\+edited/)
+  assert.doesNotMatch(diff, /staged/)
+  assert.equal((await git(cwd, 'show', ':a')).trim(), 'staged')
+})
 test('Git history, diff, worktree create, dirty refusal and clean removal', async (t) => {
   const root = await folder(t),
     cwd = path.join(root, 'project')
@@ -302,6 +314,9 @@ test('SSH review runs in the remote checkout only, including untracked files', {
   await fs.mkdir(cwd)
   await git(cwd, 'init', '-q')
   await fs.writeFile(path.join(cwd, 'new file'), 'remote-only')
+  await fs.writeFile(path.join(cwd, 'tracked'), 'first')
+  await git(cwd, 'add', 'tracked')
+  await fs.writeFile(path.join(cwd, 'tracked'), 'second')
   const run = (file, args) => {
     assert.equal(file, '/usr/bin/ssh')
     assert.ok(args.includes('ProxyCommand=false'))
@@ -311,6 +326,9 @@ test('SSH review runs in the remote checkout only, including untracked files', {
   const result = await ssh.review(target, {}, run)
   assert.match(result.root, /^ssh:\/\/example\//)
   assert.match(result.diff, /\+remote-only/)
+  assert.equal(result.diff.match(/^diff --git a\/tracked /gm).length, 1)
+  assert.match(result.diff, /\+second/)
+  assert.doesNotMatch(result.diff, /first/)
   await assert.rejects(ssh.review(target, { commit: 'invalid' }, run), /Invalid revision/)
   await assert.rejects(ssh.review(target, {}, async () => { throw Error('offline') }), /offline/)
 })
