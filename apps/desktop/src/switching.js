@@ -44,6 +44,6 @@ export function switchTo(target) {
   timer = setTimeout(() => {
     pending = []
     render()
-  }, 1000)
+  }, 3000)
   render()
 }

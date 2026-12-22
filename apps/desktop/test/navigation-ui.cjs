@@ -10,7 +10,7 @@ module.exports = async ({ wc, js, wait, count, click, state, post }) => {
   const send = (q) => js('window.flowmux.send(' + JSON.stringify(q) + ')')
   const until = async (read, wanted, label) => {
     let value
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 400; i++) {
       value = await read()
       if (wanted(value)) return value
       await delay(50)

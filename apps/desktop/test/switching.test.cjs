@@ -2,7 +2,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 
-test('A switch shows at once, survives earlier host layouts, and yields to the host after a second', async (t) => {
+test('A switch shows at once, survives earlier host layouts, and yields to the host after three', async (t) => {
   const { hostLayout, switchTo } = await import('../src/switching.js')
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const leaf = (id, active, ...tabs) => ({ kind: 'leaf', id, content: { active, surfaces: tabs.map((id) => ({ id })) } })
@@ -42,11 +42,11 @@ test('A switch shows at once, survives earlier host layouts, and yields to the h
   // The host refused this one, and closed or background tabs change nothing.
   switchTo({ id: 'b' })
   is('one', 'l', 'b', 'd')
-  t.mock.timers.tick(1000)
+  t.mock.timers.tick(3000)
   is('one', 'l', 'a', 'd')
   switchTo({ id: 'closed' })
   is('one', 'l', 'a', 'd')
-  t.mock.timers.tick(1000)
+  t.mock.timers.tick(3000)
   host('two', 'l', 'a', 'd', 'source')
   switchTo({ id: 'b' })
   is('two', 'l', 'a', 'd', 'source')
