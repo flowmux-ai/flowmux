@@ -88,6 +88,25 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     await count('code.language-mermaid[title]', 1)
     assert.equal(await js("document.querySelector('code.language-mermaid[title]').innerText.trim()"), 'not a diagram')
     await count('.diagram-renderer', 0)
+    const readme = require('node:path').resolve(__dirname, '../README.md').replaceAll('\\', '/')
+    const fileUrl = require('node:url').pathToFileURL(readme).href
+    const answer = '[보고서](' + fileUrl + ')\n\n[한글 문서](docs/한글 문서.md)\n\n`README.md`'
+    post({ chat: id, status: 'working', automatic: '문서 확인: ~/notes/한글.md:3' })
+    post({ chat: id, status: 'done', elapsed: 1, text: answer })
+    const last = ".chat-turn:last-child .chat-link[data-file]"
+    await count(last, 4)
+    assert.deepEqual(
+      await js(`Array.from(document.querySelectorAll('${last}'), a => [a.innerText, a.dataset.file])`),
+      [
+        ['~/notes/한글.md:3', '~/notes/한글.md:3'],
+        ['보고서', readme],
+        ['한글 문서', 'docs/한글 문서.md'],
+        ['README.md', 'README.md'],
+      ],
+    )
+    await capture('chat-file-links')
+    await js(`document.querySelector('.reply .chat-link[data-file="${readme}"]').click()`)
+    await wait("document.querySelector('.tab.is-active')?.innerText.includes('README.md')")
     return
   }
   const rows = []

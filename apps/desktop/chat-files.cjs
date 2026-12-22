@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const fs = require('node:fs/promises')
+const os = require('node:os')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { execFile } = require('node:child_process')
@@ -18,6 +19,14 @@ async function localFile(cwd, name, missing = false) {
   })
   if (stat && !stat.isFile()) throw Error('Choose a regular file.')
   return { target, stat }
+}
+
+// Agents append #L12 or :12:3 to a file, or a heading to a Markdown file.
+async function linkedFile(cwd, name) {
+  name = name.replace(/^~(?=[\\/])/, () => os.homedir())
+  const match = /(?:#L(\d+)(?:-?[LC]?\d+)?|:(\d+)(?::\d+)?|(?<=\.(?:md|markdown|mdown))#[^\\/]*)$/i.exec(name)
+  const { target } = await localFile(cwd, match ? name.slice(0, match.index) : name)
+  return { file: target, line: Number(match?.[1] || match?.[2]) || 1 }
 }
 
 async function readEdit(cwd, name) {
@@ -60,4 +69,4 @@ async function undo(cwd, name, diffs, confirm) {
     await fs.rm(temp, { force: true })
   }
 }
-module.exports = { localFile, undo }
+module.exports = { localFile, linkedFile, undo }

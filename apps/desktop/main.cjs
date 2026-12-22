@@ -1437,11 +1437,7 @@ app.whenReady().then(async () => {
         return url
       }
       if (q.op === 'chatFile') {
-        const name = String(q.path || '')
-        const match = /(?:#L(\d+)(?:[-C]\d+)?|:(\d+)(?::\d+)?)$/.exec(name)
-        const { target } = await require('./chat-files.cjs').localFile(tab.kind.cwd,
-          match ? name.slice(0, match.index) : name)
-        return { file: target, line: Number(match?.[1] || match?.[2]) || 1 }
+        return require('./chat-files.cjs').linkedFile(tab.kind.cwd, String(q.path || ''))
       }
       if (q.op === 'stopCheck') return require('./verification.cjs').stop(q.id)
       if (q.op === 'checkTurn') {

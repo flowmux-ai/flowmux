@@ -775,15 +775,17 @@ function renderAnswer(text) {
     const MarkdownIt = require('markdown-it')
     markdown = new MarkdownIt({ html: false, breaks: true, linkify: true })
     require('../chat-math.cjs').install(markdown)
+    const { install, filePath } = require('../chat-links.cjs')
     markdown.renderer.rules.image = (tokens, i) => {
       const escape = markdown.utils.escapeHtml
       const alt = escape(tokens[i].content || 'Media')
       let name
-      try { name = decodeURIComponent(tokens[i].attrGet('src')) } catch { return alt }
+      try { name = filePath(tokens[i].attrGet('src')) } catch { return alt }
       if (!name.startsWith('flowmux-image:') && /^(?:[a-z][\w+.-]*:|\/\/)/i.test(name)) return alt
       return '<span class="chat-media" data-media="' + escape(name) + '">' + alt + '</span>'
     }
     markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
+    install(markdown)
     markdown.inline.ruler.before('html_inline', 'chat_tags', markdownTags)
     markdown.options.highlight = (text, language) => {
       if (!/^(diff|patch)$/i.test(language)) {
@@ -807,7 +809,7 @@ function renderAnswer(text) {
     markdown.renderer.rules.link_open = (tokens, i) => {
       const url = webUrl(tokens[i].attrGet('href'))
       if (!url) {
-        try { return fileLink(decodeURIComponent(tokens[i].attrGet('href'))) }
+        try { return fileLink(filePath(tokens[i].attrGet('href'))) }
         catch { return '<span>' }
       }
       const escape = markdown.utils.escapeHtml
