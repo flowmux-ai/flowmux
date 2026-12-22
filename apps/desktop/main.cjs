@@ -972,6 +972,8 @@ app.whenReady().then(async () => {
     try {
       applyZoom(win)
       post({ settings: shown(settings.options) })
+      if (settings.invalidOptions)
+        post({ error: 'Could not read the settings, so the defaults are in use. The original file is at ' + settings.invalidOptions })
       // GTK's first-launch tour. Claim it first so a second window does not show it too.
       // Isolated profiles are test runs, as GTK skips the tour under automation.
       if (args.includes('--first-screen')) post({ welcome: true })

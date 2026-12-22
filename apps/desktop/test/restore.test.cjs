@@ -534,3 +534,16 @@ test('Invalid chat history survives the next saved turn', async (t) => {
   assert.equal(await fs.readFile(path.join(dir, backup), 'utf8'), '{"interrupted":')
   assert.equal(p.transcript('next')[1].body, 'world')
 })
+
+test('Unreadable settings are kept and reported, and new ones still save', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-invalid-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const options = path.join(dir, 'options.json')
+  await fs.writeFile(options, '{ "font_size": 14, broken')
+  const { invalidOptions } = profile(dir, true, {})
+  assert.equal(await fs.readFile(invalidOptions, 'utf8'), '{ "font_size": 14, broken')
+  await fs.writeFile(options, '{"font_size":14}')
+  const next = profile(dir, true, {})
+  assert.equal(next.invalidOptions, undefined)
+  assert.equal(next.options.font_size, 14)
+})

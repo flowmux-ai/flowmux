@@ -18,6 +18,7 @@ function read(file, fallback = {}, preserve = false) {
       const backup = file + '.invalid-' + crypto.randomUUID()
       fs.renameSync(file, backup)
       console.warn('Preserved invalid desktop state at', backup)
+      if (typeof preserve === 'function') preserve(backup)
     } else console.warn('Invalid desktop state', error.message)
   }
   return fallback
@@ -157,8 +158,9 @@ function profile(dir, test, screen) {
   let flowViews
   const optionsFile = file('options'),
     layoutFile = file('layout')
+  let invalidOptions
   function readOptions() {
-    const value = load('options')
+    const value = read(optionsFile, {}, (backup) => (invalidOptions = backup))
     // Earlier versions copied GTK preferences verbatim before desktop chat
     // supported this feature. Require an explicit opt-in on this desktop.
     if (
@@ -301,6 +303,7 @@ function profile(dir, test, screen) {
       drafts.set(id, value)
       dirtyDrafts()
     },
+    invalidOptions,
     sessions: load('sessions'),
     sessionKey(provider, id) {
       return sessionKey(this.sessions, provider, id)
