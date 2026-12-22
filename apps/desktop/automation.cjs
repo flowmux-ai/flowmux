@@ -907,7 +907,7 @@ function diagnose(tab, active) {
       supported: false,
       interactive_supported: interactive,
       next_action: interactive
-        ? 'Use Browser tools → Import cookies for this site and approve the selected profile'
+        ? 'Use the Import cookies for this site button beside the address field and approve the selected profile'
         : 'Install flowmux-desktop-cookies beside the desktop host',
     },
     cross_origin_frames: false,

@@ -1749,6 +1749,7 @@ module.exports = async ({
     const size = win.getSize()
     win.setSize(660, 610)
     await count('.web-pane [aria-label=Bookmarks]', 0)
+    await count('.web-pane [aria-label="Import cookies for this site"]', 1)
     await count('.web-pane [aria-label=Downloads]', 0)
     await click('Browser tools')
     await count('dialog.menu', 1)

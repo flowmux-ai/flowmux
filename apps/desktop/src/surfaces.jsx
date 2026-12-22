@@ -3042,8 +3042,7 @@ export function Browser({ tab, ui, pane, covered }) {
     if (covered || !pendingTool) return
     // The menu covers the native view; wait for its bounds to be restored first.
     setPendingTool(null)
-    if (pendingTool === 'importCookies') importCookies()
-    else run(pendingTool)
+    run(pendingTool)
   }, [covered, pendingTool])
   return (
     <div
@@ -3087,6 +3086,7 @@ export function Browser({ tab, ui, pane, covered }) {
           defaultValue={blank ? '' : current.url}
           onFocus={(e) => e.target.select()}
         />
+        <Tool label="Import cookies for this site" name="import" run={blank ? null : importCookies} />
         {zoom !== 100 && (
           <button type="button" title="Reset page zoom" onClick={() => run('reset')}>
             {zoom}%
@@ -3119,10 +3119,6 @@ export function Browser({ tab, ui, pane, covered }) {
               ],
               ['Preview local document…', () => choosePreview()],
               ['Find in page', openSearch, modifier + '+F'],
-              [
-                'Import cookies for this site',
-                blank ? null : () => setPendingTool('importCookies'),
-              ],
               [
                 'Request a change to a page element',
                 blank ? null : () => setPendingTool('pickElement'),

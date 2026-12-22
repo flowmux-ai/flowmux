@@ -547,11 +547,12 @@ by `url` and snapshots remains `about:blank`. Wait for the intended URL and page
 result before treating navigation as complete. The start page is also retained
 when reloaded.
 
-The toolbar keeps navigation, the address, bookmarks and downloads within reach.
+The toolbar keeps navigation, the address, cookie import, bookmarks and downloads
+within reach.
 **Browser tools** (the three-dot menu) contains **Find in page**, page zoom,
 **Developer tools**, and the current profile/storage information. At narrow pane
-widths, Bookmarks and Downloads move into this menu. Back, Forward and Reload
-remain beside the address field. A non-default zoom
+widths, Bookmarks and Downloads move into this menu. Back, Forward, Reload
+and **Import cookies for this site** remain beside the address field. A non-default zoom
 appears beside the address; click it to reset to 100%.
 
 **Developer tools** opens Chromium DevTools in a detached window.

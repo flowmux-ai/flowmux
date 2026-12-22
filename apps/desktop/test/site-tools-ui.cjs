@@ -20,8 +20,7 @@ module.exports = async ({ win, js, count, capture, wait, click, base }) => {
   }
   const account = () => wc.executeJavaScript("fetch('/fixture-account').then(r => r.status)")
   assert.equal(await account(), 401)
-  await click('Browser tools')
-  await action('Import cookies for this site')
+  await click('Import cookies for this site')
   const section = 'section[aria-label="Import cookies"]'
   await count(section + ' select option', 2)
   await js(

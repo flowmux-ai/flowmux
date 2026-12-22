@@ -133,7 +133,7 @@ In Markdown Preview, click a web link or focus it and press Enter to open a Flow
 
 **Images.** Editor tabs preview PNG, JPEG, GIF, WebP, BMP and SVG files, and play `.lottie` animations. SVG is shown as an image, so its scripts do not run.
 
-**Browser tools → Import cookies for this site** lists available source profiles. Choose a profile and confirm access for the displayed host. Matching cookies can replace existing logins in other tabs of the same browser partition. Choose **Reload this page** after import. A site can require a fresh sign-in even when cookies were imported. Place `flowmux-desktop-cookies` beside the desktop host when staging binaries. Windows discovery currently supports Firefox. The renderer only receives profile labels and counts.
+**Import cookies for this site**, beside the address field, lists available source profiles. Choose a profile and confirm access for the displayed host. Matching cookies can replace existing logins in other tabs of the same browser partition. Choose **Reload this page** after import. A site can require a fresh sign-in even when cookies were imported. Place `flowmux-desktop-cookies` beside the desktop host when staging binaries. Windows discovery currently supports Firefox. The renderer only receives profile labels and counts.
 
 **Browser tools → Request a change to a page element** lets you click an element or use Tab and Enter. Escape cancels. Review the image and page details before copying, preparing a chat draft or sending to an idle local agent. The picker excludes direct form inputs and frame contents, and removes URL queries and fragments. A screenshot can still include private content. Copied or delivered images stay under `browser-feedback` in the desktop profile.
 
