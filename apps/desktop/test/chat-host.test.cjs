@@ -10,7 +10,10 @@ test('Reconnect keeps a pending automatic Codex goal turn', {
 }, async (t) => {
   const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-goal-'))
   const ready = Promise.withResolvers()
-  let host = chatHost(cwd, e => { if (e.approval) ready.resolve(e.approval) }, () => ({}), true)
+  let host = chatHost(cwd, e => {
+    if (e.approval) ready.resolve(e.approval)
+    if (e.error) ready.reject(Error(e.error))
+  }, () => ({}), true)
   t.after(() => {
     host.close(false)
     fs.rmSync(cwd, { recursive: true, force: true })
@@ -26,6 +29,8 @@ test('Reconnect keeps a pending automatic Codex goal turn', {
   assert.equal(restored.reattached.sessionId, 'test-session')
   assert.equal(restored.reattached.prompt.automatic, true)
   assert.match(restored.reattached.prompt.body, /Reconnect/)
+  assert.equal(restored.reattached.prompt.work[0].id, 'scan')
+  assert.equal(restored.reattached.prompt.work[0].running, true)
   assert.deepEqual(restored.approval, approval)
   await host.stop('tab')
 })

@@ -53,7 +53,7 @@ function serve(file, fixture) {
       if (event.status && event.status !== 'working') turn.finished = true
       if (event.steerKey !== undefined) turn.steerKey = event.steerKey
       if (event.sessionId) turn.session = event.sessionId
-      if (event.text) { turn.answers.push({ body: event.text }); turn.partial = '' }
+      if (event.text) { turn.messages.push({ body: event.text }); turn.partial = '' }
       if (event.delta) turn.partial += event.delta
       if (event.approval !== undefined) turn.approval = event.approval
       if (event.work) require('./transcript-work.cjs').updateWork(turn, event.work)
@@ -65,7 +65,7 @@ function serve(file, fixture) {
   // Both requested and automatic turns start here, including while the UI is away.
   function begin(key, agent, cwd, session, prompt) {
     const previous = active.get(key)
-    active.set(key, { agent, cwd, session, prompt, started: Date.now(), partial: '', answers: [],
+    active.set(key, { agent, cwd, session, messages: [prompt], started: Date.now(), partial: '',
       pending: [], previous: previous?.finished ? previous : undefined })
     if (!client) expire()
   }
@@ -88,7 +88,7 @@ function serve(file, fixture) {
           for (let t = turn; t; t = t.previous) turns.push(t)
           for (const t of turns.reverse()) {
             send(socket, { event: { chat: key, reattached: {
-              prompt: t.prompt, answers: t.answers, started: t.started,
+              prompt: t.messages[0], answers: t.messages.slice(1), started: t.started,
               partial: t.partial, sessionId: t.session,
             }, name: t.agent, status: 'working', approval: t.approval || null, steerKey: t.steerKey } })
             for (const event of t.pending) send(socket, { event })
@@ -107,7 +107,7 @@ function serve(file, fixture) {
         }
         const result = await runtime[method](...args)
         if (method === 'steer' && result?.status === 'accepted' && active.has(args[0]))
-          active.get(args[0]).answers.push({ own: true, steered: true, body: args[2].prompt, files: args[2].imageIds })
+          active.get(args[0]).messages.push({ own: true, steered: true, body: args[2].prompt, files: args[2].imageIds })
         send(socket, { id, result })
         return
       }

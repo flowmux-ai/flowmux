@@ -89,8 +89,10 @@ if (require.main === module) {
         const goal = { objective: params.objective, status: 'active' }
         send({ id, result: { goal } })
         event('turn/started', { turnId: 'auto', turn: { id: 'auto' } })
-        if (goal.objective === 'Reconnect')
+        if (goal.objective === 'Reconnect') {
+          event('item/started', { turnId: 'auto', item: { type: 'commandExecution', id: 'scan', command: 'Get-Date' } })
           return event('item/commandExecution/requestApproval', { turnId: 'auto', command: 'Get-Date' }, 89)
+        }
         event('thread/goal/updated', { turnId: 'auto', goal: { ...goal, status: 'complete' } })
         event('item/completed', {
           turnId: 'auto',

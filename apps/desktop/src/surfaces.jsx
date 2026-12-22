@@ -282,6 +282,8 @@ export function viewEvent(event) {
       const { rows, started, partial, prompt, sessionId } = event.reattached
       c.loading = false
       c.messages = rows
+      // Each host snapshot starts its own work counter at zero.
+      c.workTurn = 0
       c.sessionId = sessionId
       c.started = performance.now() - Math.max(0, Date.now() - started)
       c.partial = partial
