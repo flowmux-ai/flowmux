@@ -28,6 +28,44 @@ function strip(text) {
 }
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'"
 const targets = ['focused_pane', 'split_down', 'split_right', 'new_surface']
+function shellLine({ cwd, env, run }, shell) {
+  if ([cwd, ...env.flat(), ...run].some((v) => /[\x00-\x1f\x7f]/.test(v)))
+    throw Error('Project commands must fit on one terminal line.')
+  if (shell === 'powershell' || shell === 'pwsh') {
+    const literal = (value) => "'" + value.replaceAll("'", "''") + "'"
+    const invoke = '& ' + run.map(literal).join(' ')
+    const cd = 'Set-Location -LiteralPath ' + literal(cwd) + ' -ErrorAction Stop'
+    if (!env.length) return '& { ' + cd + '; ' + invoke + ' }'
+    const save = [], set = [], restore = []
+    for (const [key, value] of env) {
+      if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(key)) throw Error('Invalid environment variable name')
+      const variable = '$env:' + key
+      save.push('$saved' + save.length + ' = ' + variable)
+      set.push(variable + ' = ' + literal(value))
+      restore.push(variable + ' = $saved' + restore.length)
+    }
+    return '& { ' + [cd, ...save, 'try { ' + [...set, invoke].join('; ') +
+      ' } finally { ' + restore.reverse().join('; ') + ' }'].join('; ') + ' }'
+  }
+  if (shell === 'cmd') {
+    const literal = (value) => {
+      if (/["%!]/.test(value)) throw Error('Use PowerShell for project commands containing ", % or !.')
+      return '"' + value + '"'
+    }
+    const invoke = run.map(literal).join(' ')
+    const cd = 'cd /d ' + literal(cwd) + ' && '
+    if (!env.length) return cd + invoke
+    // A child cmd keeps assignments local. Escape its outer quotes and separators.
+    const set = env.map(([k, v]) => 'set ' + literal(k + '=' + v))
+    return cd + 'cmd.exe /d /v:off /s /c ^"' + [...set, invoke].join('^&^&') + '^"'
+  }
+  if (!['sh', 'bash', 'zsh', 'posix'].includes(shell))
+    throw Error('Project commands are unavailable for this shell.')
+  return ['cd', quote(cwd), '&&',
+    ...(env.length ? ['env', ...env.map(([k, v]) => quote(k + '=' + v))] : []),
+    ...run.map(quote),
+  ].join(' ')
+}
 // Null without a cmux.json; throws for one that is not valid JSON.
 function load(dir) {
   let text
@@ -55,14 +93,8 @@ function load(dir) {
       run: c.run,
       confirm: c.confirm === true,
       target: targets.includes(c.target) ? c.target : 'focused_pane',
-      // GTK's custom_command_shell_line, typed into the target terminal.
-      line: [
-        'cd',
-        quote(typeof c.cwd === 'string' ? path.resolve(dir, c.cwd) : dir),
-        '&&',
-        ...(env.length ? ['env', ...env.map(([k, v]) => quote(k + '=' + v))] : []),
-        ...c.run.map(quote),
-      ].join(' '),
+      cwd: typeof c.cwd === 'string' ? path.resolve(dir, c.cwd) : dir,
+      env,
     }))
 }
-module.exports = { load, strip }
+module.exports = { load, strip, shellLine }

@@ -565,8 +565,22 @@ struct Layout {
     current: Option<WorkspaceId>,
     #[serde(default, skip_deserializing)]
     pids: HashMap<SurfaceId, u32>,
+    // Changing the default shell does not change existing ConPTY sessions.
+    #[cfg(windows)]
+    #[serde(default, skip_deserializing, skip_serializing_if = "HashMap::is_empty")]
+    shells: HashMap<SurfaceId, String>,
 }
 impl Layout {
+    fn record_child(&mut self, id: SurfaceId, child: &Spawned) {
+        self.pids.insert(id, child.pid);
+        #[cfg(windows)]
+        if let Some(shell) = &child.process.shell {
+            self.shells.insert(id, shell.clone());
+        } else {
+            self.shells.remove(&id);
+        }
+    }
+
     fn pane(&self, id: PaneId) -> Result<usize> {
         self.spaces
             .iter()
@@ -876,6 +890,10 @@ impl Host {
         self.state
             .pids
             .retain(|id, _| self.sessions.contains_key(id));
+        #[cfg(windows)]
+        self.state
+            .shells
+            .retain(|id, _| self.sessions.contains_key(id));
         self.state
             .ssh_ready
             .retain(|id| self.sessions.contains_key(id));
@@ -1081,14 +1099,14 @@ impl Host {
                 .rename_surface(cmd.pane, cmd.id, "tests".into());
             cmd.shell = ctx.shell.clone();
             let process = platform::spawn(&cmd)?;
-            next.pids.insert(cmd.id, process.pid);
+            next.record_child(cmd.id, &process);
             tests = Some((cmd.id, process));
         }
         let child = platform::spawn(&ctx)?;
         if let Some(agent) = recipient {
             self.team.register(ctx.id, agent);
         }
-        next.pids.insert(ctx.id, child.pid);
+        next.record_child(ctx.id, &child);
         self.state = next;
         self.out.layout(&self.state)?;
         self.sessions.insert(

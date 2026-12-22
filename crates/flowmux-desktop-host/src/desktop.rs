@@ -290,7 +290,7 @@ impl Host {
                 }
                 None => platform::spawn(&launch)?,
             };
-            layout.pids.insert(launch.id, child.pid);
+            layout.record_child(launch.id, &child);
             children.push((launch.id, child));
         }
         self.state = layout;

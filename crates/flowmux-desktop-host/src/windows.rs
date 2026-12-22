@@ -67,6 +67,7 @@ pub struct Process {
     // Field order matters: stop all members before releasing the console.
     _job: OwnedHandle,
     console: Console,
+    pub shell: Option<String>,
 }
 fn coord(cols: u16, rows: u16) -> COORD {
     COORD {
@@ -307,7 +308,17 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         }
         let pid = pi.dwProcessId;
         Ok(Spawned {
-            process: Process { _job: job, console },
+            process: Process {
+                _job: job,
+                console,
+                shell: if ctx.direct || ctx.program.is_some() {
+                    None
+                } else {
+                    shell
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                },
+            },
             pid,
             reader: Box::new(reader),
             writer: Box::new(writer),

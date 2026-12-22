@@ -213,6 +213,12 @@ or `new_surface`), and `confirm`.
 `["sh", "-lc", "..."]` when shell syntax is needed. JSON line and block
 comments are accepted.
 
+On Windows, Flowmux uses the shell that opened the target terminal. PowerShell
+5.1 and 7 run the program with the call operator. Command Prompt uses a child
+shell for command-specific environment variables. Use PowerShell for arguments
+containing double quotes, percent signs or exclamation marks. Project commands
+must fit on one terminal line.
+
 ## Keybinding overrides
 
 `keybindings` maps action names to arrays of GTK accelerator strings. Omitted

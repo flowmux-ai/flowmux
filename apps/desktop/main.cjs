@@ -527,14 +527,14 @@ app.whenReady().then(async () => {
   // GTK's project commands: listed from the focused terminal's folder, then typed
   // into that terminal, a new tab or a new split. SSH tabs have no local folder.
   const projectFolder = (id) =>
-    process.platform !== 'win32' &&
+    (process.platform !== 'win32' || latest?.shells?.[id]) &&
     tabs.get(id)?.kind.type === 'terminal' &&
     !latest?.ssh?.[id] &&
     paths.get(id)
   async function runProjectCommand(q) {
     const dir = projectFolder(q.id)
     const commands = dir && require('./project-commands.cjs').load(dir)
-    const command = commands?.find((c) => c.id === q.command)
+    const command = commands && commands.find((c) => c.id === q.command)
     if (!command) throw Error('Project command not found')
     const pane = paneOf(q.id)
     let id = q.id
@@ -547,7 +547,9 @@ app.whenReady().then(async () => {
       if (id?.error) throw Error(id.error.message)
       if (!projectFolder(id) || !latest.pids[id]) throw Error('The command terminal did not open')
     }
-    const result = await ctl.sendKeys(id, command.line + '\r')
+    const shell = process.platform === 'win32' ? latest.shells[id] : 'posix'
+    const line = require('./project-commands.cjs').shellLine(command, shell)
+    const result = await ctl.sendKeys(id, line + '\r')
     if (result?.error) throw Error(result.error.message)
   }
   // `ssh status` reports what the host saw: a new login clears a failure, and
@@ -1209,7 +1211,8 @@ app.whenReady().then(async () => {
     if (q.op === 'projectCommands') {
       const dir = projectFolder(q.id)
       try {
-        return (dir && require('./project-commands.cjs').load(dir)) || []
+        const commands = (dir && require('./project-commands.cjs').load(dir)) || []
+        return commands.map(({ id, label, run, confirm }) => ({ id, label, run, confirm }))
       } catch (e) {
         console.warn('Invalid cmux.json in', dir, e.message)
         return []
