@@ -23,11 +23,16 @@ function fork(parent, spawnChild = spawn, forkAt) {
     return { ...metadata, sessionId: randomUUID(), pendingFork: true }
   }
   if (provider !== 'codex') throw Error('Unsupported provider')
+  return forkCodex(metadata, spawnChild)
+}
+async function forkCodex(metadata, spawnChild) {
+  const { cwd, parentId, forkAt } = metadata
+  const { program, agentDirectory, chatEnv, killChild } = require('./chat.cjs')
+  const agentDir = await agentDirectory('codex')
   return new Promise((resolve, reject) => {
-    const { program, chatEnv, killChild } = require('./chat.cjs')
     const bin = program('codex')
     const child = spawnChild(bin.shell ? `"${bin.file}"` : bin.file, ['app-server'], {
-      env: chatEnv('codex'),
+      env: chatEnv('codex', process.env, { agentDir }),
       ...(bin.shell ? { shell: true } : {}),
       cwd,
       windowsHide: true,

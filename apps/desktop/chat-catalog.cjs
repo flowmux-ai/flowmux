@@ -3,7 +3,7 @@
 // chat_runtime read_catalog (codex.rs) and boot (claude.rs) do.
 const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
-const { chatEnv, program, killChild } = require('./chat.cjs')
+const { providers, agentDirectory, chatEnv, program, killChild } = require('./chat.cjs')
 const acpChat = require('./acp.cjs')
 
 const text = (v) => (typeof v === 'string' ? v : '')
@@ -209,19 +209,20 @@ function acpCatalog(result, provider) {
 }
 // Resolves to { models, efforts, access }. Each model lists its own efforts;
 // `efforts` is the agent-wide list an ACP agent reports.
-function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
-  if (provider === 'cline') return clineCatalog(cwd, spawnChild, Math.min(timeout, 5000))
+async function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
+  if (!providers.includes(provider)) throw Error('Unknown chat agent')
+  const env = chatEnv(provider, process.env, { agentDir: await agentDirectory(provider) })
+  if (provider === 'cline') return clineCatalog(cwd, spawnChild, Math.min(timeout, 5000), env)
   const acp = Object.hasOwn(acpChat.names, provider)
-  if (!acp && !fixedAccess[provider]) return Promise.reject(Error('Unknown chat agent'))
   const args = acp
-    ? acpChat.acpArguments(provider)
+    ? acpChat.acpArguments(provider, env)
     : Promise.resolve(
         provider === 'codex'
           ? ['app-server']
           : ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       )
   return args
-    .then((args) => read(provider, acp, args, cwd, spawnChild, timeout))
+    .then((args) => read(provider, acp, args, cwd, spawnChild, timeout, env))
     .then(async (catalog) => {
       // Keep ACP's actual default so a different saved choice is sent explicitly.
       if (provider === 'agy' && catalog.models.some((m) => m.managesEffort)) {
@@ -254,7 +255,7 @@ function chatCatalog(provider, cwd, spawnChild = spawn, timeout = 20000) {
     })
 }
 // Cline has no settings RPC. Match GTK's capability probe without starting a session.
-function clineCatalog(cwd, spawnChild, timeout) {
+function clineCatalog(cwd, spawnChild, timeout, env) {
   return new Promise((resolve, reject) => {
     const cline = require('./cline.cjs')
     const bin = cline.directProgram(program('cline'), program('node'))
@@ -262,7 +263,7 @@ function clineCatalog(cwd, spawnChild, timeout) {
       cwd,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: chatEnv('cline'),
+      env,
       detached: process.platform !== 'win32',
     })
     let output = '',
@@ -303,14 +304,14 @@ function clineCatalog(cwd, spawnChild, timeout) {
   })
 }
 const CONFIG = 100
-function read(provider, acp, args, cwd, spawnChild, timeout) {
+function read(provider, acp, args, cwd, spawnChild, timeout, env) {
   return new Promise((resolve, reject) => {
     const bin = program(acpChat.programs[provider] || provider)
     const child = spawnChild(bin.shell ? `"${bin.file}"` : bin.file, args, {
       cwd,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
-      env: chatEnv(provider),
+      env,
       ...(bin.shell ? { shell: true } : {}),
     })
     let done = false

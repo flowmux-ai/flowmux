@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Read-only Team preflight. Never run an agent, hook command or shell.
 const fs = require('node:fs/promises')
+const os = require('node:os')
 const path = require('node:path')
 const { execFile } = require('node:child_process')
 const events = require('./dist/hook-events.json')
@@ -32,6 +33,31 @@ async function executable(env, command, python = false) {
       }
     }
   }
+}
+// Desktop launchers often omit the interactive shell's Node installation.
+async function agentExecutable(env, name) {
+  const bin = await executable(env, name)
+  if (bin || win) return bin
+  const home = env.HOME || os.homedir()
+  const dirs = [path.join(home, '.local/bin')]
+  for (const [root, suffix] of [
+    ['.nvm/versions/node', 'bin'],
+    ['.local/share/fnm/node-versions', 'installation/bin'],
+  ]) {
+    const base = path.join(home, root)
+    const versions = (await fs.readdir(base).catch(() => []))
+      .filter((v) => /^v\d+\.\d+\.\d+$/.test(v))
+      .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+    for (const version of versions) {
+      const PATH = path.join(base, version, suffix)
+      const cli = await executable({ PATH }, name)
+      if (cli && (await executable({ PATH }, 'node'))) return cli
+    }
+  }
+  const shims = ['.volta/bin', '.asdf/shims', '.local/share/mise/shims', '.local/share/pnpm', '.bun/bin']
+  dirs.push(...shims.map((dir) => path.join(home, dir)))
+  if (home === os.homedir()) dirs.push('/opt/homebrew/bin', '/usr/local/bin')
+  return executable({ PATH: dirs.join(path.delimiter) }, name)
 }
 async function pythonReady(env) {
   for (const name of win ? ['python3', 'python'] : ['python3']) {
@@ -236,4 +262,4 @@ async function diagnose(home, env, roots) {
     ),
   )
 }
-module.exports = { diagnose, executable, codexHooksDisabled, config }
+module.exports = { diagnose, executable, agentExecutable, codexHooksDisabled, config }

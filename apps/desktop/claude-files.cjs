@@ -9,14 +9,14 @@ const { uuid } = require('./fork.cjs')
 async function rewindFiles({ provider, sessionId, cwd }, message, confirm, spawnChild = spawn) {
   if (provider !== 'claude' || !uuid.test(sessionId) || !uuid.test(message))
     throw Error('Invalid Claude file checkpoint.')
-  const { argumentsFor, chatEnv, program, killChild } = require('./chat.cjs')
+  const { argumentsFor, agentDirectory, chatEnv, program, killChild } = require('./chat.cjs')
   const bin = program('claude')
   const child = spawnChild(
     bin.shell ? '"' + bin.file + '"' : bin.file,
     argumentsFor('claude', sessionId),
     {
       cwd,
-      env: chatEnv('claude'),
+      env: chatEnv('claude', process.env, { agentDir: await agentDirectory('claude') }),
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
       ...(bin.shell ? { shell: true } : {}),

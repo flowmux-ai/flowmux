@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { chatEnv, program } = require('../chat.cjs')
+const { agentDirectory, chatEnv, program } = require('../chat.cjs')
 
 test('A chat does not inherit the launching terminal or agent context', () => {
   const env = chatEnv('gemini', {
@@ -63,6 +63,34 @@ test('A chat receives its own desktop CLI context without inheriting the parent 
   })
   const dedup = chatEnv('agy', { Path: expectedPath }, { cliDir })
   assert.equal(dedup.Path, expectedPath)
+})
+
+test('Chat finds a managed Codex and its matching Node outside the desktop PATH', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux chat '))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const bin = path.join(home, '.nvm/versions/node/v23.11.1/bin')
+  const shim = path.join(home, 'shims')
+  fs.mkdirSync(bin, { recursive: true })
+  fs.mkdirSync(shim)
+  fs.writeFileSync(path.join(shim, 'codex'), '#!/bin/sh\n# flowmux agent wrapper shim\nexit 1', {
+    mode: 0o755,
+  })
+  fs.writeFileSync(path.join(bin, 'codex'), '#!/usr/bin/env node\nconsole.log("ready")', {
+    mode: 0o755,
+  })
+  const env = { HOME: home, PATH: shim }
+  assert.equal(await agentDirectory('codex', env), undefined)
+  fs.symlinkSync(process.execPath, path.join(bin, 'node'))
+  const agentDir = await agentDirectory('codex', env)
+  assert.equal(agentDir, bin)
+  const launch = chatEnv('codex', env, { agentDir, cliDir: '/opt/flowmux/cli' })
+  assert.equal(launch.PATH, '/opt/flowmux/cli:' + bin + ':' + env.PATH)
+  const { execFileSync } = require('node:child_process')
+  assert.equal(execFileSync('codex', { env: launch, encoding: 'utf8' }), 'ready\n')
+  fs.writeFileSync(path.join(shim, 'codex'), '#!/bin/sh\nexit 0')
+  assert.equal(await agentDirectory('codex', env), shim)
 })
 
 test('Development chats use the CLI beside their host before an older PATH entry', (t) => {
