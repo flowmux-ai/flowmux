@@ -437,6 +437,30 @@ try {
 }
 assert.ok(!fs.existsSync(profile))
 assert.deepEqual(originals(), intact)
+// A deleted project folder, or a session open in both a terminal and a chat, must
+// not block the import. The chat keeps the messages.
+{
+  const index = path.join(source, 'codex.json')
+  const gone = path.join(source, 'deleted-project')
+  const moved = structuredClone(state)
+  moved.workspaces[0].location.root_dir = gone
+  moved.workspaces[0].surfaces[0].root_pane.content.surfaces[0].kind.cwd = gone
+  fs.writeFileSync(scratch, JSON.stringify(moved))
+  fs.writeFileSync(index, JSON.stringify({ [terminal]: native }))
+  try {
+    const { warnings } = migrate(scratch, profile, source)
+    assert.match(warnings.join('\n'), /Missing folder for workspace GTK: .*deleted-project/)
+    assert.match(warnings.join('\n'), /More than one GTK tab uses the codex session/)
+    const sessions = Object.values(read(path.join(profile, 'sessions.json')))
+    assert.deepEqual(sessions.map((s) => s.surface).sort(), [chat, undefined])
+    assert.equal(read(path.join(profile, 'chat-history.json'))[native][0].body, 'GTK prompt')
+    assert.equal(read(path.join(profile, 'layout.json')).spaces[0].cwd, gone)
+  } finally {
+    fs.rmSync(index)
+    fs.rmSync(scratch, { force: true })
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4 })
+  }
+}
 // Terminate after the private layout was written, before publishing.
 const interrupted = spawnSync(process.execPath, ['-e', `
   const fs = require('node:fs')

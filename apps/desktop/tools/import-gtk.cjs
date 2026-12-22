@@ -318,7 +318,12 @@ function buildProfile(stateFile, destination, agentDir) {
   function remember(provider, sessionId, cwd, surface, updated) {
     if (!validSession(provider, sessionId)) throw Error('Invalid native session ID')
     const key = sessionKey(sessions, provider, sessionId)
-    if (sessions[key]) throw Error('Ambiguous GTK session ' + sessionId)
+    const previous = sessions[key]
+    if (previous) {
+      warnings.push('More than one GTK tab uses the ' + provider + ' session ' + sessionId)
+      // Only a chat has messages to keep, so it takes the session from a terminal.
+      if (previous.surface || !surface) return
+    }
     sessions[key] = {
       provider,
       sessionId,
@@ -372,7 +377,7 @@ function buildProfile(stateFile, destination, agentDir) {
           if (!record) continue
           const session = record.session_id || record
           const key = remember(provider, session, kind.cwd || cwd, undefined, Date.now())
-          if (record.context != null)
+          if (key && record.context != null)
             sessions[key].context = storage(provider, record.context, warnings)
         }
       } else if (kind.type === 'editor') {
@@ -391,7 +396,7 @@ function buildProfile(stateFile, destination, agentDir) {
           if (providerKey(row.agent) !== provider || Buffer.from(row.cwd).toString() !== kind.cwd)
             throw Error('Chat provider or working directory changed')
           const saved = remember(provider, row.native_id, kind.cwd, id, row.modified)
-          messages[saved] = transcript(db, key)
+          if (saved) messages[saved] = transcript(db, key)
         } else warnings.push('No resumable native ID for chat ' + id)
       }
     }
@@ -438,8 +443,10 @@ function buildProfile(stateFile, destination, agentDir) {
           )
       }
       const cwd = dest ? process.cwd() : w.location.root_dir
-      if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory())
-        throw Error('Missing GTK root: ' + cwd)
+      if (!path.isAbsolute(cwd)) throw Error('Invalid GTK root: ' + cwd)
+      // The host opens terminals elsewhere until a deleted or unmounted folder is back.
+      if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
+        warnings.push('Missing folder for workspace ' + (w.custom_title || w.name) + ': ' + cwd)
       if (!w.surfaces.length) throw Error('Empty GTK workspace')
       for (const [index, s] of w.surfaces.entries()) {
         const root = s.root_pane
