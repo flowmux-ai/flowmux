@@ -235,9 +235,23 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   await select('Escape')
   await count('.mention-menu', 0)
   await attach()
+  await click('Chat settings')
+  await click('Access · Full Access')
   await draft('/side 클로드 질문')
   await click('Send')
+  const confirm = async (text) => {
+    const button = `Array.from(document.querySelectorAll('dialog button')).find(b=>b.innerText===${JSON.stringify(text)})`
+    await wait('!!' + button)
+    await js(button + '.click()')
+  }
+  await confirm('Allow for this chat')
   await count('.tab', 5)
+  await count('.queued', 1)
+  await count('.reply', 1)
+  await count('.chat-spinner', 0)
+  await click('Send now')
+  await confirm('Allow once')
+  await count('.queued', 0)
   await count('.reply', 2)
   await count('.chat-spinner', 0)
   const source = 'aaaa0000-aaaa-4444-8888-dddddddddddd'

@@ -298,7 +298,12 @@ export function viewEvent(event) {
       c.messages = rows
       for (const row of rows) if (row.stats) account(c, row.stats)
       if (c.elapsed != null) c.status = 'done'
-      if (question) startTurn(event.chat, c, { ...question, ...event.preferences })
+      if (question) {
+        const turn = { ...question, ...event.preferences }
+        // A fork has its own connection. Leave elevated questions for Send now.
+        if (needsConfirmation(c, turn)) c.queue.push(turn)
+        else startTurn(event.chat, c, turn)
+      }
     }
     if (event.draft !== undefined) {
       c.draft = event.draft
@@ -375,7 +380,7 @@ export function viewEvent(event) {
     if (event.status && event.status !== 'working') c.inFlight = undefined
     if (
       !event.recovery &&
-      (event.draft !== undefined || event.status || Object.keys(event).length === 1)
+      (event.draft !== undefined || event.status || event.branch?.question || Object.keys(event).length === 1)
     ) {
       const original = c.editing || c.recall || c
       const pending = [
