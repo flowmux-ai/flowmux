@@ -1833,6 +1833,15 @@ function Keyboard({ ui, actionFor, overview, reset }) {
       if (!id) return
       // Clipboard accelerators belong to the focused terminal, editor or page.
       if (id === 'copy' || id === 'paste') return
+      // In a chat's text fields, Shift+arrow chords select text, as in the editor.
+      if (
+        ['next-surface', 'prev-surface'].includes(id) &&
+        e.shiftKey &&
+        ['ArrowLeft', 'ArrowRight'].includes(e.key) &&
+        e.target.selectionStart != null &&
+        e.target.closest('.conversation')
+      )
+        return
       const run = actionFor(id)
       if (run) {
         e.preventDefault()

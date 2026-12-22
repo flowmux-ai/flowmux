@@ -100,6 +100,24 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await wait("document.querySelector('.location [role=status]')?.innerText === 'Connected'")
   assert.equal(await js("document.querySelector('.compose textarea').value"), 'draft only')
   await count('.chat-turn', 0)
+  // The default tab chord selects a word while typing and switches tabs elsewhere.
+  const active = () => js("document.querySelector('.tab.is-active').dataset.surface")
+  const chatTab = await active()
+  const chord = (keyCode) => {
+    const modifiers = [process.platform === 'darwin' ? 'meta' : 'control', 'shift']
+    const { webContents } = require('electron').BrowserWindow.getAllWindows()[0]
+    for (const type of ['keyDown', 'keyUp']) webContents.sendInputEvent({ type, keyCode, modifiers })
+  }
+  await js("{const f=document.querySelector('.compose textarea');f.focus();f.setSelectionRange(10,10)}")
+  chord('Left')
+  const selected = "(f=>f?.value.slice(f.selectionStart,f.selectionEnd))(document.querySelector('.compose textarea'))"
+  await wait(selected + (process.platform === 'darwin' ? "==='draft only'" : "==='only'"))
+  assert.equal(await active(), chatTab)
+  await js('document.activeElement.blur()')
+  chord('Left')
+  await wait("document.querySelector('.tab.is-active').dataset.surface!==" + JSON.stringify(chatTab))
+  await js(`document.querySelector('.tab[data-surface="${chatTab}"] [role=tab]').click()`)
+  await wait(selected + "!==undefined")
   fs.copyFileSync(require.resolve('../dist/flowmux.png'), path.join(root, 'preview (1).png'))
   fs.writeFileSync(path.join(root, 'plot.png'), require('./local-image.cjs').png)
   await ask('Check workspace')

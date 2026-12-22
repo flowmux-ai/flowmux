@@ -64,7 +64,10 @@ Ctrl/Cmd+C/X/V copy/cut/paste, Ctrl/Cmd+A select all, Ctrl/Cmd+Z undo —
 work natively inside the editor, and the terminal-style Ctrl+Shift+C/V
 copy/paste also routes to the focused editor. flowmux surface shortcuts
 such as Alt+W remain global. On Linux, Ctrl+Shift+Left/Right stays local to
-the editor for word selection instead of switching tabs.
+the editor for word selection instead of switching tabs. The same applies to a
+chat's text fields on every platform: the default tab chords select text there,
+by word with Ctrl+Shift+Left/Right on Linux and Windows. Click outside the field,
+or bind another chord, to switch tabs.
 
 Alt+W asks before closing the active tab. Cancel or Escape keeps it open.
 Closing the last tab also removes its pane; closing the last pane asks before
@@ -81,9 +84,9 @@ removing the workspace. Unsaved editor changes still require confirmation.
 | Arrow, PageUp/PageDown, Home/End | Remains local to the focused surface | Moves the editor cursor or viewport; Shift extends the selection |
 | Text input, Enter, Tab, Backspace, Delete, and IME composition | Remains local to the focused surface | Remains entirely inside the editor |
 
-Editor-local chords such as Linux Ctrl+Shift+Left/Right take precedence over
-tab switching. The other layout, workspace, and panel shortcuts remain
-available while editing.
+Text selection with Ctrl+Shift+Left/Right in the Linux editor and in chat text
+fields takes precedence over tab switching. The other layout, workspace, and
+panel shortcuts remain available while editing.
 
 See the [configuration reference](configuration.md) for the JSON shape.
 
