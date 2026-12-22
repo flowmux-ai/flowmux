@@ -199,3 +199,19 @@ test('a reused live PID cannot retain a stale profile after reboot', (t) => {
     if (!windows) fs.rmdirSync(path.dirname(restored.control))
   }
 })
+
+test('A host that dies is reported as a failure', { timeout: 30000, skip: windows }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-life-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const env = { ...process.env }
+  delete env.FLOWMUX_DESKTOP_LAYOUT
+  const ready = Promise.withResolvers(), exit = Promise.withResolvers(), errors = []
+  const host = profileHost(dir).connect(dir, (event) => {
+    if (event.error) errors.push(event.error)
+    if (event.spaces) ready.resolve()
+  }, exit.resolve, env)
+  await ready.promise
+  process.kill(host.pid, 'SIGKILL')
+  assert.ok(await exit.promise)
+  assert.match(errors.join(), /stopped unexpectedly/)
+})

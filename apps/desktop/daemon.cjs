@@ -189,7 +189,13 @@ function profileHost(profile) {
           alive(record.pid)
         ) {
           timer = setTimeout(attempt, 70)
-        } else finish(error || (!ready ? Error('No terminal host response') : null))
+        } else if (closing) finish(error)
+        // A normal exit publishes an empty layout first, which finishes above.
+        else
+          finish(
+            error ||
+              Error(ready ? 'The terminal host stopped unexpectedly.' : 'No terminal host response'),
+          )
       })
       socket.on('data', (chunk) => {
         try {
