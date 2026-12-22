@@ -81,9 +81,11 @@ function peers(chats, self, terminals = {}) {
 }
 // One addressed message fans out. Separate addressed lines in Team workspaces
 // assign different tasks. Never resolve an old address by tab order or title.
+const agentNames = ['codex', 'claude', 'gemini', 'opencode', 'agy', 'antigravity', 'cline']
 function assignments(text, targets, team) {
-  const address = /(?:^|\s)@((?:codex|claude)-[0-9a-f]{8})(?=$|[\s,.:!?])/g
-  const lines = text.trim().split(/\n(?=@(?:codex|claude)-[0-9a-f]{8}\s)/)
+  const agents = agentNames.join('|')
+  const address = new RegExp(`(?:^|\\s)@((?:${agents})-[0-9a-f]{8})(?=$|[\\s,.:!?])`, 'g')
+  const lines = text.trim().split(new RegExp(`\\n(?=@(?:${agents})-[0-9a-f]{8}\\s)`))
   const tasks = new Map()
   for (const body of team && lines.every((line) => line.startsWith('@')) ? lines : [text]) {
     for (const name of new Set(Array.from(body.matchAll(address), (m) => m[1]))) {

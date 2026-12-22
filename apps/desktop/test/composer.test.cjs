@@ -69,3 +69,13 @@ test('assignments are unique, reject missing peers, and keep file paths and emai
   const lines = ['@codex-12345678 build', '@codex-aabbccdd test']
   assert.deepEqual([...assignments(lines.join('\n'), dest, true).values()], lines)
 })
+test('assignments reach every agent a chat or terminal can run', () => {
+  const agents = ['codex', 'claude', 'gemini', 'opencode', 'agy', 'cline']
+  const dest = peers(
+    agents.map((agent, i) => ({ t: { id: '1234567' + i, kind: { agent } }, w: { name: 'Test' } })),
+    'aabbccdd',
+  )
+  const lines = agents.map((agent, i) => `@${agent}-1234567${i} task ${i}`)
+  assert.equal(assignments(lines.join(' '), dest).size, 6)
+  assert.deepEqual([...assignments(lines.join('\n'), dest, true).values()], lines)
+})
