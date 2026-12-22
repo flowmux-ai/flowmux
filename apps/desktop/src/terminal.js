@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { composing } from '../accelerators.cjs'
 import { palette } from './themes'
-import { lineText, restore, displayedCodexSession, historyBudget, historyTail } from '../scrollback.cjs'
+import { lineText, restore, displayedCodexSession, historyBudget, historyTail, rowsBeforePrompt } from '../scrollback.cjs'
 import { compactHistory, rowReader } from '../compact.cjs'
 import { minimap } from '../minimap.cjs'
 import { terminalFont, terminalPixels } from '../display.cjs'
@@ -91,7 +91,7 @@ export function snapshot() {
     const buffer = s.term.buffer.normal
     const cell = buffer.getNullCell()
     const tail = historyTail(
-      buffer.length,
+      s.typed ? buffer.length : rowsBeforePrompt(buffer, read),
       (i) => lineText(read(buffer.getLine(i)), s.term.cols, cell),
       allocate(size),
     )
@@ -190,6 +190,8 @@ function make(id) {
   function input(data, accepted) {
     if (term.options.disableStdin) return accepted?.(null, 'Terminal closed')
     if (data.endsWith('\r') && !data.endsWith('\x1b\r')) command(true)
+    // Unfinished input after the last Enter or Ctrl+C. Escape sequences are keys and replies.
+    if (!data.startsWith('\x1b')) state.typed = !/[\r\x03]$/.test(data)
     pending += data
     // Acknowledge queued CLI input before Enter can close the last shell and its IPC endpoint.
     accepted?.()

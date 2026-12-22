@@ -3,7 +3,7 @@ require('./fixture-path.cjs')
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Terminal } = require('@xterm/xterm')
-const { restore, lineText, historyTail, historyBudget } = require('../scrollback.cjs')
+const { restore, lineText, historyTail, historyBudget, rowsBeforePrompt } = require('../scrollback.cjs')
 const { chat, argumentsFor } = require('../chat.cjs')
 test('Restored xterm retains ANSI, 256-color and truecolor attributes without replaying commands', async () => {
   const t = new Terminal({ cols: 30, rows: 4 })
@@ -66,6 +66,22 @@ test('History keeps whole UTF-8 characters and SGR, including an oversized last 
     const kept = tail.text.split('\r\n').at(-1)
     assert.doesNotMatch(kept.replace(/\x1b\[[\d;]+m/g, ''), /[0-9;m\x1b]/)
   }
+})
+
+test('An idle prompt is left out of the saved history, but input and output are kept', async () => {
+  const kept = async (text, cols = 40) => {
+    const t = new Terminal({ cols, rows: 6 })
+    await new Promise((resolve) => t.write(text, resolve))
+    const rows = rowsBeforePrompt(t.buffer.normal, (row) => row)
+    const lines = Array.from({ length: rows }, (_, i) => t.buffer.normal.getLine(i).translateToString(true))
+    t.dispose()
+    return lines.join('\n').trimEnd()
+  }
+  for (const prompt of ['$ ', 'root@vm:~# ', '/tmp/a b 17:42:48 $ ', '~/src ❯ ', 'PS C:\\a> ', 'C:\\a>'])
+    assert.equal(await kept(prompt + 'ls\r\nusr\r\n' + prompt), prompt + 'ls\nusr', prompt)
+  for (const text of ['$ ls\r\nusr', '$ ls -', 'total 50%', '$ \r\nbelow\x1b[A\r\x1b[2C', '$ ls\x1b[2D'])
+    assert.match(await kept(text), /usr|-|50%|below|ls/, text)
+  assert.equal(await kept('abcdefgh$ ', 6), 'abcdef\ngh$')
 })
 
 test('120 saved histories stay within 8 MiB without dropping newer rows', () => {

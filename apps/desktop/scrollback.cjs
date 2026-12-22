@@ -85,6 +85,17 @@ function historyBudget(count) {
     return Math.min(256 * 1024, Math.floor(remaining / count--))
   }
 }
+// The next shell draws its own prompt. Saving an idle one adds a line per restart.
+// ponytail: known prompt endings only, and one row. A two-line prompt keeps its first row.
+function rowsBeforePrompt(buffer, read) {
+  const row = buffer.baseY + buffer.cursorY
+  const line = read(buffer.getLine(row))
+  if (!line || line.isWrapped || line.translateToString(true, buffer.cursorX).trim()) return buffer.length
+  if (!/(?:[$#%❯] |> ?)$/.test(line.translateToString(false, 0, buffer.cursorX))) return buffer.length
+  for (let i = row + 1; i < buffer.length; i++)
+    if (read(buffer.getLine(i)).translateToString(true).trim()) return buffer.length
+  return row
+}
 const encoder = new TextEncoder()
 const encodedSize = (text) => encoder.encode(JSON.stringify(text)).length - 2
 const marker = '[Earlier terminal output was trimmed]'
@@ -195,4 +206,4 @@ function outputMatch(buffer, line, needle, matchCase) {
     if (at !== -1) return at < startLength ? { text, end } : undefined
   }
 }
-module.exports = { lineText, restore, displayedCodexSession, historyBudget, historyTail, outputMatch, outputScanner }
+module.exports = { lineText, restore, displayedCodexSession, historyBudget, historyTail, rowsBeforePrompt, outputMatch, outputScanner }
