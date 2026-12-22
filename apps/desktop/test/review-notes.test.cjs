@@ -16,6 +16,18 @@ const diff = [
   '',
 ].join('\n')
 
+test('A review selection split across hunks requires reattachment', () => {
+  const parse = (body) => files('diff --git a/a b/a\n' + body)
+  const [file] = parse('@@ -0,0 +1,2 @@\n+foo\n+bar\n')
+  const saved = note('1', 'WORKING', file, [1, 2], 'keep together')
+  const split = parse('@@ -0,0 +1 @@\n+foo\n@@ -100,0 +101 @@\n+bar\n')
+  const [next] = refresh([saved], split, 'WORKING')
+  assert.equal(next, saved)
+  assert.ok(stale(next, split))
+  const together = parse('@@ -10 +11,2 @@\n+foo\n-old\n+bar\n')
+  assert.equal(stale(refresh([saved], together, 'WORKING')[0], together), false)
+})
+
 test('Review rows carry old and new line numbers and anchor comments like GTK', () => {
   const [file] = files(diff)
   assert.equal(file.name, 'src/a.js')

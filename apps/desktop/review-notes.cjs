@@ -98,6 +98,8 @@ function locate(n, file) {
     if (!same) continue
     const start = window[0][1],
       end = window.at(-1)[1]
+    // Opposite-side lines can be skipped, but a hunk boundary breaks the selection.
+    if (file.rows.slice(start, end + 1).some((row) => row.text.startsWith('@@ '))) continue
     const near = (rows) => rows.filter((r) => numbered(r) && side(r.text)).map((r) => r.text)
     let before = []
     for (let i = start - 1; i >= 0 && numbered(file.rows[i]); i--) before.push(file.rows[i])
