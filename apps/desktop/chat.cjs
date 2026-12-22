@@ -160,6 +160,12 @@ const inherited = [
   'FLOWMUX_AGENT_INSTANCE_ID',
   'FLOWMUX_AGENT_HOST_EPOCH',
 ]
+async function agentDirectory(provider, env = process.env) {
+  if (process.platform === 'win32') return
+  const { agentExecutable } = require('./team-check.cjs')
+  const bin = await agentExecutable(env, acpChat.programs[provider] || provider)
+  return bin && path.dirname(bin)
+}
 function chatEnv(provider, env = process.env, context = null) {
   const out = { ...env, FLOWMUX_CHAT_SESSION: '1' }
   for (const key of inherited) delete out[key]
@@ -176,9 +182,9 @@ function chatEnv(provider, env = process.env, context = null) {
     if (context.socket) out.FLOWMUX_SOCKET_PATH = context.socket
     if (context.cliToken) out.FLOWMUX_CLI_TOKEN = context.cliToken
     if (context.cli) out.FLOWMUX_BUNDLED_CLI_PATH = context.cli
-    if (context.cliDir) {
+    if (context.cliDir || context.agentDir) {
       const key = Object.keys(out).find((k) => k.toUpperCase() === 'PATH') || 'PATH'
-      const dirs = [context.aliasDir, context.cliDir].filter(Boolean)
+      const dirs = [context.aliasDir, context.cliDir, context.agentDir].filter(Boolean)
       const existing = out[key] ? out[key].split(path.delimiter) : []
       out[key] = [...dirs, ...existing.filter(dir => !dirs.includes(dir))].join(path.delimiter)
     }
@@ -675,4 +681,4 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
     },
   }
 }
-module.exports = { chat, parse, argumentsFor, providers, chatEnv, program, killChild }
+module.exports = { chat, parse, argumentsFor, providers, agentDirectory, chatEnv, program, killChild }

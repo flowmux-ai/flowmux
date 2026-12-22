@@ -1321,7 +1321,7 @@ app.whenReady().then(async () => {
       const program = (name) =>
         programs[Object.keys(acpNames).find((k) => acpNames[k] === name)] || name.toLowerCase()
       if (test) return names
-      const { executable } = require('./team-check.cjs')
+      const { agentExecutable } = require('./team-check.cjs')
       const available = await Promise.all(
         names.map((name) =>
           name === 'Cline'
@@ -1331,7 +1331,7 @@ app.whenReady().then(async () => {
                   () => true,
                   () => false,
                 )
-            : executable(process.env, program(name)),
+            : agentExecutable(process.env, program(name)),
         ),
       )
       return names.filter((_, i) => available[i])
@@ -1708,9 +1708,14 @@ app.whenReady().then(async () => {
           session.cwd !== tab.kind.cwd)
       )
         throw Error('Resume this conversation from Agent sessions')
+      const { agentDirectory, chatEnv } = require('./chat.cjs')
+      const agentDir = test ? undefined : await agentDirectory(tab.kind.agent)
       const acpArgs =
         !test && !chat.busy(q.id)
-          ? await require('./acp.cjs').acpArguments(tab.kind.agent)
+          ? await require('./acp.cjs').acpArguments(
+              tab.kind.agent,
+              chatEnv(tab.kind.agent, process.env, { agentDir }),
+            )
           : undefined
       // Cline 3's --id forces the TUI. Prefer its ACP transport, keeping
       // JSON + approval files for cline-sr, which does not implement ACP.
@@ -1730,6 +1735,7 @@ app.whenReady().then(async () => {
         throw Error('Resume this conversation from Agent sessions')
       const location = surfaceLocation(q.id)
       const cliContext = {
+        agentDir,
         ...(location || { surface: q.id }),
         socket: daemon.gateway,
         ...(daemon.cliToken ? { cliToken: daemon.cliToken } : {}),

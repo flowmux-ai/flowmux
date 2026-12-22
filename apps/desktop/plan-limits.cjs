@@ -5,36 +5,9 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { spawn, execFile } = require('node:child_process')
-const { executable } = require('./team-check.cjs')
+const { agentExecutable } = require('./team-check.cjs')
 const homeOf = (env) => env.HOME || os.homedir()
 const claudeRoot = (env) => env.CLAUDE_CONFIG_DIR || path.join(homeOf(env), '.claude')
-// Desktop launchers often omit the interactive shell's Node installation.
-async function usageExecutable(env, name) {
-  const bin = await executable(env, name)
-  if (bin || process.platform === 'win32') return bin
-  const home = homeOf(env)
-  const dirs = [path.join(home, '.local/bin')]
-  if (name === 'codex') {
-    for (const [root, suffix] of [
-      ['.nvm/versions/node', 'bin'],
-      ['.local/share/fnm/node-versions', 'installation/bin'],
-    ]) {
-      const base = path.join(home, root)
-      const versions = (await fs.readdir(base).catch(() => []))
-        .filter((v) => /^v\d+\.\d+\.\d+$/.test(v))
-        .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
-      for (const version of versions) {
-        const PATH = path.join(base, version, suffix)
-        const cli = await executable({ PATH }, name)
-        if (cli && (await executable({ PATH }, 'node'))) return cli
-      }
-    }
-    const shims = ['.volta/bin', '.asdf/shims', '.local/share/mise/shims', '.local/share/pnpm', '.bun/bin']
-    dirs.push(...shims.map((dir) => path.join(home, dir)))
-  }
-  if (home === os.homedir()) dirs.push('/opt/homebrew/bin', '/usr/local/bin')
-  return executable({ PATH: dirs.join(path.delimiter) }, name)
-}
 const commandPath = (env, bin) =>
   [path.dirname(bin), env.PATH || env.Path].filter(Boolean).join(path.delimiter)
 const FABLE = 'top:seven_day_fable'
@@ -271,7 +244,7 @@ async function claude(env, { request = claudeRequest, secret = keychain } = {}) 
   return claudeWindows(await res.json().catch(() => null))
 }
 async function codex(env) {
-  const bin = await usageExecutable(env, 'codex')
+  const bin = await agentExecutable(env, 'codex')
   if (!bin) throw Error('Codex CLI was not found.')
   const child = spawn(bin, ['app-server'], {
     env: { ...env, PATH: commandPath(env, bin) },
@@ -564,7 +537,7 @@ async function agyKeyring(env) {
   }
 }
 async function antigravity(env, { secretExists = agyKeyring } = {}) {
-  const bin = await usageExecutable(env, 'agy')
+  const bin = await agentExecutable(env, 'agy')
   if (!bin) throw Error('Antigravity CLI was not found.')
   const token = await fs
     .stat(path.join(homeOf(env), '.gemini/antigravity-cli/antigravity-oauth-token'))
@@ -643,7 +616,7 @@ function geminiQuota(text, now = Date.now()) {
 }
 const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'"
 async function geminiLimits(env) {
-  const bin = await usageExecutable(env, 'gemini')
+  const bin = await agentExecutable(env, 'gemini')
   if (!bin) throw Error('Gemini CLI was not found.')
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-gemini-'))
   // The model picker renders account quotas. Trust only this empty directory for the probe.
