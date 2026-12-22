@@ -172,7 +172,7 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     assert.ok(await js(`Array.from(document.querySelectorAll('.transcript .reply')).every(el => {
       const row = el.parentElement.getBoundingClientRect()
       const bubble = el.getBoundingClientRect()
-      const width = Math.min(row.width * .95, row.width - 32, Math.max(1092, row.width * .8))
+      const width = Math.min(row.width * .95, row.width - 32, Math.max(1092, row.width * .75))
       if (bubble.left !== row.left || Math.abs(bubble.width - width) > 1) return false
       const code = el.querySelector('pre > code')
       if (code && code.getBoundingClientRect().right > el.querySelector('.code-copy').getBoundingClientRect().left)
