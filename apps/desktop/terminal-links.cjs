@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { webUrl } = require('./github-links.cjs')
 
+// A URL may contain balanced parentheses, as Wikipedia titles do. A closing one
+// without its opening belongs to the surrounding text.
+const part = String.raw`[^\s"'(){}<>|\\` + '`]'
+const urls = new RegExp(String.raw`https?:\/\/(?:${part}|\((?:${part}|\(${part}*\))*\))+`, 'gi')
+// The last URL of a row, which may still have a parenthesis open.
+const unfinished = new RegExp(String.raw`https?:\/\/(?:${part}|\((?:${part}|\(${part}*\))*\)|\()+$`, 'i')
+
 // Some TUIs print explicit newlines instead of letting xterm wrap. Require
 // evidence of a continuation, and never extend a host with a new line of text.
 function continues(left, right, previous) {
-  const url = left.match(/https?:\/\/[^\s"'(){}<>|\\`]+$/i)?.[0]
+  const url = left.match(unfinished)?.[0]
   if (!url || /[.,;!]$/.test(url) || /^(?:[a-z][\w+.-]*:|\/\/)/i.test(right)) return false
   if (/^[a-z_]\w*=/i.test(right) && !/[?&]$/.test(url)) return false
   if (/\s+[$#>]($|\s)/.test(right)) return false
@@ -55,7 +62,7 @@ function terminalLinks(buffer, y, activate) {
     previous = row.line
   }
   const links = []
-  for (const match of content.matchAll(/https?:\/\/[^\s"'(){}<>|\\`]+/gi)) {
+  for (const match of content.matchAll(urls)) {
     let text = match[0].replace(/[:,.!?;]+$/, '')
     if (text.endsWith(']') && text.lastIndexOf('[') <= text.lastIndexOf(']', text.length - 2))
       text = text.slice(0, -1)

@@ -65,3 +65,25 @@ test('A hard break does not append a shell prompt, assignment or a new host suff
   assert.equal(terminalLinks(term.buffer.active, 7)[0].text, 'https://example.org')
   assert.equal(terminalLinks(term.buffer.active, 9)[0].text, 'http://[::1]')
 })
+
+test('Balanced parentheses belong to a URL and surrounding ones do not', async t => {
+  const url = 'https://en.wikipedia.org/wiki/Rust_(programming_language)'
+  const other = 'https://example.org/a'
+  const term = await grid(t, [url, '(' + url + ')', '(' + other + ')(' + other + ')', '',
+    url.slice(0, 48), url.slice(48), ''].join('\r\n'))
+  const urls = y => terminalLinks(term.buffer.active, y).map(link => link.text)
+  assert.deepEqual(urls(1), [url])
+  assert.deepEqual(urls(2), [url])
+  assert.deepEqual(urls(3), [other, other])
+  const wrapped = await grid(t, url, 40)
+  assert.equal(terminalLinks(wrapped.buffer.active, 2)[0].text, url)
+  const broken = await grid(t, url.slice(0, 48) + '\r\n' + url.slice(48), 48)
+  assert.equal(terminalLinks(broken.buffer.active, 1)[0].text, url)
+  const start = Date.now()
+  await grid(t, '').then(() => {
+    const text = 'https://a.b/' + '(a'.repeat(4000)
+    const line = { translateToString: () => text, length: 1, getCell: () => ({ getChars: () => 'a', getWidth: () => 1 }) }
+    terminalLinks({ length: 2, getLine: () => line }, 1)
+  })
+  assert.ok(Date.now() - start < 2000)
+})
