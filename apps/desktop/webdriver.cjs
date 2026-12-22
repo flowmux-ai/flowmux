@@ -69,12 +69,25 @@ const special = {
   '\uE03D': ['Meta', 91],
 }
 for (let n = 1; n <= 12; n++) special[String.fromCharCode(0xe030 + n)] = ['F' + n, 111 + n]
+// Windows virtual key codes on a US keyboard. A character code here would name
+// an editing key instead: '.' is Delete and "'" is the Right arrow.
+const punctuation = {}
+for (const [code, chars] of [
+  ...[...')!@#$%^&*('].map((c, i) => [48 + i, c]),
+  ...[';:', '=+', ',<', '-_', '.>', '/?', '`~'].map((pair, i) => [186 + i, pair]),
+  ...['[{', '\\|', ']}', '\'"'].map((pair, i) => [219 + i, pair]),
+])
+  for (const c of chars) punctuation[c] = code
+function virtualKey(value) {
+  if (/^[a-z0-9 ]$/i.test(value)) return value.toUpperCase().charCodeAt(0)
+  return punctuation[value] ?? 0
+}
 const modifierBits = { Alt: 1, Control: 2, Meta: 4, Shift: 8 }
 // One CDP key event; text keys carry their text so pages see trusted input.
 function keyEvent(value, down, modifiers) {
   const known = special[value]
   if (!known && /[\uE000-\uF8FF]/.test(value)) throw unsupported('This key')
-  const [key, code, text] = known || [value, value.toUpperCase().charCodeAt(0), value]
+  const [key, code, text] = known || [value, virtualKey(value), value]
   const typed = text && !(modifiers & (modifierBits.Control | modifierBits.Meta))
   return {
     type: down ? (typed ? 'keyDown' : 'rawKeyDown') : 'keyUp',

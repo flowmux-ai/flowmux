@@ -50,3 +50,15 @@ test('WebDriver keys become trusted key events with text only when typed', () =>
     (e) => e.error === 'unsupported operation',
   )
 })
+
+test('WebDriver punctuation never uses the code of an editing key', () => {
+  const code = (key) => keyEvent(key, true, 0).windowsVirtualKeyCode
+  assert.deepEqual([...`.'-(&%$#"!`].map(code), [190, 222, 189, 57, 55, 53, 52, 51, 222, 49])
+  assert.deepEqual([...'\\|/ z9'].map(code), [220, 220, 191, 32, 90, 57])
+  assert.equal(code('한'), 0)
+  for (let c = 33; c < 127; c++) {
+    const key = String.fromCharCode(c)
+    assert.ok(code(key) >= 48, key)
+    assert.equal(keyEvent(key, true, 0).text, key)
+  }
+})

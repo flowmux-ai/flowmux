@@ -111,3 +111,20 @@ test('element capture bounds and request size are bounded', () => {
   assert.match(text, /untrusted reference data/)
   assert.match(text, /Screenshot file: \/tmp\/fixture.png/)
 })
+
+test('a cookie the browser refuses does not stop the import', async () => {
+  const insecure = { ...cookie, name: 'legacy', secure: false, same_site: 'none' }
+  const f = fixture(async (q) =>
+    q.action === 'discover'
+      ? { profiles: [{ browser: 'firefox', name: 'fixture' }] }
+      : { cookies: [insecure, { ...cookie, name: 'refused' }, cookie], skipped: 1 },
+  )
+  f.tab.view.webContents.session.cookies.set = async (c) => {
+    if (c.name === 'refused' || (c.sameSite === 'no_restriction' && !c.secure)) throw Error('secret')
+    f.applied.push(c.name)
+  }
+  const scope = await f.importer.begin()
+  const result = await f.importer.apply({ token: scope.token, index: 0, consent: true })
+  assert.deepEqual(result, { count: 2, skipped: 2 })
+  assert.deepEqual(f.applied, ['legacy', 'sid'])
+})

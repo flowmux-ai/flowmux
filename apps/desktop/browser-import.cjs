@@ -66,6 +66,9 @@ function nativeCookie(cookie, host) {
     no_restriction: 'no_restriction',
   }[cookie.same_site]
   if (!sameSite) throw Error('Invalid cookie SameSite policy')
+  // Firefox stores a cookie without a policy as none. Chromium refuses none
+  // unless the cookie is Secure.
+  const unspecified = sameSite === 'no_restriction' && cookie.secure !== true
   const result = {
     url: `${cookie.secure ? 'https' : 'http'}://${domain}${cookie.path}`,
     name: cookie.name,
@@ -73,7 +76,7 @@ function nativeCookie(cookie, host) {
     path: cookie.path,
     secure: cookie.secure === true,
     httpOnly: cookie.http_only === true,
-    sameSite,
+    sameSite: unspecified ? 'unspecified' : sameSite,
   }
   if (cookie.host.startsWith('.')) result.domain = cookie.host
   if (cookie.expires_at != null) {
@@ -126,7 +129,8 @@ module.exports = function cookieImport(tab, request = helper) {
       )
         throw Error('Select a browser profile and explicitly approve this site before importing.')
       context.busy = true
-      let count = 0
+      let count = 0,
+        rejected = 0
       try {
         const imported = await request({
           action: 'read',
@@ -137,16 +141,17 @@ module.exports = function cookieImport(tab, request = helper) {
         const cookies = imported.cookies.map((c) => nativeCookie(c, context.host))
         for (const cookie of cookies) {
           if (!valid()) throw Error('The page changed during import.')
-          // Native error strings can contain values; replace them before reporting.
-          await wc.session.cookies.set(cookie).catch(() => {
-            throw Error('The browser rejected a cookie.')
-          })
-          count++
+          // Native error strings can contain values. Report only how many failed,
+          // and keep going: the session cookie may come after an invalid one.
+          await wc.session.cookies.set(cookie).then(
+            () => count++,
+            () => rejected++,
+          )
         }
         await wc.session.cookies.flushStore().catch(() => {
           throw Error('Could not flush the browser cookie store.')
         })
-        return { count, skipped: imported.skipped }
+        return { count, skipped: imported.skipped + rejected }
       } catch (error) {
         throw Error(
           `${error.message} ${count} cookies were applied. Reopen Import cookies to retry.`,
