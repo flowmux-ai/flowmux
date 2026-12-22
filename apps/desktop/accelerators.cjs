@@ -109,12 +109,24 @@ function composing(event) {
   const key = event.nativeEvent || event
   return key.isComposing || key.keyCode === 229
 }
-function fromEvent(e) {
+// The letter or digit on the key itself. macOS Option composes another character
+// ('¡' for 1, or '[' for 5 on a German layout), and non-Latin layouts have no Latin
+// letters. keyCode follows the active Latin layout; events forwarded from a browser
+// tab only carry the position.
+function baseKey(e, mac) {
+  const known = (e.keyCode >= 48 && e.keyCode <= 57) || (e.keyCode >= 65 && e.keyCode <= 90)
+  const composed = !/^[\x20-\x7e]$/.test(e.key) || (mac && known && e.altKey)
+  if (e.key.length !== 1 || !composed) return
+  return (
+    known ? String.fromCharCode(e.keyCode) : /^(?:Key|Digit)([A-Z0-9])$/.exec(e.code)?.[1]
+  )?.toLowerCase()
+}
+function fromEvent(e, mac = globalThis.flowmux?.platform === 'darwin') {
   if (composing(e) || e.getModifierState?.('AltGraph')) return
   if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return
   // With Num Lock off the keypad sends navigation keys, as GTK's KP_End does.
   const pad = /^Numpad/.test(e.code) && (e.key.length === 1 || e.key === 'Enter')
-  const key = keyValue(pad ? e.code : e.key)
+  const key = keyValue(pad ? e.code : baseKey(e, mac) || e.key)
   if (!key) return
   return { mods: modifiers.filter((m) => e[m.toLowerCase() + 'Key']), key }
 }

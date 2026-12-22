@@ -250,3 +250,20 @@ test('Unplugged and resized displays keep the title bar and controls reachable',
   })
   assert.equal(fitWindow({ ...pos, width: -1 }, [primary]), undefined)
 })
+
+test('macOS Option characters and non-Latin layouts still match shortcuts', () => {
+  for (const [event, name] of [
+    [{ key: '¡', code: 'Digit1', keyCode: 49, altKey: true }, '<Alt>1'],
+    [{ key: '∑', code: 'KeyW', altKey: true }, '<Alt>w'],
+    // A French layout has W on another key.
+    [{ key: '‹', code: 'KeyZ', keyCode: 87, altKey: true }, '<Alt>w'],
+    [{ key: 'Е', code: 'KeyT', keyCode: 84, ctrlKey: true, shiftKey: true }, '<Ctrl><Shift>t'],
+    [{ key: 'ㅅ', code: 'KeyT', keyCode: 84, ctrlKey: true }, '<Ctrl>t'],
+  ])
+    assert.equal(format(fromEvent(event)), name)
+  // Option also composes ASCII. Elsewhere Alt leaves the layout's own symbol alone.
+  const symbol = { key: '[', code: 'Digit5', keyCode: 53, altKey: true }
+  assert.equal(format(fromEvent(symbol, true)), '<Alt>5')
+  assert.equal(format(fromEvent(symbol, false)), format(parse('<Alt>bracketleft')))
+  assert.equal(format(fromEvent({ key: 'z', code: 'KeyY', keyCode: 90, ctrlKey: true })), '<Ctrl>z')
+})
