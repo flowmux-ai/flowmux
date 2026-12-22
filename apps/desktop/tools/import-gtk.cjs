@@ -10,7 +10,7 @@ const { execFileSync } = require('node:child_process')
 const { restore, historyBudget, historyTail } = require('../scrollback.cjs')
 const { save, savedBrowserUrl, sessionKey } = require('../profile.cjs')
 const { importAssets } = require('./import-assets.cjs')
-const { receipt, appendReceipt } = require('../receipts.cjs')
+const { receipt, savedReceipt, appendReceipt } = require('../receipts.cjs')
 const limit = 8 * 1024 * 1024
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const providers = ['codex', 'claude', 'opencode', 'gemini', 'cline', 'antigravity']
@@ -155,7 +155,7 @@ function transcript(db, chat) {
       })
       if (!r.steer) turn = rows.at(-1)
     } else if (r.type === 'prompt' && turn && typeof r.id === 'string') {
-      const card = receipt(r)
+      const card = savedReceipt(receipt(r))
       const owner = rows.at(-1)
       ;(owner.receipts ??= []).push(card)
       pending.set(r.id, { prompt: r, card })
@@ -167,7 +167,7 @@ function transcript(db, chat) {
         Number.isSafeInteger(index) &&
         Array.isArray(prompt.choices) &&
         prompt.choices[index] === r.label
-      Object.assign(card, receipt(prompt, r.label, r.answers, automatic))
+      Object.assign(card, savedReceipt(receipt(prompt, r.label, r.answers, automatic)))
     } else if (turn && r.type === 'work' && typeof r.id === 'string') {
       const work = (turn.work ??= [])
       const index = work.findIndex((w) => w.id === r.id)
