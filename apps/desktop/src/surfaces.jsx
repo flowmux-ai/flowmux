@@ -2033,8 +2033,9 @@ export function Chat({ tab, pane, ui }) {
   }
   async function openProjectFile(path) {
     try {
-      const { file, line } = await service({ op: 'chatFile', id, path })
+      const { file, line, heading } = await service({ op: 'chatFile', id, path })
       if (line > 1) revealLines.set(file, line - 1)
+      if (heading) readerFiles.set(file, heading)
       send({ op: 'surface', pane: pane.id, kind: 'editor', value: file })
     } catch (e) { ui.toast(e.message) }
   }

@@ -41,7 +41,9 @@ function links(main, port, files, fragment) {
       else if (url) window.location.assign(url)
     })
   }
-  if (fragment) jump(fragment)
+  // The frame can load before it has a viewport, and then nothing scrolls.
+  if (fragment && innerHeight) jump(fragment)
+  else if (fragment) addEventListener('resize', () => jump(fragment), { once: true })
 }
 
 function show(event) {

@@ -24,12 +24,12 @@ async function localFile(cwd, name, missing = false) {
 // Agents append #L12 or :12:3 to a file, or a heading to a Markdown file.
 function fileAndLine(name) {
   name = name.replace(/^~(?=[\\/])/, () => os.homedir())
-  const match = /(?:#L(\d+)(?:-?[LC]?\d+)?|:(\d+)(?::\d+)?|(?<=\.(?:md|markdown|mdown))#[^\\/]*)$/i.exec(name)
-  return { file: match ? name.slice(0, match.index) : name, line: Number(match?.[1] || match?.[2]) || 1 }
+  const match = /(?:#L(\d+)(?:-?[LC]?\d+)?|:(\d+)(?::\d+)?|(?<=\.(?:md|markdown|mdown))(#[^\\/]*))$/i.exec(name)
+  return { file: match ? name.slice(0, match.index) : name, line: Number(match?.[1] || match?.[2]) || 1, heading: match?.[3] || '' }
 }
 async function linkedFile(cwd, name) {
-  const { file, line } = fileAndLine(name)
-  return { file: (await localFile(cwd, file)).target, line }
+  const found = fileAndLine(name)
+  return { ...found, file: (await localFile(cwd, found.file)).target }
 }
 // Only for display. Opening a file still checks that it is inside the project.
 async function existingFiles(cwd, names) {
