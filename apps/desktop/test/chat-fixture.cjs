@@ -83,12 +83,14 @@ if (require.main === module) {
         event('turn/completed', { ...info, turn: { id: 'review', status: 'completed' } })
       } else if (
         method === 'thread/goal/set' &&
-        params.objective === '테스트 확인' &&
+        ['테스트 확인', 'Reconnect'].includes(params.objective) &&
         params.origin === 'user'
       ) {
         const goal = { objective: params.objective, status: 'active' }
         send({ id, result: { goal } })
         event('turn/started', { turnId: 'auto', turn: { id: 'auto' } })
+        if (goal.objective === 'Reconnect')
+          return event('item/commandExecution/requestApproval', { turnId: 'auto', command: 'Get-Date' }, 89)
         event('thread/goal/updated', { turnId: 'auto', goal: { ...goal, status: 'complete' } })
         event('item/completed', {
           turnId: 'auto',

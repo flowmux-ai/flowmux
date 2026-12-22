@@ -62,8 +62,15 @@ function serve(file, fixture) {
     send(client, { event })
     if (client && turn?.finished) active.delete(event.chat)
   }
+  // Both requested and automatic turns start here, including while the UI is away.
+  function begin(key, agent, cwd, session, prompt) {
+    const previous = active.get(key)
+    active.set(key, { agent, cwd, session, prompt, started: Date.now(), partial: '', answers: [],
+      pending: [], previous: previous?.finished ? previous : undefined })
+    if (!client) expire()
+  }
   const runtime = require('./chat.cjs').chat(post, fixture ? require('./test/chat-fixture.cjs') : undefined,
-    () => client ? options : {}, path.dirname(file))
+    () => client ? options : {}, path.dirname(file), begin)
   async function dispatch(socket, { method, args, id, preferences }) {
     try {
       if (socket !== client) return
@@ -77,23 +84,23 @@ function serve(file, fixture) {
             active.delete(key)
             continue
           }
-          send(socket, { event: { chat: key, reattached: {
-            prompt: turn.messages[0], answers: turn.answers, started: turn.started,
-            partial: turn.partial, sessionId: turn.session,
-          }, name: turn.agent, status: 'working', approval: turn.approval || null, steerKey: turn.steerKey } })
-          for (const event of turn.pending) send(socket, { event })
+          const turns = []
+          for (let t = turn; t; t = t.previous) turns.push(t)
+          for (const t of turns.reverse()) {
+            send(socket, { event: { chat: key, reattached: {
+              prompt: t.prompt, answers: t.answers, started: t.started,
+              partial: t.partial, sessionId: t.session,
+            }, name: t.agent, status: 'working', approval: t.approval || null, steerKey: t.steerKey } })
+            for (const event of t.pending) send(socket, { event })
+          }
+          delete turn.previous
           if (turn.finished) active.delete(key)
         }
         runtime.prune(active)
       } else {
         if (!['start','stop','answer','stopTask','steer','detach','prune','refreshPermissions','matches'].includes(method))
           throw Error('Unknown chat action')
-        if (method === 'start') {
-          const [key, agent, cwd, prompt, session, settings] = args
-          if (runtime.busy(key)) throw Error('Already working')
-          if (!settings.connectOnly) active.set(key, { agent, cwd, session, started: Date.now(), partial: '', answers: [], pending: [],
-            messages: [{ body: prompt, own: true, files: settings.imageIds }] })
-        }
+        if (method === 'start' && runtime.busy(args[0])) throw Error('Already working')
         if (method === 'prune') {
           args = [new Set(args)]
           for (const key of active.keys()) if (!args[0].has(key)) active.delete(key)

@@ -205,7 +205,7 @@ function killChild(child, shell) {
   if (!shell) return child.kill()
   execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
 }
-function chat(post, spawnChild = spawn, readOptions = () => ({}), profile) {
+function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBegin) {
   const sessions = new Map()
   const shims = new WeakSet()
   const groups = new WeakSet()
@@ -566,7 +566,10 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile) {
         shutdown(session.child)
       } else complete(session, reason)
     }
-    if (!settings.connectOnly) emit({ status: 'working', name: provider, ...(automatic ? { automatic: prompt } : {}) })
+    if (!settings.connectOnly) {
+      onBegin?.(id, provider, cwd, resume, { body: prompt, own: true, files: settings.imageIds, ...(automatic && { automatic }) })
+      emit({ status: 'working', name: provider, ...(automatic ? { automatic: prompt } : {}) })
+    }
     return { context, emit, finish }
   }
   return {
