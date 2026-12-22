@@ -129,16 +129,11 @@ pub fn home(agent: SessionAgent, isolated: Option<&std::path::Path>) -> Result<P
 }
 
 pub fn run(lineage: bool) -> Result<()> {
-    let isolated = std::env::args_os().nth(3).map(PathBuf::from);
     if lineage {
-        let cwd = std::env::args_os()
-            .nth(2)
-            .ok_or_else(|| anyhow!("Missing project"))?;
-        return reply(lineage::collect(
-            std::path::Path::new(&cwd),
-            isolated.as_deref(),
-        )?);
+        let isolated = std::env::args_os().nth(2).map(PathBuf::from);
+        return reply(lineage::collect(isolated.as_deref())?);
     }
+    let isolated = std::env::args_os().nth(3).map(PathBuf::from);
     let agent = std::env::args()
         .nth(2)
         .and_then(|s| SessionAgent::from_name(&s))

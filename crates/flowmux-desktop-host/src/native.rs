@@ -398,6 +398,14 @@ fn fork_args(name: &str, key: &str) -> Result<Vec<String>> {
     Ok(args)
 }
 
+pub(super) fn restore_fork(name: &str, parent: &str, child: &str) -> Result<(String, Vec<String>)> {
+    ensure!(name == "claude", "Session history is unavailable");
+    resume_args(name, child)?;
+    let mut args = fork_args(name, parent)?;
+    args.extend(["--session-id".into(), child.into()]);
+    Ok((name.into(), args))
+}
+
 fn resume_args(name: &str, key: &str) -> Result<Vec<String>> {
     let agent = flowmux_session_history::SessionAgent::from_name(name)
         .ok_or_else(|| anyhow!("Unsupported provider"))?;

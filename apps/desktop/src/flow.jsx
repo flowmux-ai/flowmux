@@ -1,65 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import React, { useState, useRef, useLayoutEffect, useEffect } from 'react'
-import { thread } from './surfaces'
+import React, { useState, useRef, useLayoutEffect, useEffect, useMemo } from 'react'
+import { flowGraph, Layout } from './flow-scene'
+import { mountScene } from './flow-canvas'
 import './flow.css'
 
-// Limit the scene to known relationships. A layout UUID is never a provider ID.
-function sessionKey(s, id = s.sessionId) {
-  return [s.terminalSurface || s.native ? 'terminal' : 'chat', s.provider, id].join(':')
-}
-
-function arrange(rows) {
-  const byId = new Map()
-  for (const s of rows) {
-    const key = sessionKey(s)
-    const parentKey = s.parentId ? sessionKey(s, s.parentId) : byId.get(key)?.parentKey
-    byId.set(key, { ...s, title: s.title || byId.get(key)?.title, key, parentKey, children: [] })
-  }
-  const roots = []
-  for (const node of byId.values()) {
-    const parent = byId.get(node.parentKey)
-    if (parent) parent.children.push(node)
-    else roots.push(node)
-  }
-  let y = 0
-  const nodes = []
-  function visit(node, x) {
-    node.x = x
-    nodes.push(node)
-    if (!node.children.length) node.y = y++ * 68
-    else {
-      for (const child of node.children) visit(child, x + 176)
-      node.y = (node.children[0].y + node.children.at(-1).y) / 2
-    }
-  }
-  for (const root of roots) if (root.children.length) visit(root, 0)
-  return nodes
-}
-
-const initialView = { open: false, scale: 1, x: 0, y: 0, height: 0, offsets: {} }
+const initialView = { open: false, height: 0, x: 0, y: 0, zoom: 1, initialized: false, selected: null }
 // Only the small view record is read on workspace activation. The history
 // reader and graph live for exactly as long as the panel is open.
 export const SessionFlow = React.forwardRef(function SessionFlow({ ui, tab }, ref) {
   const workspace = ui.w.id
   const [view, setView] = useState(null)
   const latest = useRef(null)
+  const layout = useRef(null)
   const pending = useRef(null)
   const timer = useRef(null)
   const flush = React.useCallback(() => {
     clearTimeout(timer.current)
     if (!pending.current) return
-    const view = pending.current
+    const { view, positions } = pending.current
     pending.current = null
     window.flowmux
-      .service({ op: 'sessionView', workspace, view })
+      .service({ op: 'sessionView', workspace, view, positions })
       .catch((e) => console.warn(e.message))
   }, [workspace])
+  // The scene moves its own nodes. Only the panel's state and height render.
   const change = React.useCallback(
-    (next) => {
-      const value = typeof next === 'function' ? next(latest.current || initialView) : next
+    (patch, positions = pending.current?.positions) => {
+      const value = { ...(latest.current || initialView), ...patch }
       latest.current = value
-      pending.current = value
-      setView(value)
+      pending.current = { view: value, positions }
+      if ('open' in patch || 'height' in patch) setView(value)
       clearTimeout(timer.current)
       if (value.open) timer.current = setTimeout(flush, 250)
       else flush()
@@ -70,8 +40,8 @@ export const SessionFlow = React.forwardRef(function SessionFlow({ ui, tab }, re
     ref,
     () => ({
       toggle(open) {
-        const active = latest.current || initialView
-        change({ ...active, open: open ?? !active.open })
+        layout.current ??= new Layout()
+        change({ open: open ?? !latest.current?.open })
       },
     }),
     [change],
@@ -81,10 +51,11 @@ export const SessionFlow = React.forwardRef(function SessionFlow({ ui, tab }, re
     window.flowmux
       .service({ op: 'sessionView', workspace })
       .then((saved) => {
-        if (live && !latest.current) {
-          latest.current = saved || initialView
-          setView(latest.current)
-        }
+        if (!live || latest.current) return
+        layout.current = new Layout()
+        layout.current.positions = new Map(Object.entries(saved.positions))
+        latest.current = saved.view || initialView
+        setView(latest.current)
       })
       .catch((e) => console.warn(e.message))
     return () => {
@@ -92,153 +63,118 @@ export const SessionFlow = React.forwardRef(function SessionFlow({ ui, tab }, re
       flush()
     }
   }, [workspace, flush])
-  return view?.open ? <Graph ui={ui} tab={tab} view={view} change={change} /> : null
+  return view?.open ? <Graph ui={ui} tab={tab} view={view} change={change} layout={layout.current} /> : null
 })
 
-function Graph({ ui, tab, view, change }) {
-  const [nodes, setNodes] = useState([]),
-    [revision, bump] = useState(0),
-    [error, fail] = useState('')
-  const current = ui.terminals.find((s) => s.terminalSurface === tab?.id)
-  const active = current
-    ? sessionKey(current)
-    : sessionKey({ provider: tab?.kind.agent, sessionId: thread(tab?.id)?.sessionId })
-  const live = JSON.stringify(ui.terminals)
-  const [native, setNative] = useState([])
-  const [historyError, setHistoryError] = useState('')
-  // Rows arrive in two steps. Announce busy until both have been arranged.
-  const [nativeBusy, setNativeBusy] = useState(true)
-  const [nodesBusy, setNodesBusy] = useState(true)
-  const folder = tab?.kind.cwd || ui.w?.cwd
-  const remote = !!ui.w?.ssh
+function Graph({ ui, tab, view, change, layout }) {
+  const [data, setData] = useState(null)
+  const [busy, setBusy] = useState(true)
+  const [revision, refresh] = useState(0)
+  const [note, setNote] = useState('')
+  const remote = !!ui.w.ssh
+  const open = JSON.stringify(ui.sessions)
   useEffect(() => {
-    setNative([])
-    setHistoryError('')
-    setNativeBusy(!!tab && !remote)
-    if (!tab || remote) return
     let alive = true
-    window.flowmux
-      .service({ op: 'sessionFlow', id: tab.id, action: 'list' })
-      .then(({ rows, warning }) => {
-        if (alive) {
-          setNative(rows)
-          setNodesBusy(true)
-          setNativeBusy(false)
-          setHistoryError(warning || '')
-        }
+    setBusy(true)
+    const { service } = window.flowmux
+    Promise.all([
+      remote
+        ? { rows: [], warnings: [] }
+        : service({ op: 'sessionFlow', action: 'list' }).catch((e) => ({ rows: [], warnings: [e.message] })),
+      service({ op: 'sessions' }),
+    ])
+      .then(([{ rows, warnings }, saved]) => {
+        if (!alive) return
+        setData({ native: rows, warnings, saved })
+        setNote('')
       })
-      .catch((e) => {
-        if (alive) {
-          setNativeBusy(false)
-          setHistoryError(e.message)
-        }
-      })
+      .catch((e) => alive && setNote('Session Flow unavailable: ' + e.message))
+      .finally(() => alive && setBusy(false))
     return () => {
       alive = false
-      window.flowmux.service({ op: 'sessionFlow', action: 'close' }).catch(() => {})
+      service({ op: 'sessionFlow', action: 'close' }).catch(() => {})
     }
-  }, [folder, remote, revision, live, tab?.id])
+  }, [open, remote, revision])
+  const hosted = JSON.stringify(ui.managed.map(({ instance, provider, sessionId, local, ready }) => ({ instance, provider, sessionId, local, ready })))
+  const graph = useMemo(
+    () =>
+      flowGraph({
+        native: data?.native || [],
+        saved: data?.saved || [],
+        open: JSON.parse(open),
+        hosted: remote ? [] : JSON.parse(hosted),
+        workspace: ui.w.id,
+      }),
+    [data, open, hosted, remote, ui.w.id],
+  )
+  const chat = (node) => tab?.kind.type === 'chat' && ['codex', 'claude'].includes(node.provider)
+  const describe = (node) =>
+    [
+      node.provider,
+      node.title || node.sessionId,
+      node.running
+        ? 'Open session · select to focus'
+        : node.detached
+          ? 'Background session · select to reconnect'
+          : !node.available
+            ? 'Cannot resume: native history or project directory is unavailable'
+            : (chat(node) && (node.saved || node.native)) || !(node.native || node.restore)
+              ? 'Select to resume chat'
+              : node.native
+                ? 'Select to resume in a right split'
+                : 'Select to resume from parent history',
+    ].join(' · ')
+  const launch = async (node) => {
+    if (node.running) return ui.focusAgent(node.running)
+    if (node.detached) return ui.openHosted(ui.managed.find((row) => row.instance === node.detached.instance), ui.p.id)
+    if (node.saved && (chat(node) || !(node.native || node.restore))) return ui.resume(node.saved)
+    const action = chat(node) && node.native ? 'chat' : 'resume'
+    const pane = surface.current.ownerDocument.querySelector('[data-pane="' + ui.p.id + '"]')
+    if (action === 'resume' && (pane?.clientWidth || 0) < 480)
+      throw Error('Not enough space for a right split. Enlarge this pane before opening the session.')
+    const saved = await window.flowmux.service({
+      op: 'sessionFlow',
+      action,
+      pane: ui.p.id,
+      provider: node.provider,
+      sessionId: node.sessionId,
+    })
+    if (saved) ui.resume(saved)
+  }
+  const activate = (key) => {
+    const node = graph.nodes.find((n) => n.key === key)
+    if (!node) return
+    setNote(describe(node))
+    if (!node.available) return
+    scene.current.choose(key)
+    launch(node).catch((e) => {
+      setNote(e.message)
+      ui.toast(e.message)
+    })
+  }
   const surface = useRef(),
-    drag = useRef(),
-    space = useRef(false)
-  const [size, setSize] = useState({ w: 0, h: 0 })
-  const fit = () => change({ ...view, scale: 1, x: 0, y: 0, offsets: {} })
+    scene = useRef(),
+    handlers = useRef()
+  handlers.current = {
+    activate,
+    select: (key) => setNote(describe(graph.nodes.find((n) => n.key === key))),
+    save: change,
+  }
+  useLayoutEffect(() => {
+    const on = Object.fromEntries(
+      ['activate', 'select', 'save'].map((name) => [name, (...args) => handlers.current[name](...args)]),
+    )
+    scene.current = mountScene(surface.current, { layout, view, on })
+    return () => scene.current.dispose()
+  }, [])
+  useLayoutEffect(() => {
+    if (data) scene.current.show(graph)
+  }, [graph])
   const resize = (el, height) =>
     change({
-      ...view,
       height: Math.max(180, Math.min(height, el.parentElement.parentElement.clientHeight - 120)),
     })
-  useEffect(() => {
-    let alive = true
-    fail('')
-    setNodesBusy(!!tab)
-    if (!tab) {
-      setNodes([])
-      return
-    }
-    window.flowmux
-      .service({ op: 'sessions', id: tab.id })
-      .then((rows) => {
-        if (alive) {
-          setNodes(arrange([...rows, ...native, ...JSON.parse(live)]))
-          setNodesBusy(false)
-        }
-      })
-      .catch((e) => {
-        if (alive) {
-          fail(e.message)
-          setNodesBusy(false)
-        }
-      })
-    return () => {
-      alive = false
-    }
-  }, [tab?.id, tab?.kind.cwd, active, live, native, revision, ui.chats.length, ui.agents.length])
-  useLayoutEffect(() => {
-    const el = surface.current
-    // A fast history response can finish before the first resize notification.
-    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight })
-    measure()
-    const observer = new el.ownerDocument.defaultView.ResizeObserver(measure)
-    observer.observe(el)
-    const wheel = (e) => {
-      e.preventDefault()
-      const r = el.getBoundingClientRect()
-      change((v) => {
-        const scale = Math.max(0.25, Math.min(5, v.scale * Math.exp(-0.001 * e.deltaY)))
-        const delta = 1 - scale / v.scale
-        return {
-          ...v,
-          scale,
-          x: v.x + (e.clientX - r.x - r.width / 2 - v.x) * delta,
-          y: v.y + (e.clientY - r.y - r.height / 2 - v.y) * delta,
-        }
-      })
-    }
-    el.addEventListener('wheel', wheel, { passive: false })
-    return () => {
-      observer.disconnect()
-      el.removeEventListener('wheel', wheel)
-    }
-  }, [])
-  const w = Math.max(0, ...nodes.map((n) => n.x)),
-    h = Math.max(0, ...nodes.map((n) => n.y))
-  const scale =
-    Math.max(0.05, Math.min(1, (size.w - 24) / (w + 142), (size.h - 10) / (h + 58))) * view.scale
-  const points = new Map(
-    nodes.map((n) => [
-      n.key,
-      {
-        x: (n.x - w / 2 + (view.offsets[n.key]?.x || 0)) * scale + size.w / 2 + view.x,
-        y: (n.y - h / 2 + (view.offsets[n.key]?.y || 0)) * scale + size.h / 2 + view.y - 8,
-      },
-    ]),
-  )
-  const open = (node) => {
-    if (!node.native) return ui.resume(node)
-    const chat = tab.kind.type === 'chat' && ['codex', 'claude'].includes(node.provider)
-    if (
-      !chat &&
-      (surface.current.ownerDocument.querySelector('[data-pane="' + ui.p.id + '"]')?.clientWidth ||
-        0) < 480
-    )
-      return ui.toast(
-        'Not enough space for a right split. Enlarge this pane before opening the session.',
-      )
-    return window.flowmux
-      .service({
-        op: 'sessionFlow',
-        action: chat ? 'chat' : 'resume',
-        id: tab.id,
-        pane: ui.p.id,
-        provider: node.provider,
-        sessionId: node.sessionId,
-      })
-      .then((saved) => {
-        if (saved) ui.resume(saved)
-      })
-      .catch((e) => ui.toast(e.message))
-  }
+  const missing = data?.warnings.length
   return (
     <section
       className="flow-strip"
@@ -252,15 +188,20 @@ function Graph({ ui, tab, view, change }) {
       }}
     >
       <div className="flow-heading">
-        <small title={historyError}>
-          {nodes.length} sessions{historyError ? ' · Could not load some history' : ''}
+        <small title={missing ? data.warnings.slice(0, 8).join('\n') : ''} aria-live="polite">
+          {note ||
+            (data
+              ? graph.nodes.length +
+                ' sessions' +
+                (missing ? ' · Incomplete history: ' + missing + ' relationships unavailable' : '')
+              : 'Reading session relationships…')}
         </small>
         <strong>Session Flow</strong>
         <div>
-          <button title="Fit all families" onClick={fit}>
+          <button title="Fit all families" onClick={() => scene.current.fit()}>
             Fit
           </button>
-          <button title="Refresh native session history" onClick={() => bump((x) => x + 1)}>
+          <button title="Refresh native session history" onClick={() => refresh((x) => x + 1)}>
             ↻
           </button>
           <button title="Close Session Flow" onClick={() => ui.toggle('Session Flow')}>
@@ -272,115 +213,49 @@ function Graph({ ui, tab, view, change }) {
         ref={surface}
         className="flow-canvas"
         role="group"
-        aria-busy={nativeBusy || nodesBusy || !size.w || !size.h}
+        aria-busy={busy}
         tabIndex={0}
         aria-label="Session Flow graph"
         title="Scroll to zoom · drag a node to move it · drag space to pan · Space or middle-drag to pan over nodes · arrows to select · Enter to open"
-        onKeyDown={(e) => {
-          if (e.key === ' ') {
-            e.preventDefault()
-            space.current = true
-          }
-          if (!e.key.startsWith('Arrow') || !nodes.length) return
-          e.preventDefault()
-          const targets = Array.from(surface.current.querySelectorAll('button'))
-          const index = targets.indexOf(e.target)
-          const reverse = ['ArrowLeft', 'ArrowUp'].includes(e.key)
-          targets[
-            index < 0
-              ? reverse
-                ? targets.length - 1
-                : 0
-              : (index + (reverse ? -1 : 1) + targets.length) % targets.length
-          ].focus()
-        }}
-        onKeyUp={(e) => {
-          if (e.key === ' ') space.current = false
-        }}
-        onBlur={() => (space.current = false)}
-        onPointerDown={(e) => {
-          if (e.button > 1) return
-          const target = e.target.closest('button')
-          const id = e.button === 0 && !space.current && target?.dataset.key
-          drag.current = { id, view, x: e.clientX, y: e.clientY, moved: !id }
-          ;(target || surface.current).setPointerCapture(e.pointerId)
-        }}
-        onPointerMove={(e) => {
-          const d = drag.current
-          if (!d) return
-          const x = e.clientX - d.x,
-            y = e.clientY - d.y
-          if (!d.moved && Math.hypot(x, y) < 4) return
-          d.moved = true
-          if (d.id) {
-            const old = d.view.offsets[d.id] || { x: 0, y: 0 }
-            change({
-              ...d.view,
-              offsets: {
-                ...d.view.offsets,
-                [d.id]: { x: old.x + x / scale, y: old.y + y / scale },
-              },
-            })
-          } else change({ ...d.view, x: d.view.x + x, y: d.view.y + y })
-        }}
-        onPointerCancel={() => (drag.current = null)}
-        onPointerUp={(e) => {
-          if (drag.current?.moved) e.currentTarget.dataset.drag = 'yes'
-          else delete e.currentTarget.dataset.drag
-          drag.current = null
-        }}
       >
-        {error ||
-          (!nodes.length && (
-            <div>
-              <strong>No session relationships yet</strong>
-              <br />
-              Fork a supported session or resume one with recorded relationships
-            </div>
-          ))}
+        <canvas aria-hidden="true" />
+        {data && !graph.nodes.length && (
+          <div>
+            <strong>No session relationships yet</strong>
+            <br />
+            Fork a supported session or resume one with recorded relationships
+          </div>
+        )}
         <svg aria-hidden="true">
-          {nodes.map((n) => {
-            const from = points.get(n.parentKey),
-              to = points.get(n.key)
-            return from && <line key={n.key} x1={from.x} y1={from.y} x2={to.x} y2={to.y} />
-          })}
+          {[...graph.lineage.parents].map(([child, parent]) => (
+            <g key={child} data-parent={parent} data-child={child}>
+              <line />
+              <path d="M0 0L-6.3 -3.05V3.05Z" />
+            </g>
+          ))}
         </svg>
-        {nodes.map((n) => {
-          const { x, y } = points.get(n.key)
-          const alive = n.terminalSurface
-            ? ui.terminals.some(
-                (s) => s.terminalSurface === n.terminalSurface && sessionKey(s) === n.key,
-              )
-            : !n.native &&
-              ui.chats.some(
-                (c) => c.t.kind.agent === n.provider && thread(c.t.id)?.sessionId === n.sessionId,
-              )
-          const label = n.title || n.sessionId
-          const detail = alive
-            ? 'Open session · select to focus'
-            : !n.native || (tab?.kind.type === 'chat' && ['codex', 'claude'].includes(n.provider))
-              ? 'Select to resume chat'
-              : 'Select to resume in a right split'
-          return (
-            <button
-              key={n.key}
-              data-id={n.sessionId}
-              data-key={n.key}
-              data-live={alive}
-              aria-current={n.key === active}
-              title={[n.provider, label, detail].join(' · ')}
-              style={{ left: x, top: y }}
-              onClick={(e) => {
-                if (!e.detail || !surface.current.dataset.drag) open(n)
-              }}
-            >
-              <span>
-                {label}
-                {alive ? ' · open' : ''}
-              </span>
-            </button>
-          )
-        })}
+        {graph.nodes.map((n) => (
+          <button
+            key={n.key}
+            data-id={n.sessionId}
+            data-key={n.key}
+            data-live={!!n.running}
+            data-star={!n.available ? 'missing' : graph.anchors.has(n.key) ? 'open' : 'saved'}
+            aria-current={!!n.running && n.running === tab?.id}
+            aria-disabled={!n.available}
+            aria-label={describe(n)}
+            title={describe(n)}
+            onClick={(e) => {
+              // The scene handles pointers. This is the keyboard and accessibility path.
+              if (!e.detail) activate(n.key)
+            }}
+          >
+            <span>
+              {n.title || n.sessionId}
+              {n.running ? ' · open' : n.available ? '' : ' · unavailable'}
+            </span>
+          </button>
+        ))}
       </div>
       <div
         className="flow-resize"

@@ -8,6 +8,7 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
   const dir = path.join(root, '.codex', 'sessions', '2026', '12', '13')
   fs.mkdirSync(dir, { recursive: true })
   const id = '84f9d26c-2b0b-43c6-a90c-78481026c555'
+  const send = (m) => js('window.flowmux.send(' + JSON.stringify(m) + ')')
   const project = path.join(root, '디자인 review')
   for (const [session, cwd, title, answer] of [
     [id, project, '세션을 복원해 주세요', '기존 대화를 복원했습니다.'],
@@ -173,11 +174,14 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
   branch({ forked_from_id: id })
   await click('Session Flow')
   await count('.flow-canvas line', 1)
-  await count('.flow-canvas [data-live=false]', 2)
-  await count('.flow-canvas [data-live=true]', 0)
+  // The open chat and its native history are one session.
+  await count('.flow-canvas [data-key]', 2)
+  await count('.flow-canvas [data-live=false]', 1)
+  await count('.flow-canvas [data-live=true]', 1)
   const graph = "document.querySelector('.flow-canvas')"
   const position = graph + ".querySelector('[data-live]').style.left"
-  const settled = graph + ".getAttribute('aria-busy')==='false'"
+  const settled = graph + ".getAttribute('aria-busy')==='false' && 'settled' in " + graph + '.dataset'
+  const near = (value) => 'Math.abs(parseFloat(' + position + ')-' + parseFloat(value) + ')<2'
   await wait(settled)
   const original = await js(position)
   assert.ok(parseFloat(original) > 0, 'Ready graph should be laid out inside the canvas')
@@ -195,9 +199,37 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
   await click('Session Flow')
   await count('.flow-canvas line', 1)
   await wait(settled)
-  await wait(position + '===' + JSON.stringify(zoomed))
+  await wait(near(zoomed))
   await js('document.querySelector(\'[title="Fit all families"]\').click()')
-  await wait(position + '===' + JSON.stringify(original))
+  await wait(near(original))
+  // Real pointer input: a drag moves the node and pulls its family; it opens nothing.
+  const centre = (session) =>
+    js(`(()=>{const r=document.querySelector('.flow-canvas [data-id="${session}"]').getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`)
+  const mouse = (type, { x, y }) => wc.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 })
+  const from = await centre(child),
+    peer = await centre(id)
+  const to = { x: from.x + 160, y: from.y + 6 }
+  mouse('mouseMove', from)
+  mouse('mouseDown', from)
+  for (let i = 1; i <= 8; i++) mouse('mouseMove', { x: from.x + 20 * i, y: to.y })
+  await wait(`Math.abs(document.querySelector('.flow-canvas [data-id="${child}"]').getBoundingClientRect().x+21-${to.x})<3`)
+  await wait(graph + "!==null && !('settled' in " + graph + '.dataset)')
+  await wait(`Math.hypot(document.querySelector('.flow-canvas [data-id="${id}"]').getBoundingClientRect().x+21-${peer.x},document.querySelector('.flow-canvas [data-id="${id}"]').getBoundingClientRect().y+21-${peer.y})>8`)
+  mouse('mouseUp', to)
+  await wait(settled)
+  assert.deepEqual(
+    await js(`(()=>{const b=document.querySelector('.flow-canvas [data-id="${child}"]');return[b.matches(':hover'),getComputedStyle(b).backgroundColor,getComputedStyle(b,'::before').backgroundImage.startsWith('url("data:')]})()`),
+    [true, 'rgba(0, 0, 0, 0)', true],
+  )
+  await count('.tab', 2)
+  assert.ok(Object.keys(stored('session-positions')).includes('codex:' + child))
+  // Stars twinkle only while the window is in use, and stop with it.
+  const frames = `(async()=>{const c=document.querySelector('.flow-canvas canvas');const a=c.toDataURL();await new Promise(r=>setTimeout(r,400));return a!==c.toDataURL()})()`
+  await js("document.hasFocus=()=>true;window.dispatchEvent(new Event('focus'))")
+  assert.equal(await js(frames), true)
+  await js("delete document.hasFocus;window.dispatchEvent(new Event('blur'))")
+  if (!(await js('document.hasFocus()'))) assert.equal(await js(frames), false)
+  await js('document.querySelector(\'[title="Fit all families"]\').click()')
   await capture('sessions-lineage')
   const receipt = path.join(project, 'resume-args.txt')
   async function resumed(session) {
@@ -205,8 +237,20 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     assert.equal(fs.readFileSync(receipt, 'utf8').trim(), 'resume ' + session)
   }
-  await js(`document.querySelector('.flow-canvas [data-id="${child}"]').click()`)
+  const target = await centre(child)
+  mouse('mouseMove', target)
+  mouse('mouseDown', target)
+  mouse('mouseUp', target)
   await count('.tab', 3)
+  // Both sides are open now. Selecting the parent goes to its existing tab.
+  await count('.flow-canvas [data-live=true]', 2)
+  const opened = await js("document.querySelector('.tab.is-active').dataset.surface")
+  const origin = await centre(id)
+  mouse('mouseDown', origin)
+  mouse('mouseUp', origin)
+  await wait("document.querySelector('.tab.is-active').dataset.surface!==" + JSON.stringify(opened))
+  await count('.tab', 3)
+  await send({ op: 'activate', id: opened })
   await wait("document.querySelector('.tab.is-active').innerText.includes('Chat')")
   assert.equal(stored('sessions')[child].cwd, project)
   assert.equal(stored('chat-history')[child][0].body, 'Follow-up')
@@ -236,6 +280,17 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
   await click('Session Flow')
   await count('.flow-canvas line', 1)
   fs.unlinkSync(receipt)
+  // A session that is already open is focused, never started again.
+  const tabs = await js("document.querySelectorAll('.tab').length")
+  await js(`document.querySelector('.flow-canvas [data-id="${child}"]').click()`)
+  await wait("document.querySelector('.tab.is-active').innerText.includes('Chat')")
+  await count('.tab', tabs)
+  assert.ok(!fs.existsSync(receipt))
+  await send({ op: 'close', id: await js("document.querySelector('.tab.is-active').dataset.surface") })
+  await count('.tab', tabs - 1)
+  await js("document.querySelector('[role=tab]').click()")
+  await wait("!document.querySelector('.tab.is-active').innerText.includes('Chat')")
+  await wait(`document.querySelector('.flow-canvas [data-id="${child}"]')?.dataset.live==='false'`)
   await js(`document.querySelector('.flow-canvas [data-id="${child}"]').click()`)
   await resumed(child)
   await count('.pane', 2)

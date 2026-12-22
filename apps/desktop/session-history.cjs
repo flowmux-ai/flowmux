@@ -7,26 +7,24 @@ const run = require('node:util').promisify(require('node:child_process').execFil
 // A graph refresh is independent of the panel's current provider and selection.
 exports.sessionFlow = function (settings, agentFile, isolated) {
   const active = new WeakMap()
-  return async function (sender, q, cwd, host) {
+  return async function (sender, q, host) {
     const previous = active.get(sender)
     if (q.action === 'close') {
       previous?.controller.abort()
       active.delete(sender)
       return
     }
-    if (!cwd) throw Error('Missing project')
     if (q.action === 'resume' || q.action === 'chat') {
-      if (!host || previous?.cwd !== cwd || !previous.sessions.has(q.provider + ':' + q.sessionId))
-        throw Error('Refresh session history')
+      const node = previous?.sessions.get(q.provider + ':' + q.sessionId)
+      if (!host || !(node?.available || node?.restore)) throw Error('Refresh session history')
       if (q.action === 'chat') {
         if (!['codex', 'claude'].includes(q.provider)) throw Error('Unsupported chat provider')
         const source = reader(q.provider, isolated)
         try {
           const { rows } = await source.read()
-          const row = rows.find((s) => s.sessionId === q.sessionId && s.cwd === cwd)
+          const row = rows.find((s) => s.sessionId === q.sessionId)
           if (!row) throw Error('Refresh session history')
           const result = await source.read({ index: row.index, action: 'chat' })
-          if (active.get(sender) !== previous) throw Error('Session list changed')
           return importChat(settings, { ...row, provider: q.provider }, result.messages)
         } finally {
           source.stop()
@@ -37,32 +35,33 @@ exports.sessionFlow = function (settings, agentFile, isolated) {
         pane: q.pane,
         provider: q.provider,
         session: q.sessionId,
-        cwd,
+        cwd: node.cwd,
         yolo: false,
         split: true,
+        ...(!node.available && { fork_of: node.restore }),
       })
       return
     }
     previous?.controller.abort()
-    const graph = { cwd, controller: new AbortController(), sessions: new Set() }
+    const graph = { controller: new AbortController(), sessions: new Map() }
     active.set(sender, graph)
     try {
       const { stdout } = await run(
         binary(),
-        ['--session-lineage', cwd, ...(isolated ? [isolated] : [])],
+        ['--session-lineage', ...(isolated ? [isolated] : [])],
         {
           windowsHide: true,
           env: { ...process.env, FLOWMUX_DESKTOP_AGENT_FILE: agentFile },
           signal: graph.controller.signal,
           timeout: 30000,
-          maxBuffer: 4 * 1024 * 1024,
+          maxBuffer: 16 * 1024 * 1024,
         },
       )
       const result = JSON.parse(stdout)
-      for (const row of result.rows) graph.sessions.add(row.provider + ':' + row.sessionId)
+      for (const row of result.rows) graph.sessions.set(row.provider + ':' + row.sessionId, row)
       return result
     } catch (error) {
-      if (graph.controller.signal.aborted) return { rows: [] }
+      if (graph.controller.signal.aborted) return { rows: [], warnings: [] }
       throw error
     }
   }

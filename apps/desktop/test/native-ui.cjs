@@ -105,13 +105,13 @@ module.exports = async ({ state: layout, post, js, wait, count, context, capture
           JSON.stringify(fs.readFileSync(file('flow-height'), 'utf8')) +
           ')',
       )
-      await count('.flow-strip line', 1)
-      await count('.flow-strip [data-live=false]', 2)
-      const node = `document.querySelector('.flow-strip [data-id="${child}"]')`
-      await wait(`${node}?.dataset.key==='terminal:${provider}:${child}'`)
+      // Only open sessions bring their family in; closed ones in the folder do not.
+      await wait("document.querySelector('.flow-canvas').ariaBusy==='false'")
+      await count('.flow-strip [data-key]', 0)
       await capture('native-' + provider + '-closed')
       assert.ok(!fs.existsSync(file('resumed')))
-      await js(node + '.click()')
+      const pane = await js("document.querySelector('.pane.focused').dataset.pane")
+      await js(`window.flowmux.service({op:'sessionFlow',action:'resume',pane:${JSON.stringify(pane)},provider:'${provider}',sessionId:'${child}'})`)
       await ready('resumed')
       const [surface, flag, session] = fs.readFileSync(file('resumed'), 'utf8').split(' ')
       assert.notEqual(surface, id)
@@ -120,6 +120,7 @@ module.exports = async ({ state: layout, post, js, wait, count, context, capture
       await count('.pane', 3)
       await count('.flow-strip [data-live=true]', 1)
       await count('.flow-strip line', 1)
+      await wait(`document.querySelector('.flow-strip [data-id="${child}"]')?.dataset.key==='${provider}:${child}'`)
       signal('finish-resume')
       await ready('resume-finished')
       console.log(
@@ -329,7 +330,9 @@ module.exports = async ({ state: layout, post, js, wait, count, context, capture
   await wait(menu + '?.disabled===false')
   signal('end-parent')
   await ready('ended')
-  await count('.flow-strip line', 0)
+  // As in GTK, an ended parent without a saved history stays as a placeholder.
+  await count(`.flow-strip [data-id="${parent}"][data-star=missing]`, 1)
+  await count('.flow-strip line', 1)
   await js(menu + '.click()')
   await delay(550)
   await count('.tab', 2)

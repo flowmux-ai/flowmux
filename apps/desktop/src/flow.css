@@ -41,60 +41,87 @@
   overflow: hidden;
   touch-action: none;
   cursor: grab;
-  background-color: #0d1020;
-  background-image:
-    radial-gradient(circle at 25px 34px, #a1b9ff63 0.6px, transparent 1px),
-    radial-gradient(circle at 58px 22px, #c1cfff85 0.6px, transparent 1px),
-    radial-gradient(ellipse at center, #27365880, transparent);
-  background-size:
-    76px 53px,
-    145px 87px,
-    100% 100%;
+  background: #060914;
   text-align: center;
+  font-size: 12px;
   color: #b5bdd5;
+}
+.flow-canvas > div {
+  position: relative;
+  pointer-events: none;
 }
 .flow-canvas strong {
   color: #e1e6ff;
 }
-.flow-canvas svg {
+.flow-canvas > :is(canvas, svg) {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
-  stroke: #8db3ed;
-  stroke-width: 1.5;
 }
-.flow-canvas button[data-id] {
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #b9d0ff, #5866a0);
-  box-shadow: 0 0 16px #a899f9a6;
+.flow-canvas line {
+  stroke: #6382c78c;
+  stroke-width: 1.2;
+}
+.flow-canvas path {
+  fill: #6382c78c;
+  stroke: none;
+}
+.flow-canvas button[data-key] {
   position: absolute;
-  transform: translate(-50%, -50%);
-  color: #d4dbee;
+  width: 42px;
+  height: 42px;
+  margin: -21px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  outline: none;
+  background: none !important; /* The shared hover fill would cover the star. */
+  color: #d4dbf0;
   cursor: pointer;
 }
-.flow-canvas button[data-live='true'] {
-  background: radial-gradient(circle at 35% 35%, #defffc, #46ccbf);
-  box-shadow: 0 0 17px #78fffa85;
+.flow-canvas button[data-key]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--star-saved) center / 32px no-repeat;
 }
-.flow-canvas button:is([aria-current='true'], :hover, :focus-visible) {
-  outline: 1px solid #c5e8ff;
-  outline-offset: 5px;
-  z-index: 1;
+.flow-canvas button[data-star='open']::before {
+  background-image: var(--star-open);
+  background-size: 42px;
+}
+.flow-canvas button[data-star='missing'] {
+  color: #8c91a3;
+  cursor: grab;
+}
+.flow-canvas button[data-star='missing']::before {
+  background-image: var(--star-missing);
+}
+.flow-canvas button[data-selected]::after {
+  content: '';
+  position: absolute;
+  inset: 6.25px;
+  border: 1.5px solid #a691f2;
+  border-radius: 50%;
+}
+.flow-canvas button[data-selected][data-star='open']::after {
+  border-color: #6edbf0;
+}
+.flow-canvas button[data-selected][data-star='missing']::after {
+  border-color: #d1d6e6;
 }
 .flow-canvas button span {
   position: absolute;
-  max-width: 170px;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  top: 25px;
+  top: 50%;
   left: 50%;
-  transform: translateX(-50%);
+  width: 174px;
+  height: 20px;
+  padding: 0 2px;
+  line-height: 20px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
-  text-shadow: 0 0 4px black;
+  pointer-events: none;
 }

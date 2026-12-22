@@ -1435,20 +1435,21 @@ function App({
       const source = panes.find((x) => x.content.active === id)
       if (source && !zoom) focusDirection(document, w, source, direction)
     },
-    terminals: all
-      .filter((x) => x.t.kind.type === 'terminal' && signals[x.t.id]?.sessionId && x.w === w)
-      .map(({ t }) => ({
-        terminalSurface: t.id,
-        sessionId: signals[t.id].sessionId,
-        parentId: signals[t.id].parentId,
-        provider: signals[t.id].name,
-      })),
+    // Provider sessions shown by a tab of any window.
+    sessions: views
+      .flatMap((v) => [...v.spaces, ...v.background])
+      .flatMap((space) =>
+        workspaceTabs([space]).flatMap(({ id, kind }) => {
+          const at = { surface: id, workspace: space.id }
+          if (kind.type === 'chat')
+            return [{ ...at, chat: true, provider: kind.agent, sessionId: thread(id)?.sessionId }]
+          const live = kind.type === 'terminal' && signals[id]
+          return live?.sessionId
+            ? [{ ...at, provider: live.name, sessionId: live.sessionId, parentId: live.parentId }]
+            : []
+        }),
+      ),
     resume: (s) => {
-      if (s.terminalSurface) {
-        const live = ui.terminals.find((t) => t.terminalSurface === s.terminalSurface)
-        if (live?.provider === s.provider && live.sessionId === s.sessionId) jump(s.terminalSurface)
-        return
-      }
       const existing =
         s.sessionId &&
         workspaceTabs(views.flatMap((v) => [...v.spaces, ...v.background])).find(

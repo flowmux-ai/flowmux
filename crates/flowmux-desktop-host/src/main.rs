@@ -451,6 +451,8 @@ enum Command {
         yolo: bool,
         #[serde(default)]
         split: bool,
+        /// Reopen an unsaved Claude fork from this parent, keeping its session ID.
+        fork_of: Option<String>,
     },
     Workspace {
         workspace: Option<WorkspaceId>,
@@ -1439,8 +1441,12 @@ impl Host {
                 cwd,
                 yolo,
                 split,
+                fork_of,
             } => {
-                let (program, args) = history::resume(&provider, &session, yolo)?;
+                let (program, args) = match fork_of {
+                    Some(parent) => native::restore_fork(&provider, &parent, &session)?,
+                    None => history::resume(&provider, &session, yolo)?,
+                };
                 if let Some(storage) = &mut storage {
                     ensure!(!yolo, "Cannot override permissions on an imported session");
                     storage.validate(&provider)?;

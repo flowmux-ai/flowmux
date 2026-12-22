@@ -128,20 +128,26 @@ function cleanFlowView(value) {
   if (!value || typeof value !== 'object') return null
   const limit = (n, low, high, otherwise = 0) =>
     Number.isFinite(n) ? Math.min(high, Math.max(low, n)) : otherwise
-  const coord = (n) => limit(n, -100000, 100000)
-  const offsets = {}
-  for (const [key, point] of Object.entries(value.offsets || {}).slice(-256)) {
-    if (/^(chat|terminal):[a-z]+:[\w.:-]{1,128}$/.test(key) && point)
-      offsets[key] = { x: coord(point.x), y: coord(point.y) }
-  }
+  // Cameras saved before 'zoom' used another origin. Such a view is fitted again.
+  const initialized = value.initialized === true && Number.isFinite(value.zoom)
   return {
     open: value.open === true,
     height: value.height ? limit(value.height, 180, 8192) : 0,
-    scale: limit(value.scale, 0.25, 5, 1),
-    x: coord(value.x),
-    y: coord(value.y),
-    offsets,
+    zoom: limit(value.zoom, 0.1, 4, 1),
+    x: initialized ? limit(value.x, -1e6, 1e6) : 0,
+    y: initialized ? limit(value.y, -1e6, 1e6) : 0,
+    initialized,
+    selected: flowNode.test(value.selected) ? value.selected : null,
   }
+}
+const flowNode = /^[a-z]+:[\w.:-]{1,128}$/
+function cleanFlowPositions(value) {
+  return Object.fromEntries(
+    Object.entries(value || {})
+      .filter(([key, p]) => flowNode.test(key) && Number.isFinite(p?.x) && Number.isFinite(p?.y))
+      .map(([key, { x, y }]) => [key, { x, y }])
+      .slice(-2000),
+  )
 }
 
 // Preserve legacy keys. Different providers can issue the same native ID.
@@ -155,7 +161,7 @@ function profile(dir, test, screen) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = (name) => path.join(dir, name + '.json')
   const load = (name) => read(file(name), {}, true)
-  let flowViews
+  let flowViews, flowPositions
   const optionsFile = file('options'),
     layoutFile = file('layout')
   let invalidOptions
@@ -235,17 +241,25 @@ function profile(dir, test, screen) {
       if (version === undefined) return read(target)?.version
       save(target, { version })
     },
-    flowView(workspace, value) {
+    // Cameras belong to a workspace; every workspace shares a session's position.
+    flowView(workspace, value, moved) {
       if (!/^[0-9a-f-]{36}$/i.test(workspace)) throw Error('Invalid workspace')
       const path = file('session-views')
       flowViews ??= read(path)
-      if (value === undefined) return cleanFlowView(flowViews[workspace])
+      const positionsFile = file('session-positions')
+      flowPositions ??= cleanFlowPositions(read(positionsFile))
+      if (value === undefined)
+        return { view: cleanFlowView(flowViews[workspace]), positions: flowPositions }
       const next = cleanFlowView(value)
       if (!next) throw Error('Invalid session view')
       delete flowViews[workspace]
       flowViews[workspace] = next
       flowViews = Object.fromEntries(Object.entries(flowViews).slice(-64))
       save(path, flowViews)
+      if (!moved) return
+      for (const key of Object.keys(moved)) delete flowPositions[key]
+      flowPositions = cleanFlowPositions({ ...flowPositions, ...moved })
+      save(positionsFile, flowPositions)
     },
     bookmarks(change) {
       const path = file('bookmarks')

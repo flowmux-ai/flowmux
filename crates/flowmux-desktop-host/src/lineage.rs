@@ -3,10 +3,10 @@
 //! Live bindings, chat IDs and ordinary subagent IDs never populate this database.
 use super::*;
 use flowmux_core::session_flow::{Lineage, SessionKey};
-use flowmux_session_history::{list_sessions, SessionAgent};
+use flowmux_session_history::{list_sessions, HistorySession, SessionAgent};
 use rusqlite::{params, Connection, OpenFlags};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 pub struct Pending {
     provider: String,
@@ -153,7 +153,9 @@ fn gtk(path: &Path, provider: &str, home: &Path) -> Result<Vec<(String, String)>
     Ok(edges)
 }
 
-pub fn collect(cwd: &Path, isolated: Option<&Path>) -> Result<Value> {
+/// Every recorded fork in the providers' own stores. The panel projects the
+/// families of its open sessions; a project directory never decides membership.
+pub fn collect(isolated: Option<&Path>) -> Result<Value> {
     let local = database().filter(|p| p.is_file());
     #[cfg(unix)]
     let gtk_path = if isolated.is_none() {
@@ -197,51 +199,157 @@ pub fn collect(cwd: &Path, isolated: Option<&Path>) -> Result<Value> {
                 continue;
             }
         };
-        let mut available = HashMap::new();
-        let mut graph = Lineage::default();
-        let key = |id: &str| SessionKey {
-            provider: provider.clone(),
-            home: home.clone(),
-            id: id.into(),
-        };
-        for s in &sessions {
-            if s.cwd != cwd || s.resume_command().is_err() {
-                continue;
-            }
-            available.insert(s.id.as_str(), s.title.as_str());
-            if let Ok(Some(parent)) = s.fork_parent() {
+        rows.extend(relate(agent, &home, &sessions, edges, &mut warnings));
+    }
+    Ok(json!({"rows":rows,"warnings":warnings}))
+}
+
+fn relate(
+    agent: SessionAgent,
+    home: &Path,
+    sessions: &[HistorySession],
+    edges: Vec<(String, String)>,
+    warnings: &mut Vec<String>,
+) -> Vec<Value> {
+    let provider = agent.name().to_ascii_lowercase();
+    let key = |id: &str| SessionKey {
+        provider: provider.clone(),
+        home: home.to_owned(),
+        id: id.into(),
+    };
+    let mut graph = Lineage::default();
+    for s in sessions {
+        match s.fork_parent() {
+            Ok(Some(parent)) => {
                 if graph.link(key(&parent), key(&s.id)).is_err() {
-                    warnings.push("Invalid native fork".to_string())
+                    warnings.push(format!("{provider} {}: invalid native fork", s.id))
                 }
             }
-        }
-        for (parent, child) in edges {
-            if available.contains_key(parent.as_str())
-                && available.contains_key(child.as_str())
-                && graph.link(key(&parent), key(&child)).is_err()
-            {
-                warnings.push("Conflicting session fork".to_string());
-            }
-        }
-        let mut family = BTreeMap::new();
-        for (parent, child) in graph.edges() {
-            if available.contains_key(parent.id.as_str())
-                && available.contains_key(child.id.as_str())
-            {
-                family.entry(&parent.id).or_insert(None);
-                family.insert(&child.id, Some(&parent.id));
-            }
-        }
-        for (id, parent) in family {
-            rows.push(json!({"native":true,"provider":provider,"sessionId":id,"parentId":parent,"title":available[id.as_str()]}))
+            Ok(None) => {}
+            Err(err) => warnings.push(format!("{provider} {}: {err}", s.id)),
         }
     }
-    Ok(json!({"rows":rows,"warning":warnings.first()}))
+    for (parent, child) in edges {
+        if graph.link(key(&parent), key(&child)).is_err() {
+            warnings.push(format!("{provider} {child}: conflicting session fork"));
+        }
+    }
+    let known: HashMap<_, _> = sessions.iter().map(|s| (s.id.as_str(), s)).collect();
+    let resumable = |id: &str| {
+        known
+            .get(id)
+            .filter(|s| s.cwd.is_dir() && s.path.is_file() && s.resume_command().is_ok())
+    };
+    let parents: HashMap<_, _> = graph.edges().map(|(p, c)| (c, p)).collect();
+    graph
+        .nodes()
+        .into_iter()
+        .map(|node| {
+            let parent = parents.get(node).map(|p| p.id.as_str());
+            let session = known.get(node.id.as_str());
+            // Claude saves nothing for a fork until its first prompt. The parent's
+            // history and the reserved ID are enough to open that fork again.
+            let source = parent
+                .and_then(resumable)
+                .filter(|p| session.is_none() && deferred_fork(p, &node.id));
+            json!({"provider":provider,"sessionId":node.id,"parentId":parent,
+                "title":session.map(|s| &s.title),"cwd":session.or(source).map(|s| &s.cwd),
+                "available":resumable(&node.id).is_some(),"restore":source.map(|s| &s.id)})
+        })
+        .collect()
+}
+
+fn deferred_fork(parent: &HistorySession, child: &str) -> bool {
+    parent.agent == SessionAgent::Claude
+        && uuid::Uuid::parse_str(child).is_ok_and(|id| {
+            parent
+                .path
+                .with_file_name(format!("{id}.jsonl"))
+                .symlink_metadata()
+                .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn families_span_projects_and_keep_missing_sessions_as_placeholders() {
+        let dir = tempfile::tempdir().unwrap();
+        let [parent, saved, unsaved, other] = [1u128, 2, 3, 4]
+            .map(|n| uuid::Uuid::from_u128(0x4000_8000_0000_0000_0000 + n).to_string());
+        let session = |id: &str, cwd: &Path| {
+            let path = dir.path().join(format!("{id}.jsonl"));
+            std::fs::write(&path, "{}").unwrap();
+            HistorySession {
+                agent: SessionAgent::Claude,
+                id: id.into(),
+                title: format!("title {id}"),
+                summary: String::new(),
+                cwd: cwd.into(),
+                modified: std::time::SystemTime::now(),
+                path,
+            }
+        };
+        let project = dir.path().join("worktree");
+        std::fs::create_dir(&project).unwrap();
+        let gone = dir.path().join("deleted project");
+        let sessions = [
+            session(&parent, dir.path()),
+            session(&saved, &project),
+            session(&other, &gone),
+        ];
+        let edges = [&saved, &unsaved, &other]
+            .map(|child| (parent.clone(), child.clone()))
+            .to_vec();
+        let mut warnings = Vec::new();
+        let rows = relate(
+            SessionAgent::Claude,
+            dir.path(),
+            &sessions,
+            edges,
+            &mut warnings,
+        );
+        let row = |id: &str| rows.iter().find(|r| r["sessionId"] == id).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(rows.len(), 4);
+        assert_eq!(row(&parent)["parentId"], Value::Null);
+        assert_eq!(row(&saved)["available"], true);
+        assert_eq!(row(&saved)["cwd"], json!(project));
+        assert_eq!(row(&unsaved)["available"], false);
+        assert_eq!(row(&unsaved)["restore"], json!(parent));
+        assert_eq!(row(&unsaved)["cwd"], json!(dir.path()));
+        assert_eq!(row(&other)["available"], false);
+        assert_eq!(row(&other)["restore"], Value::Null);
+        assert_eq!(
+            native::restore_fork("claude", &parent, &unsaved).unwrap().1,
+            [
+                "--resume",
+                &parent,
+                "--fork-session",
+                "--session-id",
+                &unsaved
+            ]
+        );
+        assert!(native::restore_fork("codex", &parent, &unsaved).is_err());
+        assert!(native::restore_fork("claude", &parent, "--help").is_err());
+        let rows = relate(
+            SessionAgent::Codex,
+            dir.path(),
+            &[],
+            vec![
+                (parent.clone(), unsaved.clone()),
+                (other.clone(), unsaved.clone()),
+            ],
+            &mut warnings,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(warnings.len(), 1);
+        assert!(rows
+            .iter()
+            .all(|r| r["restore"].is_null() && r["available"] == false));
+    }
 
     #[test]
     fn binding_must_match_requested_provider_home_and_folder() {

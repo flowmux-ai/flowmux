@@ -33,7 +33,7 @@ pub async fn snapshot() -> Result<serde_json::Value> {
                     "instance":a.instance, "epoch":a.epoch, "provider":a.provider,
                     "label":a.label, "cwd":a.cwd, "state":a.state, "shell":a.shell,
                     "presence":a.presence.map(|p| serde_json::json!({"provider":p.name,
-                        "detail":native::display_text(p.status_text())})),
+                        "detail":native::display_text(p.status_text()),"sessionId":p.session_id})),
                     "view":a.view.map(|v| serde_json::json!({"visible":v.visible})),
                     "attachment":a.attachment, "force":a.force_terminate_allowed,
                 })

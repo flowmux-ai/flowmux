@@ -1167,12 +1167,12 @@ app.whenReady().then(async () => {
       child.unref()
       return
     }
-    if (q.op === 'sessionView') return settings.flowView(q.workspace, q.view)
-    if (q.op === 'sessionFlow') {
-      // A short-lived provider can exit between the presence and layout events.
-      if (q.action === 'list' && !tabs.has(q.id)) return { rows: [] }
-      return sessionFlow(e.sender, q, paths.get(q.id), host)
-    }
+    if (q.op === 'sessionView') return settings.flowView(q.workspace, q.view, q.positions)
+    if (q.op === 'sessionFlow') return sessionFlow(e.sender, q, host)
+    if (q.op === 'sessions')
+      return Object.values(settings.sessions)
+        .filter((s) => !s.terminal)
+        .map(({ provider, sessionId, parentId, title, cwd, surface }) => ({ provider, sessionId, parentId, title, cwd, surface }))
     if (q.op === 'sessionHistory') {
       if (q.action !== 'close' && !tabs.has(q.id)) throw Error('Tab closed')
       return historyPanel(e.sender, q, host)
@@ -1369,7 +1369,6 @@ app.whenReady().then(async () => {
       return next
     }
     const tab = tabs.get(q.id)
-    if (!tab && q.op === 'sessions') return []
     // React unmounts a closed browser after its native view has been removed.
     if (!tab && q.op === 'browser' && ['hide', 'bounds', 'cover'].includes(q.action)) return
     if (!tab) throw Error('Tab closed')
@@ -1389,10 +1388,6 @@ app.whenReady().then(async () => {
     const sessionKey = q.sessionId && settings.sessionKey(tab.kind.agent, q.sessionId)
     if (q.op === 'checkBrowserClose' && tab.kind.type === 'browser')
       return browser().checkClose(q.id, q.confirmed)
-    if (q.op === 'sessions')
-      return Object.values(settings.sessions).filter(
-        (s) => !s.terminal && s.cwd === paths.get(q.id),
-      )
     if (q.op === 'previewDocument' && tab.kind.type === 'browser') {
       const { canceled, filePaths } = await dialog.showOpenDialog(win, {
         title: 'Select a document for a static preview',

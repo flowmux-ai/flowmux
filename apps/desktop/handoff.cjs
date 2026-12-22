@@ -22,6 +22,7 @@ function describe(a, pids) {
     key: selection(a),
     provider,
     detail: a.presence?.detail,
+    sessionId: a.presence?.sessionId,
     label: a.label,
     cwd: a.cwd,
     instance: a.instance,
