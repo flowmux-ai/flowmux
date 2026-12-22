@@ -501,7 +501,7 @@ dialog.bookmarks > button {
 }
 .reply {
   /* Keep streamed and completed replies aligned, with room for the copy button. */
-  width: min(95%, calc(100% - 32px), 1092px);
+  width: min(95%, calc(100% - 32px), max(1092px, 80%));
 }
 .reply,
 .compose {

@@ -167,7 +167,7 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     assert.ok(await js(`Array.from(document.querySelectorAll('.transcript .reply')).every(el => {
       const row = el.parentElement.getBoundingClientRect()
       const bubble = el.getBoundingClientRect()
-      const width = Math.min(row.width * .95, row.width - 32, 1092)
+      const width = Math.min(row.width * .95, row.width - 32, Math.max(1092, row.width * .8))
       if (bubble.left !== row.left || Math.abs(bubble.width - width) > 1) return false
       const code = el.querySelector('pre > code')
       if (code && code.getBoundingClientRect().right > el.querySelector('.code-copy').getBoundingClientRect().left)
@@ -373,4 +373,10 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
   await wait(pane + ' > 511')
   await checkReplies()
   await capture('chat-replies-wide')
+  // Other systems can limit a window to the size of the screen.
+  if (process.platform !== 'linux') return
+  win.setContentSize(frame + 2300, 900)
+  await wait(pane + ' > 2000')
+  await checkReplies()
+  await capture('chat-replies-full')
 }
