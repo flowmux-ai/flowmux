@@ -17,6 +17,16 @@ function surfaceTitle(t) {
     return folder
   return t.title
 }
+// The focused tab's title goes below the workspace name, unless the name or a
+// detail line already shows it.
+function focusedTitle(name, pane, paths) {
+  const t = pane?.content.surfaces.find((t) => t.id === pane.content.active)
+  const title = surfaceTitle(t)
+  const path = paths.find((x) => x.id === pane?.id)
+  const folder = t?.kind.cwd?.split(/[\\/]/).filter(Boolean).at(-1)
+  if (!title || title === name || title === folder || (path && path.title !== t.kind.cwd)) return null
+  return title
+}
 function describe(t, ssh) {
   if (ssh?.[t.id]) return 'SSH-' + t.title
   if (t.kind.type === 'browser') return 'Browser-' + t.title
@@ -74,4 +84,4 @@ function nextAgentTick(agents, now) {
   }
   return Math.ceil(next / 1000) * 1000
 }
-module.exports = { surfaceTitle, sidebarDetails, shorten, priority, elapsed, nextAgentTick }
+module.exports = { surfaceTitle, focusedTitle, sidebarDetails, shorten, priority, elapsed, nextAgentTick }

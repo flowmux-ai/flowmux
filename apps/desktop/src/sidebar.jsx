@@ -3,8 +3,8 @@ import React, { useRef, useLayoutEffect } from 'react'
 import { acceptDrop } from './windows'
 import { Agents, AgentLabel, highlights, statusText } from './agents'
 import { Icon, Tool } from './icons'
-import { activeTab, leaves, move } from './panes'
-import { sidebarDetails, shorten, surfaceTitle } from '../sidebar-details.cjs'
+import { leaves, move } from './panes'
+import { sidebarDetails, shorten, focusedTitle } from '../sidebar-details.cjs'
 const { send } = window.flowmux
 export default function Sidebar({ ui }) {
   const document = ui.document
@@ -85,8 +85,8 @@ export default function Sidebar({ ui }) {
       >
         {ui.spaces.map((w, index) => {
           const panes = leaves(w.root)
-          const title = surfaceTitle(activeTab(panes.find((p) => p.id === w.focus) || panes[0])) || w.name
           const { entries, overflow, paths } = sidebarDetails(panes, agents, rank, ui.ssh)
+          const title = focusedTitle(w.name, panes.find((p) => p.id === w.focus) || panes[0], paths)
           const focused = ui.w?.id === w.id
           return (
             <div
@@ -161,18 +161,18 @@ export default function Sidebar({ ui }) {
                 }
                 aria-current={focused}
                 title={
-                  [title, w.name !== title && w.name, ...entries.map(({ t }) => t.kind.cwd), ...paths.map((x) => x.title)]
+                  [w.name, title, ...entries.map(({ t }) => t.kind.cwd), ...paths.map((x) => x.title)]
                     .filter(Boolean)
                     .join('\n') || undefined
                 }
                 onClick={() => ui.select(w)}
               >
                 {w.team && <span className="ws-team">Team</span>}
-                <strong>{title}</strong>
-                {title !== w.name && <span className="ws-name">{w.name}</span>}
+                <strong>{w.name}</strong>
                 {ui.notices.some((x) => x.workspace === w.id) && (
                   <i className="notice-dot" aria-label="Unread" />
                 )}
+                {title && <span className="ws-title">{title}</span>}
               </button>
               {entries.map(({ t, agent }, i) => (
                 <div key={t.id} className="ws-agent">

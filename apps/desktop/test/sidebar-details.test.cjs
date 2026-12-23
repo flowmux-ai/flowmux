@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { surfaceTitle, sidebarDetails, shorten, elapsed, nextAgentTick } = require('../sidebar-details.cjs')
+const { surfaceTitle, focusedTitle, sidebarDetails, shorten, elapsed, nextAgentTick } = require('../sidebar-details.cjs')
 
 test('Agent clocks skip unchanged minutes and hours and resume seconds on a new status', () => {
   const list = [{ agent: { since: 0 } }]
@@ -67,6 +67,22 @@ test('Workspace lines match active surfaces, pane recency and the native three-l
   assert.equal(same.paths[0].title, '/home/dev/ws/flowmux')
   assert.equal(shorten('C:\\dev\\project'), 'C:\\dev\\project')
   assert.equal(shorten('C:\\Users\\dev\\team\\프로젝트'), '.../dev/team/프로젝트')
+})
+test('The focused tab title joins the workspace name only when nothing else shows it', () => {
+  const shell = pane('shell', 'terminal')
+  const lines = (p) => sidebarDetails([p], new Map(), new Map()).paths
+  const title = (name, text) => {
+    shell.content.surfaces[1].title = text
+    return focusedTitle(name, shell, lines(shell))
+  }
+  assert.equal(title('Work', 'npm test'), 'npm test')
+  assert.equal(title('Work', 'flowmux'), null)
+  assert.equal(title('npm test', 'npm test'), null)
+  const web = pane('web', 'browser')
+  assert.equal(focusedTitle('Work', web, lines(web)), null)
+  // An agent block hides the pane's own line, so its title is still needed.
+  assert.equal(focusedTitle('Work', web, []), 'web')
+  assert.equal(focusedTitle('Work', undefined, []), null)
 })
 test('Only four visible agent blocks suppress their own pane paths, in status and recency order', () => {
   const panes = ['a', 'b', 'c', 'd', 'e'].map((id) => pane(id, 'terminal'))

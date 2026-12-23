@@ -51,9 +51,9 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await send({ op: 'activate', id: initial })
   await count('.tab', 3)
   const fonts = () =>
-    js(`Array.from(document.querySelectorAll('.ws-target strong, .ws-name, .ws-path, .ws-agent .path'), el => {
+    js(`Array.from(document.querySelectorAll('.ws-target strong, .ws-title, .ws-path, .ws-agent .path'), el => {
       const {fontSize, fontWeight} = getComputedStyle(el)
-      return [el.closest('.ws-target') ? 'title' : 'detail', fontSize, fontWeight]
+      return [el.matches('strong') ? 'title' : 'detail', fontSize, fontWeight]
     })`)
   const before = await fonts()
   if (process.platform === 'win32') {
@@ -108,12 +108,23 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
     return require('./office-ui.cjs')({ js, post, click, count, capture, wait, signals })
   await wait("document.querySelector('.agent-desc').innerText === '응답 대기 · 탭 포커스 복원'")
   await send({ op: 'activate', id: tabs[1] })
-  await wait("document.querySelector('.workspace.active strong').innerText === '탭 포커스 복원'")
+  // The first line is the workspace name; the focused tab's title is below it.
+  await wait("document.querySelector('.workspace.active .ws-title')?.innerText === '탭 포커스 복원'")
+  assert.deepEqual(
+    await js("Array.from(document.querySelectorAll('.ws-target strong'), el => el.innerText)"),
+    names,
+  )
+  await capture('workspace-titles')
+  const titled = await fonts()
   await send({ op: 'activate', id: initial })
-  await wait("document.querySelector('.workspace.active strong').innerText === 'flowmux'")
+  await count('.workspace.active .ws-title', 0)
+  // Shell titles differ by platform. Give the other rows one height to compare.
+  for (let i = 1; i < names.length; i++)
+    await send({ op: 'rename', id: signals[i + 1], title: names[i] })
+  await count('.ws-title', 0)
   await count('.workspace.active .ws-agent', 2)
   await count('.workspace.active .ws-agent .path', 4)
-  for (const [type, size, weight] of [...before, ...(await fonts())])
+  for (const [type, size, weight] of [...before, ...titled, ...(await fonts())])
     assert.deepEqual([size, weight], type === 'title' ? ['14px', '600'] : ['12px', '400'])
   await count('.agent-entry .emblem', 5)
   await count('.ws-agent .agent-spinner', 1)

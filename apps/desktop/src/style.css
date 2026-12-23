@@ -298,9 +298,12 @@ aside header .tool.bell {
   line-height: 16px;
   color: var(--accent, #ec8657);
 }
-.ws-name {
+.ws-title {
+  flex-basis: 100%;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
   color: var(--railtext);
-  max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
