@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from PIL import Image
 from Xlib import X, display
+from Xlib.error import BadDrawable, BadWindow
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/debug"
@@ -28,10 +29,13 @@ while true; do stty size >> "$HOME/grid"; read -r -t 0.2 line && break; done
 def measure(h, connection, label, app):
     def window():
         for w in connection.screen().root.query_tree().children:
-            pid = w.get_full_property(connection.intern_atom("_NET_WM_PID"), X.AnyPropertyType)
-            if (pid and int(pid.value[0]) == app.pid and w.get_geometry().width > 500
-                    and w.get_attributes().map_state == X.IsViewable):
-                return w
+            try:
+                pid = w.get_full_property(connection.intern_atom("_NET_WM_PID"), X.AnyPropertyType)
+                if (pid and int(pid.value[0]) == app.pid and w.get_geometry().width > 500
+                        and w.get_attributes().map_state == X.IsViewable):
+                    return w
+            except (BadDrawable, BadWindow):
+                continue  # Closed since query_tree(), such as the previous app's window.
 
     win = wait_for(window, "mapped terminal window")
     win.set_input_focus(X.RevertToParent, X.CurrentTime)
