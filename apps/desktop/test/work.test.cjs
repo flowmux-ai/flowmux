@@ -183,6 +183,23 @@ test('Claude waits for the answer after a resumed session reports an unfinished 
   assert.deepEqual(events.filter((e) => 'text' in e).map((e) => e.text), ['PONG'])
 })
 
+test('Claude reports a requested compaction but not an automatic one', () => {
+  for (const [trigger, texts] of [['manual', ['Conversation compacted.']], ['auto', []]]) {
+    const sent = [], events = [], ends = []
+    const stdin = { writable: true, write: (data) => sent.push(JSON.parse(data)) }
+    const rpc = require('../claude.cjs').claude({ stdin }, { input: '/compact', resume: 'session' },
+      (e) => events.push(e), (e) => ends.push(e), require('../chat.cjs').parse)
+    rpc.receive({ type: 'control_response', response: { request_id: sent[0].request_id, subtype: 'success' } })
+    // Frame order recorded from Claude Code 2.1.357.
+    rpc.receive({ type: 'system', subtype: 'init', session_id: 'session' })
+    rpc.receive({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger } })
+    rpc.receive({ type: 'user', isReplay: true, message: { content: '<local-command-stdout>Compacted </local-command-stdout>' } })
+    rpc.receive({ type: 'result', result: '', num_turns: 0 })
+    assert.deepEqual(ends, [null])
+    assert.deepEqual(events.map((e) => e.text).filter(Boolean), texts)
+  }
+})
+
 test('Claude reports on a finished background agent before the turn ends', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   // Frame order recorded from Claude Code: system/task_updated and the notification

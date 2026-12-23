@@ -184,6 +184,9 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
     }
     if (!ready) return
     if (type === 'system' && event.subtype?.startsWith('task_')) return task(event)
+    // A requested compaction ends with an empty result, so report it as Codex does.
+    if (type === 'system' && event.subtype === 'compact_boundary' && event.compact_metadata?.trigger === 'manual')
+      return emit({ text: 'Conversation compacted.' })
     // Each model request already includes the agents that finished before it.
     if (
       !event.parent_tool_use_id &&
