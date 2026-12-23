@@ -90,6 +90,14 @@ if (require.main === module) {
         send({ id, result: { goal } })
         event('turn/started', { turnId: 'auto', turn: { id: 'auto' } })
         if (goal.objective === 'Reconnect') {
+          event('thread/tokenUsage/updated', {
+            turnId: 'auto',
+            tokenUsage: {
+              last: { totalTokens: 150 },
+              total: { inputTokens: 100, outputTokens: 50 },
+              modelContextWindow: 1000,
+            },
+          })
           event('item/started', { turnId: 'auto', item: { type: 'commandExecution', id: 'scan', command: 'Get-Date' } })
           return event('item/commandExecution/requestApproval', { turnId: 'auto', command: 'Get-Date' }, 89)
         }

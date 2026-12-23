@@ -39,6 +39,7 @@ test('Reconnect keeps a pending automatic Codex goal turn', {
   assert.equal(restored.reattached.prompt.work[0].id, 'scan')
   assert.equal(restored.reattached.prompt.work[0].running, true)
   assert.deepEqual(restored.approval, approval)
+  assert.deepEqual(restored.context, { used: 150, window: 1000 })
   await host.stop('tab')
   host.close(false)
   const running = () => execFileSync('ps', ['-axww', '-o', 'args='], { encoding: 'utf8' }).includes(cwd)

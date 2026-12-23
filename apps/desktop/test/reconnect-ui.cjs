@@ -44,6 +44,12 @@ module.exports = async (win, paths, post, state) => {
       const submit = () => js("document.querySelector('.compose .ok').click()")
       const attach = (n) =>
         require('./chat-image.cjs')(js, (code) => wait(() => js(code)), 'paste', n)
+      if (process.env.FLOWMUX_TEST_CHAT_HOST) {
+        await type('Later message')
+        await submit()
+        await wait(() => js("document.querySelector('.chat-context')?.innerText==='20%'"))
+        await wait(() => js("!document.querySelector('.chat-spinner')"))
+      }
       await attach(1)
       await type('Parent prompt')
       await submit()
@@ -80,8 +86,12 @@ module.exports = async (win, paths, post, state) => {
     if (process.env.FLOWMUX_TEST_CHAT_HOST) {
       await wait(() => js("!!document.querySelector('.chat-approval')"))
       assert.equal(await js("document.querySelectorAll('.queued').length"), 2)
-      assert.equal(await js("document.querySelectorAll('.question').length"), 1)
-      assert.match(await js("document.querySelector('.question').innerText"), /Parent prompt/)
+      assert.deepEqual(
+        await js("Array.from(document.querySelectorAll('.question'), q=>q.innerText.split('\\n')[0])"),
+        ['Later message', 'Parent prompt'],
+      )
+      assert.equal(await js("document.querySelector('.chat-context')?.innerText"), '20%')
+      assert.match(await js("document.querySelector('.chat-context').title"), /41k in · 43 out/)
       await js("window.flowmux.service(" + JSON.stringify({ op: 'stopChat', id: chat }) + ")")
       await wait(() => js("!document.querySelector('.chat-approval')"))
       console.log('Reattached a pending chat and stopped it without replaying input')

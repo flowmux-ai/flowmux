@@ -59,6 +59,8 @@ function serve(file, fixture) {
       if (event.text) { turn.messages.push({ body: event.text }); turn.partial = '' }
       if (event.delta) turn.partial += event.delta
       if (event.approval !== undefined) turn.approval = event.approval
+      if (event.usage) turn.usage = event.usage
+      if (event.context) turn.context = event.context
       if (event.work) require('./transcript-work.cjs').updateWork(turn, event.work)
       if (!client && (event.turn || event.outcome || turn.finished)) turn.pending.push(event)
     }
@@ -93,7 +95,8 @@ function serve(file, fixture) {
             send(socket, { event: { chat: key, reattached: {
               prompt: t.messages[0], answers: t.messages.slice(1), started: t.started,
               partial: t.partial, sessionId: t.session,
-            }, name: t.agent, status: 'working', approval: t.approval || null, steerKey: t.steerKey } })
+            }, name: t.agent, status: 'working', approval: t.approval || null, steerKey: t.steerKey,
+              usage: t.usage, context: t.context } })
             for (const event of t.pending) send(socket, { event })
           }
           delete turn.previous

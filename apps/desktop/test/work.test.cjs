@@ -214,7 +214,7 @@ test('Claude reports on a finished background agent before the turn ends', (t) =
   assert.ok(late.events.some((e) => e.text === 'final: child-ok'))
   const { usage } = late.events.findLast((e) => e.usage)
   assert.equal(usage.output_tokens, 10)
-  const { account } = require('../transcript-work.cjs')
+  const { account, restoreUsage } = require('../transcript-work.cjs')
   const chat = {}
   account(chat, { usage: { input_tokens: 1, output_tokens: 1, cost: 1 } })
   let previous
@@ -224,6 +224,17 @@ test('Claude reports on a finished background agent before the turn ends', (t) =
   }
   assert.equal(chat.tokens, 32)
   assert.ok(Math.abs(chat.cost - 1.2) < 1e-9)
+  // Reattaching replaces the totals, however often the host sends a snapshot.
+  const context = { used: 150, window: 1000 }
+  const rows = [{ own: true }, { stats: { usage: { input_tokens: 100, output_tokens: 50 }, context } }]
+  for (let i = 0; i < 2; i++) restoreUsage(chat, rows)
+  assert.equal(chat.tokens, 150)
+  assert.deepEqual(chat.context, context)
+  // The running turn's usage came with the snapshot. Its last report includes it.
+  const partial = { input_tokens: 10, output_tokens: 5 }
+  account(chat, { usage: partial })
+  account(chat, { usage: { input_tokens: 20, output_tokens: 10 } }, partial)
+  assert.equal(chat.tokens, 180)
 
   const seen = run()
   seen.finish()

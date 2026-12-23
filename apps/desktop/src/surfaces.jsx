@@ -18,7 +18,15 @@ import { ChangedFiles, ChatWork, diffClass, WorkDetail } from './chat-work'
 import { Transcript, Outline } from './chat-navigation'
 import { turnsOf } from '../chat-navigation.cjs'
 import { appendReceipt, matchesReceipt } from '../receipts.cjs'
-import { account, updateWork, finishWork, matchesWork, mergeWork, outputImage } from '../transcript-work.cjs'
+import {
+  account,
+  restoreUsage,
+  updateWork,
+  finishWork,
+  matchesWork,
+  mergeWork,
+  outputImage,
+} from '../transcript-work.cjs'
 import { reference, webUrl } from '../github-links.cjs'
 import { Icon, Tool } from './icons'
 const { service, send } = window.flowmux
@@ -264,6 +272,7 @@ export function viewEvent(event) {
       const { rows, started, partial, prompt, sessionId } = event.reattached
       c.loading = false
       c.messages = rows
+      restoreUsage(c, rows)
       // Each host snapshot starts its own work counter at zero.
       c.workTurn = 0
       c.sessionId = sessionId

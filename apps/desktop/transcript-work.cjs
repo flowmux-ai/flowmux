@@ -127,4 +127,9 @@ function account(c, { context, usage, elapsed }, previous) {
   c.output = (c.output || 0) + output - (previous?.output_tokens || 0)
   c.tokens = c.input + c.output
 }
-module.exports = { account, chatDetail, outputImage, summary, updateWork, finishWork, matchesWork, mergeWork }
+// A host snapshot replaces the transcript, so its rows also replace the totals.
+function restoreUsage(chat, rows) {
+  for (const key of ['context', 'cost', 'input', 'output', 'tokens', 'turnUsage']) chat[key] = undefined
+  for (const row of rows) if (row.stats) account(chat, row.stats)
+}
+module.exports = { account, restoreUsage, chatDetail, outputImage, summary, updateWork, finishWork, matchesWork, mergeWork }
