@@ -1004,13 +1004,14 @@ async function checkTerminalLinks({ win, post, terminal, js, wait, count, captur
   )
   post({ id: terminal, bytes, fixture: 'last' })
   await wait('document.documentElement.dataset.rows !== undefined')
-  const point = await js(`(() => {
-    const r = document.querySelector('.xterm-screen').getBoundingClientRect()
-    return { x: Math.round(r.x + 105), y: Math.round(r.y + 29) }
-  })()`)
   const rowHeight = await js(
     "document.querySelector('.xterm-rows > div')?.offsetHeight || document.querySelector('.xterm-helper-textarea').offsetHeight || 18",
   )
+  // The middle of the second row. macOS draws shorter rows than Linux and Windows.
+  const point = await js(`(() => {
+    const r = document.querySelector('.xterm-screen').getBoundingClientRect()
+    return { x: Math.round(r.x + 105), y: Math.round(r.y + ${1.5 * rowHeight}) }
+  })()`)
   const mouse = (type, modifiers = []) =>
     win.webContents.sendInputEvent({ type, ...point, modifiers, button: 'left', clickCount: 1 })
   const press = (modifiers) => {
@@ -1051,7 +1052,7 @@ async function checkTerminalLinks({ win, post, terminal, js, wait, count, captur
     await count('.tab', tabs + 2)
     assert.equal(await cmd('wait', p, '--url', split), 'true')
     point.x -= 80
-    point.y -= 22 + rowHeight
+    point.y -= 2 * rowHeight
     mouse('mouseMove')
     await count('.xterm-cursor-pointer', 1)
     press(['control'])
