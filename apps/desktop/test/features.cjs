@@ -1161,7 +1161,24 @@ module.exports = async ({
   await count('[aria-label="Stop"]', 1)
   await count('.chat-spinner', 1)
   await capture('chat-queue')
-  await click('Stop')
+  // Escape closes an open menu first, then stops the turn and keeps the draft.
+  const escape = (init = '') =>
+    js(
+      message +
+        ".dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true" + init + '}))',
+    )
+  await compose('/')
+  await wait("document.querySelectorAll('.compose [role=option]').length>0")
+  await escape()
+  await count('.compose [role=option]', 0)
+  await escape(',repeat:true')
+  await delay(250)
+  await count('.chat-spinner', 1)
+  await compose('Kept draft')
+  await escape()
+  await count('.chat-spinner', 0)
+  assert.equal(await js(message + '.value'), 'Kept draft')
+  await compose('')
   await count('.chat-approval', 0)
   await count('.chat-spinner', 0)
   await wait("document.querySelector('.chat-time')?.innerText.startsWith('Stopped · ')")

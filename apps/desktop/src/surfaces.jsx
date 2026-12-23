@@ -1207,6 +1207,7 @@ export function Chat({ tab, pane, ui }) {
   const c = conversation(id)
   const partial = React.useMemo(() => answerBody(c.partial, id), [c.partial, id])
   const busy = c.status === 'working'
+  const stop = () => service({ op: 'stopChat', id })
   const warning = c.queue.find((entry) => entry.warning)?.warning || accessNotice(c)
   useEffect(() => {
     loadTranscript(id, c)
@@ -1978,7 +1979,7 @@ export function Chat({ tab, pane, ui }) {
               "End this chat's connection and resume the conversation in a terminal tab",
             ],
           ]),
-      ['End session', busy ? () => service({ op: 'stopChat', id }) : () => ui.closeTab(ui.p, tab)],
+      ['End session', busy ? stop : () => ui.closeTab(ui.p, tab)],
     ]
   }
   useEffect(() => {
@@ -2616,6 +2617,15 @@ export function Chat({ tab, pane, ui }) {
               setOpen(false)
               return
             }
+            // A held key that just closed a menu must not go on to stop the turn.
+            if (
+              e.key === 'Escape' &&
+              busy &&
+              !(e.repeat || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey)
+            ) {
+              e.preventDefault()
+              return stop()
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               submit()
@@ -2681,9 +2691,9 @@ export function Chat({ tab, pane, ui }) {
           {busy && !c.editing && empty ? (
             <button
               aria-label="Stop"
-              title="Stop this turn · Type to queue another message"
+              title="Stop this turn (Esc) · Type to queue another message"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => service({ op: 'stopChat', id })}
+              onClick={stop}
             >
               <Icon name="stop" />
             </button>
@@ -2694,7 +2704,7 @@ export function Chat({ tab, pane, ui }) {
                 c.editing
                   ? 'Enter to save changes · Esc to cancel · Shift+Enter for a new line'
                   : busy
-                    ? 'Enter to queue · Shift+Enter for a new line'
+                    ? 'Enter to queue · Esc to stop · Shift+Enter for a new line'
                     : 'Enter to send · Shift+Enter for a new line'
               }
               aria-label={c.editing ? 'Save queued message' : 'Send'}
