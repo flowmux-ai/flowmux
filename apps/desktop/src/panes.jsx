@@ -29,7 +29,10 @@ function Terminal({ id, menu, suspended }) {
       ref={ref}
       onMouseDownCapture={(e) => {
         // Claim the press before a mouse-aware TUI can also paste or open a menu.
-        if (window.flowmux.platform !== 'win32' || e.button !== 2) return
+        const mac = window.flowmux.platform === 'darwin'
+        if (e.button !== 2 && !(mac && e.button === 0 && e.ctrlKey)) return
+        // macOS also opens links with Control-click.
+        if (mac && e.ctrlKey && e.currentTarget.querySelector('.xterm-screen.xterm-cursor-pointer')) return
         e.preventDefault()
         e.stopPropagation()
         focusTerminal(id)

@@ -1126,7 +1126,7 @@ function App({
         } else window.flowmux.paste()
         return
       }
-    } else if (term.modes.mouseTrackingMode !== 'none' && !e.shiftKey) return
+    }
     paneMenu(e, pane, [
       ['Copy', () => selection && copy(selection)],
       ['Paste', () => pasteTerminal(t, term)],

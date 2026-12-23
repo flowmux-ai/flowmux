@@ -1549,6 +1549,29 @@ module.exports = async (win, paths, post, state, connection) => {
     vt(id, '\x1b]2;Shell\x07')
   }
   await count('.agents', 0)
+  if (process.platform !== 'win32') {
+    // A program that uses the mouse, such as Claude Code, must not replace the pane menu.
+    const contextMenu = require('../context-menu.cjs')
+    const before = contextMenu.last()
+    vt(ids[0], '\x1b[?1000h\x1b[?1006h')
+    await wait("document.querySelector('.focused .xterm')?.classList.contains('enable-mouse-events')")
+    await js(`{
+      window.mousePresses = 0
+      document.querySelector('.focused .xterm').addEventListener('mousedown', () => window.mousePresses++)
+    }`)
+    const [x, y] = await js(
+      "(r=>[Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)])(document.querySelector('.focused .xterm-screen').getBoundingClientRect())",
+    )
+    for (const type of ['mouseDown', 'mouseUp'])
+      wc.sendInputEvent({ type, x, y, button: 'right', clickCount: 1 })
+    await count('dialog.menu', 1)
+    assert.ok((await items()).includes('Copy session ID'))
+    assert.equal(await js('window.mousePresses'), 0, 'The program also received the right click')
+    assert.equal(contextMenu.last(), before, 'The edit menu opened too')
+    await cancel()
+    await count('dialog', 0)
+    vt(ids[0], '\x1b[?1000l\x1b[?1006l')
+  }
   await context('.focused .screen')
   await count('[role=menuitem]', 9)
   await pick('Copy session ID')
