@@ -325,7 +325,11 @@ export function viewEvent(event) {
     // GTK confirms an elevated access for one connection, which has ended.
     if (event.disconnected || event.status === 'working' || event.branch) c.connection = c.connectionError = ''
     if (event.disconnected) c.allowedAccess = undefined
+    // Like GTK's ready flag: this chat's agent has connected and not gone since.
+    if (event.disconnected || event.branch) c.ready = false
+    if (event.status === 'done') c.ready = true
     if (event.connection) {
+      c.ready = event.connection === 'connected' || event.connection === 'checked'
       c.connection = event.connection
       c.connectionError = event.connectionError
     }
@@ -558,9 +562,23 @@ const retries = {
   },
   retrying: { label: 'Retrying…', notice: 'Codex is retrying this request.' },
 }
+function connectChat(id, c) {
+  viewEvent({ chat: id, connection: 'connecting' })
+  return service({
+    op: 'chat',
+    id,
+    ...settingsOf(c),
+    connectOnly: true,
+    prompt: '',
+    resume: c.sessionId,
+  }).catch((e) => {
+    if (chats.get(id) === c)
+      viewEvent({ chat: id, connection: 'error', connectionError: e.message })
+  })
+}
 function chatControlState(c) {
   if (c?.loading || c?.connection === 'connecting') return 'loading'
-  if (c?.status !== 'working') return 'ready'
+  if (c?.status !== 'working') return c?.ready ? 'ready' : 'offline'
   if (c.activity === 'Stopping…') return 'stopping'
   return c.approval ? 'waiting_input' : 'working'
 }
@@ -667,7 +685,7 @@ export async function controlChat(q, layout) {
       state: chatControlState(c),
       queued: c?.queue.length || 0,
       queue_paused: queuePaused(c),
-      notice: c?.branchError || accessNotice(c) || retries[c?.retry]?.notice || null,
+      notice: c?.connectionError || c?.branchError || accessNotice(c) || retries[c?.retry]?.notice || null,
       context: c?.context ? { used: c.context.used, window: c.context.window } : null,
     }
   }
@@ -724,6 +742,12 @@ export async function controlChat(q, layout) {
         throw Error('Turn off Plan in the chat tab and review Access before sending.')
       if (needsConfirmation(c, turn))
         throw Error("Allow this chat's access in its tab before sending to it.")
+      if (c.status !== 'working' && !c.ready) {
+        connectChat(t.id, c)
+        throw Error(
+          'The chat was offline and is connecting; send again when its state is ready.',
+        )
+      }
       if (c.status === 'working' || c.queue.length) {
         c.queue.push(turn)
         viewEvent({ chat: t.id })
@@ -1451,16 +1475,11 @@ export function Chat({ tab, pane, ui }) {
   const latestSubmit = useRef()
   latestSubmit.current = submit
   const connecting = c.connection === 'connecting'
-  async function connect() {
+  function connect() {
     if (c.connection === 'connecting' || c.status === 'working' || c.branching || c.loading) return
     if (needsConfirmation(c, preferences())) return authorize(connect)
     fail('')
-    viewEvent({ chat: id, connection: 'connecting' })
-    try {
-      await service({ op: 'chat', id, ...preferences(), connectOnly: true, prompt: '', resume: c.sessionId })
-    } catch (e) {
-      viewEvent({ chat: id, connection: 'error', connectionError: e.message })
-    }
+    connectChat(id, c)
   }
   async function submit() {
     if (connecting) return
@@ -1847,6 +1866,7 @@ export function Chat({ tab, pane, ui }) {
     try {
       await service({ op: 'continueInTerminal', id, sessionId: c.sessionId, pane: ui.p.id })
       c.allowedAccess = undefined
+      c.ready = false
     } catch (e) {
       fail(e.message)
     } finally {

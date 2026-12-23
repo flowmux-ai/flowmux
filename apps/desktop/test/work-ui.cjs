@@ -42,7 +42,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
       const active = await js("document.querySelector('.tab.is-active').dataset.surface")
       assert.notEqual(active, id)
       const [status, history] = await Promise.all([read('status'), read('read')])
-      assert.equal(status.state, 'ready')
+      assert.equal(status.state, 'offline')
       assert.ok(history.turns.length)
       assert.equal(await js("document.querySelector('.tab.is-active').dataset.surface"), active)
       console.log('Read a restored background chat without activating it')

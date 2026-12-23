@@ -394,6 +394,18 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   assert.equal(first.agent, 'Claude')
   assert.equal(second.agent, 'Codex')
   assert.equal(third.agent, 'Claude')
+  // An offline chat connects first; the refused message never reaches the agent.
+  assert.equal(second.state, 'offline')
+  await assert.rejects(run('chat', 'send', '--surface', second.surface, 'too early'), /was offline/)
+  const chat = async (...args) => JSON.parse(await run('--json', 'chat', ...args, '--surface', second.surface))
+  const connected = await chat('wait', '--timeout', '10')
+  assert.deepEqual([connected.state, connected.last_turn], ['ready', null])
+  await run('chat', 'send', '--surface', second.surface, 'Later message')
+  assert.equal((await chat('wait', '--timeout', '10')).last_turn.prompt, 'Later message')
+  await run('chat', 'end', '--surface', second.surface)
+  assert.equal((await chat('status')).state, 'offline')
+  await assert.rejects(run('chat', 'send', '--surface', first.surface, '/side test'), /was offline/)
+  await run('chat', 'wait', '--timeout', '10', '--surface', first.surface)
   await assert.rejects(
     run('chat', 'send', '--surface', first.surface, '/side test'),
     /Send a message in this Claude chat/,
