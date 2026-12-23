@@ -267,7 +267,13 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
       return
     }
     const elapsed = Math.floor((performance.now() - turn.start) / 1000)
-    if (session.thread && (turn.stopped || reason || !turn.transcript.length && !turn.partial)) {
+    // Providers report a failure as a reason. A turn they completed can lack text,
+    // for example after only using tools, and stays part of the conversation.
+    if (!reason && !turn.stopped && !turn.transcript.length && !turn.partial) {
+      turn.transcript.push('Finished without a written reply.')
+      update({ text: turn.transcript[0] })
+    }
+    if (session.thread && (turn.stopped || reason)) {
       const outcome = turn.stopped ? 'Stopped' : dead ? 'Disconnected' : 'Failed'
       update({ sessionId: session.thread, outcome, elapsed })
     }
@@ -302,9 +308,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
           ...(turn.pulls?.size ? { pulls: [...turn.pulls] } : {}),
         },
       })
-    const error =
-      reason || (!turn.transcript.length && (turn.error || 'No response from ' + provider))
-    update({ name: provider, status: error ? 'blocked' : 'done', error: error || null, elapsed })
+    update({ name: provider, status: reason ? 'blocked' : 'done', error: reason || null, elapsed })
   }
   function connect(id, provider, cwd, args, plan, access, cliContext) {
     let bin = program(acpChat.programs[provider] || provider)
