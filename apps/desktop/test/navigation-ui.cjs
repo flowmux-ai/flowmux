@@ -87,13 +87,16 @@ module.exports = async ({ wc, js, wait, count, click, state, post }) => {
     await count('.chat-link[data-file]', 1)
     await js("document.querySelector('.chat-link[data-file]').click()")
   }
+  // A frame that is replaced while it handles a request may never reply. Read
+  // again or check the result instead of waiting for that reply.
+  const answer = (reply) => Promise.race([reply.catch(() => null), delay(2000, null)])
   const readers = () => wc.mainFrame.frames.filter((f) => f.url.endsWith('/markdown.html'))
   const heading = (name) => until(
     async () => {
-      const tops = await Promise.all(readers().map((f) => f.executeJavaScript(
+      const tops = await Promise.all(readers().map((f) => answer(f.executeJavaScript(
         // A frame without a size reports 0 for every position.
         `scrollY ? Array.from(document.querySelectorAll('h2')).find((h) => h.innerText === ${JSON.stringify(name)})?.getBoundingClientRect().top : null`,
-      ).catch(() => null)))
+      ))))
       return tops.find((y) => typeof y === 'number')
     },
     (y) => y < 100,
@@ -114,15 +117,15 @@ module.exports = async ({ wc, js, wait, count, click, state, post }) => {
     await cdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
     const frame = await until(() => targets.find((t) => t.targetInfo.url.endsWith('/markdown.html')), Boolean, 'Reader target')
     for (const type of ['mousePressed', 'mouseReleased'])
-      await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, frame.sessionId)
+      await answer(cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, frame.sessionId))
   } finally {
     wc.debugger.detach()
   }
   await heading('Section two')
   // Saving the file loads a new version. Stay at the part being read.
-  const reading = () => reader()?.executeJavaScript(
+  const reading = () => reader() && answer(reader().executeJavaScript(
     `[Array.from(document.querySelectorAll('h2'))[0]?.getBoundingClientRect().top, innerHeight, document.body.innerText.includes('added line')]`,
-  ).catch(() => null)
+  ))
   const reader = () => readers().at(-1)
   await reader().executeJavaScript('scrollBy(0, -300)')
   await delay(300)

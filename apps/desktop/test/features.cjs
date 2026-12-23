@@ -119,6 +119,8 @@ module.exports = async ({
     })()`)
     let cyan = 0,
       green = 0
+    // The same point size is drawn at 3/4 of the pixels on macOS, in both directions.
+    const enough = process.platform === 'darwin' ? 700 * 0.75 ** 2 : 700
     for (let i = 0; i < 24; i++) {
       await delay(150)
       const shot = await win.webContents.capturePage(area, { stayHidden: true, stayAwake: true })
@@ -132,10 +134,10 @@ module.exports = async ({
         // GTK's default bright green (#b9ca4a) is close to yellow.
         else if (g > 155 && g >= r && g - b > 46) green++
       }
-      if (cyan > 700 && green > 700) break
+      if (cyan > enough && green > enough) break
     }
     await capture('colors')
-    assert(cyan > 700 && green > 700, `Rendered terminal colors: cyan=${cyan} green=${green}`)
+    assert(cyan > enough && green > enough, `Rendered terminal colors: cyan=${cyan} green=${green}`)
     console.log('Rendered terminal colors passed', { cyan, green })
   }
   await click('Options')
