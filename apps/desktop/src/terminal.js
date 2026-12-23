@@ -3,6 +3,7 @@ import { composing } from '../accelerators.cjs'
 import { palette } from './themes'
 import { lineText, restore, displayedCodexSession, historyBudget, historyTail, rowsBeforePrompt } from '../scrollback.cjs'
 import { compactHistory, rowReader } from '../compact.cjs'
+import { composeOnce } from '../ime.cjs'
 import { minimap } from '../minimap.cjs'
 import { terminalFont, terminalPixels } from '../display.cjs'
 import { osc99 } from '../notifications.cjs'
@@ -448,6 +449,7 @@ export function mount(id, host, canvas) {
     const moved = s.opened && changingWindows
     if (moved) term._core?._renderService?._renderDebouncer?.dispose()
     term.open(el)
+    composeOnce(term)
     if (!s.opened) {
       // Let xterm match the release, but keep Ctrl+click out of selection and mouse-aware TUIs.
       const screen = el.querySelector('.xterm-screen')
