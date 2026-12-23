@@ -3,6 +3,25 @@ const fs = require('node:fs')
 const path = require('node:path')
 const archive = require('./transcript-store.cjs')
 const crypto = require('node:crypto')
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4))
+// Windows security/AV filter drivers can briefly lock a freshly written temp
+// file or destination during atomic replacement, causing transient EPERM/EBUSY.
+function renameAtomic(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(from, to)
+      return
+    } catch (error) {
+      if (
+        process.platform !== 'win32' ||
+        !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) ||
+        attempt >= 8
+      )
+        throw error
+      Atomics.wait(sleepBuf, 0, 0, Math.min(250, 15 * (attempt + 1)))
+    }
+  }
+}
 function read(file, fallback = {}, preserve = false) {
   try {
     if (fs.statSync(file).size > 8 * 1024 * 1024) throw Error('Profile file exceeds 8 MiB')
@@ -16,7 +35,7 @@ function read(file, fallback = {}, preserve = false) {
       if (error.code) throw error
       // Only quarantine private profile data, never a GTK source file.
       const backup = file + '.invalid-' + crypto.randomUUID()
-      fs.renameSync(file, backup)
+      renameAtomic(file, backup)
       console.warn('Preserved invalid desktop state at', backup)
       if (typeof preserve === 'function') preserve(backup)
     } else console.warn('Invalid desktop state', error.message)
@@ -33,9 +52,9 @@ function writePrivate(file, data) {
   const tmp = file + '.' + crypto.randomUUID()
   try {
     fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' })
-    fs.renameSync(tmp, file)
+    renameAtomic(tmp, file)
   } finally {
-    fs.rmSync(tmp, { force: true })
+    fs.rmSync(tmp, { force: true, maxRetries: 4 })
   }
 }
 // Reset only controls exposed by General. Keep theme, shortcuts, native-only
@@ -537,4 +556,4 @@ function profile(dir, test, screen) {
     layoutFile: fs.existsSync(layoutFile) ? layoutFile : undefined,
   }
 }
-module.exports = { profile, read, save, writePrivate, savedBrowserUrl, sessionKey }
+module.exports = { profile, read, save, writePrivate, renameAtomic, savedBrowserUrl, sessionKey }

@@ -160,9 +160,9 @@ function cline(child, dir, { resume, autoAllow }, emit, finish, kill) {
         mode: 0o600,
       })
       // An atomic rename replaces a symlink itself, never the file it points to.
-      fs.renameSync(temp, target)
+      require('./profile.cjs').renameAtomic(temp, target)
     } finally {
-      fs.rmSync(temp, { force: true })
+      fs.rmSync(temp, { force: true, maxRetries: 4 })
     }
     pending.delete(id)
   }

@@ -58,20 +58,27 @@ if (process.env.FLOWMUX_TEST_SESSIONS) {
     ...(win ? [path.join(process.env.SystemRoot, 'System32')] : ['/usr/bin', '/bin']),
   ].join(path.delimiter)
 }
+const baseEnv = { ...process.env }
+delete baseEnv.FLOWMUX_DESKTOP_LAYOUT
+delete baseEnv.FLOWMUX_DESKTOP_SOCKET
+const windows = process.platform === 'win32'
 const run = (env) =>
   spawnSync(require('electron'), ['.', '--integration-test'], {
     cwd: path.resolve(__dirname, '..'),
     stdio: 'inherit',
     windowsHide: process.env.FLOWMUX_TEST_VISIBLE !== '1',
     // The feature pass captures over 30 scenes and waits for real PTY,
-    // editor, chat and browser processes. Allow cold starts on WSL.
+    // editor, chat and browser processes. Allow cold starts on WSL and
+    // repeated CLI process launches on Windows.
     timeout:
       process.env.FLOWMUX_TEST_OFFICE === 'events'
         ? 420000
         : process.env.FLOWMUX_TEST_FEATURES || process.env.FLOWMUX_TEST_BROWSER
-          ? 120000
-          : 60000,
-    env: { ...process.env, FLOWMUX_DESKTOP_PROFILE: profile, ...env },
+          ? windows ? 360000 : 120000
+          : process.env.FLOWMUX_TEST_ACP && windows
+            ? 180000
+            : 60000,
+    env: { ...baseEnv, FLOWMUX_DESKTOP_PROFILE: profile, ...env },
   })
 let result = run()
 if (

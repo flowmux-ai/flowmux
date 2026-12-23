@@ -223,7 +223,8 @@ test('Cline help probe verifies --json, successful exit and timeout without a se
   for (const mode of [undefined, 'bad-help', 'bad-exit', 'timeout'])
     await t.test(mode || 'supported', async (t) => {
       const { spawn, launches, cwd, target } = setup(t, mode)
-      const result = chatCatalog('cline', cwd, spawn, mode === 'timeout' ? 300 : 5000)
+      const timeoutMs = process.platform === 'win32' ? 2000 : 300
+      const result = chatCatalog('cline', cwd, spawn, mode === 'timeout' ? timeoutMs : 5000)
       if (mode) await assert.rejects(result, /Cline/)
       else
         assert.deepEqual(await result, {

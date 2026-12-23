@@ -653,11 +653,11 @@ module.exports = async (win, paths, post, state, connection) => {
       process.platform === 'win32'
         ? `Write-Host ('FM'+'UTF8:'+'${text}')`
         : `printf 'FM%s:%s\\n' UTF8 '${text}'`
-    await delay(900)
+    await delay(process.platform === 'win32' ? 2500 : 900)
     await wc.insertText(line)
     wc.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
     wc.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
-    await delay(600)
+    await delay(process.platform === 'win32' ? 1200 : 600)
     await capture('utf8')
     await click('Search all terminals')
     await count('dialog.output', 1)

@@ -50,7 +50,13 @@ test(
     t.after(async () => {
       if (!ended(pid) && detached) attach()
       await host.close()
-      if (ended(pid)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+      if (ended(pid)) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+        } catch (err) {
+          if (!windows || !['EPERM', 'EBUSY'].includes(err.code)) throw err
+        }
+      }
     })
     async function until(fn) {
       for (let i = 0; i < 350; i++) {

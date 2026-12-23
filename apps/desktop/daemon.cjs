@@ -8,6 +8,7 @@ const fs = require('node:fs'),
 const { createHmac, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto')
 const net = require('node:net')
 const { binary, decode, launch } = require('./transport.cjs')
+const { renameAtomic } = require('./profile.cjs')
 const windows = process.platform === 'win32'
 function alive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false
@@ -27,7 +28,7 @@ function identity(pid) {
         .execFileSync(binary(), ['--process-identity', String(pid)], {
           encoding: 'utf8',
           windowsHide: true,
-          timeout: 2000,
+          timeout: 5000,
           stdio: ['ignore', 'pipe', 'ignore'],
         })
         .trim() || undefined
@@ -164,7 +165,7 @@ function profileHost(profile) {
       record.identity = identity(child.pid)
       const tmp = marker + '.' + record.id
       fs.writeFileSync(tmp, JSON.stringify(record), { mode: 0o600, flag: 'wx' })
-      fs.renameSync(tmp, marker)
+      renameAtomic(tmp, marker)
     }
     function attempt() {
       if (finished) return

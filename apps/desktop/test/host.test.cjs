@@ -3,6 +3,12 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { connect, decode } = require('../transport.cjs')
 const { setTimeout: delay } = require('node:timers/promises')
+function isolatedEnv(extra = {}) {
+  const env = { ...process.env, ...extra }
+  delete env.FLOWMUX_DESKTOP_LAYOUT
+  delete env.FLOWMUX_DESKTOP_SOCKET
+  return env
+}
 test('frame decoder reassembles split and combined binary frames', () => {
   const events = [],
     read = decode((e) => events.push(e))
@@ -45,7 +51,7 @@ test(
         closed = true
         if (code) fail = 'exit ' + code
       },
-      { ...process.env, TERM: 'dumb', NO_COLOR: '1', COLORTERM: '' },
+      isolatedEnv({ TERM: 'dumb', NO_COLOR: '1', COLORTERM: '' }),
     )
     t.after(() => host.close())
     async function until(check) {
@@ -78,8 +84,8 @@ test(
       })
       await until(() => log.get(id)?.includes('FlowGreen'))
       assert.match(log.get(id), /TERM-xterm-256color\|truecolor\|!/)
-      // ConPTY can set the next line's color before emitting the preceding CRLF.
-      assert.match(log.get(id), /\x1b\[(?:38;5;10|92)m(?:\r\n)?FlowGreen/)
+      // ConPTY can emit a leading 0; reset or set the next line's color before CRLF.
+      assert.match(log.get(id), /\x1b\[(?:0;)?(?:38;5;10|92)m(?:\r\n)?FlowGreen/)
     }
     host.send({ op: 'resize', id, cols: 97, rows: 25 })
     const echo =
@@ -185,7 +191,7 @@ test('a crashed tab, split or final shell cannot take down the host', { timeout:
     if (event.spaces) layout = event
     if (event.bytes) host.send({ op: 'ack', id: event.id })
     if (event.error) failure = Error(event.error)
-  }, () => { failure = Error('host terminated') })
+  }, () => { failure = Error('host terminated') }, isolatedEnv())
   t.after(() => host.close())
   const until = async (condition) => {
     for (let n = 0; n < 500; n++) {

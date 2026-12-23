@@ -479,12 +479,16 @@ if (require.main === module) {
       const start = args[0]?.includes('node_modules') ? 1 : 0
       return require('./cline-fixture.cjs')(provider, args.slice(start), options)
     }
+    const base = require('node:path')
+      .basename(String(provider).replace(/^"+|"+$/g, ''))
+      .replace(/\.(?:exe|cmd|bat)$/i, '')
+      .toLowerCase()
     return require('node:child_process').spawn(
       process.execPath,
       [
-        provider === 'claude'
+        base === 'claude'
           ? require.resolve('./claude-fixture.cjs')
-          : ['gemini', 'opencode', 'agy'].includes(provider)
+          : ['gemini', 'opencode', 'agy'].includes(base)
             ? require.resolve('./acp-fixture.cjs')
             : __filename,
         ...args,

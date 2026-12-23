@@ -28,13 +28,23 @@ function strip(text) {
 }
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'"
 const targets = ['focused_pane', 'split_down', 'split_right', 'new_surface']
+function resolveWindowsPath(dir) {
+  if (process.platform !== 'win32') return dir
+  try {
+    return fs.realpathSync.native(dir)
+  } catch {
+    return dir
+  }
+}
 function shellLine({ cwd, env, run }, shell) {
   if ([cwd, ...env.flat(), ...run].some((v) => /[\x00-\x1f\x7f]/.test(v)))
     throw Error('Project commands must fit on one terminal line.')
   if (shell === 'powershell' || shell === 'pwsh') {
     const literal = (value) => "'" + value.replaceAll("'", "''") + "'"
     const invoke = '& ' + run.map(literal).join(' ')
-    const cd = 'Set-Location -LiteralPath ' + literal(cwd) + ' -ErrorAction Stop'
+    // Windows PowerShell 5.1 Set-Location -LiteralPath rejects 8.3 short paths
+    // combined with wildcard characters such as brackets.
+    const cd = 'Set-Location -LiteralPath ' + literal(resolveWindowsPath(cwd)) + ' -ErrorAction Stop'
     if (!env.length) return '& { ' + cd + '; ' + invoke + ' }'
     const save = [], set = [], restore = []
     for (const [key, value] of env) {

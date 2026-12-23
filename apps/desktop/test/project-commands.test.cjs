@@ -69,12 +69,16 @@ test('Windows project commands pass literal arguments and keep env changes local
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 }))
   fs.writeFileSync(path.join(dir, 'probe.cjs'),
     "require('fs').writeFileSync('result.json', JSON.stringify([process.env.FM_TEST, ...process.argv.slice(2)]))")
-  for (const shell of ['powershell', 'pwsh', 'cmd']) {
+  const cp = require('node:child_process')
+  const hasPwsh =
+    cp.spawnSync('pwsh.exe', ['-NoProfile', '-Command', 'exit 0'], { windowsHide: true }).error
+      ?.code !== 'ENOENT'
+  for (const shell of hasPwsh ? ['powershell', 'pwsh', 'cmd'] : ['powershell', 'cmd']) {
     const args = shell === 'cmd' ? ['/d', '/q'] : ['-NoProfile', '-NonInteractive', '-Command', '-']
     const command = { cwd: dir, env: [['FM_TEST', 'a & b']], run: [process.execPath, 'probe.cjs', "it's $one & two"] }
     const line = shellLine(command, shell)
     const check = shell === 'cmd' ? 'echo original=%FM_TEST%' : 'Write-Output "original=$env:FM_TEST"'
-    const output = require('node:child_process').execFileSync(shell + '.exe', args, {
+    const output = cp.execFileSync(shell + '.exe', args, {
       env: { ...process.env, FM_TEST: 'initial' }, timeout: 15000, encoding: 'utf8',
       input: [line, check, 'exit', ''].join('\r\n'),
     })
