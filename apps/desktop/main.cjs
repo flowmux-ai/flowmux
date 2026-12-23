@@ -872,6 +872,7 @@ app.whenReady().then(async () => {
         attachingChat = conversations().restore(tabs).catch(e => post({ error: e.message }))
       } else chat?.prune(tabs)
       for (const id of edits.keys()) if (!tabs.has(id)) edits.delete(id)
+      for (const id of turnSettings.keys()) if (!tabs.has(id)) turnSettings.delete(id)
       attachments.prune(tabs)
       for (const id of urls.keys()) if (!tabs.has(id)) urls.delete(id)
       for (const t of tabs.values()) {
@@ -1756,7 +1757,7 @@ app.whenReady().then(async () => {
         forkAt: session?.pendingFork ? session.forkAt : undefined,
         ...input,
       })
-      if (q.plan !== true) {
+      if (q.plan !== true && tabs.has(q.id)) {
         const text = (v) => (typeof v === 'string' ? v : '')
         turnSettings.set(q.id, {
           model: text(q.model),

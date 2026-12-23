@@ -12,8 +12,8 @@ const singleWidth = 1 << 22
 
 function unpack(words, cells, start) {
   if (typeof words === 'string') {
-    for (let i = 0, j = 0; i < words.length; i++) {
-      cells[j++] = singleWidth | words.charCodeAt(i)
+    for (let i = 0, j = 0; j < cells.length; i++) {
+      cells[j++] = singleWidth | (i < words.length ? words.charCodeAt(i) : 0)
       cells[j++] = 0
       cells[j++] = 0
     }
@@ -51,7 +51,7 @@ function rowReader() {
   return (row) => {
     const source = row?._line
     const words = source?.[packed]
-    if (!words) return row
+    if (words === undefined) return row
     if (!view) {
       view = Object.create(Object.getPrototypeOf(row))
       view._line = Object.create(Object.getPrototypeOf(source))
@@ -71,12 +71,8 @@ function rowReader() {
 // Preserve explicit spaces, and trim null padding as xterm does.
 function searchText(row, read) {
   const words = row?._line?.[packed]
-  if (!words) return row.translateToString(true)
-  if (typeof words === 'string') {
-    let end = words.length
-    while (end && !words.charCodeAt(end - 1)) end--
-    return words.slice(0, end).replaceAll('\0', ' ')
-  }
+  if (words === undefined) return row.translateToString(true)
+  if (typeof words === 'string') return words.replaceAll('\0', ' ')
   const start = row._line[offset]
   if (!(words[start + 1] & byteFlag)) return read(row).translateToString(true)
   let text = ''
@@ -171,10 +167,10 @@ function compactRows(term, start, end) {
   const limit = Math.min(end, buffer.ybase)
   for (let i = start; i < limit; i++) {
     const row = buffer.lines.get(i)
-    if (!row || row[packed] || row.length < 48) continue
+    if (!row || row[packed] !== undefined || row.length < 48) continue
     const cells = row._data
     if (!(cells instanceof Uint32Array) || cells.length !== row.length * 3) continue
-    // Plain Latin-1 output, including null padding, fits in a one-byte string.
+    // The row length restores null padding. Keep explicit spaces and interior nulls.
     if (row.length <= 4096) {
       if (!bytes || bytes.length !== row.length) bytes = new Uint8Array(row.length)
       let j = 0
@@ -183,8 +179,10 @@ function compactRows(term, start, end) {
         bytes[j / 3] = cells[j]
       }
       if (j === cells.length) {
-        saved += cells.byteLength - bytes.length
-        store(buffer.lines, i, row, String.fromCharCode.apply(null, bytes))
+        let end = bytes.length
+        while (end && !bytes[end - 1]) end--
+        saved += cells.byteLength - end
+        store(buffer.lines, i, row, String.fromCharCode.apply(null, bytes.subarray(0, end)))
         continue
       }
     }

@@ -449,8 +449,9 @@ export function mount(id, host, canvas) {
     const moved = s.opened && changingWindows
     if (moved) term._core?._renderService?._renderDebouncer?.dispose()
     term.open(el)
-    composeOnce(term)
     if (!s.opened) {
+      // Moving a terminal reuses xterm's composition helper and input handlers.
+      composeOnce(term)
       // Let xterm match the release, but keep Ctrl+click out of selection and mouse-aware TUIs.
       const screen = el.querySelector('.xterm-screen')
       screen.addEventListener('mousedown', (e) => {

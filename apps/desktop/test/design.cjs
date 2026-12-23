@@ -371,12 +371,25 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
   await count('dialog', 0)
   assert.equal(await js("document.querySelector('.compose textarea').value"), 'Check access')
+  // A new conversation in the same tab must check file links again.
+  const files = ['old note.md', 'new note.md'].map(name =>
+    require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, name).replaceAll('\\', '/'),
+  )
+  const reply = (text) => post({ chat: chatTab, automatic: 'Files', text })
+  require('node:fs').writeFileSync(files[0], '')
+  reply('`' + files[0] + '`')
+  await count('.reply .chat-link[data-path]', 1)
+  require('node:fs').renameSync(files[0], files[1])
   await click('Chat settings')
   await item('New conversation')
   await wait("document.querySelector('dialog h2')?.textContent==='Start a new conversation?'")
   await js("document.querySelector('dialog button.danger').click()")
   await wait("document.querySelector('.compose textarea')?.value===''")
   await wait(summary + ".includes('GPT Mini · Full Access')")
+  reply('`' + files.join('` and `') + '`')
+  const links = "Array.from(document.querySelectorAll('.reply .chat-link[data-path]'), el=>el.dataset.path)"
+  await wait(links + '.includes(' + JSON.stringify(files[1]) + ')')
+  assert.deepEqual(await js(links), [files[1]])
   await send({ op: 'close', id: chatTab })
   await wait('document.querySelector(\'.tab[data-surface="' + chatTab + '"]\')===null')
   // GTK gives only terminal tabs folder and session items (workspace_view.rs).

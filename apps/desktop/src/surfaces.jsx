@@ -882,12 +882,12 @@ function PullItem({ url, tab }) {
   )
 }
 // Files already found, so that a streaming reply does not lose its links on each delta.
-const foundPaths = new Set()
 function linkFiles(root, tab) {
   const nodes = Array.from(root.querySelectorAll('[data-path]')).filter(node => !node.closest('.chat-link'))
-  const key = node => tab + '\n' + node.dataset.path
+  if (!nodes.length) return
+  const foundPaths = (conversation(tab).foundPaths ??= new Set())
   const link = () => nodes.filter(node => {
-    if (!foundPaths.has(key(node))) return true
+    if (!foundPaths.has(node.dataset.path)) return true
     node.className = 'chat-link'
     node.setAttribute('role', 'link')
     node.tabIndex = 0
@@ -897,7 +897,7 @@ function linkFiles(root, tab) {
   const paths = [...new Set(link().map(node => node.dataset.path))]
   if (paths.length)
     service({ op: 'chatPaths', id: tab, paths }).then(found => {
-      found.forEach(path => foundPaths.add(tab + '\n' + path))
+      found.forEach(path => foundPaths.add(path))
       link()
     }).catch(() => {})
 }

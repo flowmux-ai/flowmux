@@ -69,14 +69,22 @@ test('short and empty lines compress repeated trailing cells and restore exact c
   for (const [i, original] of before.entries()) assert.deepEqual(lines.get(i)._data, original)
 })
 
-test('plain history uses one byte per cell and preserves spaces, nulls and Latin-1', async (t) => {
+test('plain history omits null padding and preserves spaces, empty rows and Latin-1', async (t) => {
   const term = new Terminal({ cols: 96, rows: 2 })
   t.after(() => term.dispose())
-  await write(term, 'Résumé ÿ  \r\n' + 'x'.repeat(96) + '\r\nend\r\n')
+  const short = 'Résumé ÿ  '
+  await write(term, 'x'.repeat(96) + '\r\n' + short + '\r\n\r\na\x1b[3Cb\r\nend\r\n')
   const lines = term._core.buffers.normal.lines
-  const before = [0, 1].map((i) => lines.get(i)._data.slice())
+  const before = [0, 1, 2, 3].map((i) => lines.get(i)._data.slice())
   for (let round = 0; round < 2; round++) {
-    assert.equal(compactRows(term, 0, 4), 2 * 96 * 11)
+    assert.equal(compactRows(term, 0, 4), 4 * 96 * 12 - (96 + short.length + 5))
+    const read = rowReader()
+    for (const [i, text] of ['x'.repeat(96), short, '', 'a   b'].entries()) {
+      const row = term.buffer.normal.getLine(i)
+      assert.equal(searchText(row, read), text)
+      assert.deepEqual(read(row)._line._data, before[i])
+    }
+    assert.equal(compactRows(term, 0, 4), 0)
     for (const [i, original] of before.entries()) assert.deepEqual(lines.get(i)._data, original)
   }
 })
