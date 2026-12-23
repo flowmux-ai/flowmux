@@ -68,7 +68,7 @@ export function openWindow(id) {
     }
     doc.documentElement.style.setProperty(
       '--side',
-      Math.max(260, document.querySelector('aside')?.offsetWidth || 0) + 'px',
+      `max(var(--side-default), ${document.querySelector('aside')?.offsetWidth || 0}px)`,
     )
     doc.head.append(link)
     return true

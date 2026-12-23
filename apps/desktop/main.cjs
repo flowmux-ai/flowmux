@@ -253,8 +253,10 @@ app.whenReady().then(async () => {
   function applyZoom(target) {
     const factor = Math.max(50, Math.min(200, Number(settings.options.zoom_percent) || 100)) / 100
     if (target.webContents.getZoomFactor() !== factor) target.webContents.setZoomFactor(factor)
-    if (process.platform !== 'darwin')
-      target.setTitleBarOverlay({ height: Math.round(38 * factor) })
+    // The window buttons keep their size; center them in the scaled header.
+    if (process.platform === 'darwin')
+      target.setWindowButtonPosition({ x: 10, y: Math.max(2, Math.round(19 * factor) - 7) })
+    else target.setTitleBarOverlay({ height: Math.round(38 * factor) })
   }
   const options = {
     width: 1280,

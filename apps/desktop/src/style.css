@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 :root {
   color-scheme: dark;
-  --side: 260px;
+  --side-default: 260px;
+  --side: var(--side-default);
+  --side-min: 160px;
   --side-bg: #303030;
   --ink: #f2f2f4;
   --dim: #b8bac1;
@@ -159,7 +161,8 @@ main header {
   text-overflow: ellipsis;
 }
 aside {
-  width: clamp(160px, var(--side), 100vw - 285px);
+  width: min(var(--side), 100vw - 285px);
+  min-width: var(--side-min);
   position: relative;
   background: var(--side-bg);
   border-right: 1px solid #4b494b;
@@ -202,13 +205,26 @@ aside header .tool.bell {
   margin-left: auto;
   position: relative;
 }
+/* macOS draws the window buttons over the top left corner, at the same size for
+   every zoom level. Keep that space clear, put the title next to it and the
+   actions at the other end. */
+:root:has(> .mac) {
+  --lights: calc(80px / var(--zoom, 1));
+  --side-default: calc(200px + var(--lights));
+  --side-min: calc(120px + var(--lights));
+}
 .mac aside header {
-  padding-left: 78px;
+  padding-left: var(--lights);
 }
 .mac aside header strong {
   position: static;
   transform: none;
-  margin-left: auto;
+  order: -1;
+  margin-right: auto;
+  font-size: 14px;
+}
+.mac aside header .tool.bell {
+  margin-left: 0;
 }
 .unread:after {
   content: '';
@@ -1490,7 +1506,7 @@ aside header strong {
   white-space: nowrap;
 }
 .mac aside header strong {
-  max-width: calc(100% - 78px);
+  max-width: none;
 }
 strong,
 b {
@@ -1620,6 +1636,9 @@ dialog.output[open] {
 @media (max-width: 660px) {
   :root {
     --side: 180px;
+  }
+  :root:has(> .mac) {
+    --side: calc(180px + var(--lights));
   }
   .tab .tool {
     width: 24px;

@@ -142,22 +142,24 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   // GTK omits the standalone 16px path of a pane already represented by
   // an agent block. Keep checking the original height with a separate shell.
   await count('.workspace.active .ws-path', 0)
+  // Without its border. macOS adds room for the window buttons.
+  const side = process.platform === 'darwin' ? 279 : 259
   const expected = [
-    ['.workspace.active', 0, 43, 259, 126],
-    ['.workspace:nth-child(2)', 0, 169, 259, 78],
-    ['.workspace:nth-child(3)', 0, 247, 259, 78],
-    ['.workspace:nth-child(4)', 0, 325, 259, 78],
-    ['.ws-target', 38, 48, 211, 20],
-    ['.ws-agent', 45, 68, 204, 48],
-    ['.ws-agent .path', 63, 84, 186, 16],
-    ['.agents', 0, 528, 259, 252],
-    ['.agents>.row', 0, 528, 259, 33],
-    ['.agent-entry', 6, 561, 247, 40],
-    ['aside nav', 0, 780, 259, 40],
-    ['.tabbar', 260, 40, 1020, 39],
+    ['.workspace.active', 0, 43, side, 126],
+    ['.workspace:nth-child(2)', 0, 169, side, 78],
+    ['.workspace:nth-child(3)', 0, 247, side, 78],
+    ['.workspace:nth-child(4)', 0, 325, side, 78],
+    ['.ws-target', 38, 48, side - 48, 20],
+    ['.ws-agent', 45, 68, side - 55, 48],
+    ['.ws-agent .path', 63, 84, side - 73, 16],
+    ['.agents', 0, 528, side, 252],
+    ['.agents>.row', 0, 528, side, 33],
+    ['.agent-entry', 6, 561, side - 12, 40],
+    ['aside nav', 0, 780, side, 40],
+    ['.tabbar', side + 1, 40, 1279 - side, 39],
     ['.controls', 1101, 48, 175, 26],
-    ['.tab.is-active', 262, 44, 127, 34],
-    ['.screen', 260, 79, 1020, 741],
+    ['.tab.is-active', side + 3, 44, 127, 34],
+    ['.screen', side + 1, 79, 1279 - side, 741],
   ]
   const actual = await js(`${JSON.stringify(expected.map((row) => row[0]))}.map(selector=>{
     const rect=document.querySelector(selector).getBoundingClientRect()

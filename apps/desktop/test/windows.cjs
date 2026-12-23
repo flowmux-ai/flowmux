@@ -42,7 +42,7 @@ async function detach(win, paths) {
   await until(() => child())
   await until(() => other('document.querySelector(".xterm")!==null'))
   assert.equal(await other("document.querySelector('.tab.is-active').dataset.surface"), id)
-  assert.equal(await other("document.querySelector('aside').offsetWidth"), 260)
+  assert.equal(await other("document.querySelector('aside').offsetWidth"), process.platform === 'darwin' ? 280 : 260)
   assert.deepEqual(Array.from(paths.keys()).sort(), snapshot)
   async function restore(capture) {
     await other(

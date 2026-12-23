@@ -19,6 +19,9 @@ dialog.office[open] {
   -webkit-app-region: drag;
   padding-inline: 80px 144px;
 }
+.mac .office-header {
+  padding-left: var(--lights);
+}
 .office-header small {
   display: block;
   color: var(--dim);

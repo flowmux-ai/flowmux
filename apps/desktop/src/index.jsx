@@ -598,6 +598,7 @@ function App({
   useLayoutEffect(() => {
     const root = document.documentElement
     root.classList.toggle('light', lightTheme(options))
+    root.style.setProperty('--zoom', (options.zoom_percent || 100) / 100)
     const opacity = focusOpacity(options)
     root.style.setProperty('--pane-focus-full', focusColor(options))
     root.style.setProperty(

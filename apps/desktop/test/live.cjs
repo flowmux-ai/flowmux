@@ -1005,9 +1005,18 @@ module.exports = async (win, paths, post, state, connection) => {
       const rect=document.querySelector(sel).getBoundingClientRect()
       return Math.round(i ? rect.height : rect.width)
     })`),
-    [260, 71],
+    [process.platform === 'darwin' ? 280 : 260, 71],
     'GTK sidebar and ungrouped workspace row',
   )
+  if (process.platform === 'darwin') {
+    // The window buttons end near 64 px. The title follows them and the actions come last.
+    const header = await js(`(() => {
+      const title = document.querySelector('aside header strong')
+      return { title: Math.round(title.getBoundingClientRect().x), clipped: title.scrollWidth > title.clientWidth,
+        first: Math.round(Math.min(...[...document.querySelectorAll('aside header > *')].map((e) => e.getBoundingClientRect().x))) }
+    })()`)
+    assert.ok(header.title === header.first && header.title >= 72 && !header.clipped, JSON.stringify(header))
+  }
   assert.deepEqual(
     await js(`(() => {
       const screen = document.querySelector('.screen').getBoundingClientRect()

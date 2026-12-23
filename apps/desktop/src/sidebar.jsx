@@ -18,11 +18,14 @@ export default function Sidebar({ ui }) {
   useLayoutEffect(() => {
     current.current?.scrollIntoView({ block: 'nearest' })
   }, [ui.w?.id])
+  const least = (grip) =>
+    parseFloat(document.defaultView.getComputedStyle(grip.parentElement).minWidth)
   function resize(e) {
     const target = e.currentTarget
+    const min = least(target)
     target.setPointerCapture(e.pointerId)
     target.onpointermove = (event) => {
-      const width = Math.max(160, Math.min(document.defaultView.innerWidth - 285, event.clientX))
+      const width = Math.max(min, Math.min(document.defaultView.innerWidth - 285, event.clientX))
       document.documentElement.style.setProperty('--side', width + 'px')
     }
     target.onlostpointercapture = () => {
@@ -32,6 +35,7 @@ export default function Sidebar({ ui }) {
   }
   // Report the width to assistive technology, and move a focused grip with the arrow keys.
   function value(grip, width = grip.parentElement.offsetWidth) {
+    grip.setAttribute('aria-valuemin', Math.round(least(grip)))
     grip.setAttribute('aria-valuemax', document.defaultView.innerWidth - 285)
     grip.setAttribute('aria-valuenow', width)
   }
@@ -40,7 +44,7 @@ export default function Sidebar({ ui }) {
     if (!step || e.altKey || e.ctrlKey || e.metaKey) return
     e.preventDefault()
     const max = document.defaultView.innerWidth - 285
-    const width = Math.max(160, Math.min(max, e.currentTarget.parentElement.offsetWidth + step))
+    const width = Math.max(least(e.currentTarget), Math.min(max, e.currentTarget.parentElement.offsetWidth + step))
     document.documentElement.style.setProperty('--side', width + 'px')
     localStorage.setItem('sidebar', width + 'px')
     value(e.currentTarget, width)
@@ -224,7 +228,6 @@ export default function Sidebar({ ui }) {
         tabIndex={0}
         aria-label="Resize side panel"
         aria-orientation="vertical"
-        aria-valuemin={160}
         onFocus={(e) => value(e.currentTarget)}
         onKeyDown={key}
         onPointerDown={resize}
