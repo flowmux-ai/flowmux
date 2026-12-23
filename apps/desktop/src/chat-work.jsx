@@ -23,7 +23,7 @@ export function ChangedFiles({ latest, rows, tab, toast, open, insert, review })
       <div key={path} className="row" style={{ flexWrap: 'wrap' }}>
         <button className="grow" style={{ overflowWrap: 'anywhere' }} onClick={() => open(path)}>{path}</button>
         <button title="Mention file" onClick={() => insert('@' + path + ' ')}>@</button>
-        <button onClick={() => insert('In ' + path + ':\n```diff\n' + diffs.join('\n') + '\n```\n')}>Quote diff</button>
+        {diffs.every(Boolean) && <button onClick={() => insert('In ' + path + ':\n```diff\n' + diffs.join('\n') + '\n```\n')}>Quote diff</button>}
         {key && <button className="undo-edit" title={latest ? '' : 'Only the latest completed turn can be undone'}
           disabled={!latest || undone.has(change)} onClick={async () => {
           try {

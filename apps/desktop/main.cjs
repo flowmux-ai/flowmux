@@ -763,7 +763,7 @@ app.whenReady().then(async () => {
           row.editKey = turn.key
           for (const { path, diff } of changes) {
             turn.size += diff.length
-            if (turn.size > 1024 * 1024) {
+            if (!diff || turn.size > 1024 * 1024) {
               edits.delete(event.chat)
               break
             }

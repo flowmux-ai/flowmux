@@ -156,7 +156,11 @@ function codex(child, automatic) {
     if (thread) return context.settings.connectOnly ? end() : submit()
     call('initialize', {
       clientInfo: { name: 'flowmux', title: 'Flowmux', version: require('./package.json').version },
-      capabilities: { experimentalApi: true },
+      capabilities: {
+        experimentalApi: true,
+        // Unused here, and each repeats the whole diff after every edit.
+        optOutNotificationMethods: ['turn/diff/updated', 'item/fileChange/patchUpdated', 'item/fileChange/outputDelta'],
+      },
     })
   }
   function begin(context, emit, finish) {

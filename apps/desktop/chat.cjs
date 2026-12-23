@@ -9,6 +9,7 @@ const { appendReceipt, savedReceipt } = require('./receipts.cjs')
 const { createInterface } = require('node:readline')
 const acpChat = require('./acp.cjs')
 const clineChat = require('./cline.cjs')
+const maxLine = 256 * 1024 * 1024
 // Agents that keep one process for the whole conversation.
 const persistent = (provider) => provider === 'codex' || Object.hasOwn(acpChat.names, provider)
 const providers = ['codex', 'claude', 'cline', ...Object.keys(acpChat.names)]
@@ -368,11 +369,12 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
       if (session.turn) session.turn.error = (session.turn.error + b.toString()).slice(-1600)
     })
     child.stdout.on('data', (b) => {
-      // Bound one unterminated line, as the native runtime does. A long turn
-      // can stream any amount of output in smaller events.
+      // Bound one unterminated line, so a broken agent cannot use all memory. A
+      // long turn can stream any amount of output in smaller events. Codex sends
+      // a whole file change in one line; a generated file has reached 56 MiB.
       const end = b.lastIndexOf(10)
       session.pending = end < 0 ? session.pending + b.length : b.length - end - 1
-      if (session.pending > 8 * 1024 * 1024) fail('Chat response too large')
+      if (session.pending > maxLine) fail('Chat response too large')
     })
     createInterface({ input: child.stdout }).on('line', (line) => {
       if (sessions.get(id) !== session) return

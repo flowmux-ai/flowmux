@@ -95,9 +95,12 @@ function codexWork(item, running) {
   const row = { id: item.id, kind, title, detail: clip(detail.trim()), running, failed }
   if (kind === 'file change' && Array.isArray(item.changes))
     row.file = item.changes.slice(0, 3).map(c => label(c?.path)).filter(Boolean).join(', ')
-  if (kind === 'file change' && Array.isArray(item.changes) && !running && !failed)
+  if (kind === 'file change' && Array.isArray(item.changes) && !running && !failed) {
+    // Undo stops at 1 MiB per turn. Past that, list the file without its diff.
+    let room = 1024 * 1024
     row.changes = item.changes.slice(0, 100).filter(c => str(c?.path) && str(c.diff))
-      .map(c => ({ path: c.path, diff: c.diff }))
+      .map(c => ({ path: c.path, diff: (room -= c.diff.length) < 0 ? '' : c.diff }))
+  }
   return row
 }
 // Batch output per command and cancel pending updates on completion or stop.

@@ -320,7 +320,7 @@ test('A full approval queue refuses the new request and keeps the waiting ones',
   assert.equal(sent.at(-1).response.request_id, 'r0')
   rpc.dispose()
 })
-test('A long turn may stream more than 8 MiB, but one line may not', { timeout: 20000 }, async (t) => {
+test('A long turn and one large line are accepted, but an endless line is not', { timeout: 60000 }, async (t) => {
   for (const [script, status] of [
     [`process.stdin.once('data', (data) => {
       const send = (event) => process.stdout.write(JSON.stringify(event) + '\\n')
@@ -329,7 +329,7 @@ test('A long turn may stream more than 8 MiB, but one line may not', { timeout: 
       for (let i = 0; i < 160; i++) send({ type: 'noise', x: 'x'.repeat(65536) })
       send({ type: 'result', result: 'end' })
     })`, 'done'],
-    ["process.stdout.write('x'.repeat(9*1024*1024));setTimeout(()=>{},15000)", 'blocked'],
+    ["for(let i=0;i<257;i++)process.stdout.write('x'.repeat(1024*1024));setTimeout(()=>{},60000)", 'blocked'],
   ]) {
     const done = Promise.withResolvers()
     const worker = require('../chat.cjs').chat(
@@ -343,4 +343,39 @@ test('A long turn may stream more than 8 MiB, but one line may not', { timeout: 
     assert.equal(end.status, status, end.error)
     if (status === 'blocked') assert.match(end.error, /too large/)
   }
+})
+test('A 57 MiB Codex file change keeps the turn and lists the file without its diff', { timeout: 60000 }, async (t) => {
+  const script = `
+    const send = (event) => process.stdout.write(JSON.stringify(event) + '\\n')
+    const file = (id, diff) => send({ method: 'item/completed', params: { threadId: 't', turnId: 'u',
+      item: { id, type: 'fileChange', status: 'completed', changes: [{ path: id, diff }] } } })
+    require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+      const { id, method, params } = JSON.parse(line)
+      if (method === 'initialize') {
+        if (!params.capabilities.optOutNotificationMethods.includes('turn/diff/updated')) process.exit(1)
+        send({ id, result: {} })
+      }
+      if (method === 'skills/list') send({ id, result: { data: [] } })
+      if (method === 'thread/start') send({ id, result: { thread: { id: 't' } } })
+      if (method !== 'turn/start') return
+      send({ id, result: { turn: { id: 'u' } } })
+      file('small.txt', '+ok')
+      file('large.txt', '+\\t'.repeat(19 * 1024 * 1024))
+      send({ method: 'item/completed', params: { threadId: 't', turnId: 'u', item: { id: 'm', type: 'agentMessage', text: 'Finished' } } })
+      send({ method: 'turn/completed', params: { threadId: 't', turn: { id: 'u', status: 'completed' } } })
+    })`
+  const done = Promise.withResolvers(), events = []
+  const worker = require('../chat.cjs').chat(
+    (e) => (events.push(e), ['done', 'blocked'].includes(e.status) && done.resolve(e)),
+    () => require('node:child_process').spawn(process.execPath, ['-e', script]),
+    () => ({}),
+  )
+  t.after(() => worker.prune(new Set()))
+  worker.start('large', 'codex', process.cwd(), 'Go')
+  const end = await done.promise
+  assert.equal(end.status, 'done', end.error)
+  assert.ok(events.some((e) => e.text === 'Finished'))
+  assert.deepEqual(events.flatMap((e) => e.work?.changes || []),
+    [{ path: 'small.txt', diff: '+ok' }, { path: 'large.txt', diff: '' }])
+  assert.ok(JSON.stringify(events).length < 1024 * 1024)
 })
