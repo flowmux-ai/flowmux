@@ -306,6 +306,21 @@ module.exports = async (win, paths, post, state, connection) => {
     const request = { op: 'openChat', pane, agent: 'codex', cwd: chatDir }
     await js('window.flowmux.service(' + JSON.stringify(request) + ')')
     await count('.focused .conversation', 1)
+    const name = "document.querySelector('.workspace.active strong').innerText"
+    const title = "document.querySelector('.focused .tab.is-active [role=tab]').innerText"
+    await wait(name + " === 'codex Chat'")
+    const workspace = state().current
+    const rename = (name) =>
+      js('window.flowmux.send(' + JSON.stringify({ op: 'name', workspace, name }) + ')')
+    await rename('Pinned')
+    await wait(name + " === 'Pinned'")
+    await js("document.querySelector('.focused .tab [role=tab]').click()")
+    await wait(title + " !== 'codex Chat'")
+    assert.equal(await js(name), 'Pinned')
+    await rename('')
+    await wait(name + ' === ' + title)
+    await js("document.querySelectorAll('.focused .tab [role=tab]')[1].click()")
+    await wait(name + " === 'codex Chat'")
     await checkWorkspace(3, chatDir)
     console.log('New workspace inherited the shell directory and the chat directory in a split')
     console.log(

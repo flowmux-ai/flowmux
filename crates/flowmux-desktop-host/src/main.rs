@@ -123,7 +123,10 @@ impl Output {
             .frame(b"J", &serde_json::to_vec(value)?)?;
         Ok(())
     }
-    fn layout(&self, state: &Layout) -> Result<()> {
+    fn layout(&self, state: &mut Layout) -> Result<()> {
+        for space in &mut state.spaces {
+            space.refresh_name();
+        }
         let mut sink = self.0.lock().unwrap();
         sink.layout(&state.pids);
         sink.frame(b"J", &serde_json::to_vec(state)?)?;
@@ -270,11 +273,31 @@ struct Space {
     cwd: PathBuf,
     id: WorkspaceId,
     name: String,
+    name_locked: Option<bool>,
     color: String,
     root: Pane,
     focus: PaneId,
 }
 impl Space {
+    fn refresh_name(&mut self) {
+        // Older layouts stored only the name. Preserve unrecognized labels.
+        let locked = self.name_locked.get_or_insert_with(|| {
+            self.name != terminal_tab_title_for_cwd(Some(&self.cwd)) && self.name != "Terminal"
+        });
+        if *locked {
+            return;
+        }
+        if let Some(title) = self
+            .root
+            .active_surface_id(self.focus)
+            .and_then(|id| self.root.surface_title(self.focus, id))
+            .filter(|title| !title.trim().is_empty())
+        {
+            if self.name != title {
+                self.name = title.to_owned();
+            }
+        }
+    }
     fn tab_cwd(&self, pane: PaneId) -> PathBuf {
         self.root
             .terminal_surface_cwd(pane)
@@ -731,6 +754,7 @@ impl Layout {
             id: workspace,
             cwd,
             name: tab.title.clone(),
+            name_locked: Some(false),
             color: pick_workspace_color(&used, workspace.0.as_u128()),
             focus,
             root: Pane::Leaf {
@@ -857,6 +881,7 @@ impl Layout {
                 id: workspace,
                 cwd: cwd.clone(),
                 name: title,
+                name_locked: Some(false),
                 color: pick_workspace_color(&used, workspace.0.as_u128()),
                 focus,
                 root: Pane::Leaf {
@@ -929,7 +954,7 @@ impl Host {
         self.detected.retain(|id, _| self.sessions.contains_key(id));
         self.screens.retain(|id, _| self.detected.contains_key(id));
         self.titles.retain(|id, _| self.sessions.contains_key(id));
-        self.out.layout(&self.state)?;
+        self.out.layout(&mut self.state)?;
         self.update_team(false)
     }
     fn open(
@@ -1062,7 +1087,9 @@ impl Host {
         }
         if p.is_none() {
             if let Some(label) = name.filter(|s| !s.trim().is_empty()) {
-                next.spaces.last_mut().unwrap().name = label.trim().to_owned();
+                let space = next.spaces.last_mut().unwrap();
+                space.name = label.trim().to_owned();
+                space.name_locked = Some(true);
             }
         }
         if background && self.state.current.is_some() {
@@ -1104,6 +1131,7 @@ impl Host {
             );
             let space = next.spaces.last_mut().unwrap();
             space.name = "Agent + tests + browser".into();
+            space.name_locked = Some(true);
             space.root.rename_surface(ctx.pane, ctx.id, "agent".into());
             let browser = PaneSurface::browser("browser", "about:blank".into());
             let content = PaneContent::Tabs {
@@ -1131,7 +1159,7 @@ impl Host {
         }
         next.record_child(ctx.id, &child);
         self.state = next;
-        self.out.layout(&self.state)?;
+        self.out.layout(&mut self.state)?;
         self.sessions.insert(
             ctx.id,
             child.attach(
@@ -1571,11 +1599,8 @@ impl Host {
             CloseWorkspace { workspace } => s.close_workspace(workspace),
             Name { workspace, name } => {
                 if let Some(w) = s.spaces.iter_mut().find(|w| w.id == workspace) {
-                    w.name = if name.trim().is_empty() {
-                        terminal_tab_title_for_cwd(w.root.terminal_surface_cwd(w.focus).as_deref())
-                    } else {
-                        name.trim().to_owned()
-                    };
+                    w.name_locked = Some(!name.trim().is_empty());
+                    w.name = name.trim().to_owned();
                 }
             }
             Color { workspace, color } => {
@@ -1936,14 +1961,14 @@ fn main() -> Result<()> {
                 }
                 host.refresh_agents()?;
                 host.update_team(false)?;
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 {
                     let mut changed = false;
                     for (id, pid) in host.state.pids.clone() {
                         if host.state.ssh.contains_key(&id) {
                             continue;
                         }
-                        if let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+                        if let Some(cwd) = flowmux_procmon::process_cwd(pid) {
                             if cwd.is_dir() {
                                 changed |= host.state.directory(id, cwd)?;
                             }

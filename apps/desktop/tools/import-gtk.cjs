@@ -470,6 +470,7 @@ function buildProfile(stateFile, destination, agentDir) {
         spaces.push({
           id,
           name: w.custom_title || w.name,
+          name_locked: !!w.custom_title,
           cwd,
           ssh: dest,
           team,

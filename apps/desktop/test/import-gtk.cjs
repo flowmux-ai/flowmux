@@ -193,6 +193,7 @@ extra.workspaces.push({
 extra.workspaces[1].surfaces[0].root_pane.content.surfaces[0].scrollback =
   'oldest' + '"\\'.repeat(63 * 1024) + '한글🌊'.repeat(900) + 'Remote output'
 // GTK's owned saves keep focus on the last saved window, not at the top level.
+extra.workspaces[0].custom_title = 'Terminal'
 extra.active_workspace = null
 extra.windows = extra.workspaces.map(({ id }) => ({ workspace_order: [id], active_workspace: id }))
 extra.windows.push({ workspace_order: [], active_workspace: null })
@@ -220,6 +221,8 @@ for (const [agent, session, shell] of providers) {
 }
 const layout = read(path.join(profile, 'layout.json'))
 assert.equal(layout.current, layout.spaces[1].id)
+assert.equal(layout.spaces[0].name, 'Terminal')
+assert.deepEqual(layout.spaces.map((w) => w.name_locked), [true, false])
 assert.notEqual(layout.current, extra.workspaces[1].id)
 assert.deepEqual(read(path.join(profile, 'ssh-ports.json'))[layout.current], config.forwards)
 const remoteHistory = read(path.join(profile, 'history.json'))[remote]
@@ -507,6 +510,7 @@ verifyHistory()
 const initial = get('layout')
 const edited = structuredClone(initial)
 edited.spaces[0].name = 'Desktop 변경'
+edited.spaces[0].name_locked = true
 fs.writeFileSync(path.join(profile, 'layout.json'), JSON.stringify(edited))
 const exported = exportGtk(profile, back)
 assert.equal(exported.recoveries, 1)
@@ -514,6 +518,7 @@ assert.equal(exported.images, 1)
 assert.throws(() => exportGtk(profile, back), /new GTK export directory/)
 const reverted = read(path.join(back, 'state.json'))
 assert.equal(reverted.workspaces[0].name, 'Desktop 변경')
+assert.equal(reverted.workspaces[0].custom_title, 'Desktop 변경')
 assert.equal(reverted.workspaces[0].location.type, 'team')
 assert.doesNotMatch(JSON.stringify(reverted), /binding|ignored|secret|\\u001b/)
 assert.doesNotMatch(fs.readFileSync(path.join(back,'desktop-transcripts.json'), 'utf8'), /automatic_choice|private command/)

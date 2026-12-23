@@ -199,7 +199,7 @@ function exportGtk(source, destination) {
         } else throw Error('Unsupported GTK tab type')
       }
     }
-    const workspaces = layout.spaces.map(({ id, name, cwd, team, color, root, ssh }) => {
+    const workspaces = layout.spaces.map(({ id, name, name_locked, cwd, team, color, root, ssh }) => {
       const location = ssh
         ? sshLocation(ssh, ports[id] || [])
         : { type: team ? 'team' : 'local', root_dir: cwd }
@@ -212,6 +212,7 @@ function exportGtk(source, destination) {
       return {
         id,
         name,
+        custom_title: name_locked ? name : null,
         color,
         location,
         surfaces: [

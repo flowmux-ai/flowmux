@@ -298,7 +298,7 @@ impl Host {
             self.out
                 .json(&serde_json::json!({"resumedAgents":resumed}))?;
         }
-        self.out.layout(&self.state)?;
+        self.out.layout(&mut self.state)?;
         for (id, child) in children {
             self.sessions.insert(
                 id,

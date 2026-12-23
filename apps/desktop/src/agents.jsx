@@ -27,6 +27,10 @@ export const statusText = {
   unknown: '상태 미확인',
   running: '실행 중',
 }
+export function agentSummary(agent) {
+  const status = statusText[agent.retry || agent.status]
+  return !agent.retry && agent.detail ? status + ' · ' + agent.detail : status
+}
 export function presence(old, event) {
   const { presence: id, name } = event
   const status = event.process && event.status === 'unknown' ? 'running' : event.status

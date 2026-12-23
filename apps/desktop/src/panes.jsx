@@ -709,7 +709,7 @@ function Pane({ pane: p, ui }) {
             >
               <button
                 role="tab"
-                title={t.title}
+                title={ui.tabLabel(t)}
                 aria-selected={t.id === tab.id}
                 tabIndex={t.id === tab.id ? 0 : -1}
                 onKeyDown={(e) => {
@@ -738,7 +738,7 @@ function Pane({ pane: p, ui }) {
                 <Icon
                   name={{ browser: 'web', editor: 'diff', chat: 'chat' }[t.kind.type] || 'term'}
                 />
-                <span>{t.title}</span>
+                <span>{ui.tabLabel(t)}</span>
               </button>
               <Tool label="Close tab" name="x" run={() => ui.closeTab(p, t)} />
             </div>

@@ -5,11 +5,11 @@ const assert = require('node:assert/strict')
 test('A switch shows at once, survives earlier host layouts, and yields to the host after three', async (t) => {
   const { hostLayout, switchTo } = await import('../src/switching.js')
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const leaf = (id, active, ...tabs) => ({ kind: 'leaf', id, content: { active, surfaces: tabs.map((id) => ({ id })) } })
+  const leaf = (id, active, ...tabs) => ({ kind: 'leaf', id, content: { active, surfaces: tabs.map((id) => ({ id, title: id })) } })
   const layout = (current, focus, left, right, background) => ({
     current,
     spaces: [
-      { id: 'one', focus, background, root: { kind: 'split', id: 's', first: leaf('l', left, 'a', 'b'), second: leaf('r', right, 'c', 'd') } },
+      { id: 'one', name_locked: false, name: focus === 'l' ? left : right, focus, background, root: { kind: 'split', id: 's', first: leaf('l', left, 'a', 'b'), second: leaf('r', right, 'c', 'd') } },
       { id: 'two', focus: 'm', root: leaf('m', 'e', 'e') },
     ],
   })

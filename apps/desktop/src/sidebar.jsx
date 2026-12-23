@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useRef, useLayoutEffect } from 'react'
 import { acceptDrop } from './windows'
-import { Agents, AgentLabel, highlights, statusText } from './agents'
+import { Agents, AgentLabel, agentSummary, highlights } from './agents'
 import { Icon, Tool } from './icons'
 import { leaves, move } from './panes'
 import { sidebarDetails, shorten, focusedTitle } from '../sidebar-details.cjs'
@@ -165,7 +165,12 @@ export default function Sidebar({ ui }) {
                 }
                 aria-current={focused}
                 title={
-                  [w.name, title, ...entries.map(({ t }) => t.kind.cwd), ...paths.map((x) => x.title)]
+                  [
+                    w.name,
+                    title,
+                    ...entries.flatMap(({ t, agent }) => [agentSummary(agent), t.kind.cwd]),
+                    ...paths.map((x) => x.title),
+                  ]
                     .filter(Boolean)
                     .join('\n') || undefined
                 }
@@ -181,7 +186,7 @@ export default function Sidebar({ ui }) {
               {entries.map(({ t, agent }, i) => (
                 <div key={t.id} className="ws-agent">
                   <AgentLabel agent={agent} overflow={i === entries.length - 1 ? overflow : 0} />
-                  <span className="path">{statusText[agent.retry || agent.status]}</span>
+                  <span className="path">{agentSummary(agent)}</span>
                   <span className="path">{shorten(t.kind.cwd)}</span>
                 </div>
               ))}

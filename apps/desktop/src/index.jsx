@@ -37,7 +37,7 @@ import {
 } from '../notifications.cjs'
 import { SessionFlow } from './flow'
 import { Office } from './office'
-import { Agents, presence } from './agents'
+import { Agents, agentSummary, presence } from './agents'
 import { chatDetail } from '../transcript-work.cjs'
 import { Destination, destinations } from './handoff'
 import Sidebar from './sidebar'
@@ -1391,6 +1391,10 @@ function App({
   const available = hosted.filter((row) => !row.local || layout.pids[row.local])
   const managed = available.filter((row) => !row.shell)
   const ui = {
+    tabLabel(t) {
+      const agent = signals[t.id]
+      return agent ? t.title + ' · ' + agentSummary(agent) : t.title
+    },
     liveAgents,
     release,
     managed,

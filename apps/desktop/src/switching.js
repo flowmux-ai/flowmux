@@ -20,6 +20,7 @@ function switched(layout, { id, workspace }) {
   if (current && layout.current === space.id) return layout
   const next = current ? space : {
     ...space,
+    ...(space.name_locked === false && { name: pane.content.surfaces.find((t) => t.id === id).title }),
     focus: pane.id,
     root: replace(space.root, { ...pane, content: { ...pane.content, active: id } }),
   }

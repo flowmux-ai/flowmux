@@ -68,6 +68,31 @@ fn ssh_moves_stay_in_workspace_and_parked_tabs_can_return() {
 }
 
 #[test]
+fn legacy_workspace_names_follow_the_tab_until_explicitly_named() {
+    let (mut host, _events) = test_host();
+    let t = host.state.add(None, None).unwrap();
+    let w = &mut host.state.spaces[0];
+    w.name_locked = None;
+    w.name = "Terminal".into();
+    w.root.rename_surface(t.pane, t.id, "Build".into());
+    w.refresh_name();
+    assert_eq!(w.name, "Build");
+    w.name_locked = None;
+    w.name = "Project".into();
+    w.refresh_name();
+    assert_eq!(w.name, "Project");
+    host.command(Command::Name {
+        workspace: t.workspace,
+        name: "Terminal".into(),
+    })
+    .unwrap();
+    let mut saved: Layout =
+        serde_json::from_slice(&serde_json::to_vec(&host.state).unwrap()).unwrap();
+    saved.spaces[0].refresh_name();
+    assert_eq!(saved.spaces[0].name, "Terminal");
+}
+
+#[test]
 fn closing_a_workspace_selects_a_visible_one() {
     let mut layout = Layout::default();
     for _ in 0..4 {
