@@ -5,11 +5,10 @@ import { createPortal } from 'react-dom'
 import {
   acceptDrop,
   openWindow,
-  createWorkspace,
-  launchWorkspace,
+  reserveWorkspace,
   project,
   commitWindows,
-  returnToMain,
+  moveToWindow,
   windowLost,
   failedWindowRequest,
 } from './windows'
@@ -526,8 +525,8 @@ function App({
 }) {
   const labels = React.useContext(KeyHints)
   const { key, doc: document } = layout.target
-  const newWorkspace = () => createWorkspace(key, tab?.id)
-  const launch = (params) => launchWorkspace(key, params)
+  const newWorkspace = () => send({ op: 'workspace', workspace: reserveWorkspace(key), source: tab?.id })
+  const launch = (params) => send({ op: 'launch', workspace: reserveWorkspace(key), ...params })
   const [panels, setPanels] = useState([])
   const flow = React.useRef(null)
   const toggle = (name) =>
@@ -554,6 +553,7 @@ function App({
       const chat = await openChat({ agent: provider, cwd, ...destination })
       viewEvent({ chat, sessionId, draft, preferences })
     } catch (e) {
+      if (destination.workspace) failedWindowRequest(destination.workspace)
       setToast(e.message)
     }
   }
@@ -588,7 +588,7 @@ function App({
             chatTitle: 'New Chat',
             cwd: (w?.ssh ? '' : chatFolder(p, w)) || '~',
             openChat: (provider, cwd, preferences) =>
-              startChat({ provider, cwd, preferences }, { workspace: crypto.randomUUID() }),
+              startChat({ provider, cwd, preferences }, { workspace: reserveWorkspace(key) }),
           }
         : p && !w?.ssh
           ? { cwd: chatFolder(p, w), openChat: chatIn(p.id) }
@@ -1031,6 +1031,7 @@ function App({
     setPopup({
       kind: 'edit',
       title: 'Rename tab',
+      body: 'Leave empty and click OK to return to automatic mode.',
       value: t.title,
       accept: (title) => send({ op: 'rename', id: t.id, title }),
     })
@@ -1185,7 +1186,7 @@ function App({
       ...(t.kind.type === 'terminal'
         ? [...fileItems(t), ['Copy session ID', () => copySession(t)]]
         : [['Copy URL', () => copyLocation(t)]]),
-      ...(key ? [['Move to main window', () => returnToMain(t.id, views, w.ssh)]] : []),
+      ...(key ? [['Move to main window', () => moveToWindow(t.id, views[0], w.ssh)]] : []),
       ['Move', targets.length ? targets : null, targets.length ? '›' : ''],
     ])
   }
@@ -1614,7 +1615,7 @@ function App({
                   if (!id) return
                   e.preventDefault()
                   acceptDrop(id)
-                  returnToMain(id, views)
+                  moveToWindow(id, layout)
                 }}
               >
                 <Icon name="term" />

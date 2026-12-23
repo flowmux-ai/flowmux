@@ -4748,6 +4748,12 @@ fn editor_session_update_persists_view_and_tracks_active_title() {
     };
     assert_eq!(session.open_files[0].cursor_line, 8);
     assert_eq!(session.zoom_percent, Some(140));
+    assert!(pane.rename_surface(pane_id, editor_id, "Pinned".into()));
+    assert!(pane.reset_surface_title(pane_id, editor_id));
+    assert_eq!(
+        pane.surface_title(pane_id, editor_id),
+        Some("문서-日本語.rs")
+    );
 
     let empty = EditorSessionState::default();
     assert!(pane.set_surface_editor_session(pane_id, editor_id, empty));

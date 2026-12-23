@@ -57,7 +57,7 @@ module.exports = async ({ wc, js, wait, count, click, state, post }) => {
     await show(second)
     const tab = await point(`.tab[data-surface="${first}"] [role=tab]`), screen = await point('.screen')
     await check(label, () => {
-      if (label === 'shortcut') return press('Left', ['control', 'shift'])
+      if (label === 'shortcut') return press('Left', [process.platform === 'darwin' ? 'meta' : 'control', 'shift'])
       pointer(tab)
       if (label === 'terminal') pointer(screen)
     })

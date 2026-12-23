@@ -953,7 +953,8 @@ impl Host {
         self.forks.retain(|id, _| self.sessions.contains_key(id));
         self.detected.retain(|id, _| self.sessions.contains_key(id));
         self.screens.retain(|id, _| self.detected.contains_key(id));
-        self.titles.retain(|id, _| self.sessions.contains_key(id));
+        self.titles
+            .retain(|id, _| self.sessions.contains_key(id) || s.locate(*id).is_ok());
         self.out.layout(&mut self.state)?;
         self.update_team(false)
     }
@@ -1462,6 +1463,7 @@ impl Host {
                     if !s.directory(id, cwd)? {
                         return Ok(());
                     }
+                    self.titles.remove(&id);
                 }
             }
             Surface {
@@ -1628,12 +1630,16 @@ impl Host {
             Rename { id, title } => {
                 let (i, p) = s.locate(id)?;
                 let root = &mut s.spaces[i].root;
-                let name = if title.trim().is_empty() {
-                    terminal_tab_title_for_cwd(root.terminal_surface_cwd(p).as_deref())
+                if !title.trim().is_empty() {
+                    root.rename_surface(p, id, title.trim().to_owned());
+                } else if let Some(connection) = s.ssh.get(&id) {
+                    root.rename_surface(p, id, connection.host().to_owned());
                 } else {
-                    title.trim().to_owned()
-                };
-                root.rename_surface(p, id, name);
+                    root.reset_surface_title(p, id);
+                    if let Some(title) = self.titles.get(&id) {
+                        root.set_surface_title_auto(p, id, title.clone());
+                    }
+                }
             }
             Move { id, pane, index } => s.move_tab(id, pane, index)?,
             SplitTab {
@@ -1651,7 +1657,7 @@ impl Host {
             AgentScreen { id, pid, text } => return self.agent_screen(id, pid, &text),
             TitleSignal { id, title } => {
                 if !self.sessions.contains_key(&id) {
-                    if browser::title(s, id, title) {
+                    if browser::title(s, &mut self.titles, id, title) {
                         self.out.layout(s)?;
                     }
                     return Ok(());
@@ -1969,8 +1975,9 @@ fn main() -> Result<()> {
                             continue;
                         }
                         if let Some(cwd) = flowmux_procmon::process_cwd(pid) {
-                            if cwd.is_dir() {
-                                changed |= host.state.directory(id, cwd)?;
+                            if cwd.is_dir() && host.state.directory(id, cwd)? {
+                                host.titles.remove(&id);
+                                changed = true;
                             }
                         }
                     }

@@ -56,15 +56,24 @@ pub fn open(layout: &mut Layout, q: &Value) -> Result<Value> {
     Ok(json!({"pane":pane,"placement_strategy":placement}))
 }
 
-pub fn title(layout: &mut Layout, id: SurfaceId, title: String) -> bool {
+pub fn title(
+    layout: &mut Layout,
+    titles: &mut HashMap<SurfaceId, String>,
+    id: SurfaceId,
+    title: String,
+) -> bool {
     let Ok((index, pane)) = layout.locate(id) else {
         return false;
     };
     let root = &mut layout.spaces[index].root;
-    matches!(
+    if !matches!(
         root.find_surface_ref(pane, id).map(|s| &s.kind),
         Some(flowmux_core::SurfaceKind::Browser { .. })
-    ) && root.set_surface_title_auto(pane, id, title)
+    ) {
+        return false;
+    }
+    titles.insert(id, title.clone());
+    root.set_surface_title_auto(pane, id, title)
 }
 
 // The child WebContents is already navigating. Leave restoration blank until
@@ -270,13 +279,26 @@ mod tests {
         .unwrap();
         let pane = serde_json::from_value(reply["pane"].clone()).unwrap();
         let source = layout.spaces[0].root.active_surface_id(pane).unwrap();
-        assert!(!title(&mut layout, term.id, "Unrelated".into()));
-        assert!(title(&mut layout, source, "Project".into()));
-        assert!(!title(&mut layout, source, "Project".into()));
+        let mut titles = HashMap::new();
+        assert!(!title(
+            &mut layout,
+            &mut titles,
+            term.id,
+            "Unrelated".into()
+        ));
+        assert!(title(&mut layout, &mut titles, source, "Project".into()));
+        assert!(!title(&mut layout, &mut titles, source, "Project".into()));
         layout.spaces[0]
             .root
             .rename_surface(pane, source, "Pinned".into());
-        assert!(!title(&mut layout, source, "Page changed".into()));
+        assert!(!title(
+            &mut layout,
+            &mut titles,
+            source,
+            "Page changed".into()
+        ));
+        assert_eq!(titles[&source], "Page changed");
+        assert!(!titles.contains_key(&term.id));
         popup(&mut layout, source, id).unwrap();
         assert_eq!(layout.spaces[0].root.active_surface_id(pane), Some(id));
         assert!(popup(&mut layout, source, SurfaceId::new()).is_err());

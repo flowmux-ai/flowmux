@@ -76,15 +76,16 @@ module.exports = async (win, paths, post, capture, onlyTab = false) => {
         JSON.stringify(k) +
         `,ctrlKey:${process.platform !== 'darwin'},metaKey:${process.platform === 'darwin'},shiftKey:true,bubbles:true}))`,
     )
+  const drop = (target, surface) =>
+    target(`{
+       const dataTransfer=new DataTransfer()
+       dataTransfer.setData('application/x-flowmux-tab',${JSON.stringify(surface)})
+       document.querySelector('.empty-workspaces').dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}))
+     }`)
   if (onlyTab) {
     await until(() => main('!!document.querySelector(".empty-workspaces")'))
     await capture('empty-main')
-    // A tab from the child can also be dropped back onto the empty status page.
-    await main(`{
-       const dataTransfer=new DataTransfer()
-       dataTransfer.setData('application/x-flowmux-tab',${JSON.stringify(id)})
-       document.querySelector('.empty-workspaces').dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}))
-     }`)
+    await drop(main, id)
     await until(() => windows().length === 1)
     await until(() => main('window.keptTerm===document.querySelector(".focused .xterm")'))
     assert.deepEqual(Array.from(paths.keys()), snapshot)
@@ -196,8 +197,34 @@ module.exports = async (win, paths, post, capture, onlyTab = false) => {
     assert.deepEqual(Array.from(paths.keys()).sort(), snapshot)
   }
   await closeAll()
+  await capture('empty-child', child().webContents)
+  await main('document.querySelector(\'.focused button[aria-label="Add tab"]\').click()')
+  await until(() => paths.size === snapshot.length + 1)
+  const moved = Array.from(paths.keys()).find((id) => !snapshot.includes(id))
+  assert.ok(moved)
+  await drop(other, moved)
+  await until(() =>
+    other(`document.querySelector('.tab.is-active')?.dataset.surface===${JSON.stringify(moved)}`),
+  )
+  await capture('dropped-tab', child().webContents)
+  await closeAll()
   await other('document.querySelector(\'button[aria-label="New workspace"]\').click()')
   await until(() => other('!!document.querySelector(".xterm")'))
+  await closeAll()
+  await other(`document.querySelector('[aria-label="Workspace creation options"]').click()`)
+  await until(() => other('!!document.querySelector("dialog.menu")'))
+  await other(`[...document.querySelectorAll('[role=menuitem]')]
+    .find(x=>x.innerText.trim()==='New Agent…').click()`)
+  await until(() => other("document.querySelector('dialog p')?.innerText.includes('in a new workspace')"))
+  await other("[...document.querySelectorAll('dialog button')].find(b=>b.innerText==='Chat').click()")
+  await until(() => other("!!document.querySelector('#chat-effort option[value=low]')"))
+  await other(`{const s=document.querySelector('#chat-effort')
+    s.value='low'
+    s.dispatchEvent(new Event('change',{bubbles:true}))}`)
+  await until(() => other("document.querySelector('dialog button.ok')?.disabled===false"))
+  await other("document.querySelector('dialog button.ok').click()")
+  await until(() => other("!!document.querySelector('.focused .compose textarea')"))
+  await capture('new-chat-child', child().webContents)
   await closeAll()
   child().close()
   await until(() => windows().length === 1)

@@ -251,15 +251,32 @@ module.exports = async (win, paths, post, state, connection) => {
         ),
         fixture: 'rows',
       })
+    const renameTab = async (title) => {
+      await js(
+        'document.querySelector(".focused .tab.is-active [role=tab]").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))',
+      )
+      await count('dialog[open] input', 1)
+      await js(
+        `document.querySelector("dialog input").value=${JSON.stringify(title)};document.querySelector("dialog form").requestSubmit()`,
+      )
+      await count('dialog', 0)
+    }
     await delay(500)
+    await js(`window.flowmux.send({op:'titleSignal',id:${JSON.stringify(id)},title:'Editing'})`)
+    await wait('document.querySelector(".ws-target strong").innerText==="Editing"')
+    await renameTab('Pinned')
+    await wait('document.querySelector(".ws-target strong").innerText==="Pinned"')
     osc(require('node:os').hostname(), cwd)
     await until(() => current() === cwd)
+    assert.equal(await js('document.querySelector(".ws-target strong").innerText'), 'Pinned')
+    await renameTab('')
     await wait('document.querySelector(".tab.is-active").innerText.includes("작업")')
     osc('foreign.invalid', foreign)
     await delay(150)
     assert.notEqual(current(), foreign)
     osc('', starting)
     await until(() => current() === starting)
+    await wait('!document.querySelector(".ws-target strong").innerText.includes("작업")')
     // PowerShell reports the new location through the prompt's OSC 9;9.
     const cd = win
       ? "Set-Location -LiteralPath '" + cwd.replaceAll("'", "''") + "'\r"
@@ -284,10 +301,11 @@ module.exports = async (win, paths, post, state, connection) => {
       bytes: Buffer.from('\x1b]9;4;1;50\x07\x1b]9;4;0\x07\x1b]9;12\x07'),
       fixture: 'rows',
     })
+    const focused = await js('document.hasFocus()')
     post({ id, bytes: Buffer.from('\x1b]9;Flowmux cwd notice\x07'), fixture: 'rows' })
-    await wait('document.querySelector(".tool.bell")?.classList.contains("unread")')
     await click('Notifications')
     await wait("document.querySelector('.notice-list')?.innerText.includes('Flowmux cwd notice')")
+    assert.equal(await js('document.querySelector(".tool.bell").classList.contains("unread")'), !focused)
     await count('.notice-list .notice-open', 1)
     await js('document.querySelector("dialog").dispatchEvent(new Event("cancel",{cancelable:true}))')
     await count('dialog', 0)
@@ -298,6 +316,7 @@ module.exports = async (win, paths, post, state, connection) => {
       assert.equal(space.cwd, dir)
       assert.equal(space.root.content.surfaces[0].kind.cwd, dir)
     }
+    await capture('auto-title')
     await checkWorkspace(2, cwd)
     await click('Split right')
     await count('.pane', 2)
@@ -308,6 +327,10 @@ module.exports = async (win, paths, post, state, connection) => {
     await count('.focused .conversation', 1)
     const name = "document.querySelector('.workspace.active strong').innerText"
     const title = "document.querySelector('.focused .tab.is-active [role=tab]').innerText"
+    await wait(name + " === 'codex Chat'")
+    await renameTab('Review')
+    await wait(name + " === 'Review'")
+    await renameTab('')
     await wait(name + " === 'codex Chat'")
     const workspace = state().current
     const rename = (name) =>

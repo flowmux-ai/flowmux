@@ -21,21 +21,13 @@ export function windowLost(key) {
     }
 }
 
-export function launchWorkspace(key, params) {
+export function reserveWorkspace(key) {
   const workspace = crypto.randomUUID()
   if (key) {
     owners.set(workspace, key)
     pending.add(workspace)
   }
-  send({ op: 'launch', workspace, ...params })
   return workspace
-}
-export function createWorkspace(key, source) {
-  if (!key) return send({ op: 'workspace', source })
-  const workspace = crypto.randomUUID()
-  owners.set(workspace, key)
-  pending.add(workspace)
-  send({ op: 'workspace', workspace, source })
 }
 
 export function openWindow(id) {
@@ -141,13 +133,12 @@ export function commitWindows(views) {
   }
 }
 
-export function returnToMain(id, views, remote) {
-  const primary = views[0]
-  const w = primary.spaces.find((space) => space.id === primary.current)
+export function moveToWindow(id, { target, spaces, current }, remote) {
+  const w = spaces.find((space) => space.id === current)
   if (w && !remote && !w.ssh)
     send({ op: 'move', id, pane: w.focus, index: Number.MAX_SAFE_INTEGER })
-  else send({ op: 'extract', id, workspace: crypto.randomUUID() })
-  send({ op: 'showWindow' })
+  else send({ op: 'extract', id, workspace: reserveWorkspace(target.key) })
+  send({ op: 'showWindow', workspace: target.key })
 }
 
 // GTK only tears off an unhandled drop outside the original window. A

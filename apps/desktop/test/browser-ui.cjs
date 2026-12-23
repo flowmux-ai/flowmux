@@ -882,6 +882,8 @@ module.exports = async ({ win, post, state, connection, js, count, capture, cont
     await new Promise((resolve) => setTimeout(resolve, 300))
     assert.equal(await cmd('title', p), 'Renamed by page')
     await count('.tab.is-active [role=tab][title="My report"]', 1)
+    await js(`window.flowmux.send({op:'rename',id:${JSON.stringify(event.identifier)},title:''})`)
+    await count('.tab.is-active [role=tab][title="Renamed by page"]', 1)
     await child.executeJavaScript('setTimeout(()=>window.close(),10);true')
     await count('.tab', 2)
     assert.equal(await cmd('url', p), base + '/b')

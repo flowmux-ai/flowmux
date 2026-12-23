@@ -389,6 +389,17 @@ pub struct EditorSessionState {
     pub zoom_percent: Option<u16>,
 }
 
+impl EditorSessionState {
+    fn tab_title(&self) -> String {
+        self.active_file
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Editor".into())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EditorFileState {
     pub path: PathBuf,
@@ -735,6 +746,21 @@ impl Pane {
         };
         surface.title = title;
         surface.title_locked = true;
+        true
+    }
+
+    pub fn reset_surface_title(&mut self, target: PaneId, surface_id: SurfaceId) -> bool {
+        let Some(surface) = self.find_surface_mut(target, surface_id) else {
+            return false;
+        };
+        surface.title_locked = false;
+        surface.title = match &surface.kind {
+            SurfaceKind::Terminal { cwd, .. } => terminal_tab_title_for_cwd(cwd.as_deref()),
+            SurfaceKind::SshTerminal { .. } => "SSH".into(),
+            SurfaceKind::Browser { .. } => "Browser".into(),
+            SurfaceKind::Chat { agent, .. } => format!("{agent} Chat"),
+            SurfaceKind::Editor { session, .. } => session.tab_title(),
+        };
         true
     }
 
@@ -1415,13 +1441,7 @@ impl Pane {
             *session = new_session;
         }
         if !surface.title_locked {
-            let title = session
-                .active_file
-                .as_deref()
-                .and_then(Path::file_name)
-                .map(|name| name.to_string_lossy().into_owned())
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| "Editor".into());
+            let title = session.tab_title();
             if surface.title != title {
                 surface.title = title;
                 changed = true;
