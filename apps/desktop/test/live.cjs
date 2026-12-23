@@ -1041,6 +1041,26 @@ module.exports = async (win, paths, post, state, connection) => {
   )
   await js("document.querySelector('dialog').dispatchEvent(new Event('cancel'))")
   await count('dialog', 0)
+  const closeAll = async () => {
+    await context('.workspace.active')
+    await js(
+      "Array.from(document.querySelectorAll('[role=menuitem]')).find(x=>x.innerText.trim()==='Close all workspaces').click()",
+    )
+    await wait('document.querySelector("dialog")?.innerText.includes("Close all workspaces?")')
+    await count('dialog .keep', 0)
+  }
+  await click('New workspace')
+  await count('.workspace', 2)
+  await closeAll()
+  await js('document.querySelector("dialog .danger").click()')
+  await count('.empty-workspaces', 1)
+  assert.equal(state().spaces.length, 0)
+  assert.deepEqual(state().pids, {})
+  await click('New workspace')
+  await count('.workspace', 1)
+  await count('.focused .xterm', 1)
+  assert.equal(Object.keys(state().pids).length, 1)
+  console.log('Close all workspaces and reopen passed')
   const hasCanvas = "!!document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')"
   const testMacRemount = process.platform === 'darwin' && (await js(hasCanvas))
   await require('./windows.cjs')(win, paths, post, capture, true)
@@ -1195,13 +1215,7 @@ module.exports = async (win, paths, post, state, connection) => {
   await js('document.querySelector(".actions button").click()')
   await count('dialog', 0)
   await count('.workspace', 2)
-  // The side panel item closes this window's workspaces; it never quits.
-  await context('.workspace.active')
-  await js(
-    "Array.from(document.querySelectorAll('[role=menuitem]')).find(x=>x.innerText.trim()==='Close all workspaces').click()",
-  )
-  await wait('document.querySelector("dialog")?.innerText.includes("Close all workspaces?")')
-  await count('dialog .keep', 0)
+  await closeAll()
   await js('document.querySelector("dialog").dispatchEvent(new Event("cancel"))')
   await count('dialog', 0)
   await count('.workspace', 2)

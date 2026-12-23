@@ -496,6 +496,9 @@ enum Command {
     CloseWorkspace {
         workspace: WorkspaceId,
     },
+    CloseWorkspaces {
+        workspaces: Vec<WorkspaceId>,
+    },
     ClosePane {
         pane: PaneId,
     },
@@ -556,6 +559,9 @@ enum Command {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Layout {
     spaces: Vec<Space>,
+    // Close all can leave a usable empty desktop. Other final closes still exit.
+    #[serde(default, skip_deserializing)]
+    keep_open: bool,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     ssh: HashMap<SurfaceId, ssh::Connection>,
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
@@ -607,6 +613,11 @@ impl Layout {
                 .find(|s| s.background.is_none())
                 .or(self.spaces.first())
                 .map(|s| s.id)
+        }
+    }
+    fn close_workspace(&mut self, workspace: WorkspaceId) {
+        if let Some(i) = self.spaces.iter().position(|w| w.id == workspace) {
+            self.remove_space(i)
         }
     }
     fn remove_pane(&mut self, i: usize, pane: PaneId) {
@@ -730,6 +741,7 @@ impl Layout {
                 },
             },
         });
+        self.keep_open = false;
         self.current = Some(workspace);
     }
     fn split_tab(&mut self, id: SurfaceId, pane: PaneId, direction: SplitDirection) -> Result<()> {
@@ -832,6 +844,7 @@ impl Layout {
         } else {
             let focus = PaneId::new();
             let workspace = WorkspaceId::new();
+            self.keep_open = false;
             let used = self
                 .spaces
                 .iter()
@@ -1549,11 +1562,13 @@ impl Host {
                     .background = None;
                 s.current = Some(workspace)
             }
-            CloseWorkspace { workspace } => {
-                if let Some(i) = s.spaces.iter().position(|w| w.id == workspace) {
-                    s.remove_space(i)
+            CloseWorkspaces { workspaces } => {
+                for workspace in workspaces {
+                    s.close_workspace(workspace);
                 }
+                s.keep_open = s.spaces.is_empty();
             }
+            CloseWorkspace { workspace } => s.close_workspace(workspace),
             Name { workspace, name } => {
                 if let Some(w) = s.spaces.iter_mut().find(|w| w.id == workspace) {
                     w.name = if name.trim().is_empty() {
@@ -2032,7 +2047,7 @@ fn main() -> Result<()> {
                 }
             }
         }
-        if host.state.spaces.is_empty() {
+        if host.state.spaces.is_empty() && !host.state.keep_open {
             // A daemon queues its final layout on an async writer. Let the UI
             // consume it and detach before closing the socket, even if the last
             // PTY acknowledgements are still in flight. Bound older clients.

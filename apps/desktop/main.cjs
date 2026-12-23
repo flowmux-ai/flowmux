@@ -184,6 +184,7 @@ const actions = new Set([
   'split',
   'close',
   'closeWorkspace',
+  'closeWorkspaces',
   'closePane',
   'rename',
 ])

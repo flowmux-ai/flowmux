@@ -416,6 +416,13 @@ function Desktop() {
         failedWindowRequest(event.failedWorkspace)
         return setError(event.error)
       }
+      if (event.closeWindow) {
+        const view = viewsRef.current.find((v) => v.target.key === event.closeWindow)
+        if (view && !view.spaces.length) {
+          view.target.keepEmpty = false
+          return setLayout((old) => ({ ...old }))
+        }
+      }
       if (event.confirmQuit || event.closeWindow) return setRequest(event)
       if (event.lostWindow) {
         windowLost(event.lostWindow)
@@ -873,15 +880,20 @@ function App({
   }
   const closeSpaces = (closingWindow = false) => {
     if (!spaces.length) return
-    const each = (op) => () => spaces.forEach((x) => send({ op, workspace: x.id }))
-    confirmClose(workspaceTabs(spaces), each('closeWorkspace'), {
+    const workspaces = spaces.map((x) => x.id)
+    const close = (background) => {
+      if (key && !closingWindow) layout.target.keepEmpty = true
+      if (background) workspaces.forEach((workspace) => send({ op: 'backgroundWorkspace', workspace }))
+      else send({ op: 'closeWorkspaces', workspaces })
+    }
+    confirmClose(workspaceTabs(spaces), () => close(false), {
       title: closingWindow ? 'Close window?' : 'Close all workspaces?',
       body:
         spaces.length === 1
           ? 'This will close “' + spaces[0].name + '” and all its tabs.'
           : 'This will close all ' + spaces.length + ' workspaces in this window and their tabs.',
       action: closingWindow ? 'Close window' : 'Close all',
-      keep: each('backgroundWorkspace'),
+      keep: () => close(true),
     })
   }
   useEffect(() => {

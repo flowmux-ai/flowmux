@@ -96,6 +96,8 @@ export function project(layout) {
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(space)
   }
+  for (const [key, target] of windows)
+    if (target.keepEmpty && !groups.has(key)) groups.set(key, [])
   for (const id of owners.keys())
     if (!pending.has(id) && !layout.spaces.some((w) => w.id === id)) owners.delete(id)
   const result = []
@@ -105,6 +107,7 @@ export function project(layout) {
       spaces.find((w) => w.id === layout.current) ||
       spaces.find((w) => w.id === target.selected) ||
       spaces[0]
+    if (current && !target.selected) target.keepEmpty = false
     target.selected = current?.id
     result.push({
       target,

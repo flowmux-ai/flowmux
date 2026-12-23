@@ -184,6 +184,28 @@ module.exports = async (win, paths, post, capture, onlyTab = false) => {
   await other('document.querySelector(\'button[aria-label="New workspace"]\').click()')
   await until(() => other("document.querySelectorAll('.workspace').length===2"))
   assert.equal(paths.size, snapshot.length + 2)
+  const closeAll = async () => {
+    await other(`document.querySelector('.workspace').dispatchEvent(
+      new MouseEvent('contextmenu', {button:2,bubbles:true,clientX:95,clientY:78}))`)
+    await until(() => other('!!document.querySelector("dialog.menu")'))
+    await other(`[...document.querySelectorAll('[role=menuitem]')]
+      .find(x=>x.innerText.trim()==='Close all workspaces').click()`)
+    await until(() => other('!!document.querySelector("dialog.alert")'))
+    await other('document.querySelector(".danger").click()')
+    await until(() => other('!!document.querySelector(".empty-workspaces")'))
+    assert.deepEqual(Array.from(paths.keys()).sort(), snapshot)
+  }
+  await closeAll()
+  await other('document.querySelector(\'button[aria-label="New workspace"]\').click()')
+  await until(() => other('!!document.querySelector(".xterm")'))
+  await closeAll()
+  child().close()
+  await until(() => windows().length === 1)
+  await key(win, 'n')
+  await until(() => child())
+  await until(() => other('!!document.querySelector(".xterm")'))
+  await other('document.querySelector(\'button[aria-label="New workspace"]\').click()')
+  await until(() => other("document.querySelectorAll('.workspace').length===2"))
   child().close()
   await until(() => other('!!document.querySelector("dialog.alert")'))
   await other('document.querySelector(".danger").click()')

@@ -132,7 +132,7 @@ function profileHost(profile) {
       onMessage(event)
       // The host exits after publishing the last empty layout. Stop sending
       // terminal acknowledgements and release the socket before it shuts down.
-      if (event.spaces?.length === 0) finish()
+      if (event.spaces?.length === 0 && !event.keep_open) finish()
     })
     function finish(error) {
       if (finished) return
