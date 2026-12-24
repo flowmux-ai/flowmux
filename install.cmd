@@ -1,7 +1,7 @@
 @echo off
 rem SPDX-License-Identifier: GPL-3.0-or-later
 rem Usage: install.cmd [--check] [--yes]
-rem --check lists missing build tools. --yes installs them without asking.
+rem --check lists missing build tools and agent commands. --yes installs them without asking.
 setlocal EnableExtensions DisableDelayedExpansion
 set "DEPS_CHECK="
 set "DEPS_YES="
@@ -47,14 +47,13 @@ if not exist ".git" (
     goto failed
 )
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows-deps.ps1 %DEPS_CHECK% %DEPS_YES%
-if errorlevel 1 (
-    if not defined DEPS_CHECK goto failed
-    popd
-    exit /b 1
-)
+set "DEPS_STATUS=%errorlevel%"
+if not "%DEPS_STATUS%"=="0" if not defined DEPS_CHECK goto failed
+rem Agent commands are optional and never stop the installation. Ask before the long build.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows-agents.ps1 %DEPS_CHECK% %DEPS_YES%
 if defined DEPS_CHECK (
     popd
-    exit /b 0
+    exit /b %DEPS_STATUS%
 )
 
 set "VERSION="

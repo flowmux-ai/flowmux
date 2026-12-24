@@ -118,8 +118,9 @@ install.cmd --check
 install.cmd
 ```
 
-`--check` only lists missing build tools. Without it, the script asks once and
-then installs what is missing. Use `install.cmd --yes` to skip the question.
+`--check` only lists missing build tools and agent commands. Without it, the script
+asks once and then installs the missing build tools. Use `install.cmd --yes` to
+answer yes to every question, including the agent questions below.
 
 | Tool | Installed as |
 |---|---|
@@ -130,6 +131,18 @@ then installs what is missing. Use `install.cmd --yes` to skip the question.
 Tools that are already installed are reused. The script verifies the downloads by
 SHA-256, or by Microsoft's signature for the Build Tools. To remove the private copies,
 delete the `flowmux-build` folder.
+
+Next, the script checks that a new terminal can run `claude`, `codex` and `agy`.
+For each command that is not ready, it asks whether to:
+
+- add the folder to your user `PATH` if the CLI is already installed, or
+- run the official installer for [Claude Code](https://claude.ai/install.ps1),
+  [Codex](https://chatgpt.com/codex/install.ps1) or
+  [Antigravity CLI](https://antigravity.google/cli/install.ps1) and add it to your user `PATH`.
+
+Press Enter to skip a command. These CLIs are optional, so a failed agent installation
+does not stop the Flowmux installation. Open a new terminal to use the new commands.
+If Flowmux is running, fully quit and reopen it.
 
 The script then builds the release host, CLI and Electron app for your account.
 The build needs no signing certificate or administrator rights. Open Flowmux from

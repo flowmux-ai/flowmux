@@ -206,6 +206,7 @@ install.cmd
 ```
 
 The Windows script offers to install missing build tools, then builds and installs an unsigned copy for your account.
+It also offers to set up the `claude`, `codex` and `agy` commands if a new terminal cannot run them.
 If Flowmux is running, finish your work, fully quit and reopen it from the Start menu to switch builds.
 See the [setup guide](docs/setup.md#build-from-source) for prerequisites and platform options.
 
