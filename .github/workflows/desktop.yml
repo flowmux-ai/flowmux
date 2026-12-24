@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Desktop
 on:
+  workflow_call:
+  schedule:
+    - cron: '23 18 * * *'
   workflow_dispatch:
     inputs:
       suite:
@@ -26,7 +29,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: desktop-${{ github.ref }}-${{ inputs.suite || 'regression' }}
+  group: desktop-${{ github.ref }}-${{ inputs.suite || github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -35,8 +38,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.suite == 'mac-endurance' && '["macos-15"]' || '["ubuntu-22.04","windows-2025","macos-15"]') }}
-        probe: ${{ fromJSON(inputs.suite == 'extended' && '["team","reconnect","memory"]' || inputs.suite == 'recovery' && '["team","reconnect"]' || (inputs.suite == 'measurements' || inputs.suite == 'mac-endurance') && '["memory"]' || '["regression"]') }}
+        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-22.04"]' || inputs.suite == 'mac-endurance' && '["macos-15"]' || '["ubuntu-22.04","windows-2025","macos-15"]') }}
+        probe: ${{ fromJSON((github.event_name == 'schedule' || inputs.suite == 'extended') && '["team","reconnect","memory"]' || inputs.suite == 'recovery' && '["team","reconnect"]' || (inputs.suite == 'measurements' || inputs.suite == 'mac-endurance') && '["memory"]' || '["regression"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ (matrix.probe == 'team' || matrix.probe == 'reconnect') && 160 || inputs.suite == 'mac-endurance' && 60 || 30 }}
     env:
@@ -141,18 +144,29 @@ jobs:
           path: ${{ runner.os == 'Windows' && format('{0}/flowmux-*/raw.csv', runner.temp) || '/tmp/fm-bench-*/raw.jsonl' }}
           if-no-files-found: error
           retention-days: 7
+      - name: Check settings, wheel input and all default and remapped shortcuts
+        if: matrix.probe == 'regression'
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          run=()
+          if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
+          FLOWMUX_TEST_OPTIONS=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_SHORTCUTS=1 "${run[@]}" node test/run-ui.cjs
+          FLOWMUX_TEST_SHORTCUTS=remap "${run[@]}" node test/run-ui.cjs
       - name: Exercise desktop windows, chat, restart and PTY recovery
         if: matrix.probe != 'memory'
         working-directory: apps/desktop
         shell: bash
         env:
           FLOWMUX_DESKTOP_CWD: ${{ github.workspace }}
+          SOAK_SECONDS: ${{ github.event_name == 'schedule' && 900 || 7200 }}
         run: |
           run=()
           if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
           case "${{ matrix.probe }}" in
-            team) FLOWMUX_TEST_TEAM=1 FLOWMUX_TEST_TEAM_SOAK_SECONDS=7200 "${run[@]}" node test/run-native.cjs; exit ;;
-            reconnect) FLOWMUX_TEST_RECONNECT_SOAK_SECONDS=7200 "${run[@]}" node test/reconnect.cjs; exit ;;
+            team) FLOWMUX_TEST_TEAM=1 FLOWMUX_TEST_TEAM_SOAK_SECONDS="$SOAK_SECONDS" "${run[@]}" node test/run-native.cjs; exit ;;
+            reconnect) FLOWMUX_TEST_RECONNECT_SOAK_SECONDS="$SOAK_SECONDS" "${run[@]}" node test/reconnect.cjs; exit ;;
           esac
           "${run[@]}" node test/run-ui.cjs
           if [[ "$RUNNER_OS" = Linux ]]; then

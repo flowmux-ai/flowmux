@@ -357,10 +357,14 @@ jobs:
           merge-multiple: true
       - run: node apps/desktop/tools/release-signatures.cjs --check
 
+  desktop-regression:
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.build_only && inputs.tag == github.ref_name))
+    uses: ./.github/workflows/desktop.yml
+
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.build_only))
-    needs: verify-signatures
+    needs: [verify-signatures, desktop-regression]
     runs-on: ubuntu-latest
     permissions:
       contents: write

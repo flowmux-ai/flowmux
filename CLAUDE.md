@@ -25,6 +25,12 @@ Use a separate desktop profile for live checks. On Windows follow the desktop
 workflow for staging the CLI. The Electron UI connects to the Rust terminal
 host. The Unix CLI and the independent Agent Host are packaged alongside the app.
 
+For Electron UI or input changes, rebuild the affected components and run
+the relevant [desktop scenarios](apps/desktop/QA.ko.md) in an isolated app.
+Extend the corresponding scenario when adding an option or shortcut. Verify
+the resulting behavior and record which parts used fixtures. Keep test
+failures, skipped cases and hardware checks visible in the report.
+
 The committed Monaco and Mermaid bundles support Rust builds without Node.js. Frontend
 changes use `scripts/build-editor-assets.sh`; commit the rebuilt assets with
 the source changes. Preserve upstream license markers in generated bundles.

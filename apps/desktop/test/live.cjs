@@ -1026,6 +1026,14 @@ module.exports = async (win, paths, post, state, connection) => {
       )
     return
   }
+  if (process.env.FLOWMUX_TEST_OPTIONS || process.env.FLOWMUX_TEST_SHORTCUTS) {
+    const button = (name) => js(
+      `Array.from(document.querySelectorAll('.options button')).find(b=>b.innerText.trim()===${JSON.stringify(name)}).click()`,
+    )
+    if (process.env.FLOWMUX_TEST_OPTIONS)
+      return require('./options-ui.cjs')({ win, js, wait, count, click, post, paths, state, button })
+    return require('./shortcuts-ui.cjs')({ wc, js, wait, count, click, post, paths, button })
+  }
   if (process.env.FLOWMUX_TEST_PARITY)
     return require('./parity-ui.cjs')({ win, js, wait, count, post, state, capture })
   if (process.env.FLOWMUX_TEST_TEAM)

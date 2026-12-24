@@ -35,6 +35,13 @@ running flowmux instance and verify the user-visible state changed as
 expected before reporting completion. If live verification is impossible,
 state the exact blocker.
 
+For desktop changes, use the [functional checks](apps/desktop/QA.ko.md).
+Add a regression that exercises the user action and checks its effect in the
+affected view or process. For settings, also check existing and new targets,
+restart and reset where applicable. A saved value or a dispatched command
+alone establishes only that step. Report the OS, build, input, observed result,
+substituted dependencies and any untested cases.
+
 Never close or restart a user's active flowmux or agent session to test a fix.
 Use an isolated instance with separate state and runtime directories. On macOS,
 use a short runtime path under `/tmp`.

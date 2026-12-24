@@ -401,7 +401,6 @@ module.exports = async ({
   await button('Skills')
   await count('.skill', 2)
   await count('.skill-agent', 10)
-  const target = '.skill[data-skill=flowmux-browser] [data-agent=Codex]'
   const skillPath = path.join(
     process.env.FLOWMUX_DESKTOP_PROFILE,
     '.agents',
@@ -409,17 +408,23 @@ module.exports = async ({
     'flowmux-browser',
     'SKILL.md',
   )
-  const skillButton = (label) =>
-    js(
-      `Array.from(document.querySelectorAll('${target} button')).find(b=>b.innerText==='${label}').click()`,
-    )
-  await skillButton('Install')
-  await wait(`document.querySelector('${target} button')?.innerText==='Up to date'`)
-  assert.ok(fs.existsSync(skillPath))
-  await capture('skills')
-  await skillButton('Remove')
-  await wait(`document.querySelector('${target} button')?.innerText==='Install'`)
-  assert.ok(!fs.existsSync(skillPath))
+  const rows = await js(`Array.from(document.querySelectorAll('.skill-agent'),
+    row=>[row.closest('.skill').dataset.skill,row.dataset.agent])`)
+  for (const [skill, agent] of rows) {
+    const sample = skill === 'flowmux-browser' && agent === 'Codex'
+    if (process.env.FLOWMUX_MIXED_BENCH && !sample) continue
+    const row = `document.querySelector('.skill[data-skill="${skill}"] [data-agent="${agent}"]')`
+    for (const [action, status] of [['Install', 'Up to date'], ['Remove', 'Install']]) {
+      const button = `Array.from(${row}.querySelectorAll('button')).find(b=>b.innerText==='${action}')`
+      await wait(button + '?.disabled===false')
+      await js(button + '.click()')
+      await wait(`${row}.querySelector('button').innerText==='${status}'`)
+      if (sample) {
+        assert.equal(fs.existsSync(skillPath), action === 'Install')
+        if (action === 'Install') await capture('skills')
+      }
+    }
+  }
   await button('Run diagnostics')
   await wait("document.querySelector('.doctor-report p') != null")
   if (!windows) await wait("Array.from(document.querySelectorAll('.doctor-report summary')).some(s => s.innerText === 'Browser')")

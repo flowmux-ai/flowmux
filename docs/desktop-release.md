@@ -10,6 +10,16 @@ release tag. Do not add signing credentials to a PR or to the repository.
 See the [GTK and Electron memory comparison](desktop-memory.md) for packaged
 app measurements, including per-tab costs and memory after closing tabs.
 
+## Functional checks
+
+Publication depends on Desktop regression for the release tag on Linux,
+Windows and macOS and on the package signature check. Record the commit and
+the [scenarios exercised](../apps/desktop/QA.ko.md) on each candidate. Keep
+real device input, provider and installer results separate from simulated
+events and fixture responses. Recheck the changed behavior on the installed
+package, including custom shortcuts and wheel input when input handling changes.
+List unresolved failures, skips and manual checks before approving the tag.
+
 ## Release configuration
 
 Use Actions variables for public values and Actions secrets for credentials.

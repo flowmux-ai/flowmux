@@ -899,6 +899,7 @@ export function Options({ options: draft, close, release }) {
               Focus border color
               <input
                 type="color"
+                name="focus_border_color"
                 disabled={autoFocusColor(draft)}
                 value={focusColor(draft)}
                 onChange={(e) => field('focus_border_color', e.target.value)}
@@ -998,6 +999,7 @@ export function Options({ options: draft, close, release }) {
             <label>
               Theme
               <select
+                name="theme"
                 value={draft.theme || ''}
                 onChange={(e) => field('theme', e.target.value || null)}
               >

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux desktop
 
-[Release checklist and current measurements (Korean)](CUTOVER.ko.md) · [Verification history](PROGRESS.ko.md)
+[Release checklist and current measurements (Korean)](CUTOVER.ko.md) · [Functional checks and gaps (Korean)](QA.ko.md) · [Verification history](PROGRESS.ko.md)
 
 **Installing this branch replaces the GTK launcher.** Both `./install.sh` and the release workflow build Electron with a Rust PTY host. To evaluate the candidate without replacing GTK, build a [standalone preview](#build-a-standalone-preview) and use a new `FLOWMUX_DESKTOP_PROFILE` directory. Keep a backup of the GTK profile and the previous installer.
 
