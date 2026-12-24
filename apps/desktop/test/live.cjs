@@ -318,6 +318,30 @@ module.exports = async (win, paths, post, state, connection) => {
     }
     await capture('auto-title')
     await checkWorkspace(2, cwd)
+    // A background BEL carries no message. Check the actual OS notification
+    // request, including that an explicit OSC message named "Bell" stays intact.
+    const { ipcMain } = require('electron')
+    const notices = []
+    const record = (_, m) => {
+      if (m.op === 'notify' && m.id === id) notices.push([m.title, m.message, m.level])
+    }
+    ipcMain.on('desktop:command', record)
+    try {
+      const source = state().spaces[0].root.content.surfaces[0].title
+      post({ id, bytes: Buffer.from('private output\x07'), fixture: 'rows' })
+      await until(() => notices.length >= 1)
+      post({ presence: id, process: true, name: 'codex', status: 'working' })
+      post({ id, bytes: Buffer.from('\x07\x1b]9;Bell\x07'), fixture: 'rows' })
+      await until(() => notices.length >= 3)
+      assert.deepEqual(notices, [
+        ['Terminal notification', source, 'info'],
+        ['Codex notification', source, 'info'],
+        ['Flowmux', 'Bell', 'info'],
+      ])
+    } finally {
+      ipcMain.off('desktop:command', record)
+      post({ presence: id, process: true, name: null })
+    }
     await click('Split right')
     await count('.pane', 2)
     const pane = state().spaces[1].focus

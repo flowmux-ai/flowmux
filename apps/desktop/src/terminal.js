@@ -220,7 +220,7 @@ function make(id) {
       if (sessions.has(id)) send({ op: 'titleSignal', id, title: latestTitle })
     }, 150)
   })
-  term.onBell(() => !replaying && notify(id, 'Bell'))
+  term.onBell(() => !replaying && notify(id, '', undefined, 'bell'))
   const directory = (cwd, host) => {
     if (replaying) return
     command(false)

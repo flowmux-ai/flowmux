@@ -187,7 +187,11 @@ function Desktop() {
         : key === 'antigravity' ? 'Antigravity' : provider
       let title = detail?.title ?? message
       let body = detail?.body ?? ''
-      if (given === 'turn_completed' || given === 'needs_input') {
+      if (given === 'bell') {
+        // BEL has no text or outcome. Identify the source without copying terminal output.
+        title = (agent || 'Terminal') + ' notification'
+        body = origin.source
+      } else if (given === 'turn_completed' || given === 'needs_input') {
         title = (agent || 'Agent') + (given === 'turn_completed' ? ' ready' : ' needs your input')
         body = message || origin.source
       }
@@ -431,8 +435,10 @@ function Desktop() {
       sources.clear()
       for (const w of event.spaces)
         for (const pane of leaves(w.root))
-          for (const t of pane.content.surfaces)
-            sources.set(t.id, { workspace: w.id, source: w.name + ' / ' + t.title, agent: t.kind.agent })
+          for (const t of pane.content.surfaces) {
+            const source = w.name === t.title ? w.name : w.name + ' / ' + t.title
+            sources.set(t.id, { workspace: w.id, source, agent: t.kind.agent })
+          }
       const ids = new Set(sources.keys())
       for (const id of turns.keys()) if (!event.pids[id]) turns.delete(id)
       pruneViews(ids)

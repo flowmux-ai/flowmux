@@ -110,7 +110,7 @@ export function Inbox({ items, update, open, spaces }) {
                   <time>{new Date(x.time).toLocaleTimeString()}</time>
                 </div>
                 <strong title={x.title}>{x.title}</strong>
-                <small title={x.source}>{x.source}</small>
+                {x.source !== x.body && <small title={x.source}>{x.source}</small>}
                 {x.body && <span className="notice-body" title={x.body}>{x.body}</span>}
               </div>
             </button>
