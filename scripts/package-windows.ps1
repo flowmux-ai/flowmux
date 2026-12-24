@@ -4,6 +4,13 @@ $root = Join-Path $env:FLOWMUX_PACKAGE_OUT 'Flowmux-win32-x64'
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 if (!(Test-Path $compiler)) { throw 'Install Inno Setup 6 before packaging' }
 if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+# Build runners have the Visual C++ runtime. Users may not, so reject binaries that import it.
+$binaries = @(Get-ChildItem (Join-Path $root 'resources\app\bin') -Recurse -File | Where-Object { $_.Extension -in '.exe','.dll' })
+if (!$binaries) { throw 'Missing packaged binaries' }
+foreach ($file in $binaries) {
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($file.FullName))
+    if ($text -match '(?i)(vcruntime|msvcp)\d+\w*\.dll') { throw "$($file.Name) needs $($Matches[0]), which a clean Windows does not have" }
+}
 $setup = "$PWD\dist\flowmux-desktop_$($env:VERSION)_amd64.exe"
 $installed = "$env:RUNNER_TEMP\Flowmux installation test"
 function Sign-FlowmuxFile($file) {
