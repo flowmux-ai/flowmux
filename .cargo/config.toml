@@ -3,3 +3,8 @@ include = [{ path = "../.git/info/flowmux-cargo.toml", optional = true }]
 
 [net]
 git-fetch-with-cli = true
+
+# A clean Windows has no Visual C++ runtime, so link it into the binaries.
+# scripts/package-windows.ps1 rejects packages that still import it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]
