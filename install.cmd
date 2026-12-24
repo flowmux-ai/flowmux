@@ -1,6 +1,26 @@
 @echo off
 rem SPDX-License-Identifier: GPL-3.0-or-later
+rem Usage: install.cmd [--check] [--yes]
+rem --check lists missing build tools. --yes installs them without asking.
 setlocal EnableExtensions DisableDelayedExpansion
+set "DEPS_CHECK="
+set "DEPS_YES="
+:options
+if "%~1"=="" goto start
+if /i "%~1"=="--check" (
+    set "DEPS_CHECK=-Check"
+) else if /i "%~1"=="--yes" (
+    set "DEPS_YES=-Yes"
+) else if /i "%~1"=="-y" (
+    set "DEPS_YES=-Yes"
+) else (
+    echo Usage: install.cmd [--check] [--yes] 1>&2
+    exit /b 2
+)
+shift /1
+goto options
+
+:start
 pushd "%~dp0"
 if errorlevel 1 exit /b 1
 
@@ -14,10 +34,33 @@ for %%D in ("%ProgramFiles(x86)%" "%ProgramFiles%" "%LOCALAPPDATA%\Programs") do
     if not defined ISCC if exist "%%~D\Inno Setup 6\ISCC.exe" set "ISCC=%%~D\Inno Setup 6\ISCC.exe"
 )
 
+rem Private Node.js and Cargo precede older copies. The private Git is only a fallback.
+set "CARGO_BIN=%USERPROFILE%\.cargo\bin"
+if defined CARGO_HOME set "CARGO_BIN=%CARGO_HOME%\bin"
+set "PATH=%LOCALAPPDATA%\flowmux-build\node;%CARGO_BIN%;%PATH%;%LOCALAPPDATA%\flowmux-build\git\cmd"
+rem Name the MSVC toolchain so that a different rustup default host cannot replace it.
+if not defined RUSTUP_TOOLCHAIN for /f "tokens=2 delims== " %%V in ('findstr /b "channel" rust-toolchain.toml') do set "RUSTUP_TOOLCHAIN=%%~V-x86_64-pc-windows-msvc"
+rem PowerShell 7 module paths break Windows PowerShell. It restores its own default.
+set "PSModulePath="
+if not exist ".git" (
+    echo Flowmux builds from a Git checkout, not a source ZIP. Clone https://github.com/flowmux-ai/flowmux.git first. 1>&2
+    goto failed
+)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows-deps.ps1 %DEPS_CHECK% %DEPS_YES%
+if errorlevel 1 (
+    if not defined DEPS_CHECK goto failed
+    popd
+    exit /b 1
+)
+if defined DEPS_CHECK (
+    popd
+    exit /b 0
+)
+
 set "VERSION="
 for /f "delims=" %%V in ('node -p "process.arch === 'x64' ? require('./apps/desktop/package.json').version : ''"') do set "VERSION=%%V"
 if not defined VERSION (
-    echo Install Node.js 24 x64 and run this script from a Flowmux checkout. 1>&2
+    echo Could not read the version from apps\desktop\package.json. 1>&2
     goto failed
 )
 if not defined CARGO_TARGET_DIR set "CARGO_TARGET_DIR=target"

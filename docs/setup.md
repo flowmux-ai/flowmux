@@ -111,16 +111,28 @@ For Ubuntu or macOS run these commands from the repository root.
 ./install.sh
 ```
 
-On Windows x64, use x64 Node.js 24, the MSVC Rust toolchain and Visual Studio Build Tools
-with Desktop development with C++ and the Windows SDK.
-Run the following from the repository root. You can use a terminal inside Flowmux.
+On Windows x64, run the following from the repository root. You can use a terminal inside Flowmux.
 
 ```bat
+install.cmd --check
 install.cmd
 ```
 
-The script builds the release host, CLI and Electron app for your account.
-No signing certificate or administrator rights are required. Open Flowmux from
+`--check` only lists missing build tools. Without it, the script asks once and
+then installs what is missing. Use `install.cmd --yes` to skip the question.
+
+| Tool | Installed as |
+|---|---|
+| Visual Studio 2022 Build Tools with C++ and the Windows SDK | System-wide, after administrator approval. Needs several GB |
+| Rust toolchain pinned in `rust-toolchain.toml` | rustup for your account, added to your `PATH` |
+| Node.js 24 x64 and Git | Private copies in `%LOCALAPPDATA%\flowmux-build`, used only by this script |
+
+Tools that are already installed are reused. The script verifies the downloads by
+SHA-256, or by Microsoft's signature for the Build Tools. To remove the private copies,
+delete the `flowmux-build` folder.
+
+The script then builds the release host, CLI and Electron app for your account.
+The build needs no signing certificate or administrator rights. Open Flowmux from
 the Start menu after installation. Run the same command again to update your local build.
 
 The first build downloads Electron from GitHub and ConPTY from NuGet.

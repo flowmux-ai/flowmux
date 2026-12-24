@@ -205,7 +205,7 @@ On Windows x64, run this command from the repository root, including from a Flow
 install.cmd
 ```
 
-The Windows script builds and installs an unsigned copy for your account.
+The Windows script offers to install missing build tools, then builds and installs an unsigned copy for your account.
 If Flowmux is running, finish your work, fully quit and reopen it from the Start menu to switch builds.
 See the [setup guide](docs/setup.md#build-from-source) for prerequisites and platform options.
 
