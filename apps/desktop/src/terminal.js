@@ -27,6 +27,8 @@ function setBlinkCycle(el) {
 }
 let notify = () => {}
 export const notice = (id, message, detail, level) => notify(id, message, detail, level)
+const wheelSpeed = () =>
+  Math.max(0.5, Math.min(5, Number(options.terminal_wheel_scroll_multiplier) || 1))
 const style = () => {
   const fontSize = terminalPixels(options.font_size, options.zoom_percent, window.flowmux.platform)
   return {
@@ -38,10 +40,7 @@ const style = () => {
         ? 18 / 17
         : 1,
     cursorBlink: options.cursor_blink !== false,
-    scrollSensitivity: Math.max(
-      0.5,
-      Math.min(5, Number(options.terminal_wheel_scroll_multiplier) || 1),
-    ),
+    scrollSensitivity: wheelSpeed(),
     scrollback: Math.max(1000, Math.min(1000000, Number(options.scrollback_lines) || 5000)),
     minimumContrastRatio: 4.5,
     // Expose rows to assistive technology, as VTE does, only while one is
@@ -148,6 +147,46 @@ export const focusTerminal = (id) => sessions.get(id)?.term.focus()
 const linkButton = (e) =>
   e.button === 0 || (window.flowmux.platform === 'darwin' && e.button === 2 && e.ctrlKey)
 
+function wheelHandler(term) {
+  let remainder = 0
+  let previous
+  return (e) => {
+    if (!e.bubbles || !e.deltaY) return
+    // Chromium reports wheel notches in units of 120. Leave precise deltas alone.
+    const wheel = e.deltaMode !== 0 || (e.wheelDeltaY && e.wheelDeltaY % 120 === 0)
+    const speed = wheel ? wheelSpeed() : 1
+    const app = term.buffer.active.type === 'alternate' || term.modes.mouseTrackingMode !== 'none'
+    const sensitivity = app ? 1 : speed
+    if (term.options.scrollSensitivity !== sensitivity) term.options.scrollSensitivity = sensitivity
+    if (!app || speed === 1 || e.shiftKey) {
+      remainder = 0
+      return
+    }
+    // xterm 6 emits at most one arrow or mouse report per event. Let it encode
+    // each whole tick at the original coordinates, bypassing the scrollback view.
+    e.preventDefault()
+    e.stopPropagation()
+    const deltaY = Math.sign(e.deltaY)
+    if (speed !== previous || remainder * deltaY < 0) remainder = 0
+    previous = speed
+    remainder += deltaY * speed
+    while (Math.abs(remainder) >= 1) {
+      remainder -= deltaY
+      term.element.dispatchEvent(
+        new WheelEvent('wheel', {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          metaKey: e.metaKey,
+          deltaY,
+          deltaMode: WheelEvent.DOM_DELTA_LINE,
+        }),
+      )
+    }
+  }
+}
+
 function make(id) {
   function activate(event, url) {
     if (!linkButton(event) || state.linkExternal == null) return
@@ -167,19 +206,22 @@ function make(id) {
   term.loadAddon(fit)
   const el = document.createElement('div')
   el.className = 'terminal'
+  el.addEventListener('wheel', wheelHandler(term), { capture: true, passive: false })
   setBlinkCycle(el)
   term.onResize(({ cols, rows }) => send({ op: 'resize', id, cols, rows }))
   // A slow shell must not lose chunks of a paste, or block other terminals.
   let replaying = false
-  let pending = '',
-    inflight = 0
+  const pending = []
+  let inflight = 0
   const flush = () => {
-    while (pending && inflight < 8) {
-      let end = Math.min(2048, pending.length)
-      if (end < pending.length && /[\uD800-\uDBFF]/.test(pending[end - 1])) end--
-      send({ op: 'input', id, data: pending.slice(0, end) })
+    while (pending.length && inflight < 8) {
+      const { data, binary } = pending[0]
+      let end = Math.min(2048, data.length)
+      if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1])) end--
+      send({ op: 'input', id, data: data.slice(0, end), binary })
       inflight++
-      pending = pending.slice(end)
+      if (end === data.length) pending.shift()
+      else pending[0].data = data.slice(end)
     }
   }
   let running = false
@@ -188,12 +230,14 @@ function make(id) {
     running = active
     window.dispatchEvent(new CustomEvent('shell-state', { detail: { id, running } }))
   }
-  function input(data, accepted) {
+  function input(data, accepted, binary = false) {
     if (term.options.disableStdin) return accepted?.(null, 'Terminal closed')
     if (data.endsWith('\r') && !data.endsWith('\x1b\r')) command(true)
     // Unfinished input after the last Enter or Ctrl+C. Escape sequences are keys and replies.
     if (!data.startsWith('\x1b')) state.typed = !/[\r\x03]$/.test(data)
-    pending += data
+    const last = pending.at(-1)
+    if (last?.binary === binary) last.data += data
+    else if (data) pending.push({ data, binary })
     // Acknowledge queued CLI input before Enter can close the last shell and its IPC endpoint.
     accepted?.()
     flush()
@@ -209,6 +253,9 @@ function make(id) {
     const newline = insertNewline && data === '\r'
     insertNewline = false
     if (!replaying) input(newline ? '\x1b\r' : data)
+  })
+  term.onBinary((data) => {
+    if (!replaying) input(data, undefined, true)
   })
   let pendingTitle, latestTitle
   term.onTitleChange((title) => {

@@ -560,6 +560,8 @@ enum Command {
     Input {
         id: SurfaceId,
         data: String,
+        #[serde(default)]
+        binary: bool,
     },
     Ack {
         id: SurfaceId,
@@ -1698,14 +1700,20 @@ impl Host {
                 }
                 return Ok(());
             }
-            Input { id, data } => {
+            Input { id, data, binary } => {
                 self.team.input(id, &data);
                 if let Some(term) = self.sessions.get(&id) {
                     ensure!(data.len() <= 8192, "Input chunk too large");
+                    // xterm's legacy mouse reports encode coordinates as individual bytes.
+                    let bytes = if binary {
+                        data.chars().map(u8::try_from).collect::<Result<_, _>>()?
+                    } else {
+                        data.into_bytes()
+                    };
                     term.input
                         .try_send(InputChunk {
                             renderer: true,
-                            bytes: data.into_bytes(),
+                            bytes,
                             receipt: None,
                         })
                         .map_err(|_| anyhow!("Input queue full"))?;

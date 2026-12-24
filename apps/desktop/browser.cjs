@@ -88,6 +88,16 @@ module.exports = function browsers(post, settings, send, desktop) {
   let appKeys = new Set()
   const tabs = new Map()
   const partitions = new Set()
+  // Chromium shares page zoom by host within one session. Remember only
+  // explicit overrides so navigation never compounds the window zoom.
+  const pageZoom = new Map()
+  const zoomKey = (tab) =>
+    tab.partition + '/' + (URL.parse(tab.view.webContents.getURL())?.hostname || '')
+  function applyZoom(tab) {
+    const wc = tab.view.webContents
+    const factor = (desktop.getZoomFactor() * tab.zoom) / 100
+    if (Math.abs(wc.getZoomFactor() - factor) > 0.0001) wc.setZoomFactor(factor)
+  }
   // Chromium can finish an HTML exit while macOS is still leaving the Space.
   // A second grant then lets Escape close the window's fullscreen state but
   // strand the document in fullscreen. Serialize grants for that window only.
@@ -303,7 +313,7 @@ module.exports = function browsers(post, settings, send, desktop) {
       return
     }
     if (!tab) {
-      const partition = partitionFor(settings.options)
+      const partition = tabs.get(child?.openerId)?.partition ?? partitionFor(settings.options)
       const ses = session.fromPartition(partition)
       if (!partitions.has(partition)) {
         partitions.add(partition)
@@ -409,6 +419,7 @@ module.exports = function browsers(post, settings, send, desktop) {
         })
       tab = {
         view,
+        partition,
         popup,
         parent: null,
         zoom: 100,
@@ -504,7 +515,8 @@ module.exports = function browsers(post, settings, send, desktop) {
       })
       wc.on('did-navigate', () => {
         tab.request = null
-        tab.zoom = Math.round(wc.getZoomFactor() * 100)
+        tab.zoom = pageZoom.get(zoomKey(tab)) ?? 100
+        applyZoom(tab)
         post({ browser: id, matches: 0, ordinal: 0, zoom: tab.zoom, crashed: false })
       })
       tabs.set(id, tab)
@@ -744,16 +756,18 @@ module.exports = function browsers(post, settings, send, desktop) {
     if (q.action === 'focus') return wc.focus()
     if (q.action === 'inspect') return wc.openDevTools({ mode: 'detach' })
     if (['in', 'out', 'reset'].includes(q.action)) {
-      const prev = Math.round(wc.getZoomFactor() * 100)
-      tab.zoom =
+      const key = zoomKey(tab)
+      const zoom =
         q.action === 'reset'
           ? 100
-          : Math.max(50, Math.min(300, prev + (q.action === 'in' ? 10 : -10)))
-      wc.setZoomFactor(tab.zoom / 100)
+          : Math.max(50, Math.min(300, tab.zoom + (q.action === 'in' ? 10 : -10)))
+      if (zoom === 100) pageZoom.delete(key)
+      else pageZoom.set(key, zoom)
       for (const [other, t] of tabs) {
-        if (t.view.webContents.getURL().split('/')[2] === wc.getURL().split('/')[2]) {
-          t.zoom = tab.zoom
-          post({ browser: other, zoom: t.zoom })
+        if (!t.view.webContents.isDestroyed() && zoomKey(t) === key) {
+          t.zoom = zoom
+          applyZoom(t)
+          post({ browser: other, zoom })
         }
       }
       return
@@ -772,6 +786,9 @@ module.exports = function browsers(post, settings, send, desktop) {
   return {
     call,
     remove,
+    refreshZoom() {
+      for (const tab of tabs.values()) if (!tab.view.webContents.isDestroyed()) applyZoom(tab)
+    },
     shortcuts(keys) {
       if (Array.isArray(keys)) appKeys = new Set(keys.filter((k) => typeof k === 'string'))
     },

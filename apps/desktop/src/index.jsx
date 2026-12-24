@@ -543,11 +543,8 @@ function App({
   const confirm = (title, body, accept, action = 'Remove', alternative) =>
     setPopup({ kind: 'alert', title, body, accept, action, alternative, destructive: true })
   const show = (name) => {
-    if (name === 'AI usage') {
-      setPopup((old) => (old?.kind === 'usage' ? null : { kind: 'usage' }))
-      return
-    }
-    setPopup({ kind: name === 'AgentOffice' ? 'office' : 'feature', title: name })
+    const kind = name === 'AI usage' ? 'usage' : name === 'AgentOffice' ? 'office' : 'feature'
+    setPopup((old) => (kind !== 'feature' && old?.kind === kind ? null : { kind, title: name }))
   }
   // GTK's Add Chat starts in the pane's folder, or the workspace's for a browser tab.
   const chatFolder = (node, workspace) => {
@@ -1830,12 +1827,17 @@ function Keyboard({ ui, actionFor, overview, reset }) {
   useLayoutEffect(() => {
     const { document } = ui
     function key(e) {
-      if (ui.popup?.kind === 'usage' && shortcut(e, ui.options) === 'toggle-usage-popover') {
+      if (composing(e)) return
+      const id = shortcut(e, ui.options)
+      if (
+        (ui.popup?.kind === 'usage' && id === 'toggle-usage-popover') ||
+        (ui.popup?.kind === 'office' && id === 'toggle-agent-office')
+      ) {
         e.preventDefault()
-        ui.show('AI usage')
+        ui.show(ui.popup.title)
         return
       }
-      if (ui.popup || composing(e)) return
+      if (ui.popup) return
       if (
         e.target.closest?.('.file-row') &&
         e.ctrlKey &&
@@ -1845,7 +1847,6 @@ function Keyboard({ ui, actionFor, overview, reset }) {
           (e.shiftKey && e.key.toLowerCase() === 'k'))
       )
         return
-      const id = shortcut(e, ui.options)
       // Shortcuts keep working in the overview, as in GTK; most leave it first.
       if (overview) {
         if (e.key === 'Escape' || id === 'toggle-workspace-overview') {

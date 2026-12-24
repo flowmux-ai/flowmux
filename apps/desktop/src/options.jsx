@@ -654,12 +654,7 @@ function AutoAllowAgents({ draft, field }) {
             name="chat_auto_allow_agents"
             value={name}
             checked={selected.includes(name)}
-            onChange={(e) =>
-              field(
-                'chat_auto_allow_agents',
-                e.target.checked ? [...selected, name] : selected.filter((item) => item !== name),
-              )
-            }
+            onChange={(e) => field('chat_auto_allow_agent', { name, checked: e.target.checked })}
           />
           {name}
           {available && !available.includes(name) && ' (not available)'}
@@ -951,7 +946,7 @@ export function Options({ options: draft, close, release }) {
               1,
               0.5,
               5,
-              0.5,
+              0.25,
             )}
             {flag('Terminal minimap', 'terminal_minimap_enabled')}
             {number('Terminal minimap width (px)', 'terminal_minimap_width', 40, 12, 96)}

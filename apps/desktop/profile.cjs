@@ -103,6 +103,18 @@ function applyChanges(options, changes, resetGeneral) {
   }
   if (Object.hasOwn(changes, 'chat_auto_allow') && typeof changes.chat_auto_allow !== 'boolean')
     throw Error('Invalid chat auto-allow setting')
+  // Consecutive clicks can arrive before the renderer receives the previous save.
+  if (Object.hasOwn(changes, 'chat_auto_allow_agent')) {
+    const { chat_auto_allow_agent, ...rest } = changes
+    const { name, checked } = chat_auto_allow_agent || {}
+    if (typeof name !== 'string' || typeof checked !== 'boolean')
+      throw Error('Invalid chat auto-allow setting')
+    const current = options.chat_auto_allow_agents
+    const agents = new Set(Array.isArray(current) ? current : [])
+    if (checked) agents.add(name)
+    else agents.delete(name)
+    changes = { ...rest, chat_auto_allow_agents: [...agents] }
+  }
   if (Object.hasOwn(changes, 'chat_auto_allow_agents')) {
     const agents = changes.chat_auto_allow_agents
     if (

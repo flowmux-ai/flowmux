@@ -1354,6 +1354,7 @@ app.whenReady().then(async () => {
       if (next.zoom_percent !== before.zoom_percent || reload) {
         applyZoom(win)
         for (const child of children.values()) if (!child.isDestroyed()) applyZoom(child)
+        pages?.refreshZoom()
       }
       if (
         next.persist_browser_session === false &&

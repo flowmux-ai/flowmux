@@ -173,6 +173,13 @@ module.exports = async ({
     assert.equal(preferences().chat_auto_allow, true)
   }
   await selectClaude()
+  // Two clicks can precede either IPC response. Keep the unrelated selection.
+  await js(`for(const agent of ['Codex','Gemini'])
+    document.querySelector('.auto-agents input[value="'+agent+'"]').click()`)
+  await wait("document.querySelectorAll('.auto-agents input:checked').length===3")
+  assert.deepEqual(preferences().chat_auto_allow_agents, ['Claude', 'Codex', 'Gemini'])
+  await js("document.querySelectorAll('.auto-agents input:checked:not([value=Claude])').forEach(e=>e.click())")
+  await wait("document.querySelectorAll('.auto-agents input:checked').length===1")
   await js(claudeCheck + '.scrollIntoView({block:"center"})')
   await capture('experimental-chat')
   await js(auto + '.click()')
@@ -267,7 +274,7 @@ module.exports = async ({
   assert.equal(preferences().default_shell, undefined)
   if (windows) await pick('shell_preset', 'cmd')
   else await option('default_shell', '/bin/sh')
-  await option('terminal_wheel_scroll_multiplier', 1.5)
+  await option('terminal_wheel_scroll_multiplier', 1.25)
   await button('Theme')
   await count('.color-preview span', 16)
   const userTheme = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'theme')
@@ -283,7 +290,7 @@ module.exports = async ({
     "const theme=document.querySelector('dialog select');theme.value='light';theme.dispatchEvent(new Event('change',{bubbles:true}))",
   )
   await wait("document.documentElement.classList.contains('light')")
-  assert.equal(preferences().terminal_wheel_scroll_multiplier, 1.5)
+  assert.equal(preferences().terminal_wheel_scroll_multiplier, 1.25)
   assert.equal(
     preferences().default_shell,
     windows ? path.join(process.env.SystemRoot, 'System32', 'cmd.exe') : '/bin/sh',
@@ -291,6 +298,45 @@ module.exports = async ({
   await count('dialog', 1)
   await button('Close')
   if (!process.env.FLOWMUX_MIXED_BENCH) {
+    // Four ticks at 1.25× must reach the application as five mouse reports.
+    const { ipcMain } = require('electron')
+    const commands = ipcMain.listeners('desktop:command')
+    const reports = []
+    const record = (_, m) => {
+      if (m.op === 'input' && m.id === initial) {
+        reports.push(m)
+        post({ written: initial })
+      }
+    }
+    const mode = async (sequence) => {
+      await js('delete document.documentElement.dataset.rows')
+      post({ id: initial, bytes: Buffer.from(sequence), fixture: 'last' })
+      await wait('document.documentElement.dataset.rows !== undefined')
+    }
+    // Keep test mouse reports out of the shell's command line.
+    await mode('\x1b[?1000h')
+    for (const listener of commands) ipcMain.off('desktop:command', listener)
+    ipcMain.on('desktop:command', record)
+    try {
+      for (const binary of [true, false]) {
+        if (!binary) await mode('\x1b[?1006h')
+        reports.length = 0
+        await js(`{
+          const el=document.querySelector('.xterm-screen')
+          const {x,y}=el.getBoundingClientRect()
+          for(let i=0;i<4;i++) el.dispatchEvent(new WheelEvent('wheel',{
+            bubbles:true,cancelable:true,deltaMode:1,deltaY:-1,clientX:x+40,clientY:y+40
+          }))
+        }`)
+        await js("window.flowmux.service({op:'version'})")
+        const data = reports.filter(m => m.binary === binary).map(m => m.data).join('')
+        assert.equal(data.match(binary ? /\x1b\[M/g : /\x1b\[<64;/g)?.length, 5)
+      }
+    } finally {
+      ipcMain.off('desktop:command', record)
+      for (const listener of commands) ipcMain.on('desktop:command', listener)
+      await mode('\x1b[?1006l\x1b[?1000l')
+    }
     // Trigger the real renderer's focus handler even in a hidden test window.
     const renderer = await js(`(async()=>{
     const el=document.querySelector('.xterm-helper-textarea')
@@ -1617,7 +1663,8 @@ module.exports = async ({
   assert.equal(await id(), chat)
   await click('AgentOffice')
   await count('.office-room', 1)
-  await cancel()
+  await js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'o',ctrlKey:true,altKey:true,bubbles:true}))")
+  await count('dialog', 0)
   await compose('Wait for Stop')
   await click('Send')
   await count('.chat-approval', 1)
@@ -1825,8 +1872,13 @@ module.exports = async ({
     pageKey('-')
     await wait("document.querySelector('.web-pane [title=\"Reset page zoom\"]')?.innerText==='90%'")
     assert(Math.abs(page().webContents.getZoomFactor() - 0.9) < 0.001)
+    await js("window.flowmux.service({op:'options',options:{zoom_percent:150}})")
+    assert(Math.abs(page().webContents.getZoomFactor() - 1.35) < 0.001)
     pageKey('0')
     await wait('!document.querySelector(\'.web-pane [title="Reset page zoom"]\')')
+    assert(Math.abs(page().webContents.getZoomFactor() - 1.5) < 0.001)
+    await js("window.flowmux.service({op:'options',options:{zoom_percent:100}})")
+    assert(Math.abs(page().webContents.getZoomFactor() - 1) < 0.001)
     await sample('browser')
     await click('Options')
     await delay(150)
