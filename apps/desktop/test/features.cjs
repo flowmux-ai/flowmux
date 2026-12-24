@@ -804,6 +804,8 @@ module.exports = async ({
     '!!document.querySelector(".tree-path")||!!document.querySelector(".project-panel .warning")',
   )
   await capture('worktrees')
+  await count('.worktree-status', 1)
+  assert.doesNotMatch(await js("document.querySelector('.worktree-status').innerText"), /## |\x1b/)
   await wait("document.querySelector('[aria-label=\"Remove worktree\"]')?.disabled")
   await button('Info')
   await wait("document.querySelector('dialog p')?.innerText.includes('Add sample text')")
@@ -817,7 +819,11 @@ module.exports = async ({
   await wait("document.querySelector('.workspace.active').innerText.includes('sample')")
   await count('.project-panel .warning', 1)
   await count('.tree-path', 0)
-  assert.equal(await js("document.querySelector('.project-panel pre').innerText"), '')
+  await count('.worktree-status', 0)
+  assert.equal(
+    await js("document.querySelector('.project-panel .warning').innerText"),
+    'Open a Git repository to view its worktrees.',
+  )
   await click('Close Worktrees')
   const terminal = await id()
   await sample('twoShells')

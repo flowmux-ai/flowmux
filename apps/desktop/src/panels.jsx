@@ -383,10 +383,21 @@ export function People({ ui }) {
     </div>
   )
 }
+function worktreeError(error) {
+  // Both status and worktree list can fail first outside a repository.
+  const message = error.message
+    .replace(/^Error invoking remote method 'desktop:service': Error: /, '')
+    .replace(/^Command failed: git [^\n]*\n?/, '')
+    .trim()
+  if (/^fatal: not a git repository/i.test(message))
+    return 'Open a Git repository to view its worktrees.'
+  if (message === 'spawn git ENOENT') return 'Git was not found. Check that Git is on your PATH.'
+  return message.replace(/^fatal: /, '') || 'Unable to load worktrees.'
+}
 export function Panel({ name, ui, tab }) {
   const [revision, bump] = useState(0),
     [trees, setTrees] = useState([]),
-    [status, setStatus] = useState(''),
+    [status, setStatus] = useState(null),
     [error, fail] = useState('')
   const request = (op, args) => service({ op, id: tab.id, ...args })
   const reload = () => bump((x) => x + 1)
@@ -395,7 +406,7 @@ export function Panel({ name, ui, tab }) {
       await request(op, args)
       reload()
     } catch (e) {
-      fail(e.message)
+      fail(worktreeError(e))
     }
   }
   // GTK refuses to remove a worktree that tabs still use, and asks again
@@ -404,7 +415,7 @@ export function Panel({ name, ui, tab }) {
     try {
       await request('checkTree', { path: t.path })
     } catch (e) {
-      return fail(e.message)
+      return fail(worktreeError(e))
     }
     ui.confirm(
       'Remove worktree?',
@@ -414,7 +425,7 @@ export function Panel({ name, ui, tab }) {
           await request('removeTree', { path: t.path })
           reload()
         } catch (e) {
-          if (!/--force/.test(e.message)) return fail(e.message)
+          if (!/--force/.test(e.message)) return fail(worktreeError(e))
           const reason = e.message.match(/fatal: (.*)/)?.[1]
           ui.confirm(
             'Force remove dirty worktree?',
@@ -446,7 +457,7 @@ export function Panel({ name, ui, tab }) {
     if (name !== 'Worktrees') return
     let live = true
     fail('')
-    setStatus('')
+    setStatus(null)
     setTrees([])
     Promise.all([request('status'), request('worktrees')])
       .then(([s, t]) => {
@@ -456,7 +467,7 @@ export function Panel({ name, ui, tab }) {
         }
       })
       .catch((e) => {
-        if (live) fail(e.message)
+        if (live) fail(worktreeError(e))
       })
     return () => {
       live = false
@@ -503,7 +514,18 @@ export function Panel({ name, ui, tab }) {
         />
       ) : (
         <div className="panel-scroll">
-          <pre>{status}</pre>
+          {status && (
+            <div className="worktree-status">
+              <small>Current</small> <strong>{status.branch}</strong>
+              {status.pulls.length > 0 && <div>{status.pulls.join(' · ')}</div>}
+              {status.files && (
+                <details>
+                  <summary>File changes</summary>
+                  <pre>{status.files}</pre>
+                </details>
+              )}
+            </div>
+          )}
           {trees.map((t) => (
             <div className="row" key={t.path}>
               <button className="grow tree-path" disabled={t.prunable} onClick={() => ui.launch({ cwd: t.path })}>

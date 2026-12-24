@@ -109,7 +109,15 @@ dialog.alert .keep {
   min-height: 0;
   overflow-wrap: anywhere;
 }
-.panel-scroll pre {
+.worktree-status {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.worktree-status summary {
+  margin-top: 6px;
+  cursor: pointer;
+}
+.worktree-status pre {
   white-space: pre-wrap;
 }
 .file-heading {

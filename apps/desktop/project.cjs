@@ -401,7 +401,9 @@ async function project(cwd, q, spaces) {
       )
     }
     case 'status': {
-      const status = await git(root, 'status', '--short', '--branch')
+      // Keep upstream and ahead/behind information, even when Git forces terminal colors.
+      const status = await git(root, '-c', 'color.status=false', 'status', '--short', '--branch')
+      const [header, ...files] = status.trimEnd().split('\n')
       // Match only fetched PR head refs. Opening the panel must never contact a remote.
       const refs = await git(
         root,
@@ -416,7 +418,11 @@ async function project(cwd, q, spaces) {
         const match = /^refs\/(?:remotes\/[^/]+\/)?pull\/(\d+)\/head$/.exec(ref)
         if (match) pulls.add('PR #' + match[1])
       }
-      return pulls.size ? [...pulls].join(' · ') + '\n' + status : status
+      return {
+        branch: header.replace(/^## /, '').replace('...', ' → '),
+        pulls: [...pulls],
+        files: files.join('\n'),
+      }
     }
     case 'history':
       return (await git(root, 'log', '-50', '--skip=' + (Number.isSafeInteger(q.skip) && q.skip >= 0 ? q.skip : 0),
