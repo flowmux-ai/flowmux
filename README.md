@@ -36,7 +36,10 @@ On Ubuntu and Apple Silicon run:
 curl -fsSL https://flowmux.org/install.sh | sh
 ```
 
-On Windows x64 run this in PowerShell. It installs the setup EXE for your account.
+On Windows x64 run this in PowerShell. It installs the setup EXE for your account, or the
+portable ZIP when a release has no setup, without Git or a source build. It then offers Git,
+GitHub CLI and the `claude`, `codex` and `agy` commands. Set `FLOWMUX_INSTALL_YES=1` to accept them
+or `FLOWMUX_INSTALL_TOOLS=0` to skip them.
 Quit Flowmux first, choosing **Stop agents**; setup stops without changes while Flowmux runs.
 
 ```powershell
