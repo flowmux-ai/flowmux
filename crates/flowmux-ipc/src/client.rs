@@ -53,9 +53,18 @@ impl Client {
                 (stream, successor)
             }
             Err(error) => {
+                let sandboxed = error.kind() == std::io::ErrorKind::PermissionDenied;
                 return Err(error).with_context(|| {
-                    format!("connecting to flowmux socket at {}", socket.display())
-                })
+                    format!(
+                        "connecting to flowmux socket at {}{}",
+                        socket.display(),
+                        if sandboxed {
+                            ". An agent's sandbox can block it: ask the user to approve running this command outside the sandbox"
+                        } else {
+                            ""
+                        }
+                    )
+                });
             }
         };
         let socket = socket.canonicalize().unwrap_or_else(|_| socket.to_owned());

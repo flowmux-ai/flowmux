@@ -2,7 +2,6 @@
 //! Process diagnostics shared by the GUI and CLI entrypoints.
 
 use crate::paths;
-use anyhow::Context;
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::backtrace::Backtrace;
 use std::fs;
@@ -47,20 +46,26 @@ pub fn init_logging(
         tracing_subscriber::registry().with(console).try_init()?;
         return Ok(None);
     };
-    if let Err(error) = fs::create_dir_all(&log_dir) {
-        tracing_subscriber::registry().with(console).try_init()?;
-        eprintln!(
-            "flowmux: could not create log directory {}: {error}",
-            log_dir.display()
-        );
-        return Ok(None);
-    }
-
-    let appender = tracing_appender::rolling::RollingFileAppender::builder()
-        .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix(filename_prefix)
-        .build(&log_dir)
-        .with_context(|| format!("open daily log under {}", log_dir.display()))?;
+    // A sandboxed agent can run the CLI where the log directory is read-only.
+    let appender = fs::create_dir_all(&log_dir)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| {
+            Ok(tracing_appender::rolling::RollingFileAppender::builder()
+                .rotation(tracing_appender::rolling::Rotation::DAILY)
+                .filename_prefix(filename_prefix)
+                .build(&log_dir)?)
+        });
+    let appender = match appender {
+        Ok(appender) => appender,
+        Err(error) => {
+            tracing_subscriber::registry().with(console).try_init()?;
+            eprintln!(
+                "flowmux: could not write logs to {}: {error}",
+                log_dir.display()
+            );
+            return Ok(None);
+        }
+    };
     let (writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
         .buffered_lines_limit(LOG_BUFFERED_LINES_LIMIT)
         .finish(appender);
