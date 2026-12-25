@@ -206,6 +206,18 @@ test('a reused live PID cannot retain a stale profile after reboot', (t) => {
   }
 })
 
+test('a damaged session marker starts a new host instead of blocking every launch', (t) => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fm-marker-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  for (const text of ['', '{"id":"', '{}', 'null']) {
+    fs.writeFileSync(path.join(dir, 'desktop-host.json'), text)
+    const restored = profileHost(dir)
+    assert.equal(restored.resume, false)
+    assert.equal(restored.lostHost, true)
+    if (!windows) fs.rmdirSync(path.dirname(restored.control))
+  }
+})
+
 test('A host that dies is reported as a failure', { timeout: 30000, skip: windows }, async (t) => {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-life-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))

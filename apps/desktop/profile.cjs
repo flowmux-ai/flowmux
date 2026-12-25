@@ -550,8 +550,8 @@ function profile(dir, test, screen) {
     },
     update(event) {
       layout = event
-      clearTimeout(timer)
-      timer = setTimeout(() => {
+      // Animated terminal titles arrive faster than this delay. Do not restart it.
+      timer ??= setTimeout(() => {
         try {
           flush()
         } catch (e) {

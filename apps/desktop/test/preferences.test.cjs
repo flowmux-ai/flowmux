@@ -227,6 +227,20 @@ test('Disabling browser persistence drops page titles while keeping user tab nam
   )
 })
 
+test('frequent layout events cannot postpone saving', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-layout-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const instance = profile(root, true, {})
+  const file = path.join(root, 'layout.json')
+  const events = setInterval(() => instance.update({ spaces: [{ tabs: [] }] }), 50)
+  t.after(() => clearInterval(events))
+  for (let i = 0; i < 40 && !require('node:fs').existsSync(file); i++)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.ok(require('node:fs').existsSync(file))
+  clearInterval(events)
+  instance.finish({ isDestroyed: () => true })
+})
+
 test('the window reopens maximized with its earlier size', () => {
   const root = require('node:fs').mkdtempSync(path.join(os.tmpdir(), 'flowmux-window-'))
   const display = {

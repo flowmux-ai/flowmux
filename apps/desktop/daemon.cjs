@@ -76,7 +76,17 @@ function profileHost(profile) {
   const marker = path.join(profile, 'desktop-host.json')
   let record, lostHost = false
   if (fs.existsSync(marker)) {
-    record = JSON.parse(fs.readFileSync(marker, 'utf8'))
+    try {
+      record = JSON.parse(fs.readFileSync(marker, 'utf8'))
+      addresses(record.id)
+    } catch (e) {
+      // A power loss can truncate the marker. It cannot identify a host anymore.
+      console.warn('Ignoring a damaged session marker:', e.message)
+      record = null
+      lostHost = true
+    }
+  }
+  if (record) {
     const running = alive(record.pid)
     const current = record.identity && running && identity(record.pid)
     // Legacy markers have no birth timestamp. A reboot can remove their
