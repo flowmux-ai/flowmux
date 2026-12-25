@@ -252,6 +252,9 @@ def flowmux(cli, socket, *args):
         if socket and socket != os.environ.get("FLOWMUX_SOCKET_PATH"):
             raise ValueError("--socket differs from the originating window; do not redirect this task")
         socket = None
+    if sys.platform == "darwin" and socket and socket.startswith(("/private/var/", "/private/tmp/")):
+        # Records keep the resolved path, but its prefix can exceed the Unix socket length limit.
+        socket = socket.removeprefix("/private")
     result = subprocess.run([cli, *(["--socket", socket] if socket else []), "--json", *args],
                             capture_output=True, encoding="utf-8", timeout=15)
     if result.returncode:

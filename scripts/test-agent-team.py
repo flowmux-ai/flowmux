@@ -202,6 +202,15 @@ class TeamTests(unittest.TestCase):
         path.write_text(json.dumps(user) + '\n' + json.dumps(error) + '\n')
         self.assertEqual(team.task_report(team.transcript_report(path, manifest)[2]), ('blocked', 'Usage limit reached'))
 
+    def test_macos_cli_receives_the_short_socket_path(self):
+        done = type('Done', (), dict(returncode=0, stdout='{}', stderr=''))()
+        folder = '/var/folders/xx/' + 'a' * 30 + '/T/flowmux-' + 'b' * 36
+        for platform, expected in (('darwin', folder), ('linux', '/private' + folder)):
+            with self.subTest(platform=platform), patch.object(team.sys, 'platform', platform), \
+                    patch.object(team.subprocess, 'run', return_value=done) as run:
+                team.flowmux('flowmux', '/private' + folder + '/origin', 'tree')
+                self.assertEqual(run.call_args.args[0][:3], ['flowmux', '--socket', expected + '/origin'])
+
     def test_wrong_pane_or_socket_refuses_to_launch_agent(self):
         self.fixture("from pathlib import Path\nPath('UNEXPECTED').touch()")
         self.env['FLOWMUX_PANE_ID'] = 'source'
