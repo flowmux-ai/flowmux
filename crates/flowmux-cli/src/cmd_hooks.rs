@@ -10,13 +10,8 @@ use runtime::{build_runtime_activity_update, build_runtime_lifecycle_update, Hoo
 const RESUME_RETURNED_REASON: &str = "flowmux_resume_returned";
 const FLOWMUX_AGENT_NAME_ENV: &str = "FLOWMUX_AGENT_NAME";
 
-fn team_lead_context(
-    agent_name: &str,
-    pane: Option<PaneId>,
-    input: &hooks::ClaudeHookInput,
-) -> Option<String> {
-    if pane.is_none()
-        || std::env::var_os("FLOWMUX_TEAM_WORKER").is_some_and(|value| !value.is_empty())
+fn team_lead_context(agent_name: &str, input: &hooks::ClaudeHookInput) -> Option<String> {
+    if std::env::var_os("FLOWMUX_TEAM_WORKER").is_some_and(|value| !value.is_empty())
         || input.agent_id.is_some()
         || input.parent_agent_id.is_some()
     {
@@ -51,18 +46,48 @@ fn team_lead_context_at(skill: &std::path::Path) -> Option<String> {
     }
     let helper = helper.to_string_lossy().replace('\'', "'\\''");
     Some(format!(
-        "Flowmux workspace execution: before each user task, run python3 '{helper}' context. \
-         Read {} once per session, and again after an update or loss of its instructions. \
-         Use its exact session binding, never infer the workspace from cwd or focus. \
-         In mode team, default to the current agent; delegate only for useful independent parallel work, justified independent review, or explicit user requests. \
-         Task size or workspace type alone does not justify workers. Use this skill's start/followup in visible panes and verify results. \
-         After checking a worker's report, use close JOB with its latest receipt when no follow-up or inspection is planned. \
-         Preserve user constraints in assignments. Use --fresh-session for independent review, followup for related corrections, and --no-fallback when a specific or different provider is required. \
-         Do not silently replace Flowmux workers with native Agent/subagents. In mode inline, work in the current agent without workers. \
-         If assigned a FLOWMUX_TEAM_JOB, complete only that assignment and never delegate. \
-         Report context, installation, authentication or quota failures; follow the skill's bounded recovery and never guess another pane or bypass permissions.",
+        "This pane is in a Flowmux Team workspace: visible workers are available, but work in the current agent by default. \
+         Read {} only when about to delegate useful independent parallel work, a justified independent review or an explicit user request, \
+         unless its instructions are already loaded; its helper is python3 '{helper}'. \
+         Do not silently replace Flowmux workers with native Agent/subagents.",
         skill.display()
     ))
+}
+
+/// Whether the hook's own pane is in a Team workspace. An unverified pane
+/// counts as an ordinary one, so the agent spends no context on Team there.
+async fn in_team_workspace(
+    client: Option<&Client>,
+    pane: Option<PaneId>,
+    socket: Option<PathBuf>,
+) -> bool {
+    let managed = match cmd_ops::managed_context(None, socket).await {
+        Ok(managed) => managed,
+        Err(error) => {
+            tracing::debug!(target: "flowmux_hook", %error, "Team workspace lookup failed");
+            return false;
+        }
+    };
+    let (client, pane) = match &managed {
+        Some(managed) => (&managed.client, managed.report.location.pane),
+        None => match (client, pane) {
+            (Some(client), Some(pane)) => (client, pane),
+            _ => return false,
+        },
+    };
+    let tree = tokio::time::timeout(
+        std::time::Duration::from_millis(750),
+        client.call(Request::WorkspaceTree),
+    );
+    let Ok(Ok(Response::Tree { workspaces })) = tree.await else {
+        return false;
+    };
+    workspaces.iter().any(|workspace| {
+        matches!(
+            workspace.location,
+            flowmux_core::WorkspaceLocation::Team { .. }
+        ) && workspace.panes.iter().any(|candidate| candidate.id == pane)
+    })
 }
 
 fn team_hook_response(agent: &str, event: &str, context: &str) -> serde_json::Value {
@@ -533,13 +558,6 @@ pub(crate) async fn run_claude_hook_event(
         ClaudeHookEvent::PromptSubmit => Some("UserPromptSubmit"),
         _ => None,
     };
-    if let Some((event, context)) = context_event.and_then(|event| {
-        team_lead_context("claude", cli_pane.or_else(pane_from_env), &input)
-            .map(|context| (event, context))
-    }) {
-        // Keep the instruction to verify context even when lifecycle routing is unavailable.
-        println!("{}", team_hook_response("claude", event, &context));
-    }
     // Claude's shared background daemon can inherit another workspace's entire environment.
     let (client, pane, surface) = if managed.is_some() {
         (None, pane, surface)
@@ -1058,9 +1076,17 @@ pub(crate) async fn run_claude_hook_event(
         }
     };
     if managed.is_some() {
-        runtime::send_managed(socket, reqs).await;
-    } else if let Some(client) = client {
-        hooks::send_hook_requests(&client, reqs).await;
+        runtime::send_managed(socket.clone(), reqs).await;
+    } else if let Some(client) = &client {
+        hooks::send_hook_requests(client, reqs).await;
+    }
+    // Report activity first: the Team lookup must not delay it.
+    if let Some((event, context)) =
+        context_event.and_then(|event| Some((event, team_lead_context("claude", &input)?)))
+    {
+        if in_team_workspace(client.as_ref(), pane, socket).await {
+            println!("{}", team_hook_response("claude", event, &context));
+        }
     }
     Ok(())
 }
@@ -1347,14 +1373,6 @@ pub(crate) async fn run_generic_agent_hook_event(
         ("antigravity", AgentHookEvent::TurnStart(_)) => Some("PreInvocation"),
         _ => None,
     };
-    if let Some((event, context)) = context_event.and_then(|event| {
-        team_lead_context(reported_agent, pane, &input).map(|context| (event, context))
-    }) {
-        // Context discovery must still run when lifecycle IPC cannot establish a route.
-        println!("{}", team_hook_response(reported_agent, event, &context));
-    } else if reported_agent.eq_ignore_ascii_case("antigravity") {
-        write_antigravity_hook_response(event, &mut std::io::stdout().lock())?;
-    }
     // Cline children inherit the root tab's routing but own a different session.
     if reported_agent.eq_ignore_ascii_case("cline") && input.is_cline_child() {
         return Ok(());
@@ -1722,16 +1740,26 @@ pub(crate) async fn run_generic_agent_hook_event(
             ));
         }
     };
-    if managed.is_some() {
-        runtime::send_managed(socket, reqs).await;
-        return Ok(());
-    }
     let client = match session_route {
         Some((client, _)) => Some(client),
-        None => hooks::connect_daemon(socket).await,
+        None if managed.is_some() => None,
+        None => hooks::connect_daemon(socket.clone()).await,
     };
-    if let Some(client) = client {
-        hooks::send_hook_requests(&client, reqs).await;
+    if managed.is_some() {
+        runtime::send_managed(socket.clone(), reqs).await;
+    } else if let Some(client) = &client {
+        hooks::send_hook_requests(client, reqs).await;
+    }
+    // Report activity first: the Team lookup must not delay it.
+    let mut team =
+        context_event.and_then(|event| Some((event, team_lead_context(reported_agent, &input)?)));
+    if team.is_some() && !in_team_workspace(client.as_ref(), pane, socket).await {
+        team = None;
+    }
+    if let Some((event, context)) = team {
+        println!("{}", team_hook_response(reported_agent, event, &context));
+    } else if reported_agent.eq_ignore_ascii_case("antigravity") {
+        write_antigravity_hook_response(event, &mut std::io::stdout().lock())?;
     }
     Ok(())
 }

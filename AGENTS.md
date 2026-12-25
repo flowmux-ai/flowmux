@@ -65,10 +65,11 @@ control their workspace from a local CLI with explicit workspace IDs.
 
 ## Standard workflow
 
-At the start of each user task inside Flowmux, use the installed `flowmux-team`
-skill's `scripts/team.py context` before choosing whether to delegate. Read the
-skill once per session, again after an update or loss of its instructions. Its exact
-session lookup decides Team versus ordinary workspace; never guess from cwd or
+Flowmux hooks tell the agent when its pane is in a Team workspace. Without that
+notice, work inline and do not load the `flowmux-team` skill or run its helper unless
+the user explicitly asks for a worker. Read the skill only when about to delegate,
+again after an update or loss of its instructions. Its `scripts/team.py context`
+confirms the exact session's workspace; never guess from cwd or
 focus. In Team mode, default to the current agent. Delegate through the skill only
 for useful independent parallel work, justified independent review, or explicit
 user requests. Size and workspace type alone do not justify workers. Preserve user

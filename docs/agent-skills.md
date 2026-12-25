@@ -118,14 +118,15 @@ operations. Without `--agent`, the Team selection covers Claude Code, Codex,
 Gemini CLI and agy. Unsupported agent/skill combinations fail before writing.
 Team removal always preserves wrappers and the other skill, including when
 `--skills-only` is omitted. Team installation does not install or enable hooks.
-Enabled Flowmux session/prompt hooks remind leads to check the workspace through
-the installed Team helper before each task. The skill is read once per session,
-again after an update or loss of its instructions. Team leads default to working
+Enabled Flowmux session/prompt hooks look up the pane's workspace themselves and
+add a short notice only in a Team workspace. Ordinary, SSH and unverified workspaces
+add nothing to the agent's context. The skill is read only when a lead is about to
+delegate, again after an update or loss of its instructions. Team leads default to working
 directly and delegate only for useful independent parallel work, justified
 independent review, or explicit user requests. Independent review uses a fresh
 session; a required provider is selected without automatic fallback.
 Ordinary workspaces stay inline, and workers cannot delegate again. Use
-`flowmux hooks doctor` or **Check Team setup** if the reminder is absent. Codex
+`flowmux hooks doctor` or **Check Team setup** if a Team workspace gets no notice. Codex
 hook trust stays user-controlled; file installation does not prove that a running
 agent loaded or enabled its hooks. Report context/setup failures instead of
 silently falling back to inline work.
@@ -168,8 +169,8 @@ Codex hook trust decisions during skill installation.
 A matching file proves installation, not that a running agent loaded it.
 Check the agent's skill list after an update. Reload at a convenient session
 boundary if needed; never restart an active user session just to validate setup.
-Skills describe workflows, hooks report lifecycle events and remind Team leads
-to resolve workspace mode, and wrapper shims
+Skills describe workflows, hooks report lifecycle events and announce Team
+workspaces to their leads, and wrapper shims
 establish launch identity. These are independent integrations.
 
 Some agents also discover compatible agents' skill directories. Removing one

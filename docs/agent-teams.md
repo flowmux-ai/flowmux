@@ -19,7 +19,7 @@ checks and runnable review, clarification and test-driven correction examples.
 
 ## Workspace and worker lifecycle
 
-The helper first resolves the lead's workspace with `team.py context`. Normal
+Before delegating, the helper resolves the lead's workspace with `team.py context`. Normal
 and SSH workspaces return `inline`: the current agent completes the work itself.
 In a Team workspace, `team.py start` first looks for a completed, idle worker
 from the same lead pane and directory, with matching provider, model, effort,

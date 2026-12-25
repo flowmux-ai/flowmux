@@ -1,6 +1,6 @@
 ---
 name: flowmux-team
-description: Use visible Flowmux workers when parallel work or independent review justifies delegation. Team workspaces allow workers; default to the current agent. Ordinary workspaces stay inline. Supports Claude Code, Codex, Gemini CLI and Antigravity CLI (agy).
+description: Use when the user explicitly asks for a Flowmux worker or for an agent in another pane to do or review work, or when the session context says this pane is in a Flowmux Team workspace and you are about to delegate. Not for finding out the workspace type or for work the current agent does itself. Supports Claude Code, Codex, Gemini CLI and Antigravity CLI (agy).
 ---
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
@@ -8,9 +8,10 @@ description: Use visible Flowmux workers when parallel work or independent revie
 # Flowmux team
 
 Use this skill from Claude Code, Codex, Gemini CLI or Antigravity CLI (`agy`).
-Read it once per session; reread after an update or loss of these instructions.
-Run the context check at the start of each user task, even when the skill is
-already loaded. Python 3.9+ and the Flowmux CLI are required.
+Load it only when about to delegate; reread after an update or loss of these
+instructions. Flowmux hooks announce a Team workspace, so tasks without delegation
+need neither this skill nor a context check. Before the first delegation of a user
+task, confirm the workspace. Python 3.9+ and the Flowmux CLI are required.
 
 ```bash
 python3 /path/to/flowmux-team/scripts/team.py context
