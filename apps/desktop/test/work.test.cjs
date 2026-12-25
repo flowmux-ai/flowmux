@@ -267,3 +267,54 @@ test('Claude reports on a finished background agent before the turn ends', (t) =
   t.mock.timers.tick(1)
   assert.equal(silent.ends.length, 1)
 })
+
+test('Claude answers a steer still queued when the first answer ends', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  function run() {
+    const sent = [], events = [], ends = []
+    const stdin = { writable: true, write: (data) => sent.push(JSON.parse(data)) }
+    const rpc = require('../claude.cjs').claude({ stdin }, { input: 'count' },
+      (e) => events.push(e), (e) => ends.push(e), require('../chat.cjs').parse)
+    rpc.receive({ type: 'control_response', response: { request_id: sent[0].request_id, subtype: 'success' } })
+    rpc.receive({ type: 'system', subtype: 'init', session_id: 'session' })
+    const echo = (text) => rpc.receive({ type: 'user', isReplay: true, message: { content: [{ type: 'text', text }] } })
+    echo('count')
+    rpc.steer('also two', [], () => {})
+    return { rpc, events, ends, echo }
+  }
+  // Frame order recorded from Claude Code 2.1.358.
+  const late = run()
+  late.rpc.receive({ type: 'result', result: 'one' })
+  assert.deepEqual(late.ends, [])
+  late.rpc.receive({ type: 'system', subtype: 'init', session_id: 'session' })
+  late.rpc.receive({ type: 'system', subtype: 'status', status: 'requesting' })
+  late.echo('also two')
+  t.mock.timers.tick(20000)
+  assert.deepEqual(late.ends, [])
+  late.rpc.receive({ type: 'result', result: 'two' })
+  assert.deepEqual(late.ends, [null])
+  assert.deepEqual(late.events.map((e) => e.text).filter(Boolean), ['one', 'two'])
+  // A steer read between two tool calls is already part of this answer.
+  const seen = run()
+  seen.echo('also two')
+  seen.rpc.receive({ type: 'result', result: 'one two' })
+  assert.deepEqual(seen.ends, [null])
+  // One that is never read does not hold the turn open.
+  const lost = run()
+  lost.rpc.receive({ type: 'result', result: 'one' })
+  t.mock.timers.tick(10000)
+  assert.deepEqual(lost.ends, [undefined])
+})
+
+test('A Claude agent moved to the background keeps the turn open', () => {
+  const sent = [], ends = []
+  const stdin = { writable: true, write: (data) => sent.push(JSON.parse(data)) }
+  const rpc = require('../claude.cjs').claude({ stdin }, { input: 'work' }, () => {}, (e) => ends.push(e), () => null)
+  rpc.receive({ type: 'control_response', response: { request_id: sent[0].request_id, subtype: 'success' } })
+  rpc.receive({ type: 'system', subtype: 'task_started', task_id: 'child', tool_use_id: 'agent',
+    task_type: 'local_agent', is_backgrounded: false })
+  rpc.receive({ type: 'system', subtype: 'task_updated', task_id: 'child', patch: { is_backgrounded: true } })
+  rpc.receive({ type: 'result' })
+  assert.deepEqual(ends, [])
+  rpc.dispose()
+})

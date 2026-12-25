@@ -465,17 +465,21 @@ function profile(dir, test, screen) {
           // Steers belong to the initial checkpoint, even when the provider
           // accepted one after a partial response.
           const parts = turn.parts || [turn.answer]
-          let next = 0
+          let next = 0,
+            answer
           for (let i = 0; i <= parts.length; i++) {
-            while (turn.steers?.[next]?.after === i)
+            while (turn.steers?.[next]?.after === i) {
               exchange.push({ ...question(turn.steers[next++]), steered: true })
-            if (i < parts.length)
-              exchange.push({
-                body: parts[i],
-                stats: i === parts.length - 1 ? turn.stats : undefined,
-                ...(i === parts.length - 1 && turn.pulls?.length ? { pulls: turn.pulls } : {}),
-              })
+              answer = null
+            }
+            if (i === parts.length) break
+            // Between steers, save one answer as a turn without steers does.
+            if (answer) answer.body += '\n\n' + parts[i]
+            else exchange.push((answer = { body: parts[i], stats: undefined }))
           }
+          const last = exchange.findLast((row) => !row.own)
+          last.stats = turn.stats
+          if (turn.pulls?.length) last.pulls = turn.pulls
         }
         const parent = session.parentId && this.sessionKey(session.provider, session.parentId)
         const rows = [

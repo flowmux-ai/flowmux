@@ -13,12 +13,22 @@ function owner(provider, info) {
     ]),
   )
 }
-function claudeOwner() {
+async function claudeOwner() {
+  // The desktop's own PATH can lack the CLI that the chat found.
+  const { agentDirectory, chatEnv, program } = require('./chat.cjs')
+  const agentDir = await agentDirectory('claude')
+  const bin = program('claude')
   return new Promise((resolve) => {
     execFile(
-      'claude',
+      bin.shell ? '"' + bin.file + '"' : bin.file,
       ['auth', 'status', '--json'],
-      { timeout: 5000, windowsHide: true, maxBuffer: 65536 },
+      {
+        env: chatEnv('claude', process.env, { agentDir }),
+        timeout: 5000,
+        windowsHide: true,
+        maxBuffer: 65536,
+        ...(bin.shell ? { shell: true } : {}),
+      },
       (err, stdout) => {
         try {
           const info = !err && JSON.parse(stdout)

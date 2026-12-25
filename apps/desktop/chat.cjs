@@ -275,7 +275,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
     }
     if (session.thread && (turn.stopped || reason)) {
       const outcome = turn.stopped ? 'Stopped' : dead ? 'Disconnected' : 'Failed'
-      update({ sessionId: session.thread, outcome, elapsed })
+      update({ sessionId: session.thread, confirmed: session.confirmedThread === session.thread, outcome, elapsed })
     }
     if (turn.stopped) {
       update({ name: provider, status: 'idle', activity: 'Stopped' })

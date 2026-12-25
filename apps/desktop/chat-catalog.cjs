@@ -474,6 +474,5 @@ module.exports = {
   catalogCache,
   codexModels,
   codexConfig,
-  claudeModels,
   acpCatalog,
 }

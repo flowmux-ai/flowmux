@@ -139,6 +139,16 @@ test("A long prompt is saved whole so a retry after restart resends the user's o
   assert.equal(rows[0].body, prompt)
   assert.equal(require('../composer.cjs').retryMessage(rows, 1).prompt, prompt)
 })
+test('A long steered turn keeps one answer between steers', (t) => {
+  const p = profile(folder(t), true, {})
+  const session = { surface: 'tab', sessionId: 'long', provider: 'codex' }
+  const parts = Array.from({ length: 220 }, (_, i) => 'part ' + i)
+  const stats = { elapsed: 1 }
+  p.remember(session, { prompt: 'first', parts, steers: [{ after: 2, prompt: 'more' }], stats, checkpoint: 'one' })
+  const rows = p.transcript('long')
+  assert.deepEqual(rows.map((row) => row.own ? row.body : row.body.split('\n\n').length), ['first', 2, 'more', 218])
+  assert.deepEqual(rows.map((row) => row.stats), [undefined, undefined, undefined, stats])
+})
 test('History trims whole exchanges and preserves a prompt expanded by JSON escaping', (t) => {
   const dir = folder(t)
   const p = profile(dir, true, {})
@@ -149,7 +159,7 @@ test('History trims whole exchanges and preserves a prompt expanded by JSON esca
   p.remember(session, { prompt: 'next', answer: 'ok', checkpoint: 'two' })
   assert.deepEqual(p.transcript('escaped').map((m) => m.body), [prompt, 'done', 'next', 'ok'])
   assert.throws(
-    () => p.remember(session, { prompt, parts: [prompt, prompt], checkpoint: 'three' }),
+    () => p.remember(session, { prompt, parts: [prompt, prompt], steers: [{ after: 1, prompt: 'more' }], checkpoint: 'three' }),
     /too large to save/,
   )
   assert.deepEqual(p.transcript('escaped').map((m) => m.body), [prompt, 'done', 'next', 'ok'])

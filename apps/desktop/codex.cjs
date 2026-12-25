@@ -120,6 +120,8 @@ function codex(child, automatic) {
   let paths = new Map(),
     goal
   const recent = new Set()
+  // Threads of subagents. They ask for approval through the parent's turn.
+  const agents = new Set()
   let thread,
     total,
     current,
@@ -248,8 +250,8 @@ function codex(child, automatic) {
     if (
       current.stopping ||
       !turn ||
-      params?.threadId !== (current.reviewThread || thread) ||
-      params.turnId !== turn ||
+      (!agents.has(params?.threadId) &&
+        (params?.threadId !== (current.reviewThread || thread) || params.turnId !== turn)) ||
       queue.has(id)
     )
       return send({ id, error: { code: -32602, message: 'Unknown turn' } })
@@ -340,6 +342,12 @@ function codex(child, automatic) {
       if (!current.action) current.emit({ steerReady: true })
     }
   }
+  function registerAgents(item) {
+    if (item?.type === 'subAgentActivity' && item.kind === 'started') agents.add(item.agentThreadId)
+    if (item?.type === 'collabAgentToolCall' && item.tool === 'spawnAgent')
+      for (const id of item.receiverThreadIds || []) agents.add(id)
+    agents.delete(undefined)
+  }
   function receive(event) {
     if (!event || event.params === null) return
     const { method, params: p = {} } = event
@@ -398,6 +406,15 @@ function codex(child, automatic) {
       else if (method === 'turn/completed' && p.turn?.id && !recent.has(p.turn.id)) bind(p.turn.id)
     }
     const { turn, queue, items, emit } = current
+    const agent = agents.has(p.threadId)
+    if (agent || p.threadId === thread) registerAgents(p.item)
+    if (agent) {
+      // Keep what an approval would run or change. The agent's other steps stay out of the chat.
+      if (method === 'item/started' && p.item?.id) items.set(p.item.id, p.item)
+      else if (method === 'item/completed') items.delete(p.item?.id)
+      else if (method === 'serverRequest/resolved') queue.remove(p.requestId)
+      return
+    }
     if (
       !turn ||
       p.threadId !== (current.reviewThread || thread) ||

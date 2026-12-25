@@ -394,3 +394,32 @@ test(
     assert.equal(cli.busy('tab'), false)
   },
 )
+test('A subagent asks for approval through its parent turn', (t) => {
+  const sent = [], events = []
+  const rpc = codex({ stdin: { writable: true, write: (s) => sent.push(JSON.parse(s)) } })
+  t.after(() => rpc.dispose())
+  rpc.start({ settings: {}, input: 'test', cwd: process.cwd(), autoAllow: () => false },
+    (e) => events.push(e), assert.fail)
+  for (const [id, result] of [[1, {}], [2, {}], [3, { thread: { id: 'main' } }], [4, { turn: { id: 'turn' } }]])
+    rpc.receive({ id, result })
+  const started = (threadId, turnId, item) => rpc.receive({ method: 'item/started', params: { threadId, turnId, item } })
+  const ask = (id, threadId, turnId, itemId) =>
+    rpc.receive({ id, method: 'item/fileChange/requestApproval', params: { threadId, turnId, itemId } })
+  // Item shapes as in GTK's recorded Codex 0.172 frames.
+  started('main', 'turn', { type: 'subAgentActivity', id: 'a', kind: 'started', agentThreadId: 'child' })
+  started('child', 'c1', { type: 'subAgentActivity', id: 'b', kind: 'started', agentThreadId: 'grandchild' })
+  events.length = 0
+  started('child', 'c1', { type: 'fileChange', id: 'edit', changes: [{ path: 'a.txt', diff: '+child line' }] })
+  assert.deepEqual(events, [])
+  ask(7, 'child', 'c1', 'edit')
+  const { approval: card } = events.findLast((e) => e.approval)
+  assert.match(JSON.stringify(card), /child line/)
+  rpc.answer(card.key, 'Allow once')
+  assert.deepEqual(sent.at(-1), { id: 7, result: { decision: 'accept' } })
+  ask(8, 'grandchild', 'g1', 'none')
+  assert.ok(events.findLast((e) => e.approval))
+  ask(9, 'stranger', 'c1', 'edit')
+  assert.equal(sent.at(-1).error.code, -32602)
+  rpc.receive({ method: 'serverRequest/resolved', params: { threadId: 'grandchild', requestId: 8 } })
+  assert.equal(events.at(-1).approval, null)
+})

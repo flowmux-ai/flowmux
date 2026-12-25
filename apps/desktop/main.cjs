@@ -791,7 +791,8 @@ app.whenReady().then(async () => {
               provider: t.kind.agent,
               cwd: t.kind.cwd,
               sessionId: event.sessionId,
-              pendingFork: false,
+              // A fork stopped before its agent started still needs the fork flags.
+              ...(event.outcome && !event.confirmed ? {} : { pendingFork: false }),
               updated: Date.now(),
               ...(turnSettings.has(t.id) ? { settings: turnSettings.get(t.id) } : {}),
             },
@@ -1290,7 +1291,9 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'verifyCodexHooks') {
       if (test) throw Error('Live trust checks are not available in automated UI tests')
-      return require('./hook-setup.cjs').verify(process.env, root)
+      const { agentDirectory, chatEnv } = require('./chat.cjs')
+      const agentDir = await agentDirectory('codex')
+      return require('./hook-setup.cjs').verify(chatEnv('codex', process.env, { agentDir }), root)
     }
     if (q.op === 'manageSkill') return skills.change(q)
     if (q.op === 'chatDirectory')
@@ -1800,6 +1803,7 @@ app.whenReady().then(async () => {
       const saved = settings.sessions[sessionKey]
       if (!saved || saved.surface !== q.id || saved.provider !== tab.kind.agent)
         throw Error('This chat has no agent session yet.')
+      if (saved.pendingFork) throw Error('Send a message in this branch before continuing in a terminal.')
       if (!host) throw Error('Desktop host unavailable')
       if (chat.busy(q.id)) throw Error('Wait for the current turn to finish')
       // The terminal owns the session from now on; this chat can no longer resume it.

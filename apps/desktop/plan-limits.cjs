@@ -246,11 +246,12 @@ async function claude(env, { request = claudeRequest, secret = keychain } = {}) 
 async function codex(env) {
   const bin = await agentExecutable(env, 'codex')
   if (!bin) throw Error('Codex CLI was not found.')
-  const child = spawn(bin, ['app-server'], {
+  const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)
+  const child = spawn(shell ? '"' + bin + '"' : bin, ['app-server'], {
     env: { ...env, PATH: commandPath(env, bin) },
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true,
-    shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin),
+    shell,
   })
   const replies = {}
   let timer, missing

@@ -72,10 +72,12 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
   const tasks = new Map()
   // When a background agent finishes after the last model request, Claude starts
   // another turn to report on it. Keep the process until that turn's result, but
-  // stop waiting if it does not start.
+  // stop waiting if it does not start. A steer still queued at a result is
+  // answered the same way.
   let idle = false,
     reported = false,
     followUp,
+    steers = 0,
     spent
   function task(event) {
     const id = event.tool_use_id
@@ -91,7 +93,7 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
     if (!entry) return
     const status = event.status || event.patch?.status
     const ended = event.subtype === 'task_notification' || ['stopped', 'killed', 'failed', 'completed'].includes(status)
-    if (event.is_backgrounded) entry.background = true
+    if (event.is_backgrounded || event.patch?.is_backgrounded) entry.background = true
     if (ended) {
       tasks.delete(entry.task)
       visibleTools.delete(entry.id)
@@ -105,7 +107,7 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
   }
   function awaitFollowUp() {
     clearTimeout(followUp)
-    if (!reported) return end()
+    if (!reported && !steers) return end()
     followUp = setTimeout(end, 10000)
   }
   let ready = false,
@@ -145,6 +147,7 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
     }
     // Claude stream-json has no turn/steer acknowledgement. As in the GTK
     // runtime, a successful stdin write means dispatched, not completed.
+    steers++
     child.stdin.write(JSON.stringify(packet) + '\n', (err) => reply(err ? 'unknown' : 'accepted'))
   }
   function receive(event) {
@@ -199,6 +202,7 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
       clearTimeout(followUp)
     }
     if (type === 'user' && event.isReplay === true && event.parent_tool_use_id == null) {
+      if (received && steers) steers--
       received = true
       if (require('./fork.cjs').uuid.test(event.uuid)) emit({ filesFrom: event.uuid })
       return
@@ -276,7 +280,7 @@ function claude(child, { resume, input, settings = {}, autoAllow }, emit, finish
     } else if (msg) emit(msg)
     if (type === 'result' && !event.is_error) {
       const running = [...tasks.values()].some((t) => t.background)
-      if (running || reported) {
+      if (running || reported || steers) {
         idle = true
         emit({
           activity: running ? 'Waiting for background agents…' : 'Waiting for the final answer…',

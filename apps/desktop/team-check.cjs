@@ -237,7 +237,7 @@ async function diagnose(home, env, roots) {
       rows.map(async ([label, agent, dir]) => {
         const details = [
           python ? 'Python 3.9+ found' : 'Python 3.9+ required',
-          (await executable(env, agent))
+          (await agentExecutable({ ...env, HOME: home }, agent))
             ? agent + ' found'
             : 'Install ' + agent + ' or add it to PATH',
         ]
