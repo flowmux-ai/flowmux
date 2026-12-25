@@ -58,7 +58,7 @@ function SessionList({ rows, current, select, hosted }) {
       update((prev) => (prev[0] === start && prev[1] === end ? prev : [start, end]))
     }
     sync()
-    const observer = new ResizeObserver(sync)
+    const observer = new el.ownerDocument.defaultView.ResizeObserver(sync)
     observer.observe(el)
     el.addEventListener('scroll', sync)
     return () => {

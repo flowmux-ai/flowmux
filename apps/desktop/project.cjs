@@ -343,6 +343,7 @@ async function project(cwd, q, spaces) {
     }
     case 'files': {
       const folder = await checked(q.path)
+      require('./file-operations.cjs').shown.add(root)
       // GTK groups folders first, then compares lowercase UTF-8 names.
       // The system locale can otherwise change Shift-selection ranges.
       return (await fs.readdir(folder, { withFileTypes: true }))

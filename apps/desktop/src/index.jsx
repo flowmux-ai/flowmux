@@ -49,7 +49,7 @@ import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/noto-sans-kr'
 import { focusColor, focusOpacity, lightTheme, palette as terminalPalette } from './themes'
 import { Options, shortcut, shortcuts, hints, appKeys } from './options'
-import { AgentPicker, Panel, People, PinnedLimits, UsagePopover, chatProviders } from './panels'
+import { AgentPicker, Panel, PinnedLimits, UsagePopover, chatProviders } from './panels'
 import { Welcome } from './welcome'
 import { TerminalPreview } from './terminal-preview'
 import {
@@ -1232,7 +1232,8 @@ function App({
     if (surfaceWindow(views, n.id)) jump(n.id)
   }
   const notifications = (e) => menu(e, null, 'notifications')
-  const search = () => setPopup({ kind: 'output', title: 'Search all terminals', sources: all })
+  const search = () => setPopup({ kind: 'output', title: 'Search all terminals',
+    sources: all.filter((x) => x.t.kind.type === 'terminal') })
   // GTK's terminal-search opens the focused tab's own search: a terminal's,
   // a page's find bar, or the editor's search across files.
   const findHere = () => {
@@ -1568,7 +1569,6 @@ function App({
     notices: unread,
     creationItems,
     jump,
-    quit: confirmWindow,
     leaveReview: () => setReview(null),
     overview: toggleOverview,
   }
@@ -1685,11 +1685,7 @@ function App({
               close={() => setPopup(null)}
             />
           ) : popup.kind === 'feature' ? (
-            popup.title === 'Options' ? (
-              <Options options={options} release={release} close={() => setPopup(null)} />
-            ) : (
-              <People ui={ui} />
-            )
+            <Options options={options} release={release} close={() => setPopup(null)} />
           ) : popup.kind === 'output' ? (
             <OutputSearch sources={popup.sources} jump={jump} close={() => setPopup(null)} />
           ) : popup.kind === 'downloads' ? (

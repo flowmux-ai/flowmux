@@ -220,3 +220,25 @@ test('a crashed tab, split or final shell cannot take down the host', { timeout:
   assert.equal(layout.spaces.length, 1)
   assert.ok(layout.pids[layout.spaces[0].root.content.active])
 })
+test('A directory the shell reported outlives the periodic process scan', {
+  timeout: 20000, skip: process.platform === 'win32',
+}, async (t) => {
+  // A nested shell reports its own directory while the tab's process stays where it was.
+  const fs = require('node:fs'), path = require('node:path')
+  const nested = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-nested-'))
+  t.after(() => fs.rmSync(nested, { recursive: true, force: true }))
+  let state
+  const host = connect(process.cwd(), (event) => {
+    if (event.bytes) host.send({ op: 'ack', id: event.id })
+    else if (event.spaces) state = event
+  }, () => {}, isolatedEnv())
+  t.after(() => host.close())
+  const tab = () => state.spaces[0].root.content.surfaces[0]
+  while (!state) await delay(20)
+  // Let the shell's own first prompt report come first.
+  await delay(1500)
+  host.send({ op: 'directory', id: tab().id, cwd: nested })
+  while (tab().kind.cwd !== nested) await delay(20)
+  await delay(4000)
+  assert.equal(tab().kind.cwd, nested)
+})

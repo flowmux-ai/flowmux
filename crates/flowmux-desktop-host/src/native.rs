@@ -142,6 +142,8 @@ impl Turn {
             }
         }
     }
+    // Native event order matters even when the tab is hidden. Never treat an
+    // unrelated tool finishing as resolution of another request.
     fn reduce(&mut self, h: &Hook, seq: u64) -> bool {
         if seq < self.start {
             return false;
@@ -756,8 +758,6 @@ pub(super) fn display_text(value: Option<&str>) -> Option<String> {
     Some(text.chars().filter(|c| !c.is_control()).take(160).collect())
 }
 
-// Native event order matters even when the tab is hidden. Never treat an
-// unrelated tool finishing as resolution of another request.
 fn screen_activity(text: &str) -> Option<flowmux_core::AgentStatus> {
     use flowmux_core::AgentStatus::*;
     match flowmux_core::detect_agent_status_from_signals(Some(text), None) {

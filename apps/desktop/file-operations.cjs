@@ -155,6 +155,8 @@ async function transfer(from, to, info, cut, job) {
 }
 
 const jobs = new Map()
+// Folders the file browser has shown. Files copied in one can be pasted in another.
+const shown = new Set()
 function pruneFileJobs(paths) {
   for (const job of jobs.values()) if (paths.get(job.id) !== job.cwd) job.controller.abort()
 }
@@ -189,9 +191,10 @@ async function fileOperation(cwd, q) {
       dir = (await fs.stat(target)).isDirectory() ? target : path.dirname(target)
       if (!contains(root, dir)) throw Error('Outside workspace')
     }
+    const roots = paste ? [root, ...shown] : [root]
     const paths = new Set(
       q.paths.map((file) => {
-        if (!file || !path.isAbsolute(file) || !path.relative(root, file) || !contains(root, file))
+        if (!file || !path.isAbsolute(file) || !roots.some((dir) => path.relative(dir, file) && contains(dir, file)))
           throw Error('Cannot modify the workspace root or outside paths')
         return path.resolve(file)
       }),
@@ -232,4 +235,4 @@ async function fileOperation(cwd, q) {
   }
   return result
 }
-module.exports = { contains, fileOperation, fileControl, pruneFileJobs, linkUnsupported }
+module.exports = { shown, contains, fileOperation, fileControl, pruneFileJobs, linkUnsupported }

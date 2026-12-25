@@ -138,7 +138,7 @@ export function Agents({ ui, bar = false }) {
     if (bar) return
     const box = root.current
     const grip = box.querySelector('.agent-divider')
-    const observer = new ResizeObserver(() => height(grip))
+    const observer = new box.ownerDocument.defaultView.ResizeObserver(() => height(grip))
     observer.observe(box)
     observer.observe(box.parentElement)
     height(grip)

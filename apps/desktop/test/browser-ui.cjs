@@ -438,6 +438,22 @@ module.exports = async ({ win, post, state, connection, js, count, capture, cont
       await count('dialog', 0)
       await count('.page-underlay', 0)
     }
+    // A native page takes drops itself, so dragging any tab covers it before the pointer arrives.
+    const visible = async (expected) => {
+      for (let i = 0; i < 50 && view.getVisible() !== expected; i++) await delay(20)
+      assert.equal(view.getVisible(), expected)
+    }
+    const drag = (type) =>
+      js(
+        "void document.querySelector('.tab button').dispatchEvent(new DragEvent('" +
+          type +
+          "',{bubbles:true,dataTransfer:new DataTransfer()}))",
+      )
+    await visible(true)
+    await drag('dragstart')
+    await visible(false)
+    await drag('dragend')
+    await visible(true)
     const status = async () => JSON.parse(await cmd('control', p, 'status'))
     const task = JSON.parse(await cmd('control', p, 'start'))
     assert.equal(task.surface_id, surface)

@@ -180,7 +180,7 @@ export function Popup({ model, close, onCancel, children }) {
       window.addEventListener('blur', blur)
       window.addEventListener('focus', focus)
     }
-    const observer = new ResizeObserver(position)
+    const observer = new window.ResizeObserver(position)
     observer.observe(d)
     window.addEventListener('resize', position)
     return () => {
@@ -337,7 +337,7 @@ export function Popup({ model, close, onCancel, children }) {
         <input
           type="text"
           aria-label="Search commands"
-          placeholder={model.placeholder || 'Search commands…'}
+          placeholder="Search commands…"
           value={query}
           onChange={(e) => {
             setIndex(0)

@@ -196,7 +196,7 @@ export function UsagePopover({ options, plans, setPlans, close }) {
     const previous = doc.activeElement
     panel.showPopover()
     position()
-    const observer = new ResizeObserver(position)
+    const observer = new win.ResizeObserver(position)
     if (anchor) observer.observe(anchor)
     win.addEventListener('resize', position)
     return () => {

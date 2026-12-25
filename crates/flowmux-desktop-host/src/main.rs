@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Opt-in desktop host. One process per desktop. Only structural changes send
+//! Desktop terminal host. One process per desktop. Only structural changes send
 //! a layout; PTY bytes use separate frames and never enter the layout model.
 use anyhow::{anyhow, ensure, Context, Result};
 use flowmux_core::{
@@ -1979,7 +1979,10 @@ fn main() -> Result<()> {
                 {
                     let mut changed = false;
                     for (id, pid) in host.state.pids.clone() {
-                        if host.state.ssh.contains_key(&id) {
+                        // A shell's own report also covers nested shells and symlinks.
+                        if host.state.ssh.contains_key(&id)
+                            || host.sessions.get(&id).is_some_and(|s| s.announced_cwd)
+                        {
                             continue;
                         }
                         if let Some(cwd) = flowmux_procmon::process_cwd(pid) {

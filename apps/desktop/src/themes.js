@@ -18,7 +18,7 @@ export function focusOpacity(opt) {
   return Math.min(100, Math.max(0, opt.focus_border_opacity ?? 30))
 }
 // GTK's built-in look: the "default" preset and an unset theme without a user
-// theme file (DEFAULT_BG, DEFAULT_FG and DEFAULT_PALETTE).
+// theme file.
 export const ansiNames =
   'black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite'.split(
     ' ',

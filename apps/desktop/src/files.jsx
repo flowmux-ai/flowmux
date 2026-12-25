@@ -4,14 +4,22 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
 const { send } = window.flowmux
 
+// Kept while another tab or folder is shown, as in GTK.
+const kept = { clipboard: null, opened: new Map() }
 export function Files({ path, ui, request }) {
   const list = useRef(null)
   const running = useRef(null)
   const pendingFocus = useRef(null)
   const [focused, focus] = useState(null)
   const [selection, select] = useState({ paths: new Set(), anchor: null })
-  const [clipboard, setClipboard] = useState(null)
-  const [opened, toggle] = useState(new Set())
+  const [clipboard, setClipboard] = useState(kept.clipboard)
+  const [opened, toggle] = useState(kept.opened.get(path) || new Set())
+  useEffect(() => {
+    kept.clipboard = clipboard
+  }, [clipboard])
+  useEffect(() => {
+    kept.opened.set(path, opened)
+  }, [path, opened])
   const [status, setStatus] = useState('')
   const rows = () => [...list.current.querySelectorAll('.file-row')]
   function choose(file, toggle = false, extend = false) {

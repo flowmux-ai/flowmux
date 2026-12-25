@@ -1078,7 +1078,7 @@ export function Options({ options: draft, close, release }) {
         </p>
       )}
       <div className="row option-buttons">
-        {section !== 'Skills' && (
+        {section === 'General' && (
           <button className="danger" title="Reset General preferences" onClick={reset}>
             Reset to defaults
           </button>

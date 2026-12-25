@@ -4,7 +4,7 @@ import React, { useState } from 'react'
 const pages = [
   [
     'Agent completion',
-    'See when agents finish in other workspaces. Look for Done in the left sidebar.',
+    'See when agents finish in other workspaces. The side panel shows each agent’s status.',
     'notifications',
     [],
   ],

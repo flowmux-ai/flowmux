@@ -427,7 +427,7 @@ export function visibleCodexSession(id, document) {
   return displayedCodexSession(readGrid(s, true) || '')
 }
 // GTK's empty agent prompt: a bare prompt mark, or Codex's placeholder.
-export const emptyAgentPrompt = (agent, line, column) =>
+const emptyAgentPrompt = (agent, line, column) =>
   ['›', '❯', '>'].includes(line.trim()) ||
   (/^codex$/i.test(agent) && column === 2 && line.trim() === '› Ask Codex to do anything')
 // Paste a request into an agent's empty prompt and submit it, as GTK does.

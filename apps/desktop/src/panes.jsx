@@ -331,6 +331,7 @@ function Review({ id, back, ui }) {
             if (draft || saved?.saving) return
             setFile(0)
             select(null)
+            page(0)
             bump((x) => x + 1)
           }}
         />
@@ -650,6 +651,22 @@ function Pane({ pane: p, ui }) {
       document.removeEventListener('drop', reset, true)
     }
   }, [preview !== null])
+  // A native page takes drag events itself, so cover it as soon as a tab is dragged.
+  const [dragging, setDragging] = useState(false)
+  useEffect(() => {
+    const doc = root.current.ownerDocument
+    const start = (e) =>
+      setDragging([tabType, agentType].some((type) => e.dataTransfer?.types.includes(type)))
+    const end = () => setDragging(false)
+    doc.addEventListener('dragstart', start)
+    doc.addEventListener('dragend', end)
+    doc.addEventListener('drop', end, true)
+    return () => {
+      doc.removeEventListener('dragstart', start)
+      doc.removeEventListener('dragend', end)
+      doc.removeEventListener('drop', end, true)
+    }
+  }, [])
   return (
     <div
       className={'pane' + (selected ? ' focused' : '')}
@@ -757,7 +774,7 @@ function Pane({ pane: p, ui }) {
       {review ? (
         <Review ui={ui} key={tab.id} id={tab.id} back={ui.leaveReview} />
       ) : tab.kind.type === 'browser' ? (
-        <Browser key={tab.id} ui={ui} tab={tab} pane={p} covered={ui.covered || !!preview} />
+        <Browser key={tab.id} ui={ui} tab={tab} pane={p} covered={ui.covered || dragging || preview !== null} />
       ) : tab.kind.type === 'editor' ? (
         <Editor key={tab.id} tab={tab} ui={ui} />
       ) : tab.kind.type === 'chat' ? (

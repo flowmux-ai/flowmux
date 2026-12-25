@@ -270,7 +270,7 @@ export class Layout {
   }
 }
 
-export const LABEL = { w: 174, h: 20 }
+const LABEL = { w: 174, h: 20 }
 const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 // Nodes always stay visible; a title that would cover another one is dropped.
 export function placeLabels(points, { width, height, zoom, selected, anchors }) {

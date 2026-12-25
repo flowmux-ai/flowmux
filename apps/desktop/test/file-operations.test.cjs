@@ -204,3 +204,18 @@ test('Moving a file works on a volume without hard links and still never replace
   assert.equal(await fs.readFile(moved[0][1], 'utf8'), 'two')
   await assert.rejects(fs.stat(sibling), { code: 'ENOENT' })
 })
+
+test('A file copied in one shown folder can be pasted in another', async (t) => {
+  const from = await fixture(t), to = await fixture(t)
+  const paste = (action) => to.run(action, [from.sibling])
+  assert.match((await paste('copy')).error, /outside paths/)
+  await project(from.root, { op: 'files', id: 'test', path: from.root })
+  const { error } = await paste('copy')
+  assert.equal(error, '')
+  assert.equal(await fs.readFile(path.join(to.root, 'file copy.md'), 'utf8'), 'two')
+  // Seeing a folder once does not let another tab delete its files.
+  assert.match((await to.run('delete', [from.sibling])).error, /outside paths/)
+  assert.match((await to.run('copy', [from.root])).error, /workspace root/)
+  assert.equal((await paste('cut')).error, '')
+  await assert.rejects(fs.stat(from.sibling), { code: 'ENOENT' })
+})

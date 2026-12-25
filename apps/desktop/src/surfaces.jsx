@@ -3,7 +3,7 @@ import { inlineDiagram, MarkdownFrame, Preview } from './preview'
 import { markdownTags } from './markdown-tags'
 import { composing } from '../accelerators.cjs'
 import { roleSettings } from './orchestrator'
-import { terminalPixels } from '../display.cjs'
+import { defaultPoints, terminalPixels } from '../display.cjs'
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, palette, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
@@ -1100,7 +1100,7 @@ function Approval({ id, request }) {
   const [fields, setFields] = useState(() =>
     approvalDrafts.get(request) || questions.map(() => ({ value: '', checked: [] })),
   )
-  function change(i, value, checked = fields[i].checked) {
+  function change(i, value, checked) {
     const next = fields.with(i, { value, checked })
     approvalDrafts.set(request, next)
     setFields(next)
@@ -1174,7 +1174,7 @@ function Approval({ id, request }) {
             value={fields[i].value}
             autoComplete="off"
             maxLength={16384}
-            onChange={(e) => change(i, e.target.value)}
+            onChange={(e) => change(i, e.target.value, [])}
           />
         </fieldset>
       ))}
@@ -3648,7 +3648,7 @@ function appearance(child, opt, id) {
       // Monaco accepts 4 to 96 CSS pixels. Chromium applies page zoom once.
       fontSize: Math.min(
         96,
-        Math.max(4, terminalPixels(opt.font_size ?? 12, opt.zoom_percent, window.flowmux.platform)),
+        Math.max(4, terminalPixels(opt.font_size ?? defaultPoints, opt.zoom_percent, window.flowmux.platform)),
       ),
     },
   })

@@ -850,11 +850,6 @@ dialog.agent:has(.chat-setup) {
 .chat-setup .actions {
   margin: 10px -16px 0;
 }
-.picker-status {
-  margin: 0 16px 8px;
-  color: var(--dim);
-  font-size: 13px;
-}
 .overview {
   position: fixed;
   inset: 40px 0 0;

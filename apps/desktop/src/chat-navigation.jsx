@@ -373,7 +373,7 @@ export function Transcript({
       const row = history.current.querySelector('[data-turn="' + resume.at + '"]')
       if (row) position(row.offsetTop + resume.offset)
     }
-    const observer = new ResizeObserver(resize)
+    const observer = new root.ownerDocument.defaultView.ResizeObserver(resize)
     for (const el of [root, history.current, scroll.current]) observer.observe(el)
     return () => {
       observer.disconnect()
@@ -423,7 +423,9 @@ export function Transcript({
       const text = node.data.toLowerCase()
       for (let at = text.indexOf(query); at >= 0; at = text.indexOf(query, at + query.length)) {
         if (remaining-- > 0) continue
-        const range = new Range()
+        // A detached chat has its own document and highlight registry.
+        const { CSS, Highlight } = row.ownerDocument.defaultView
+        const range = row.ownerDocument.createRange()
         range.setStart(node, Math.min(at, node.length))
         range.setEnd(node, Math.min(at + query.length, node.length))
         const marks = CSS.highlights.get('chat-hit') || new Highlight()
