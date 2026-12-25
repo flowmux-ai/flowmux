@@ -7,7 +7,7 @@ Desktop uses Electron’s Chromium browser panes on Windows, macOS and Linux.
 
 ## Request a change to a page element
 
-Choose **Request change** in the browser toolbar, then click the element to
+Choose **Request a change to a page element** in the browser toolbar, then click the element to
 change. Flowmux highlights the element and previews a capture of its visible
 area, its CSS selector, text, selected computed styles, and page URL. Write the
 requested change and use **Send to agent** to choose a local agent in the same

@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Flowmux 기본 앱을 GTK에서 Electron으로 바꾸는 조건
 
+> 전환 전 검증 기록이다. PR #32가 병합되면 Electron 앱이 기본 제품이 된다. 현재 설치·이관 방법은 [설치 안내](../../docs/setup.md)를 따른다.
+
 2026-12-20 기준 · [PR #32](https://github.com/flowmux-ai/flowmux/pull/32) · 리베이스 기준 `8932779d` · [실행 방법](README.md) · [이번 검증과 이전 측정](PROGRESS.ko.md)
 
 **제한된 시험은 가능하다. 기본 제품 전환은 보류한다.** 이 브랜치의 `install.sh`와 릴리스 워크플로는 이미 Electron 앱을 설치한다. Ubuntu의 `flowmux` 패키지와 macOS의 `Flowmux.app`은 기존 GTK 설치를 대체한다. 병행 시험은 [독립 빌드](README.md#build-a-standalone-preview)에 새 `FLOWMUX_DESKTOP_PROFILE` 경로를 지정해서 진행한다. GTK 원본과 이전 설치 파일을 보관한다.

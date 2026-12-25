@@ -339,9 +339,8 @@ refresh refs if an earlier action changed the page:
 
 Screenshots default to the visible viewport. `--full-page` captures the document
 without scrolling or resizing the page and rejects bitmaps above 64 MiB at the
-current zoom and display scale. On macOS it requires WebKit's content-rectangle
-snapshot support (macOS 15 or newer). Native document snapshots may omit video
-and WebGL layers; they are not a recording of the composited screen.
+current zoom and display scale. Document captures may omit video and WebGL
+layers; they are not a recording of the composited screen.
 `--element REF` crops the current viewport when the element is fully visible,
 including open Shadow DOM and accessible nested frames. Offscreen elements use
 a document capture with the limits above. Fixed or sticky elements, and elements
@@ -383,8 +382,7 @@ returns JSON with `paused`, `ended`, `seeking`, `muted`, `current_time`,
 `error`. Play waits for playback time to advance; seek rejects unavailable
 ranges and waits for seeking to finish. Commands report codec, playback-policy
 and timeout errors instead of bypassing browser restrictions. After a timeout,
-inspect `status` before retrying. Linux playback needs the GStreamer codecs
-described in `docs/setup.md`.
+inspect `status` before retrying.
 
 `dialog status` returns `{"dialog": null}` when no page alert, confirm, or
 prompt is pending. Otherwise `dialog` contains its `id`, `kind`, `message`, and
@@ -473,7 +471,7 @@ for same-origin iframe/open shadow targets. `State`, `Text`, `ValueChanged` and
 another node. Existing CSS selector conditions target the top-level document.
 
 Never add tracking attributes to the DOM; Flowmux resolves refs without modifying
-the page. WebKitGTK/WKWebView do not expose CDP. Device viewport emulation, network
+the page. The CLI does not expose CDP. Device viewport emulation, network
 mocking, full-page tracing and CDP screencast are unavailable; `record` provides
 sampled MP4 capture, and `screenshot --full-page` provides a document PNG. Use
 those supported commands when they meet the task. For a strict CDP requirement,
@@ -486,12 +484,12 @@ reloads the page; cookie insertion does not prove the site accepted the login.
 Passwords, local storage, and device-bound keys are not imported. Leave source
 selection and approval to the user, or sign in inside Flowmux directly.
 
-Linux and macOS offer opt-in WebDriver sessions in separate ephemeral
-Flowmux browser windows. Linux requires a WebKitGTK runtime built with WebDriver
-input enabled; macOS starts with `FLOWMUX_WEBDRIVER_SERVER=127.0.0.1:4444 flowmux`. These are WebDriver targets, not CLI pane targets; existing pane
-tabs and CLI input commands are unchanged. See `docs/webkit-automation.md` in the
+Opt-in WebDriver sessions use separate temporary browser windows. Start their
+server with `FLOWMUX_WEBDRIVER_SERVER=127.0.0.1:4444 flowmux-desktop`. These are
+WebDriver targets, not CLI pane targets; existing pane tabs and CLI input
+commands are unchanged. See `docs/webkit-automation.md` in the
 Flowmux repository for setup and the native-input smoke test. There is no CDP
-attachment. The macOS endpoint supports a documented subset of WebDriver.
+attachment. The endpoint supports a documented subset of WebDriver.
 
 ### Runtime browser diagnostics
 
@@ -607,7 +605,7 @@ and the authentication terminal. `connect` also accepts `--port`, `--user`,
 `--identity-file`, `--config-file`, `--name`, `--tmux`, and a command after `--`.
 That command runs once; reconnect does not replay it. `--tmux` requires remote
 tmux; without persistence, disconnection can end remote processes.
-`ssh preview` is Linux-only. Remote Files/editor/worktrees/project commands and
+Remote Files/editor/worktrees/project commands and
 remote hook installation are not supported.
 Code Review supports remote working changes and commit history through the
 connected workspace's SSH session. Open it from the pane menu or `Ctrl+Alt+E`;

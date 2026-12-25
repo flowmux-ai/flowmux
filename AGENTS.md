@@ -174,20 +174,16 @@ This option applies to every browser command except `open`.
 | dialog | yes | page alert/confirm/prompt: status, accept ID [--text TEXT], dismiss ID |
 | file-chooser | yes | status, select ID PATH... --root DIR, cancel ID; responds to a pending page file input |
 | wait | yes | polls for selector / text / url / ready-state / JS predicate (timeout + poll interval) |
-| viewport / network mocking / CDP screencast | no | WebKitGTK 6 / WKWebView do not expose CDP; use `record` for sampled video |
+| viewport / network mocking / CDP screencast | no | not available to CLI clients; use `record` for sampled video |
 
 ## When the task really needs Playwright / Puppeteer
 
-For tasks requiring trusted input through WebKit, see
-[browser automation](docs/webkit-automation.md). macOS provides a native WebDriver
-subset; Linux uses WebKitWebDriver. This opt-in mode creates
-separate ephemeral Flowmux browser windows for WebDriver clients. Linux requires
-an input-enabled WebKitGTK build. Neither platform attaches to existing pane tabs
-or changes the input implementation of the browser CLI below.
+For WebDriver clients, see [browser automation](docs/webkit-automation.md). This
+opt-in mode supports a WebDriver subset in separate temporary browser windows. It
+does not attach to existing pane tabs or change the browser CLI below.
 
-The in-app browser runs on WebKitGTK 6 (Linux) or WKWebView (macOS),
-neither of which exposes the Chrome
-DevTools Protocol. If a task strictly requires CDP-only features
+The in-app browser runs on Electron's Chromium, but Flowmux does not expose the
+Chrome DevTools Protocol to CLI clients. If a task strictly requires CDP-only features
 (network request mocking, full-page tracing, accurate device viewport
 emulation, etc.), say so explicitly and run an external Playwright
 session **alongside** the flowmux browser, not in place of it. Even then,

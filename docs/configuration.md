@@ -44,9 +44,10 @@ focus settings match the old defaults; custom settings remain manual.
 precedence, then `$SHELL` is used. Invalid commands fall back safely.
 `agent_bar_mode` switches Agent Activity from the resizable lower side-panel
 area to the compact bottom bar.
-`agent_sort_mode` orders the side panel's Agents list: `workspace` (default),
-`recently_finished`, or `oldest_finished`. The sort button at the right of the
-Agents header cycles through them. `recently_finished` lists working agents
+`agent_sort_mode` orders the side panel's Agents list: `attention` (default),
+`workspace`, `recently_finished`, or `oldest_finished`. The sort button at the
+right of the Agents header cycles through them. `attention` lists agents waiting
+for input first, then failures, results and activity. `recently_finished` lists working agents
 first, earliest request first, then finished agents with the latest finish
 first; `oldest_finished` is the exact reverse. The time on each row is the sort
 key: when the current turn was requested or the last one ended. flowmux times
@@ -190,7 +191,7 @@ user file uses the built-in defaults and is labeled in the list. Selecting a
 preset does not remove the file; select **User theme file** to return to it.
 Custom colors remain in effect when switching sources. The Theme tab shows
 how many are active; each **Reset** button restores that field's inherited
-color, while **Reset custom colors** restores all five fields.
+color, while **Reset theme colors** restores all of them.
 The live preview shows terminal output, an error, selection and cursor colors,
 and a short code sample using the effective colors, including overrides. It
 does not execute commands. Each source is labeled **Light** or **Dark**.
@@ -268,16 +269,6 @@ query does not focus a terminal, mark a result read, or resolve a request.
 It includes identity ownership, status evidence, turn outcome, pending wait
 summaries, and observed child work where a matching session ledger exists.
 The ordinary `flowmux agents` listing keeps its existing format.
-
-The information button beside each live agent in the side panel or bottom bar
-opens the same evidence in **Agent details**. The popup refreshes while open
-and preserves its expanded child section during updates. Opening details does
-not navigate, mark results read, or resolve requests. **Observed child work**
-distinguishes active observations, unmatched requests, and unavailable evidence.
-**Open parent terminal** navigates to the current parent tab after checking the
-session again. If the agent ended or its reported session changed, an old
-snapshot will not open it.
-Approve or answer requests in that terminal using the agent's own controls.
 
 Child observations are partial. `children: null` means the ledger is unavailable,
 not that no children exist. An empty `active` list means no active children are
