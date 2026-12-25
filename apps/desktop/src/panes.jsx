@@ -4,10 +4,20 @@ import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { beginDrag, endDrag, acceptDrop } from './windows'
 import { Browser, Editor, Chat, reviewDrafts, prepareReview } from './surfaces'
 import { FindBar } from './search'
+import { fileType } from './files'
 import { switchTo } from './switching'
 import { Icon, Tool } from './icons'
-import { mount, focusTerminal, pasteToAgent } from './terminal'
-import { files, note, anchor, fingerprint, stale, prompt, refresh } from '../review-notes.cjs'
+import { mount, focusTerminal, pasteToAgent, dropText } from './terminal'
+import {
+  files,
+  note,
+  anchor,
+  fingerprint,
+  stale,
+  prompt,
+  refresh,
+  settle,
+} from '../review-notes.cjs'
 const { send } = window.flowmux
 export const leaves = (n) => (n.kind === 'leaf' ? [n] : [...leaves(n.first), ...leaves(n.second)])
 export const activeTab = (p) => p.content.surfaces.find((t) => t.id === p.content.active)
@@ -16,6 +26,10 @@ export const activate = (id) => {
   send({ op: 'activate', id })
 }
 export const move = (id, pane, index) => send({ op: 'move', id, pane, index })
+// Tabs, agents and workspaces have their own drop targets.
+const dragsText = ({ dataTransfer: { types } }) =>
+  types.includes('text/plain') &&
+  !types.some((type) => type === 'Files' || type.startsWith('application/x-flowmux-'))
 function Terminal({ id, menu, suspended }) {
   const ref = useRef(null),
     map = useRef(null)
@@ -37,6 +51,14 @@ function Terminal({ id, menu, suspended }) {
         e.stopPropagation()
         focusTerminal(id)
       }}
+      onDragOver={(e) => {
+        if (!dragsText(e)) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'copy'
+      }}
+      onDrop={(e) => {
+        if (dragsText(e)) dropText(id, e.dataTransfer.getData('text/plain'))
+      }}
       onContextMenuCapture={window.flowmux.platform === 'win32' ? menu : undefined}
       onContextMenu={window.flowmux.platform === 'win32' ? undefined : menu}
     >
@@ -47,15 +69,19 @@ function Terminal({ id, menu, suspended }) {
 // Comments are shared by repository, not keyed by tab ID. Keep the cache
 // while a review of this repository is mounted in any desktop window.
 const repositories = new Map()
-function Review({ id, back, ui }) {
+// Each pane returns to the commit and file it last reviewed, as in GTK.
+const places = new Map()
+function Review({ id, pane, back, ui }) {
   const draft = reviewDrafts.get(id)
   const setDraft = (next) => {
     if (next) reviewDrafts.set(id, next)
     else reviewDrafts.delete(id)
     redraw((n) => n + 1)
   }
+  const restored = useRef(draft ? null : places.get(pane))
+  const wanted = useRef(restored.current?.path)
   const [history, setHistory] = useState([]),
-    [commit, setCommit] = useState(draft?.commit || '')
+    [commit, setCommit] = useState((draft || restored.current)?.commit || '')
   const [target, setTarget] = useState(''),
     [, redraw] = useState(0)
   const [revision, bump] = useState(0)
@@ -86,7 +112,12 @@ function Review({ id, back, ui }) {
   const notes = all.filter((n) => n.scope === scope)
   const [selection, select] = useState(draft?.selection || null),
     [listing, list] = useState(false),
-    [status, setStatus] = useState('')
+    [status, setStatus] = useState(''),
+    [sending, setSending] = useState(false)
+  const show = (list, root) => {
+    setResult({ files: list, root })
+    setFile(Math.max(0, list.findIndex((f) => f.name === wanted.current)))
+  }
   useEffect(() => {
     // Keep the diff and line anchors the writer actually saw on tab switches.
     if (reviewDrafts.has(id)) return
@@ -94,7 +125,13 @@ function Review({ id, back, ui }) {
     window.flowmux
       .review(id, commit)
       .then((r) => {
-        if (live) setResult(r.error ? { error: r.error } : { files: files(r.diff), root: r.root })
+        if (!live) return
+        const old = restored.current
+        restored.current = null
+        // The remembered commit belongs to another repository.
+        if (old?.commit && (r.error || r.root !== old.root)) return setCommit('')
+        if (r.error) setResult({ error: r.error })
+        else show(files(r.diff), r.root)
       })
       .catch((err) => {
         if (live) setResult({ error: err.message })
@@ -104,6 +141,16 @@ function Review({ id, back, ui }) {
     }
   }, [id, revision, commit])
   const current = result?.files?.[file]
+  // The history may not list this commit yet, or only on a later page.
+  const known = places.get(pane)?.entry
+  const entry =
+    commit &&
+    (history.find((line) => line.startsWith(commit)) ||
+      (known?.startsWith(commit) ? known : commit + '\t'))
+  useEffect(() => {
+    if (current) wanted.current = current.name
+    if (root) places.set(pane, { commit, entry, root, path: wanted.current })
+  }, [pane, commit, entry, root, current?.name])
   const range = selection && [Math.min(...selection), Math.max(...selection)]
   const save = (next, message) => {
     // Never replace saved comments before they have loaded.
@@ -112,12 +159,13 @@ function Review({ id, back, ui }) {
     saved.saving = true
     if (draft) setDraft({ ...draft, saving: true })
     for (const update of saved.views) update()
-    window.flowmux
+    return window.flowmux
       .service({ op: 'saveReviewNotes', root, notes: next })
       .then(() => {
         saved.list = next
         if (draft) setDraft(null)
         setStatus(message)
+        return true
       })
       .catch((e) => {
         if (draft) setDraft({ ...draft, saving: false })
@@ -191,6 +239,44 @@ function Review({ id, back, ui }) {
       setStatus(e.message)
     }
   }
+  function cancelDraft() {
+    if (draft.saving) return
+    setDraft(null)
+    setStatus('Comment cancelled')
+  }
+  function hunk(step) {
+    if (draft || !current) return
+    const at = selection ? selection[1] : -1
+    const starts = current.rows.flatMap((row, i) => (row.text.startsWith('@@ ') ? [i + 1] : []))
+    const next = step > 0 ? starts.find((i) => i > at) : starts.findLast((i) => i < at)
+    if (next === undefined) return
+    select([next, next])
+    requestAnimationFrame(() =>
+      diff.current?.querySelector('.selected')?.scrollIntoView({ block: 'center' }),
+    )
+  }
+  function keys(e) {
+    if (composing(e)) return
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.tagName === 'TEXTAREA') {
+      if (ready && !saved.saving) commitDraft()
+    } else if (e.key === 'Escape' && e.target.tagName !== 'INPUT') {
+      if (draft) cancelDraft()
+      else if (listing) list(false)
+      else back()
+    } else return
+    e.preventDefault()
+    e.stopPropagation()
+  }
+  const view = useRef(null),
+    opened = useRef(false)
+  useEffect(() => {
+    // Keys work as soon as Review opens or a comment closes, as in GTK.
+    const el = view.current
+    const { activeElement, body } = el.ownerDocument
+    const free = !opened.current || activeElement === el || activeElement === body
+    opened.current = true
+    if (!draft && free && ui.w.focus === pane) (diff.current || el).focus({ preventScroll: true })
+  }, [!!current, !!draft])
   function jump(n) {
     const index = result.files.findIndex((f) => f.name === n.path)
     const next = index >= 0 ? index : file
@@ -262,35 +348,57 @@ function Review({ id, back, ui }) {
       )
     }
   }
-  function send() {
+  const latest = useRef({})
+  latest.current = { ui, commit }
+  // As in GTK, quote the diff as it is now and leave out obsolete comments.
+  async function send() {
+    if (sending) return
+    setSending(true)
     try {
-      const body = prompt(result.root, notes, result.files)
+      const r = await window.flowmux.review(id, commit)
+      if (latest.current.commit !== commit) return
+      if (r.error) throw Error(r.error)
+      if (r.root !== root)
+        throw Error('This tab is now in another repository. Refresh changes before sending.')
+      if (reviewDrafts.has(id)) throw Error('Save the comment you are writing before sending.')
+      const list = files(r.diff)
+      const next = settle(saved.list, list, scope)
+      const removed = saved.list.length - next.length
+      if (next !== saved.list && !(await save(next, ''))) return
+      show(list, root)
+      select(null)
+      const kept = next.filter((n) => n.scope === scope)
+      if (removed && !kept.length)
+        return setStatus('Obsolete comments removed. No feedback to send.')
+      const body = prompt(root, kept, list)
+      const { ui } = latest.current
+      const done = (message) =>
+        setStatus(message + (removed ? ' · Obsolete comments removed: ' + removed : ''))
       const agent = target.startsWith('term:') && ui.agents.find((x) => 'term:' + x.t.id === target)
       if (target.startsWith('term:')) {
         if (!agent || agent.w !== ui.w)
           throw Error('This agent ended or restarted. Select its current session and try again.')
         if (!['idle', 'done'].includes(agent.agent.status))
           throw Error('This agent is busy or waiting for approval. Send again when it is ready.')
-        return pasteToAgent(agent.t.id, agent.agent.name, body).then(
-          () => {
-            setStatus('Feedback sent to agent')
-            if (agent.t.id !== id) ui.jump(agent.t.id)
-          },
-          (e) => setStatus(e.message),
-        )
+        await pasteToAgent(agent.t.id, agent.agent.name, body)
+        done('Feedback sent to agent')
+        if (agent.t.id !== id) ui.jump(agent.t.id)
+        return
       }
       if (!target) window.flowmux.copy(body)
       else {
         prepareReview(target, body)
         ui.jump(target)
       }
-      setStatus(target ? 'Feedback added to the chat draft' : 'Feedback copied')
+      done(target ? 'Feedback added to the chat draft' : 'Feedback copied')
     } catch (e) {
       setStatus(e.message)
+    } finally {
+      setSending(false)
     }
   }
   return (
-    <div className="review">
+    <div className="review" ref={view} tabIndex={-1} onKeyDown={keys}>
       <div className="row review-head">
         <Tool label="Back to previous tab" name="back" run={back} />
         <strong>Code Review</strong>
@@ -298,8 +406,10 @@ function Review({ id, back, ui }) {
           className="grow"
           aria-label="History"
           disabled={!!draft || saved?.saving}
+          title={entry ? entry.replace('\t', '\n') : undefined}
           value={commit}
           onChange={(e) => {
+            wanted.current = undefined
             setFile(0)
             select(null)
             setResult(null)
@@ -307,7 +417,7 @@ function Review({ id, back, ui }) {
           }}
         >
           <option value="">Unstaged + Staged</option>
-          {history.map((line) => (
+          {(entry && !history.includes(entry) ? [entry, ...history] : history).map((line) => (
             <option key={line} value={line.slice(0, line.indexOf('\t'))}>
               {line.slice(0, 7) + ' ' + line.slice(line.indexOf('\t') + 1)}
             </option>
@@ -329,7 +439,6 @@ function Review({ id, back, ui }) {
           name="reset"
           run={() => {
             if (draft || saved?.saving) return
-            setFile(0)
             select(null)
             page(0)
             bump((x) => x + 1)
@@ -387,7 +496,7 @@ function Review({ id, back, ui }) {
                       select(null)
                     }}
                   >
-                    {x.name}
+                    <span className="file-status-letter">{x.status}</span> {x.name}
                     {notes.some((n) => n.path === x.name) ? ' ●' : ''}
                   </button>
                 ),
@@ -399,10 +508,12 @@ function Review({ id, back, ui }) {
             tabIndex={0}
             aria-label="Diff with old and new line numbers"
             onKeyDown={(e) => {
-              if (e.key === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey && range) {
-                e.preventDefault()
-                begin(false)
-              }
+              if (e.ctrlKey || e.metaKey || e.altKey || composing(e)) return
+              if (e.key === 'c' && range) begin(false)
+              else if (e.key === 'n') hunk(1)
+              else if (e.key === 'p') hunk(-1)
+              else return
+              e.preventDefault()
             }}
           >
             {cards.get(-1)}
@@ -451,13 +562,7 @@ function Review({ id, back, ui }) {
               <button disabled={!ready || saved.saving || !draft.text.trim()} onClick={commitDraft}>
                 {draft.id ? 'Save comment' : 'Add comment'}
               </button>
-              <button
-                disabled={draft.saving}
-                onClick={() => {
-                  setDraft(null)
-                  setStatus('Comment cancelled')
-                }}
-              >
+              <button disabled={draft.saving} onClick={cancelDraft}>
                 Cancel
               </button>
             </>
@@ -495,7 +600,7 @@ function Review({ id, back, ui }) {
                     </option>
                   ))}
               </select>
-              <button disabled={!notes.length} onClick={send}>
+              <button disabled={!notes.length || sending} onClick={send}>
                 Send · {notes.length}
               </button>
             </>
@@ -588,7 +693,7 @@ function Pane({ pane: p, ui }) {
   const document = ui.document
   const selected = ui.w.focus === p.id
   const tools = ui.tools(p)
-  const review = ui.review === tab.id
+  const review = ui.reviews.has(tab.id)
   function more(e) {
     const compact = root.current.clientWidth <= 245
     ui.menu(e, [
@@ -611,7 +716,7 @@ function Pane({ pane: p, ui }) {
   const [preview, setPreview] = useState(null)
   function drag(e, at) {
     if (e.dataTransfer.types.includes(agentType)) at = 'tab'
-    else if (!e.dataTransfer.types.includes(tabType)) return
+    else if (![tabType, fileType].some((type) => e.dataTransfer.types.includes(type))) return
     e.preventDefault()
     e.stopPropagation()
     e.dataTransfer.dropEffect = 'move'
@@ -620,6 +725,17 @@ function Pane({ pane: p, ui }) {
   function insertion(e, i) {
     const r = e.currentTarget.getBoundingClientRect()
     return i + Number(e.clientX >= r.x + r.width / 2)
+  }
+  // A file dragged from Files opens where a dropped tab would go, as in GTK.
+  async function dropFile({ id, path }, at) {
+    try {
+      const kind = await window.flowmux.service({ op: 'fileKind', id, path })
+      if (kind === 'binary') return ui.toast('The editor cannot open this file.')
+      const place = typeof at === 'number' ? { index: at } : at === 'tab' ? {} : { direction: at }
+      send({ op: 'surface', kind: 'editor', pane: p.id, value: path, ...place })
+    } catch (e) {
+      ui.toast(e.message)
+    }
   }
   function drop(e, at) {
     e.preventDefault()
@@ -631,6 +747,8 @@ function Pane({ pane: p, ui }) {
         ui.managed.find((row) => row.key === key),
         p.id,
       )
+    const file = e.dataTransfer.getData(fileType)
+    if (file) return dropFile(JSON.parse(file), at)
     const id = e.dataTransfer.getData(tabType)
     if (!id) return
     acceptDrop(id)
@@ -656,7 +774,7 @@ function Pane({ pane: p, ui }) {
   useEffect(() => {
     const doc = root.current.ownerDocument
     const start = (e) =>
-      setDragging([tabType, agentType].some((type) => e.dataTransfer?.types.includes(type)))
+      setDragging([tabType, agentType, fileType].some((type) => e.dataTransfer?.types.includes(type)))
     const end = () => setDragging(false)
     doc.addEventListener('dragstart', start)
     doc.addEventListener('dragend', end)
@@ -746,7 +864,7 @@ function Pane({ pane: p, ui }) {
                   }
                 }}
                 onClick={() => {
-                  ui.leaveReview()
+                  ui.leaveReview(p)
                   activate(t.id)
                   focusTerminal(t.id)
                 }}
@@ -771,8 +889,13 @@ function Pane({ pane: p, ui }) {
       </div>
       {typeof preview === 'string' && <div className="drop-zone" aria-hidden="true" />}
       {ui.find === tab.id && !review && <FindBar key={tab.id} id={tab.id} close={ui.closeFind} />}
+      {!review && ui.loadErrors[tab.id] && (
+        <div className="load-error" role="alert">
+          Could not open {ui.loadErrors[tab.id].url} · {ui.loadErrors[tab.id].text}
+        </div>
+      )}
       {review ? (
-        <Review ui={ui} key={tab.id} id={tab.id} back={ui.leaveReview} />
+        <Review ui={ui} key={tab.id} id={tab.id} pane={p.id} back={() => ui.leaveReview(p)} />
       ) : tab.kind.type === 'browser' ? (
         <Browser key={tab.id} ui={ui} tab={tab} pane={p} covered={ui.covered || dragging || preview !== null} />
       ) : tab.kind.type === 'editor' ? (

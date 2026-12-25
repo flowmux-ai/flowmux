@@ -662,6 +662,8 @@ module.exports = async (win, paths, post, state, connection) => {
     assert.match(await js("document.querySelector('.xterm-rows').textContent"), /retained-output/)
     return
   }
+  if (process.env.FLOWMUX_TEST_TERMINAL)
+    return require('./terminal-ui.cjs')({ win, js, post, wait, count, state, capture })
   if (process.env.FLOWMUX_TEST_AGENT_PICKER) {
     await click('Workspace creation options')
     await js("[...document.querySelectorAll('[role=menuitem]')].find(x=>x.innerText.trim()==='New Agent…').click()")

@@ -335,4 +335,148 @@ module.exports = async ({ win, js, count, capture, base, open, cmd, p, releaseSc
   assert.equal(await abandoned, 'denied')
   await assert.rejects(answer('accept', request.id), /stale/i)
   console.log('Changing the active page revoked its pending permission request')
+  // Only a plain write made during a click is granted without asking. The kinds
+  // are recorded and refused, so the test never touches the user's clipboard.
+  const handler = child.session.setPermissionRequestHandler.current
+  const writeKinds = async (page, gesture) => {
+    const kinds = []
+    page.session.setPermissionRequestHandler((_page, kind, grant) => {
+      kinds.push(kind)
+      grant(false)
+    })
+    page.focus()
+    const write = "navigator.clipboard.writeText('x').then(()=>'written',e=>e.name)"
+    assert.equal(await page.executeJavaScript(write, gesture), 'NotAllowedError')
+    page.session.setPermissionRequestHandler(handler)
+    return kinds
+  }
+  assert.deepEqual(await writeKinds(child, true), ['clipboard-sanitized-write'])
+  const allowed = await new Promise((resolve) =>
+    handler(child, 'clipboard-sanitized-write', resolve, {}),
+  )
+  assert.equal(allowed, true)
+  await count('dialog', 0)
+  const read = new Promise((resolve) => handler(child, 'clipboard-read', resolve, {}))
+  await count('dialog.page-dialog', 1)
+  assert.equal(await js("document.querySelector('.page-dialog h2').innerText"), 'Allow clipboard?')
+  await cancel()
+  assert.equal(await read, false)
+  await closed()
+  console.log('Copy buttons write without asking and reading the clipboard still asks')
+  await signIn()
+  await loadFailure()
+
+  async function signIn() {
+    const secret = 'pass-' + process.pid
+    const expected = 'Basic ' + Buffer.from('user:' + secret).toString('base64')
+    const seen = []
+    const server = require('node:http').createServer((req, res) => {
+      seen.push(req.headers.authorization)
+      const ok = req.headers.authorization === expected
+      res.writeHead(ok ? 200 : 401, {
+        'Content-Type': 'text/html',
+        ...(!ok && { 'WWW-Authenticate': 'Basic realm="<b>Staging</b>"' }),
+      })
+      res.end('<title>' + (ok ? 'Welcome' : 'Refused') + '</title>')
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const site = 'http://127.0.0.1:' + server.address().port
+    const events = []
+    const send = win.webContents.send
+    win.webContents.send = function (...args) {
+      events.push(JSON.stringify(args))
+      return send.apply(this, args)
+    }
+    const enter = async (password) => {
+      await count('dialog.page-dialog input[type=password]', 1)
+      await js(`{
+        const { elements } = document.querySelector('.page-dialog form')
+        elements.username.value = 'user'
+        elements.password.value = ${JSON.stringify(password)}
+      }`)
+      await submit()
+    }
+    try {
+      await cmd('navigate', p, site)
+      await count('dialog.page-dialog input[type=password]', 1)
+      assert.equal(await js('document.activeElement.name'), 'username')
+      assert.equal(
+        await js("document.querySelector('.page-dialog p').textContent"),
+        site + ' requires a user name and password.\nIt says: “<b>Staging</b>”',
+      )
+      await assert.rejects(answer('accept', (await status()).id), /in the app/)
+      await capture('browser-sign-in')
+      // Cancel shows what the server sends to a visitor who does not sign in.
+      await cancel()
+      await count('dialog', 0)
+      assert.equal(await cmd('wait', p, '--js', "document.title==='Refused'"), 'true')
+      await cmd('navigate', p, site + '/again')
+      await enter('wrong')
+      for (let i = 0; i < 100 && seen.length < 3; i++) await delay(20)
+      await enter(secret)
+      await count('dialog', 0)
+      assert.equal(await cmd('wait', p, '--js', "document.title==='Welcome'"), 'true')
+      assert.equal(seen.at(-1), expected)
+      assert.ok(!events.some((event) => event.includes(secret)))
+      assert.ok(!(await js('document.documentElement.outerHTML')).includes(secret))
+    } finally {
+      win.webContents.send = send
+      server.close()
+      server.closeAllConnections()
+    }
+    console.log('HTTP sign in asked again after a wrong password, and Cancel showed the 401 page')
+  }
+  async function loadFailure() {
+    const page = () => win.contentView.children.find((v) => v.getVisible() && v.webContents)
+    const start = (port) =>
+      new Promise((resolve) => {
+        const server = require('node:http').createServer((req, res) => {
+          if (req.url === '/cut') return req.destroy()
+          res.writeHead(200, { 'Content-Type': 'text/html' })
+          res.end('<title>Dev</title><a href="/next">Next</a><iframe src="/cut"></iframe>')
+        })
+        server.listen(port, '127.0.0.1', () => resolve(server))
+      })
+    let server = await start(0)
+    const { port } = server.address()
+    const site = 'http://127.0.0.1:' + port
+    const alert = "document.querySelector('.load-error')?.textContent"
+    const stop = () => {
+      server.close()
+      server.closeAllConnections()
+    }
+    await cmd('navigate', p, site)
+    assert.equal(await cmd('wait', p, '--js', "document.title==='Dev'"), 'true')
+    await delay(200)
+    // Neither a failed frame nor a superseded load is the page's failure.
+    await count('.load-error', 0)
+    stop()
+    await page().webContents.executeJavaScript("document.querySelector('a').click()")
+    await count('.load-error', 1)
+    assert.equal(await js(alert), 'Could not open ' + site + '/next · ERR_CONNECTION_REFUSED')
+    await capture('browser-load-error')
+    await js("document.querySelector('.load-error').dataset.old = 'yes'")
+    await cmd('navigate', p, 'http://user:hidden@127.0.0.1:' + port + '/<b>x')
+    await delay(300)
+    assert.equal(await js(alert), 'Could not open ' + site + '/%3Cb%3Ex · ERR_CONNECTION_REFUSED')
+    await count('.load-error b', 0)
+    // The address bar reports it once, too.
+    await js(`{
+      const field = document.querySelector('.web-pane form input')
+      field.value = ${JSON.stringify(site + '/typed')}
+      field.form.requestSubmit()
+    }`)
+    await count('.web-pane .warning', 0)
+    for (let i = 0; i < 100 && !(await js(alert)).includes('/typed'); i++) await delay(20)
+    assert.match(await js(alert), /\/typed · ERR_CONNECTION_REFUSED$/)
+    await count('.web-pane .warning', 0)
+    server = await start(port)
+    await page().webContents.reload()
+    await count('.load-error', 0)
+    assert.equal(await cmd('title', p), 'Dev')
+    // A fresh page that writes on its own, without a click, still has to ask.
+    assert.ok(!(await writeKinds(page().webContents, false)).includes('clipboard-sanitized-write'))
+    stop()
+    console.log('Failed links, addresses and reloads named the address, and a good load cleared it')
+  }
 }

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Match workspace_row_details and collect_subtitle_lines_excluding in the GTK window.
-const priority = { blocked: 0, done: 1, working: 2, idle: 3, running: 4, unknown: 4 }
+const priority = { blocked: 0, failed: 1, done: 2, working: 3, idle: 4, running: 5, unknown: 5 }
+// A result the user has seen no longer needs attention.
+function attention({ status, outcome, seen }) {
+  const state = status !== 'done' ? status : seen ? 'idle' : outcome === 'failed' ? 'failed' : status
+  return priority[state] ?? 5
+}
 function shorten(path) {
   if (!path) return path
   const parts = path
@@ -46,7 +51,7 @@ function sidebarDetails(panes, bySurface, rank, ssh) {
   const entries = agents
     .sort(
       (a, b) =>
-        (priority[a.agent.status] ?? 4) - (priority[b.agent.status] ?? 4) ||
+        attention(a.agent) - attention(b.agent) ||
         recent(a.p.id) - recent(b.p.id) ||
         compare(a.agent.name, b.agent.name) ||
         compare(a.t.id, b.t.id),
@@ -84,4 +89,4 @@ function nextAgentTick(agents, now) {
   }
   return Math.ceil(next / 1000) * 1000
 }
-module.exports = { surfaceTitle, focusedTitle, sidebarDetails, shorten, priority, elapsed, nextAgentTick }
+module.exports = { surfaceTitle, focusedTitle, sidebarDetails, shorten, attention, elapsed, nextAgentTick }

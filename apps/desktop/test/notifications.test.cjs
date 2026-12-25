@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { kinds, level, suppressed, osc99, chatTask, terminalTransition } = require('../notifications.cjs')
+const {
+  kinds,
+  level,
+  suppressed,
+  osc99,
+  chatTask,
+  terminalTransition,
+  repeats,
+  remember,
+} = require('../notifications.cjs')
 
 test('Chat notifications identify the submitted task without later lines, steering or drafts', () => {
   const task = '한글 🛠'.repeat(60)
@@ -50,6 +59,45 @@ test('Terminal activity notifies once per transition and never replays a previou
   assert.equal(post('done', 20, 'next'), undefined)
   terminalTransition(turns, { presence: 'a' })
   assert.equal(turns.size, 0)
+})
+
+test('A cancelled turn is quiet and a failed one is an error, not a finished response', () => {
+  const turns = new Map()
+  const post = (status, outcome) =>
+    terminalTransition(turns, { presence: 'a', name: 'codex', pid: 1, status, outcome })
+  const end = (status, outcome) => {
+    post('working')
+    return post(status, outcome)
+  }
+  assert.equal(end('done', 'canceled'), undefined)
+  assert.equal(end('done', 'unknown'), undefined)
+  assert.equal(end('done', 'failed'), 'error')
+  assert.equal(end('idle', 'failed'), 'error')
+  assert.equal(end('idle', null), undefined)
+  assert.equal(end('done', null), 'turn_completed')
+  assert.equal(end('done', 'completed'), 'turn_completed')
+})
+
+test('A repeated message is one notification for eight seconds', () => {
+  const recent = new Map()
+  const post = (time, title = 'Build', id = 'a') =>
+    repeats(recent, { id, title, body: '', level: 'info', time })
+  assert.equal(post(0), false)
+  assert.equal(post(5000), true)
+  assert.equal(post(5000, 'Build', 'b'), false)
+  assert.equal(post(8000), false)
+  assert.equal(post(8100, 'Test'), false)
+  assert.equal(post(8200), false)
+})
+
+test('A full history drops its oldest read entry before an unread one', () => {
+  const unread = Array.from({ length: 50 }, (_, i) => ({ nid: 50 - i }))
+  assert.equal(remember(unread, { nid: 51 }).length, 50)
+  assert.equal(remember(unread, { nid: 51 }).at(-1).nid, 2)
+  assert.equal(remember(unread, { nid: 51, read: true })[0].nid, 51)
+  const mixed = unread.map((n) => ({ ...n, read: n.nid === 9 || n.nid === 30 }))
+  const kept = remember(mixed, { nid: 51 }).map((n) => n.nid)
+  assert.deepEqual([kept.length, kept.includes(9), kept.includes(1), kept.includes(30)], [50, false, true, true])
 })
 
 test('Levels follow the GTK infer_level wording and map to inbox filters', () => {

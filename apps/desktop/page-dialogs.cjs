@@ -107,7 +107,8 @@ class PageDialogs {
     }
   }
   // A site permission waits for the user, as GTK asks. Each request is answered once.
-  ask(heading, message, grant) {
+  // With `credentials`, the user signs in instead and grant receives what they typed.
+  ask(heading, message, grant, credentials = false) {
     if (this.closed || this.current) return grant(false)
     this.current = {
       id: randomUUID(),
@@ -115,8 +116,9 @@ class PageDialogs {
       message,
       default_text: null,
       permission: true,
+      ...(credentials && { credentials }),
     }
-    this.reply = (value) => grant(value !== null)
+    this.reply = (value) => grant(credentials ? value : value !== null)
     this.update({ ...this.current, heading })
     for (const interrupt of this.waiters) interrupt()
   }
@@ -133,6 +135,13 @@ class PageDialogs {
     )
       throw Error('text is only valid for a page prompt')
     if (action.text?.length > 65536) throw Error('Prompt text is too long')
+    if (dialog.credentials && action.op === 'accept') {
+      const { username, password } = action
+      if (![username, password].every((x) => typeof x === 'string' && x.length <= 4096))
+        throw Error('Enter a user name and password')
+      this.respond({ username, password })
+      return { dialog: null }
+    }
     this.respond(
       action.op === 'accept' || dialog.kind === 'alert'
         ? (action.text ?? dialog.default_text ?? '')

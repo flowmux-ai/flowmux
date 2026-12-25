@@ -15,7 +15,6 @@ function permissionName(kind, details) {
     notifications: 'notifications',
     pointerLock: 'pointer lock',
     'clipboard-read': 'clipboard',
-    'clipboard-sanitized-write': 'clipboard',
     mediaKeySystem: 'protected media',
   }[kind]
 }
@@ -64,6 +63,15 @@ function popupAddress(url) {
     return false
   }
 }
+// Name who asks: a proxy sees the password too, and it is not the page's site.
+function signInMessage(url, { isProxy, host, port, realm }) {
+  const asks = isProxy ? 'The proxy server ' + host + ':' + port : new URL(url).origin
+  return (
+    asks +
+    ' requires a user name and password.' +
+    (realm ? '\nIt says: “' + realm.slice(0, 256) + '”' : '')
+  )
+}
 // GTK's default_browser_engine labels choose a profile for new tabs; every
 // profile still uses this Chromium view. A custom name gets its own store.
 function partitionFor(options) {
@@ -93,10 +101,11 @@ module.exports = function browsers(post, settings, send, desktop) {
   const pageZoom = new Map()
   const zoomKey = (tab) =>
     tab.partition + '/' + (URL.parse(tab.view.webContents.getURL())?.hostname || '')
-  const load = (wc, url) =>
-    wc.loadURL(url).catch((error) => {
+  const load = (tab, url) =>
+    tab.view.webContents.loadURL(url).catch((error) => {
       // A cancelled or superseded navigation keeps the current view.
-      if (error.code !== 'ERR_ABORTED') throw error
+      // did-fail-load has already shown any other failure.
+      if (error.code !== 'ERR_ABORTED' && !tab.failed) throw error
     })
   function applyZoom(tab) {
     const wc = tab.view.webContents
@@ -351,6 +360,9 @@ module.exports = function browsers(post, settings, send, desktop) {
             else allow(true)
             return
           }
+          // As in GTK, a page's Copy button works without asking. Chromium names only
+          // plain writes made during a click or key press this way; the rest still ask.
+          if (kind === 'clipboard-sanitized-write') return grant(!!owner)
           const name = permissionName(kind, details)
           if (!owner?.dialogs || !name) return grant(false)
           const origin = (url) => {
@@ -523,6 +535,32 @@ module.exports = function browsers(post, settings, send, desktop) {
         tab.zoom = pageZoom.get(zoomKey(tab)) ?? 100
         applyZoom(tab)
         post({ browser: id, matches: 0, ordinal: 0, zoom: tab.zoom, crashed: false })
+      })
+      // Chromium leaves a failed page blank. Links, Reload and Back have no other report.
+      wc.on('did-fail-load', (_event, code, text, address, main) => {
+        if (!main || code === -3 || tabs.get(id) !== tab) return
+        const url = URL.parse(address)
+        if (url) url.username = url.password = ''
+        tab.failed = true
+        post({
+          browser: id,
+          loadError: { url: url?.href ?? address, text: text || 'Error ' + code },
+        })
+      })
+      wc.on('did-navigate', () => {
+        if (!tab.failed) return
+        tab.failed = false
+        post({ browser: id, loadError: null })
+      })
+      wc.on('login', (event, details, auth, answer) => {
+        event.preventDefault()
+        // Answering with nothing shows the server's own 401 page.
+        tab.dialogs.ask(
+          auth.isProxy ? 'Sign in to the proxy' : 'Sign in to this site',
+          signInMessage(details.url, auth),
+          (entry) => (entry ? answer(entry.username, entry.password) : answer()),
+          true,
+        )
       })
       tabs.set(id, tab)
       tab.cookieImport = require('./browser-import.cjs')(tab)
@@ -746,7 +784,7 @@ module.exports = function browsers(post, settings, send, desktop) {
       view.setVisible(!q.blank)
       if (!tab.started) {
         tab.started = true
-        if (q.url && q.url !== 'about:blank') return load(wc, http(q.url))
+        if (q.url && q.url !== 'about:blank') return load(tab, http(q.url))
       }
       return
     }
@@ -779,7 +817,7 @@ module.exports = function browsers(post, settings, send, desktop) {
     }
     // `input` is address bar text; `url` comes from bookmarks and the CLI.
     if (q.action === 'navigate')
-      return load(wc, q.input != null ? normalize(q.input) : http(q.url))
+      return load(tab, q.input != null ? normalize(q.input) : http(q.url))
     if (q.action === 'reload') wc.reload()
     if (q.action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
     if (q.action === 'forward' && wc.navigationHistory.canGoForward())
@@ -827,3 +865,4 @@ module.exports = function browsers(post, settings, send, desktop) {
 module.exports.normalize = normalize
 module.exports.partitionFor = partitionFor
 module.exports.popupAddress = popupAddress
+module.exports.signInMessage = signInMessage

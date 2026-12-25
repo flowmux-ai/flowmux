@@ -174,7 +174,7 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   })()`), 'The active tab in a multi-tab pane has a stripe')
   await capture('reference')
   showAgents(['claude', 'opencode', 'codex', 'cline', 'agy'])
-  post({ hosted: [{ instance: 'fixture', local: signals[2], provider: 'Gemini', ready: true }] })
+  post({ hosted: [{ instance: 'fixture', local: signals[2], provider: 'Gemini', state: 'working', notices: [], ready: true }] })
   await count('.ws-agent img.emblem', 5)
   await count('.ws-agent', 5)
   await count('.agent-entry', 5)
@@ -384,7 +384,9 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   await item('New conversation')
   await wait("document.querySelector('dialog h2')?.textContent==='Start a new conversation?'")
   await js("document.querySelector('dialog button.danger').click()")
-  await wait("document.querySelector('.compose textarea')?.value===''")
+  // The draft goes on in the new conversation.
+  await count('.reply', 0)
+  assert.equal(await js("document.querySelector('.compose textarea').value"), 'Check access')
   await wait(summary + ".includes('GPT Mini · Full Access')")
   reply('`' + files.join('` and `') + '`')
   const links = "Array.from(document.querySelectorAll('.reply .chat-link[data-path]'), el=>el.dataset.path)"

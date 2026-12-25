@@ -78,6 +78,10 @@ module.exports = async ({
     )
     await wait("!!document.querySelector('[data-session-id=test-session]')")
     await wait("document.querySelector('.question img.chat-thumbnail')?.naturalWidth===72")
+    await js("document.querySelector('.question .open-image').click()")
+    await wait("document.querySelector('.chat-preview img')?.naturalWidth===100")
+    await js("document.querySelector('.chat-preview').close()")
+    await count('.chat-preview', 0)
     // A persisted provider session ID does not mean the provider is connected.
     await closeChat()
     await wait("document.querySelector('dialog h2')?.innerText==='Close chat tab?'")
@@ -827,6 +831,9 @@ module.exports = async ({
   await wait(
     "document.querySelector('.review .diff')?.innerText.includes('Working tree change only')",
   )
+  await require('./review-ui.cjs')({
+    js, wait, click, count, button, command, state, dir: path.dirname(sampleFile),
+  })
   await click('Back to previous tab')
   await count('.review', 0)
   assert.equal(fs.readFileSync(reviewFile, 'utf8'), originalNotes)
@@ -1243,7 +1250,8 @@ module.exports = async ({
   await wait("document.querySelector('.chat-time')?.innerText.startsWith('Stopped · ')")
   await count('.chat-recovery button', 1)
   assert.equal(await js("document.querySelector('.chat-recovery button').innerText"), 'Continue')
-  assert.equal(await js("document.querySelector('.chat-recovery button').disabled"), true)
+  assert.equal(await js("document.querySelector('.chat-recovery button').disabled"), false)
+  await wait("document.querySelector('.chat-queue small').innerText==='1 queued · Paused'")
   assert.equal(await js("document.querySelectorAll('.reply').length"), 1)
   await click('Send now')
   await count('.queued', 0)

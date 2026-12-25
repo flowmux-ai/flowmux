@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const fs = require('node:fs/promises')
+const { watch } = require('node:fs')
 const path = require('node:path')
 
 function contains(parent, child) {
@@ -167,6 +168,58 @@ function fileControl(q) {
   return job.completed
 }
 
+// Folders on screen in Files, each watched until it is collapsed or hidden.
+const watched = new Map()
+function openWatch(entry) {
+  entry.watcher?.close()
+  entry.watcher = null
+  try {
+    // Contents changing ('change') does not alter a listing.
+    entry.watcher = watch(entry.dir, { persistent: false }, (event, name) => {
+      if (event !== 'rename') return
+      // A replaced folder needs a new watcher: some systems follow the old one.
+      if (name) entry.replaced.add(path.join(entry.dir, name))
+      // Wait once per burst, so a folder that keeps changing still refreshes.
+      entry.timer ??= setTimeout(() => {
+        entry.timer = null
+        for (const other of watched.values())
+          if (entry.replaced.has(other.dir)) {
+            openWatch(other)
+            // Changes made around the switch reach neither watcher.
+            other.changed()
+          }
+        entry.replaced.clear()
+        entry.changed()
+      }, 100)
+    })
+    // Windows reports a deleted folder this way. Its parent updates the list.
+    entry.watcher.on('error', () => entry.watcher?.close())
+  } catch {
+    // Without a watcher, Refresh still works.
+  }
+}
+async function watchFolder(cwd, q, changed) {
+  if (typeof q.watch !== 'string' || watched.has(q.watch)) throw Error('Invalid folder watch')
+  const entry = { changed, replaced: new Set() }
+  watched.set(q.watch, entry)
+  try {
+    const root = await fs.realpath(cwd)
+    entry.dir = await fs.realpath(q.path)
+    if (!contains(root, entry.dir)) throw Error('Outside workspace')
+  } catch (e) {
+    unwatchFolder(q.watch)
+    throw e
+  }
+  // The folder can close before its path resolves.
+  if (watched.get(q.watch) === entry) openWatch(entry)
+}
+function unwatchFolder(key) {
+  const entry = watched.get(key)
+  watched.delete(key)
+  clearTimeout(entry?.timer)
+  entry?.watcher?.close()
+}
+
 async function fileOperation(cwd, q) {
   if (
     !['copy', 'cut', 'trash', 'delete'].includes(q.action) ||
@@ -199,6 +252,7 @@ async function fileOperation(cwd, q) {
         return path.resolve(file)
       }),
     )
+    const failed = new Map()
     for (const file of paths) {
       signal.throwIfAborted()
       // A selected folder already covers any selected children.
@@ -206,28 +260,40 @@ async function fileOperation(cwd, q) {
       while (parent !== root && !paths.has(parent) && parent !== path.dirname(parent))
         parent = path.dirname(parent)
       if (!paths.has(parent)) {
-        const info = await stat(file)
-        if (info) {
-          if (info.isSymbolicLink() || path.relative(file, await fs.realpath(file)))
-            throw Error('Cannot modify a linked path: ' + file)
-          signal.throwIfAborted()
-          if (paste) {
-            if (info.isDirectory() && contains(file, dir))
-              throw Error('Cannot paste a directory into itself')
-            const cut = q.action === 'cut'
-            if (!cut || path.relative(path.dirname(file), dir)) {
-              const to = await destination(dir, file, info, signal)
-              signal.throwIfAborted()
-              await transfer(file, to, info, cut, job)
-              if (cut) result.moved.push([file, to])
-            }
-          } else if (q.action === 'trash') await require('electron').shell.trashItem(file)
-          else await fs.rm(file, { recursive: true })
+        try {
+          const info = await stat(file)
+          if (info) {
+            if (info.isSymbolicLink() || path.relative(file, await fs.realpath(file)))
+              throw Error('Cannot modify a linked path: ' + file)
+            signal.throwIfAborted()
+            if (paste) {
+              if (info.isDirectory() && contains(file, dir))
+                throw Error('Cannot paste a directory into itself')
+              const cut = q.action === 'cut'
+              if (!cut || path.relative(path.dirname(file), dir)) {
+                const to = await destination(dir, file, info, signal)
+                signal.throwIfAborted()
+                await transfer(file, to, info, cut, job)
+                if (cut) result.moved.push([file, to])
+              }
+            } else if (q.action === 'trash') await require('electron').shell.trashItem(file)
+            else await fs.rm(file, { recursive: true })
+          }
+        } catch (e) {
+          // As in GTK, an item that cannot be deleted does not keep the others.
+          if (paste || signal.aborted) throw e
+          failed.set(file, e)
+          job.completed++
+          continue
         }
-      }
+      } else if (failed.has(parent)) continue
       result.done.push(file)
       job.completed++
     }
+    const [first] = failed.values()
+    if (first)
+      result.error =
+        (failed.size > 1 ? 'Delete failed for ' + failed.size + ' items: ' : '') + first.message
   } catch (e) {
     result.error = signal.aborted ? 'Operation cancelled' : e.message
   } finally {
@@ -235,4 +301,13 @@ async function fileOperation(cwd, q) {
   }
   return result
 }
-module.exports = { shown, contains, fileOperation, fileControl, pruneFileJobs, linkUnsupported }
+module.exports = {
+  shown,
+  contains,
+  fileOperation,
+  fileControl,
+  pruneFileJobs,
+  linkUnsupported,
+  watchFolder,
+  unwatchFolder,
+}

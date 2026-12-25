@@ -9,13 +9,14 @@ import { terminalFont, terminalPixels } from '../display.cjs'
 import { osc99 } from '../notifications.cjs'
 import { oscDirectory, oscStatus } from '../osc-directory.cjs'
 import { shortcut } from './options'
+import { readerFiles } from './surfaces'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { terminalLinks } from '../terminal-links.cjs'
+import { terminalLinks, terminalPaths } from '../terminal-links.cjs'
 import { WebglAddon, setBlinkInterval } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 
-const { send } = window.flowmux
+const { send, service } = window.flowmux
 const sessions = new Map()
 let accelerated = 0
 let webglAvailable = true
@@ -78,6 +79,17 @@ export function configure(value) {
     if (s.el.isConnected) s.fit()
   }
 }
+// The newest rows of a terminal that fit in the limit, for a later terminal to show.
+function savedRows(s, read, limit) {
+  const buffer = s.term.buffer.normal
+  const cell = buffer.getNullCell()
+  const { text, size } = historyTail(
+    s.typed ? buffer.length : rowsBeforePrompt(buffer, read),
+    (i) => lineText(read(buffer.getLine(i)), s.term.cols, cell),
+    limit,
+  )
+  return { size, saved: { version: 2, text: text.trimEnd() } }
+}
 export function snapshot() {
   const saved = {}
   if (options.restore_terminal_scrollback === false) return saved
@@ -88,15 +100,9 @@ export function snapshot() {
     (a, b) => a[1].term.buffer.normal.length - b[1].term.buffer.normal.length,
   )
   for (const [id, s] of ordered) {
-    const buffer = s.term.buffer.normal
-    const cell = buffer.getNullCell()
-    const tail = historyTail(
-      s.typed ? buffer.length : rowsBeforePrompt(buffer, read),
-      (i) => lineText(read(buffer.getLine(i)), s.term.cols, cell),
-      allocate(size),
-    )
+    const tail = savedRows(s, read, allocate(size))
     size = tail.size
-    saved[id] = { version: 2, text: tail.text.trimEnd() }
+    saved[id] = tail.saved
   }
   return saved
 }
@@ -104,13 +110,14 @@ export const onNotice = (fn) => {
   notify = fn
 }
 export const getSession = (id) => sessions.get(id)
-// A hook owns the state but can omit the current action.
+// A hook owns the state but can omit the current action or the end of a turn.
 // No polling, no scrollback, and at most one sample per 300 ms of output.
-export function observeAgent({ presence: id, pid, status_source: source, status, detail }) {
+export function observeAgent({ presence: id, pid, status_source: source, status }) {
   const s = sessions.get(id)
   if (!s) return
-  const probe = source !== 'hook' || (status === 'working' && !detail) ? pid : undefined
-  if (s.probe === probe) return
+  const probe = source !== 'hook' || status === 'working' ? pid : undefined
+  // A hook can clear what the unchanged screen already showed.
+  if (s.probe === probe) return s.resample?.()
   s.stopProbe?.()
   if (!probe) return
   s.probe = probe
@@ -133,15 +140,31 @@ export function observeAgent({ presence: id, pid, status_source: source, status,
     if (!timer) timer = setTimeout(sample, 300)
   }
   const listener = s.term.onWriteParsed(schedule)
+  s.resample = () => {
+    last = undefined
+    schedule()
+  }
   s.stopProbe = () => {
     clearTimeout(timer)
     listener.dispose()
-    s.stopProbe = null
+    s.stopProbe = s.resample = null
     s.probe = undefined
   }
   schedule()
 }
 export const focusTerminal = (id) => sessions.get(id)?.term.focus()
+
+// As VTE does, drop control characters from pasted text. A hidden ESC[201~
+// would end bracketed paste, and the text after it would run as if typed.
+function paste(term, text) {
+  term.paste(text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ''))
+}
+export function dropText(id, text) {
+  const term = sessions.get(id)?.term
+  if (!term || !text) return
+  term.focus()
+  paste(term, text)
+}
 
 // macOS can report Control-click as a secondary click.
 const linkButton = (e) =>
@@ -193,6 +216,16 @@ function make(id) {
     send({ op: 'terminalLink', id, url, external: state.linkExternal })
     state.linkExternal = null
   }
+  async function openFile(event, text) {
+    if (!linkButton(event) || state.linkExternal == null) return
+    const preview = state.linkExternal
+    state.linkExternal = null
+    const { pane } = el.closest('[data-pane]').dataset
+    const [file] = await service({ op: 'terminalFiles', id, paths: [text] })
+    if (!file) return
+    if (preview && /\.(md|markdown|mdown)$/i.test(file)) readerFiles.set(file, '')
+    send({ op: 'surface', pane, kind: 'editor', value: file })
+  }
   const term = new Terminal({
     cols: 100,
     rows: 30,
@@ -202,11 +235,53 @@ function make(id) {
   term.registerLinkProvider({
     provideLinks: (y, done) => done(terminalLinks(term.buffer.active, y, activate)),
   })
+  let hovered = 0
+  term.registerLinkProvider({
+    async provideLinks(y, done) {
+      const request = ++hovered
+      // xterm shows no link until every provider answers. Web links must not wait.
+      done([])
+      const paths = terminalPaths(term.buffer.active, y)
+      const files = paths.length
+        ? await service({ op: 'terminalFiles', id, paths: paths.map((p) => p.text) }).catch(() => [])
+        : []
+      // A slow reply must not replace the links of the row now under the pointer.
+      if (request === hovered)
+        done(paths.filter((_, i) => files[i]).map((link) => ({ ...link, activate: openFile })))
+    },
+  })
   const fit = new FitAddon()
   term.loadAddon(fit)
   const el = document.createElement('div')
   el.className = 'terminal'
   el.addEventListener('wheel', wheelHandler(term), { capture: true, passive: false })
+  // Every paste, from a key, a menu or the middle button, arrives as this event.
+  el.addEventListener(
+    'paste',
+    (e) => {
+      if (!e.clipboardData) return
+      e.preventDefault()
+      e.stopPropagation()
+      paste(term, e.clipboardData.getData('text/plain'))
+    },
+    true,
+  )
+  // A TUI can repaint the selected cells. Copy the text the user selected, as GTK does.
+  let selected = ''
+  term.onSelectionChange(() => {
+    selected = term.getSelection()
+  })
+  el.addEventListener('mousedown', (e) => e.button === 0 && (selected = ''), true)
+  el.addEventListener(
+    'copy',
+    (e) => {
+      if (!term.hasSelection()) return
+      e.preventDefault()
+      e.stopPropagation()
+      e.clipboardData.setData('text/plain', state.selection())
+    },
+    true,
+  )
   setBlinkCycle(el)
   term.onResize(({ cols, rows }) => send({ op: 'resize', id, cols, rows }))
   // A slow shell must not lose chunks of a paste, or block other terminals.
@@ -305,13 +380,20 @@ function make(id) {
     const key = shortcut(e, options)
     if (!composing(e)) {
       if (key === 'copy' && term.hasSelection()) {
-        window.flowmux.copy(term.getSelection())
+        window.flowmux.copy(state.selection())
         e.preventDefault()
         return false
       }
       if (key === 'paste') {
         e.preventDefault()
         window.flowmux.paste()
+        return false
+      }
+      // Shells print ';2D' for the modified arrows. GTK sent the plain ones.
+      const arrow = { ArrowLeft: '\x1b[D', ArrowRight: '\x1b[C' }[e.key]
+      if (arrow && !key && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault()
+        term.input(arrow)
         return false
       }
     }
@@ -327,6 +409,7 @@ function make(id) {
       if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows)
     },
     el,
+    selection: () => (term.hasSelection() ? selected || term.getSelection() : ''),
     opened: false,
     fitted: false,
     input,
@@ -376,6 +459,9 @@ export function syncSessions(pids, history = {}, exited = {}, ssh = {}) {
       s.stopProbe?.()
       s.term.options.disableStdin = true
     } else if (!Object.hasOwn(pids, id) || s.term.options.disableStdin) {
+      // A reconnected SSH tab keeps its earlier output.
+      if (Object.hasOwn(pids, id))
+        history = { ...history, [id]: savedRows(s, rowReader(), historyBudget(1)(0)).saved }
       s.stopProbe?.()
       s.detach?.()
       s.stopCompaction()
@@ -407,6 +493,10 @@ export function syncSessions(pids, history = {}, exited = {}, ssh = {}) {
         }
       }
     }
+  // Nothing local identifies an agent on the remote side of a connected tab.
+  for (const [id, s] of sessions)
+    if (ssh?.[id] && Object.hasOwn(pids, id) && !s.probe)
+      observeAgent({ presence: id, pid: pids[id], status_source: 'screen' })
 }
 function readGrid(s, joinWrapped = false) {
   const buffer = s.term.buffer.active
@@ -446,7 +536,7 @@ export function pasteToAgent(id, agent, text) {
             'The agent already has input, or its prompt is not ready. Clear or submit that input, then send again. Your feedback is saved.',
           ),
         )
-      s.term.paste(text)
+      paste(s.term, text)
       s.input('\r')
       resolve()
     }),
@@ -503,7 +593,8 @@ export function mount(id, host, canvas) {
       const screen = el.querySelector('.xterm-screen')
       screen.addEventListener('mousedown', (e) => {
         s.linkExternal = null
-        if (!linkButton(e) || !e.ctrlKey || !screen.classList.contains('xterm-cursor-pointer')) return
+        const modified = e.ctrlKey || (window.flowmux.platform === 'darwin' && e.metaKey)
+        if (!linkButton(e) || !modified || !screen.classList.contains('xterm-cursor-pointer')) return
         s.linkExternal = e.shiftKey
         e.preventDefault()
         e.stopPropagation()

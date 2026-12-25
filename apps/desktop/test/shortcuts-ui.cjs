@@ -62,24 +62,20 @@ module.exports = async ({ wc, js, wait, count, click, post, paths, button }) => 
     await check(id, '!' + visible(selector))
   }
 
-  // Don't access the system clipboard or start an external tig process.
-  let copied, pasted, launch
+  // Don't access the system clipboard.
+  let copied, pasted
   const copy = ipcMain.listeners('desktop:copy')
   const paste = ipcMain.listeners('desktop:paste')
-  const commands = ipcMain.listeners('desktop:command')
-  const intercept = (e, m) => {
-    if (m.op === 'launch') launch = m
-    else for (const command of commands) command(e, m)
-  }
   ipcMain.removeAllListeners('desktop:copy').on('desktop:copy', (_, text) => {
     copied = text
   })
   ipcMain.removeAllListeners('desktop:paste').on('desktop:paste', () => {
     pasted = true
   })
-  ipcMain.removeAllListeners('desktop:command').on('desktop:command', intercept)
   try {
     const id = paths.keys().next().value
+    // The shell's first prompt must not follow the text to copy.
+    await delay(1000)
     post({ id, bytes: Buffer.from('\x1b[2J\x1b[Hcopytest'), fixture: 'last' })
     await wait('document.documentElement.dataset.rows !== undefined')
     await js(`{
@@ -96,9 +92,8 @@ module.exports = async ({ wc, js, wait, count, click, post, paths, button }) => 
     await check('copy', () => copied === 'copytest')
     await check('paste', () => pasted)
     await check('copy-pane-path', () => copied === process.env.FLOWMUX_DESKTOP_CWD)
-    await check('open-tig', () => launch?.program === 'tig')
   } finally {
-    for (const [channel, listeners] of Object.entries({ copy, paste, command: commands })) {
+    for (const [channel, listeners] of Object.entries({ copy, paste })) {
       ipcMain.removeAllListeners('desktop:' + channel)
       for (const listener of listeners) ipcMain.on('desktop:' + channel, listener)
     }
@@ -147,6 +142,14 @@ module.exports = async ({ wc, js, wait, count, click, post, paths, button }) => 
   await check('focus-up', `${pane}==='${right}'`)
   await check('focus-down', `${pane}==='${down}'`)
   await toggle('toggle-pane-zoom', '[aria-label^="Restore pane"]')
+  // Moving focus leaves the zoom. Files is the last stop on the right.
+  await check('toggle-pane-zoom', visible('[aria-label^="Restore pane"]'))
+  await check('focus-up', `${pane}==='${right}' && !${visible('[aria-label^="Restore pane"]')}`)
+  await check('toggle-file-browser', visible('.project-panel .file-row'))
+  const inFiles = "!!document.activeElement.closest('.project-panel')"
+  if (!(await js(inFiles))) await check('focus-right', inFiles)
+  await check('focus-left', `!${inFiles} && ${pane}==='${right}'`)
+  await check('toggle-file-browser', '!' + visible('.project-panel'))
   for (let i = 2; i <= 8; i++)
     await check('new-workspace', `document.querySelectorAll('.workspace').length===${i}`)
   const active = (i) =>
@@ -155,6 +158,7 @@ module.exports = async ({ wc, js, wait, count, click, post, paths, button }) => 
   await check('next-workspace', active(1))
   await check('prev-workspace', active(8))
   await check('new-browser-surface', visible('.web-pane'))
+  await check('open-tig', "document.querySelectorAll('.tab').length===3 && !!document.querySelector('.xterm')")
   await check('new-window', () => BrowserWindow.getAllWindows().length === 2)
   const child = BrowserWindow.getAllWindows().find((w) => w.webContents !== wc)
   for (let i = 0; i < 150; i++) {

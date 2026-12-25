@@ -71,7 +71,12 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'flowmux-doc', privileges: { standard: true, secure: true } },
 ])
 const { project, imageData, git } = require('./project.cjs')
-const { contains: containsPath, pruneFileJobs } = require('./file-operations.cjs')
+const {
+  contains: containsPath,
+  pruneFileJobs,
+  watchFolder,
+  unwatchFolder,
+} = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
 const { savedBrowserUrl, read, save } = require('./profile.cjs')
 const { maxPromptLength } = require('./steer.cjs')
@@ -313,7 +318,7 @@ app.whenReady().then(async () => {
       screen.off('display-metrics-changed', recoverWindows)
     })
   }
-  const notices = new Set()
+  const notices = new Map()
   let sleeping = false
   function resume() {
     if (win.isDestroyed()) return
@@ -733,7 +738,10 @@ app.whenReady().then(async () => {
       if (quitting || !tabs.has(id)) return
       const signal = Object.entries(require('node:os').constants.signals).find(([, n]) => n === event.signal)
       dialog.showMessageBox(win, {
-        type: 'warning', message: 'Terminal stopped unexpectedly',
+        type: 'warning',
+        message: event.cause === 'oom' ? 'A process in this tab was killed: out of memory'
+          : event.cause === 'pressure' ? 'A process in this tab was force-quit while the system was low on memory'
+            : 'Terminal stopped unexpectedly',
         detail: (event.command || tabs.get(id).title) + ' · PID ' + event.pid + ' · ' +
           (signal?.[0] || 'Signal ' + event.signal) + '\nKeep this tab to inspect the last output.',
         buttons: ['Keep tab', 'Close tab'], defaultId: 0, cancelId: 0,
@@ -1084,11 +1092,11 @@ app.whenReady().then(async () => {
           body: String(m.message).slice(0, 300).toWellFormed(),
         })
         // A collected Notification loses its click handler. Some are never closed.
-        notices.add(notification)
-        if (notices.size > 100) notices.delete(notices.values().next().value)
-        notification.on('close', () => notices.delete(notification))
+        notices.set(m.nid, notification)
+        if (notices.size > 100) notices.delete(notices.keys().next().value)
+        notification.on('close', () => notices.delete(m.nid))
         notification.on('click', () => {
-          notices.delete(notification)
+          notices.delete(m.nid)
           if (!win.isDestroyed()) {
             if (sleeping || !tabs.has(m.id)) resume()
             post({ notificationClick: m.id })
@@ -1096,6 +1104,8 @@ app.whenReady().then(async () => {
         })
         notification.show()
       }
+    } else if (m.op === 'noticesRead') {
+      for (const nid of m.ids) notices.get(nid)?.close()
     } else if (m.op === 'keepRunning') {
       if (!host || sleeping || quitting) return
       try {
@@ -1190,12 +1200,14 @@ app.whenReady().then(async () => {
       if (q.action !== 'close' && !tabs.has(q.id)) throw Error('Tab closed')
       return historyPanel(e.sender, q, host)
     }
-    if (process.platform !== 'win32' && host && ['stopHosted', 'otherHosts'].includes(q.op)) {
+    if (process.platform !== 'win32' && host && ['stopHosted', 'otherHosts', 'hostedNotices'].includes(q.op)) {
       const control = async (action) => {
         const result = await ctl.controlHosted(action)
         if (result?.error) throw Error(result.error.message)
         return result
       }
+      if (q.op === 'hostedNotices')
+        return control({ type: 'notices', epoch: q.epoch, ids: q.ids, action: q.action })
       const confirm = async (message, detail) =>
         (await dialog.showMessageBox(win, { type: 'warning', message, detail,
           buttons: ['Cancel', 'Stop'], defaultId: 0, cancelId: 0 })).response === 1
@@ -1234,6 +1246,15 @@ app.whenReady().then(async () => {
       }
     }
     if (q.op === 'runProjectCommand') return runProjectCommand(q)
+    if (q.op === 'openTig') {
+      // Typed into a shell, which stays when tig quits or is not installed.
+      const id = await ctl.createTerminal({ pane: paneOf(q.id).id })
+      const result = id?.error ? id : await ctl.sendKeys(id, 'tig\r')
+      if (result?.error) throw Error(result.error.message)
+      return
+    }
+    // The panel can outlive the tab that opened it, so this needs no tab.
+    if (q.op === 'unwatchFolder') return unwatchFolder(q.watch)
     if (q.op === 'version') return app.getVersion()
     if (q.op === 'accountUsage') return settings.accountUsage()
     // Review comments per repository, as GTK keeps its review drafts.
@@ -1326,9 +1347,9 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'terminalAgents') {
       const names = ['codex', 'claude', 'opencode', 'gemini', 'cline', 'agy']
-      const { executable } = require('./team-check.cjs')
+      const { agentExecutable } = require('./team-check.cjs')
       return Object.fromEntries(await Promise.all(names.map(async name =>
-        [name, test ? (name === 'agy' ? null : name) : await executable(process.env, name)])))
+        [name, test ? (name === 'agy' ? null : name) : await agentExecutable(process.env, name)])))
     }
     if (q.op === 'chatAgents') {
       const { names: acpNames, programs } = require('./acp.cjs')
@@ -1392,6 +1413,11 @@ app.whenReady().then(async () => {
       const url = require('./github-links.cjs').webUrl(q.url)
       if (!url) throw Error('Expected a web link')
       return shell.openExternal(url)
+    }
+    if (q.op === 'terminalFiles' && tab.kind.type === 'terminal') {
+      // An SSH tab prints paths of another computer.
+      if (latest.ssh?.[q.id] || !Array.isArray(q.paths)) return []
+      return require('./terminal-files.cjs').terminalFiles(paths.get(q.id), q.paths)
     }
     if (q.op === 'markdownFile' && tab.kind.type === 'editor') {
       const source = tab.kind.session?.active_file
@@ -1531,11 +1557,16 @@ app.whenReady().then(async () => {
       if (q.op === 'imageBudget') return attachments.budget(q.id, q.files, q.count)
       if (q.op === 'pasteImage') return attachments.save(q.id, q.files, q.bytes, q.preview)
       if (q.op === 'imageThumbnail') return attachments.thumbnail(q.id, q.image)
+      if (q.op === 'attachedImage') return attachments.image(q.id, q.image, q.copy === true)
       if (q.op === 'newConversation') {
+        // Images of the draft and the queue go on in the new conversation.
+        const files = Array.isArray(q.files) ? q.files : []
+        for (const image of files) attachments.check(q.id, [image])
         await chat.detach(q.id)
         settings.saveDraft(q.id, { draft: '', pending: [] })
         settings.detachChat(q.id)
         attachments.clear(q.id)
+        attachments.restore(q.id, [], files)
         return
       }
       if (q.op === 'forkChat') {
@@ -1557,7 +1588,8 @@ app.whenReady().then(async () => {
         const valid = () =>
           tabs.get(q.id)?.kind.agent === agent &&
           paths.get(q.id) === cwd &&
-          !chat.busy(q.id) &&
+          // Claude copies its saved session even while a turn runs.
+          ((agent === 'claude' && q.rewind !== true) || !chat.busy(q.id)) &&
           (empty ||
             (parent &&
               settings.sessions[sessionKey]?.surface === q.id &&
@@ -1821,6 +1853,8 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'image' && tab.kind.type === 'editor')
       return imageData(tab.kind.session.active_file)
+    if (q.op === 'watchFolder')
+      return watchFolder(paths.get(q.id), q, () => post({ folderChanged: q.watch }))
     if (q.op === 'history' || q.op === 'review') {
       const remote = remoteReview.target(latest, q.id)
       if (remote) return remoteReview.review(remote, q)

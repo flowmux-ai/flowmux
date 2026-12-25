@@ -23,6 +23,11 @@ function describe(a, pids) {
     provider,
     detail: a.presence?.detail,
     sessionId: a.presence?.sessionId,
+    // Without hooks only the process is known.
+    state: !a.presence || a.presence.status === 'unknown' ? 'running' : a.presence.status || 'idle',
+    outcome: a.presence?.outcome,
+    epoch: a.epoch,
+    notices: a.notices || [],
     label: a.label,
     cwd: a.cwd,
     instance: a.instance,

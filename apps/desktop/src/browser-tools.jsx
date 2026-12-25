@@ -3,6 +3,43 @@ import React, { useEffect, useState } from 'react'
 import { prepareReview } from './surfaces'
 import { pasteToAgent } from './terminal'
 
+// The fields stay out of React state. The dialog sends them once and is gone.
+export function SignIn({ accept, cancel }) {
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        const { username, password } = e.currentTarget.elements
+        accept({ username: username.value, password: password.value })
+      }}
+    >
+      <input
+        autoFocus
+        type="text"
+        name="username"
+        aria-label="User name"
+        placeholder="User name"
+        autoComplete="off"
+        spellCheck={false}
+      />
+      <input
+        type="password"
+        name="password"
+        aria-label="Password"
+        placeholder="Password"
+        autoComplete="off"
+      />
+      <div className="actions">
+        <button type="button" onClick={cancel}>
+          Cancel
+        </button>
+        <button type="submit" className="ok">
+          Sign in
+        </button>
+      </div>
+    </form>
+  )
+}
 export function CookieImport({ scope, call, close, persistent }) {
   const [index, select] = useState(''),
     [consent, approve] = useState(false)

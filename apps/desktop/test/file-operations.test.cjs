@@ -219,3 +219,56 @@ test('A file copied in one shown folder can be pasted in another', async (t) => 
   assert.equal((await paste('cut')).error, '')
   await assert.rejects(fs.stat(from.sibling), { code: 'ENOENT' })
 })
+
+test('Deleting continues past an item that fails and reports what is left', async (t) => {
+  const { root, dir, child, sibling, run } = await fixture(t)
+  const last = path.join(root, 'last.md')
+  await fs.writeFile(last, 'three')
+  const { rm } = fs
+  t.mock.method(fs, 'rm', async (file, ...options) => {
+    if (file === dir || file === sibling) throw Error('Busy: ' + path.basename(file))
+    return rm(file, ...options)
+  })
+  const result = await run('delete', [dir, child, sibling, last])
+  assert.deepEqual(result.done, [last])
+  assert.equal(result.error, 'Delete failed for 2 items: Busy: 프로젝트')
+  assert.equal(await fs.readFile(child, 'utf8'), 'one')
+  await fs.writeFile(last, 'three')
+  assert.equal((await run('delete', [sibling, last])).error, 'Busy: file.md')
+})
+
+test('Files follows folders on screen, survives their replacement and stops when they close', async (t) => {
+  const { root, dir } = await fixture(t)
+  const { watchFolder, unwatchFolder } = require('../file-operations.cjs')
+  const events = []
+  const open = (file, watch) => watchFolder(root, { path: file, watch }, () => events.push(watch))
+  const until = async (watch) => {
+    for (let n = 0; n < 200 && !events.includes(watch); n++)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.ok(events.includes(watch), 'No change reported for ' + watch)
+    // FSEvents can deliver one save in several batches.
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    events.length = 0
+  }
+  t.after(() => ['root', 'child'].forEach(unwatchFolder))
+  await assert.rejects(open(path.dirname(root), 'outside'), /Outside workspace/)
+  await open(root, 'root')
+  await open(dir, 'child')
+  // macOS starts one event stream for all folders shortly after the last one opens.
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  events.length = 0
+  await fs.writeFile(path.join(dir, 'new.md'), '')
+  await until('child')
+  await fs.rm(path.join(dir, 'new.md'))
+  await until('child')
+  await fs.rm(dir, { recursive: true })
+  await fs.mkdir(dir)
+  await until('root')
+  await fs.writeFile(path.join(dir, 'again.md'), '')
+  await until('child')
+  unwatchFolder('child')
+  await fs.writeFile(path.join(dir, 'unseen.md'), '')
+  await fs.writeFile(path.join(root, 'seen.md'), '')
+  await until('root')
+  assert.ok(!events.includes('child'))
+})

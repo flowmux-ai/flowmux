@@ -128,6 +128,8 @@ export function SessionPanel({ ui, tab, hosted }) {
     tab.kind.agent || ui.agents.find((x) => x.t.id === tab.id)?.agent.name,
   )
   const provider = pinned || (!ui.w.ssh && Object.hasOwn(providers, focused) ? focused : '')
+  // A chosen provider keeps its list and selection while focus moves.
+  const source = pinned || tab.id
   const first = useRef(null),
     divider = useRef(null)
   const close = () => ui.toggle('Agent sessions')
@@ -140,7 +142,7 @@ export function SessionPanel({ ui, tab, hosted }) {
     allow(false)
     request(tab.id, 'list', { provider })
       .then((result) => {
-        if (live) setList({ ...result, tab: tab.id, rows: describe(result.rows) })
+        if (live) setList({ ...result, source, rows: describe(result.rows) })
       })
       .catch((err) => {
         if (live) setList({ rows: [], error: err.message })
@@ -149,13 +151,13 @@ export function SessionPanel({ ui, tab, hosted }) {
       live = false
       request(tab.id, 'close').catch(() => {})
     }
-  }, [provider, tab.id, revision])
+  }, [provider, source, revision])
   const rows = useMemo(
     () =>
       list?.rows.filter((s) => s.tooltip.toLowerCase().includes(query.trim().toLowerCase())) || [],
     [list, query],
   )
-  const current = list?.tab === tab.id && rows.includes(selected) ? selected : null
+  const current = list?.source === source && rows.includes(selected) ? selected : null
   useEffect(() => {
     show(null)
     fail('')
@@ -178,11 +180,15 @@ export function SessionPanel({ ui, tab, hosted }) {
     return () => {
       live = false
     }
-  }, [current, tab.id])
+  }, [current, source])
   const ready = current && preview?.row === current && !busy
   const resumeChat = current?.saved && !current.terminal
   async function open(action) {
     if (!ready) return
+    // Two processes must not write one session.
+    const running = ui.sessions.find((s) => s.sessionId === current.sessionId &&
+      providerKey(s.provider) === providerKey(current.provider))
+    if (running) return ui.focusAgent(running.surface)
     setBusy(true)
     fail('')
     try {
@@ -192,7 +198,11 @@ export function SessionPanel({ ui, tab, hosted }) {
         pane: ui.p.id,
         yolo,
       })
-      if (action === 'chat') ui.resume(s)
+      if (action === 'chat') {
+        await ui.resume(s)
+        // The session is now listed as a chat.
+        refresh((x) => x + 1)
+      }
     } catch (err) {
       fail(err.message)
     } finally {

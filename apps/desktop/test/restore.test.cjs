@@ -480,6 +480,68 @@ test(
   },
 )
 
+test(
+  'One SSH tab logs in before the others of its workspace reconnect',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const app = await desktop(t)
+    // An isolated stand-in asks for a password, then runs the remote command locally.
+    await fs.writeFile(
+      path.join(app.folder, 'ssh'),
+      '#!/bin/sh\nfor command; do :; done\necho START >> attempts\nread password\n' +
+        '[ "$password" = right ] || exit 255\nSHELL=/bin/sh\neval "$command"\n',
+      { mode: 0o700 },
+    )
+    const file = path.join(app.folder, 'attempts')
+    const attempts = async () =>
+      (await fs.readFile(file, 'utf8').catch(() => '')).split('START').length - 1
+    await app.launch()
+    app.send({ op: 'launch', ssh: { host: 'fm-fake', cwd: app.folder } })
+    await app.until(() => app.state.spaces.length === 2)
+    const pane = app.state.spaces[1].focus
+    for (const n of [2, 3]) {
+      app.send({ op: 'new', pane })
+      await app.until(() => app.state.spaces[1].root.content.surfaces.length === n)
+    }
+    const ids = app.state.spaces[1].root.content.surfaces.map((tab) => tab.id)
+    const live = () => ids.filter((id) => app.state.pids[id])
+    const settled = async (expected) => {
+      await app.until(() => live().length === expected)
+      await delay(300)
+      assert.equal(live().length, expected)
+    }
+    const connect = async () => {
+      const before = await attempts()
+      for (const id of ids) app.send({ op: 'reconnectSsh', id })
+      await settled(1)
+      while ((await attempts()) === before) await delay(20)
+      assert.equal(await attempts(), before + 1)
+    }
+    app.send({ op: 'disconnectSsh', workspace: app.state.spaces[1].id })
+    await settled(0)
+    // A refused login starts no other prompt and leaves every tab ready to retry.
+    await connect()
+    app.send({ op: 'input', id: live()[0], data: 'wrong\r' })
+    await settled(0)
+    // Closing the tab that asks passes the login on.
+    await connect()
+    const [asking] = live()
+    app.send({ op: 'close', id: asking })
+    await app.until(() => live().length === 1 && live()[0] !== asking)
+    // Asking for a waiting tab again starts it at once.
+    const waiting = ids.find((id) => id !== asking && !app.state.pids[id])
+    app.send({ op: 'reconnectSsh', id: waiting })
+    await settled(2)
+    app.send({ op: 'disconnectSsh', workspace: app.state.spaces[1].id })
+    await settled(0)
+    ids.splice(ids.indexOf(asking), 1)
+    await connect()
+    app.send({ op: 'input', id: live()[0], data: 'right\r' })
+    await app.until(() => app.state.ssh_ready?.length === 1)
+    await settled(2)
+  },
+)
+
 test('A newly opened chat is on disk when its first draft becomes recoverable', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowmux-cold-chat-'))
   t.after(() => fs.rm(dir, { recursive: true, force: true }))

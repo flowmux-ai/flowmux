@@ -834,6 +834,7 @@ export function Options({ options: draft, close, release }) {
     </label>
   )
   const colors = palette(draft)
+  const customColors = Object.values(draft.theme_overrides || {}).filter(Boolean).length
   const override = (key, color = null) => field('theme_overrides', { [key]: color })
   function percent(label, k, steps, defaultValue) {
     const choice = draft[k] ?? defaultValue
@@ -1062,7 +1063,16 @@ export function Options({ options: draft, close, release }) {
                 </button>
               </div>
             ))}
-            <button type="button" onClick={() => field('theme_overrides', {})}>
+            <small role="status">
+              {customColors
+                ? `Custom colors active: ${customColors}. Kept when switching themes.`
+                : 'Using theme colors'}
+            </small>
+            <button
+              type="button"
+              disabled={!customColors}
+              onClick={() => field('theme_overrides', {})}
+            >
               Reset theme colors
             </button>
           </>

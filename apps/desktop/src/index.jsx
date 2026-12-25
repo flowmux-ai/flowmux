@@ -33,6 +33,8 @@ import {
   suppressed,
   chatTask,
   terminalTransition,
+  repeats,
+  remember,
 } from '../notifications.cjs'
 import { SessionFlow } from './flow'
 import { Office } from './office'
@@ -42,6 +44,7 @@ import { Destination, destinations } from './handoff'
 import Sidebar from './sidebar'
 import { Bookmarks, Downloads, browserUrl, chatLabels, controlChat, openChat, readerFiles } from './surfaces'
 import { Popup } from './popups'
+import { SignIn } from './browser-tools'
 import { SshBar, SshPorts } from './ssh'
 import { Tool, Icon, KeyHints } from './icons'
 import '@fontsource-variable/inter'
@@ -81,9 +84,21 @@ const unsentChat = (t) => {
 }
 const statusHint = 'Run /status in this Codex tab, then copy the session ID again.'
 function focusDirection(document, w, p, direction) {
-  const rect = (id) => document.querySelector('[data-pane="' + id + '"]')?.getBoundingClientRect()
+  const element = (id) => document.querySelector('[data-pane="' + id + '"]')
+  const rect = (id) => element(id)?.getBoundingClientRect()
   const here = rect(p.id)
   if (!here) return
+  // Files and Worktrees follow the panes on the right, as in GTK.
+  const tools = [...document.querySelectorAll('.work-area > .project-panel:not(.session-panel)')]
+  const enter = (tool) => tool.querySelector('.file-row, .panel-scroll button, button')?.focus()
+  const inside = tools.findIndex((tool) => tool.contains(document.activeElement))
+  if (inside >= 0 && ['left', 'right'].includes(direction)) {
+    const next = tools[inside + (direction === 'left' ? -1 : 1)]
+    if (next) enter(next)
+    else if (direction === 'left')
+      element(p.id).querySelector('.xterm-helper-textarea, textarea, iframe, input')?.focus()
+    return
+  }
   const target = leaves(w.root)
     .filter((x) => x !== p && rect(x.id))
     .map((x) => {
@@ -91,17 +106,16 @@ function focusDirection(document, w, p, direction) {
       const dx = r.x + r.width / 2 - here.x - here.width / 2,
         dy = r.y + r.height / 2 - here.y - here.height / 2
       const dist = { left: -dx, right: dx, up: -dy, down: dy }[direction]
-      return {
-        x,
-        dist,
-        score:
-          Math.hypot(dx, dy) +
-          (['left', 'right'].includes(direction) ? Math.abs(dy) : Math.abs(dx)),
-      }
+      // A pane diagonally across is not in that direction.
+      const beside = ['left', 'right'].includes(direction)
+        ? Math.abs(dy) < Math.max(r.height, here.height)
+        : Math.abs(dx) < Math.max(r.width, here.width)
+      return { x, dist: beside ? dist : 0, score: Math.hypot(dx, dy) }
     })
     .filter((y) => y.dist > 1)
     .sort((a, b) => a.score - b.score)[0]
   if (target) activate(target.x.content.active)
+  else if (direction === 'right' && tools[0]) enter(tools[0])
 }
 // Resolve ownership at click time. A notification can outlive a tab move.
 // A parked tab belongs to the window containing its original pane.
@@ -131,6 +145,7 @@ function Desktop() {
   const [release, setRelease] = useState({})
   const [layout, setLayout] = useState(null)
   const [pageDialogs, setPageDialogs] = useState({})
+  const [loadErrors, setLoadErrors] = useState({})
   const [suspended, suspend] = useState(false)
   const [request, setRequest] = useState(null)
   const [signals, setSignals] = useState({})
@@ -148,22 +163,48 @@ function Desktop() {
   const focused = layout?.spaces.find((w) => w.id === layout.current)
   const shown = focused && leaves(focused.root).find((p) => p.id === focused.focus)?.content.active
   useEffect(() => {
-    if (shown)
+    if (!shown) return
+    const acknowledge = () =>
       setNotices((old) =>
         old.some((n) => !n.read && n.id === shown)
           ? old.map((n) => (n.id === shown ? { ...n, read: true } : n))
           : old,
       )
+    acknowledge()
+    // A turn can finish in the shown tab while another application has focus.
+    const win = surfaceWindow(viewsRef.current, shown)?.doc.defaultView
+    win?.addEventListener('focus', acknowledge)
+    return () => win?.removeEventListener('focus', acknowledge)
   }, [shown])
   useEffect(() => send({ op: 'shortcuts', keys: appKeys(options) }), [options])
   const unread = notices.filter((n) => !n.read).length
   useEffect(() => send({ op: 'badge', count: unread }), [unread])
+  // A notification read or deleted here also leaves the OS notification center.
+  const pending = useRef(new Set())
+  const hostedNotices = useRef(new Map())
+  useEffect(() => {
+    const current = new Set(notices.filter((n) => !n.read).map((n) => n.nid))
+    const ids = [...pending.current].filter((nid) => !current.has(nid))
+    pending.current = current
+    if (!ids.length) return
+    send({ op: 'noticesRead', ids })
+    // The Agent Host keeps its own list for other windows and the next start.
+    const read = new Set(notices.map((n) => n.nid))
+    for (const nid of ids) {
+      const epoch = hostedNotices.current.get(nid)
+      if (epoch)
+        window.flowmux
+          .service({ op: 'hostedNotices', epoch, ids: [nid], action: read.has(nid) ? 'read' : 'dismiss' })
+          .catch((e) => console.warn(e.message))
+    }
+  }, [notices])
   const [error, setError] = useState('')
   useEffect(() => {
     let history
     let sequence = 0
     const sources = new Map()
     const turns = new Map()
+    const recent = new Map()
     // Like GTK's is_source_focused: the tab is active in the focused pane of a
     // focused window.
     const sourceFocused = (id) =>
@@ -195,9 +236,14 @@ function Desktop() {
         title = (agent || 'Agent') + (given === 'turn_completed' ? ' ready' : ' needs your input')
         body = message || origin.source
       }
+      const time = Date.now()
+      // Only text without a known cause can repeat. Each request or turn is its own.
+      if (given && given !== 'bell') recent.delete(id)
+      else if (repeats(recent, { id, title, body, level, time })) return
       // GTK marks a suppressed notification read at once.
       const quiet = suppressed(level, sourceFocused(id))
-      if (!quiet) send({ op: 'notify', id, title: body ? title : 'Flowmux', message: body || title, level })
+      const nid = crypto.randomUUID()
+      if (!quiet) send({ op: 'notify', id, nid, title: body ? title : 'Flowmux', message: body || title, level })
       const notice = {
         ...origin,
         id,
@@ -206,13 +252,13 @@ function Desktop() {
         body,
         level,
         kind: notificationKinds[level],
-        time: Date.now(),
+        time,
         uid: ++sequence,
-        nid: crypto.randomUUID(),
+        nid,
         read: quiet,
         detail,
       }
-      setNotices((old) => [notice, ...old].slice(0, 50))
+      setNotices((old) => remember(old, notice))
     })
     onChatStatus((id, name, status, error) => {
       const chat = thread(id)
@@ -221,12 +267,30 @@ function Desktop() {
       if (error) notice(id, error, undefined, 'error')
       else if (status === 'done')
         notice(id, chatTask(chat, detail), undefined, 'turn_completed')
-    })
+    }, (id) => setSignals((old) => presence(old, { presence: id })))
     function revealNotification(id) {
       if (!sources.has(id)) return
       activate(id)
       const target = surfaceWindow(viewsRef.current, id)
       send({ op: 'showWindow', workspace: target?.key })
+    }
+    // Agent Host sessions report on their own, with or without a tab here.
+    let started = false
+    function showHosted(rows) {
+      for (const row of rows)
+        for (const { id: nid, title, body, level, time } of row.notices) {
+          if (hostedNotices.current.has(nid)) continue
+          hostedNotices.current.set(nid, row.epoch)
+          const id = row.local || row.instance
+          const quiet = suppressed(level, sourceFocused(id))
+          // Entries from before this start are listed without interrupting.
+          if (started && !quiet) send({ op: 'notify', id, nid, title, message: body || title, level })
+          const notice = { ...sources.get(id), id, instance: row.instance, agent: row.provider,
+            source: row.label, title, body, level, kind: notificationKinds[level], time,
+            uid: ++sequence, nid, read: quiet, detail: { surface: row.local || null } }
+          setNotices((old) => remember(old, notice))
+        }
+      started = true
     }
     // CLI notification requests use the GTK reply shapes.
     function inbox({ request, verb, unread_only, notification_id }) {
@@ -267,12 +331,14 @@ function Desktop() {
         return verb === 'notification_jump_to_unread'
           ? state(false)
           : reply({ error: { code: 'not_found', message: 'No such notification' } })
+      // A closed source tab cannot be shown, so its notification stays unread.
+      if (verb !== 'notification_mark_read' && !sources.has(target.id)) return state(false)
       const read = (x) =>
         verb === 'notification_mark_read' ? x.nid === target.nid : x.id === target.id
       setNotices((old) => old.map((x) => (read(x) ? { ...x, read: true } : x)))
       if (verb !== 'notification_mark_read') revealNotification(target.id)
       // Opening reports whether its tab could be shown, read or not.
-      state(verb === 'notification_open' ? sources.has(target.id) : !target.read)
+      state(verb === 'notification_open' || !target.read)
     }
     window.flowmux.start((event) => {
       if (typeof event.suspended === 'boolean') {
@@ -308,10 +374,19 @@ function Desktop() {
         )
         return
       }
-      if (event.hosted) return setHosted(event.hosted)
+      if (event.folderChanged)
+        return window.dispatchEvent(
+          new CustomEvent('folder-changed', { detail: event.folderChanged }),
+        )
+      if (event.hosted) {
+        showHosted(event.hosted)
+        return setHosted(event.hosted)
+      }
       if (event.teamTasks) return setTeamTasks(event.teamTasks)
       if (event.notificationClick) {
         const id = event.notificationClick
+        // A background session has no tab to show. Its row is in Agents.
+        if (!sources.has(id)) return send({ op: 'showWindow' })
         setNotices((old) => old.map((n) => (n.id === id ? { ...n, read: true } : n)))
         return revealNotification(id)
       }
@@ -329,6 +404,8 @@ function Desktop() {
         })
         return
       }
+      if (event.browser && event.loadError !== undefined)
+        return setLoadErrors((old) => ({ ...old, [event.browser]: event.loadError }))
       if (event.shortcutKey) {
         // Replay a key the browser page took as the window shortcut it is.
         const doc =
@@ -407,8 +484,15 @@ function Desktop() {
         if (event.process) {
           observeAgent(event)
           const level = terminalTransition(turns, event)
-          if (level) {
-            const id = event.presence
+          const id = event.presence
+          const hook = event.notification
+          // The hook's own notification says more than the transition it caused.
+          if (hook) notice(id, hook.title, { ...hook, surface: id }, 'hook')
+          else if (level === 'error') {
+            const title = (chatLabels[event.name] || event.name) + ' stopped'
+            notice(id, title, { title, body: event.detail || '', level, surface: id }, level)
+          }
+          else if (level) {
             const prompt = level === 'needs_input' ? event.progress : undefined
             notice(id, event.detail || prompt || turns.get(id).task, undefined, level)
           }
@@ -451,6 +535,11 @@ function Desktop() {
           ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
           : old,
       )
+      setLoadErrors((old) =>
+        Object.keys(old).some((id) => !ids.has(id))
+          ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
+          : old,
+      )
       setSignals((old) =>
         Object.keys(old).some((id) => !ids.has(id))
           ? Object.fromEntries(Object.entries(old).filter(([id]) => ids.has(id)))
@@ -487,6 +576,7 @@ function Desktop() {
           release={release}
           layout={view}
           pageDialogs={pageDialogs}
+          loadErrors={loadErrors}
           suspended={suspended}
           views={views}
           liveAgents={liveAgents}
@@ -510,6 +600,7 @@ function Desktop() {
 }
 function App({
   pageDialogs,
+  loadErrors,
   release,
   options,
   layout,
@@ -648,7 +739,8 @@ function App({
   }, [toast])
   const [zoom, setZoom] = useState(null)
   const [find, setFind] = useState(null)
-  const [review, setReview] = useState(null)
+  // The tabs showing Review. Each pane has its own, as in GTK.
+  const [reviews, setReviews] = useState(() => new Set())
   const [overview, setOverview] = useState(false)
   const toggleOverview = () => setOverview((o) => !o)
   const { spaces, current } = layout
@@ -665,19 +757,19 @@ function App({
     !overview &&
     panes.find(
       (n) =>
-        (!zoom || n.id === zoom) && review !== n.content.active && pageDialogs[n.content.active],
+        (!zoom || n.id === zoom) && !reviews.has(n.content.active) && pageDialogs[n.content.active],
     )?.content.active
   const page = pageDialogs[dialogTab]
   const pagePopup = React.useMemo(() => {
     if (!page) return null
-    const respond = (op, text) =>
+    const respond = (op, text, credentials) =>
       window.flowmux
         .service({
           op: 'browser',
           window: key,
           id: dialogTab,
           action: 'answerDialog',
-          answer: { op, id: page.id, text },
+          answer: { op, id: page.id, text, ...credentials },
         })
         .catch((e) => setToast(e.message))
     return {
@@ -689,6 +781,7 @@ function App({
       primary: page.kind !== 'prompt' && !page.permission,
       alert: page.kind === 'alert',
       ...(page.permission && { action: 'Allow', cancelLabel: 'Deny' }),
+      signIn: page.credentials && ((entry) => respond('accept', undefined, entry)),
       accept: (text) => respond('accept', text),
       cancel: () => respond('dismiss'),
     }
@@ -730,7 +823,7 @@ function App({
           const message = 'Save or cancel your review comment before closing this tab.'
           pending?.finish(message)
           jump(unsaved.id)
-          setReview(unsaved.id)
+          setReviews((old) => new Set(old).add(unsaved.id))
           setToast(message)
           return
         }
@@ -907,7 +1000,10 @@ function App({
     for (const id of running) if (!layout.pids[id]) running.delete(id)
     setZoom((old) => (old === p?.id ? old : null))
     setFind((old) => (old === tab?.id ? old : null))
-    setReview((old) => (all.some((x) => x.t.id === old) ? old : null))
+    setReviews((old) => {
+      const kept = all.filter((x) => old.has(x.t.id)).map((x) => x.t.id)
+      return kept.length === old.size ? old : new Set(kept)
+    })
   }, [layout, overview])
   useLayoutEffect(() => {
     const previous = menuFocus.current
@@ -1048,7 +1144,7 @@ function App({
   const copyLocation = (t, workspace) => {
     const remote = layout.ssh?.[t.id]
     const browser = t.kind.type === 'browser'
-    const value = browser ? browserUrl(t) : remote ? remote.cwd : t.kind.cwd
+    const value = browser ? browserUrl(t) : remote ? remote.cwd : t.kind.cwd || t.kind.workspace_root
     if (!value && workspace)
       return copied('location', workspace.ssh?.host || workspace.ssh || workspace.cwd)
     copied(browser ? 'URL' : remote ? 'remote path' : 'path', value)
@@ -1130,9 +1226,10 @@ function App({
     })
   const terminalMenu = (e, pane) => {
     const t = activeTab(pane)
-    const term = getSession(t.id)?.term
-    if (!term) return
-    const selection = term.getSelection()
+    const session = getSession(t.id)
+    if (!session) return
+    const { term } = session
+    const selection = session.selection()
     if (platform === 'win32') {
       e.preventDefault()
       e.stopPropagation()
@@ -1195,13 +1292,22 @@ function App({
       ['Move', targets.length ? targets : null, targets.length ? '›' : ''],
     ])
   }
+  const leaveReview = (node) =>
+    setReviews((old) => {
+      const next = new Set(old)
+      for (const t of node.content.surfaces) next.delete(t.id)
+      return next
+    })
   const toggleReview = (node) =>
-    setReview((old) => (old === node.content.active ? null : node.content.active))
+    reviews.has(node.content.active)
+      ? leaveReview(node)
+      : setReviews((old) => new Set(old).add(node.content.active))
   const tools = (node) => [
     [
       zoom ? 'Restore pane' : 'Maximize pane',
       zoom ? 'restore' : 'focus',
       () => {
+        if (!zoom && leaves(w.root).length === 1) return setToast('Already full size')
         if (node.id !== w.focus) activate(node.content.active)
         setZoom(zoom ? null : node.id)
       },
@@ -1222,16 +1328,22 @@ function App({
   ]
   const jump = (id) => {
     setZoom(null)
-    setReview(null)
+    setReviews((old) => new Set([...old].filter((x) => x !== id)))
     const target = surfaceWindow(views, id)
     activate(id)
     if (target && target.key !== key) send({ op: 'showWindow', workspace: target.key })
   }
   const unread = notices.filter((n) => !n.read)
   const openNotice = (n) => {
-    setNotices((old) => old.map((x) => (x.id === n.id ? { ...x, read: true } : x)))
     setPopup(null)
-    if (surfaceWindow(views, n.id)) jump(n.id)
+    const row = n.instance && ui.hosted.find((x) => x.instance === n.instance)
+    if (row) {
+      setNotices((old) => old.map((x) => (x.instance === n.instance ? { ...x, read: true } : x)))
+      return ui.openHosted(row)
+    }
+    if (!surfaceWindow(views, n.id)) return setToast('The source tab is no longer open.')
+    setNotices((old) => old.map((x) => (x.id === n.id ? { ...x, read: true } : x)))
+    jump(n.id)
   }
   const notifications = (e) => menu(e, null, 'notifications')
   const search = () => setPopup({ kind: 'output', title: 'Search all terminals',
@@ -1239,7 +1351,7 @@ function App({
   // GTK's terminal-search opens the focused tab's own search: a terminal's,
   // a page's find bar, or the editor's search across files.
   const findHere = () => {
-    if (!tab || review === tab.id) return
+    if (!tab || reviews.has(tab.id)) return
     if (tab.kind.type === 'browser')
       return window.dispatchEvent(
         new CustomEvent('browser-key', { detail: { browser: tab.id, command: 'search' } }),
@@ -1284,7 +1396,7 @@ function App({
       const term = getSession(tab.id)?.term
       if (!term) return
       if (id === 'paste') return () => pasteTerminal(tab, term)
-      const selection = term.getSelection()
+      const selection = getSession(tab.id).selection()
       return selection ? () => copy(selection) : undefined
     }
     const tabs = p.content.surfaces
@@ -1298,7 +1410,8 @@ function App({
       'toggle-pane-zoom': buttons[0][2],
       'terminal-search': ui.findHere,
       'open-diff-review': () => ui.toggleReview(p),
-      'open-tig': () => send({ op: 'launch', pane: p.id, cwd: tab.kind.cwd, program: 'tig' }),
+      'open-tig': () =>
+        window.flowmux.service({ op: 'openTig', id: tab.id }).catch((e) => setToast(e.message)),
       'rename-active-workspace': () => renameWorkspace(w),
       'search-all-terminals': ui.search,
       'copy-pane-path': () => copyLocation(tab, w),
@@ -1329,8 +1442,7 @@ function App({
       const target = spaces[Number(id.slice(10)) - 1]
       if (target) run = () => ui.select(target)
     }
-    if (id.startsWith('focus-') && !ui.zoom)
-      run = () => focusDirection(document, w, p, id.slice(6))
+    if (id.startsWith('focus-')) run = () => ui.focusDirection(id.slice(6), p.content.active)
     return run
   }
   const palette = async () => {
@@ -1356,7 +1468,7 @@ function App({
         ['Options', () => show('Options')],
         ['Rename tab', tab && (() => renameTab(tab))],
         ['Reload config', () => window.flowmux.service({ op: 'options' })],
-        ['Open unread notification', unread.length ? () => openNotice(unread[0]) : null],
+        ['Open unread notification', unread.length ? () => openNotice(unread.at(-1)) : null],
         [
           'Workspace template: Agent + tests + browser',
           () =>
@@ -1457,7 +1569,11 @@ function App({
     },
     focusDirection(direction, id) {
       const source = panes.find((x) => x.content.active === id)
-      if (source && !zoom) focusDirection(document, w, source, direction)
+      if (!source) return
+      if (!zoom) return focusDirection(document, w, source, direction)
+      // The other panes are laid out only after leaving the maximized view.
+      setZoom(null)
+      requestAnimationFrame(() => focusDirection(document, w, source, direction))
     },
     // Provider sessions shown by a tab of any window.
     sessions: views
@@ -1532,11 +1648,13 @@ function App({
       .map((x) => ({
         ...x,
         tokens: bar && options.usage_bar_enabled !== false && thread(x.t.id)?.tokens,
-        agent: signals[x.t.id] || {
-          name: x.t.kind.agent || x.t.title,
-          status: 'idle',
-          since: Date.now(),
-        },
+        agent: signals[x.t.id]
+          ? { ...signals[x.t.id], seen: !unread.some((n) => n.id === x.t.id) }
+          : {
+              name: x.t.kind.agent || x.t.title,
+              status: 'idle',
+              since: Date.now(),
+            },
       })),
     bar,
     toggleBar: () => {
@@ -1548,7 +1666,8 @@ function App({
     p,
     spaces,
     popup,
-    review,
+    reviews,
+    loadErrors,
     zoom,
     tools,
     menu,
@@ -1571,7 +1690,7 @@ function App({
     notices: unread,
     creationItems,
     jump,
-    leaveReview: () => setReview(null),
+    leaveReview,
     overview: toggleOverview,
   }
   // On Windows even a quota lookup launches codex.cmd. Keep terminal-only startup quiet.
@@ -1696,6 +1815,8 @@ function App({
             <Bookmarks {...popup.browser} close={() => setPopup(null)} />
           ) : popup.kind === 'welcome' ? (
             <Welcome labels={labels} close={() => setPopup(null)} />
+          ) : popup.signIn ? (
+            <SignIn accept={popup.signIn} cancel={popup.cancel} />
           ) : popup.kind === 'notifications' ? (
             <Inbox items={notices} spaces={spaces} update={setNotices} open={openNotice} />
           ) : null}

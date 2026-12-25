@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const Module = require('node:module')
 const load = Module._load
 Module._load = (name, ...rest) => (name === 'electron' ? {} : load(name, ...rest))
-const { normalize, partitionFor } = require('../browser.cjs')
+const { normalize, partitionFor, signInMessage } = require('../browser.cjs')
 Module._load = load
 
 test('Address bar text follows GTK normalize_uri', () => {
@@ -69,5 +69,17 @@ test('Browser profile labels choose separate stores for new tabs', () => {
   assert.equal(
     partitionFor({ ...engine('chrome'), persist_browser_session: false }),
     'preview-chrome',
+  )
+})
+
+test('Sign in names the site or the proxy that asks', () => {
+  const auth = { isProxy: false, host: 'a.test', port: 8443, realm: 'Staging' }
+  assert.equal(
+    signInMessage('https://a.test:8443/x?y', auth),
+    'https://a.test:8443 requires a user name and password.\nIt says: “Staging”',
+  )
+  assert.equal(
+    signInMessage('https://a.test/', { isProxy: true, host: 'proxy.test', port: 3128, realm: '' }),
+    'The proxy server proxy.test:3128 requires a user name and password.',
   )
 })

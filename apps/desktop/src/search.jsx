@@ -7,9 +7,11 @@ import { Tool } from './icons'
 import { getSession, focusTerminal } from './terminal'
 
 export function FindBar({ id, close }) {
-  const [text, setText] = useState('')
-  const [match, setMatch] = useState(false)
-  const [regex, setRegex] = useState(false)
+  // Each terminal keeps its last search, as in GTK.
+  const last = getSession(id)?.find
+  const [text, setText] = useState(last?.text ?? '')
+  const [match, setMatch] = useState(last?.match ?? false)
+  const [regex, setRegex] = useState(last?.regex ?? false)
   const [invalid, setInvalid] = useState(false)
   const input = useRef()
   const addon = useRef()
@@ -37,11 +39,20 @@ export function FindBar({ id, close }) {
     }
     addon.current = session.search
     input.current.focus()
+    input.current.select()
     return () => {
       if (getSession(id)) session.search.clearDecorations()
     }
   }, [id])
+  const opened = useRef(false)
   useEffect(() => {
+    // Reopening keeps the scroll position until the user searches.
+    if (!opened.current) {
+      opened.current = true
+      return
+    }
+    const session = getSession(id)
+    if (session) session.find = { text, match, regex }
     const timer = setTimeout(() => search(false, true), 100)
     return () => clearTimeout(timer)
   }, [text, match, regex])

@@ -88,6 +88,23 @@ test('A site permission is granted once by the user and never by browser control
   assert.deepEqual(answers, [false, true, false, false])
   assert.equal(state.current, null)
 })
+test('Sign in returns the entry once, only to the page that asked, and never through status', () => {
+  const { changes, state } = fixture()
+  const answers = []
+  const ask = () => state.ask('Sign in to this site', 'https://a.test', (v) => answers.push(v), true)
+  ask()
+  const { id } = state.current
+  assert.equal(changes.at(-1).credentials, true)
+  const entry = { op: 'accept', id, username: 'user', password: '' }
+  assert.throws(() => state.control(entry), /in the app/)
+  assert.throws(() => state.control({ op: 'accept', id }, true), /user name and password/)
+  state.control(entry, true)
+  assert.deepEqual(answers, [{ username: 'user', password: '' }])
+  assert.deepEqual(state.control({ op: 'status' }), { dialog: null })
+  ask()
+  state.control({ op: 'dismiss', id: state.current.id }, true)
+  assert.equal(answers[1], null)
+})
 test('Navigation, crash and closing release pending dialog replies without leaking to a later document', () => {
   const { wc, state, show } = fixture()
   const first = show()

@@ -182,7 +182,8 @@ module.exports = async (win, paths, post, state) => {
     assert.equal(state().spaces[0].root.content.active, created.id)
     const { pane_split_done: split } = await cmd('split', 'pane:' + created.pane, '--right')
     await count('.xterm', 2)
-    assert.equal(state().spaces[0].focus, split.new_pane)
+    // A split from the CLI leaves the user's pane focused.
+    assert.equal(state().spaces[0].focus, created.pane)
     assert.equal(state().pids[first], pid)
     await cmd('resize-pane', 'pane:' + split.new_pane, '--ratio', '0.62')
     await wait("document.querySelector('.split-first').style.flexBasis.startsWith('62')")

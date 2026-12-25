@@ -26,6 +26,14 @@ dialog.alert .keep {
 .light .review {
   background: var(--side-bg);
 }
+.review:focus {
+  outline: none;
+}
+.file-status-letter {
+  display: inline-block;
+  width: 1.2em;
+  opacity: 0.7;
+}
 .review .diff {
   background: var(--bg);
   color: var(--ink);
@@ -1211,7 +1219,8 @@ dialog.bookmarks > button {
   overflow-wrap: anywhere;
 }
 .conversation > [role='alert'],
-.review > [role='alert'] {
+.review > [role='alert'],
+.load-error {
   padding: 6px 12px;
   max-height: 25%;
   overflow: auto;
@@ -2029,4 +2038,30 @@ dialog.welcome[open] {
   margin: 6px auto;
 }
 .chat-media img { cursor: zoom-in; }
-.chat-preview img { max-height: 76vh; }
+.chat-preview .preview-image {
+  max-height: 76vh;
+  overflow: auto;
+}
+.chat-preview img {
+  max-height: 76vh;
+  cursor: zoom-in;
+}
+.chat-preview .actual img {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+.open-image {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.chat-message > time::after {
+  content: attr(data-label);
+  display: block;
+  margin-top: 2px;
+  color: var(--dim);
+  font-size: 0.75em;
+  text-align: right;
+}

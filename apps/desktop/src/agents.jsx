@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import { Emblem, Icon, Tool } from './icons'
-import { priority, elapsed, nextAgentTick, surfaceTitle } from '../sidebar-details.cjs'
+import { attention, elapsed, nextAgentTick, surfaceTitle } from '../sidebar-details.cjs'
 const lastScroll = { bar: 0, list: 0 }
 const modes = ['attention', 'workspace', 'recently_finished', 'oldest_finished']
 const sorts = [
@@ -17,7 +17,7 @@ export function highlights(options, place) {
     : 'agent_bar'
   return target === 'both' || target === place
 }
-export const statusText = {
+const statusText = {
   blocked: '응답 대기',
   done: '응답 완료',
   working: '작업 중',
@@ -26,32 +26,45 @@ export const statusText = {
   idle: '유휴',
   unknown: '상태 미확인',
   running: '실행 중',
+  failed: '응답 실패',
 }
+export const stateText = ({ retry, status, outcome }) =>
+  statusText[retry || (status === 'done' && outcome === 'failed' ? outcome : status)]
 export function agentSummary(agent) {
-  const status = statusText[agent.retry || agent.status]
+  const status = stateText(agent)
   return !agent.retry && agent.detail ? status + ' · ' + agent.detail : status
 }
+export const hostedAgent = ({ provider: name, state: status, outcome, detail }) =>
+  ({ name, status, outcome, detail })
 export function presence(old, event) {
   const { presence: id, name } = event
-  const status = event.process && event.status === 'unknown' ? 'running' : event.status
+  const { outcome } = event
+  const ended = event.status === 'done' && ['canceled', 'unknown'].includes(outcome)
+  const status = ended ? 'idle' : event.process && event.status === 'unknown' ? 'running' : event.status
   const last = old[id]
   const { sessionId, parentId, forkable } = event
   const detail = event.detail || event.progress
   if (!name && !last) return old
-  const same =
-    last?.name === name &&
-    last.status === (status || 'unknown') &&
-    last.sessionId === sessionId &&
+  const agent = last?.name === name && last.sessionId === sessionId
+  const same = agent && last.status === (status || 'unknown')
+  if (
+    same &&
     last.parentId === parentId &&
-    last.forkable === forkable
-  if (same && last.detail === detail) return old
+    last.forkable === forkable &&
+    last.outcome === outcome &&
+    last.detail === detail
+  )
+    return old
+  // An approval does not restart the turn it belongs to.
+  const busy = (x) => ['working', 'blocked'].includes(x)
   const next = { ...old }
   if (name)
     next[id] = {
       name,
       status: status || 'unknown',
-      since: same ? last.since : Date.now(),
+      since: same || (agent && busy(last.status) && busy(status)) ? last.since : Date.now(),
       detail,
+      outcome,
       sessionId,
       parentId,
       forkable,
@@ -63,7 +76,7 @@ function compare(a, b, order) {
   const left = a.agent,
     right = b.agent
   if (order === 1) return 0
-  if (order === 0) return priority[left.status] - priority[right.status]
+  if (order === 0) return attention(left) - attention(right) || left.since - right.since
   const finished = (x) => ['idle', 'done'].includes(x.status)
   if (finished(left) && finished(right)) return (order === 2 ? -1 : 1) * (left.since - right.since)
   return Number(finished(right)) - Number(finished(left))
@@ -238,7 +251,7 @@ export function Agents({ ui, bar = false }) {
               e.dataTransfer.effectAllowed = 'move'
             }}
           >
-            <State agent={{ status: 'working' }} />
+            <State agent={hostedAgent(row)} />
             <span className="grow">
               <span className="agent-label">
                 <Emblem name={row.provider} />
@@ -247,7 +260,9 @@ export function Agents({ ui, bar = false }) {
                 </strong>
               </span>
               <span className="agent-desc" title={row.detail}>
-                {row.detail ? row.detail + ' · ' : ''}{row.status}
+                {[row.state !== 'running' && stateText(hostedAgent(row)), row.detail, row.status]
+                  .filter(Boolean)
+                  .join(' · ')}
               </span>
             </span>
           </button>
@@ -285,7 +300,7 @@ export function Agents({ ui, bar = false }) {
                   <time>{elapsed(agent.since, now)}</time>
                 </span>
                 <span className="agent-desc" title={agent.detail || undefined}>
-                  {statusText[agent.retry || agent.status]} · {(!agent.retry && agent.detail) || surfaceTitle(t) || w.name}{w.background && ' · Background'}
+                  {stateText(agent)} · {(!agent.retry && agent.detail) || surfaceTitle(t) || w.name}{w.background && ' · Background'}
                 </span>
               </span>
             </button>

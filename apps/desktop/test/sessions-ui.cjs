@@ -122,6 +122,16 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
     false,
   )
   await capture('sessions')
+  // Moving focus keeps the chosen provider's list and the selected row.
+  await js("document.querySelector('.session-preview').marked=true;" + row + '.marked=true')
+  const pane = state().spaces[0].root
+  await send({ op: 'new', pane: pane.id })
+  await count('.tab', 2)
+  assert.equal(await js(row + ".marked&&document.querySelector('.session-preview').marked"), true)
+  assert.equal(await js(row + '.ariaPressed'), 'true')
+  assert.ok((await js(preview)).includes('기존 대화를 복원했습니다.'))
+  await send({ op: 'close', id: state().spaces[0].root.content.active })
+  await count('.tab', 1)
   await click('Claude sessions')
   await count(rows, 0)
   await wait(preview + "===''")

@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { roleSettings } from './orchestrator'
 import { Emblem, Tool } from './icons'
-import { AgentLabel, statusText } from './agents'
+import { AgentLabel, hostedAgent, stateText } from './agents'
 import { Files } from './files'
 import { SessionPanel } from './session-panel'
 import { terminalFont, terminalPixels } from '../display.cjs'
@@ -362,7 +362,7 @@ export function People({ ui }) {
           aria-current={row.local === ui.p?.content.active}
           onClick={() => ui.openHosted(row)}
         >
-          <AgentLabel agent={{ name: row.provider, status: 'working' }} />
+          <AgentLabel agent={hostedAgent(row)} />
           <small>
             {row.shell && row.label === row.provider
               ? row.cwd.split('/').filter(Boolean).at(-1) || '/'
@@ -375,7 +375,7 @@ export function People({ ui }) {
         <button key={t.id} onClick={() => ui.focusAgent(t.id)} title={t.title}>
           <AgentLabel agent={agent} />
           <small>
-            {w.name} · {statusText[agent.retry || agent.status]}
+            {w.name} · {stateText(agent)}
           </small>
         </button>
       ))}
@@ -509,7 +509,7 @@ export function Panel({ name, ui, tab }) {
         <Files
           key={folder}
           path={folder}
-          ui={{ ...ui, revision, reload }}
+          ui={{ ...ui, revision, reload, source: tab.id }}
           request={request}
         />
       ) : (

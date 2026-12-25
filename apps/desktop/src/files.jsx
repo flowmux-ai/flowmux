@@ -3,6 +3,7 @@ import { composing } from '../accelerators.cjs'
 import React, { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
 const { send } = window.flowmux
+export const fileType = 'application/x-flowmux-file'
 
 // Kept while another tab or folder is shown, as in GTK.
 const kept = { clipboard: null, opened: new Map() }
@@ -124,6 +125,8 @@ export function Files({ path, ui, request }) {
         setStatus(label + '… ' + n + '/' + paths.length)
     }
     progress(0)
+    // The list can drop deleted rows before the operation ends.
+    const order = rows()
     const timer = setInterval(
       () =>
         request('fileProgress', { job })
@@ -147,20 +150,24 @@ export function Files({ path, ui, request }) {
           const paths = [...clipboard.paths].filter(kept)
           setClipboard(paths.length ? { ...clipboard, paths: new Set(paths) } : null)
         }
-        const order = rows()
+        const usable = (el) => el.isConnected && kept(el.title)
         const index = order.findIndex((el) => done.has(el.title))
+        const failed = new Set(paths.filter((file) => !done.has(file)))
         const next =
-          order.slice(index).find((el) => kept(el.title)) ||
-          order.slice(0, index).findLast((el) => kept(el.title))
+          order.find((el) => el.isConnected && failed.has(el.title)) ||
+          order.slice(index).find(usable) ||
+          order.slice(0, index).findLast(usable)
         if (next) {
           choose(next.title)
+          if (failed.size) select({ paths: failed, anchor: next.title })
           next.focus()
         } else {
           focus(null)
           select({ paths: new Set(), anchor: null })
         }
       }
-      if (done.size) ui.reload()
+      // A folder that could not be deleted may still have lost some of its files.
+      if (done.size || deleting) ui.reload()
       setStatus(result.error || (done.size ? '' : 'Nothing to paste'))
     } catch (e) {
       if (running.current === job) setStatus(e.message)
@@ -221,22 +228,45 @@ function Directory({ path, ui, request, depth = 0 }) {
   const [limit, show] = useState(500)
   const [files, set] = useState([]),
     [error, fail] = useState('')
+  const state = useRef({}).current
+  // The tab can change while its folder stays on screen.
+  state.request = request
+  // Read once at a time, then again if anything changed meanwhile, so a busy
+  // folder cannot keep discarding its own listing.
+  async function load() {
+    if (state.loading) return void (state.again = true)
+    state.loading = true
+    do {
+      state.again = false
+      try {
+        await state.watching
+        const rows = await state.request('files', { path })
+        if (!state.alive) return
+        fail('')
+        set(rows)
+      } catch (e) {
+        if (!state.alive) return
+        fail(e.message)
+      }
+    } while (state.again)
+    state.loading = false
+  }
+  // Follow the disk while this folder is on screen, as GTK's monitors do.
   useEffect(() => {
-    let alive = true
-    request('files', { path })
-      .then((rows) => {
-        if (alive) {
-          fail('')
-          set(rows)
-        }
-      })
-      .catch((e) => {
-        if (alive) fail(e.message)
-      })
+    const watch = crypto.randomUUID()
+    const changed = (e) => e.detail === watch && load()
+    state.alive = true
+    state.watching = request('watchFolder', { path, watch }).catch(() => {})
+    window.addEventListener('folder-changed', changed)
     return () => {
-      alive = false
+      state.alive = false
+      window.removeEventListener('folder-changed', changed)
+      request('unwatchFolder', { watch }).catch(() => {})
     }
-  }, [path, ui.revision])
+  }, [])
+  useEffect(() => {
+    load()
+  }, [ui.revision])
   useEffect(ui.restore, [files])
   function expand(file, open) {
     toggle((old) => {
@@ -319,6 +349,11 @@ function Directory({ path, ui, request, depth = 0 }) {
             data-depth={depth}
             aria-expanded={file.folder ? opened.has(file.path) : undefined}
             style={{ paddingLeft: 8 + depth * 14 }}
+            draggable={!file.folder && !file.link}
+            onDragStart={(e) => {
+              e.dataTransfer.setData(fileType, JSON.stringify({ id: ui.source, path: file.path }))
+              e.dataTransfer.effectAllowed = 'move'
+            }}
             onContextMenu={(e) => {
               ui.choose(file.path)
               e.currentTarget.focus()

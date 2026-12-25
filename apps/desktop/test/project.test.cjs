@@ -311,6 +311,15 @@ test('Git history, diff, worktree create, dirty refusal and clean removal', asyn
   // The confirmed "Force remove dirty worktree?" removes it with its changes.
   await project(cwd, { ...remove, force: true }, unused)
   assert.equal((await project(cwd, { op: 'worktrees' })).length, 1)
+  // A worktree whose folder was deleted by hand can still be removed.
+  const gone = await project(cwd, { op: 'addTree', branch: 'gone' })
+  await fs.rm(gone, { recursive: true })
+  const pruned = (await project(cwd, { op: 'worktrees' }, unused)).find((x) => x.prunable)
+  assert.match(pruned.reason, /^Prunable/)
+  assert.equal(pruned.locked, false)
+  await project(cwd, { op: 'checkTree', path: pruned.path }, unused)
+  await project(cwd, { op: 'removeTree', path: pruned.path }, unused)
+  assert.equal((await project(cwd, { op: 'worktrees' })).length, 1)
 })
 test('File menu checks the resolved workspace boundary before opening a path', async (t) => {
   const root = await folder(t)
@@ -435,16 +444,24 @@ test('Raster previews use pixel dimensions and accept files beyond 4 MiB', async
   await assert.rejects(imageData(file), /decoding limit/)
 })
 
-test('File opens preserve UTF-16 and image viewers, and flag binary payloads', async t => {
+test('File opens preserve UTF-16 and image viewers, and flag files the editor cannot open', async t => {
   const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'fm-open-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   for (const [name, bytes, kind] of [
     ['x.txt', [255, 254, 65, 0], 'text'], ['x.png', [0], 'image'], ['x.bin', [0, 1], 'binary'],
+    ['latin1.csv', [99, 97, 102, 233, 10], 'binary'],
+    ['cp949.csv', [0xc7, 0xd1, 0xb1, 0xdb, 10], 'binary'],
+    // The sample can end inside a character.
+    ['long.md', [97, ...Buffer.from('한'.repeat(4000))], 'text'], ['empty.md', [], 'text'],
   ]) {
     const file = path.join(root, name)
     await fs.writeFile(file, Buffer.from(bytes))
     assert.equal(await project(root, { op: 'fileKind', path: file }), kind)
   }
+  const log = path.join(root, 'large.log')
+  await fs.writeFile(log, 'line')
+  await fs.truncate(log, 16 * 1024 * 1024 + 1)
+  assert.equal(await project(root, { op: 'fileKind', path: log }), 'binary')
   await assert.rejects(project(root, { op: 'fileKind', path: __filename }), /Outside workspace/)
 })
 

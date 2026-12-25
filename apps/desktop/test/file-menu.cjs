@@ -131,6 +131,47 @@ module.exports = async ({ js, wait, click, count, context, capture }) => {
   await wait("document.querySelector('.file-row[data-depth=\"1\"]')?.innerText.trim()==='문서.md'")
   assert.equal(fs.readFileSync(path.join(dir, '문서.md'), 'utf8'), 'First file')
   await require('./file-selection.cjs')({ js, wait, count, key, capture, root, dir })
+  // A file dropped on the right half of a pane opens in an editor split there.
+  // Folders cannot be dragged.
+  assert.deepEqual(
+    await js("[...document.querySelectorAll('.file-row')].map((el) => el.draggable)"),
+    [false, true],
+  )
+  await js(`{
+    const dataTransfer = new DataTransfer()
+    document.querySelector(${JSON.stringify(row)})
+      .dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }))
+    const pane = document.querySelector('.pane')
+    const r = pane.getBoundingClientRect()
+    pane.dispatchEvent(new DragEvent('drop', {
+      bubbles: true, cancelable: true, dataTransfer, clientX: r.right - 4, clientY: r.top + 40,
+    }))
+  }`)
+  await count('.pane', 2)
+  await wait("document.querySelectorAll('.pane')[1].querySelector('.tab.is-active')?.innerText.includes('문서.md')")
+  await js(
+    "window.flowmux.send({op:'close',id:document.querySelectorAll('.pane')[1].querySelector('.tab.is-active').dataset.surface})",
+  )
+  await count('.pane', 1)
+  // An agent changes the shown folders while the user is renaming a file.
+  await js(
+    'document.querySelector(' + JSON.stringify(row) +
+      ").dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}))",
+  )
+  await key('F2')
+  await count('dialog.edit input', 1)
+  await js("document.querySelector('dialog input').value='half typed'")
+  for (const folder of [root, dir]) fs.writeFileSync(path.join(folder, 'agent.md'), 'New')
+  await count('.file-row', 4)
+  assert.equal(await js("document.querySelector('dialog input').value"), 'half typed')
+  await cancel()
+  await wait("document.querySelector('.file-row[aria-pressed=true]').innerText.trim()==='문서.md'")
+  await wait("document.activeElement.innerText.trim()==='문서.md'")
+  for (const folder of [root, dir]) fs.unlinkSync(path.join(folder, 'agent.md'))
+  await count('.file-row', 2)
+  await wait("document.activeElement.innerText.trim()==='문서.md'")
+  await count('.file-row[aria-expanded=true]', 1)
+  console.log('Files followed outside changes and kept selection, expansion and a rename')
   await context(row)
   await count('dialog.menu', 1)
   await choose('Open')

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useRef, useLayoutEffect } from 'react'
 import { acceptDrop } from './windows'
-import { Agents, AgentLabel, agentSummary, highlights } from './agents'
+import { Agents, AgentLabel, agentSummary, highlights, hostedAgent } from './agents'
 import { Icon, Tool } from './icons'
 import { leaves, move } from './panes'
 import { sidebarDetails, shorten, focusedTitle } from '../sidebar-details.cjs'
@@ -12,7 +12,7 @@ export default function Sidebar({ ui }) {
   if (ui.p) rank.set(ui.p.id, -1)
   const agents = new Map(ui.agents.map(({ t, agent }) => [t.id, agent]))
   for (const row of ui.managed) {
-    if (row.local) agents.set(row.local, { name: row.provider, status: 'running' })
+    if (row.local) agents.set(row.local, hostedAgent(row))
   }
   const current = useRef(null)
   useLayoutEffect(() => {

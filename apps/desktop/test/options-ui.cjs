@@ -250,7 +250,10 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
     await wait(clear + '.disabled')
     assert.equal(saved().theme_overrides[name], undefined)
   }
+  const custom = "document.querySelector('.opt-Theme [role=status]').innerText"
+  assert.equal(await js(custom), 'Using theme colors')
   await set('foreground', '#123456')
+  await wait(custom + "==='Custom colors active: 1. Kept when switching themes.'")
   await button('Reset theme colors')
   await wait("document.querySelectorAll('.opt-Theme .key-row button:enabled').length===0")
   assert.deepEqual(saved().theme_overrides, {})

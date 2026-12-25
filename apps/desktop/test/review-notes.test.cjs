@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { files, note, stale, prompt, fingerprint, refresh } = require('../review-notes.cjs')
+const { files, note, stale, prompt, fingerprint, refresh, settle } = require('../review-notes.cjs')
 
 const diff = [
   'diff --git a/src/a.js b/src/a.js',
@@ -100,4 +100,36 @@ test('A changed diff relocates notes by code and context, or asks for Reattach',
   // Removed code cannot be relocated.
   const gone = files(diff.replace('+new', '+other'))
   assert.ok(stale(refresh([line], gone, 'WORKING')[0], gone))
+})
+
+test('Feedback keeps moved comments and leaves out those whose code or file is gone', () => {
+  const list = files(diff + diff.replaceAll('src/a.js', 'src/b.js'))
+  const at = list[0].rows.findIndex((r) => r.text === '+new')
+  const a = note('a', 'WORKING', list[0], [at, at], 'on a')
+  const b = note('b', 'WORKING', list[1], [at, at], 'on b')
+  const other = { ...a, id: 'c', scope: 'a'.repeat(40) }
+  // The agent reverted a.js and moved the code in b.js.
+  const now = files(
+    diff.replaceAll('src/a.js', 'src/b.js').replace('@@ -10,3 +10,3 @@', '@@ -12,3 +12,3 @@'),
+  )
+  assert.throws(() => prompt('/repo', refresh([a, b], now, 'WORKING'), now), /Reattach/)
+  const kept = settle([a, b, other], now, 'WORKING')
+  assert.deepEqual(kept.map((n) => n.id), ['b', 'c'])
+  const text = prompt('/repo', kept.slice(0, 1), now)
+  assert.match(text, /1\. src\/b\.js · new lines 13–13\nFeedback:\non b/)
+  assert.ok(!text.includes('on a'))
+  const same = [a, b]
+  assert.equal(settle(same, list, 'WORKING'), same)
+})
+
+test('Review lists the Git status of each file', () => {
+  const status = (body) => files('diff --git a/x b/x\n' + body)[0].status
+  assert.equal(files(diff)[0].status, 'M')
+  assert.equal(status('new file mode 100644\nindex 0..1\n--- /dev/null\n+++ b/x\n'), 'A')
+  assert.equal(status('new file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+a\n'), '?')
+  assert.equal(status('Untracked link or directory\n'), '?')
+  assert.equal(status('deleted file mode 100644\nindex 1..0\n'), 'D')
+  assert.equal(status('similarity index 100%\nrename from w\nrename to x\n'), 'R')
+  assert.equal(status('old mode 100644\nnew mode 100755\n'), 'M')
+  assert.equal(status('index 1..2\n@@ -1 +1 @@\n-a\n+b\rrename from w\n'), 'M')
 })

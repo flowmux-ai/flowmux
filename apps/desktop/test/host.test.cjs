@@ -242,3 +242,43 @@ test('A directory the shell reported outlives the periodic process scan', {
   await delay(4000)
   assert.equal(tab().kind.cwd, nested)
 })
+test('An agent only an interactive shell can find starts with a UTF-8 locale', {
+  timeout: 20000, skip: process.platform === 'win32',
+}, async (t) => {
+  // Finder and Linux launchers start apps with a short PATH and no locale.
+  const fs = require('node:fs'), path = require('node:path')
+  const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-finder-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const install = (version, names) => {
+    const bin = path.join(home, '.nvm/versions/node', version, 'bin')
+    fs.mkdirSync(bin, { recursive: true })
+    for (const name of names)
+      fs.writeFileSync(path.join(bin, name),
+        '#!/bin/sh\necho "' + version + '|$LANG|$LC_CTYPE|$PATH" > "$HOME/out.tmp"\nmv "$HOME/out.tmp" "$HOME/out"\nread done\n',
+        { mode: 0o755 })
+  }
+  install('v9.1.0', ['node', 'claude'])
+  install('v20.1.0', ['node', 'claude'])
+  install('v22.1.0', ['node'])
+  let state, failure
+  const env = isolatedEnv({ HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', FLOWMUX_DESKTOP_SHELL: '/bin/sh' })
+  for (const name of ['LANG', 'LC_ALL', 'LC_CTYPE']) delete env[name]
+  const host = connect(home, (event) => {
+    if (event.bytes) host.send({ op: 'ack', id: event.id })
+    if (event.spaces) state = event
+    if (event.error) failure = Error(event.error)
+  }, () => {}, env)
+  t.after(() => host.close())
+  while (!state) await delay(20)
+  host.send({ op: 'launch', pane: state.spaces[0].focus, cwd: home, program: 'claude' })
+  const file = path.join(home, 'out')
+  for (let i = 0; !failure && !fs.existsSync(file) && i < 200; i++) await delay(50)
+  if (failure) throw failure
+  const [version, lang, ctype, PATH] = fs.readFileSync(file, 'utf8').trim().split('|')
+  assert.equal(version, 'v20.1.0')
+  assert.match(PATH, /^(?:[^:]*flowmux[^:]*:)*\/usr\/bin:\/bin:\/usr\/sbin:\/sbin:/)
+  if (process.platform !== 'darwin') return
+  assert.deepEqual([lang, ctype], ['en_US.UTF-8', 'en_US.UTF-8'])
+  assert.ok(PATH.includes(':' + path.join(home, '.local/bin') + ':'))
+  assert.ok(PATH.includes(':/opt/homebrew/bin:'))
+})

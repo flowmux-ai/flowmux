@@ -33,6 +33,7 @@ test('User theme colours, fonts and ANSI indices follow the GTK file and overrid
     palette = 3 #112233
     palette = 9=#445566
     palette = 16=#aaaaaa
+    palette = 4=#abc
     selection-background = bad
     font-family = IBM Plex Mono
     font-size = 15.5
@@ -44,6 +45,7 @@ test('User theme colours, fonts and ANSI indices follow the GTK file and overrid
       foreground: '#123456',
       cursor: '#234567',
       yellow: '#112233',
+      blue: '#aabbcc',
       brightRed: '#445566',
     },
     chat_background: '#654321',

@@ -31,7 +31,8 @@ function chatTask(chat, fallback) {
 }
 // Keep transitions outside React state updaters. Never replay a completed
 // turn just because its terminal was reattached or repainted.
-function terminalTransition(turns, { presence: id, name, pid, sessionId, status, detail, progress }) {
+function terminalTransition(turns, event) {
+  const { presence: id, name, pid, sessionId, status, outcome, detail, progress } = event
   if (!name) {
     turns.delete(id)
     return
@@ -48,6 +49,32 @@ function terminalTransition(turns, { presence: id, name, pid, sessionId, status,
   turns.set(id, { pid, name, sessionId, status, task })
   if (!same || previous.status === status) return
   if (status === 'blocked') return 'needs_input'
-  if (status === 'done' && ['working', 'blocked'].includes(previous.status)) return 'turn_completed'
+  if (!['working', 'blocked'].includes(previous.status)) return
+  if (outcome === 'failed') return 'error'
+  if (status === 'done' && !['canceled', 'unknown'].includes(outcome)) return 'turn_completed'
 }
-module.exports = { kinds, level, suppressed, osc99, chatTask, terminalTransition }
+// The same text from one tab within eight seconds is one notification.
+function repeats(recent, { id, title, body, level, time }) {
+  const key = JSON.stringify([title, body, level])
+  const last = recent.get(id)
+  if (last?.key === key && time - last.time < 8000) return true
+  recent.set(id, { key, time })
+  return false
+}
+// Newest first, at most 50. The oldest read entry makes room for a new one.
+function remember(old, notice) {
+  const list = [notice, ...old]
+  const read = list.findLastIndex((n) => n.read)
+  if (list.length > 50) list.splice(read > 0 ? read : -1, 1)
+  return list
+}
+module.exports = {
+  kinds,
+  level,
+  suppressed,
+  osc99,
+  chatTask,
+  terminalTransition,
+  repeats,
+  remember,
+}

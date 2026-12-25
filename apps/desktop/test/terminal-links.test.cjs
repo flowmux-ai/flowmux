@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const { Terminal } = require('@xterm/xterm')
-const { terminalLinks } = require('../terminal-links.cjs')
+const { terminalLinks, terminalPaths } = require('../terminal-links.cjs')
 
 async function grid(t, text, cols = 80) {
   const term = new Terminal({ cols, rows: 6 })
@@ -86,4 +86,48 @@ test('Balanced parentheses belong to a URL and surrounding ones do not', async t
     terminalLinks({ length: 2, getLine: () => line }, 1)
   })
   assert.ok(Date.now() - start < 2000)
+})
+
+test('File names in prose, compiler output and soft wraps become candidates with their cells', async t => {
+  const term = await grid(t, [
+    'see README.md. (src/a.rs)를 "b c.txt" ~/x.png',
+    '  --> src/main.rs:10:5 (draft(v2)).md, [id]',
+    '한글/' + 'a'.repeat(75) + '글.md next',
+    'file:///tmp/url https://example.org/a.md',
+  ].join('\r\n'))
+  const found = y => terminalPaths(term.buffer.active, y).map(path => path.text)
+  assert.deepEqual(found(1), ['see', 'README.md', '(src/a.rs)를', 'src/a.rs', 'b', 'c.txt', '~/x.png'])
+  assert.deepEqual(found(2), ['--', 'src/main.rs:10:5', '(draft(v2)).md', 'draft(v2)'])
+  assert.deepEqual(terminalPaths(term.buffer.active, 1)[1].range, { start: { x: 5, y: 1 }, end: { x: 13, y: 1 } })
+  // The wide glyph does not fit in the last cell of the first row.
+  const wrapped = '한글/' + 'a'.repeat(75) + '글.md'
+  assert.deepEqual(found(3), [wrapped])
+  assert.deepEqual(found(4), [wrapped, 'next'])
+  assert.deepEqual(terminalPaths(term.buffer.active, 4)[0].range, { start: { x: 1, y: 3 }, end: { x: 5, y: 4 } })
+  assert.deepEqual(found(5), ['file', 'https'])
+  const start = Date.now()
+  const line = { translateToString: () => '(a'.repeat(4000), length: 1, getCell: () => ({ getChars: () => 'a', getWidth: () => 1 }) }
+  terminalPaths({ length: 1, getLine: n => n === 0 ? line : undefined }, 1)
+  assert.ok(Date.now() - start < 2000)
+})
+
+test('Only existing readable text and image files open from a terminal', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
+  const { terminalFiles } = require('../terminal-files.cjs')
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-paths-')))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(dir, 'sub'))
+  const text = path.join(dir, 'sub', 'main.rs')
+  fs.writeFileSync(text, 'fn main() {}\n')
+  fs.writeFileSync(path.join(dir, 'a.png'), Buffer.from([0, 1]))
+  fs.writeFileSync(path.join(dir, 'tool'), Buffer.from([0x7f, 0x45, 0, 0]))
+  assert.deepEqual(
+    await terminalFiles(dir, ['sub/main.rs', 'sub/main.rs:10:5', text, 'a.png', 'sub', 'tool', 'missing.md', '//server/a', null]),
+    [text, text, text, path.join(dir, 'a.png'), null, null, null, null, null],
+  )
+  if (process.platform === 'win32') return
+  fs.symlinkSync(text, path.join(dir, 'link.rs'))
+  fs.writeFileSync(path.join(dir, 'secret'), 'x', { mode: 0 })
+  require('node:child_process').execFileSync('mkfifo', [path.join(dir, 'pipe')])
+  assert.deepEqual(await terminalFiles(dir, ['link.rs', 'secret', 'pipe']), [text, process.getuid() ? null : path.join(dir, 'secret'), null])
 })

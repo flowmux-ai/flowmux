@@ -213,7 +213,7 @@ async function worktrees(cwd, spaces) {
           stale != null ? 'Prunable ' + stale : '',
         prunable: stale != null,
         branch: branch?.replace('branch refs/heads/', '') || 'Detached HEAD',
-        locked: i === 0 || lock != null || stale != null,
+        locked: i === 0 || lock != null,
       }
     })
   if (spaces) for (const tree of trees) {
@@ -327,12 +327,23 @@ async function project(cwd, q, spaces) {
       const file = await checked(q.path)
       const ext = path.extname(file).toLowerCase()
       if (imageTypes[ext] || ext === '.lottie') return 'image'
-      if (!(await fs.stat(file)).isFile()) throw Error('Expected a regular file')
+      const info = await fs.stat(file)
+      if (!info.isFile()) throw Error('Expected a regular file')
+      // The editor opens only UTF-8 text up to 16 MiB, so check as GTK does.
+      if (info.size > 16 * 1024 * 1024) return 'binary'
       const handle = await fs.open(file, 'r')
       try {
         const { buffer, bytesRead } = await handle.read(Buffer.alloc(8192), 0, 8192, 0)
         if (bytesRead >= 2 && [0xfffe, 0xfeff].includes(buffer.readUInt16LE(0))) return 'text'
-        return buffer.subarray(0, bytesRead).includes(0) ? 'binary' : 'text'
+        const bytes = buffer.subarray(0, bytesRead)
+        if (bytes.includes(0)) return 'binary'
+        try {
+          // Streaming accepts a character cut off at the end of the sample.
+          new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true })
+          return 'text'
+        } catch {
+          return 'binary'
+        }
       } finally { await handle.close() }
     }
     case 'followLink': {

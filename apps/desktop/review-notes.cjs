@@ -29,8 +29,18 @@ function files(diff) {
         /^(?:rename|copy) to (.+)$/m.exec(body)?.[1] ??
         /^a\/(.+) b\/\1$/.exec(header)?.[1] ??
         header
-      return { name, text: body, rows }
+      return { name, status: status(body), text: body, rows }
     })
+}
+// Git's status letter, read from the header. An untracked file has no index line.
+function status(body) {
+  const header = body.split('\n@@ ', 1)[0]
+  const has = (re) => re.test(header)
+  if (has(/^rename from /m)) return 'R'
+  if (has(/^copy from /m)) return 'C'
+  if (has(/^deleted file mode /m)) return 'D'
+  if (!has(/^(index|old mode) /m)) return '?'
+  return has(/^new file mode /m) ? 'A' : 'M'
 }
 // Cheap identity of one file's diff; a change asks for Reattach.
 function fingerprint(text) {
@@ -136,6 +146,12 @@ const stale = (n, list) => {
   const file = list.find((f) => f.name === n.path)
   return !file || fingerprint(file.text) !== n.fingerprint
 }
+// As in GTK, feedback leaves out comments whose code is no longer in the diff.
+function settle(notes, list, scope) {
+  const next = refresh(notes, list, scope)
+  const kept = next.filter((n) => n.scope !== scope || !stale(n, list))
+  return kept.length === next.length ? next : kept
+}
 function prompt(root, notes, list) {
   if (!notes.length) throw Error('Add an unresolved review comment first.')
   if (notes.some((n) => stale(n, list)))
@@ -168,4 +184,4 @@ function prompt(root, notes, list) {
   })
   return out
 }
-module.exports = { files, note, anchor, fingerprint, stale, prompt, locate, refresh }
+module.exports = { files, note, anchor, fingerprint, stale, prompt, locate, refresh, settle }

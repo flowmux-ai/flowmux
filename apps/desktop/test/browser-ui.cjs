@@ -31,6 +31,13 @@ document.querySelector('button').onclick=e=>{
 </script></body></html>`
 module.exports = async ({ win, post, state, connection, js, count, capture, context, wait, click }) => {
   let pendingPage, stalledScript
+  // Electron has no getter for this handler. dialog-ui.cjs calls it directly.
+  const site = require('electron').session.fromPartition('persist:flowmux-browser')
+  const handle = site.setPermissionRequestHandler
+  site.setPermissionRequestHandler = function (handler) {
+    site.setPermissionRequestHandler.current = handler
+    handle.call(site, handler)
+  }
   const server = http.createServer((req, res) => {
     if (req.url === '/fixture-account') {
       const signedIn = req.headers.cookie === 'sid=session-example'

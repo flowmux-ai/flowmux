@@ -95,13 +95,12 @@ export function Popup({ model, close, onCancel, children }) {
             ? [...model.items, ...(files || [])].sort((a, b) => rank(a) - rank(b))
             : model.items || []
           ).filter(([name, , , action]) => {
-            let rest = (model.kind === 'palette' && action ? name + ' ' + action : name).toLowerCase()
-            for (const ch of query.toLowerCase().replaceAll(' ', '')) {
-              const i = rest.indexOf(ch)
-              if (i < 0) return false
-              rest = rest.slice(i + 1)
-            }
-            return true
+            const text = (model.kind === 'palette' && action ? name + ' ' + action : name).toLowerCase()
+            // Words can be given in any order.
+            return query.toLowerCase().split(/\s+/).every((word) => {
+              let at = -1
+              return [...word].every((ch) => (at = text.indexOf(ch, at + 1)) >= 0)
+            })
           }),
     [model, query, sub, files],
   )
