@@ -112,6 +112,9 @@ struct Spawned {
 struct Exit {
     code: Option<i32>,
     signal: Option<i32>,
+    // "oom" or "pressure" when memory explains the signal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<&'static str>,
 }
 #[derive(Clone)]
 struct Output(Arc<Mutex<daemon::Sink>>);
@@ -277,8 +280,18 @@ struct Space {
     color: String,
     root: Pane,
     focus: PaneId,
+    /// Earlier focused panes, the latest last.
+    #[serde(skip)]
+    visited: Vec<PaneId>,
 }
 impl Space {
+    fn focus_pane(&mut self, pane: PaneId) {
+        if self.focus != pane {
+            let left = std::mem::replace(&mut self.focus, pane);
+            self.visited.retain(|id| *id != left);
+            self.visited.push(left);
+        }
+    }
     fn refresh_name(&mut self) {
         // Older layouts stored only the name. Preserve unrecognized labels.
         let locked = self.name_locked.get_or_insert_with(|| {
@@ -293,9 +306,13 @@ impl Space {
             .and_then(|id| self.root.surface_title(self.focus, id))
             .filter(|title| !title.trim().is_empty())
         {
-            if self.name != title {
-                self.name = title.to_owned();
-            }
+            // Tabs shorten a long folder name. The side panel has room for all of it.
+            let folder = self
+                .root
+                .terminal_surface_cwd(self.focus)
+                .filter(|cwd| title == terminal_tab_title_for_cwd(Some(cwd)))
+                .and_then(|cwd| Some(cwd.file_name()?.to_string_lossy().into_owned()));
+            self.name = folder.unwrap_or_else(|| title.to_owned());
         }
     }
     fn tab_cwd(&self, pane: PaneId) -> PathBuf {
@@ -308,8 +325,10 @@ impl Space {
         match self.root.clone().remove_leaf(pane) {
             RemoveOutcome::Replaced(root) => {
                 self.root = root;
+                self.visited.retain(|id| *id != pane);
                 if self.focus == pane {
-                    self.focus = self.root.first_leaf_id().unwrap()
+                    let recent = self.visited.pop();
+                    self.focus = recent.or_else(|| self.root.first_leaf_id()).unwrap()
                 }
                 false
             }
@@ -464,6 +483,9 @@ enum Command {
         kind: String,
         value: String,
         cwd: Option<PathBuf>,
+        /// Where a file dropped from Files opens: beside the pane or at a tab.
+        direction: Option<SplitDirection>,
+        index: Option<usize>,
     },
     ResumeSession {
         storage: Option<history::Storage>,
@@ -759,6 +781,7 @@ impl Layout {
             name_locked: Some(false),
             color: pick_workspace_color(&used, workspace.0.as_u128()),
             focus,
+            visited: Vec::new(),
             root: Pane::Leaf {
                 id: focus,
                 content: PaneContent::Tabs {
@@ -833,7 +856,7 @@ impl Layout {
         }
         let w = &mut self.spaces[i];
         w.root.set_active_surface(p, id);
-        w.focus = p;
+        w.focus_pane(p);
         self.current = Some(w.id);
         Ok(())
     }
@@ -886,6 +909,7 @@ impl Layout {
                 name_locked: Some(false),
                 color: pick_workspace_color(&used, workspace.0.as_u128()),
                 focus,
+                visited: Vec::new(),
                 root: Pane::Leaf {
                     id: focus,
                     content: content(),
@@ -922,14 +946,79 @@ struct Host {
     detected: HashMap<SurfaceId, activity::Provider>,
     // Retain only the classification and recognized status line, never the prompt.
     screens: HashMap<SurfaceId, (flowmux_core::AgentStatus, Option<String>)>,
+    /// Agents named by the screen of a connected SSH tab. Display only.
+    remote: HashMap<SurfaceId, (String, flowmux_core::AgentStatus)>,
     // Last OSC title per terminal. ConPTY repeats it when it repaints.
     titles: HashMap<SurfaceId, String>,
     bindings: HashMap<SurfaceId, native::Binding>,
     forks: HashMap<SurfaceId, lineage::Pending>,
     fork_writer: lineage::Writer,
     team: native::team::Team,
+    // Tabs that reconnect once another tab of their workspace has logged in.
+    ssh_queue: Vec<SurfaceId>,
 }
 impl Host {
+    /// Whether another tab is logging in. Its connection then serves this one,
+    /// so starting both would ask for the password twice.
+    fn awaits_login(&self, id: SurfaceId) -> bool {
+        let shared = |id: &SurfaceId| {
+            cfg!(unix)
+                && matches!(
+                    self.state.ssh.get(id),
+                    Some(ssh::Connection::Options { .. })
+                )
+        };
+        let Ok((i, _)) = self.state.locate(id) else {
+            return false;
+        };
+        let space = &self.state.spaces[i];
+        let mut live = self
+            .sessions
+            .keys()
+            .filter(|id| shared(id) && space.find(**id).is_some())
+            .peekable();
+        shared(&id) && live.peek().is_some() && !live.any(|id| self.state.ssh_ready.contains(id))
+    }
+    fn reconnect_ssh(&mut self, id: SurfaceId) -> Result<()> {
+        ensure!(
+            self.sessions.len() < desktop::MAX_TERMINALS,
+            "Too many desktop terminals"
+        );
+        let s = &mut self.state;
+        let dest = s.ssh.get(&id).ok_or_else(|| anyhow!("Not an SSH tab"))?;
+        let program = format!("ssh:{}", dest.host());
+        let (i, pane) = s.locate(id)?;
+        let space = &s.spaces[i];
+        let child = platform::spawn(&crate::Launch {
+            team_agent: false,
+            #[cfg(windows)]
+            direct: false,
+            storage: None,
+            #[cfg(unix)]
+            resume: false,
+            id,
+            pane,
+            workspace: space.id,
+            cwd: existing_dir(&space.cwd, &space.cwd),
+            shell: self.shell.clone(),
+            program: Some(program),
+            #[cfg(unix)]
+            args: dest.args(id, ssh::control_path(space.id).as_deref(), &[])?,
+            #[cfg(windows)]
+            args: dest.args(id, None, &[])?,
+        })?;
+        s.pids.insert(id, child.pid);
+        self.sessions.insert(
+            id,
+            child.attach(
+                id,
+                self.out.clone(),
+                self.events.clone(),
+                matches!(dest, ssh::Connection::Options { .. }),
+            ),
+        );
+        Ok(())
+    }
     fn publish(&mut self) -> Result<()> {
         let spaces = &self.state.spaces;
         self.state
@@ -947,6 +1036,17 @@ impl Host {
         self.state
             .ssh_ready
             .retain(|id| self.sessions.contains_key(id));
+        self.ssh_queue
+            .retain(|id| self.state.ssh.contains_key(id) && !self.sessions.contains_key(id));
+        while let Some(i) =
+            (0..self.ssh_queue.len()).find(|&i| !self.awaits_login(self.ssh_queue[i]))
+        {
+            let id = self.ssh_queue.remove(i);
+            if let Err(error) = self.reconnect_ssh(id) {
+                self.out
+                    .json(&serde_json::json!({"error":error.to_string()}))?;
+            }
+        }
         let s = &mut self.state;
         s.exited.retain(|id, _| {
             !s.pids.contains_key(id) && s.spaces.iter().any(|w| w.find(*id).is_some())
@@ -955,6 +1055,7 @@ impl Host {
         self.forks.retain(|id, _| self.sessions.contains_key(id));
         self.detected.retain(|id, _| self.sessions.contains_key(id));
         self.screens.retain(|id, _| self.detected.contains_key(id));
+        self.remote.retain(|id, _| s.ssh.contains_key(id));
         self.titles
             .retain(|id, _| self.sessions.contains_key(id) || s.locate(*id).is_ok());
         self.out.layout(&mut self.state)?;
@@ -1024,6 +1125,11 @@ impl Host {
         } else {
             program
         };
+        // An agent or a worker must not run in a folder nobody chose.
+        let shell_only = (program.is_none() || ssh.is_some())
+            && managed.is_none()
+            && worker.is_none()
+            && binding.is_none();
         ensure!(
             self.sessions.len() + 1 + usize::from(template) <= desktop::MAX_TERMINALS,
             "Too many desktop terminals"
@@ -1052,6 +1158,10 @@ impl Host {
             desktop::check_dir(&path)?;
             next.directory(ctx.id, path.clone())?;
             ctx.cwd = path;
+        } else if shell_only && !ctx.cwd.is_dir() {
+            let (i, _) = next.locate(ctx.id)?;
+            ctx.cwd = existing_dir(&ctx.cwd, &next.spaces[i].cwd);
+            next.directory(ctx.id, ctx.cwd.clone())?;
         }
         if let Some(name) = program {
             desktop::check_program(&name)?;
@@ -1097,6 +1207,11 @@ impl Host {
         }
         if background && self.state.current.is_some() {
             next.current = self.state.current;
+        }
+        // A split from the CLI or tmux must not take the keyboard from the user.
+        if background && d.is_some() {
+            let i = next.pane(ctx.pane)?;
+            next.spaces[i].focus_pane(self.state.spaces[i].focus);
         }
         ctx.shell = shell.or_else(|| self.shell.clone());
         let mut recipient = if ctx.team_agent {
@@ -1280,45 +1395,17 @@ impl Host {
                     .ok_or_else(|| anyhow!("Unknown SSH workspace"))?;
                 self.sessions
                     .retain(|id, _| !s.ssh.contains_key(id) || space.find(*id).is_none());
+                self.ssh_queue.retain(|id| space.find(*id).is_none());
             }
             ReconnectSsh { id } => {
                 ensure!(!self.sessions.contains_key(&id), "SSH is already connected");
-                ensure!(
-                    self.sessions.len() < desktop::MAX_TERMINALS,
-                    "Too many desktop terminals"
-                );
-                let dest = s.ssh.get(&id).ok_or_else(|| anyhow!("Not an SSH tab"))?;
-                let program = format!("ssh:{}", dest.host());
-                let (i, pane) = s.locate(id)?;
-                let space = &s.spaces[i];
-                let child = platform::spawn(&crate::Launch {
-                    team_agent: false,
-                    #[cfg(windows)]
-                    direct: false,
-                    storage: None,
-                    #[cfg(unix)]
-                    resume: false,
-                    id,
-                    pane,
-                    workspace: space.id,
-                    cwd: space.cwd.clone(),
-                    shell: self.shell.clone(),
-                    program: Some(program),
-                    #[cfg(unix)]
-                    args: dest.args(id, ssh::control_path(space.id).as_deref(), &[])?,
-                    #[cfg(windows)]
-                    args: dest.args(id, None, &[])?,
-                })?;
-                s.pids.insert(id, child.pid);
-                self.sessions.insert(
-                    id,
-                    child.attach(
-                        id,
-                        self.out.clone(),
-                        self.events.clone(),
-                        matches!(dest, ssh::Connection::Options { .. }),
-                    ),
-                );
+                // Asking again for a waiting tab starts it now.
+                if self.awaits_login(id) && !self.ssh_queue.contains(&id) {
+                    self.ssh_queue.push(id);
+                    return Ok(());
+                }
+                self.ssh_queue.retain(|other| *other != id);
+                self.reconnect_ssh(id)?;
             }
             ForkTerminal { id, pane, session } => return self.branch(id, pane, session),
             CheckedClose {
@@ -1474,8 +1561,17 @@ impl Host {
                 kind,
                 value,
                 cwd,
+                direction,
+                index,
             } => {
-                let result = s.surface(pane, &kind, value, cwd);
+                let result = s.surface(pane, &kind, value, cwd).and_then(|id| {
+                    if let Some(direction) = direction {
+                        s.split_tab(id, pane, direction)?;
+                    } else if let Some(index) = index {
+                        s.move_tab(id, pane, index)?;
+                    }
+                    Ok(id)
+                });
                 return self.opened(request, result);
             }
             ResumeSession {
@@ -1558,16 +1654,23 @@ impl Host {
                 }
             }
             New { pane } => {
+                let root = &s.spaces[s.pane(pane)?].root;
+                let shell = root.active_surface_id(pane).filter(|&id| {
+                    root.find_surface_ref(pane, id).is_some_and(|t| {
+                        matches!(t.kind, flowmux_core::SurfaceKind::Terminal { .. })
+                    })
+                });
                 return self
                     .open(
                         OpenSpec {
                             pane: Some(pane),
+                            cwd: shell.and_then(|id| self.workspace_cwd(id)),
                             ..Default::default()
                         },
                         None,
                         None,
                     )
-                    .map(drop)
+                    .map(drop);
             }
             Split { pane, direction } => {
                 return self
@@ -1684,7 +1787,7 @@ impl Host {
                     if !self.screens.contains_key(&id) && self.needs_screen(id) {
                         self.emit_presence(id)?;
                     }
-                } else {
+                } else if !self.remote.contains_key(&id) {
                     let name = flowmux_core::detect_agent_name_from_signals(None, Some(&title));
                     let status = name.and_then(|_| {
                         flowmux_core::detect_agent_status_from_signals(None, Some(&title))
@@ -1738,6 +1841,15 @@ impl Host {
 mod editor;
 #[cfg(test)]
 mod tests;
+
+/// GTK opened a shell even if its folder had been deleted.
+fn existing_dir(dir: &std::path::Path, workspace: &std::path::Path) -> PathBuf {
+    [dir.to_owned(), workspace.to_owned()]
+        .into_iter()
+        .chain(std::env::home_dir())
+        .find(|dir| dir.is_dir())
+        .unwrap_or_else(|| dir.to_owned())
+}
 
 fn local_osc_host(host: &str) -> bool {
     if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
@@ -1897,11 +2009,13 @@ fn main() -> Result<()> {
         events: tx.clone(),
         detected: HashMap::new(),
         screens: HashMap::new(),
+        remote: HashMap::new(),
         titles: HashMap::new(),
         bindings: HashMap::new(),
         forks: HashMap::new(),
         fork_writer: lineage::Writer::default(),
         team: Default::default(),
+        ssh_queue: Vec::new(),
     };
     let saved = native::restore_agents::take();
     if let Some(file) = std::env::var_os("FLOWMUX_DESKTOP_LAYOUT").map(PathBuf::from) {
@@ -1959,6 +2073,7 @@ fn main() -> Result<()> {
             }
             Event::Detach => {
                 host.screens.clear();
+                host.remote.clear();
                 host.titles.clear();
                 host.out.0.lock().unwrap().client = None;
                 for s in host.sessions.values() {
@@ -2012,13 +2127,20 @@ fn main() -> Result<()> {
                     // reconnect action. Local failures must never publish an empty layout.
                     if host.state.ssh.contains_key(&id) {
                         host.state.exited.insert(id, exit);
+                        host.remote.remove(&id);
+                        host.emit_presence(id)?;
+                        // OpenSSH could not connect or log in. Do not ask again for each tab.
+                        if let (Some(255), Ok((i, _))) = (exit.code, host.state.locate(id)) {
+                            let space = &host.state.spaces[i];
+                            host.ssh_queue.retain(|id| space.find(*id).is_none());
+                        }
                     } else if exit.signal.is_some()
                         && !session.managed
                         && std::env::var_os("FLOWMUX_DESKTOP_EXIT_DIALOG").is_some()
                     {
                         host.state.exited.insert(id, exit);
                         host.out.json(&serde_json::json!({
-                            "signalExit": id, "pid": pid, "signal": exit.signal,
+                            "signalExit": id, "pid": pid, "signal": exit.signal, "cause": exit.cause,
                             "command": session.command.or_else(|| std::env::var("SHELL").ok())
                         }))?;
                     } else if exit.code == Some(0) && exit.signal.is_none() {

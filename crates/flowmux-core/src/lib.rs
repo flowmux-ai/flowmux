@@ -4222,6 +4222,41 @@ pub fn detect_agent_interruption(screen_text: Option<&str>) -> bool {
     false
 }
 
+/// The end of a Gemini or Cline response that sends no final hook.
+pub fn detect_provider_turn_outcome(agent: &str, screen: &str) -> Option<AgentTurnOutcome> {
+    // Stop at the newest submitted prompt; an earlier failure belongs to history.
+    for line in screen
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let composer = line.contains("Type your message") || line.contains("Ask anything");
+        if !composer && (line.starts_with("> ") || line.starts_with("❯ ")) {
+            break;
+        }
+        if agent == "gemini" {
+            if line.starts_with("✦ ") {
+                break;
+            }
+            if line.starts_with("✕ ") {
+                return Some(AgentTurnOutcome::Failed);
+            }
+            let text = line.trim_start_matches(['ℹ', '⚠', ' ']);
+            if matches!(text, "Request cancelled." | "User cancelled the request.")
+                || text.starts_with("Agent execution stopped:")
+                || text.starts_with("Agent execution blocked:")
+            {
+                return Some(AgentTurnOutcome::Canceled);
+            }
+        }
+        if agent == "cline" && line.starts_with("* Error:") {
+            return Some(AgentTurnOutcome::Failed);
+        }
+    }
+    None
+}
+
 fn detect_agent_name_from_surface_title(title: &str) -> Option<&'static str> {
     let title = title.trim_start();
     if starts_with_agent_title_token(title, "opencode")

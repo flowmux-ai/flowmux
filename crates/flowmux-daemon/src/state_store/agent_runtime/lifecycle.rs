@@ -44,7 +44,7 @@ impl<Owner: Copy + Eq + Hash> AgentLifecycleRuntime<Owner> {
                     || line.contains("ask anything")
                     || (presence.name == "antigravity" && line.trim() == "❯")
             });
-        let observed = provider_terminal_outcome(&presence.name, screen);
+        let observed = flowmux_core::detect_provider_turn_outcome(&presence.name, screen);
         if status != Some(AgentStatus::Idle)
             || !ready
             || (turn.stop.is_none() && !turn.saw_working && observed.is_none())

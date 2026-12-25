@@ -41,6 +41,95 @@ impl Process {
         Ok(())
     }
 }
+/// Finder starts apps with launchd's short PATH. Add the folders GTK added,
+/// after the user's own entries.
+fn add_finder_path(path: &mut Vec<PathBuf>, home: Option<&std::path::Path>) {
+    let user = [".local/bin", ".cargo/bin"];
+    let system = [
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ];
+    for dir in home
+        .into_iter()
+        .flat_map(|home| user.map(|dir| home.join(dir)))
+        .chain(system.map(PathBuf::from))
+    {
+        if !path.contains(&dir) {
+            path.push(dir);
+        }
+    }
+}
+/// Folders that only an interactive shell adds to PATH. team-check.cjs reports
+/// an agent found here as installed.
+fn agent_dir(home: &std::path::Path, program: &str) -> Option<PathBuf> {
+    let has = |dir: &std::path::Path, name: &str| worker::executable(&dir.join(name));
+    let mut dirs = Vec::new();
+    for (root, bin) in [
+        (".nvm/versions/node", "bin"),
+        (".local/share/fnm/node-versions", "installation/bin"),
+    ] {
+        let mut versions = std::fs::read_dir(home.join(root))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let version = name.to_str()?.strip_prefix('v')?.split('.');
+                let version: Vec<u32> = version.map(|n| n.parse().ok()).collect::<Option<_>>()?;
+                Some((version, entry.path().join(bin)))
+            })
+            .collect::<Vec<_>>();
+        versions.sort();
+        let dir = versions.into_iter().rev().map(|(_, dir)| dir);
+        dirs.extend(dir.filter(|dir| has(dir, "node")));
+    }
+    let shims = [
+        ".local/bin",
+        ".volta/bin",
+        ".asdf/shims",
+        ".local/share/mise/shims",
+        ".local/share/pnpm",
+        ".bun/bin",
+    ];
+    dirs.extend(shims.map(|dir| home.join(dir)));
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    dirs.into_iter().find(|dir| has(dir, program))
+}
+/// What GTK told the user about a process that a signal ended.
+fn exit_cause(signal: Option<i32>, oom: bool, pressure: Option<u32>) -> Option<&'static str> {
+    let signal = signal?;
+    if oom {
+        Some("oom")
+    } else {
+        (signal == libc::SIGKILL && pressure.is_some_and(|level| level >= 2)).then_some("pressure")
+    }
+}
+#[cfg(target_os = "macos")]
+fn memory_pressure() -> Option<u32> {
+    let mut level: u32 = 0;
+    let mut len = std::mem::size_of_val(&level);
+    // SAFETY: the output buffer and length match the sysctl's uint32_t value.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            (&mut level as *mut u32).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (result == 0).then_some(level)
+}
+#[cfg(not(target_os = "macos"))]
+fn memory_pressure() -> Option<u32> {
+    None
+}
 pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     let pair = openpty(
         Some(&size(
@@ -137,15 +226,33 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         cmd.env("FLOWMUX_AGENT_SHIM_DIR", &shim);
         prefix.push(shim);
     }
-    if !prefix.is_empty() {
-        let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
-        let entries = prefix
-            .iter()
-            .cloned()
-            .chain(std::env::split_paths(&path).filter(|p| !prefix.contains(p)));
-        cmd.env("FLOWMUX_PTY_PATH_PREFIX", std::env::join_paths(&prefix)?)
-            .env("PATH", std::env::join_paths(entries)?);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut path =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()))
+            .filter(|p| !prefix.contains(p))
+            .collect::<Vec<_>>();
+    if cfg!(target_os = "macos") {
+        add_finder_path(&mut path, home.as_deref());
+        let unset = |key| std::env::var_os(key).is_none_or(|value| value.is_empty());
+        if ["LC_ALL", "LC_CTYPE", "LANG"].into_iter().all(unset) {
+            cmd.env("LANG", "en_US.UTF-8")
+                .env("LC_CTYPE", "en_US.UTF-8");
+        }
     }
+    if let (Some(home), Some(program)) = (&home, &ctx.program) {
+        let named = !program.contains(['/', ':']);
+        if named
+            && !path
+                .iter()
+                .any(|dir| worker::executable(&dir.join(program)))
+        {
+            path.extend(agent_dir(home, program));
+        }
+    }
+    if !prefix.is_empty() {
+        cmd.env("FLOWMUX_PTY_PATH_PREFIX", std::env::join_paths(&prefix)?);
+    }
+    cmd.env("PATH", std::env::join_paths(prefix.iter().chain(&path))?);
     if std::env::var_os("FLOWMUX_TMUX_SHIM").as_deref() == Some("0".as_ref()) {
         cmd.env("FLOWMUX_TMUX_SHIM", "0");
     }
@@ -193,6 +300,7 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
     let writer = Box::new(master.try_clone()?);
     let mut child = cmd.spawn()?;
     let pid = child.id();
+    let id = ctx.id;
     Ok(Spawned {
         reader,
         writer,
@@ -203,9 +311,15 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
         },
         wait: Box::new(move || {
             use std::os::unix::process::ExitStatusExt;
+            let events = scope::memory_events(id, &mut child);
             child.wait().map_or(Exit::default(), |s| Exit {
                 code: s.code(),
                 signal: s.signal(),
+                cause: exit_cause(
+                    s.signal(),
+                    events.is_some_and(|file| scope::oom_killed(&file)),
+                    memory_pressure(),
+                ),
             })
         }),
     })
@@ -278,6 +392,41 @@ mod spawn_tests {
             let text = output(dir.path(), spawn(&ctx).unwrap());
             assert_eq!(text, "--id|17_abc|--tui|done\n", "{shell}");
         }
+    }
+
+    #[test]
+    fn finder_folders_follow_the_users_path() {
+        let mut path = ["/custom", "/usr/bin"].map(PathBuf::from).to_vec();
+        add_finder_path(&mut path, Some("/home/me".as_ref()));
+        assert_eq!(
+            path[..5],
+            [
+                "/custom",
+                "/usr/bin",
+                "/home/me/.local/bin",
+                "/home/me/.cargo/bin",
+                "/opt/homebrew/bin"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            path.iter()
+                .filter(|dir| *dir == &PathBuf::from("/usr/bin"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn memory_evidence_names_only_a_signal_exit() {
+        assert_eq!(exit_cause(None, true, Some(4)), None);
+        assert_eq!(exit_cause(Some(libc::SIGTERM), true, None), Some("oom"));
+        assert_eq!(
+            exit_cause(Some(libc::SIGKILL), false, Some(2)),
+            Some("pressure")
+        );
+        assert_eq!(exit_cause(Some(libc::SIGKILL), false, Some(1)), None);
+        assert_eq!(exit_cause(Some(libc::SIGSEGV), false, Some(4)), None);
     }
 
     // GTK's process_isolation: a systemd user scope when available, otherwise

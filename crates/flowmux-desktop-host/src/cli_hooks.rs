@@ -80,7 +80,7 @@ impl Input {
     }
 }
 
-/// The lifecycle or ping packet, then the native CLI's notification for it.
+/// The lifecycle packet with its notification, or a ping followed by one.
 pub struct Requests {
     pub hook: Value,
     pub notify: Option<Value>,
@@ -116,21 +116,26 @@ pub fn request(
             notify: None,
         });
     }
-    let notify = notice(agent, action, &input).map(|(title, body, level)| {
-        json!({"verb":"notify","pane":pane,"surface":surface,"title":title,"body":body,"level":level})
-    });
+    let notification = notice(agent, action, &input)
+        .map(|(title, body, level)| json!({"title":title,"body":body,"level":level}));
     let Some(lifecycle) = transition(agent, action, &input)? else {
         // Nothing to record. Keep the hook successful without touching state.
         return Ok(Requests {
             hook: json!({"verb":"ping"}),
-            notify,
+            notify: notification.map(|mut notify| {
+                notify["verb"] = json!("notify");
+                notify["pane"] = json!(pane);
+                notify["surface"] = json!(surface);
+                notify
+            }),
         });
     };
     Ok(Requests {
         hook: json!({"verb":"agent_lifecycle_update","surface":surface,"pane":pane,
        "agent":agent,"session_id":input.session_id,"caller":std::process::id(),
-       "seq":seq,"lifecycle":lifecycle,"cwd":input.cwd,"store":store_key::for_agent(agent)}),
-        notify,
+       "seq":seq,"lifecycle":lifecycle,"cwd":input.cwd,"store":store_key::for_agent(agent),
+       "notification":notification}),
+        notify: None,
     })
 }
 

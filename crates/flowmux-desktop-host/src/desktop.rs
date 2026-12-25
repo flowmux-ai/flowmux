@@ -10,7 +10,8 @@ pub const MAX_LAYOUT_BYTES: u64 = 8 * 1024 * 1024;
 pub fn check_dir(path: &Path) -> Result<()> {
     ensure!(
         path.is_absolute() && !path.to_string_lossy().starts_with(r"\\") && path.is_dir(),
-        "Invalid local folder"
+        "Invalid local folder: {}",
+        path.display()
     );
     Ok(())
 }
@@ -22,7 +23,7 @@ pub fn check_program(program: &str) -> Result<()> {
         ensure!(
             matches!(
                 program,
-                "codex" | "claude" | "gemini" | "opencode" | "agy" | "cline" | "tig"
+                "codex" | "claude" | "gemini" | "opencode" | "agy" | "cline"
             ),
             "Unsupported program"
         );
@@ -116,6 +117,7 @@ impl Layout {
         } else {
             self.spaces[i].tab_cwd(pane)
         };
+        let space = self.spaces[i].cwd.clone();
         let root = &mut self.spaces[i].root;
         let tab = match kind {
             "browser" => PaneSurface::browser("Browser", value),
@@ -133,8 +135,14 @@ impl Layout {
                     path.is_absolute() && path.is_file(),
                     "Choose an existing file"
                 );
-                let base = if path.starts_with(&cwd) {
-                    cwd
+                // As in GTK, the editor covers the workspace, not a terminal's `cd`.
+                // Files lists resolved paths, so also compare the resolved folder.
+                let resolved = std::fs::canonicalize(&space).unwrap_or_else(|_| space.clone());
+                let base = if let Some(folder) = [space, resolved, cwd]
+                    .into_iter()
+                    .find(|folder| path.starts_with(folder))
+                {
+                    folder
                 } else {
                     path.parent()
                         .ok_or_else(|| anyhow!("Missing editor folder"))?
@@ -337,6 +345,46 @@ fn restoring_old_editor_converts_file_root_once_and_keeps_tab_identity() {
         assert_eq!(workspace_root, path.parent().unwrap());
         assert_eq!(session, &single_file(path.clone()));
     }
+}
+
+#[test]
+fn editor_covers_the_workspace_after_the_terminal_changes_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = std::fs::canonicalize(temp.path()).unwrap();
+    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::create_dir(project.join("other")).unwrap();
+    for name in ["notes.md", "src/main.rs", "other/file.txt"] {
+        std::fs::write(project.join(name), "").unwrap();
+    }
+    let mut layout = Layout::default();
+    let first = layout.add(None, None).unwrap();
+    let mut root = |space: PathBuf, shell: &str, file: &str| {
+        layout.spaces[0].cwd = space;
+        layout.directory(first.id, project.join(shell)).unwrap();
+        let file = project.join(file).to_string_lossy().into_owned();
+        let id = layout.surface(first.pane, "editor", file, None).unwrap();
+        let tab = layout.spaces[0].root.find_surface_ref(first.pane, id);
+        let SurfaceKind::Editor { workspace_root, .. } = &tab.unwrap().kind else {
+            panic!("missing editor")
+        };
+        workspace_root.clone()
+    };
+    assert_eq!(root(project.clone(), "src", "src/main.rs"), project);
+    assert_eq!(root(project.clone(), "src", "notes.md"), project);
+    // A workspace saved through a link still contains the resolved file.
+    #[cfg(unix)]
+    {
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&project, &link).unwrap();
+        assert_eq!(root(link, "src", "notes.md"), project);
+    }
+    // Outside the workspace, keep the terminal's folder, then the file's own.
+    let src = project.join("src");
+    assert_eq!(
+        root(src.clone(), "other", "other/file.txt"),
+        project.join("other")
+    );
+    assert_eq!(root(src, "src", "notes.md"), project);
 }
 
 #[test]

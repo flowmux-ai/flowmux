@@ -5,6 +5,7 @@
 //! in the new scope and then execs the shell, keeping the PID and the PTY.
 //! Without a usable user manager the child gets GTK's fallback OOM score.
 use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -120,6 +121,45 @@ fn probe() -> bool {
     }
 }
 
+/// Where the kernel counts OOM kills in a terminal's scope. systemd-run enters
+/// the scope shortly after it starts.
+pub(super) fn memory_events(
+    surface: flowmux_core::SurfaceId,
+    child: &mut std::process::Child,
+) -> Option<PathBuf> {
+    if !available() {
+        return None;
+    }
+    for _ in 0..40 {
+        let cgroup = std::fs::read_to_string(format!("/proc/{}/cgroup", child.id())).ok()?;
+        if let Some(path) = events_path(&cgroup, surface) {
+            return Some(path);
+        }
+        if !matches!(child.try_wait(), Ok(None)) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+fn events_path(cgroup: &str, surface: flowmux_core::SurfaceId) -> Option<PathBuf> {
+    let path = cgroup
+        .lines()
+        .find_map(|line| line.strip_prefix("0::/"))
+        .filter(|path| path.contains(&surface.to_string()))?;
+    Some(Path::new("/sys/fs/cgroup").join(path).join("memory.events"))
+}
+
+/// Read right after the process exits: systemd removes an empty scope.
+pub(super) fn oom_killed(events: &Path) -> bool {
+    std::fs::read_to_string(events).is_ok_and(|text| {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("oom_kill "))
+            .any(|count| count.trim() != "0")
+    })
+}
+
 /// The command for a terminal process, and the OOM score its child writes
 /// before exec when it cannot be isolated.
 pub(crate) fn command(surface: flowmux_core::SurfaceId, program: &OsStr) -> (Command, Option<i32>) {
@@ -152,6 +192,27 @@ pub(crate) fn command(surface: flowmux_core::SurfaceId, program: &OsStr) -> (Com
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn oom_kills_are_read_from_the_terminals_own_scope() {
+        let surface = flowmux_core::SurfaceId::new();
+        let own = format!("0::/user.slice/app.slice/flowmux-desktop-1-{surface}-0.scope\n");
+        assert_eq!(
+            events_path(&own, surface),
+            Some(PathBuf::from(format!(
+                "/sys/fs/cgroup/user.slice/app.slice/flowmux-desktop-1-{surface}-0.scope/memory.events"
+            )))
+        );
+        assert_eq!(events_path(&own, flowmux_core::SurfaceId::new()), None);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for (text, killed) in [
+            ("oom 4\noom_kill 0\noom_group_kill 1\n", false),
+            ("oom 4\noom_kill 2\noom_group_kill 0\n", true),
+        ] {
+            std::fs::write(file.path(), text).unwrap();
+            assert_eq!(oom_killed(file.path()), killed);
+        }
+        assert!(!oom_killed(Path::new("/missing/memory.events")));
+    }
     #[test]
     fn scope_arguments_follow_the_gtk_limits() {
         let policy: Policy = serde_json::from_value(serde_json::json!({

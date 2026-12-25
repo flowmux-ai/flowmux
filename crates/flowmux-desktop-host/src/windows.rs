@@ -328,7 +328,7 @@ pub fn spawn(ctx: &Launch) -> Result<Spawned> {
                 let read = GetExitCodeProcess(child.as_raw_handle(), &mut code) != 0;
                 Exit {
                     code: read.then_some(code as i32),
-                    signal: None,
+                    ..Default::default()
                 }
             }),
         })

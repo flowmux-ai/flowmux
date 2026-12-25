@@ -348,7 +348,7 @@ impl Host {
                 Sent if age >= Duration::from_secs(15) => job.state = Unconfirmed,
                 Running | Waiting => {
                     job.state = match status {
-                        "done" if b.turn.interrupted => Interrupted,
+                        "done" if b.turn.outcome == Some(AgentTurnOutcome::Canceled) => Interrupted,
                         "done" => Finished,
                         "blocked" => Waiting,
                         "working" if b.turn.start == job.baseline => Running,

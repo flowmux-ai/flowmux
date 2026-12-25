@@ -3,7 +3,9 @@
 //! runtime ledger stays in the PTY host across an Electron reconnect.
 use super::*;
 use activity::Provider;
-use flowmux_core::{AgentWaitContext, AgentWaitReason, AgentWaitScope, AgentWaitSummary};
+use flowmux_core::{
+    AgentTurnOutcome, AgentWaitContext, AgentWaitReason, AgentWaitScope, AgentWaitSummary,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -24,6 +26,7 @@ pub struct Hook {
     scope: String,
     reason: AgentWaitReason,
     context: Option<AgentWaitContext>,
+    outcome: Option<AgentTurnOutcome>,
     resume: bool,
     caller: Option<u32>,
     cwd: Option<PathBuf>,
@@ -65,7 +68,7 @@ struct Turn {
     stop: Option<(u64, Instant)>,
     ready: bool,
     done: bool,
-    interrupted: bool,
+    outcome: Option<AgentTurnOutcome>,
     children: BTreeMap<String, (String, u64, bool)>,
     waits: Waits,
     resolved: HashSet<String>,
@@ -222,7 +225,11 @@ impl Turn {
                 *self = Self {
                     done: true,
                     result_text: h.detail.clone(),
-                    interrupted: h.event == "codex_turn_interrupted",
+                    outcome: if h.event == "codex_turn_interrupted" {
+                        Some(AgentTurnOutcome::Canceled)
+                    } else {
+                        h.outcome
+                    },
                     id: self.id.clone(),
                     start: seq,
                     progress: seq,
@@ -367,9 +374,10 @@ impl Binding {
             _ => "idle",
         };
         let waits = self.turn.pending_waits();
+        let outcome = self.turn.outcome;
         json!({"name":self.provider.name,"status":status,"activity":activity,"source":"hook",
             "seq":self.latest,"status_text":waits.iter().find_map(AgentWaitSummary::status_text),"pending_waits":waits,
-            "session_id":self.live().then_some(&self.session)})
+            "turn_outcome":outcome,"session_id":self.live().then_some(&self.session)})
     }
     pub fn event(&self, id: SurfaceId) -> Value {
         let status = self.status();
@@ -379,12 +387,16 @@ impl Binding {
                 .pending_waits()
                 .iter()
                 .find_map(AgentWaitSummary::status_text),
-            "done" => self.turn.result_text.as_deref(),
+            "done" => self.turn.result_text.as_deref().or(self
+                .turn
+                .outcome
+                .filter(|outcome| *outcome != AgentTurnOutcome::Completed)
+                .map(AgentTurnOutcome::status_text)),
             "working" if self.turn.working() => Some("Running subagents"),
             "working" => self.turn.progress_text.as_deref(),
             _ => None,
         };
-        json!({"presence":id,"name":self.provider.name,"status":status,"process":true,"detail":detail,
+        json!({"presence":id,"name":self.provider.name,"status":status,"process":true,"detail":detail,"outcome":self.turn.outcome,
             "sessionId":self.live().then_some(&self.session),"parentId":self.parent,"forkable":self.live()&&matches!(self.status(),"idle"|"done")&&fork_args(&self.provider.name,&self.session).is_ok()})
     }
 }
@@ -491,14 +503,20 @@ impl Host {
             scope: text(&l["scope"]),
             reason: serde_json::from_value(l["reason"].clone()).unwrap_or_default(),
             context: serde_json::from_value(l["context"].clone()).unwrap_or_default(),
+            outcome: serde_json::from_value(l["outcome"].clone()).unwrap_or_default(),
             cwd: q["cwd"].as_str().map(PathBuf::from),
             resume: l["resume"] == true,
         };
-        self.observe(id, h)?;
-        Ok(json!({"ok":null}))
+        // The receipt tells the CLI not to send the same notification again.
+        let notification = Some(&q["notification"]).filter(|n| n.is_object());
+        let applied = self.observe(id, h, notification)?;
+        Ok(match notification {
+            Some(_) => json!({"agent_lifecycle_receipt":{"applied":applied}}),
+            None => json!({"ok":null}),
+        })
     }
 
-    fn observe(&mut self, id: SurfaceId, h: Hook) -> Result<()> {
+    fn observe(&mut self, id: SurfaceId, h: Hook, notification: Option<&Value>) -> Result<bool> {
         resume_args(&h.agent, &h.session)?;
         ensure!(
             [&h.turn, &h.child, &h.item, &h.scope]
@@ -538,13 +556,13 @@ impl Host {
         if same {
             let old = &self.bindings[&id];
             if seq <= old.epoch || ((start || h.event == "session_end") && seq <= old.latest) {
-                return Ok(());
+                return Ok(false);
             }
             if !start && old.session != h.session {
-                return Ok(());
+                return Ok(false);
             }
             if start && old.session == h.session {
-                return Ok(());
+                return Ok(false);
             }
         }
         if !same || start {
@@ -554,7 +572,12 @@ impl Host {
                     "turn_started" | "progress_observed" | "codex_root_progress_observed"
                 )
             {
-                return Ok(());
+                // The first hook seen can be a request for the user.
+                if notification.is_some() {
+                    self.detected.insert(id, proc);
+                    self.report_presence(id, notification)?;
+                }
+                return Ok(notification.is_some());
             }
             let cwd = h.cwd.clone().unwrap_or(directory);
             desktop::check_dir(&cwd)?;
@@ -595,14 +618,15 @@ impl Host {
             b.epoch = seq;
             b.turn = Turn::default();
         } else if !start && !b.turn.reduce(&h, seq) {
-            return Ok(());
+            return Ok(false);
         }
         if start || h.event == "turn_started" {
             self.team.started(id);
         }
         self.detected.insert(id, proc);
         self.screens.remove(&id);
-        self.emit_presence(id)
+        self.report_presence(id, notification)?;
+        Ok(true)
     }
 
     // A grid or title may explain activity. Neither can bind a session,
@@ -617,6 +641,15 @@ impl Host {
         use flowmux_core::AgentStatus;
         if !self.needs_screen(id) {
             agent["status_source"] = json!("hook");
+            // Shown only: the turn stays open for Team and fork until a hook.
+            if let Some((status @ AgentStatus::Idle, reason)) = self.screens.get(&id) {
+                agent["status"] = json!(status);
+                agent["activity"] = json!(status.to_activity());
+                agent["detail"] = json!(reason);
+                if reason.as_deref() == Some(AgentTurnOutcome::Failed.status_text()) {
+                    agent["outcome"] = json!(AgentTurnOutcome::Failed);
+                }
+            }
             return;
         }
         let (status, source) = if let Some((status, _)) = self.screens.get(&id) {
@@ -636,6 +669,10 @@ impl Host {
     }
 
     pub fn emit_presence(&self, id: SurfaceId) -> Result<()> {
+        self.report_presence(id, None)
+    }
+
+    fn report_presence(&self, id: SurfaceId, notification: Option<&Value>) -> Result<()> {
         let Some(proc) = self.detected.get(&id) else {
             return self
                 .out
@@ -651,21 +688,36 @@ impl Host {
             event["progress"] = json!(progress);
         }
         event["pid"] = json!(proc.pid);
+        if let Some(notification) = notification {
+            event["notification"] = notification.clone();
+        }
         self.out.json(&event)
     }
 
     pub fn agent_screen(&mut self, id: SurfaceId, pid: u32, text: &str) -> Result<()> {
-        if text.len() > 64 * 1024 || self.detected.get(&id).is_none_or(|proc| proc.pid != pid) {
+        if text.len() > 64 * 1024 {
+            return Ok(());
+        }
+        if self.state.ssh.contains_key(&id) && self.state.pids.get(&id) == Some(&pid) {
+            return self.remote_screen(id, text);
+        }
+        if self.detected.get(&id).is_none_or(|proc| proc.pid != pid) {
             return Ok(());
         }
         let fallback = self.needs_screen(id);
         if !fallback && self.bindings[&id].status() != "working" {
             return Ok(());
         }
-        // A hook-owned turn can borrow a progress label, never a grid transition.
+        // A hook-owned turn can borrow a progress label. Of the grid transitions
+        // it takes only the end of a turn that sends no hook, such as Esc.
+        let ended = (!fallback).then(|| self.ended_without_hook(id, text));
         let status = screen_activity(text)
             .filter(|status| fallback || *status == flowmux_core::AgentStatus::Working)
+            .or(ended.flatten().map(|_| flowmux_core::AgentStatus::Idle))
             .map(|status| {
+                if let Some(outcome) = ended.flatten() {
+                    return (status, Some(outcome.status_text().to_owned()));
+                }
                 let detail = match status {
                     flowmux_core::AgentStatus::Working => {
                         flowmux_core::detect_agent_progress_text(Some(text))
@@ -686,6 +738,59 @@ impl Host {
             self.screens.remove(&id);
         }
         self.emit_presence(id)
+    }
+
+    // A remote agent has no local process or hook, so only its screen and title
+    // can name it. Nothing but the display may rely on this.
+    fn remote_screen(&mut self, id: SurfaceId, text: &str) -> Result<()> {
+        use flowmux_core::{detect_agent_idle_name_from_signals, detect_agent_name_from_signals};
+        let screen = Some(text);
+        let title = self.titles.get(&id).map(String::as_str);
+        let found = screen_activity(text)
+            .or_else(|| flowmux_core::detect_agent_status_from_signals(None, title))
+            .and_then(|status| {
+                let name = detect_agent_idle_name_from_signals(screen, title)
+                    .or_else(|| detect_agent_name_from_signals(screen, title))
+                    .map(str::to_owned)
+                    .or_else(|| Some(self.remote.get(&id)?.0.clone()))?;
+                Some((name, status))
+            });
+        if self.remote.get(&id) == found.as_ref() {
+            return Ok(());
+        }
+        let (name, status) = found.clone().unzip();
+        match found {
+            Some(found) => self.remote.insert(id, found),
+            None => self.remote.remove(&id),
+        };
+        let detail = display_text(flowmux_core::detect_agent_progress_text(screen));
+        self.out
+            .json(&json!({"presence":id,"name":name,"status":status,"detail":detail}))
+    }
+
+    fn ended_without_hook(&self, id: SurfaceId, text: &str) -> Option<AgentTurnOutcome> {
+        let b = &self.bindings[&id];
+        let screen = Some(text);
+        if b.turn.working()
+            || flowmux_core::detect_agent_status_from_signals(screen, None)
+                != Some(flowmux_core::AgentStatus::Idle)
+        {
+            return None;
+        }
+        let title = self.titles.get(&id).map(String::as_str);
+        match b.provider.name.as_str() {
+            "claude" if flowmux_core::detect_agent_interruption(screen) => {
+                Some(AgentTurnOutcome::Canceled)
+            }
+            // The previous prompt stays on screen until the new turn is drawn.
+            "claude"
+                if b.turn.progress > b.turn.start
+                    && flowmux_core::detect_claude_idle_prompt(screen, title) =>
+            {
+                Some(AgentTurnOutcome::Unknown)
+            }
+            name => flowmux_core::detect_provider_turn_outcome(name, text),
+        }
     }
 
     pub fn refresh_agents(&mut self) -> Result<()> {
@@ -905,6 +1010,104 @@ mod tests {
         assert!(!t.reduce(&root("codex_turn_stopped"), 3));
         t.reduce(&root("codex_turn_interrupted"), 5);
         assert!(!t.waiting() && t.done);
+    }
+    #[test]
+    fn a_turn_without_a_final_hook_ends_on_screen_only() {
+        let (mut host, _events) = crate::tests::test_host();
+        let id = SurfaceId::new();
+        let show = |host: &mut Host, name: &str, start, screen: &str| {
+            let provider = Provider {
+                name: name.into(),
+                pid: 7,
+                birth: None,
+            };
+            host.detected.insert(id, provider.clone());
+            host.screens.clear();
+            let mut turn = Turn::default();
+            turn.reduce(&event("turn_started"), start);
+            turn.reduce(&event("progress_observed"), 2);
+            host.bindings.insert(
+                id,
+                Binding {
+                    provider,
+                    store: None,
+                    session: "s".into(),
+                    parent: None,
+                    epoch: 1,
+                    latest: 2,
+                    cwd: PathBuf::new(),
+                    turn,
+                },
+            );
+            host.agent_screen(id, 7, screen).unwrap();
+            let mut shown = host.bindings[&id].event(id);
+            host.apply_activity(id, &mut shown);
+            // Neither Team nor fork may act on the screen.
+            assert_eq!(host.bindings[&id].status(), "working");
+            assert_eq!(shown["forkable"], false);
+            shown
+        };
+        let interrupted = "⏺ Bash(sleep 60)\n  ⎿ Interrupted · What should Claude do instead?\n\
+            ────────\n❯\u{a0}\n────────\n  ? for shortcuts";
+        let shown = show(&mut host, "claude", 1, interrupted);
+        assert_eq!(shown["status"], "idle");
+        assert_eq!(shown["detail"], "Turn interrupted");
+        let next = interrupted.replace("❯\u{a0}", "❯ go on");
+        assert_eq!(show(&mut host, "claude", 1, &next)["status"], "working");
+        // A finished prompt counts once the turn has shown some progress.
+        let idle = "────────\n❯\u{a0}\n────────\n  ? for shortcuts";
+        assert_eq!(show(&mut host, "claude", 1, idle)["status"], "working");
+        host.titles.insert(id, "✳ Fix the tests".into());
+        assert_eq!(show(&mut host, "claude", 1, idle)["status"], "idle");
+        assert_eq!(show(&mut host, "claude", 2, idle)["status"], "working");
+        host.titles.clear();
+        let failed = "> hi\n✕ [API Error: request failed]\n\n > Type your message or @path/to/file";
+        let shown = show(&mut host, "gemini", 1, failed);
+        assert_eq!(
+            (&shown["status"], &shown["outcome"]),
+            (&json!("idle"), &json!("failed"))
+        );
+    }
+    #[test]
+    fn a_remote_agent_is_shown_only_while_its_screen_names_it() {
+        use flowmux_core::AgentStatus::*;
+        let (mut host, _events) = crate::tests::test_host();
+        let id = SurfaceId::new();
+        let show = |host: &mut Host, screen: &str| {
+            host.agent_screen(id, 7, screen).unwrap();
+            assert!(!host.detected.contains_key(&id) && !host.bindings.contains_key(&id));
+            host.remote.get(&id).cloned()
+        };
+        let prompt = "› Ask Codex to do anything";
+        assert_eq!(show(&mut host, prompt), None);
+        let connection = crate::ssh::Connection::Alias("dev".into());
+        host.state.ssh.insert(id, connection);
+        host.state.pids.insert(id, 7);
+        assert_eq!(show(&mut host, prompt), Some(("codex".into(), Idle)));
+        // The progress row alone does not repeat the agent's name.
+        let working = "• Working (2s • esc to interrupt)";
+        assert_eq!(show(&mut host, working), Some(("codex".into(), Working)));
+        assert_eq!(show(&mut host, "user@dev:~$ ls"), None);
+    }
+    #[test]
+    fn cancelled_and_failed_turns_are_not_reported_as_completed() {
+        let finish = |name: &str, outcome| {
+            let mut turn = Turn::default();
+            turn.reduce(&event("turn_started"), 1);
+            turn.reduce(
+                &Hook {
+                    outcome,
+                    ..event(name)
+                },
+                2,
+            );
+            assert!(turn.done);
+            turn.outcome
+        };
+        use AgentTurnOutcome::*;
+        assert_eq!(finish("codex_turn_interrupted", None), Some(Canceled));
+        assert_eq!(finish("turn_finished", Some(Failed)), Some(Failed));
+        assert_eq!(finish("turn_stopped", None), None);
     }
     #[test]
     fn only_canonical_session_arguments_reach_the_spawn_path() {

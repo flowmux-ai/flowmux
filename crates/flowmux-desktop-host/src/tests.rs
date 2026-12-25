@@ -212,6 +212,15 @@ fn cli_close_protects_last_pane_and_revalidates_the_exact_set_of_tabs() {
         .cli_close(split.pane, Some(added.id), Some(&[added.id]))
         .unwrap();
     assert!(layout.locate(added.id).is_err());
+    // Closing the focused pane returns to the one used before it.
+    let third = layout
+        .add(Some(split.pane), Some(SplitDirection::Horizontal))
+        .unwrap();
+    layout.activate(first.id).unwrap();
+    layout.activate(split.id).unwrap();
+    layout.activate(third.id).unwrap();
+    layout.cli_close(third.pane, None, None).unwrap();
+    assert_eq!(layout.spaces[0].focus, split.pane);
     layout.cli_close(split.pane, None, None).unwrap();
     assert!(layout.pane(split.pane).is_err());
     assert_eq!(layout.spaces[0].focus, first.pane);
@@ -233,11 +242,13 @@ pub(crate) fn test_host() -> (Host, mpsc::Receiver<Event>) {
         events,
         detected: HashMap::new(),
         screens: HashMap::new(),
+        remote: HashMap::new(),
         titles: HashMap::new(),
         bindings: HashMap::new(),
         forks: HashMap::new(),
         fork_writer: lineage::Writer::default(),
         team: Default::default(),
+        ssh_queue: Vec::new(),
     };
     (host, rx)
 }
@@ -340,6 +351,44 @@ fn osc_directory_accepts_the_local_hostname_but_never_a_foreign_host() {
     assert!(
         matches!(&host.state.ssh[&first.id], ssh::Connection::Options { cwd: Some(cwd), .. } if cwd == child.to_str().unwrap())
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_new_tab_follows_the_shell_and_survives_a_deleted_folder() {
+    let (mut host, _events) = test_host();
+    host.shell = Some("/bin/sh".into());
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().canonicalize().unwrap();
+    let gone = dir.join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let first = host
+        .open(
+            OpenSpec {
+                cwd: Some(dir.clone()),
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let new_tab = |host: &mut Host| {
+        host.command(Command::New { pane: first.pane }).unwrap();
+        host.state.spaces[0].tab_cwd(first.pane)
+    };
+    // The last scan saw another folder than the one the shell is in now.
+    host.state.directory(first.id, gone.clone()).unwrap();
+    assert_eq!(new_tab(&mut host), dir);
+    // A shell that reported its folder is trusted, but the folder can be deleted.
+    let id = host.state.spaces[0]
+        .root
+        .active_surface_id(first.pane)
+        .unwrap();
+    host.sessions.get_mut(&id).unwrap().announced_cwd = true;
+    host.state.directory(id, gone.clone()).unwrap();
+    std::fs::remove_dir(&gone).unwrap();
+    assert_eq!(new_tab(&mut host), dir);
+    assert_eq!(host.sessions.len(), 3);
 }
 
 #[cfg(unix)]

@@ -280,9 +280,11 @@ impl Host {
                     let waits: Vec<flowmux_core::AgentWaitSummary> =
                         serde_json::from_value(a["pending_waits"].clone()).unwrap_or_default();
                     let children = self.bindings.get(&id).map(native::Binding::child_evidence);
+                    let outcome =
+                        serde_json::from_value(a["turn_outcome"].clone()).unwrap_or_default();
                     agents.push(json!({"workspace":w["id"],"pane":p["id"],"surface":t["id"],
                         "agent":a["name"],"status":status,"seen":seen,
-                        "attention":flowmux_core::agent_attention(status, seen, None, &waits),
+                        "attention":flowmux_core::agent_attention(status, seen, outcome, &waits),
                         "identity_source":a["source"],"status_source":a["status_source"],"sequence":a["seq"],"pending_waits":waits,"children":children}));
                 }
             }

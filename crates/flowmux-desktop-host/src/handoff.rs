@@ -18,7 +18,10 @@ pub async fn snapshot() -> Result<serde_json::Value> {
     })
     .await??;
     let HostResponse::List {
-        agents, terminals, ..
+        agents,
+        terminals,
+        notifications,
+        ..
     } = response
     else {
         anyhow::bail!("Unexpected Agent Host response");
@@ -32,8 +35,17 @@ pub async fn snapshot() -> Result<serde_json::Value> {
                 serde_json::json!({
                     "instance":a.instance, "epoch":a.epoch, "provider":a.provider,
                     "label":a.label, "cwd":a.cwd, "state":a.state, "shell":a.shell,
+                    // The provider exited while its descendants keep the execution alive.
                     "presence":a.presence.map(|p| serde_json::json!({"provider":p.name,
-                        "detail":native::display_text(p.status_text()),"sessionId":p.session_id})),
+                        "detail":native::display_text(p.status_text()),"sessionId":p.session_id,
+                        "status":a.exit_status.is_none().then(|| p.display_presence().public_status()),
+                        "outcome":p.display_presence().turn_outcome})),
+                    "notices":notifications.iter()
+                        .filter(|n| n.instance == a.instance && n.epoch == a.epoch && !n.notification.read)
+                        .map(|n| serde_json::json!({"id":n.notification.id,"title":n.notification.title,
+                            "body":n.notification.body,"level":n.notification.level,
+                            "time":n.notification.created_at.timestamp_millis()}))
+                        .collect::<Vec<_>>(),
                     "view":a.view.map(|v| serde_json::json!({"visible":v.visible})),
                     "attachment":a.attachment, "force":a.force_terminate_allowed,
                 })
@@ -48,6 +60,11 @@ pub(super) enum Control {
     Stop {
         binding: AgentViewBinding,
         force: bool,
+    },
+    Notices {
+        epoch: uuid::Uuid,
+        ids: Vec<flowmux_core::NotificationId>,
+        action: flowmux_ipc::agent_host::NotificationAction,
     },
     Others,
     StopOther {
@@ -82,6 +99,17 @@ impl Control {
                 matches!(response, HostResponse::Ok),
                 "Check Agents before retrying."
             );
+            return Ok(serde_json::Value::Null);
+        }
+        if let Self::Notices { epoch, ids, action } = self {
+            timeout(Duration::from_secs(4), async {
+                // Only the window that shows notifications may change them.
+                let client = HostClient::connect(&socket, ClientRole::Gui).await?;
+                client
+                    .call(HostRequest::UpdateNotifications { epoch, ids, action })
+                    .await
+            })
+            .await??;
             return Ok(serde_json::Value::Null);
         }
         let mut others = vec![];

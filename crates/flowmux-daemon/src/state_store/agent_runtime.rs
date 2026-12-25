@@ -350,39 +350,6 @@ struct ProviderTurn {
     idle_frame: Option<(u64, tokio::time::Instant)>,
 }
 
-fn provider_terminal_outcome(agent: &str, screen: &str) -> Option<AgentTurnOutcome> {
-    // Stop at the newest submitted prompt; an earlier failure belongs to history.
-    for line in screen
-        .lines()
-        .rev()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        if line.starts_with("> ") || (line.starts_with("❯ ") && !line.contains("Ask anything")) {
-            break;
-        }
-        if agent == "gemini" {
-            if line.starts_with("✦ ") {
-                break;
-            }
-            if line.starts_with("✕ ") {
-                return Some(AgentTurnOutcome::Failed);
-            }
-            let text = line.trim_start_matches(['ℹ', '⚠', ' ']);
-            if matches!(text, "Request cancelled." | "User cancelled the request.")
-                || text.starts_with("Agent execution stopped:")
-                || text.starts_with("Agent execution blocked:")
-            {
-                return Some(AgentTurnOutcome::Canceled);
-            }
-        }
-        if agent == "cline" && line.starts_with("* Error:") {
-            return Some(AgentTurnOutcome::Failed);
-        }
-    }
-    None
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct AgentLifecycleRuntime<Owner = SurfaceId> {
     /// Latest recognized retry frame per owner, including an empty frame.
