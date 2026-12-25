@@ -185,6 +185,42 @@ test('Review shows a file removed only from the index once, against its committe
   assert.match(diff, /-gone/)
   assert.equal(await git(cwd, 'status', '--porcelain'), before)
 })
+test('Review names files the same way under any Git prefix setting', async (t) => {
+  const cwd = await folder(t)
+  await git(cwd, 'init', '-q')
+  await fs.writeFile(path.join(cwd, 'f.txt'), 'old\n')
+  await git(cwd, 'add', '.')
+  await git(cwd, '-c', 'user.name=Test', '-c', 'user.email=local@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Initial')
+  await fs.writeFile(path.join(cwd, 'f.txt'), 'new\n')
+  const commit = (await git(cwd, 'rev-parse', 'HEAD')).trim()
+  for (const setting of ['diff.noprefix', 'diff.mnemonicPrefix']) {
+    await git(cwd, 'config', setting, 'true')
+    assert.match(await project(cwd, { op: 'review' }), /^diff --git a\/f\.txt b\/f\.txt$/m)
+    assert.match(await project(cwd, { op: 'review', commit }), /^diff --git a\/f\.txt b\/f\.txt$/m)
+    await git(cwd, 'config', '--unset', setting)
+  }
+})
+test('Worktrees are listed by Git versions before 2.36', { skip: process.platform === 'win32' }, async (t) => {
+  const root = await folder(t), cwd = path.join(root, 'project'), bin = path.join(root, 'bin')
+  await fs.mkdir(cwd)
+  await fs.mkdir(bin)
+  await git(cwd, 'init', '-q')
+  await git(cwd, '-c', 'user.name=Test', '-c', 'user.email=local@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Initial')
+  await git(cwd, 'worktree', 'add', '-q', '-b', 'topic', path.join(root, 'topic tree'))
+  await git(cwd, 'worktree', 'lock', '--reason', 'in use', path.join(root, 'topic tree'))
+  const expected = await project(cwd, { op: 'worktrees' })
+  assert.equal(expected.length, 2)
+  const real = require('node:child_process').execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  await fs.writeFile(path.join(bin, 'git'),
+    `#!/bin/sh\ncase " $* " in *" worktree list "*" -z "*) echo "error: unknown switch" >&2; exit 129;; esac\nexec "${real}" "$@"\n`,
+    { mode: 0o755 })
+  const before = process.env.PATH
+  process.env.PATH = bin + path.delimiter + before
+  t.after(() => { process.env.PATH = before })
+  assert.deepEqual(await project(cwd, { op: 'worktrees' }), expected)
+})
 test('Git history, diff, worktree create, dirty refusal and clean removal', async (t) => {
   const root = await folder(t),
     cwd = path.join(root, 'project')

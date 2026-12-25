@@ -190,7 +190,12 @@ async function workingDiff(cwd, opts) {
   return parts.join('')
 }
 async function worktrees(cwd, spaces) {
-  const text = await git(cwd, 'worktree', 'list', '--porcelain', '-z')
+  const list = ['worktree', 'list', '--porcelain']
+  const text = await git(cwd, ...list, '-z').catch(async (e) => {
+    // Ubuntu 22.04 ships Git 2.34, which predates -z here.
+    if (e.code !== 129) throw e
+    return (await git(cwd, ...list)).replaceAll('\n', '\0')
+  })
   const trees = text
     .split('\0\0')
     .filter(Boolean)
@@ -439,7 +444,7 @@ async function project(cwd, q, spaces) {
       return (await git(root, 'log', '-50', '--skip=' + (Number.isSafeInteger(q.skip) && q.skip >= 0 ? q.skip : 0),
         '--format=%H%x09%s')).trimEnd().split('\n').filter(Boolean)
     case 'review': {
-      const opts = ['--no-ext-diff', '--no-textconv', '--no-color']
+      const opts = ['--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
       // Compare a commit with its first parent, as GTK does, so a merge shows its changes.
       // `-m --first-parent` predates Git 2.31's --diff-merges; pin what -m means there.
       if (q.commit && /^[0-9a-f]{40,64}$/.test(q.commit))

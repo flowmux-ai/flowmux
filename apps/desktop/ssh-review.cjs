@@ -17,7 +17,7 @@ async function review({ socket, workspace, cwd }, q, run = promisify(execFile)) 
   if (cwd && (!cwd.startsWith('/') || /[\x00-\x1f\x7f]/.test(cwd))) throw Error('Invalid remote directory')
   const dir = cwd ? "'" + cwd.replaceAll("'", "'\\''") + "'" : '"$HOME"'
   const git = 'git --no-pager -c core.quotepath=false'
-  const flags = '--no-ext-diff --no-textconv --no-color'
+  const flags = '--no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/'
   let command
   if (q.op === 'history') {
     const skip = Number.isSafeInteger(q.skip) && q.skip >= 0 ? q.skip : 0
