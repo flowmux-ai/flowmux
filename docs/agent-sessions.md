@@ -8,8 +8,8 @@ Terminals, and the agents typed or started in them with **New Agent**, run in th
 desktop's terminal host. Chat agents run in the desktop itself.
 
 Closing a tab, pane, workspace or window asks for confirmation. When a live agent
-would stop, the dialog also offers **Keep running**, which moves a tab or
-workspace to Background. Agents there stay in the **Agents** list, marked
+would stop, or a chat has been used since Flowmux started, the dialog also offers
+**Keep running**, which moves a tab or workspace to Background. Agents there stay in the **Agents** list, marked
 **Background**; select one to bring it back. A terminal without an agent ends
 with its tab.
 

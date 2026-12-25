@@ -342,6 +342,20 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     if (i === 200) throw Error('The Claude turn was not saved: ' + savedProviders())
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
+  // Claude Code exits after each answer, but its chat can still be kept.
+  const claudeTab = await js("document.querySelector('.tab.is-active').dataset.surface")
+  await js(`document.querySelector('.tab.is-active [aria-label="Close tab"]').click()`)
+  await wait("document.querySelector('dialog h2')?.innerText === 'Close chat tab?'")
+  await count('dialog .keep', 1)
+  assert.equal(await js("document.querySelector('dialog .danger').innerText"), 'Close')
+  assert.doesNotMatch(await js("document.querySelector('dialog').innerText"), /stops the agent/)
+  await js("document.querySelector('dialog .keep').click()")
+  await wait(`!document.querySelector('.tab[data-surface="${claudeTab}"]')`)
+  await js(
+    "[...document.querySelectorAll('.agent-entry')].find((b) => b.innerText.includes('Background')).click()",
+  )
+  await wait(`document.querySelector('.tab.is-active')?.dataset.surface === '${claudeTab}'`)
+  await wait(transcript + "?.innerText.includes('한글 응답')")
   const history = saved()
   assert.match(history, /README.md updated/)
   assert.equal(history.match(/flowmux-image:/g)?.length, 3)

@@ -941,7 +941,9 @@ function App({
     const terminal = (t) => t.kind.type === 'terminal' && layout.pids[t.id]
     const agent = tabs.some((t) => (t.kind.type === 'chat' || terminal(t)) && liveAgents.has(t.id))
     const attached = tabs.some((t) => terminal(t) && managed.some((row) => row.local === t.id))
-    const keep = (agent || attached) && model.keep
+    // Claude exits after each answer. Its chat stays in Agents, so it can still be kept.
+    const chat = !model.quitAll && tabs.some((t) => t.kind.type === 'chat' && signals[t.id])
+    const keep = (agent || attached || chat) && model.keep
     let body = model.body
     if (agent)
       body +=
