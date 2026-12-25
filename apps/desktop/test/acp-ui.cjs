@@ -245,6 +245,10 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
     JSON.parse(await run('--json', 'chat', 'wait', '--timeout', '2', '--pane', pane)),
     stopped,
   )
+  // As from the composer, a new message does not wait behind the paused queue.
+  assert.equal((await run('chat', 'send', '--pane', pane, 'past the pause')).trim(), 'sent')
+  const passed = JSON.parse(await run('--json', 'chat', 'wait', '--timeout', '10', '--pane', pane))
+  assert.deepEqual([passed.last_turn.prompt, passed.queued], ['past the pause', 1])
   await click('Send now')
   await count('.queued', 0)
   assert.match(
@@ -394,22 +398,28 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   assert.equal(first.agent, 'Claude')
   assert.equal(second.agent, 'Codex')
   assert.equal(third.agent, 'Claude')
-  // An offline chat connects first; the refused message never reaches the agent.
+  // An offline chat connects, then takes the message. Two sent at once both run.
   assert.equal(second.state, 'offline')
-  await assert.rejects(run('chat', 'send', '--surface', second.surface, 'too early'), /was offline/)
   const chat = async (...args) => JSON.parse(await run('--json', 'chat', ...args, '--surface', second.surface))
-  const connected = await chat('wait', '--timeout', '10')
-  assert.deepEqual([connected.state, connected.last_turn], ['ready', null])
-  await run('chat', 'send', '--surface', second.surface, 'Later message')
+  assert.equal((await run('chat', 'send', '--surface', second.surface, 'Later message')).trim(), 'sent')
   assert.equal((await chat('wait', '--timeout', '10')).last_turn.prompt, 'Later message')
   await run('chat', 'end', '--surface', second.surface)
+  await Promise.all(['One: Later message', 'Two: Later message'].map((text) => run('chat', 'send', '--surface', second.surface, text)))
+  await chat('wait', '--timeout', '10')
+  const { turns: both } = await chat('read', '--turns', '2')
+  assert.deepEqual(both.map((turn) => [turn.prompt, turn.status]).sort(), [['One: Later message', 'Completed'], ['Two: Later message', 'Completed']])
+  await run('chat', 'end', '--surface', second.surface)
   assert.equal((await chat('status')).state, 'offline')
-  await assert.rejects(run('chat', 'send', '--surface', first.surface, '/side test'), /was offline/)
-  await run('chat', 'wait', '--timeout', '10', '--surface', first.surface)
   await assert.rejects(
     run('chat', 'send', '--surface', first.surface, '/side test'),
     /Send a message in this Claude chat/,
   )
+  // Terminal commands on a chat, and the agent list, name the command that reaches it.
+  await run('focus-tab', first.surface, '--pane', pane)
+  for (const command of [['read-screen', pane], ['send-keys', pane, 'text']])
+    await assert.rejects(run(...command), /flowmux chat/)
+  assert.match(await run('agents'), /flowmux chat list/)
+  assert.deepEqual(JSON.parse(await run('--json', 'agents')), [])
   // The host explains agents in GTK's shape; chat tabs are not terminal agents.
   assert.deepEqual(JSON.parse(await run('--json', 'agents', '--explain')), [])
   console.log('flowmux chat listed, sent, waited for and read the visible chat')

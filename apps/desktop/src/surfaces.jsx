@@ -620,6 +620,20 @@ function connectChat(id, c) {
       viewEvent({ chat: id, connection: 'error', connectionError: e.message })
   })
 }
+// Connects an offline chat for the CLI, within the time its request may take.
+async function awaitConnection(id, c) {
+  if (c.connection !== 'connecting') connectChat(id, c)
+  const deadline = Date.now() + 25000
+  while (chats.get(id) === c && c.connection === 'connecting') {
+    if (Date.now() > deadline)
+      throw Error('The chat is still connecting; send again when its state is ready.')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  if (chats.get(id) !== c) throw Error('Chat closed')
+  // Another command's message can already be running.
+  if (c.status !== 'working' && !c.ready)
+    throw Error('The chat could not connect. ' + (c.connectionError || 'Open its tab for details.'))
+}
 function chatControlState(c) {
   if (c?.loading || c?.connection === 'connecting') return 'loading'
   if (c?.status !== 'working') return c?.ready ? 'ready' : 'offline'
@@ -778,21 +792,25 @@ export async function controlChat(q, layout) {
       if (!text.trim()) throw Error('The message is empty.')
       if (new Blob([text]).size > 128 * 1024)
         throw Error('The message is too long. Limit messages to 128 KiB.')
-      if (c.loading || c.connection === 'connecting' || c.branching || c.editing || c.steering)
-        throw Error('The chat is ' + (c.loading ? 'loading' : 'busy') + ', not ready.')
-      if (c.queue.length >= 32) throw Error('The message queue is full.')
-      const turn = { prompt: text, files: [], ...settingsOf(c) }
-      if (turn.plan && !supportsPlan(t.kind.agent))
-        throw Error('Turn off Plan in the chat tab and review Access before sending.')
-      if (needsConfirmation(c, turn))
-        throw Error("Allow this chat's access in its tab before sending to it.")
-      if (c.status !== 'working' && !c.ready) {
-        connectChat(t.id, c)
-        throw Error(
-          'The chat was offline and is connecting; send again when its state is ready.',
-        )
+      const prepare = () => {
+        if (c.loading || c.branching || c.editing || c.steering)
+          throw Error('The chat is ' + (c.loading ? 'loading' : 'busy') + ', not ready.')
+        if (c.queue.length >= 32) throw Error('The message queue is full.')
+        const turn = { prompt: text, files: [], ...settingsOf(c) }
+        if (turn.plan && !supportsPlan(t.kind.agent))
+          throw Error('Turn off Plan in the chat tab and review Access before sending.')
+        if (needsConfirmation(c, turn))
+          throw Error("Allow this chat's access in its tab before sending to it.")
+        return turn
       }
-      if (c.status === 'working' || c.queue.length) {
+      let turn = prepare()
+      if (c.status !== 'working' && !c.ready) {
+        await awaitConnection(t.id, c)
+        // Connecting reports the agent's access modes, and the user can change settings meanwhile.
+        turn = prepare()
+      }
+      // As from the composer, a message does not wait behind a paused queue.
+      if (c.status === 'working' || (c.queue.length && !queuePaused(c))) {
         c.queue.push(turn)
         viewEvent({ chat: t.id })
         return { surface: t.id, result: 'queued' }

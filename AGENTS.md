@@ -246,8 +246,7 @@ flowmux chat stop|end --surface $CHAT            # stop the turn / end the agent
 ```
 
 `chat send` never confirms elevated access for the user and never touches the
-draft. Sent to an offline chat, it starts the chat's connection and fails; send
-again once `chat status` reports `ready`. A chat agent's commands follow its tab,
+draft. Sent to an offline chat, it connects the chat first. A chat agent's commands follow its tab,
 also after the tab moves; `identify` reports the pane that shows it.
 
 The `send-keys` + `read-screen` pair is the core terminal loop: launch

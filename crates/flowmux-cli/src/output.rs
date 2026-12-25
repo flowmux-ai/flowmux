@@ -299,6 +299,18 @@ pub(crate) fn render_agents(
             }
         }
     }
+    let chats = workspaces
+        .iter()
+        .flat_map(|workspace| &workspace.panes)
+        .flat_map(|pane| &pane.tabs)
+        .filter(|tab| tab.kind == "chat")
+        .count();
+    if chats > 0 {
+        let _ = writeln!(
+            out,
+            "Chat tabs: {chats}. List them with `flowmux chat list`."
+        );
+    }
     Ok(out.trim_end().to_string())
 }
 

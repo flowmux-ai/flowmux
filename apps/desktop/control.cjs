@@ -298,8 +298,11 @@ function answer(
         !id ||
         !layout.pids?.[id] ||
         !pane.content.surfaces.some((t) => t.id === id && t.kind.type === 'terminal')
-      )
-        return fail()
+      ) {
+        if (!pane?.content.surfaces.some((t) => t.id === id && t.kind.type === 'chat')) return fail()
+        const message = 'This pane shows a chat. Use `flowmux chat send` and `flowmux chat read`.'
+        return { error: { code: 'invalid_argument', message } }
+      }
       const input = q.verb === 'pane_send_keys'
       if (input && typeof q.keys !== 'string')
         return { error: { code: 'invalid_argument', message: 'Expected keys' } }

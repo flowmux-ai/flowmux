@@ -113,7 +113,7 @@ pub struct TerminalProgramSnapshot {
 pub struct TreeTab {
     pub id: SurfaceId,
     pub title: String,
-    /// `"terminal"`, `"ssh_terminal"`, `"browser"`, or `"editor"`.
+    /// `"terminal"`, `"ssh_terminal"`, `"browser"`, `"chat"`, or `"editor"`.
     pub kind: String,
     /// True for the tab currently shown in this pane.
     pub active: bool,

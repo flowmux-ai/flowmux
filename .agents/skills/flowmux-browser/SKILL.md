@@ -137,8 +137,12 @@ selects that pane's active chat tab instead. A message appears in the visible
 chat as if typed, without touching the user's draft; during a running turn it
 is queued (`queued`). `chat new` uses the agent's default settings. When the
 chat's access mode needs confirmation, `send` fails until the user confirms it
-in the chat; never work around that. `send` to an `offline` chat, such as a new
-one, starts its connection and fails; `wait`, then send again once it is `ready`.
+in the chat; never work around that. An `offline` chat, such as a new one,
+connects first and then takes the message.
+
+An agent's own sandbox, such as Codex's Workspace access, can block the Flowmux
+socket. When a command reports that, request approval to run it outside the
+sandbox. Do not look for another way in.
 
 `wait` returns when no turn runs and nothing is queued, then prints the last
 turn. It exits 2 while the chat waits for the user's input (an approval or a
