@@ -25,7 +25,7 @@ notifications in one window. Flowmux 0.17 uses the same Electron desktop on **Li
 Download [the latest stable release](https://github.com/flowmux-ai/flowmux/releases/latest).
 Choose **0.17.0 or later** for Electron.
 
-- **Windows x64** — run the setup EXE for your user account, or extract the entire portable ZIP and run `Flowmux.exe`. Choose PowerShell or Command Prompt under **Options → General → Default shell**.
+- **Windows x64** — download and run [Flowmux-Setup-x64.exe](https://github.com/flowmux-ai/flowmux/releases/latest/download/Flowmux-Setup-x64.exe). It installs for your user account without administrator rights. You can also extract the entire portable ZIP and run `Flowmux.exe`. Choose PowerShell or Command Prompt under **Options → General → Default shell**.
 - **Ubuntu 22.04+** — install the matching amd64 or arm64 `.deb` with `sudo apt install ./FILENAME.deb`, substituting the downloaded filename.
 - **Apple Silicon** — open the DMG and drag **Flowmux.app** into Applications.
 

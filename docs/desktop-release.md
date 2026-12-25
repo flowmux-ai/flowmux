@@ -42,7 +42,8 @@ After native signing and stapling, publish these filenames with adjacent
 version without a leading v.
 
 - `flowmux-desktop_VERSION_amd64.deb` and `flowmux-desktop_VERSION_arm64.deb`
-- `flowmux-desktop_VERSION_amd64.exe`
+- `flowmux-desktop_VERSION_amd64.exe` and its copy `Flowmux-Setup-x64.exe`, which the
+  website links through `releases/latest/download/`
 - `flowmux-VERSION-aarch64-apple-darwin.dmg`
 
 Keep the portable ZIP and legacy upgrade assets available. A disposable-key

@@ -328,6 +328,9 @@ jobs:
           set -euo pipefail
           archive="flowmux-desktop_${VERSION}_amd64.zip"
           (cd "$FLOWMUX_PACKAGE_OUT" && 7z a -tzip "$GITHUB_WORKSPACE/dist/$archive" Flowmux-win32-x64 >/dev/null)
+          # A fixed name lets releases/latest/download/Flowmux-Setup-x64.exe serve the newest signed setup.
+          # The updater and signatures keep using the versioned name.
+          cp "../../dist/flowmux-desktop_${VERSION}_amd64.exe" ../../dist/Flowmux-Setup-x64.exe
           (cd ../../dist && for file in *.exe "$archive"; do sha256sum "$file" > "$file.sha256"; done)
 
       - name: Upload build artifacts
