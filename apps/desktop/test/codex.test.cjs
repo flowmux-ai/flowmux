@@ -360,7 +360,7 @@ test(
     assert.equal((await ticket).status, 'accepted')
     assert.equal((await end).status, 'done')
     const { turn } = messages.find((e) => e.turn)
-    assert.deepEqual(turn.steers, [
+    assert.deepEqual(turn.steers.map(({ at, ...steer }) => (assert.ok(at > 0), steer)), [
       { after: 0, prompt: '/tmp/app.log' },
       { after: 0, prompt: 'late acknowledgement' },
     ])
@@ -422,4 +422,42 @@ test('A subagent asks for approval through its parent turn', (t) => {
   assert.equal(sent.at(-1).error.code, -32602)
   rpc.receive({ method: 'serverRequest/resolved', params: { threadId: 'grandchild', requestId: 8 } })
   assert.equal(events.at(-1).approval, null)
+})
+test('A subagent that outlives its parent turn still gets its approval answered', () => {
+  const sent = [], turns = []
+  const turn = (name) => {
+    const t = { name, events: [], ends: [] }
+    turns.push(t)
+    return [(e) => t.events.push(e), (e) => t.ends.push(e)]
+  }
+  const settings = { settings: {}, input: 'test', cwd: process.cwd(), autoAllow: () => false }
+  const rpc = codex({ stdin: { writable: true, write: (s) => sent.push(JSON.parse(s)) } }, (name) => {
+    const [emit, finish] = turn(name)
+    return { context: settings, emit, finish }
+  })
+  rpc.start(settings, ...turn('test'))
+  for (const [id, result] of [[1, {}], [2, {}], [3, { thread: { id: 'main' } }], [4, { turn: { id: 'turn' } }]])
+    rpc.receive({ id, result })
+  const started = (threadId, turnId, item) => rpc.receive({ method: 'item/started', params: { threadId, turnId, item } })
+  started('main', 'turn', { type: 'subAgentActivity', id: 'a', kind: 'started', agentThreadId: 'child' })
+  rpc.receive({ method: 'turn/completed', params: { threadId: 'main', turn: { id: 'turn', status: 'completed' } } })
+  assert.deepEqual(turns[0].ends, [null])
+  started('child', 'c1', { type: 'fileChange', id: 'edit', changes: [{ path: 'a.txt', diff: '+child line' }] })
+  const ask = (id, threadId = 'child') =>
+    rpc.receive({ id, method: 'item/fileChange/requestApproval', params: { threadId, turnId: 'c1', itemId: 'edit' } })
+  ask(7)
+  assert.equal(turns[1].name, 'Codex agent needs your answer')
+  const { approval: card } = turns[1].events.findLast((e) => e.approval)
+  assert.match(card.detail, /child line/)
+  rpc.answer(card.key, 'Allow once')
+  assert.deepEqual(sent.at(-1), { id: 7, result: { decision: 'accept' } })
+  assert.equal(turns[1].ends.length, 1)
+  // Stopping that turn refuses the request.
+  ask(8)
+  rpc.interrupt()
+  assert.deepEqual(sent.at(-1), { id: 8, result: { decision: 'decline' } })
+  assert.equal(turns[2].ends.length, 1)
+  ask(9, 'stranger')
+  assert.equal(sent.at(-1).error.code, -32602)
+  assert.equal(turns.length, 3)
 })

@@ -146,7 +146,9 @@ test('Claude CLI transport, session, usage and completed turn', async (t) => {
   worker.start('tab', provider, process.cwd(), input, undefined, { trackUsage: true })
   const result = await end.promise
   assert.equal(result.status, 'done')
-  assert.deepEqual(events.find((e) => e.turn).turn, { prompt: input, answer: '한글 응답' })
+  const { at, ...turn } = events.find((e) => e.turn).turn
+  assert.ok(Math.abs(Date.now() - at) < 60000)
+  assert.deepEqual(turn, { prompt: input, answer: '한글 응답' })
   assert.ok(events.some((e) => e.sessionId === 'aaaa0000-aaaa-4444-8888-dddddddddddd'))
   assert.equal(events.find((e) => e.turn).stats.owner, 'fixture-owner')
   assert.ok(events.some((e) => e.usage?.input_tokens === 3))

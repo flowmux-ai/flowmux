@@ -77,6 +77,21 @@ require('node:readline')
           response: { applied: { effort: 'max' } },
         },
       })
+    } else if (event.request?.subtype === 'interrupt') {
+      send({ type: 'result', session_id, is_error: true, errors: ['Interrupted'] })
+    } else if (event.type === 'user' && event.message.content[0].text === 'Hold this turn') {
+      send({ type: 'system', subtype: 'init', session_id })
+      send({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'Half an answer' } } })
+    } else if (event.type === 'user' && event.message.content[0].text === 'Run in the background') {
+      const say = (type, part) => send({ type, message: { content: [part] } })
+      send({ type: 'system', subtype: 'init', session_id })
+      say('assistant', { type: 'text', text: 'Starting the build.' })
+      say('assistant', { type: 'tool_use', id: 'shell', name: 'Bash', input: { command: 'make', run_in_background: true } })
+      send({ type: 'system', subtype: 'task_started', task_id: 'shell', tool_use_id: 'shell',
+        task_type: 'local_bash', is_backgrounded: true, description: 'Build' })
+      say('user', { type: 'tool_result', tool_use_id: 'shell', content: 'Command running in background' })
+      send({ type: 'assistant', uuid: checkpoint, message: { content: [{ type: 'text', text: 'Build started' }] } })
+      send({ type: 'result', session_id, result: 'Build started' })
     } else if (event.type === 'user' && event.message.content[0].text === 'Linux도 확인해 주세요') {
       if (event.session_id !== session_id) process.exit(4)
     } else if (event.type === 'user') {

@@ -7,7 +7,7 @@ import { terminalPixels } from '../display.cjs'
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, palette, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
-import { Thumbnail, isImage, encode } from './chat-images'
+import { ImageDialog, Thumbnail, isImage, encode } from './chat-images'
 import { showUnderlay } from './underlay'
 import { CookieImport, ElementFeedback } from './browser-tools'
 import { compatible, maxPromptLength } from '../steer.cjs'
@@ -25,6 +25,7 @@ import {
   finishWork,
   matchesWork,
   mergeWork,
+  ongoing,
   outputImage,
 } from '../transcript-work.cjs'
 import { reference, webUrl } from '../github-links.cjs'
@@ -237,9 +238,10 @@ function TurnTime({ started, elapsed, status, caption, work }) {
     </>
   )
 }
-let publishStatus
-export function onChatStatus(fn) {
+let publishStatus, clearStatus
+export function onChatStatus(fn, clear) {
   publishStatus = fn
+  clearStatus = clear
 }
 export function viewEvent(event) {
   if (event.chat) {
@@ -284,7 +286,7 @@ export function viewEvent(event) {
     if (event.preferences) Object.assign(c, event.preferences)
     if (event.commands) c.commands = event.commands
     if (event.catalog) c.catalog = event.catalog
-    if (event.automatic) c.messages.push({ body: event.automatic, own: true, automatic: true })
+    if (event.automatic) c.messages.push({ body: event.automatic, own: true, automatic: true, at: Date.now() })
     if (event.branch) {
       const { sessionId, rows, question } = event.branch
       c.sessionId = sessionId
@@ -352,7 +354,12 @@ export function viewEvent(event) {
         c.activeSettings = null
       }
       c.activity = event.activity || ''
-      if (c.status === 'idle') c.partial = ''
+      // A stopped answer keeps what already arrived, and its queue waits for Send now.
+      if (c.status === 'idle') {
+        if (c.partial) c.messages.push({ body: c.partial })
+        c.partial = ''
+        c.paused = c.queue.length > 0
+      }
     }
     if (event.sessionId) {
       if (!c.sessionId && !c.messages.length && !event.text && !event.connection) c.loading = true
@@ -427,6 +434,7 @@ function queuePaused(c) {
   return (
     !!head &&
     (head.uncertain ||
+      !!c.paused ||
       !!c.editing ||
       !['working', 'done'].includes(c.status) ||
       needsConfirmation(c, head))
@@ -475,6 +483,7 @@ async function steer(id, c, entry) {
     c.messages.splice(at < 0 ? c.messages.length : at + 1, 0, {
       own: true,
       steered: true,
+      at: Date.now(),
       body: entry.prompt,
       files: entry.files,
     })
@@ -490,7 +499,42 @@ async function steer(id, c, entry) {
   if (next && c.queue.includes(next) && !c.editing && canSteer(c, next)) steer(id, c, next)
   else sendNext(id, c)
 }
+const isClear = (turn) => !turn.files?.length && turn.prompt.trimEnd() === '/clear'
+// Start a new conversation in this tab, as GTK's new_conversation does. The draft and the
+// rest of the queue go on in it.
+async function startOver(id, c) {
+  c.branching = true
+  viewEvent({ chat: id })
+  try {
+    const files = [c, ...c.queue].flatMap((entry) => entry.files || [])
+    await service({ op: 'newConversation', id, files })
+  } finally {
+    c.branching = false
+    if (chats.get(id) === c) viewEvent({ chat: id })
+  }
+  if (chats.get(id) !== c) return
+  c.cancelContinue?.()
+  chats.delete(id)
+  const { agent, draft, folds, files, queue, paused, zoom } = c
+  // The new connection asks again for an elevated access. A catalog still
+  // loading (null) belongs to the old conversation; the new one reads its own.
+  const next = Object.assign(conversation(id), settingsOf(c), {
+    agent, draft, folds, files, queue, paused, zoom, catalog: c.catalog || undefined, commands: c.commands,
+  })
+  clearStatus?.(id)
+  const [head] = queue
+  if (head && !paused && !head.uncertain && !needsConfirmation(next, head))
+    sendTurn(id, next, queue.shift())
+  else viewEvent({ chat: id })
+}
 async function sendTurn(id, c, turn, fromCli = false) {
+  // The agent's own /clear would leave this transcript in place.
+  if (isClear(turn))
+    return startOver(id, c).catch((e) => {
+      c.branchError = e.message
+      viewEvent({ chat: id })
+      if (fromCli) throw e
+    })
   const question = sideQuestion(turn.prompt, c.agent)
   if (question === null) return startTurn(id, c, turn, fromCli)
   c.branching = true
@@ -526,7 +570,7 @@ function startTurn(id, c, turn, fromCli = false) {
   const { model, effort, speed, access, plan, orchestrator } = turn
   c.activeSettings = { model, effort, speed, access, plan, orchestrator }
   c.steerKey = null
-  c.messages.push({ body: turn.prompt, own: true, files: turn.files })
+  c.messages.push({ body: turn.prompt, own: true, files: turn.files, at: Date.now() })
   viewEvent({ chat: id, status: 'working' })
   return service({
     op: 'chat',
@@ -558,9 +602,9 @@ export const chatLabels = {
 const retries = {
   reconnecting: {
     label: 'Reconnecting…',
-    notice: 'Codex lost its connection and is retrying. Check your network or proxy.',
+    notice: 'The agent lost its connection and is retrying. Check your network or proxy.',
   },
-  retrying: { label: 'Retrying…', notice: 'Codex is retrying this request.' },
+  retrying: { label: 'Retrying…', notice: 'The agent is retrying this request.' },
 }
 function connectChat(id, c) {
   viewEvent({ chat: id, connection: 'connecting' })
@@ -814,7 +858,13 @@ function renderAnswer(text) {
       const alt = escape(tokens[i].content || 'Media')
       let name
       try { name = filePath(tokens[i].attrGet('src')) } catch { return alt }
-      if (!name.startsWith('flowmux-image:') && /^(?:[a-z][\w+.-]*:|\/\/)/i.test(name)) return alt
+      if (!name.startsWith('flowmux-image:') && /^(?:[a-z][\w+.-]*:|\/\/)/i.test(name)) {
+        // A remote image is never loaded, but its address can be opened.
+        const url = webUrl(name)
+        if (!url || tokens.slice(0, i).findLast((t) => /^link_/.test(t.type))?.type === 'link_open') return alt
+        return '<span class="chat-link" role="link" tabindex="0" data-url="' + escape(url) + '" title="' +
+          escape(url) + '">' + alt + '</span>'
+      }
       return '<span class="chat-media" data-media="' + escape(name) + '">' + alt + '</span>'
     }
     markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
@@ -907,10 +957,6 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
   const ref = useRef()
   const [preview, show] = useState(null)
   const [media, enlarge] = useState(null)
-  const gallery = useRef()
-  useLayoutEffect(() => {
-    if (media && !gallery.current.open) gallery.current.showModal()
-  }, [media])
   const html = React.useMemo(() => renderAnswer(body), [body])
   useLayoutEffect(() => {
     const buttons = []
@@ -988,20 +1034,11 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
   const content = React.useMemo(() => ({ __html: html }), [html])
   return <>
     <div ref={ref} className="chat-md" dangerouslySetInnerHTML={content} />
-    {media && <dialog className="chat-preview" ref={gallery} onClose={() => enlarge(null)}>
-      <div className="row">
-        {media.images.length > 1 && [-1, 1].map(step =>
-          <button key={step} onClick={() => enlarge({ ...media, node: media.images[
-            (media.images.indexOf(media.node) + step + media.images.length) % media.images.length] })}>
-            {step < 0 ? 'Previous' : 'Next'}
-          </button>)}
-        <button onClick={() => service({ op: 'chatMedia', id: tab, path: media.node.dataset.media, copy: true })
-          .catch(e => { gallery.current.querySelector('output').textContent = e.message })}>Copy image</button>
-        <output className="grow" />
-        <button onClick={() => gallery.current.close()}>Close</button>
-      </div>
-      <img src={media.node.querySelector('img')?.src} alt={media.node.querySelector('img')?.alt} />
-    </dialog>}
+    {media && <ImageDialog src={media.node.querySelector('img')?.src} alt={media.node.querySelector('img')?.alt}
+      step={media.images.length > 1 && (by => enlarge({ ...media, node: media.images[
+        (media.images.indexOf(media.node) + by + media.images.length) % media.images.length] }))}
+      copy={() => service({ op: 'chatMedia', id: tab, path: media.node.dataset.media, copy: true })}
+      close={() => enlarge(null)} />}
     {preview && <Preview {...preview} id={tab} close={() => show(null)} />}
   </>
 })
@@ -1021,6 +1058,14 @@ function answerBody(body, tab) {
     i = end
   }
   return parts
+}
+// Its time today, otherwise its date as well.
+function sentLabel(at) {
+  const date = new Date(at)
+  const today = date.toDateString() === new Date().toDateString()
+  return date.toLocaleString([], {
+    ...(today ? {} : { month: 'short', day: 'numeric' }), hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  })
 }
 const Message = React.memo(function Message({ message: m, fork, rewind, tab, final, searching }) {
   const [expanded, expand] = useState(false)
@@ -1069,10 +1114,12 @@ const Message = React.memo(function Message({ message: m, fork, rewind, tab, fin
       {!!m.files?.length && (
         <div className="attached-images">
           {m.files.map((image, i) => (
-            <Thumbnail key={image + i} tab={tab} image={image} />
+            <Thumbnail key={image + i} tab={tab} image={image} open />
           ))}
         </div>
       )}
+      {m.own && Number.isFinite(m.at) &&
+        <time title={new Date(m.at).toLocaleString()} data-label={sentLabel(m.at)} />}
     </div>
   )
 })
@@ -1219,6 +1266,7 @@ export function Chat({ tab, pane, ui }) {
     input.current.focus()
     input.current.setSelectionRange(c.caret, c.caret)
   })
+  const findField = useRef()
   const [find, setFind] = useState(null),
     [match, selectMatch] = useState(0)
   const [verifyQuestion, setVerifyQuestion] = useState(null)
@@ -1296,7 +1344,7 @@ export function Chat({ tab, pane, ui }) {
   c.agent = kind.agent
   const size = c.zoom || 100
   const provider = chatAgents[kind.agent] || kind.agent
-  const command = open && commandMenu(c.draft, c.commands, provider, kind.agent)
+  const command = open && commandMenu(c.draft, c.commands || c.catalog?.commands, provider, kind.agent, c.catalog === null)
   const [caret, setCaret] = useState(null)
   const at = caret ?? c.draft.length
   const mention =
@@ -1376,7 +1424,9 @@ export function Chat({ tab, pane, ui }) {
         return
       if (e.key.toLowerCase() === 'f') {
         e.preventDefault()
-        setFind('')
+        // Asking again keeps the words and selects them.
+        setFind(find ?? '')
+        findField.current?.select()
         return
       }
       if (!['+', '=', '-', '0'].includes(e.key)) return
@@ -1393,20 +1443,12 @@ export function Chat({ tab, pane, ui }) {
     return () => ui.document.removeEventListener('keydown', key, true)
   })
   const fresh = async () => {
-    if (busy || c.loading || c.queue.length || c.pasting) return
+    if (busy || forking || c.loading || c.pasting || c.editing) return
     try {
-      await service({ op: 'newConversation', id })
-      const previous = preferences()
-      c.cancelContinue?.()
-      chats.delete(id)
-      // The new connection asks again for an elevated access. A catalog still
-      // loading (null) belongs to the old conversation; the new one reads its own.
-      Object.assign(conversation(id), previous, { catalog: c.catalog || undefined })
-      ui.freshChat(id)
+      await startOver(id, c)
       setOpen(false)
       fail('')
       setFind(null)
-      redraw()
       focus()
     } catch (e) {
       fail(e.message)
@@ -1459,6 +1501,7 @@ export function Chat({ tab, pane, ui }) {
     if (canSteer(c, entry)) return steer(id, c, entry)
     if (c.status === 'working') {
       if (c.steering && compatible(c.activeSettings, entry)) c.nextSteer = entry
+      c.paused = false
       return move(entry, 0)
     }
     if (c.steering) return
@@ -1470,6 +1513,7 @@ export function Chat({ tab, pane, ui }) {
         'Allow once',
       )
     c.queue.splice(c.queue.indexOf(entry), 1)
+    c.paused = false
     sendTurn(id, c, entry)
   }
   const empty = !c.draft.trim() && !c.files.length
@@ -1498,7 +1542,10 @@ export function Chat({ tab, pane, ui }) {
     if (question && !busy && !c.sessionId && kind.agent === 'claude')
       return fail('Send a message in this Claude chat before asking a side question.')
     if (c.editing) return finishEdit(true)
-    if (!c.files.length && prompt.trimEnd() === '/clear') return fresh()
+    if (!busy && isClear({ prompt, files: c.files })) {
+      draft('')
+      return fresh()
+    }
     try {
       if (addressError) throw Error(addressError)
       if (tasks?.size) {
@@ -1586,11 +1633,12 @@ export function Chat({ tab, pane, ui }) {
       if (chats.get(id) === c) redraw()
     })
   }, [id, c, c.limit, limit])
-  const canFork = c.sessionId && !busy && !forking && !c.loading && !c.queue.length
+  // Claude copies its saved session at any time. Codex forks between turns.
+  const canFork = c.sessionId && !forking && !c.loading && (!busy || kind.agent === 'claude')
   function recoveryActions(m, index) {
     const retry = composer.retryMessage(c.messages, index)
     const disabled =
-      busy || forking || c.loading || c.steering || c.editing || c.assigning || c.queue.length > 0
+      busy || forking || c.loading || c.steering || c.editing || c.assigning
     const resume = (entry) => {
       if (disabled || chats.get(id) !== c || c.status === 'working' || c.messages[index] !== m)
         return
@@ -1729,7 +1777,9 @@ export function Chat({ tab, pane, ui }) {
               () =>
                 canFork
                   ? forkConversation()
-                  : ui.toast('This chat can fork once it has a conversation.'),
+                  : ui.toast(c.sessionId && busy
+                      ? 'Codex can fork once this turn ends.'
+                      : 'This chat can fork once it has a conversation.'),
             ],
           ]
         : []),
@@ -1814,7 +1864,10 @@ export function Chat({ tab, pane, ui }) {
       c.branchError = e.message
     } finally {
       c.branching = false
-      if (chats.get(id) === c) redraw()
+      if (chats.get(id) === c) {
+        redraw()
+        sendNext(id, c)
+      }
     }
   }
   const handoff = (agent) => {
@@ -1888,8 +1941,8 @@ export function Chat({ tab, pane, ui }) {
       ...list('Model', models, model?.id, (m) => {
         const next = chatOptions({ ...c, model: m.id })
         return {
-          // Persistent sessions keep the previous model if the next turn omits its ID.
-          model: m.default && kind.agent === 'claude' ? '' : m.id,
+          // A session keeps the previous model if the next turn omits its ID.
+          model: m.id,
           orchestrator: roleSettings(c.catalog, m.id, c.orchestrator),
           effort: next.efforts.some((x) => x.id === c.effort) ? c.effort : '',
           speed: next.speeds.some((x) => x.id === c.speed) ? c.speed : '',
@@ -1931,11 +1984,11 @@ export function Chat({ tab, pane, ui }) {
         !busy &&
           !forking &&
           !c.loading &&
-          !c.queue.length &&
+          !c.editing &&
           (() =>
             ui.confirm(
               'Start a new conversation?',
-              'This ends the current conversation and clears this chat. It stays in Agent sessions.',
+              'This ends the current conversation and clears this chat. It stays in Agent sessions. Your draft and queued messages stay here.',
               fresh,
               'Clear',
             )),
@@ -2101,7 +2154,9 @@ export function Chat({ tab, pane, ui }) {
         <span title={kind.cwd} className="grow">
           {kind.cwd}
         </span>
-        {!busy && !forking && !c.loading && (connecting || !ui.liveAgents.has(id)) &&
+        {/* Claude has no process between turns, yet stays ready for the next one. */}
+        {!busy && !forking && !c.loading &&
+          (connecting || !(ui.liveAgents.has(id) || (kind.agent === 'claude' && c.ready))) &&
           <button aria-label="Connect" disabled={connecting} onClick={connect}>{connecting ? 'Connecting…' : 'Connect'}</button>}
         <small role="status">
           {c.connectionError || (c.connection === 'connected' ? 'Connected' :
@@ -2117,6 +2172,8 @@ export function Chat({ tab, pane, ui }) {
                   : retries[c.retry]?.label || 'Working…'
                 : c.status === 'blocked'
                   ? 'Error'
+                  : c.messages.some((m) => m.work?.some(ongoing))
+                    ? 'Background work'
                   : c.sessionId
                     ? 'Ready'
                     : 'Ready to connect')}
@@ -2182,6 +2239,8 @@ export function Chat({ tab, pane, ui }) {
                 !m.steered &&
                 m.checkpoint &&
                 canFork &&
+                !busy &&
+                !c.queue.length &&
                 ['codex', 'claude'].includes(kind.agent)
                   ? () => rewind(m)
                   : null
@@ -2207,6 +2266,7 @@ export function Chat({ tab, pane, ui }) {
           <div className="row chat-find">
             <input
               autoFocus
+              ref={findField}
               placeholder="Find in conversation"
               aria-label="Find in conversation"
               value={find}
@@ -2354,6 +2414,7 @@ export function Chat({ tab, pane, ui }) {
       )}
       {c.queue.length > 0 && (
         <div className="chat-queue">
+          <small>{c.queue.length} queued{!busy && queuePaused(c) || c.paused ? ' · Paused' : ''}</small>
           {c.queue.map((t, i) => {
             const editing = c.editing?.entry === t
             const pending = c.steering === t,
@@ -2560,7 +2621,8 @@ export function Chat({ tab, pane, ui }) {
               return attach([...e.clipboardData.files], true)
             }
             const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n')
-            if (!text.includes('\n')) return
+            // One line copied with its line break is still one line.
+            if (!/\n[\s\S]/.test(text) || !text.trim()) return
             e.preventDefault()
             const { selectionStart, selectionEnd } = e.target
             editText(composer.replace(c, selectionStart, selectionEnd, text, true))

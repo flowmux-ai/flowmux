@@ -342,11 +342,11 @@ function read(provider, acp, args, cwd, spawnChild, timeout, env) {
     child.stdin.on('error', (e) => finish(e.message))
     child.on('close', () => finish('The agent connection ended during setup.'))
     const pages = []
-    let claude
+    let claude, commands
     const settled = (r) => {
       const ok = r?.subtype === 'success'
       const effort = ok ? text(r.response?.applied?.effort) || null : null
-      finish(null, { models: claude.map((m) => ({ ...m, efforts: ok ? m.efforts : [], effort })) })
+      finish(null, { models: claude.map((m) => ({ ...m, efforts: ok ? m.efforts : [], effort })), commands })
     }
     createInterface({ input: child.stdout }).on('line', (line) => {
       let event
@@ -361,7 +361,8 @@ function read(provider, acp, args, cwd, spawnChild, timeout, env) {
         if (!r || r.request_id !== 'catalog') return
         if (r.subtype !== 'success') return finish(text(r.error) || 'Claude initialization failed')
         claude = claudeModels(r.response?.models)
-        if (!claude.some((m) => m.efforts.length)) return finish(null, { models: claude })
+        commands = require('./chat-commands.cjs').catalog(r.response?.commands)
+        if (!claude.some((m) => m.efforts.length)) return finish(null, { models: claude, commands })
         // Effort is the session's; without Claude's settings no level is confirmed.
         setTimeout(settled, 3000).unref()
         return send({

@@ -141,6 +141,7 @@ function question(turn) {
   const row = { body: turn.prompt, own: true }
   if (imageIds(turn.imageIds) && turn.imageIds.length) row.files = turn.imageIds
   if (turn.automatic) row.automatic = true
+  if (Number.isSafeInteger(turn.at)) row.at = turn.at
   return row
 }
 function savedBrowserUrl(value) {

@@ -177,6 +177,19 @@ test('A queued question stays active across a permission change and replies neve
   assert.equal(events.at(-2).receipt.label, 'Skip')
   assert.equal(events.at(-1).approval, null)
 })
+test('Claude approvals show the command or change, the reason and the asking agent', () => {
+  const show = (name, input, fields, agent) => permission({ ...tool(name, input), ...fields }, agent)
+  const run = show('Bash', { command: 'make \u202efdp', description: 'Build' },
+    { decision_reason: 'Writes outside the folder', blocked_path: '/etc' }, 'Agent · Inspect')
+  assert.equal(run.title, 'Allow Bash · Agent · Inspect')
+  assert.equal(run.detail,
+    'Build\n\n$ make \\u202efdp\n\nReason: Writes outside the folder\n\nNeeds access to: /etc')
+  assert.equal(show('Edit', { file_path: 'a.txt', old_string: 'one\ntwo', new_string: 'three', replace_all: false }).detail,
+    'a.txt\n\n-one\n-two\n+three')
+  // Whatever the summary leaves out stays visible.
+  assert.match(show('Bash', { command: 'ls', dangerouslyDisableSandbox: true }).detail, /dangerouslyDisableSandbox/)
+  assert.equal(show('mcp__x', { a: 1 }).detail, JSON.stringify({ a: 1 }, null, 2))
+})
 test('A decision shows its request, without rules, and history leaves it out', () => {
   const { savedReceipt, appendReceipt } = require('../receipts.cjs')
   const events = []

@@ -1,8 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-export function Thumbnail({ tab, image }) {
+export function ImageDialog({ src, alt, step, copy, close }) {
+  const dialog = useRef()
+  const [actual, zoom] = useState(false)
+  const [error, fail] = useState('')
+  useLayoutEffect(() => dialog.current.showModal(), [])
+  return (
+    <dialog className="chat-preview" ref={dialog} onClose={close}>
+      <div className="row">
+        {step && (
+          <>
+            <button onClick={() => step(-1)}>Previous</button>
+            <button onClick={() => step(1)}>Next</button>
+          </>
+        )}
+        <button aria-pressed={actual} onClick={() => zoom(!actual)}>Actual size</button>
+        <button onClick={() => copy().catch((e) => fail(e.message))}>Copy image</button>
+        <output className="grow">{error}</output>
+        <button onClick={() => dialog.current.close()}>Close</button>
+      </div>
+      <div className={'preview-image' + (actual ? ' actual' : '')}>
+        <img src={src} alt={alt} onClick={() => zoom(!actual)} />
+      </div>
+    </dialog>
+  )
+}
+// `open` lets a sent image be opened at its full size.
+export function Thumbnail({ tab, image, open }) {
   const [src, set] = useState(null)
+  const [full, show] = useState(null)
+  const load = (copy) => window.flowmux.service({ op: 'attachedImage', id: tab, image, copy })
   useEffect(() => {
     let active = true
     window.flowmux
@@ -17,8 +45,20 @@ export function Thumbnail({ tab, image }) {
       active = false
     }
   }, [tab, image])
+  const thumbnail = <img className="chat-thumbnail" width="36" height="36" src={src} alt="Pasted image" />
+  if (src && open)
+    return (
+      <>
+        <button className="open-image" title="Open image" onClick={() => load().then(show, () => set(''))}>
+          {thumbnail}
+        </button>
+        {full && (
+          <ImageDialog src={full} alt="Pasted image" copy={() => load(true)} close={() => show(null)} />
+        )}
+      </>
+    )
   return src ? (
-    <img className="chat-thumbnail" width="36" height="36" src={src} alt="Pasted image" />
+    thumbnail
   ) : (
     <span
       className="chat-thumbnail"

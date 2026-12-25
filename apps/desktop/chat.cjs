@@ -86,7 +86,9 @@ function argumentsFor(
     throw Error('Invalid speed')
   const flags = []
   const mode = plan ? 'plan' : checkAccess(provider, access)
-  if (mode && provider === 'claude') flags.push('--permission-mode', mode)
+  // Without a mode Claude would follow the user's own default, which can ask for less than
+  // the Ask shown in the chat.
+  if (provider === 'claude') flags.push('--permission-mode', mode || 'default')
   if (mode === 'bypassPermissions') flags.push('--allow-dangerously-skip-permissions')
   if (forkFrom) {
     const { uuid } = require('./fork.cjs')
@@ -259,7 +261,8 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
     session.turn = null
     const update = (data) => post({ chat: id, ...data })
     const dead = !child.stdin.writable || child.exitCode != null
-    if (reason || !session.persistent || dead)
+    // A failed answer does not end the work Claude runs in the background.
+    if ((reason && !session.rpc?.running?.()) || !session.persistent || dead)
       close(id, !!reason, (!!reason && !turn.stopped) || (session.persistent && dead))
     if (turn.settings.connectOnly) {
       update({ connection: reason ? 'error' : session.persistent ? 'connected' : 'checked',
@@ -269,7 +272,9 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
     const elapsed = Math.floor((performance.now() - turn.start) / 1000)
     // Providers report a failure as a reason. A turn they completed can lack text,
     // for example after only using tools, and stays part of the conversation.
-    if (!reason && !turn.stopped && !turn.transcript.length && !turn.partial) {
+    // An automatic turn that only took a decision has nothing to add.
+    if (!reason && !turn.stopped && !turn.transcript.length && !turn.partial &&
+        !(turn.automatic && turn.receipts)) {
       turn.transcript.push('Finished without a written reply.')
       update({ text: turn.transcript[0] })
     }
@@ -297,6 +302,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
         },
         turn: {
           prompt: turn.prompt,
+          at: turn.at,
           ...(turn.settings.imageIds?.length ? { imageIds: turn.settings.imageIds } : {}),
           ...(turn.automatic ? { automatic: true } : {}),
           ...(turn.receipts ? { receipts: turn.receipts } : {}),
@@ -358,12 +364,26 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
         return begin(session, prompt, { plan, access }, true)
       })
     else if (session.persistent) session.rpc = acpChat.acp(child, provider)
+    // Claude's own turns, between the user's, while it has background work.
+    session.background = {
+      automatic: (prompt) => {
+        if (sessions.get(id) !== session || session.turn) return
+        const { plan, access, trackUsage } = session
+        return begin(session, prompt, { plan, access, trackUsage }, true)
+      },
+      note: ({ work, limit }) => (work || limit) && post({ chat: id, ...(work ? { work } : { limit }) }),
+      release: () => {
+        if (sessions.get(id) === session && !session.turn) close(id)
+      },
+    }
     sessions.set(id, session)
     post({ chatConnection: id, connected: true })
     // Only the current transport may report results. An old process can exit
     // after a replacement has already been started for the same tab.
     function fail(reason) {
       if (sessions.get(id) !== session) return
+      // Nothing it ran in the background can go on.
+      if (provider === 'claude') session.rpc?.dispose()
       if (session.turn) complete(session, reason)
       else close(id, true, true)
     }
@@ -400,7 +420,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
       if (!turn?.finished) return fail(turn?.error || provider + ' connection closed')
       // Claude may finish before its bounded auth status query. Join only
       // when recording usage, without delaying streamed text or approvals.
-      if (turn.ownerLookup && turn.usage) turn.owner = await turn.ownerLookup
+      if (turn.usage) await turn.ownerLookup
       if (session.turn === turn) complete(session)
     })
     return session
@@ -437,8 +457,9 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
       (!session.persistent ||
         session.provider !== provider ||
         session.cwd !== cwd ||
-        session.plan !== plan ||
-        session.access !== access ||
+        // Claude changes its mode in place, except to one it was not started for.
+        ((session.plan !== plan || session.access !== access) &&
+          (provider !== 'claude' || access === 'bypassPermissions')) ||
         session.roles !== JSON.stringify(settings.orchestrator) ||
         !resume ||
         session.thread !== resume ||
@@ -450,6 +471,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
       session = null
     }
     session ??= connect(id, provider, cwd, args, plan, access, settings.cliContext)
+    Object.assign(session, { plan, access, trackUsage: settings.trackUsage })
     session.roles = JSON.stringify(settings.orchestrator)
     session.thread = resume
     const { context, emit, finish } = begin(session, prompt, settings)
@@ -464,7 +486,9 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
           finish,
           kill,
         )
-      else session.rpc = require('./claude.cjs').claude(session.child, context, emit, finish, parse)
+      else
+        session.rpc = require('./claude.cjs').claude(
+          session.child, context, emit, finish, parse, session.background)
     } catch (e) {
       finish(e.message)
     }
@@ -481,10 +505,11 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
       error: '',
       partial: '',
       start: performance.now(),
+      at: Date.now(),
     }
     session.turn = turn
     if (provider === 'claude' && settings.trackUsage)
-      turn.ownerLookup = require('./usage.cjs').claudeOwner().catch(() => undefined)
+      turn.ownerLookup = require('./usage.cjs').claudeOwner().then((owner) => (turn.owner = owner), () => {})
     function emit(msg) {
       if (!msg || sessions.get(id) !== session || session.turn !== turn) return
       if (msg.image) {
@@ -573,7 +598,9 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
     const context = { cwd, resume, settings, input: prompt, autoAllow }
     const finish = (reason) => {
       if (session.turn !== turn) return
-      if (provider === 'claude' && !reason) {
+      // The process that runs background work also takes the next turn.
+      if (provider === 'claude') session.persistent = !!session.rpc?.running()
+      if (provider === 'claude' && !reason && !session.persistent) {
         // Wait for the one-shot CLI to flush its transcript before a queued
         // submission resumes the same session or the user forks it.
         turn.finished = true
@@ -625,6 +652,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
             turn.steers.push({
               after,
               prompt: message.prompt,
+              at: Date.now(),
               ...(message.imageIds?.length ? { imageIds: message.imageIds } : {}),
             })
           }
@@ -650,7 +678,7 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
     },
     stopTask(id, task) {
       const session = sessions.get(id)
-      if (!session?.turn || !session.rpc.stopTask) throw Error('No active child task.')
+      if (!session?.rpc?.stopTask) throw Error('No active child task.')
       session.rpc.stopTask(task)
     },
     stop(id) {
@@ -661,7 +689,8 @@ function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBeg
       post({ chat: id, steerKey: null })
       if (session.rpc.interrupt) {
         try {
-          session.rpc.interrupt()
+          // Claude ends with its process unless background work needs it.
+          if (session.rpc.interrupt() === false) complete(session, 'Stopped')
         } catch (e) {
           complete(session, e.message)
         }

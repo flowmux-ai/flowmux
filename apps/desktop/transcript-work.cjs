@@ -40,15 +40,19 @@ function summary(rows) {
   if (running) parts.push('Running · ' + running.title)
   return parts.join(' · ')
 }
+const ongoing = (row) => row.background && row.running
 function updateWork(chat, change) {
   const { messages } = chat
   if (!messages.length) return
   const turn = (chat.workTurn ??= 0)
-  // An update can arrive after another message or a steering input.
+  // An update can arrive after another message or a steering input, and background
+  // work also reports after its turn.
   const owns = (id) =>
-    id && messages.findLast((m) => m.workTurn === turn && m.work.some((row) => row.id === id))
-  const owner = owns(change.id) || owns(change.parent) || messages.at(-1)
-  const rows = owner.workTurn === turn ? owner.work : []
+    id && messages.findLast((m) => m.work?.some((row) => row.id === id) &&
+      (m.workTurn === turn || m.work.some(ongoing)))
+  const held = owns(change.id) || owns(change.parent)
+  const owner = held || messages.at(-1)
+  const rows = owner.workTurn === turn || held ? owner.work : []
   const at = rows.findIndex((row) => row.id === change.id)
   if (at < 0 && !change.title) return
   const old = rows[at]
@@ -60,7 +64,7 @@ function updateWork(chat, change) {
     row.detail = [old.detail, change.output].filter(Boolean).join('\n\n')
     delete row.output
   }
-  owner.workTurn = turn
+  if (!held) owner.workTurn = turn
   owner.work = at < 0 ? [...rows, row] : rows.with(at, row)
   chat.workVersion = (chat.workVersion || 0) + 1
   trimWork(messages)
@@ -97,8 +101,11 @@ function finishWork(chat, status) {
   if (chat.workTurn == null) return
   for (const message of chat.messages) {
     if (message.workTurn !== chat.workTurn) continue
+    // Background work, with its own steps, goes on after the turn that started it.
+    const kept = (id) => ['done', 'idle'].includes(status) &&
+      message.work.some((row) => row.id === id && ongoing(row))
     message.work = message.work.map((row) =>
-      row.running
+      row.running && !kept(row.id) && !kept(row.parent)
         ? { ...row, running: false, interrupted: status === 'idle' ? 'Stopped' : 'Incomplete' }
         : row,
     )
@@ -132,4 +139,4 @@ function restoreUsage(chat, rows) {
   for (const key of ['context', 'cost', 'input', 'output', 'tokens', 'turnUsage']) chat[key] = undefined
   for (const row of rows) if (row.stats) account(chat, row.stats)
 }
-module.exports = { account, restoreUsage, chatDetail, outputImage, summary, updateWork, finishWork, matchesWork, mergeWork }
+module.exports = { account, ongoing, restoreUsage, chatDetail, outputImage, summary, updateWork, finishWork, matchesWork, mergeWork }

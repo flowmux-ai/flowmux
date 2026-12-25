@@ -20,7 +20,9 @@ function fork(parent, spawnChild = spawn, forkAt) {
   }
   if (provider === 'claude') {
     if (!uuid.test(parentId)) throw Error('Invalid Claude session ID')
-    return { ...metadata, sessionId: randomUUID(), pendingFork: true }
+    // The copy goes on counting from its parent's cost.
+    const usageTotal = forkAt === undefined ? parent.usageTotal : undefined
+    return { ...metadata, sessionId: randomUUID(), pendingFork: true, ...(usageTotal && { usageTotal }) }
   }
   if (provider !== 'codex') throw Error('Unsupported provider')
   return forkCodex(metadata, spawnChild)

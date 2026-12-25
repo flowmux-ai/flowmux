@@ -135,6 +135,16 @@ function attachments(profile) {
       check(tab, [id])
       return 'data:image/png;base64,' + thumb.toString('base64')
     },
+    async image(tab, id, copy) {
+      check(tab, [id])
+      await directory()
+      await size(file(id), limit)
+      const data = png(await fs.readFile(file(id)))
+      if (digest(data) !== id) throw Error(unavailable)
+      if (!copy) return 'data:image/png;base64,' + data.toString('base64')
+      const { clipboard, nativeImage } = require('electron')
+      clipboard.writeImage(nativeImage.createFromBuffer(data))
+    },
     restore(tab, rows, extras = []) {
       grant(tab, extras)
       for (const row of rows)

@@ -120,8 +120,10 @@ function codex(child, automatic) {
   let paths = new Map(),
     goal
   const recent = new Set()
-  // Threads of subagents. They ask for approval through the parent's turn.
+  // Threads of subagents. They ask for approval through the parent's turn, or in a turn
+  // of their own once that has ended.
   const agents = new Set()
+  const agentItems = new Map()
   let thread,
     total,
     current,
@@ -230,6 +232,10 @@ function codex(child, automatic) {
   }
   function interrupt() {
     if (!current || current.stopping || current.completed) return
+    if (current.approvals) {
+      current.queue.decline()
+      return end()
+    }
     current.stopping = true
     current.queue.clear()
     current.emit({ approval: null, activity: 'Stopping…' })
@@ -255,7 +261,8 @@ function codex(child, automatic) {
       queue.has(id)
     )
       return send({ id, error: { code: -32602, message: 'Unknown turn' } })
-    const prompt = approval(method, params, items.get(params.itemId), context.settings.plan)
+    const item = items.get(params.itemId) || agentItems.get(params.itemId)
+    const prompt = approval(method, params, item, context.settings.plan)
     if (!prompt) return send({ id, error: { code: -32601, message: 'Unsupported request' } })
     if (!queue.add(id, prompt))
       send({ id, error: { code: -32000, message: 'Too many requests are waiting for approval' } })
@@ -377,6 +384,22 @@ function codex(child, automatic) {
         bind(startId)
       }
     }
+    const agent = agents.has(p.threadId)
+    if (agent) {
+      registerAgents(p.item)
+      // Keep what an approval would run or change. The agent's other steps stay out of the chat.
+      if (method === 'item/started' && p.item?.id) agentItems.set(p.item.id, p.item)
+      else if (method === 'item/completed') agentItems.delete(p.item?.id)
+      else if (!current && method && event.id != null) {
+        const next = automatic?.('Codex agent needs your answer')
+        if (next) {
+          begin(next.context, next.emit, next.finish)
+          clearTimeout(current.timer)
+          current.turn = 'approvals'
+          current.approvals = true
+        }
+      }
+    }
     if (!current) {
       if (method && event.id != null)
         send({ id: event.id, error: { code: -32602, message: 'No active turn' } })
@@ -399,22 +422,21 @@ function codex(child, automatic) {
       current.early.push(event)
       return
     }
-    if (event.id != null) return request(event)
+    if (event.id != null) {
+      request(event)
+      return settleApprovals()
+    }
     if (current.action === 'thread/compact/start' && p.threadId === thread && !current.turn) {
       if (fresh) bind(startId)
       else if (method === 'thread/compacted' && !recent.has(p.turnId)) return compacted()
       else if (method === 'turn/completed' && p.turn?.id && !recent.has(p.turn.id)) bind(p.turn.id)
     }
     const { turn, queue, items, emit } = current
-    const agent = agents.has(p.threadId)
-    if (agent || p.threadId === thread) registerAgents(p.item)
     if (agent) {
-      // Keep what an approval would run or change. The agent's other steps stay out of the chat.
-      if (method === 'item/started' && p.item?.id) items.set(p.item.id, p.item)
-      else if (method === 'item/completed') items.delete(p.item?.id)
-      else if (method === 'serverRequest/resolved') queue.remove(p.requestId)
-      return
+      if (method === 'serverRequest/resolved') queue.remove(p.requestId)
+      return settleApprovals()
     }
+    if (p.threadId === thread) registerAgents(p.item)
     if (
       !turn ||
       p.threadId !== (current.reviewThread || thread) ||
@@ -564,6 +586,10 @@ function codex(child, automatic) {
         break
     }
   }
+  // A turn that only holds the requests of an agent ends with the last answer.
+  function settleApprovals() {
+    if (current?.approvals && !current.queue.size) end()
+  }
   function compacted() {
     if (!current.stopping) current.emit({ text: 'Conversation compacted.' })
     end()
@@ -586,11 +612,14 @@ function codex(child, automatic) {
     dispose,
     interrupt,
     refreshPermissions() {
-      if (current && !current.stopping) current.queue.refreshPermissions()
+      if (!current || current.stopping) return
+      current.queue.refreshPermissions()
+      settleApprovals()
     },
     answer(key, label, answers) {
       if (!current || current.stopping) throw Error('No pending request')
       current.queue.answer(key, label, answers)
+      settleApprovals()
     },
   }
 }

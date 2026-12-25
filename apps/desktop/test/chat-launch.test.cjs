@@ -152,7 +152,8 @@ test('Access chosen before a chat starts reaches the agent as GTK sets it', () =
     mode(argumentsFor('claude', null, { plan: true, access: 'bypassPermissions' })),
     'plan',
   )
-  assert.ok(!argumentsFor('claude', null).includes('--permission-mode'))
+  // Without a choice the chat shows Ask, whatever the user's own Claude settings say.
+  assert.equal(mode(argumentsFor('claude', null)), 'default')
   assert.throws(() => argumentsFor('claude', null, { access: 'full-access' }), /Invalid access/)
   assert.throws(() => argumentsFor('gemini', null, { access: '-rf; x' }), /Invalid access/)
   assert.deepEqual(accessPolicy({}, '/w'), accessPolicy({ access: 'workspace' }, '/w'))

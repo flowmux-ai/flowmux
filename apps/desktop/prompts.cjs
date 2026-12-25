@@ -65,6 +65,21 @@ function promptQueue(name, emit, send, autoAllow = () => false) {
   }
   const show = () => emit({ approval: queue[0]?.view || null, name })
   return {
+    get size() {
+      return queue.length
+    },
+    // The last choice refuses a prompt. Codex questions have none, so they get no answers.
+    decline() {
+      while (queue.length) {
+        const [{ id, view, choices }] = queue
+        const [label, reply] = choices.at(-1)
+        if (typeof reply !== 'function') this.answer(view.key, label)
+        else {
+          send(id, { answers: {} })
+          this.remove(id)
+        }
+      }
+    },
     has: (id) => sent.has(id) || queue.some((q) => q.id === id),
     refreshPermissions() {
       const head = queue[0]

@@ -31,7 +31,7 @@ function catalog(commands) {
 }
 // Only Claude and Codex conversations can be copied for a side question, as in GTK.
 const sides = (agent) => !agent || agent === 'claude' || agent === 'codex'
-function menu(draft, commands = [], provider, agent) {
+function menu(draft, commands = [], provider, agent, loading) {
   if (!draft.startsWith('/')) return
   const name = draft.slice(1).trimEnd()
   if (name && !valid.test(name)) return
@@ -53,7 +53,8 @@ function menu(draft, commands = [], provider, agent) {
   const entries = all
     .filter((c) => c.name.toLowerCase().includes(needle))
     .sort((a, b) => rank(a) - rank(b))
-  if (!entries.length) return { title: 'No matching command', keys: 'Send as a message', entries }
+  if (!entries.length)
+    return { title: loading ? 'Loading commands…' : 'No matching command', keys: 'Send as a message', entries }
   return {
     title: (entries.every((c) => c.owner === 'Flowmux') ? 'Flowmux' : provider) + ' commands',
     entries,
