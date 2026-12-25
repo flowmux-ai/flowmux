@@ -167,7 +167,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
       ? connection.control.replace('pipe\\flowmux-', 'pipe\\flowmux-origin-')
       : require('node:path').join(require('node:path').dirname(connection.control), 'origin'),
   }
-  const run = (...args) =>
+  const output = (...args) =>
     require('node:util')
       .promisify(require('node:child_process').execFile)(cli, args, {
         env,
@@ -175,7 +175,7 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
         timeout: 30000,
         maxBuffer: 8 * 1024 * 1024,
       })
-      .then((r) => r.stdout)
+  const run = (...args) => output(...args).then((r) => r.stdout)
   if (windows) {
     delete env.FLOWMUX_CLI_TOKEN
     await assert.rejects(run('chat', 'list'), /Run inside a Flowmux terminal/)
@@ -418,7 +418,8 @@ module.exports = async ({ js, wait, click, count, capture, connection }) => {
   await run('focus-tab', first.surface, '--pane', pane)
   for (const command of [['read-screen', pane], ['send-keys', pane, 'text']])
     await assert.rejects(run(...command), /flowmux chat/)
-  assert.match(await run('agents'), /flowmux chat list/)
+  const agents = await output('agents')
+  assert.match(agents.stdout + agents.stderr, /flowmux chat list/)
   assert.deepEqual(JSON.parse(await run('--json', 'agents')), [])
   // The host explains agents in GTK's shape; chat tabs are not terminal agents.
   assert.deepEqual(JSON.parse(await run('--json', 'agents', '--explain')), [])

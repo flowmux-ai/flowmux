@@ -1055,6 +1055,7 @@ fn main() -> Result<()> {
     }
     if agents {
         let mut rows = vec![];
+        let mut chats = 0;
         for w in result["tree"]["workspaces"]
             .as_array()
             .into_iter()
@@ -1062,6 +1063,7 @@ fn main() -> Result<()> {
         {
             for p in w["panes"].as_array().into_iter().flatten() {
                 for t in p["tabs"].as_array().into_iter().flatten() {
+                    chats += usize::from(t["kind"] == "chat");
                     let a = &t["agent"];
                     if a.is_object() {
                         let status: flowmux_core::AgentStatus =
@@ -1078,6 +1080,10 @@ fn main() -> Result<()> {
             }
         }
         println!("{}", Value::from(rows));
+        // This list is always JSON, so the note stays out of it.
+        if chats > 0 && !args.json {
+            eprintln!("Chat tabs: {chats}. List them with `flowmux chat list`.");
+        }
         return Ok(());
     }
     let obj = result.as_object_mut().unwrap();
