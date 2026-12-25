@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Read-only adapters for native agent databases shared by both desktop clients.
+//! Read-only adapters for native agent databases.
 
 use super::*;
 use rusqlite::{Connection, OpenFlags};

@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Browser controller trait + DOM snapshot types + JS scripts shared by flowmux's WebKit impl."
+description = "DOM snapshot types and page scripts for the flowmux in-app browser."
 
 [dependencies]
 serde = { workspace = true }

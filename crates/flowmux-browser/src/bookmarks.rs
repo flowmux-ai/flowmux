@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::BrowserProfile;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -26,17 +25,6 @@ pub enum BookmarkError {
 }
 
 impl BookmarkRepository {
-    pub fn for_profile(profile: &BrowserProfile) -> Result<Self, BookmarkError> {
-        let base = dirs::data_dir().ok_or(BookmarkError::NoDataDir)?;
-        Ok(Self {
-            path: base
-                .join("flowmux")
-                .join("browser")
-                .join(profile.slug())
-                .join("bookmarks.json"),
-        })
-    }
-
     #[cfg(test)]
     fn from_path(path: PathBuf) -> Self {
         Self { path }

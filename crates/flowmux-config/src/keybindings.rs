@@ -296,11 +296,6 @@ impl KeybindingOverrides {
         self.map.remove(action.as_str());
     }
 
-    /// Drop every override.
-    pub fn clear_all(&mut self) {
-        self.map.clear();
-    }
-
     /// Partial-overlay resolution: for every known [`ActionId`] return
     /// the user override when present, otherwise the built-in default.
     /// Overrides on non-editable actions (see [`ActionId::is_user_editable`])

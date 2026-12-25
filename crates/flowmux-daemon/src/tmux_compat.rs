@@ -5,10 +5,9 @@
 //! `flowmuxctl tmux-compat` forwards the argv of a `tmux` shim call as
 //! [`flowmux_ipc::Request::TmuxCompat`], `flowmux_ipc::tmux_compat::parse` turns it
 //! into a [`TmuxCommand`], and [`execute`] maps it onto workspaces and
-//! panes. Widget side effects go through [`TmuxCompatUi`], so the same
-//! orchestration runs embedded in the GUI (bridge → GTK) and in the
-//! headless daemon binary (log-only), where it doubles as the test
-//! harness.
+//! panes. Side effects go through [`TmuxCompatUi`], which only logs in the
+//! headless daemon binary. The desktop has its own implementation in
+//! `flowmux-desktop-host`.
 //!
 //! Mapping: one tmux *session* (keyed by server socket name, which
 //! Claude Code derives from its pid) is one workspace; every tmux

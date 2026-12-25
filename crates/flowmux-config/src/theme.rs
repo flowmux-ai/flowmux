@@ -5,9 +5,6 @@
 use crate::ghostty::GhosttyConfig;
 use std::path::PathBuf;
 
-pub const DEFAULT_BG: &str = "#282c34";
-pub const DEFAULT_FG: &str = "#ffffff";
-
 /// Resolve preset/file precedence and explicit overrides for every Flowmux window.
 pub fn resolve(options: &crate::options::Options, file: Option<GhosttyConfig>) -> GhosttyConfig {
     let mut cfg = match options.theme.as_deref() {

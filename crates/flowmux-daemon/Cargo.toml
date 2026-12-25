@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Headless flowmux daemon: IPC server + state without GTK. Useful for CI and for environments where the GUI isn't installed."
+description = "Flowmux Agent Host and headless IPC server."
 
 [[bin]]
 name = "flowmux-daemon"

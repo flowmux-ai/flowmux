@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Reusable state store, headless IPC handler, and tmux compatibility bridge.
-//! The GUI wraps the handler and supplies widget effects through its GTK
-//! command bridge.
+//! Agent Host, state store, headless IPC handler and tmux compatibility bridge.
 
 pub mod agent_host;
 pub mod chat_runtime;

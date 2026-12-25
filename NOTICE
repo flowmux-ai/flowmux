@@ -7,5 +7,4 @@ under GPL-3.0-or-later. Modified for Rust/WebKitGTK in 2026.
 
 Third-party licenses, copyrights, and bundled asset/editor notices are in
 THIRD_PARTY_LICENSES.md (docs/legal/ in the source checkout).
-Separately installed GTK, libadwaita, WebKitGTK, and optional ThorVG retain
-their own licenses.
+Separately installed system libraries, such as GTK, retain their own licenses.

@@ -4322,16 +4322,6 @@ fn is_braille_spinner(ch: char) -> bool {
     matches!(ch as u32, 0x2800..=0x28ff)
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum CoreError {
-    #[error("invalid pane id: {0}")]
-    InvalidPaneId(PaneId),
-    #[error("invalid split ratio: {0} (must be 0 < ratio < 1)")]
-    InvalidSplitRatio(f32),
-    #[error("serde: {0}")]
-    Serde(#[from] serde_json::Error),
-}
-
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;

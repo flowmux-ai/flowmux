@@ -294,12 +294,6 @@ impl StateStore {
             );
         }
     }
-
-    pub async fn forget_terminal_program_status(&self, surface: SurfaceId) {
-        let mut programs = self.agents.programs.lock().await;
-        programs.remove(&surface);
-        project_state(&mut *self.inner.lock().await, surface, None, false);
-    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Headless terminal support for flowmux: the PTY layer, agent env
-//! injection, terminal input-mode parsing, and a shared color type. The GTK
-//! layer renders with VTE.
+//! injection, terminal input-mode parsing, and a shared color type.
 
 use flowmux_core::{PaneId, SurfaceId, WorkspaceId};
 use std::os::unix::fs::PermissionsExt;
@@ -109,46 +108,6 @@ fn is_executable_file(path: &Path) -> bool {
     std::fs::metadata(path)
         .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
-}
-
-/// Locate the `flowmuxctl` helper binary so the GUI can wrap a shell
-/// spawn with `flowmuxctl pty-tee -- <argv>` (the OSC-notification
-/// snooper). The lookup mirrors the priority in
-/// `flowmux::delegate_to_cli_if_needed` so a packaged install (debian
-/// /usr/bin/flowmux + /usr/lib/flowmux/flowmuxctl, or flatpak) and a
-/// dev-tree `cargo run` install both Just Work:
-///
-/// 1. Sibling of `current_exe()` (e.g. `~/.local/bin/flowmux` next to
-///    `~/.local/bin/flowmuxctl`, or a Cargo `target/debug/` build).
-/// 2. `<prefix>/lib/flowmux/flowmuxctl` derived two levels above
-///    `current_exe()` (debian / flatpak layout where only `flowmux` is
-///    on `PATH`).
-/// 3. `flowmuxctl` on `PATH` as a last resort.
-///
-/// Returns `None` only when none of the above resolve — callers (the
-/// terminal pane in particular) should fall back to spawning the
-/// shell directly so the absence of OSC alarms degrades gracefully
-/// instead of breaking the terminal entirely.
-pub fn find_flowmuxctl() -> Option<PathBuf> {
-    find_bundled_helper("flowmuxctl")
-}
-
-/// This build's own CLI: beside this program, or named by the build. A `flowmuxctl` on `PATH` may
-/// be another version without its helper commands.
-pub fn find_own_flowmuxctl() -> Option<PathBuf> {
-    let beside = |program: PathBuf| {
-        let dir = program.parent()?;
-        [
-            dir.join("flowmuxctl"),
-            dir.parent()?.join("lib").join("flowmux").join("flowmuxctl"),
-        ]
-        .into_iter()
-        .find(|candidate| candidate.is_file())
-    };
-    std::env::current_exe()
-        .ok()
-        .and_then(beside)
-        .or_else(|| beside(std::env::var_os("FLOWMUX_BUNDLED_CLI_PATH")?.into()))
 }
 
 /// Locate the Host in the same development, package, and PATH layouts as the CLI.

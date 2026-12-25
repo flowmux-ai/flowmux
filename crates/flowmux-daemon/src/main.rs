@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `flowmux-daemon` — IPC-only entrypoint.
+//! `flowmux-daemon` — runs the Agent Host with `--agent-host`.
 //!
-//! Boots the same handler that the GTK app uses, but without any
-//! windowing. Useful in container/CI contexts and as a smoke test that
-//! the IPC layer works end-to-end.
+//! Without it, boots the headless IPC handler, which end-to-end tests of the
+//! IPC layer and tmux compatibility use.
 
 use clap::Parser;
 use flowmux_config::paths;

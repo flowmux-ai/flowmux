@@ -900,17 +900,6 @@ fn clear_agent_lifecycle_runtime<Owner: Copy + Eq + Hash>(
 }
 
 impl StateStore {
-    pub async fn pending_provider_surfaces(&self) -> Vec<SurfaceId> {
-        self.agents
-            .lifecycle
-            .lock()
-            .await
-            .provider_turns
-            .keys()
-            .map(|key| key.0)
-            .collect()
-    }
-
     /// Hooks can be vetoed, and some TUIs omit cancellation hooks. A stable ready
     /// frame corroborates a pending stop; elapsed time alone never completes work.
     pub async fn settle_provider_turn_from_screen(

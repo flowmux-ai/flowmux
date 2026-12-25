@@ -15,7 +15,6 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::Layer;
 
 pub const MAX_CRASH_REPORTS: usize = 20;
-const LAST_SEEN_FILE: &str = ".last-seen";
 const LOG_BUFFERED_LINES_LIMIT: usize = 1_024;
 
 /// Correlate hook delivery and reducer decisions without recording raw IDs.
@@ -205,31 +204,6 @@ fn prune_crash_reports(crash_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Return the newest crash report once, recording it as announced before the
-/// GUI displays its startup toast. Later launches stay quiet until a newer
-/// crash report appears.
-pub fn take_unreported_crash() -> io::Result<Option<PathBuf>> {
-    let Some(crash_dir) = paths::crash_dir() else {
-        return Ok(None);
-    };
-    take_unreported_crash_from(&crash_dir)
-}
-
-fn take_unreported_crash_from(crash_dir: &Path) -> io::Result<Option<PathBuf>> {
-    let Some(latest) = crash_reports(crash_dir)?.pop() else {
-        return Ok(None);
-    };
-    let filename = latest
-        .file_name()
-        .ok_or_else(|| io::Error::other("crash report has no file name"))?;
-    let marker = crash_dir.join(LAST_SEEN_FILE);
-    if fs::read(&marker).ok().as_deref() == Some(filename.as_encoded_bytes()) {
-        return Ok(None);
-    }
-    fs::write(marker, filename.as_encoded_bytes())?;
-    Ok(Some(latest))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,24 +234,5 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .contains("00:00:03"));
-    }
-
-    #[test]
-    fn newest_crash_is_reported_only_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = Utc.with_ymd_and_hms(2026, 7, 17, 1, 0, 0).unwrap();
-        let first_path = write_crash_report(dir.path(), first, "first").unwrap();
-        assert_eq!(
-            take_unreported_crash_from(dir.path()).unwrap(),
-            Some(first_path)
-        );
-        assert_eq!(take_unreported_crash_from(dir.path()).unwrap(), None);
-
-        let second_path =
-            write_crash_report(dir.path(), first + Duration::seconds(1), "second").unwrap();
-        assert_eq!(
-            take_unreported_crash_from(dir.path()).unwrap(),
-            Some(second_path)
-        );
     }
 }

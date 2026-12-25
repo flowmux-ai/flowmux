@@ -442,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual long-line benchmark; run with --profile fast --ignored --nocapture"]
+    #[ignore = "manual long-line benchmark; run with --release --ignored --nocapture"]
     fn benchmark_search_columns() {
         let content = format!("{}needle", "앞🙂".repeat(200)).repeat(500);
         let matcher = build_matcher("needle", &SearchOptions::default()).unwrap();
@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual traversal benchmark; run with --profile fast --ignored --nocapture"]
+    #[ignore = "manual traversal benchmark; run with --release --ignored --nocapture"]
     fn benchmark_workspace_traversal() {
         use std::hint::black_box;
         use std::time::Instant;

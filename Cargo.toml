@@ -94,11 +94,3 @@ strip = "symbols"
 
 [patch.crates-io]
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
-
-# Local installs (install.sh / scripts/install-macos.sh): release-grade
-# optimization without the slow thin-LTO + single-codegen-unit passes.
-# Distribution packages (release.yml) keep [profile.release].
-[profile.fast]
-inherits = "release"
-lto = false
-codegen-units = 16

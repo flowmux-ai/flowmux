@@ -747,20 +747,6 @@ return await new Promise(resolve => {
 });
 "#;
 
-/// Check readiness without delivering input.
-pub fn input_readiness(selector: &str, editable: bool) -> String {
-    element_action(
-        selector,
-        false,
-        true,
-        if editable {
-            "if (el.readOnly) return 'error: element is readonly'; return 'ok';"
-        } else {
-            "return 'ok';"
-        },
-    )
-}
-
 /// Set a text field value and dispatch input/change events.
 pub fn fill_by_selector(selector: &str, value: &str) -> String {
     element_action(
@@ -1010,16 +996,6 @@ const PREPARE_KEY_INPUT_JS: &str = r#"(function() {
     }
     globalThis.__flowmuxInput = state;
     return "ok";
-})()"#;
-
-/// Queued while a native page dialog is open; runs after its page handler resumes.
-pub const DIALOG_INPUT_COMPLETE_JS: &str = r#"(() => {
-    const state = globalThis.__flowmuxInput;
-    if (state) {
-        state.dialogObserved = true;
-        state.finishAfterDialog?.();
-    }
-    return 'ok';
 })()"#;
 
 pub const FINISH_KEY_INPUT_JS: &str = r#"
@@ -1334,29 +1310,6 @@ pub fn page_read(options: &serde_json::Value, within: bool) -> String {
     format!(
         "(function(root, opts) {{ {PAGE_READ_JS} }})({}, {options})",
         if within { "el" } else { "null" }
-    )
-}
-
-/// Mark the current document in the automation world and return its URL. A
-/// replacing document starts with a fresh world, so the mark distinguishes old
-/// from new without touching page-visible state.
-pub fn load_mark(marker: &str) -> String {
-    format!(
-        r#"(function() {{ globalThis.__flowmuxLoadMark = "{m}"; return location.href; }})()"#,
-        m = js_string(marker)
-    )
-}
-
-/// Report whether the marked document is still current and its readiness.
-/// A blank-URL document also reports its text: engine error pages are blank-URL.
-pub fn load_probe(marker: &str) -> String {
-    format!(
-        r#"(function() {{
-            return JSON.stringify({{replaced: globalThis.__flowmuxLoadMark !== "{m}",
-                ready_state: document.readyState, url: location.href, title: document.title,
-                text: location.href === 'about:blank' ? (document.body?.innerText || '').trim().slice(0, 200) : undefined}});
-        }})()"#,
-        m = js_string(marker)
     )
 }
 

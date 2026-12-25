@@ -893,10 +893,6 @@ fn valid_choice(menu: &Menu, id: Option<&str>) -> bool {
     id.is_none_or(|id| menu.choices.iter().any(|choice| choice.id == id))
 }
 
-pub fn starts_with_elevated_access(choice: &Choice) -> bool {
-    choice.elevated()
-}
-
 /// Why a message sent as the agent began a turn of its own was not sent.
 pub const OWN_TURN_REFUSAL: &str =
     "The agent began a turn of its own. Send the message again when it ends.";

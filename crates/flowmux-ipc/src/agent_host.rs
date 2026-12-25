@@ -356,13 +356,7 @@ pub struct AgentInstance {
     pub shell: bool,
 }
 
-impl AgentInstance {
-    pub fn is_running_agent(&self) -> bool {
-        self.state == ProcessState::Running
-            && self.exit_status.is_none()
-            && (!self.shell || self.presence.is_some())
-    }
-}
+impl AgentInstance {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

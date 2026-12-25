@@ -2,10 +2,8 @@
 //! Production [`Handler`] for the flowmux IPC server.
 //!
 //! Owns the [`StateStore`] and dispatches verbs against it. Verbs that
-//! depend on a GTK runtime (terminal spawn, browser open, pane split
-//! materializing widgets) return [`RpcError::Unimplemented`] in the
-//! headless context — the GUI binary wraps `DaemonHandler` to override
-//! those verbs.
+//! need a window (terminal spawn, browser open) return
+//! [`RpcError::Unimplemented`] in this headless context.
 
 use crate::state_store::StateStore;
 use flowmux_core::{Notification, NotificationId, PaneId};
@@ -41,20 +39,6 @@ impl DaemonHandler {
 
     pub fn store(&self) -> &StateStore {
         &self.store
-    }
-
-    /// Hand out a clone of the lazily-instantiated notifier cell so the
-    /// GUI side can issue `RemoveNotification` through the **same**
-    /// `Connection::session()` that this handler used to send the
-    /// `AddNotification`. gnome-shell's `org.gtk.Notifications` keys
-    /// each entry by `(sender bus name, app_id)`, so a withdraw from a
-    /// second connection silently fails to match and the dock badge /
-    /// message-tray entry stays pinned. Sharing the cell makes both
-    /// sides reuse the first connection that wins the lazy init race.
-    pub fn notifier_handle(
-        &self,
-    ) -> Arc<tokio::sync::Mutex<Option<flowmux_notify::DesktopNotifier>>> {
-        self.notifier.clone()
     }
 
     async fn ensure_notifier(

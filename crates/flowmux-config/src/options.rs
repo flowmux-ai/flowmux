@@ -14,8 +14,6 @@ pub const ZOOM_DEFAULT: u16 = 100;
 /// chat's own zoom takes.
 pub const CHAT_TEXT_STEPS: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
 pub const CHAT_TEXT_DEFAULT: u16 = 100;
-/// The chat line heights the options offer, in percent of the text size.
-pub const CHAT_LINE_HEIGHTS: [u16; 5] = [130, 140, 150, 160, 180];
 
 pub const FOCUS_BORDER_COLOR_DEFAULT: &str = "#fff4b3";
 
@@ -276,9 +274,7 @@ pub struct Options {
     #[serde(default = "default_editor_minimap_enabled")]
     pub editor_minimap_enabled: bool,
     /// Cursor blink half-period in milliseconds (time shown before toggling).
-    /// Clamped to `[CURSOR_BLINK_INTERVAL_MIN, CURSOR_BLINK_INTERVAL_MAX]` by
-    /// [`Options::clamp_cursor_blink_interval`]. Default:
-    /// [`CURSOR_BLINK_INTERVAL_DEFAULT`].
+    /// Default: [`CURSOR_BLINK_INTERVAL_DEFAULT`].
     #[serde(default = "default_cursor_blink_interval")]
     pub cursor_blink_interval_ms: u32,
     /// Terminal and editor font family selected in the options dialog. `None` means
@@ -536,12 +532,6 @@ impl Options {
     /// Chat line height clamped to `100..=200` percent of the text size.
     pub fn clamp_chat_line_height(percent: u16) -> u16 {
         percent.clamp(100, 200)
-    }
-
-    /// Blink interval clamped to
-    /// `[CURSOR_BLINK_INTERVAL_MIN, CURSOR_BLINK_INTERVAL_MAX]` ms.
-    pub fn clamp_cursor_blink_interval(ms: u32) -> u32 {
-        ms.clamp(CURSOR_BLINK_INTERVAL_MIN, CURSOR_BLINK_INTERVAL_MAX)
     }
 
     /// Scale in 0.5..=2.0 form for terminal font sizing and WebView zoom.

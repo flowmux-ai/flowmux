@@ -41,7 +41,6 @@ pub enum ScopeIsolation {
     Available {
         conn: zbus::Connection,
         slice: Option<String>,
-        own_unit: Option<String>,
     },
     Unavailable {
         reason: String,
@@ -115,21 +114,12 @@ async fn probe_at(enabled: bool, address: Option<&str>) -> ScopeIsolation {
             .filter_map(|p| p.file_name()?.to_str())
             .find(|s| s.ends_with(".slice"))
             .map(str::to_owned);
-        let own_unit = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| s.ends_with(".scope") || s.ends_with(".service"))
-            .map(str::to_owned);
         let builder = match address {
             Some(address) => zbus::connection::Builder::address(address),
             None => zbus::connection::Builder::session(),
         };
         let conn = builder.build().await.map_err(|e| e.to_string())?;
-        let iso = ScopeIsolation::Available {
-            conn,
-            slice,
-            own_unit,
-        };
+        let iso = ScopeIsolation::Available { conn, slice };
         let _: String = iso
             .manager()
             .await?
@@ -259,74 +249,6 @@ pub async fn reset_failed(iso: &ScopeIsolation, unit: &str) -> Result<(), String
         .map_err(|e| format!("ResetFailedUnit: {e}"))
 }
 
-type Unit = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    OwnedObjectPath,
-    u32,
-    String,
-    OwnedObjectPath,
-);
-
-pub async fn sweep_failed_scopes(iso: &ScopeIsolation) -> Result<usize, String> {
-    let units: Vec<Unit> = iso
-        .manager()
-        .await?
-        .call(
-            "ListUnitsByPatterns",
-            &(vec!["failed"], vec!["flowmux-*.scope"]),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut count = 0;
-    for unit in units {
-        // Other windows may still be collecting OOM evidence from their failed scopes.
-        if stale_scope(&unit.0) {
-            reset_failed(iso, &unit.0).await?;
-            count += 1;
-        }
-    }
-    Ok(count)
-}
-
-fn stale_scope(unit: &str) -> bool {
-    let Some(pid) = unit
-        .strip_prefix("flowmux-")
-        .and_then(|s| s.split('-').next())
-        .and_then(|s| s.parse::<i32>().ok())
-        .filter(|pid| *pid > 0)
-    else {
-        return false;
-    };
-    !flowmux_procmon::pid_alive(pid as u32)
-}
-
-pub async fn avoid_managed_oom_for_self(iso: &ScopeIsolation) -> Result<(), String> {
-    if let ScopeIsolation::Available {
-        own_unit: Some(unit),
-        ..
-    } = iso
-    {
-        iso.manager()
-            .await?
-            .call::<_, _, ()>(
-                "SetUnitProperties",
-                &(
-                    unit,
-                    true,
-                    vec![("ManagedOOMPreference", Variant::from("avoid"))],
-                ),
-            )
-            .await
-            .map_err(|e| format!("SetUnitProperties: {e}"))?;
-    }
-    Ok(())
-}
-
 pub fn cgroup_oom_kills(dir: &Path) -> Option<u64> {
     std::fs::read_to_string(dir.join("memory.events"))
         .ok()?
@@ -392,15 +314,12 @@ mod tests {
     }
 
     #[test]
-    fn unit_names_and_stale_scope_ownership() {
+    fn unit_names_carry_the_window_and_surface() {
         let surface = SurfaceId::new();
         assert_eq!(
             unit_name(4242, surface),
             format!("flowmux-4242-{surface}.scope")
         );
-        assert!(!stale_scope(&unit_name(std::process::id(), surface)));
-        assert!(!stale_scope("flowmux-invalid.scope"));
-        assert!(!stale_scope("flowmux-0-x.scope"));
     }
 
     #[test]

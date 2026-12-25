@@ -3,20 +3,13 @@
 //!
 //! VTE deliberately returns no cell attributes for `Format::Text`; its
 //! supported styled export is `Format::Html`. VTE's HTML is a small,
-//! deterministic fragment (`<pre>` plus formatting tags), so we retain that
-//! lossless snapshot in state and translate it back to SGR when replaying into
-//! a new terminal widget.
+//! deterministic fragment (`<pre>` plus formatting tags). GTK releases saved it
+//! in their state, and an import translates it back to SGR.
 
-use crate::{
-    bound_terminal_scrollback, bound_vte_html_scrollback, TerminalScrollback,
-    TerminalScrollbackFormat, TERMINAL_SCROLLBACK_MAX_BYTES,
-};
+use crate::TERMINAL_SCROLLBACK_MAX_BYTES;
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
-
-const PRE_OPEN: &str = "<pre>";
-const PRE_CLOSE: &str = "</pre>";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum UnderlineStyle {
@@ -53,16 +46,7 @@ struct ParsedSnapshot {
     runs: Vec<StyledRun>,
 }
 
-impl ParsedSnapshot {
-    fn plain_text(&self) -> String {
-        let capacity = self.runs.iter().map(|run| run.text.len()).sum();
-        let mut text = String::with_capacity(capacity);
-        for run in &self.runs {
-            text.push_str(&run.text);
-        }
-        text
-    }
-}
+impl ParsedSnapshot {}
 
 pub fn normalize_plain_text_snapshot(text: &str) -> String {
     let lines: Vec<_> = text.lines().collect();
@@ -83,112 +67,6 @@ pub fn normalize_plain_text_snapshot(text: &str) -> String {
         return String::new();
     }
     meaningful.join("\n")
-}
-
-/// Validate, trim, and bound VTE's styled export while retaining complete HTML
-/// lines. VTE closes formatting spans before every newline, which makes a
-/// line-aligned suffix independently valid markup.
-pub fn snapshot_from_vte_html(
-    html: &str,
-    trimmed_prompt: bool,
-) -> Result<TerminalScrollback, String> {
-    let body = html
-        .strip_prefix(PRE_OPEN)
-        .and_then(|value| value.strip_suffix(PRE_CLOSE))
-        .ok_or_else(|| "VTE HTML snapshot did not contain a single <pre> root".to_string())?;
-
-    if html.len() > TERMINAL_SCROLLBACK_MAX_BYTES {
-        let bounded_html = bound_vte_html_scrollback(html)
-            .ok_or_else(|| "VTE HTML final line exceeded the scrollback budget".to_string())?;
-        let tail = bounded_html
-            .strip_prefix(PRE_OPEN)
-            .and_then(|value| value.strip_suffix(PRE_CLOSE))
-            .expect("bounded VTE HTML retains its pre root");
-        let snapshot = snapshot_from_complete_vte_html(&bounded_html, tail, trimmed_prompt)?;
-        return (!snapshot.content().is_empty())
-            .then_some(snapshot)
-            .ok_or_else(|| "bounded VTE HTML contained too little meaningful history".to_string());
-    }
-
-    snapshot_from_complete_vte_html(html, body, trimmed_prompt)
-}
-
-fn snapshot_from_complete_vte_html(
-    html: &str,
-    body: &str,
-    trimmed_prompt: bool,
-) -> Result<TerminalScrollback, String> {
-    let parsed = parse_vte_html(html)?;
-    let plain = parsed.plain_text();
-    let html_lines: Vec<_> = body.split('\n').collect();
-    let plain_lines: Vec<_> = plain.split('\n').collect();
-    if html_lines.len() != plain_lines.len() {
-        return Err("VTE HTML line structure did not match its text content".into());
-    }
-
-    let Some(first) = plain_lines.iter().position(|line| !line.trim().is_empty()) else {
-        return Ok(TerminalScrollback::vte_html(""));
-    };
-    let last = plain_lines
-        .iter()
-        .rposition(|line| !line.trim().is_empty())
-        .unwrap_or(first);
-    // After removing an idle prompt, even a single remaining command is real history.
-    if !trimmed_prompt
-        && plain_lines[first..=last]
-            .iter()
-            .filter(|line| !line.trim().is_empty())
-            .count()
-            <= 1
-    {
-        return Ok(TerminalScrollback::vte_html(""));
-    }
-
-    let normalized_html = format!(
-        "{PRE_OPEN}{}{PRE_CLOSE}",
-        html_lines[first..=last].join("\n")
-    );
-    let snapshot = TerminalScrollback::vte_html(normalized_html);
-    if let Some(snapshot) = snapshot.into_bounded() {
-        return Ok(snapshot);
-    }
-
-    // A single pathological line can exceed the whole HTML budget, leaving no
-    // valid tag-aligned suffix. Preserve its text rather than clearing the
-    // previous snapshot; only that oversized snapshot loses styling.
-    let plain = plain_lines[first..=last].join("\n");
-    Ok(TerminalScrollback::plain_text(bound_terminal_scrollback(
-        &plain,
-    )))
-}
-
-pub fn replay_bytes(snapshot: &TerminalScrollback) -> Result<Option<Vec<u8>>, String> {
-    let replay = match snapshot.format() {
-        TerminalScrollbackFormat::PlainText => {
-            let text = normalize_plain_text_snapshot(snapshot.content());
-            if text.is_empty() {
-                return Ok(None);
-            }
-            text
-        }
-        TerminalScrollbackFormat::VteHtml => {
-            if snapshot.content().is_empty() {
-                return Ok(None);
-            }
-            render_ansi(&parse_vte_html(snapshot.content())?.runs)
-        }
-    };
-    Ok((!replay.is_empty()).then(|| with_terminal_line_endings(&replay)))
-}
-
-/// Expose the parsed colors to the native minimap without depending on GTK.
-pub fn visit_vte_colors(
-    html: &str,
-    mut visit: impl FnMut(Option<[u8; 3]>, Option<[u8; 3]>, &str),
-) -> Result<(), String> {
-    visit_vte_html(html, |style, text| {
-        visit(style.foreground, style.background, text)
-    })
 }
 
 /// Translate an already saved snapshot, without trimming the prompt a second time.
@@ -455,22 +333,6 @@ fn push_color_params(params: &mut Vec<String>, prefix: &str, color: Option<[u8; 
         green.to_string(),
         blue.to_string(),
     ]);
-}
-
-fn with_terminal_line_endings(text: &str) -> Vec<u8> {
-    let mut replay = Vec::with_capacity(text.len() + text.lines().count());
-    let mut previous = None;
-    for byte in text.bytes() {
-        if byte == b'\n' && previous != Some(b'\r') {
-            replay.push(b'\r');
-        }
-        replay.push(byte);
-        previous = Some(byte);
-    }
-    if !text.ends_with('\n') {
-        replay.extend_from_slice(b"\r\n");
-    }
-    replay
 }
 
 #[cfg(test)]

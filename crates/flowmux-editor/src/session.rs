@@ -931,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual metadata benchmark; run with --profile fast --ignored --nocapture"]
+    #[ignore = "manual metadata benchmark; run with --release --ignored --nocapture"]
     fn benchmark_session_metadata() {
         use std::hint::black_box;
         use std::time::Instant;

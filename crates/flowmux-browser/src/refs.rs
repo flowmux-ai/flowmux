@@ -7,15 +7,12 @@
 //!
 //! Following cmux's approach, snapshots do not add attributes to the DOM,
 //! so reference tracking does not trigger page mutation observers.
-//!
-//! Browser panes share the store through `Rc<RefCell<RefStore>>` on the GTK thread.
 
 use std::collections::HashMap;
 
 /// Identifier the store uses to namespace refs by surface. Decoupled
 /// from the public `flowmux_core::SurfaceId` so this crate stays
-/// dependency-free of the domain layer (the GTK side wraps a
-/// `SurfaceId` into this type when calling).
+/// dependency-free of the domain layer.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct RefScope(pub u128);
 

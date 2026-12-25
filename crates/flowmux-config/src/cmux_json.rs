@@ -3,7 +3,6 @@
 //! ignored. JSON line/block comments are accepted outside strings.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -57,16 +56,6 @@ pub enum LoadError {
     Io(#[from] std::io::Error),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
-}
-
-pub fn load_from_dir(dir: &Path) -> Result<Option<CmuxJson>, LoadError> {
-    let path = dir.join("cmux.json");
-    if !path.exists() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(&path)?;
-    let cfg = parse_str(&text)?;
-    Ok(Some(cfg))
 }
 
 pub fn parse_str(text: &str) -> Result<CmuxJson, LoadError> {

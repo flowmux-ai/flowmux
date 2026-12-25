@@ -267,9 +267,6 @@ pub struct History {
     pub records: Vec<Record>,
 }
 
-/// Turns a chat loads at first and with each request for earlier ones.
-pub const LOADED_TURNS: usize = 100;
-
 /// The end of a chat's history, and what its earlier turns left out hold.
 #[derive(Default)]
 pub struct Tail {

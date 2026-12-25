@@ -23,11 +23,6 @@ impl DraftStore {
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
-    pub fn default_store() -> Result<Self, String> {
-        flowmux_config::paths::state_dir()
-            .map(|p| Self::new(p.join("reviews.sqlite3")))
-            .ok_or_else(|| "Review storage directory is unavailable.".into())
-    }
     fn connection(&self) -> Result<Connection, String> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
