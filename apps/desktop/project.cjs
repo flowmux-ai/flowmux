@@ -129,15 +129,26 @@ async function workingDiff(cwd, opts) {
     if (e.code === 1) return git(base, 'hash-object', '-t', 'tree', '--stdin')
     throw e
   })
-  const tracked = await git(base, 'diff', ...opts, head.trim(), '--')
-  const parts = [tracked]
-  let bytes = Buffer.byteLength(tracked)
-  if (bytes > limit) throw Error('Diff exceeds 4 MiB')
-  const files = (await git(base, 'ls-files', '-z', '--others', '--exclude-standard'))
+  let files = (await git(base, 'ls-files', '-z', '--others', '--exclude-standard'))
     .split('\0')
     .filter(Boolean)
   if (files.length > 500)
     throw Error('More than 500 untracked files. Narrow the review or update .gitignore.')
+  // A file removed only from the index is still untracked on disk. Compare it
+  // with its committed version instead of showing a deletion and a new file.
+  const removed = new Set(
+    (await git(base, 'diff', '--cached', '--name-only', '--no-renames', '--diff-filter=D', '-z', head.trim(), '--')).split('\0'),
+  )
+  const kept = files.filter((name) => removed.has(name))
+  files = files.filter((name) => !removed.has(name))
+  const parts = [
+    await git(base, 'diff', ...opts, head.trim(), '--', ...(kept.length ? ['.'] : []),
+      ...kept.map((name) => ':(exclude,literal)' + name)),
+  ]
+  for (const name of kept)
+    parts.push(await git(base, 'diff', ...opts, head.trim() + ':' + name, './' + name))
+  let bytes = Buffer.byteLength(parts.join(''))
+  if (bytes > limit) throw Error('Diff exceeds 4 MiB')
   for (const name of files) {
     const file = path.join(base, name)
     const safe = name.replace(/[\r\n\t]/g, (c) => JSON.stringify(c).slice(1, -1))
@@ -165,7 +176,7 @@ async function workingDiff(cwd, opts) {
               ' @@\n+' +
               lines.join('\n+') +
               '\n' +
-              (text.endsWith('\n') ? '' : '\\\\ No newline at end of file\n')
+              (text.endsWith('\n') ? '' : '\\ No newline at end of file\n')
         }
       }
     } catch (e) {
