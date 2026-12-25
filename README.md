@@ -29,10 +29,18 @@ Choose **0.17.0 or later** for Electron.
 - **Ubuntu 22.04+** — install the matching amd64 or arm64 `.deb` with `sudo apt install ./FILENAME.deb`, substituting the downloaded filename.
 - **Apple Silicon** — open the DMG and drag **Flowmux.app** into Applications.
 
-The website installer is for Ubuntu 22.04+ (amd64 and arm64) and Apple Silicon. On Windows use the release downloads above.
+The website installers download the latest release and verify its SHA-256 checksum.
+On Ubuntu and Apple Silicon run:
 
 ```sh
 curl -fsSL https://flowmux.org/install.sh | sh
+```
+
+On Windows x64 run this in PowerShell. It installs the setup EXE for your account.
+Quit Flowmux first, choosing **Stop agents**; setup stops without changes while Flowmux runs.
+
+```powershell
+irm https://flowmux.org/install.ps1 | iex
 ```
 
 Upgrading from GTK? [Check the steps for your installation](docs/setup.md#upgrade-from-gtk).

@@ -11,7 +11,7 @@ published release, so check the release number before upgrading.
 
 | Platform | Package | Start Flowmux |
 |---|---|---|
-| Windows x64 | Run the setup EXE for your account or extract the full portable ZIP to a new folder | Start menu or `Flowmux.exe` |
+| Windows x64 | Run `irm https://flowmux.org/install.ps1 \| iex` in PowerShell, run the setup EXE for your account, or extract the full portable ZIP to a new folder | Start menu or `Flowmux.exe` |
 | Ubuntu 22.04+ amd64 or arm64 | Install the matching `.deb` using `sudo apt install ./FILENAME.deb` | Open Flowmux or run `flowmux` |
 | macOS Apple Silicon | Drag Flowmux.app from the DMG into Applications | Open Flowmux.app |
 
