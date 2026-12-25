@@ -195,15 +195,25 @@ impl Team {
     }
 }
 
-// Xterm sends focus and cursor-position reports without keyboard input.
+// Xterm sends these without keyboard input: focus, mouse and cursor-position
+// reports, and its answers to color, device and mode queries.
 fn terminal_report(data: &str) -> bool {
-    if matches!(data, "\x1b[I" | "\x1b[O") {
+    let Some(rest) = data.strip_prefix('\x1b') else {
+        return false;
+    };
+    // Alt+P and Alt+] send only the introducer of a string reply.
+    if rest.len() > 1 && rest.starts_with(['P', ']']) {
         return true;
     }
-    data.strip_prefix("\x1b[")
-        .and_then(|s| s.strip_suffix('R'))
-        .and_then(|s| s.split_once(';'))
-        .is_some_and(|(row, col)| row.parse::<u16>().is_ok() && col.parse::<u16>().is_ok())
+    let Some(csi) = rest.strip_prefix('[') else {
+        return false;
+    };
+    matches!(csi, "I" | "O" | "0n")
+        || csi.starts_with(['<', '?', '>'])
+        || csi
+            .strip_suffix('R')
+            .and_then(|s| s.split_once(';'))
+            .is_some_and(|(row, col)| row.parse::<u16>().is_ok() && col.parse::<u16>().is_ok())
 }
 
 fn check_prompt(text: &str) -> Result<()> {
@@ -523,12 +533,32 @@ mod tests {
                 baseline: 0,
             });
         }
-        for report in ["\x1b[I", "\x1b[O", "\x1b[1;12R"] {
+        for report in [
+            "\x1b[I",
+            "\x1b[O",
+            "\x1b[1;12R",
+            "\x1b[<65;10;5M",
+            "\x1b[<0;10;5m",
+            "\x1b[?1;2c",
+            "\x1b[>0;276;0c",
+            "\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\",
+            "\x1bP1$r0m\x1b\\",
+        ] {
             team.input(id, report);
         }
         assert!(!team.editing.contains(&id));
         assert_eq!(team.jobs[0].state, State::Pasting);
         assert!(team.cancel(team.jobs[0].key).is_err());
+        for key in [
+            "\x1bP",
+            "\x1b]",
+            "\x1b[C",
+            "\x1b[3~",
+            "\x1b[200~x\x1b[201~",
+            "x",
+        ] {
+            assert!(!terminal_report(key), "{key:?}");
+        }
         team.input(id, "draft");
         assert!(team.editing.contains(&id));
         assert_eq!(team.jobs[0].state, State::Unconfirmed);

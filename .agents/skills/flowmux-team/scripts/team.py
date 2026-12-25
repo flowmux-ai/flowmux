@@ -668,6 +668,9 @@ def transcript_report(path, manifest, pending_tools=None):
                 session = event.get("sessionId")
                 if manifest.get("session_id") and session != manifest["session_id"]:
                     raise ValueError("Follow-up transcript session changed")
+            elif matched and event.get("type") == "user" and (
+                    event.get("isMeta") or (event.get("origin") or {}).get("kind") == "task-notification"):
+                continue  # Claude adds these itself, for a loaded skill or a finished background task.
             elif matched and event.get("type") == "user" and user_text:
                 raise ValueError("Another user prompt interrupted the tracked turn")
             elif matched and event.get("type") == "assistant":

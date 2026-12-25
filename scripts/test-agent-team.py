@@ -186,6 +186,16 @@ class TeamTests(unittest.TestCase):
                         else:
                             self.assertEqual(team.transcript_report(path, manifest)[2], answer)
 
+    def test_records_claude_adds_itself_do_not_interrupt_the_turn(self):
+        path = self.job / 'synthetic.jsonl'
+        answer = json.dumps({'task_status': 'completed', 'report': 'verified'})
+        user = {'type': 'user', 'sessionId': 's', 'message': {'content': 'FLOWMUX_TEAM_JOB:mine'}}
+        skill = {'type': 'user', 'isMeta': True, 'message': {'content': [{'type': 'text', 'text': 'Base directory'}]}}
+        task = {'type': 'user', 'origin': {'kind': 'task-notification'}, 'message': {'content': '<task-notification>'}}
+        final = {'type': 'assistant', 'message': {'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': answer}]}}
+        path.write_text(''.join(json.dumps(event) + '\n' for event in (user, skill, task, final)))
+        self.assertEqual(team.transcript_report(path, {'agent': 'claude', 'token': 'mine'}), (True, 's', answer, None))
+
     def test_claude_thinking_is_not_completion_and_api_errors_are_blocked(self):
         path = self.job / 'claude.jsonl'
         manifest = {'agent': 'claude', 'token': 'mine'}
