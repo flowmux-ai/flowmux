@@ -10,6 +10,11 @@ const { execFileSync } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const imports = require('../browser-import.cjs')
 app.on('window-all-closed', () => {})
+// Electron otherwise waits on an error dialog that nobody can close in CI.
+process.on('uncaughtException', (error) => {
+  console.error(error)
+  finish(1)
+})
 let win, server, profile
 async function wait(predicate) {
   for (let n = 0; n < 200; n++) {
@@ -45,7 +50,7 @@ async function main() {
     },
     { options: { persist_browser_session: false } },
     () => {},
-    {},
+    win.webContents,
   )
   const id = '00000000-0000-4000-8000-000000000001'
   const [width, height] = win.getContentSize()
