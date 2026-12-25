@@ -37,6 +37,10 @@ and paste, they can be changed under Options → Keybindings. Action names are t
 so terminal programs do not receive that chord. In terminal Emacs, press
 Escape and then Ctrl+R for `C-M-r`, or unbind the action in Options → Keybindings.
 
+Moving focus restores a zoomed pane first. From the rightmost pane, **focus-right**
+enters an open Files or Worktrees panel, and **focus-left** returns to the pane.
+**open-tig** opens a terminal tab and types `tig`, so the shell stays when tig quits.
+
 The side-panel footer toggles **Code Review** from the icon immediately right of AI usage.
 **Ctrl+Alt+E** and the pane's **Code Review** menu item also toggle between the
 review and the previous tab, preserving unfinished comments.

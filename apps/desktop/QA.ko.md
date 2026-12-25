@@ -47,13 +47,13 @@ FLOWMUX_TEST_UPDATES=1 node test/run-ui.cjs
 |---|---|---|---|
 | 01–05 | 워크스페이스·분할·탭·창·종료 | live.cjs, CWD, MOVE, EXIT_DIALOG에서 이름과 경로, 이동 후 입력, 닫기 취소, 모두 닫은 뒤 빈 창에서 다시 열기 | 여러 모니터 간 이동 중 화면 복구, 저장 장치 장애 |
 | 06–10 | 메뉴·겹침·배율·접근성·화면 | MENU_REFERENCE, COMPOSITE, FULLSCREEN, PARITY에서 메뉴 항목, 페이지 위 입력, 화면 복귀와 좁은 창 | 혼합 DPI, 화면 읽기 도구의 낭독 순서와 전체 키보드 탐색 |
-| 11–14 | 셸·PTY·백그라운드·재접속 | CWD, COMPOSITION, BACKGROUND, reconnect.cjs에서 경로, 입력 대상, PID와 오프라인 명령 결과 | 실사용 셸 초기화 스크립트, 절전과 OS 재시작 |
+| 11–14 | 셸·PTY·백그라운드·재접속 | CWD, COMPOSITION, TERMINAL, BACKGROUND, reconnect.cjs에서 경로, 입력 대상, PID와 오프라인 명령 결과 | 실사용 셸 초기화 스크립트, 절전과 OS 재시작 |
 | 15–16 | 출력과 세션 복원 | CUT_TAIL, HOST_LOSS, CHAT_RECOVERY, run-native.cjs --restore에서 잘린 기록과 복구, 대역 에이전트 재개 | 장시간 TUI의 화면 복원과 실제 제공자 연결 단절 |
 | 17–20 | CLI·SSH·성능·Agent Host | chat-cli-ui.cjs, ssh-ports-ui.cjs, memory.py와 memory.ps1, 별도 GTK 인계 검사에서 명령 결과·포트·프로세스 메모리와 세션 인계 | [CLI 차이](cli-comparison.csv), 원격 인증·절전, GPU 장비별 지연과 전력 |
 | 21–25 | 채팅·대기열·첨부·Session Flow·모델 | FEATURES, WORK, REWIND, ACP에서 응답 표시, 대기열 변경, 이미지 복원, 분기·계획과 모델 선택 | 실제 모델 응답·요금·원격 장애, 제공자별 파일 되돌리기 |
 | 26–30 | 훅·사용량·AgentOffice·명령·Team | run-native.cjs, LIMITS, OFFICE, SIDE, TEAM에서 대역 이벤트 귀속, 한도 재개, 표시 상태와 배정·취소 | 실제 계정 비용, 다중 제공자의 동시 승인과 장시간 작업 |
 | 31, 34–37 | 브라우저·대화상자·파일·제어·권한 | BROWSER, DIALOG, RETURN, UNLOAD, SITE_TOOLS, webdriver-ui.cjs에서 로컬 페이지 탐색, 복귀, 다운로드, 참조 만료와 탭 격리 | 실서비스 로그인, OS 파일 선택기와 미디어 권한 |
-| 32–33, 38–40 | 편집기·파일·Git·리뷰 | FEATURES, FILES, NAVIGATION, GITHUB에서 저장 충돌·복구, 취소, 작업 트리, 리뷰 댓글과 오프라인 상태 | OS 휴지통, 대규모 저장소, 인증된 GitHub 상태 전환 |
+| 32–33, 38–40 | 편집기·파일·Git·리뷰 | FEATURES, FILES, NAVIGATION, GITHUB에서 저장 충돌·복구, 취소, 파일 끌어놓기, 작업 트리, 리뷰 댓글과 오프라인 상태 | OS 휴지통, 대규모 저장소, 인증된 GitHub 상태 전환 |
 | 41–44 | 설정·테마·글꼴·단축키 | 위의 설정 및 입력 검사 | 물리 입력 장치와 OS별 글꼴 대체 |
 | 45–46 | 알림·클립보드·IME | PARITY, notification-bus.py, COMPOSITION에서 강조 위치, 격리한 Linux 알림 클릭과 Chromium 조합 이벤트 | OS 배너 권한, 실제 클립보드, 한영 전환과 후보 선택 |
 | 47–48 | 스킬·자동 승인 | FEATURES, AUTO_ALLOW, ACP에서 임시 설치와 대역 제공자 승인 경계 | 사용자별 신뢰와 실서비스 승인. AUTO_ALLOW는 별도 실행한다. |

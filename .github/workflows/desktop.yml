@@ -172,7 +172,7 @@ jobs:
           if [[ "$RUNNER_OS" = Linux ]]; then
             FLOWMUX_DESKTOP_HOST="$GITHUB_WORKSPACE/target/debug/flowmux-desktop-host" /usr/bin/python3 test/notification-bus.py
             FLOWMUX_TEST_GITHUB=offline "${run[@]}" node test/run-ui.cjs
-            for scenario in FILES FONTS MOVE COMPOSITION MENU_REFERENCE BACKGROUND AGENT_PICKER EXIT_DIALOG; do
+            for scenario in FILES FONTS MOVE COMPOSITION TERMINAL MENU_REFERENCE BACKGROUND AGENT_PICKER EXIT_DIALOG; do
               echo "Checking $scenario"
               env "FLOWMUX_TEST_$scenario=1" "${run[@]}" node test/run-ui.cjs
             done
