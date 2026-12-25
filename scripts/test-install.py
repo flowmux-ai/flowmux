@@ -257,7 +257,11 @@ class MacosDependencyTests(unittest.TestCase):
         scripts = self.root / "source/scripts"
         scripts.mkdir(parents=True)
         self.script = scripts / "install-macos.sh"
-        shutil.copy2(REPO / "scripts/install-macos.sh", self.script)
+        # A Node.js that Homebrew installed on this machine must not satisfy the test.
+        text = (REPO / "scripts/install-macos.sh").read_text()
+        for prefix in ("/opt/homebrew", "/usr/local"):
+            text = text.replace(f"{prefix}/opt/node@", f"{self.root}/opt/node@")
+        self.script.write_text(text)
         for name in ["uname", "xcrun", "brew", "cargo", "xcode-select",
                      "codesign", "ditto", "iconutil", "launchctl", "open", "plutil", "xattr"]:
             path = self.bin / name

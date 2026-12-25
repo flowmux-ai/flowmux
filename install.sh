@@ -75,7 +75,7 @@ confirm() {
 
 if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-query >/dev/null 2>&1; then
     echo "error: automatic dependency installation currently supports apt-based Linux." >&2
-    echo "       Install the packages under 'Build prerequisites' in README.md first." >&2
+    echo "       Install the packages under 'Build from source' in docs/setup.md first." >&2
     exit 1
 fi
 
