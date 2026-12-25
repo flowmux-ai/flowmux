@@ -93,6 +93,11 @@ module.exports = function browsers(post, settings, send, desktop) {
   const pageZoom = new Map()
   const zoomKey = (tab) =>
     tab.partition + '/' + (URL.parse(tab.view.webContents.getURL())?.hostname || '')
+  const load = (wc, url) =>
+    wc.loadURL(url).catch((error) => {
+      // A cancelled or superseded navigation keeps the current view.
+      if (error.code !== 'ERR_ABORTED') throw error
+    })
   function applyZoom(tab) {
     const wc = tab.view.webContents
     const factor = (desktop.getZoomFactor() * tab.zoom) / 100
@@ -741,7 +746,7 @@ module.exports = function browsers(post, settings, send, desktop) {
       view.setVisible(!q.blank)
       if (!tab.started) {
         tab.started = true
-        if (q.url && q.url !== 'about:blank') return wc.loadURL(http(q.url))
+        if (q.url && q.url !== 'about:blank') return load(wc, http(q.url))
       }
       return
     }
@@ -774,10 +779,7 @@ module.exports = function browsers(post, settings, send, desktop) {
     }
     // `input` is address bar text; `url` comes from bookmarks and the CLI.
     if (q.action === 'navigate')
-      return wc.loadURL(q.input != null ? normalize(q.input) : http(q.url)).catch((error) => {
-        // A cancelled or superseded navigation keeps the current view.
-        if (error.code !== 'ERR_ABORTED') throw error
-      })
+      return load(wc, q.input != null ? normalize(q.input) : http(q.url))
     if (q.action === 'reload') wc.reload()
     if (q.action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
     if (q.action === 'forward' && wc.navigationHistory.canGoForward())

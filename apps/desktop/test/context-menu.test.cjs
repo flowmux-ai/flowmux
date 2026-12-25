@@ -18,7 +18,7 @@ test('right-click menus follow the clicked content', () => {
   assert.deepEqual(items(link, false), [])
   const image = { mediaType: 'image', srcURL: 'https://example.test/a.png' }
   assert.deepEqual(items(image, true), [
-    ['Save Image As…', 'Copy Image', 'Copy Image Address'],
+    ['Save Image', 'Copy Image', 'Copy Image Address'],
     inspect,
   ])
   const field = { isEditable: true, editFlags: {} }
@@ -35,13 +35,13 @@ test('Video and audio menus offer player controls like WebKit', () => {
   const video = { mediaType: 'video', mediaFlags: { isPaused: true, isControlsVisible: true } }
   assert.deepEqual(items(video, true), [
     ['Play', 'Mute', 'Loop', 'Hide Controls', 'Enter Full Screen'],
-    ['Save Video As…'],
+    ['Save Video'],
     ['Inspect Element'],
   ])
   const audio = { mediaType: 'audio', mediaFlags: { isMuted: true } }
   assert.deepEqual(items(audio, true), [
     ['Pause', 'Unmute', 'Loop', 'Show Controls'],
-    ['Save Audio As…'],
+    ['Save Audio'],
     ['Inspect Element'],
   ])
   assert.deepEqual(items(video, false), [])

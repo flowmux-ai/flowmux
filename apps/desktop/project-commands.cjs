@@ -107,4 +107,4 @@ function load(dir) {
       env,
     }))
 }
-module.exports = { load, strip, shellLine }
+module.exports = { load, shellLine }

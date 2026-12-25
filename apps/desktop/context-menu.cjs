@@ -10,7 +10,7 @@ function items(params, page) {
   if (page && params.linkURL)
     groups.push(['Open Link in New Tab', 'Download Linked File', 'Copy Link Address'])
   if (page && params.mediaType === 'image' && params.srcURL)
-    groups.push(['Save Image As…', 'Copy Image', 'Copy Image Address'])
+    groups.push(['Save Image', 'Copy Image', 'Copy Image Address'])
   const video = params.mediaType === 'video'
   if (page && (video || params.mediaType === 'audio')) {
     const flags = params.mediaFlags || {}
@@ -22,7 +22,7 @@ function items(params, page) {
         flags.isControlsVisible ? 'Hide Controls' : 'Show Controls',
         ...(video ? ['Enter Full Screen'] : []),
       ],
-      [video ? 'Save Video As…' : 'Save Audio As…'],
+      [video ? 'Save Video' : 'Save Audio'],
     )
   }
   if (params.isEditable) groups.push(['Undo', 'Redo'], ['Cut', 'Copy', 'Paste', 'Select All'])
@@ -59,8 +59,8 @@ function show(wc, params, { page, openLink, window } = {}) {
     'Show Controls': media('m.controls=true'),
     'Hide Controls': media('m.controls=false'),
     'Enter Full Screen': media('m.requestFullscreen()'),
-    'Save Video As…': () => wc.downloadURL(params.srcURL),
-    'Save Audio As…': () => wc.downloadURL(params.srcURL),
+    'Save Video': () => wc.downloadURL(params.srcURL),
+    'Save Audio': () => wc.downloadURL(params.srcURL),
     'Inspect Element': () => {
       if (!wc.isDevToolsOpened()) wc.openDevTools({ mode: 'detach' })
       wc.inspectElement(params.x, params.y)
@@ -69,7 +69,7 @@ function show(wc, params, { page, openLink, window } = {}) {
     'Copy Link Address': () => clipboard.writeText(params.linkURL),
     // The tab's download tracking handles both, as for a page download.
     'Download Linked File': () => wc.downloadURL(params.linkURL),
-    'Save Image As…': () => wc.downloadURL(params.srcURL),
+    'Save Image': () => wc.downloadURL(params.srcURL),
     'Copy Image': () => wc.copyImageAt(params.x, params.y),
     'Copy Image Address': () => clipboard.writeText(params.srcURL),
     Undo: () => wc.undo(),
@@ -95,8 +95,8 @@ function show(wc, params, { page, openLink, window } = {}) {
     'Show Controls': player && !!m.canToggleControls,
     'Hide Controls': player && !!m.canToggleControls,
     'Enter Full Screen': player,
-    'Save Video As…': !!m.canSave,
-    'Save Audio As…': !!m.canSave,
+    'Save Video': !!m.canSave,
+    'Save Audio': !!m.canSave,
     Back: nav.canGoBack(),
     Forward: nav.canGoForward(),
     'Open Link in New Tab': !!openLink,

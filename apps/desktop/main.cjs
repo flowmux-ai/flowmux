@@ -169,7 +169,6 @@ const actions = new Set([
   'new',
   'workspace',
   'extract',
-  'chatWorkspace',
   'activate',
   'select',
   'name',
@@ -314,6 +313,7 @@ app.whenReady().then(async () => {
       screen.off('display-metrics-changed', recoverWindows)
     })
   }
+  const notices = new Set()
   let sleeping = false
   function resume() {
     if (win.isDestroyed()) return
@@ -334,6 +334,7 @@ app.whenReady().then(async () => {
     if (argv.includes('--first-screen')) post({ welcome: true })
   })
   app.on('activate', resume)
+  app.on('open-file', resume)
   app.on('before-quit', () => {
     if (sleeping) resume()
   })
@@ -897,7 +898,9 @@ app.whenReady().then(async () => {
     test && process.env.FLOWMUX_TEST_UPDATES ? require('./test/update-fixture.cjs')() : null
   const fetchRelease = test ? fixture?.fetch : (...args) => net.fetch(...args)
   const flatpak = process.platform === 'linux' && process.env.FLATPAK_ID === 'com.flowmux.App'
-  const publicKey = app.isPackaged && !flatpak && require('./package.json').updateKey
+  // Only the deb installs here. Copies unpacked by the GTK updater cannot use it.
+  const portable = process.platform === 'linux' && !process.execPath.startsWith('/opt/flowmux/')
+  const publicKey = app.isPackaged && !flatpak && !portable && require('./package.json').updateKey
   const installer = publicKey
     ? require('./installer.cjs').installer({
         publicKey,
@@ -1079,7 +1082,12 @@ app.whenReady().then(async () => {
           ...(process.platform !== 'darwin' && { icon: appIcon }),
           body: String(m.message).slice(0, 300).toWellFormed(),
         })
+        // A collected Notification loses its click handler. Some are never closed.
+        notices.add(notification)
+        if (notices.size > 100) notices.delete(notices.values().next().value)
+        notification.on('close', () => notices.delete(notification))
         notification.on('click', () => {
+          notices.delete(notification)
           if (!win.isDestroyed()) {
             if (sleeping || !tabs.has(m.id)) resume()
             post({ notificationClick: m.id })

@@ -41,24 +41,32 @@ function installer({ publicKey, running, fetch, directory, confirm, choose, open
   const current = version(running)
   async function download(tag, name, size, file) {
     const url = 'https://github.com/flowmux-ai/flowmux/releases/download/' + tag + '/' + name
-    const response = await fetch(url, {
-      credentials: 'omit',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(180000),
-    })
-    if (!response.ok || !response.body) throw Error('Installer download failed')
+    // Limit the time without data, so a slow connection can still finish.
+    const stalled = new AbortController()
+    const idle = setTimeout(() => stalled.abort(Error('Installer download stalled')), 60000)
     let received = 0
-    await pipeline(
-      Readable.fromWeb(response.body),
-      new Transform({
-        transform(bytes, encoding, done) {
-          received += bytes.length
-          if (received > size) return done(Error('Installer download exceeds expected size'))
-          done(null, bytes)
-        },
-      }),
-      fs.createWriteStream(file, { flags: 'wx', mode: 0o600 }),
-    )
+    try {
+      const response = await fetch(url, {
+        credentials: 'omit',
+        cache: 'no-store',
+        signal: stalled.signal,
+      })
+      if (!response.ok || !response.body) throw Error('Installer download failed')
+      await pipeline(
+        Readable.fromWeb(response.body),
+        new Transform({
+          transform(bytes, encoding, done) {
+            idle.refresh()
+            received += bytes.length
+            if (received > size) return done(Error('Installer download exceeds expected size'))
+            done(null, bytes)
+          },
+        }),
+        fs.createWriteStream(file, { flags: 'wx', mode: 0o600 }),
+      )
+    } finally {
+      clearTimeout(idle)
+    }
     if (received !== size) throw Error('Incomplete installer download')
   }
   function assets({ tag, target, assets }) {
