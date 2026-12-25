@@ -3,7 +3,7 @@ import { inlineDiagram, MarkdownFrame, Preview } from './preview'
 import { markdownTags } from './markdown-tags'
 import { composing } from '../accelerators.cjs'
 import { roleSettings } from './orchestrator'
-import { defaultPoints, terminalPixels } from '../display.cjs'
+import { terminalPixels } from '../display.cjs'
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, palette, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
@@ -3648,7 +3648,7 @@ function appearance(child, opt, id) {
       // Monaco accepts 4 to 96 CSS pixels. Chromium applies page zoom once.
       fontSize: Math.min(
         96,
-        Math.max(4, terminalPixels(opt.font_size ?? defaultPoints, opt.zoom_percent, window.flowmux.platform)),
+        Math.max(4, terminalPixels(opt.font_size ?? 12, opt.zoom_percent, window.flowmux.platform)),
       ),
     },
   })
