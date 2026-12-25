@@ -3,13 +3,11 @@
 //! every flowmux ↔ host integration and (for `fix`) re-applies the
 //! pieces the user is missing.
 //!
-//!
 //! Doctor never writes; `fix` does. Both share the same in-memory
 //! report shape so callers can render text or JSON.
 //!
-//! Browser checks inspect WebKit environment overrides, the browser data
-//! directory, and host browsers used for cookie import. A separate daemon
-//! ping checks IPC reachability.
+//! Browser checks inspect the host browsers used for cookie import. A separate
+//! daemon ping checks IPC reachability.
 
 use crate::{agent, desktop_install, hook_install};
 use anyhow::Result;
@@ -668,72 +666,9 @@ async fn section_daemon(socket: Option<PathBuf>) -> Section {
 // ---- Browser -------------------------------------------------------
 
 fn section_browser_offline() -> Section {
-    let mut entries = vec![webkit_env_entry(), browser_data_dir_entry()];
-    entries.extend(host_browser_entries());
     Section {
         title: "Browser".into(),
-        entries,
-    }
-}
-
-/// The GUI binary auto-sets `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`, while
-/// DMA-BUF follows WebKitGTK's accelerated default unless the user overrides
-/// it. The CLI process doesn't share the GUI's startup-only sandbox variable.
-fn webkit_env_entry() -> Entry {
-    let sandbox = std::env::var("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").ok();
-    let dmabuf = std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").ok();
-    let detail = match (sandbox, dmabuf) {
-        (None, None) => "no overrides; DMA-BUF renderer enabled by default".into(),
-        (s, d) => format!(
-            "user override: SANDBOX={} DMABUF={}",
-            s.as_deref().unwrap_or("<unset>"),
-            d.as_deref().unwrap_or("<unset>"),
-        ),
-    };
-    Entry {
-        name: "webkit env".into(),
-        status: Status::Info,
-        detail,
-    }
-}
-
-/// `$XDG_DATA_HOME/flowmux/browser/default` is where the in-app
-/// browser persists cookies / localStorage. Created on first browser
-/// pane open. Doctor reports presence so the user can spot a broken
-/// permissions layout (e.g. XDG_DATA_HOME unwritable).
-fn browser_data_dir_entry() -> Entry {
-    let base = match dirs::data_dir() {
-        Some(b) => b,
-        None => {
-            return Entry {
-                name: "browser data".into(),
-                status: Status::Warn,
-                detail: "XDG data dir unavailable (HOME unset?)".into(),
-            }
-        }
-    };
-    let dir = base.join("flowmux").join("browser").join("default");
-    if dir.exists() {
-        let writable = is_writable(&dir);
-        if writable {
-            Entry {
-                name: "browser data".into(),
-                status: Status::Ok,
-                detail: dir.display().to_string(),
-            }
-        } else {
-            Entry {
-                name: "browser data".into(),
-                status: Status::Warn,
-                detail: format!("{} (not writable)", dir.display()),
-            }
-        }
-    } else {
-        Entry {
-            name: "browser data".into(),
-            status: Status::Info,
-            detail: format!("{} (created on first browser pane open)", dir.display()),
-        }
+        entries: host_browser_entries(),
     }
 }
 
@@ -861,6 +796,16 @@ pub fn render_json(report: &Report) -> Result<String> {
 /// files lives outside `$CARGO_HOME/bin`, so a plain `cargo install`
 /// alone does not register the app with GNOME / KDE.
 fn section_desktop() -> Section {
+    if desktop_install::installed_by_package() {
+        return Section {
+            title: "Desktop".into(),
+            entries: vec![Entry {
+                name: "desktop entry".into(),
+                status: Status::Ok,
+                detail: "provided by the installed package".into(),
+            }],
+        };
+    }
     let layout = match desktop_install::resolve() {
         Ok(l) => l,
         Err(e) => {
@@ -1057,42 +1002,44 @@ pub fn run_fix(home: &Path, codex_home: Option<&Path>, flowmux_bin: &str) -> Fix
     // Desktop entry + icons. Mirrors what the .deb assets list installs
     // system-wide, but writes to `$XDG_DATA_HOME` so a per-user
     // `cargo install` is enough to make the app appear in the launcher.
-    match desktop_install::resolve() {
-        Ok(layout) => match desktop_install::install(&layout) {
-            Ok(report) if report.written.is_empty() => {
-                outcomes.push(FixOutcome {
+    if !desktop_install::installed_by_package() {
+        match desktop_install::resolve() {
+            Ok(layout) => match desktop_install::install(&layout) {
+                Ok(report) if report.written.is_empty() => {
+                    outcomes.push(FixOutcome {
+                        area: "desktop".into(),
+                        status: Status::Ok,
+                        detail: format!("already up-to-date: {}", layout.apps_dir.display()),
+                    });
+                }
+                Ok(report) => {
+                    desktop_install::refresh_caches(&layout);
+                    outcomes.push(FixOutcome {
+                        area: "desktop".into(),
+                        status: Status::Ok,
+                        detail: format!(
+                            "wrote {} file(s) under {}",
+                            report.touched_count(),
+                            layout
+                                .apps_dir
+                                .parent()
+                                .unwrap_or(&layout.apps_dir)
+                                .display()
+                        ),
+                    });
+                }
+                Err(e) => outcomes.push(FixOutcome {
                     area: "desktop".into(),
-                    status: Status::Ok,
-                    detail: format!("already up-to-date: {}", layout.apps_dir.display()),
-                });
-            }
-            Ok(report) => {
-                desktop_install::refresh_caches(&layout);
-                outcomes.push(FixOutcome {
-                    area: "desktop".into(),
-                    status: Status::Ok,
-                    detail: format!(
-                        "wrote {} file(s) under {}",
-                        report.touched_count(),
-                        layout
-                            .apps_dir
-                            .parent()
-                            .unwrap_or(&layout.apps_dir)
-                            .display()
-                    ),
-                });
-            }
+                    status: Status::Error,
+                    detail: e.to_string(),
+                }),
+            },
             Err(e) => outcomes.push(FixOutcome {
                 area: "desktop".into(),
-                status: Status::Error,
+                status: Status::Warn,
                 detail: e.to_string(),
             }),
-        },
-        Err(e) => outcomes.push(FixOutcome {
-            area: "desktop".into(),
-            status: Status::Warn,
-            detail: e.to_string(),
-        }),
+        }
     }
 
     // Hook installation handles missing agent homes and reports Skipped.

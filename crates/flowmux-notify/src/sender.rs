@@ -30,7 +30,7 @@ const LAUNCHER_ENTRY_MEMBER: &str = "Update";
 /// a non-existent app id and the user is left with a stuck counter.
 ///
 /// Keep this in lockstep with the Electron app ID in `apps/desktop/main.cjs`
-/// and `resources/desktop/com.flowmux.App.desktop`.
+/// and the launcher that `packaging/desktop/flowmux-desktop.desktop` installs as.
 pub const DESKTOP_FILE_BASENAME: &str = "com.flowmux.App";
 
 /// Proxy for a session service implementing `org.gtk.Notifications`.
@@ -156,8 +156,8 @@ mod tests {
     fn desktop_file_basename_matches_installed_desktop_file() {
         assert_eq!(
             DESKTOP_FILE_BASENAME, "com.flowmux.App",
-            "DESKTOP_FILE_BASENAME must match resources/desktop/<basename>.desktop \
-             and the GApplication application_id; otherwise the dock badge survives ack",
+            "DESKTOP_FILE_BASENAME must match the installed <basename>.desktop \
+             and the Electron app ID; otherwise the dock badge survives ack",
         );
     }
 

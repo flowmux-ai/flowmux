@@ -12,12 +12,11 @@ use std::path::{Path, PathBuf};
 /// `StartupWMClass` so the compositor can associate the running window.
 pub const APP_ID: &str = "com.flowmux.App";
 
-/// `.desktop` template embedded at compile time. Packaged installs use it as
-/// written; per-user installs replace the `Exec=flowmux` line with the
-/// absolute GUI path paired with the running `flowmuxctl` binary.
-pub const DESKTOP_ENTRY: &str = include_str!("../../../resources/desktop/com.flowmux.App.desktop");
+/// The launcher the desktop packages install. Per-user installs replace its
+/// `Exec` program with the absolute path of the app this CLI ships in.
+pub const DESKTOP_ENTRY: &str = include_str!("../../../packaging/desktop/flowmux-desktop.desktop");
 
-const DESKTOP_EXEC_LINE: &str = "Exec=flowmux\n";
+const DESKTOP_EXEC_LINE: &str = "Exec=flowmux-desktop %F\n";
 
 /// One icon size we ship. Hicolor expects per-resolution PNGs plus an
 /// optional scalable SVG. Sizes mirror the .deb assets list.
@@ -175,29 +174,20 @@ fn check_text(path: &Path, expected: &str) -> AssetStatus {
     }
 }
 
-/// Resolve the GUI binary paired with a `flowmuxctl` executable. Local source
-/// installs keep both binaries together; distro and Flatpak installs place the
-/// helper under `<prefix>/lib/flowmux/` and the GUI under `<prefix>/bin/`.
-fn paired_flowmux_executable(flowmuxctl: &Path) -> Option<PathBuf> {
-    if flowmuxctl.file_name()? == "flowmux" {
-        return Some(flowmuxctl.to_path_buf());
-    }
-    if flowmuxctl.file_name()? != "flowmuxctl" {
+/// The app executable of the install that contains this CLI, which every
+/// desktop package keeps in `<app>/resources/app/bin/cli/`.
+fn app_executable(cli: &Path) -> Option<PathBuf> {
+    let directory = cli.parent()?;
+    if !directory.ends_with("resources/app/bin/cli") {
         return None;
     }
-    let directory = flowmuxctl.parent()?;
-    if directory.file_name().is_some_and(|name| name == "flowmux")
-        && directory
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == "lib")
-    {
-        return directory
-            .parent()?
-            .parent()
-            .map(|prefix| prefix.join("bin").join("flowmux"));
-    }
-    Some(directory.join("flowmux"))
+    Some(directory.ancestors().nth(4)?.join("flowmux-desktop"))
+}
+
+/// The Debian package installs its launcher and icons system-wide. A per-user
+/// copy would hide them, including from later package updates.
+pub fn installed_by_package() -> bool {
+    std::env::current_exe().is_ok_and(|cli| cli.starts_with("/opt/flowmux"))
 }
 
 fn desktop_entry_for_executable(executable: Option<&Path>) -> String {
@@ -205,7 +195,7 @@ fn desktop_entry_for_executable(executable: Option<&Path>) -> String {
         return DESKTOP_ENTRY.to_string();
     };
     let executable = desktop_exec_arg(executable);
-    DESKTOP_ENTRY.replace(DESKTOP_EXEC_LINE, &format!("Exec={executable}\n"))
+    DESKTOP_ENTRY.replace(DESKTOP_EXEC_LINE, &format!("Exec={executable} %F\n"))
 }
 
 fn desktop_exec_arg(executable: &str) -> String {
@@ -221,7 +211,7 @@ fn expected_desktop_entry() -> String {
     let executable = std::env::current_exe()
         .ok()
         .as_deref()
-        .and_then(paired_flowmux_executable);
+        .and_then(app_executable);
     desktop_entry_for_executable(executable.as_deref())
 }
 
@@ -369,32 +359,37 @@ mod tests {
     }
 
     #[test]
-    fn paired_gui_path_covers_local_and_private_helper_layouts() {
+    fn app_executable_is_found_from_the_bundled_cli_only() {
+        let app = "/home/u/.local/share/flowmux/app";
         assert_eq!(
-            paired_flowmux_executable(Path::new("/home/u/.local/bin/flowmux")),
-            Some(PathBuf::from("/home/u/.local/bin/flowmux"))
+            app_executable(Path::new(&format!(
+                "{app}/resources/app/bin/cli/flowmuxctl"
+            ))),
+            Some(PathBuf::from(format!("{app}/flowmux-desktop")))
         );
         assert_eq!(
-            paired_flowmux_executable(Path::new("/home/u/.local/bin/flowmuxctl")),
-            Some(PathBuf::from("/home/u/.local/bin/flowmux"))
+            app_executable(Path::new("/home/u/.cargo/bin/flowmuxctl")),
+            None
         );
-        assert_eq!(
-            paired_flowmux_executable(Path::new("/usr/lib/flowmux/flowmuxctl")),
-            Some(PathBuf::from("/usr/bin/flowmux"))
-        );
-        assert_eq!(
-            paired_flowmux_executable(Path::new("/app/lib/flowmux/flowmuxctl")),
-            Some(PathBuf::from("/app/bin/flowmux"))
-        );
+    }
+
+    #[test]
+    fn repaired_launcher_still_opens_markdown_files() {
+        for app in [None, Some(Path::new("/home/u/app/flowmux-desktop"))] {
+            let entry = desktop_entry_for_executable(app);
+            let exec = entry.lines().find(|l| l.starts_with("Exec=")).unwrap();
+            assert!(exec.ends_with(" %F"), "{exec}");
+            assert!(entry.contains("MimeType=text/markdown;"));
+        }
     }
 
     #[test]
     fn absolute_exec_entry_matches_source_installer_and_stays_idempotent() {
         let (_dir, layout) = tmp_layout();
-        let entry = desktop_entry_for_executable(Some(Path::new("/home/u/.local/bin/flowmux")));
+        let entry = desktop_entry_for_executable(Some(Path::new("/home/u/app/flowmux-desktop")));
         assert_eq!(
             entry
-                .matches("Exec=\"/home/u/.local/bin/flowmux\"\n")
+                .matches("Exec=\"/home/u/app/flowmux-desktop\" %F\n")
                 .count(),
             1
         );

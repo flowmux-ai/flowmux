@@ -474,7 +474,7 @@ enum Cmd {
 
     /// Audit every flowmux ↔ host integration in one place: AI-agent
     /// SKILL files, AI-agent lifecycle hooks (Claude / Codex /
-    /// OpenCode / Gemini / Antigravity), the in-app browser data dir, host browsers visible to
+    /// OpenCode / Gemini / Antigravity), host browsers visible to
     /// the cookie importer, and the daemon socket. Read-only — use
     /// `flowmux fix` to repair the rows tagged `fix`.
     Doctor,
