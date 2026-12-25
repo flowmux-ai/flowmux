@@ -152,13 +152,14 @@ test(
     assert.equal(created.pane, second.focus)
     assert.ok(state.pids[created.id])
     const split = (await call(['split', 'pane:' + created.pane, '--right'])).pane_split_done
-    assert.equal(state.spaces.find((s) => s.id === ws).focus, split.new_pane)
+    // A split from the CLI keeps the workspace's focus.
+    assert.equal(state.spaces.find((s) => s.id === ws).focus, created.pane)
     assert.equal(state.current, current)
     await call(['resize-pane', 'pane:' + created.pane, '--ratio', '0.61'])
     await until(() => Math.abs(state.spaces.find((s) => s.id === ws).root.ratio - 0.61) < 0.001)
     await assert.rejects(call(['resize-pane', 'pane:' + created.pane, '--ratio', '1.5']))
-    await call(['select-pane', 'pane:' + created.pane])
-    await until(() => state.spaces.find((s) => s.id === ws).focus === created.pane)
+    await call(['select-pane', 'pane:' + split.new_pane])
+    await until(() => state.spaces.find((s) => s.id === ws).focus === split.new_pane)
     assert.equal(state.current, current)
     await assert.rejects(
       call(['workspace', 'new', '--root', require('node:path').resolve(randomUUID())]),
