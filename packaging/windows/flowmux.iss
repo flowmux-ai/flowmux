@@ -29,6 +29,10 @@ RestartApplications=no
 Source: "{#Package}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 [Icons]
 Name: "{autoprograms}\Flowmux"; Filename: "{app}\Flowmux.exe"; AppUserModelID: "com.flowmux.App"; WorkingDir: "{userdocs}"
+[Run]
+; The in-app updater passes /UPDATE=1 and expects Flowmux back after a silent install.
+Filename: "{app}\Flowmux.exe"; WorkingDir: "{userdocs}"; Flags: nowait; Check: IsUpdate
+Filename: "{app}\Flowmux.exe"; WorkingDir: "{userdocs}"; Description: "Open Flowmux"; Flags: nowait postinstall skipifsilent; Check: not IsUpdate
 
 [Code]
 const
@@ -62,10 +66,25 @@ begin
   end;
 end;
 
-// Silent setup exits with code 7 when this returns a message.
+function IsUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+// Silent setup exits with code 7 when this returns a message. The in-app updater starts
+// setup before Flowmux quits, so give the user time to answer the quit dialog.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Waited: Integer;
 begin
   Result := '';
+  Waited := 0;
+  if IsUpdate() then
+    while (Waited < 180000) and FlowmuxRunning(ExpandConstant('{app}')) do
+    begin
+      Sleep(500);
+      Waited := Waited + 500;
+    end;
   if FlowmuxRunning(ExpandConstant('{app}')) then
     Result := FmtMessage(RunningMessage, [ExpandConstant('{app}')]);
 end;

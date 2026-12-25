@@ -135,8 +135,19 @@ if (!primary) {
   passed = true
   app.quit()
 }
+// A verified Windows setup that runs once Flowmux really quits, never on Keep running.
+let pendingSetup
 app.on('will-quit', () => {
   if (!passed) app.exit(1)
+  if (pendingSetup) {
+    const { file, args } = pendingSetup
+    pendingSetup = null
+    try {
+      require('node:child_process').spawn(file, args, { detached: true, stdio: 'ignore' }).unref()
+    } catch (err) {
+      console.error('Could not start the update', err.message)
+    }
+  }
 })
 // GTK's flowmux-md-viewer read Markdown files given on the command line or by
 // the file manager. Open them in an editor tab of the running window instead.
@@ -910,13 +921,29 @@ app.whenReady().then(async () => {
   // Only the deb installs here. Copies unpacked by the GTK updater cannot use it.
   const portable = process.platform === 'linux' && !process.execPath.startsWith('/opt/flowmux/')
   const publicKey = app.isPackaged && !flatpak && !portable && require('./package.json').updateKey
+  // A per-user setup leaves its uninstaller beside the executable. A portable copy has none,
+  // so it keeps opening the setup interactively and stays in its own folder.
+  const installDir = path.dirname(process.execPath)
+  const windowsSetup =
+    process.platform === 'win32' && require('node:fs').existsSync(path.join(installDir, 'unins000.exe'))
+  // Setup starts only when Flowmux quits. It waits for the host to exit, installs over
+  // this copy and starts it again. The usual quit dialog still guards unsaved work:
+  // Cancel or Keep running postpone the update to the next full quit.
+  function updateWindows(file) {
+    pendingSetup = {
+      file,
+      args: ['/SILENT', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/UPDATE=1', '/DIR=' + installDir],
+    }
+    setImmediate(() => win.isDestroyed() || win.close())
+    return ''
+  }
   const installer = publicKey
     ? require('./installer.cjs').installer({
         publicKey,
         running: app.getVersion(),
         directory: app.getPath('downloads'),
         fetch: fetchRelease,
-        open: (file) => shell.openPath(file),
+        open: (file) => (windowsSetup ? updateWindows(file) : shell.openPath(file)),
         async choose() {
           const result = await dialog.showOpenDialog(win, {
             title: 'Choose a previous Flowmux Desktop installer with its .sig file alongside',
@@ -934,8 +961,9 @@ app.whenReady().then(async () => {
           const result = await dialog.showMessageBox(win, {
             type: 'question',
             message: (rollback ? 'Roll back to' : 'Download') + ' Flowmux Desktop ' + target + '?',
-            detail:
-              'Save your work and back up the profile. Flowmux will verify the package signature. Quit all windows before installing. On macOS drag the app to Applications. On Windows, portable copies stay in their original folders.',
+            detail: windowsSetup
+              ? 'Save your work and back up the profile. Flowmux will verify the package signature, then close. Quit when asked: terminals end, then setup installs the update and reopens Flowmux. Cancel or Keep running postpone it to the next quit.'
+              : 'Save your work and back up the profile. Flowmux will verify the package signature. Quit all windows before installing. On macOS drag the app to Applications. On Windows, portable copies stay in their original folders.',
             buttons: ['Cancel', rollback ? 'Verify and open' : 'Download and verify'],
             cancelId: 0,
             defaultId: 0,
