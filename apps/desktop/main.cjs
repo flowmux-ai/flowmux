@@ -941,7 +941,7 @@ app.whenReady().then(async () => {
     ? require('./installer.cjs').installer({
         publicKey,
         running: app.getVersion(),
-        directory: app.getPath('downloads'),
+        directory: require('./downloads.cjs').folder(app),
         fetch: fetchRelease,
         open: (file) => (windowsSetup ? updateWindows(file) : shell.openPath(file)),
         async choose() {

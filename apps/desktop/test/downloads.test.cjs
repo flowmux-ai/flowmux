@@ -186,3 +186,15 @@ test('Without a chosen directory, downloads save to Downloads as name (1) withou
     assert.equal(await fs.readFile(downloads[index].path, 'utf8'), body)
   }
 })
+
+test('A missing Downloads folder falls back to the home folder', () => {
+  const app = (downloads) => ({
+    getPath(name) {
+      if (name === 'home') return path.join(path.sep, 'home')
+      if (!downloads) throw Error("Failed to get 'downloads' path")
+      return downloads
+    },
+  })
+  assert.equal(downloads.folder(app('/data/Downloads')), '/data/Downloads')
+  assert.equal(downloads.folder(app()), path.join(path.sep, 'home', 'Downloads'))
+})

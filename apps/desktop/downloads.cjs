@@ -46,6 +46,15 @@ async function destination(dir, filename, staging) {
   }
 }
 
+// Windows has no Downloads path while its folder is deleted or on a missing drive.
+const folder = (app) => {
+  try {
+    return app.getPath('downloads')
+  } catch {
+    return path.join(app.getPath('home'), 'Downloads')
+  }
+}
+
 // One list per browser surface. The selected path stays in the main process.
 // A renderer action identifies a row, never a path or shell command.
 module.exports = function downloads(update, shell, observe, defaultDirectory = null) {
@@ -224,3 +233,4 @@ module.exports = function downloads(update, shell, observe, defaultDirectory = n
   }
   return { add, act, close, control, complete }
 }
+module.exports.folder = folder
