@@ -204,8 +204,10 @@ bash scripts/test-ci.sh linux
 # On macOS use bash scripts/test-ci.sh macos
 ```
 
-The Desktop workflow also tests UI scenarios, host reconnection and packaged
-apps across platforms. On Linux, install Xvfb, xauth, Chromium runtime libraries,
+The gate builds and tests the workspace, then runs the UI scenarios that depend
+on the operating system. Add `extended` to run every scenario. CI uses the same
+lists from `apps/desktop/test/scenarios.sh`: Linux and Windows run all of them,
+and macOS runs the native ones in one job with the disk image. On Linux, install Xvfb, xauth, Chromium runtime libraries,
 pkg-config, libdbus-1-dev and tmux. For editor changes run
 `bash scripts/build-editor-assets.sh` and commit the regenerated files.
 

@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Packages
+# Build, install and launch the Linux and Windows packages. macos.yml does the
+# same for macOS in its single job.
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - '.cargo/config.toml'
+      - 'apps/desktop/tools/package*'
+      - 'apps/desktop/tools/release-signatures.cjs'
+      - 'apps/desktop/installer.cjs'
+      - 'scripts/check-release-version.sh'
+      - 'scripts/package-windows.ps1'
+      - 'packaging/windows/**'
+      - 'packaging/desktop/**'
+      - '.github/workflows/packages.yml'
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build
+        type: string
+      tag:
+        description: Release tag that must match the workspace version
+        type: string
+      sign:
+        description: Sign with the production credentials
+        type: boolean
+
+permissions:
+  contents: read
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UPDATE_PUBLIC_KEY: ${{ vars.FLOWMUX_UPDATE_PUBLIC_KEY }}
+
+jobs:
+  build-linux:
+    name: Build linux-${{ matrix.arch }}
+    # Build on the oldest Ubuntu release the package supports.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    env:
+      CARGO_TERM_COLOR: always
+      FLOWMUX_PACKAGE_OUT: ${{ github.workspace }}/target/package
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Check release version
+        id: ver
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          version=$(bash scripts/check-release-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build release host and command line tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth x11-utils libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
+          cargo build --release --locked -p flowmux-desktop-host -p flowmux-cli -p flowmux-daemon
+
+      - name: Package, install and launch the desktop app
+        working-directory: apps/desktop
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run package
+          xvfb-run -a node test/package.cjs
+          # An ephemeral key exercises the signing path without publishing a trust root.
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent; rm -rf -- "$GNUPGHOME"' EXIT
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Flowmux test <ci@example.invalid>' ed25519 sign 0
+          key=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1=="fpr"{print $10; exit}')
+          test -n "$key"
+          FLOWMUX_DEB_SIGN_KEY="$key" npm run package:deb
+          deb="$FLOWMUX_PACKAGE_OUT/flowmux-desktop_${VERSION}_${ARCH}.deb"
+          gpg --batch --export "$key" > "$GNUPGHOME/test.gpg"
+          gpgv --keyring "$GNUPGHOME/test.gpg" "$deb.asc" "$deb"
+          if gpgv --keyring "$GNUPGHOME/test.gpg" "$deb.asc" /dev/null; then exit 1; fi
+          if [[ "$ARCH" == amd64 ]]; then
+            # Recreate the previous dpkg ownership without installing old GTK
+            # dependencies unavailable on the oldest supported Ubuntu runner.
+            prior="$RUNNER_TEMP/flowmux-gtk.deb"
+            curl -fsSL --retry 3 https://github.com/flowmux-ai/flowmux/releases/download/v0.16.3/flowmux_0.16.3_amd64.deb -o "$prior"
+            echo "aba19f5cf13c6653fdf229e2ee1b95ecad499c1b767814dadae15a7358d07920  $prior" | sha256sum -c -
+            sudo dpkg --unpack "$prior"
+            test "$(dpkg-query -W -f='${Version}' flowmux)" = 0.16.3-1
+          fi
+          sudo apt-get install --fix-broken -y "$deb"
+          test "$(dpkg-query -W -f='${Version}' flowmux)" = "$VERSION"
+          test "$(readlink -f /usr/bin/flowmux)" = /opt/flowmux/resources/app/bin/cli/flowmux
+          xvfb-run -a node test/package.cjs --installed
+          test "$(flowmuxctl --version)" = "flowmux $VERSION"
+          sudo dpkg --remove flowmux
+          mkdir -p ../../dist
+          cd ../../dist
+          cp "$deb" .
+          # The published flowmux.org installer still requests the GTK-era amd64 filename.
+          if [[ "$ARCH" == amd64 ]]; then
+            cp "$deb" "flowmux_${VERSION}_amd64.deb"
+            bash ../apps/desktop/tools/package-legacy-linux.sh "$FLOWMUX_PACKAGE_OUT/Flowmux-linux-x64" . "$VERSION"
+          fi
+          for package in *.deb; do sha256sum "$package" > "$package.sha256"; done
+
+      - name: Verify the update package with a disposable key
+        run: node apps/desktop/tools/release-signatures.cjs --check
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: flowmux-linux-${{ matrix.arch }}
+          path: |
+            dist/*.deb
+            dist/*.deb.sha256
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+
+  build-windows:
+    name: Build windows-x64
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      FLOWMUX_PACKAGE_OUT: ${{ github.workspace }}/target/package
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Check release version
+        id: ver
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          version=$(bash scripts/check-release-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build the release host
+        shell: bash
+        run: cargo build --release --locked -p flowmux-desktop-host
+
+      - name: Package and launch the desktop app
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run package
+          node test/package.cjs
+      - name: Build, reinstall and remove the per-user Windows installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          WINDOWS_PFX: ${{ inputs.sign && secrets.FLOWMUX_WINDOWS_PFX || '' }}
+          WINDOWS_PFX_PASSWORD: ${{ inputs.sign && secrets.FLOWMUX_WINDOWS_PFX_PASSWORD || '' }}
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install Inno Setup' }
+          }
+          ./scripts/package-windows.ps1
+
+      - name: Archive the portable copy and checksum both packages
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          archive="flowmux-desktop_${VERSION}_amd64.zip"
+          (cd "$FLOWMUX_PACKAGE_OUT" && 7z a -tzip "$GITHUB_WORKSPACE/dist/$archive" Flowmux-win32-x64 >/dev/null)
+          # A fixed name lets releases/latest/download/Flowmux-Setup-x64.exe serve the newest signed setup.
+          # The updater and signatures keep using the versioned name.
+          cp "../../dist/flowmux-desktop_${VERSION}_amd64.exe" ../../dist/Flowmux-Setup-x64.exe
+          (cd ../../dist && for file in *.exe "$archive"; do sha256sum "$file" > "$file.sha256"; done)
+
+      - name: Verify the update package with a disposable key
+        run: node apps/desktop/tools/release-signatures.cjs --check
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: flowmux-windows-x64
+          path: |
+            dist/*.exe
+            dist/*.exe.sha256
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error

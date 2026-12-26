@@ -189,7 +189,7 @@ GTK `36f7b872`와 Desktop `d8de3a10` 개발 빌드를 같은 기기에서 별도
 | 1. 데이터·복구 | 손상 파일 격리, 종료 시 쓰기 재시도, 잘린 출력과 호스트 소실 구분, GTK v5 사전 검사 및 임시 디렉터리에서 검증 후 공개. 인증 전 CLI 접속, Electron 강제 종료, 동일 셸·새 셸 구별, 채팅 초안과 중복 전송, WAL 이관을 시험한다. | 다른 운영체제의 재부팅·저장 공간 고갈, 원본과 전환 후 변경분 복구, SSH 포함 역이관과 계정별 저장소 재개, 실제 계정 복구 |
 | 2. 기능 | Antigravity 역할별 모델·강도와 다음 턴 반영, 대기·자식 정보, 제어권을 확인하는 브라우저 JS 대기, 실패한 SSH의 읽기 전용 출력과 재연결, 확장자를 유지하는 폴더 복사를 시험한다. | 계정별 승인·복구·사용량, CLI 전체 옵션과 종료 코드, SSH·브라우저 실서비스, 아래 개발 및 결정 항목 |
 | 3. 화면·입력 | 조합 중 단축키 차단, macOS 전체 화면 연속 진입과 Escape, 탭·창 이동, Session Flow·AgentOffice·Team, 메뉴와 팝업을 시험한다. | 실기 IME 후보 선택, DPI와 다중 모니터, 화면 낭독기, 알림 클릭·포커스, Wayland |
-| 4. 성능·장시간 | 수동 Desktop 워크플로에서 `suite=extended`로 동일 커밋의 OS별 재연결·Team·메모리와 Linux GTK 비교를 실행한다. 각 작업의 결론과 원시 기록을 별도로 확인한다. | 동일 장비에서 GTK와 직접 비교한 시작·키 입력·프레임·CPU·메모리의 중앙값과 p95, 유휴 후 잔류 프로세스와 누수, 실제 장치별 예산 판정 |
+| 4. 성능·장시간 | 수동 Desktop 워크플로에서 `suite=extended`로 동일 커밋의 OS별 재연결·Team·메모리를 실행한다. 각 작업의 결론과 원시 기록을 별도로 확인한다. | 동일 장비에서 GTK와 직접 비교한 시작·키 입력·프레임·CPU·메모리의 중앙값과 p95, 유휴 후 잔류 프로세스와 누수, 실제 장치별 예산 판정 |
 
 Unix에서는 [측정 스크립트](test/memory.py)를 `apps/desktop`에서 실행한다. 기본은 탭 1·4·12개에 5천 줄을 유지하고 30회 분리·복귀한 뒤 15초 유휴 상태를 확인한다. `--mixed`는 편집기·채팅·브라우저를 추가한다. 각각 `--disable-gpu`로 반복한다. 숨긴 창의 전체 프로세스 RSS 합에는 공유 페이지의 중복 계상이 있다. Windows 전용 작업 집합이나 화면 표시 FPS와 직접 비교하지 않는다.
 
@@ -211,7 +211,7 @@ Windows에서는 `pwsh -File test/memory.ps1 -Soak`과 `-Mixed`를 각각 기본
 | 공통 명령 | 하위 명령 이름은 browser 48개, chat 8개, ssh 6개, workspace 4개가 일치한다. 탭 제어권이 있어야 `browser wait --js`가 실행된다. 결과 확인 조건에서는 스크립트를 거부한다. 이름 일치만으로 옵션, 출력 형식과 동작 일치까지 판정하지 않는다. |
 | 플랫폼별 CLI | Windows에 `agent`, `claude-teams`, `doctor`, `fix`와 훅 관리를 추가했다. Windows는 현재 Desktop 호스트의 인증된 파이프에서 `agent run`으로 시작한 ConPTY 작업만 관리한다. Unix 별도 데몬의 소켓 옵션과 수명은 다르다. `notify-complete`, `notify-stream`, 테마 경로·가져오기를 양쪽 CLI로 시험했다. `list-browsers`는 Windows에서 Firefox만 표시한다. `import-cookies`는 양쪽 모두 CLI에서 읽기를 거부하고 브라우저 탭에서 동의를 요청한다. Unix에서도 명령이 파싱된 뒤 호스트에서 거부될 수 있다. 수동 에이전트 세션 변경은 검증된 훅으로 제한한다. |
 | 호스트 이동 | Linux X11에서 GTK → Electron → GTK의 셸 PID·변수와 취소 시 원래 입력권을 비교한다. 두 앱에서 서로 다른 독립 셸을 열어 놓고 같은 실행 세션으로 판정하지 않는다. `scripts/test-desktop-gtk-handoff.py`의 기본, `--ui`, `--hosted-shell`을 모두 실행한다. |
-| 장시간 실행 | 수동 Desktop의 `suite=recovery`는 OS별 두 시간 시험 두 종류, `suite=measurements`는 메모리와 Linux GTK 비교, `suite=package`는 독립 패키지 생성과 기동, `suite=extended`는 세 가지를 함께 실행한다. 별도 Test의 Linux 확장 검사와 결과를 구분한다. |
+| 장시간 실행 | 수동 Desktop의 `suite=recovery`는 OS별 두 시간 시험 두 종류, `suite=measurements`는 메모리, `suite=extended`는 둘을 함께 실행한다. GTK 비교는 GTK upgrade, 패키지 생성과 기동은 Packages와 macOS 워크플로가 맡는다. |
 
 ## 50개 기능군별 남은 일과 합격 조건
 

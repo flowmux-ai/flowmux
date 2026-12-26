@@ -32,7 +32,7 @@
 - Node 331개 통과, Windows 전용 3개 제외. `python3 scripts/test-agent-unit.py --all`에서 Rust 1,750개 통과, 20개 무시. 테스트용 홈을 분리해 개인 셸 시작 파일의 간섭을 제거했다. 포맷과 Clippy, 설치 검사 14개, 테스트 실행기 검사 4개도 통과했다.
 - 임시 홈에 `./install.sh`로 설치한 Linux x64 패키지에서 `test/package.cjs`로 CLI 도움말 경로 205개, 임시 PTY, GTK 프로필 가져오기, 터미널 입출력과 종료를 검사했다. 설치된 `desktop.js`와 `desktop.css`는 검사한 빌드와 바이트 단위로 일치했다.
 
-[데스크톱 워크플로](../../.github/workflows/desktop.yml)의 `gtk-comparison`에 GTK 빌드와 비교 명령이 있다. PR에서도 이 검사를 실행하도록 설정하고 Linux UI 검사에 오프라인 GitHub, 파일, 글꼴, 이동, 조합 입력, 메뉴, 백그라운드 시나리오를 추가했다. 결과는 로컬 실행 기준이다.
+[GTK upgrade 워크플로](../../.github/workflows/gtk-upgrade.yml)에 GTK 빌드와 비교 명령이 있다. 이관 코드가 바뀐 PR, 매주, 릴리스 전에 실행한다. Linux UI 검사에 오프라인 GitHub, 파일, 글꼴, 이동, 조합 입력, 메뉴, 백그라운드 시나리오를 추가했다. 결과는 로컬 실행 기준이다.
 
 45개 시나리오와 [전환 계획](CUTOVER.ko.md)의 50개 기능군은 집계 단위가 다르다. 창 장식과 글꼴 렌더링에는 차이가 남아 있다. 이번 빌드의 Windows·macOS, 실제 사내 SSO와 과금 계정, 혼합 DPI, 서명 업데이트, 장시간 사용은 확인하지 못했다. Xvfb에서는 WebGL2가 차단돼 실제 GPU 경로를 검증하지 못했다.
 

@@ -41,7 +41,7 @@ FLOWMUX_TEST_UPDATES=1 node test/run-ui.cjs
 
 ## 전체 기능 대조
 
-검사 이름은 test 디렉터리의 파일 또는 FLOWMUX_TEST_ 환경 변수의 뒷부분이다. 운영체제별 실행 조건은 [Desktop 워크플로](../../.github/workflows/desktop.yml)를 따른다.
+검사 이름은 test 디렉터리의 파일 또는 FLOWMUX_TEST_ 환경 변수의 뒷부분이다. 운영체제별 실행 목록은 로컬 검사와 CI가 함께 쓰는 [scenarios.sh](test/scenarios.sh)를 따른다.
 
 | 번호 | 기능 | 기존 검사에서 확인하는 동작 | 추가 검증이 필요한 범위 |
 |---|---|---|---|

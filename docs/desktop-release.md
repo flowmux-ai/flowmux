@@ -2,8 +2,12 @@
 
 # Desktop release checklist
 
-The [release workflow](../.github/workflows/release.yml) builds packages on PRs.
-A tagged release can also sign and publish them. Check the workspace and desktop
+Pull requests build and launch the packages in
+[Packages](../.github/workflows/packages.yml) (Linux and Windows) and
+[macOS](../.github/workflows/macos.yml). The
+[release workflow](../.github/workflows/release.yml) runs both for a tag, signs
+the results and publishes them. To rehearse it on a branch, run it with
+`build_only` and the branch name as the tag. Check the workspace and desktop
 versions before merging a bump. Only run the publishing workflow on a reviewed
 release tag. Do not add signing credentials to a PR or to the repository.
 
@@ -12,8 +16,8 @@ app measurements, including per-tab costs and memory after closing tabs.
 
 ## Functional checks
 
-Publication depends on Desktop regression for the release tag on Linux,
-Windows and macOS and on the package signature check. Record the commit and
+Publication depends on Desktop regression on Linux and Windows, the macOS job,
+the GTK upgrade checks and the license audit for the release tag. Record the commit and
 the [scenarios exercised](../apps/desktop/QA.ko.md) on each candidate. Keep
 real device input, provider and installer results separate from simulated
 events and fixture responses. Recheck the changed behavior on the installed

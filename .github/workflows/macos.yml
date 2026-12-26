@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: macOS
+# macOS runners are scarce. Everything a change needs from one runs in this
+# single job: Rust tests, the installers, native UI behavior and the disk image.
+# Linux and Windows cover behavior that does not depend on the platform.
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/macos.yml'
+      - 'apps/desktop/**'
+      - 'shared/**'
+      - 'scripts/**'
+      - 'packaging/**'
+      - 'resources/**'
+      - 'crates/**'
+      - 'vendor/**'
+      - 'editor/flowmux-editor-web/**'
+      - 'install.sh'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: Run the native UI scenarios or every scenario
+        type: choice
+        options: [native, all]
+        default: native
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build
+        type: string
+      tag:
+        description: Release tag that must match the workspace version
+        type: string
+      sign:
+        description: Sign with the production credentials
+        type: boolean
+
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  macos:
+    name: Test and package
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      TARGET_TRIPLE: aarch64-apple-darwin
+      UPDATE_PUBLIC_KEY: ${{ vars.FLOWMUX_UPDATE_PUBLIC_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      # Keeps compiled dependencies only, for both the test and release builds.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos
+      - name: Check release version
+        id: ver
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          version=$(bash scripts/check-release-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Test the workspace, installers and native desktop behavior
+        run: bash scripts/test-ci.sh macos "${{ inputs.scenarios == 'all' && 'extended' || 'regression' }}"
+
+      - name: Import Developer ID on tagged releases
+        if: inputs.sign
+        env:
+          MAC_P12: ${{ secrets.FLOWMUX_MAC_P12 }}
+          MAC_P12_PASSWORD: ${{ secrets.FLOWMUX_MAC_P12_PASSWORD }}
+          MAC_IDENTITY: ${{ vars.FLOWMUX_MAC_SIGN_IDENTITY }}
+        run: |
+          if [[ -n "$MAC_P12" || -n "$MAC_IDENTITY" ]]; then
+            bash scripts/macos-signing.sh prepare
+          else
+            echo "::warning::No Developer ID configured. This DMG will be ad-hoc signed."
+          fi
+
+      - name: Build release app bundle without installing
+        run: |
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET_TRIPLE"
+          bash install.sh --release --bundle-only
+
+      # The GTK app's updater downloads this name and replaces its bundle with it.
+      - name: Package and verify macOS disk image
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          image="dist/flowmux-${VERSION}-${TARGET_TRIPLE}.dmg"
+          log="$RUNNER_TEMP/flowmux-dmg.log"
+          for attempt in 1 2 3; do
+            bash scripts/package-macos.sh target/macos-bundle/Flowmux.app "$image" 2>&1 | tee "$log" && break
+            status=$?
+            if [[ $attempt == 3 ]] || ! grep -Fq 'hdiutil: create failed - Resource busy' "$log"; then
+              exit "$status"
+            fi
+            echo "Retrying disk image creation after hdiutil reported Resource busy"
+            rm -f "$image"
+            sleep 5
+          done
+      - name: Notarize final DMG before computing the release digest
+        if: inputs.sign && env.FLOWMUX_MAC_SIGN_IDENTITY
+        env:
+          NOTARY_ID: ${{ vars.FLOWMUX_NOTARY_ID }}
+          NOTARY_ISSUER: ${{ vars.FLOWMUX_NOTARY_ISSUER }}
+          NOTARY_KEY: ${{ secrets.FLOWMUX_NOTARY_KEY }}
+        run: bash scripts/macos-signing.sh notarize "dist/flowmux-${{ steps.ver.outputs.version }}-${TARGET_TRIPLE}.dmg"
+
+      - name: Mount the final disk image and exercise the GTK updater
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          image="dist/flowmux-${VERSION}-${TARGET_TRIPLE}.dmg"
+          mount="$RUNNER_TEMP/flowmux-macos-mounted"
+          hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          test "$(readlink "$mount/Applications")" = /Applications
+          export FLOWMUX_PACKAGE_OUT="$RUNNER_TEMP/flowmux-macos-installed"
+          app="$FLOWMUX_PACKAGE_OUT/Flowmux-darwin-arm64/Flowmux.app"
+          ditto "$mount/Flowmux.app" "$app"
+          codesign --verify --deep --strict "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.flowmux.App
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Contents/Info.plist")" = Flowmux
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/Contents/Info.plist")" = Flowmux.icns
+          test -s "$app/Contents/Resources/Flowmux.icns"
+          test "$(lipo -archs "$app/Contents/MacOS/FlowmuxDesktop")" = arm64
+          for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
+            test "$(lipo -archs "$app/Contents/MacOS/$binary")" = arm64
+          done
+          test "$("$app/Contents/MacOS/flowmux" --version)" = "flowmux $VERSION"
+          test "$("$app/Contents/MacOS/flowmuxctl" --version)" = "flowmux $VERSION"
+          test -s "$app/Contents/Resources/app/docs/legal/THIRD_PARTY_LICENSES.md"
+          TMPDIR=/tmp node apps/desktop/test/package.cjs
+          # Exercise the same DMG replacement helper embedded in the old GTK app.
+          hdiutil detach "$mount"
+          trap - EXIT
+          mkdir -p "$RUNNER_TEMP/Flowmux.app/Contents/MacOS"
+          /bin/sh -x scripts/update-macos-dmg.sh "$PWD/$image" "$RUNNER_TEMP/Flowmux.app" "$VERSION"
+          test -x "$RUNNER_TEMP/Flowmux.app/Contents/MacOS/FlowmuxDesktop"
+
+      - name: Verify the update package with a disposable key
+        run: node apps/desktop/tools/release-signatures.cjs --check
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: flowmux-macos-aarch64
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: macos-test-evidence
+          path: target/ci
+          if-no-files-found: ignore

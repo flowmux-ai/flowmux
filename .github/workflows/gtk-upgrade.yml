@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: GTK upgrade
+# Building the last GTK release takes longer than the checks. Run them when the
+# upgrade code changes, every week, and before a release.
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '53 3 * * 1'
+  pull_request:
+    paths:
+      - '.github/workflows/gtk-upgrade.yml'
+      - 'apps/desktop/handoff.cjs'
+      - 'apps/desktop/tools/import-gtk.cjs'
+      - 'scripts/test-desktop-*.py'
+      - 'scripts/test-terminal-ime-gui.py'
+      - 'crates/flowmux-state/**'
+
+permissions:
+  contents: read
+concurrency:
+  group: gtk-upgrade-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gtk-comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # Run migration against the actual last GTK code, with its original test
+      # dependencies. Nothing from this checkout enters the desktop package.
+      - uses: actions/checkout@v7
+        with:
+          ref: 5da8a5a15722fe153e0dba0780da419da14b2623
+          path: legacy
+          persist-credentials: false
+      - name: Prepare legacy comparison fixtures
+        run: |
+          cp legacy/scripts/{test-agent-host-gui.py,test-ssh-workspace-gui.py,install-thorvg.sh} scripts/
+          cp -r legacy/scripts/patches scripts/
+          cp -r legacy/packaging/debian packaging/
+          cp legacy/packaging/apparmor/flowmux-webkit packaging/apparmor/
+      - uses: ./legacy/.github/actions/linux-test-deps
+      - name: Build matching GTK and Electron applications
+        run: |
+          sudo apt-get install -y ibus ibus-hangul ibus-gtk4 fonts-dejavu-core fonts-noto-cjk libgtk-3-0t64 libasound2t64
+          cargo build --manifest-path legacy/Cargo.toml --locked -p flowmux
+          cargo build --locked -p flowmux-daemon -p flowmux-cli -p flowmux-desktop-host
+          cp legacy/target/debug/flowmux target/debug/
+          mkdir -p apps/desktop/bin
+          cp target/debug/{flowmux-desktop-host,flowmuxctl} apps/desktop/bin/
+          rustup target add wasm32-wasip1
+          bash apps/desktop/office-engine/build.sh
+          npm ci --prefix apps/desktop
+          npm run build --prefix apps/desktop
+          (cd apps/desktop && node -e "require('electron')")
+          echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
+      - name: Compare Hangul input, grids and session ownership
+        shell: bash
+        run: |
+          export TMPDIR=/tmp SHELL=/bin/bash
+          electron=$PWD/apps/desktop/node_modules/electron/dist/electron
+          failed=0
+          check() {
+            echo "::group::$*"
+            aa-exec -p flowmux-webkit -- timeout 180 "$@" || { echo "::error::Failed $*"; failed=1; }
+            echo "::endgroup::"
+          }
+          check python3 scripts/test-terminal-ime-gui.py
+          check env AUDIT_DESKTOP="$electron" python3 scripts/test-terminal-ime-gui.py
+          check env AUDIT_DESKTOP="$electron" python3 scripts/test-desktop-terminal-grid.py
+          check python3 scripts/test-desktop-gtk-handoff.py
+          check python3 scripts/test-desktop-gtk-handoff.py --ui
+          check python3 scripts/test-desktop-gtk-handoff.py --hosted-shell
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gtk-electron-comparison
+          path: |
+            /tmp/fm-gui-*/pair-*.png
+            /tmp/fm-gui-*/desktop/*.png
+            /tmp/fm-gui-*/desktop.log
+          retention-days: 7

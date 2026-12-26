@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Run only after all native signing and stapling. PR checks use a throwaway
-// key and never upload signatures. Keep the release key out of build jobs.
+// key on the packages their job built and never upload signatures. Keep the
+// release key out of build jobs.
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -12,8 +13,11 @@ async function run() {
   const pair = test && crypto.generateKeyPairSync('ed25519')
   const privateKey = test ? pair.privateKey.export({format:'pem',type:'pkcs8'}) : process.env.UPDATE_PRIVATE_KEY
   const publicKey = test ? pair.publicKey : crypto.createPublicKey(process.env.UPDATE_PUBLIC_KEY)
-  for (const [os, arch] of [['darwin','arm64'],['linux','x64'],['linux','arm64'],['win32','x64']]) {
-    const file = path.join('dist', filename(version, os, arch))
+  const files = [['darwin','arm64'],['linux','x64'],['linux','arm64'],['win32','x64']]
+    .map(([os, arch]) => path.join('dist', filename(version, os, arch)))
+    .filter((file) => !test || fs.existsSync(file))
+  if (!files.length) throw Error('No update package in dist')
+  for (const file of files) {
     const data = await payload(file)
     if (fs.readFileSync(file + '.sha256','utf8').split(/\s/)[0] !== data.toString().split('\n')[1])
       throw Error('Digest mismatch: ' + file)

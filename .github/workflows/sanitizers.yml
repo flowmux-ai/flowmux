@@ -28,3 +28,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev libdbus-1-dev tmux llvm-18
       - name: Rust host and workspace ASan and leak checks
         run: bash scripts/test-sanitizers.sh headless -- --test-threads=2
+
+  stress:
+    name: Headless stress probes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the separately ignored stress probes
+        # Live chat provider tests need a separately installed CLI and an authenticated account.
+        run: cargo test -p flowmux-core -p flowmux-daemon -p flowmux-notify --locked -- --ignored --skip chat_runtime::tests::live_ --nocapture

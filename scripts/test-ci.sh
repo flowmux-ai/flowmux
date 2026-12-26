@@ -11,7 +11,7 @@ case "$group" in all|workspace|desktop) ;; *) exit 2;; esac
 
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$PWD/target"}
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-export TMPDIR=/tmp
+export TMPDIR=/tmp SHELL=/bin/bash
 for key in ${!FLOWMUX_@}; do unset "$key"; done
 report="$CARGO_TARGET_DIR/ci/$platform"
 phase() { python3 scripts/ci-phase.py "$report" "$@"; }
@@ -19,7 +19,11 @@ phase() { python3 scripts/ci-phase.py "$report" "$@"; }
 if [[ $group != desktop ]]; then
     phase fmt 180 cargo fmt --all -- --check
     phase installer 120 python3 scripts/test-install.py
-    phase team 120 python3 scripts/test-agent-team.py
+    # Linux CI covers these checks. The macOS runner is reserved for native behavior.
+    if [[ $platform == linux || -z ${CI:-} ]]; then
+        phase clippy 900 cargo clippy --workspace --all-targets --locked -- -D warnings
+        phase team 120 python3 scripts/test-agent-team.py
+    fi
     phase runner 120 python3 scripts/test-agent-unit-runner.py
     if [[ $platform == macos ]]; then
         phase dmg 300 python3 scripts/test-update-macos-dmg.py
@@ -28,6 +32,9 @@ if [[ $group != desktop ]]; then
     fi
     phase build 1200 cargo build --workspace --locked
     export PATH="$CARGO_TARGET_DIR/debug:$PATH"
+    if [[ $platform == linux ]]; then
+        phase containment 120 python3 scripts/test-agent-containment.py
+    fi
     if [[ ${GITHUB_ACTIONS:-} == true ]]; then
         phase workspace 1500 python3 scripts/test-agent-unit.py --worker --all
     else
@@ -38,19 +45,13 @@ if [[ $group != workspace ]]; then
     phase host 1200 cargo build -p flowmux-desktop-host -p flowmux-cli --locked
     export FLOWMUX_TEST_CLI="$CARGO_TARGET_DIR/debug/flowmuxctl"
     export FLOWMUX_DESKTOP_HOST="$CARGO_TARGET_DIR/debug/flowmux-desktop-host"
-    export FLOWMUX_DESKTOP_CWD="$PWD"
     cd apps/desktop
     npm ci
     npm test
-    run=()
-    if [[ $platform == linux ]]; then run=(xvfb-run -a); fi
-    "${run[@]}" node test/run-ui.cjs
-    "${run[@]}" node test/reconnect.cjs
-    "${run[@]}" node test/import-gtk.cjs
+    scenarios=native
     if [[ $suite == extended ]]; then
         cargo build --locked -p flowmux-desktop-host --example hook_fixture
-        "${run[@]}" node test/run-native.cjs
-        "${run[@]}" node test/run-native.cjs "$CARGO_TARGET_DIR/debug/examples/hook_fixture" "$CARGO_TARGET_DIR/debug/flowmux-desktop-ctl" --restore
-        FLOWMUX_TEST_TEAM=1 "${run[@]}" node test/run-native.cjs
+        scenarios=all
     fi
+    bash test/scenarios.sh "$scenarios"
 fi

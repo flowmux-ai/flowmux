@@ -1,29 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 name: Release
-run-name: ${{ (inputs.build_only || github.event_name == 'pull_request') && 'Verify release' || 'Release' }} ${{ inputs.tag || github.ref_name }}
+run-name: ${{ inputs.build_only && 'Verify release' || 'Release' }} ${{ inputs.tag || github.ref_name }}
 
 on:
-  pull_request:
-    paths:
-      - 'Cargo.toml'
-      - '.cargo/config.toml'
-      - 'install.sh'
-      - 'scripts/*macos*'
-      - 'apps/desktop/tools/package*'
-      - 'apps/desktop/tools/release-signatures.cjs'
-      - 'apps/desktop/installer.cjs'
-      - 'scripts/package-windows.ps1'
-      - 'packaging/windows/**'
-      - 'packaging/desktop/**'
-      - '.github/workflows/release.yml'
   push:
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to build (e.g. v0.1.0). Must already exist.'
+        description: 'Tag to release (e.g. v0.1.0). With build_only, any branch or tag.'
         required: true
         type: string
       build_only:
@@ -44,330 +31,36 @@ jobs:
     with:
       ref: ${{ inputs.tag || github.ref }}
 
-  build-linux:
-    name: Build linux-${{ matrix.arch }}
-    needs: license-audit
-    if: github.event_name != 'workflow_dispatch' || inputs.build_only || (startsWith(github.ref, 'refs/tags/v') && inputs.tag == github.ref_name)
-    # Build on the oldest Ubuntu release the package supports.
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    strategy:
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-22.04
-          - arch: arm64
-            runner: ubuntu-22.04-arm
-    env:
-      CARGO_TERM_COLOR: always
-      FLOWMUX_PACKAGE_OUT: ${{ github.workspace }}/target/package
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - name: Check release version
-        id: ver
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
-          [[ "$GITHUB_EVENT_NAME" == pull_request ]] || test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
-          test "$(node -p "require('./apps/desktop/package.json').version")" = "$version" \
-            || { echo "apps/desktop/package.json must match the workspace version" >&2; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+  packages:
+    if: inputs.build_only || (startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && (github.event_name == 'push' || inputs.tag == github.ref_name))
+    uses: ./.github/workflows/packages.yml
+    with:
+      ref: ${{ inputs.tag || github.ref }}
+      tag: ${{ !inputs.build_only && (inputs.tag || github.ref_name) || '' }}
+      sign: ${{ !inputs.build_only }}
+    secrets: inherit
 
-      - name: Build release host and command line tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb xauth x11-utils libgtk-3-0 libnss3 libasound2 libdbus-1-dev pkg-config
-          cargo build --release --locked -p flowmux-desktop-host -p flowmux-cli -p flowmux-daemon
-
-      - name: Package, install and launch the desktop app
-        working-directory: apps/desktop
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          npm ci
-          npm run package
-          xvfb-run -a node test/package.cjs
-          npm run package:deb
-          deb="$FLOWMUX_PACKAGE_OUT/flowmux-desktop_${VERSION}_${ARCH}.deb"
-          if [[ "$ARCH" == amd64 ]]; then
-            # Recreate the previous dpkg ownership without installing old GTK
-            # dependencies unavailable on the oldest supported Ubuntu runner.
-            prior="$RUNNER_TEMP/flowmux-gtk.deb"
-            curl -fsSL --retry 3 https://github.com/flowmux-ai/flowmux/releases/download/v0.16.3/flowmux_0.16.3_amd64.deb -o "$prior"
-            echo "aba19f5cf13c6653fdf229e2ee1b95ecad499c1b767814dadae15a7358d07920  $prior" | sha256sum -c -
-            sudo dpkg --unpack "$prior"
-            test "$(dpkg-query -W -f='${Version}' flowmux)" = 0.16.3-1
-          fi
-          sudo apt-get install --fix-broken -y "$deb"
-          test "$(dpkg-query -W -f='${Version}' flowmux)" = "$VERSION"
-          test "$(readlink -f /usr/bin/flowmux)" = /opt/flowmux/resources/app/bin/cli/flowmux
-          xvfb-run -a node test/package.cjs --installed
-          test "$(flowmuxctl --version)" = "flowmux $VERSION"
-          sudo dpkg --remove flowmux
-          mkdir -p ../../dist
-          cd ../../dist
-          cp "$deb" .
-          # The published flowmux.org installer still requests the GTK-era amd64 filename.
-          if [[ "$ARCH" == amd64 ]]; then
-            cp "$deb" "flowmux_${VERSION}_amd64.deb"
-            bash ../apps/desktop/tools/package-legacy-linux.sh "$FLOWMUX_PACKAGE_OUT/Flowmux-linux-x64" . "$VERSION"
-          fi
-          for package in *.deb; do sha256sum "$package" > "$package.sha256"; done
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: flowmux-linux-${{ matrix.arch }}
-          path: |
-            dist/*.deb
-            dist/*.deb.sha256
-            dist/*.tar.gz
-            dist/*.tar.gz.sha256
-          if-no-files-found: error
-
-  build-macos:
-    name: Build macos-aarch64
-    needs: license-audit
-    if: github.event_name != 'workflow_dispatch' || inputs.build_only || (startsWith(github.ref, 'refs/tags/v') && inputs.tag == github.ref_name)
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      CARGO_TERM_COLOR: always
-      TARGET_TRIPLE: aarch64-apple-darwin
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - name: Check release version
-        id: ver
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
-          [[ "$GITHUB_EVENT_NAME" == pull_request ]] || test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
-          test "$(node -p "require('./apps/desktop/package.json').version")" = "$version" \
-            || { echo "apps/desktop/package.json must match the workspace version" >&2; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Import Developer ID on tagged releases
-        if: startsWith(github.ref, 'refs/tags/v') && !inputs.build_only
-        env:
-          MAC_P12: ${{ secrets.FLOWMUX_MAC_P12 }}
-          MAC_P12_PASSWORD: ${{ secrets.FLOWMUX_MAC_P12_PASSWORD }}
-          MAC_IDENTITY: ${{ vars.FLOWMUX_MAC_SIGN_IDENTITY }}
-        run: |
-          if [[ -n "$MAC_P12" || -n "$MAC_IDENTITY" ]]; then
-            bash scripts/macos-signing.sh prepare
-          else
-            echo "::warning::No Developer ID configured. This DMG will be ad-hoc signed."
-          fi
-
-      - name: Build release app bundle without installing
-        run: |
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET_TRIPLE"
-          bash install.sh --release --bundle-only
-
-      # The GTK app's updater downloads this name and replaces its bundle with it.
-      - name: Package and verify macOS disk image
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          set -euo pipefail
-          image="dist/flowmux-${VERSION}-${TARGET_TRIPLE}.dmg"
-          log="$RUNNER_TEMP/flowmux-dmg.log"
-          for attempt in 1 2 3; do
-            bash scripts/package-macos.sh target/macos-bundle/Flowmux.app "$image" 2>&1 | tee "$log" && break
-            status=$?
-            if [[ $attempt == 3 ]] || ! grep -Fq 'hdiutil: create failed - Resource busy' "$log"; then
-              exit "$status"
-            fi
-            echo "Retrying disk image creation after hdiutil reported Resource busy"
-            rm -f "$image"
-            sleep 5
-          done
-      - name: Notarize final DMG before computing the release digest
-        if: startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && env.FLOWMUX_MAC_SIGN_IDENTITY
-        env:
-          NOTARY_ID: ${{ vars.FLOWMUX_NOTARY_ID }}
-          NOTARY_ISSUER: ${{ vars.FLOWMUX_NOTARY_ISSUER }}
-          NOTARY_KEY: ${{ secrets.FLOWMUX_NOTARY_KEY }}
-        run: bash scripts/macos-signing.sh notarize "dist/flowmux-${{ steps.ver.outputs.version }}-${TARGET_TRIPLE}.dmg"
-
-      - name: Mount the final disk image and exercise the GTK updater
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          set -euo pipefail
-          image="dist/flowmux-${VERSION}-${TARGET_TRIPLE}.dmg"
-          mount="$RUNNER_TEMP/flowmux-macos-mounted"
-          hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount"
-          trap 'hdiutil detach "$mount"' EXIT
-          test "$(readlink "$mount/Applications")" = /Applications
-          export FLOWMUX_PACKAGE_OUT="$RUNNER_TEMP/flowmux-macos-installed"
-          app="$FLOWMUX_PACKAGE_OUT/Flowmux-darwin-arm64/Flowmux.app"
-          ditto "$mount/Flowmux.app" "$app"
-          codesign --verify --deep --strict "$app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.flowmux.App
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Contents/Info.plist")" = Flowmux
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/Contents/Info.plist")" = Flowmux.icns
-          test -s "$app/Contents/Resources/Flowmux.icns"
-          test "$(lipo -archs "$app/Contents/MacOS/FlowmuxDesktop")" = arm64
-          for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
-            test "$(lipo -archs "$app/Contents/MacOS/$binary")" = arm64
-          done
-          test "$("$app/Contents/MacOS/flowmux" --version)" = "flowmux $VERSION"
-          test "$("$app/Contents/MacOS/flowmuxctl" --version)" = "flowmux $VERSION"
-          test -s "$app/Contents/Resources/app/docs/legal/THIRD_PARTY_LICENSES.md"
-          TMPDIR=/tmp node apps/desktop/test/package.cjs
-          # Exercise the same DMG replacement helper embedded in the old GTK app.
-          hdiutil detach "$mount"
-          trap - EXIT
-          mkdir -p "$RUNNER_TEMP/Flowmux.app/Contents/MacOS"
-          /bin/sh -x scripts/update-macos-dmg.sh "$PWD/$image" "$RUNNER_TEMP/Flowmux.app" "$VERSION"
-          test -x "$RUNNER_TEMP/Flowmux.app/Contents/MacOS/FlowmuxDesktop"
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: flowmux-macos-aarch64
-          path: |
-            dist/*.dmg
-            dist/*.dmg.sha256
-          if-no-files-found: error
-
-  build-windows:
-    name: Build windows-x64
-    needs: license-audit
-    if: github.event_name != 'workflow_dispatch' || inputs.build_only || (startsWith(github.ref, 'refs/tags/v') && inputs.tag == github.ref_name)
-    runs-on: windows-2025
-    timeout-minutes: 60
-    env:
-      CARGO_TERM_COLOR: always
-      FLOWMUX_PACKAGE_OUT: ${{ github.workspace }}/target/package
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - name: Check release version
-        id: ver
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
-          [[ "$GITHUB_EVENT_NAME" == pull_request ]] || test "$RELEASE_TAG" = "v$version" || { echo "Release tag must match the workspace version" >&2; exit 1; }
-          test "$(node -p "require('./apps/desktop/package.json').version")" = "$version" \
-            || { echo "apps/desktop/package.json must match the workspace version" >&2; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Build the release host
-        shell: bash
-        run: cargo build --release --locked -p flowmux-desktop-host
-
-      - name: Package and launch the desktop app
-        working-directory: apps/desktop
-        shell: bash
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          set -euo pipefail
-          npm ci
-          npm run package
-          node test/package.cjs
-      - name: Build, reinstall and remove the per-user Windows installer
-        shell: pwsh
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-          WINDOWS_PFX: ${{ startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && secrets.FLOWMUX_WINDOWS_PFX || '' }}
-          WINDOWS_PFX_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && secrets.FLOWMUX_WINDOWS_PFX_PASSWORD || '' }}
-        run: |
-          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Could not install Inno Setup' }
-          }
-          ./scripts/package-windows.ps1
-
-      - name: Archive the portable copy and checksum both packages
-        shell: bash
-        working-directory: apps/desktop
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          set -euo pipefail
-          archive="flowmux-desktop_${VERSION}_amd64.zip"
-          (cd "$FLOWMUX_PACKAGE_OUT" && 7z a -tzip "$GITHUB_WORKSPACE/dist/$archive" Flowmux-win32-x64 >/dev/null)
-          # A fixed name lets releases/latest/download/Flowmux-Setup-x64.exe serve the newest signed setup.
-          # The updater and signatures keep using the versioned name.
-          cp "../../dist/flowmux-desktop_${VERSION}_amd64.exe" ../../dist/Flowmux-Setup-x64.exe
-          (cd ../../dist && for file in *.exe "$archive"; do sha256sum "$file" > "$file.sha256"; done)
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: flowmux-windows-x64
-          path: |
-            dist/*.exe
-            dist/*.exe.sha256
-            dist/*.zip
-            dist/*.zip.sha256
-          if-no-files-found: error
-
-  verify-signatures:
-    name: Verify native update packages with a disposable key
-    runs-on: ubuntu-latest
-    needs: [build-linux, build-macos, build-windows]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          path: dist
-          pattern: flowmux-*
-          merge-multiple: true
-      - run: node apps/desktop/tools/release-signatures.cjs --check
+  macos:
+    if: inputs.build_only || (startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && (github.event_name == 'push' || inputs.tag == github.ref_name))
+    uses: ./.github/workflows/macos.yml
+    with:
+      ref: ${{ inputs.tag || github.ref }}
+      tag: ${{ !inputs.build_only && (inputs.tag || github.ref_name) || '' }}
+      sign: ${{ !inputs.build_only }}
+    secrets: inherit
 
   desktop-regression:
-    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.build_only && inputs.tag == github.ref_name))
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && (github.event_name == 'push' || inputs.tag == github.ref_name)
     uses: ./.github/workflows/desktop.yml
+
+  gtk-upgrade:
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && (github.event_name == 'push' || inputs.tag == github.ref_name)
+    uses: ./.github/workflows/gtk-upgrade.yml
 
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.build_only))
-    needs: [verify-signatures, desktop-regression]
+    needs: [license-audit, packages, macos, desktop-regression, gtk-upgrade]
     runs-on: ubuntu-latest
     permissions:
       contents: write
