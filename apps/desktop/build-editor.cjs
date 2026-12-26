@@ -16,7 +16,7 @@ module.exports = async function buildEditor() {
   let applied = false
   let highlights = false
   await esbuild.build({
-    entryPoints: [path.join(root, 'src/main.ts')],
+    entryPoints: ['src/editor.js'],
     outfile: 'dist/editor/main.js',
     bundle: true,
     format: 'esm',

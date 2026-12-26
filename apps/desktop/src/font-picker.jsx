@@ -85,6 +85,7 @@ export function FontPicker({ family, field }) {
           type="button"
           name="font_family"
           className="font-trigger"
+          title="Choose terminal font"
           ref={button}
           popoverTarget={id}
           aria-haspopup="listbox"
@@ -133,6 +134,7 @@ export function FontPicker({ family, field }) {
               key={name}
               id={id + '-' + i}
               tabIndex={-1}
+              title={name === (family || '') ? 'Current font · ' + label(name) : undefined}
               aria-selected={name === (family || '')}
               className={i === index ? 'highlight' : ''}
               onPointerMove={() => highlight(name)}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import React, { useState, useRef, useLayoutEffect, useEffect, useMemo } from 'react'
+import { useToolTitle } from './icons'
 import { flowGraph, Layout } from './flow-scene'
 import { mountScene } from './flow-canvas'
 import './flow.css'
@@ -67,6 +68,7 @@ export const SessionFlow = React.forwardRef(function SessionFlow({ ui, tab }, re
 })
 
 function Graph({ ui, tab, view, change, layout }) {
+  const closeTitle = useToolTitle('Close Session Flow')
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(true)
   const [revision, refresh] = useState(0)
@@ -204,7 +206,7 @@ function Graph({ ui, tab, view, change, layout }) {
           <button title="Refresh native session history" onClick={() => refresh((x) => x + 1)}>
             ↻
           </button>
-          <button title="Close Session Flow" onClick={() => ui.toggle('Session Flow')}>
+          <button title={closeTitle} onClick={() => ui.toggle('Session Flow')}>
             ×
           </button>
         </div>

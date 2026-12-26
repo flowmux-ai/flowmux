@@ -1414,11 +1414,18 @@ module.exports = async (win, paths, post, state, connection) => {
     )
   }
   await checkAgents()
+  const hover = require('./hover.cjs')
+  const agentTools = await js("Array.from(document.querySelectorAll('.agents .row .tool'), b=>b.getAttribute('aria-label'))")
+  assert.equal(agentTools.length, process.platform === 'win32' ? 3 : 4)
+  for (const label of agentTools)
+    await hover(wc, js, wait, '.agents [aria-label="' + label + '"]',
+      label === 'AgentOffice' ? 'AgentOffice (Ctrl+Alt+O)' : label)
   // A recognized terminal title must not start a Windows chat CLI to fetch quotas.
   if (process.platform === 'win32') await count('.usage-strip', 0)
   await wait("document.querySelector('.agent-entry strong').innerText==='claude'")
   await click('Sort: input, failures, results, then activity')
   await wait("document.querySelector('.agent-entry strong').innerText==='codex'")
+  await hover(wc, js, wait, '.agents [aria-label="Sort: workspace order"]', 'Sort: workspace order')
   await js("document.querySelector('.agent-entry').click()")
   await wait(
     "document.querySelector('.focused .tab.is-active').dataset.surface===" + JSON.stringify(ids[0]),
@@ -1646,6 +1653,7 @@ module.exports = async (win, paths, post, state, connection) => {
     return element.scrollWidth<=element.clientWidth&&element.getBoundingClientRect().bottom<=innerHeight
   })`),
   )
+  await hover(wc, js, wait, '.opt-nav button', 'General')
   await capture('compact-preferences')
   {
     // Text fields in the app get the native edit menu.

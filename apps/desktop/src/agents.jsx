@@ -83,7 +83,7 @@ function compare(a, b, order) {
 }
 function State({ agent }) {
   return (
-    <span className="agent-state" data-state={agent.retry || agent.status}>
+    <span className="agent-state" title={agentSummary(agent)} data-state={agent.retry || agent.status}>
       {['working', 'running'].includes(agent.status) ? (
         <span className="agent-spinner" aria-hidden="true" />
       ) : (
@@ -94,7 +94,7 @@ function State({ agent }) {
 }
 export function AgentLabel({ agent, overflow = 0 }) {
   return (
-    <span className="agent-label">
+    <span className="agent-label" title={agent.name + ' · ' + agentSummary(agent)}>
       <State agent={agent} />
       <Emblem name={agent.name} />
       {agent.name}

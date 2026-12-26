@@ -1876,6 +1876,9 @@ module.exports = async ({
         keyCode,
         modifiers: [process.platform === 'darwin' ? 'meta' : 'control'],
       })
+    const modifier = process.platform === 'darwin' ? 'Cmd' : 'Ctrl'
+    const hover = require('./hover.cjs')
+    await hover(win.webContents, js, wait, '.web-pane [aria-label="Reload"]', 'Reload (' + modifier + '+R)')
     pageKey('L')
     await wait("document.activeElement.getAttribute('aria-label')==='Address'")
     page().webContents.focus()
@@ -1883,12 +1886,12 @@ module.exports = async ({
     await count('.web-pane [role=search]', 1)
     await click('Close find')
     pageKey('-')
-    await wait("document.querySelector('.web-pane [title=\"Reset page zoom\"]')?.innerText==='90%'")
+    await wait("document.querySelector('.web-pane [aria-label=\"Reset page zoom\"]')?.innerText==='90%'")
     assert(Math.abs(page().webContents.getZoomFactor() - 0.9) < 0.001)
     await js("window.flowmux.service({op:'options',options:{zoom_percent:150}})")
     assert(Math.abs(page().webContents.getZoomFactor() - 1.35) < 0.001)
     pageKey('0')
-    await wait('!document.querySelector(\'.web-pane [title="Reset page zoom"]\')')
+    await wait('!document.querySelector(\'.web-pane [aria-label="Reset page zoom"]\')')
     assert(Math.abs(page().webContents.getZoomFactor() - 1.5) < 0.001)
     await js("window.flowmux.service({op:'options',options:{zoom_percent:100}})")
     assert(Math.abs(page().webContents.getZoomFactor() - 1) < 0.001)

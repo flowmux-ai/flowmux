@@ -25,6 +25,7 @@ import {
   getSession,
   onNotice,
 } from './terminal'
+import { installTooltips } from './tooltip'
 import { OutputSearch } from './search'
 import { Inbox } from './notifications'
 import {
@@ -622,6 +623,7 @@ function App({
 }) {
   const labels = React.useContext(KeyHints)
   const { key, doc: document } = layout.target
+  useEffect(() => installTooltips(document), [document])
   const newWorkspace = () => send({ op: 'workspace', workspace: reserveWorkspace(key), source: tab?.id })
   const launch = (params) => send({ op: 'launch', workspace: reserveWorkspace(key), ...params })
   const [panels, setPanels] = useState([])
@@ -1933,7 +1935,7 @@ function Overview({ document, windowKey, spaces, current, select, close, exit })
       <h2>
         {spaces.length} Workspace{spaces.length === 1 ? '' : 's'}
       </h2>
-      <Tool name="x" label="Close" run={exit} />
+      <Tool name="x" label="Close" title="Close overview (Esc)" run={exit} />
       {spaces.length ? (
         <div ref={grid} onKeyDown={move}>
           {spaces.map((x) => (

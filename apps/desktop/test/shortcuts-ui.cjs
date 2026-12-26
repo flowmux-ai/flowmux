@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 const { BrowserWindow, ipcMain } = require('electron')
-const { parse } = require('../accelerators.cjs')
+const { parse, label } = require('../accelerators.cjs')
 
 module.exports = async ({ wc, js, wait, count, click, post, paths, button }) => {
   const remap = process.env.FLOWMUX_TEST_SHORTCUTS === 'remap'
@@ -34,6 +34,11 @@ module.exports = async ({ wc, js, wait, count, click, post, paths, button }) => 
   await button('Close')
   await count('dialog', 0)
   if (remap && !process.env.FLOWMUX_TEST_REOPEN) return
+  const hover = require('./hover.cjs')
+  for (const [name, id] of [['New workspace', 'new-workspace'], ['Add chat', 'new-chat-surface']]) {
+    const key = label(parse(bindings[id]), process.platform === 'darwin')
+    await hover(wc, js, wait, 'button[aria-label="' + name + '"]', name + ' (' + key + ')')
+  }
   const prefix = process.platform === 'darwin' ? '<Meta>' : '<Ctrl><Shift>'
   bindings.copy = prefix + 'c'
   bindings.paste = prefix + 'v'

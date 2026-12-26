@@ -864,6 +864,7 @@ export function Options({ options: draft, close, release }) {
           {Object.entries(sections).map(([name, icon]) => (
             <button
               key={name}
+              title={name}
               aria-pressed={name === section}
               className={name === section ? 'highlight' : ''}
               onClick={() => setSection(name)}

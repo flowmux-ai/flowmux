@@ -173,6 +173,7 @@ module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen
   fs.writeFileSync(sample, 'First line\nFlowmux 검색 결과\nThird line\n')
   await search('검색 결과', true)
   await until("d.querySelector('.search-result mark')?.textContent==='검색 결과'")
+  await require('./hover.cjs')(win.webContents, js, wait, '#search-dialog-close', 'Close search (Esc)', frame)
   await capture('editor-search')
   await inside("d.querySelector('.search-result').click()")
   await until("d.querySelector('.view-lines')?.textContent.includes('Third')")

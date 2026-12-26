@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+.icon-tip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px 9px;
+  max-width: min(36rem, 100vw - 8px);
+  max-height: min(12rem, 100vh - 8px);
+  overflow: hidden;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  border: 1px solid var(--tree, var(--muted));
+  border-radius: var(--radius, 6px);
+  background: var(--popup, var(--panel));
+  color: var(--text, var(--ink));
+  box-shadow: 0 2px 8px #0004;
+}

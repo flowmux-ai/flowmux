@@ -92,6 +92,8 @@ module.exports = async (win, paths, post, capture, onlyTab = false) => {
     console.log('Final tab detach and drop back onto empty main window passed')
     return
   }
+  await require('./hover.cjs')(child().webContents, other, (expr) => until(() => other(expr)),
+    'button[aria-label="Options"]', 'Options')
   // Route the OS click to the current owner. The hidden test must never
   // focus a real desktop window, so inspect the actual IPC before show().
   const { ipcMain } = require('electron')

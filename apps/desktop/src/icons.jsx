@@ -101,16 +101,32 @@ const actions = {
   'Search all terminals': 'search-all-terminals',
   'Agent sessions': 'toggle-session-panel',
   AgentOffice: 'toggle-agent-office',
+  'Back to workspace': 'toggle-agent-office',
+  'Close Worktrees': 'toggle-worktree-panel',
+  'Close File browser': 'toggle-file-browser',
+  'Close Agent sessions': 'toggle-session-panel',
+  'Close Session Flow': 'toggle-session-flow',
+}
+const localKeys = {
+  'Previous match': 'Shift+Enter',
+  'Next match': 'Enter',
+  'Close find': 'Esc',
+  'Close search': 'Esc',
+  'Back to previous tab': 'Esc',
+}
+export function useToolTitle(label) {
+  const hint = React.useContext(KeyHints)[actions[label]] || localKeys[label]
+  return hint ? label + ' (' + hint + ')' : label
 }
 export function Tool({ label, name, run, pressed, title }) {
-  const hint = React.useContext(KeyHints)[actions[label]]
+  const description = useToolTitle(label)
   return (
     <button
       className="tool"
       type="button"
       aria-label={label}
       aria-pressed={pressed}
-      title={title || (hint ? label + ' (' + hint + ')' : label)}
+      title={title || description}
       onClick={run}
       disabled={!run}
     >

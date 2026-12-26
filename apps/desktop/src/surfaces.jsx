@@ -3223,7 +3223,7 @@ export function Browser({ tab, ui, pane, covered }) {
           name="rightArrow"
           run={current.forward ? () => run('forward') : null}
         />
-        <Tool label="Reload" name="reset" run={() => run('reload')} />
+        <Tool label="Reload" title={'Reload (' + modifier + '+R)'} name="reset" run={() => run('reload')} />
         <input
           aria-label="Address"
           ref={field}
@@ -3233,7 +3233,12 @@ export function Browser({ tab, ui, pane, covered }) {
         />
         <Tool label="Import cookies for this site" name="import" run={blank ? null : importCookies} />
         {zoom !== 100 && (
-          <button type="button" title="Reset page zoom" onClick={() => run('reset')}>
+          <button
+            type="button"
+            aria-label="Reset page zoom"
+            title={'Reset page zoom (' + modifier + '+0)'}
+            onClick={() => run('reset')}
+          >
             {zoom}%
           </button>
         )}
