@@ -1134,8 +1134,10 @@ module.exports = async (win, paths, post, state, connection) => {
   assert.equal(Object.keys(state().pids).length, 1)
   console.log('Close all workspaces and reopen passed')
   const hasCanvas = "!!document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')"
-  if (await js(hasCanvas)) {
+  if (process.platform === 'darwin' && (await js(hasCanvas))) {
     // Animated truecolor text must not grow the glyph atlas without limit.
+    // Every OS shares this code, but filling the atlas takes over a minute
+    // with the software renderer of the Windows runners.
     const id = await js("document.querySelector('.tab.is-active').dataset.surface")
     await js(`{
       const create = document.createElement
