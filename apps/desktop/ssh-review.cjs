@@ -26,14 +26,23 @@ async function review({ socket, workspace, cwd }, q, run = promisify(execFile)) 
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(q.commit)) throw Error('Invalid revision')
     command = git + ' -c log.diffMerges=separate show --format= -m --first-parent ' + flags + ' ' + q.commit + ' --'
   } else {
+    // As in project.cjs, a file removed only from the index is compared with
+    // its committed version instead of showing a deletion and a new file.
     command = `if git rev-parse --verify --quiet HEAD >/dev/null; then
-      ${git} diff ${flags} HEAD --
+      { printf ".\\0"; git ls-files -z --others --exclude-standard | xargs -0 sh -c '
+        for file do
+          ! git cat-file -e "HEAD:$file" 2>/dev/null || printf ":(exclude,literal)%s\\0" "$file"
+        done' sh; } | xargs -0 ${git} diff ${flags} HEAD --
     else
       empty=$(git hash-object -t tree --stdin </dev/null) && ${git} diff ${flags} "$empty" --
     fi || exit 1
     git ls-files -z --others --exclude-standard | xargs -0 sh -c '
       for file do
-        git --no-pager -c core.quotepath=false diff --no-index ${flags} -- /dev/null "$file" || [ "$?" = 1 ] || exit 1
+        if git cat-file -e "HEAD:$file" 2>/dev/null; then
+          ${git} diff ${flags} "HEAD:$file" "./$file" || exit 1
+          continue
+        fi
+        ${git} diff --no-index ${flags} -- /dev/null "$file" || [ "$?" = 1 ] || exit 1
       done' sh`
   }
   // Force use of the existing master. A lost socket must not start a new login.

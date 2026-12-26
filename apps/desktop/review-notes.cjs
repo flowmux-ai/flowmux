@@ -2,8 +2,11 @@
 // Review comments with diff line anchors, following GTK's review notes.
 // A changed diff relocates a note by its code and nearby context; a note that
 // matches nowhere or more than once needs Reattach.
+// Git quotes a path that holds a quote, backslash or control character. Control
+// characters stay escaped, as project.cjs writes them for untracked files.
+const unquote = (s) => s.replace(/\\(["\\])/g, '$1')
 function files(diff) {
-  return diff
+  const list = diff
     .split(/^diff --git /m)
     .filter(Boolean)
     .map((text) => {
@@ -25,12 +28,21 @@ function files(diff) {
       })
       // Git leaves spaces unquoted, including a literal " b/" inside the path.
       const header = text.split('\n', 1)[0]
+      const target = /^(?:rename|copy) to (.+)$/m.exec(body)?.[1]
+      const quoted = /^"(.+)"$/.exec(target)?.[1] ?? /^"a\/(.+)" "b\/\1"$/.exec(header)?.[1]
       const name =
-        /^(?:rename|copy) to (.+)$/m.exec(body)?.[1] ??
-        /^a\/(.+) b\/\1$/.exec(header)?.[1] ??
-        header
+        (quoted && unquote(quoted)) ?? target ?? /^a\/(.+) b\/\1$/.exec(header)?.[1] ?? header
       return { name, status: status(body), text: body, rows }
     })
+  // Git splits a type change, such as a file that became a link, into a
+  // deletion and an addition. Review it as one file.
+  return list.reduce((all, file) => {
+    const last = all.at(-1)
+    if (last?.name !== file.name) return [...all, file]
+    const rows = [...last.rows.filter((r) => r.text), ...file.rows]
+    all[all.length - 1] = { ...file, status: 'T', text: last.text + file.text, rows }
+    return all
+  }, [])
 }
 // Git's status letter, read from the header. An untracked file has no index line.
 function status(body) {
