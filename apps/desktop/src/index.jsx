@@ -82,7 +82,7 @@ const unsentChat = (t) => {
   const c = thread(t.id)
   return c?.draft || c?.queue.length || c?.recovered?.length || c?.files.length
 }
-const statusHint = 'Run /status in this Codex tab, then copy the session ID again.'
+const statusHint = 'Run /status in this Codex tab, open Session, then copy the session ID again.'
 function focusDirection(document, w, p, direction) {
   const element = (id) => document.querySelector('[data-pane="' + id + '"]')
   const rect = (id) => element(id)?.getBoundingClientRect()
@@ -1178,7 +1178,7 @@ function App({
       files[1],
     ])
   }
-  const copySession = (t) => {
+  const copySession = async (t) => {
     // A tab's layout UUID is never the native agent session ID.
     const agent = signals[t.id]
     const chat = t.kind.type === 'chat'
@@ -1186,7 +1186,19 @@ function App({
     if (session?.trim()) return copied('session ID', session)
     if (!chat && agent?.name?.toLowerCase() === 'codex') {
       const id = visibleCodexSession(t.id, document)
-      if (!id) return clipboardToast(statusHint)
+      if (!id) {
+        const match = await window.flowmux.service({ op: 'codexCopyCandidate', id: t.id }).catch(() => null)
+        if (!match) return clipboardToast(statusHint)
+        return setPopup({
+          kind: 'alert',
+          title: 'Copy matching Codex session ID?',
+          body: match + '\n\nOne session in history matches this tab’s title and folder. ' +
+            'To verify the current ID, open /status → Session.\n\n' + t.title + '\n' + t.kind.cwd,
+          primary: true,
+          action: 'Copy matching ID',
+          accept: () => copied('session ID', match),
+        })
+      }
       return setPopup({
         kind: 'alert',
         title: 'Copy session ID from /status?',

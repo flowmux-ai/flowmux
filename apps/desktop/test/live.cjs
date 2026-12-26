@@ -1439,13 +1439,43 @@ module.exports = async (win, paths, post, state, connection) => {
   for (const handler of listeners) ipcMain.off('desktop:copy', handler)
   ipcMain.on('desktop:copy', observe)
   try {
-    const copyId = async () => {
-      await context('.focused .screen')
+    const copyId = async (selector = '.focused .screen') => {
+      await context(selector)
       await count('dialog.menu', 1)
       await pick('Copy session ID')
     }
     await copyId()
     await wait("document.querySelector('[role=alert]')?.innerText.includes('Run /status')")
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const home = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, '.codex')
+    const dir = path.join(home, 'sessions', '2026', '12', '26')
+    fs.mkdirSync(dir, { recursive: true })
+    const name = '한글 세션 찾기'
+    const addSession = (id, cwd) => {
+      const meta = { type: 'session_meta', payload: { id, cwd, source: 'vscode' } }
+      fs.writeFileSync(path.join(dir, id + '.jsonl'), JSON.stringify(meta) + '\n')
+      fs.appendFileSync(path.join(home, 'session_index.jsonl'), JSON.stringify({ id, thread_name: name }) + '\n')
+    }
+    const cwd = paths.get(ids[0])
+    addSession(statusId, cwd)
+    addSession(statusId.slice(0, -1) + '2', home)
+    vt(ids[0], '\x1b]2;' + name + ' | project\x07')
+    await wait("document.querySelector('.focused .tab.is-active').innerText.includes('한글 세션 찾기')")
+    post({ presence: ids[0], process: true, name: 'codex', status: 'idle' })
+    await checkAgents()
+    await copyId('.focused .tab.is-active')
+    await count('dialog.alert', 1)
+    assert.ok(await js('document.querySelector("dialog").innerText.includes(' + JSON.stringify(statusId) + ')'))
+    assert.deepEqual(copied, [])
+    await pick('Copy matching ID')
+    await count('dialog', 0)
+    assert.deepEqual(copied.splice(0), [statusId])
+    await wait("document.querySelector('[role=alert]')?.innerText.includes('Copied session ID')")
+    addSession(statusId.slice(0, -1) + '3', cwd)
+    await copyId()
+    await wait("document.querySelector('[role=alert]')?.innerText.includes('Run /status')")
+    assert.deepEqual(copied, [])
     const card = ['Model: GPT', 'Directory: /work', 'Session: ' + statusId]
     if (process.platform === 'win32') {
       // A title change does not guarantee that ConPTY has repainted the card.
@@ -1639,6 +1669,7 @@ module.exports = async (win, paths, post, state, connection) => {
   }
   await cancel()
   await count('dialog', 0)
+  post({ presence: ids[0], process: true })
   for (const id of ids.slice(0, 2)) {
     if (process.platform !== 'win32') await shellLine(id, '')
     vt(id, '\x1b]2;Shell\x07')

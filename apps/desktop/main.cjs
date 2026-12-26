@@ -1224,6 +1224,15 @@ app.whenReady().then(async () => {
       return Object.values(settings.sessions)
         .filter((s) => !s.terminal)
         .map(({ provider, sessionId, parentId, title, cwd, surface }) => ({ provider, sessionId, parentId, title, cwd, surface }))
+    if (q.op === 'codexCopyCandidate') {
+      const tab = tabs.get(q.id)
+      if (tab?.kind.type !== 'terminal' || latest.ssh?.[q.id]) return
+      const { title, kind: { cwd } } = tab
+      const id = await require('./session-history.cjs').codexCopyCandidate(title, cwd, isolatedHistory)
+      const current = tabs.get(q.id)
+      if (current?.title === title && current.kind.cwd === cwd) return id
+      return
+    }
     if (q.op === 'sessionHistory') {
       if (q.action !== 'close' && !tabs.has(q.id)) throw Error('Tab closed')
       return historyPanel(e.sender, q, host)

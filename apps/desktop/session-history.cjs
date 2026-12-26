@@ -108,6 +108,21 @@ function reader(provider, isolated) {
   return { read, stop }
 }
 
+// A title can suggest a copy candidate, never a binding for resume or control.
+exports.codexCopyCandidate = async function (title, cwd, isolated) {
+  const split = title.lastIndexOf(' | ')
+  if (split < 1 || !cwd) return
+  const name = title.slice(0, split).replace(/^[\s\u2800-\u28ff]+|[\s\u2800-\u28ff]+$/gu, '')
+  const source = reader('codex', isolated)
+  try {
+    const { rows } = await source.read()
+    const matches = rows.filter((row) => row.cwd === cwd && row.title === name)
+    if (matches.length === 1) return matches[0].sessionId
+  } finally {
+    source.stop()
+  }
+}
+
 exports.historyPanels = function (settings, isolated) {
   const panels = new Map()
   const watching = new WeakSet()
