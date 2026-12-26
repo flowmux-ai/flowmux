@@ -32,6 +32,12 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
   }
   await count('.xterm-screen', 1)
   const id = paths.keys().next().value
+  const checkLimit = async (id, lines) => {
+    await js('delete document.documentElement.dataset.rows')
+    post({ id, bytes: Buffer.from('History check\r\n'.repeat(lines + 200)), fixture: 'last' })
+    await wait('document.documentElement.dataset.rows !== undefined')
+    assert.equal(await js('Number(document.documentElement.dataset.rows)'), lines)
+  }
   if (!process.env.FLOWMUX_TEST_REOPEN)
     await require('./wheel-ui.cjs')({ win, js, wait, post, id, change })
 
@@ -91,6 +97,8 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
   )
   if (!reopen) {
     // Include conditional fields and separate controls for the same setting.
+    await count('.opacity-picker input:disabled', 2)
+    await count('input[name=focus_border_color]:disabled', 1)
     if (windows) await set('shell_preset', 'custom')
     for (const [name, value] of Object.entries(values)) {
       if (name !== 'shell_preset') await set(name, value)
@@ -115,6 +123,36 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
       ['Import GTK snapshot…', 'Open imported profile…'],
     )
     await count('[name=agent_idle_timeout_minutes]:disabled', 1)
+    const slider = 'document.querySelector(".opacity-picker [type=range]")'
+    await js(`{
+      const el = ${slider}
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el, '0')
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    }`)
+    await wait("document.querySelector('[name=focus_border_opacity]').value === '0'")
+    assert.equal(saved().focus_border_opacity, 60)
+    await js(slider + ".dispatchEvent(new Event('change', {bubbles: true}))")
+    await wait("document.documentElement.style.getPropertyValue('--pane-focus') === '#abcdef00'")
+    assert.equal(saved().focus_border_opacity, 0)
+    await set('focus_border_opacity', 60)
+    await wait(slider + ".value === '60'")
+    const { dialog } = require('electron')
+    const open = dialog.showOpenDialog
+    const picks = []
+    try {
+      fs.mkdirSync(path.join(profile, 'gtk-profiles'), { recursive: true })
+      dialog.showOpenDialog = async (_, options) => {
+        picks.push(options.properties)
+        return { canceled: true }
+      }
+      for (const action of ['Import GTK snapshot…', 'Open imported profile…']) {
+        await button(action)
+        await wait("!document.querySelector('.opt-General button:disabled:not([name])')")
+      }
+      assert.deepEqual(picks, [['openFile'], ['openDirectory']])
+    } finally {
+      dialog.showOpenDialog = open
+    }
     await js("document.querySelectorAll('.auto-agents input').forEach(e=>e.click())")
     await count('.auto-agents input:checked', 6)
     assert.equal(saved().chat_auto_allow_agents.length, 6)
@@ -171,7 +209,18 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
     Object.keys(values).length,
     'General settings and six theme colors',
   )
-  if (!reopen) return
+  if (reopen) assert.equal(fs.existsSync(path.join(profile, 'history.json')), false)
+  await checkLimit(id, 1500)
+  if (!reopen) {
+    await click('Add tab')
+    await count('.tab', 2)
+    const other = await js("document.querySelector('.tab.is-active').dataset.surface")
+    assert.notEqual(other, id)
+    await checkLimit(other, 1500)
+    await js('window.flowmux.send(' + JSON.stringify({ op: 'close', id: other }) + ')')
+    await count('.tab', 1)
+    return
+  }
   if (!windows) {
     const shell = require('node:child_process').execFileSync(
       'ps',
@@ -196,6 +245,13 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
   )
   post({ presence: id, process: true, name: 'Codex', status: 'working' })
   await count('.agents-bar', 1)
+  post({ id, bytes: Buffer.from('\x1b]9;Approval required\x07'), fixture: 'rows' })
+  for (const target of ['both', 'agent_bar', 'workspace', 'both']) {
+    await change('agent_notification_target', target)
+    await count('.ws-target.attention', target === 'agent_bar' ? 0 : 1)
+    await count('.agent-entry.attention', target === 'workspace' ? 0 : 1)
+  }
+  console.log('Unread agent highlighted in both lists and each list independently')
   const send = (m) =>
     js('window.flowmux.send(' + JSON.stringify({ op: 'surface', pane, ...m }) + ')')
   const file = path.join(profile, 'sample.txt')
@@ -235,6 +291,7 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
   await click('Options')
   await button('Reset to defaults')
   await count('dialog', 0)
+  await checkLimit(id, 5000)
   for (const page of pages) assert.equal(page.getZoomFactor().toFixed(2), '1.00')
   const reset = saved()
   for (const name of Object.keys(values))

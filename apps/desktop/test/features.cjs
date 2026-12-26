@@ -405,6 +405,10 @@ module.exports = async ({
   await button('Skills')
   await count('.skill', 2)
   await count('.skill-agent', 10)
+  await js("document.querySelectorAll('.skill summary').forEach(el => el.click())")
+  await count('.skill details[open] pre', 2)
+  assert.ok(await js("[...document.querySelectorAll('.skill pre')].every(el => el.innerText.trim())"))
+  await js("document.querySelectorAll('.skill summary').forEach(el => el.click())")
   const skillPath = path.join(
     process.env.FLOWMUX_DESKTOP_PROFILE,
     '.agents',
@@ -419,13 +423,28 @@ module.exports = async ({
     if (process.env.FLOWMUX_MIXED_BENCH && !sample) continue
     const row = `document.querySelector('.skill[data-skill="${skill}"] [data-agent="${agent}"]')`
     for (const [action, status] of [['Install', 'Up to date'], ['Remove', 'Install']]) {
-      const button = `Array.from(${row}.querySelectorAll('button')).find(b=>b.innerText==='${action}')`
-      await wait(button + '?.disabled===false')
-      await js(button + '.click()')
+      const control = `Array.from(${row}.querySelectorAll('button')).find(b=>b.innerText==='${action}')`
+      await wait(control + '?.disabled===false')
+      await js(control + '.click()')
       await wait(`${row}.querySelector('button').innerText==='${status}'`)
       if (sample) {
         assert.equal(fs.existsSync(skillPath), action === 'Install')
-        if (action === 'Install') await capture('skills')
+        if (action === 'Install') {
+          await capture('skills')
+          const original = fs.readFileSync(skillPath, 'utf8')
+          fs.writeFileSync(skillPath, 'Edited fixture')
+          await button('Refresh status')
+          const update = row + ".querySelector('button')"
+          await wait(update + ".innerText==='Update' && !" + update + '.disabled')
+          await js(update + '.click()')
+          await wait(update + ".innerText==='Up to date'")
+          assert.equal(fs.readFileSync(skillPath, 'utf8'), original)
+          const dir = path.dirname(skillPath)
+          const backup = fs.readdirSync(dir).find(name => name.startsWith('SKILL.md.flowmux-backup-'))
+          assert.ok(backup)
+          assert.equal(fs.readFileSync(path.join(dir, backup), 'utf8'), 'Edited fixture')
+          console.log('Skill update restored the bundled file and backed up the edit')
+        }
       }
     }
   }
