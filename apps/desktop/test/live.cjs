@@ -1134,6 +1134,42 @@ module.exports = async (win, paths, post, state, connection) => {
   assert.equal(Object.keys(state().pids).length, 1)
   console.log('Close all workspaces and reopen passed')
   const hasCanvas = "!!document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')"
+  if (await js(hasCanvas)) {
+    // Animated truecolor text must not grow the glyph atlas without limit.
+    const id = await js("document.querySelector('.tab.is-active').dataset.surface")
+    await js(`{
+      const create = document.createElement
+      window.pages = []
+      document.createElement = function (name, ...rest) {
+        const el = create.call(this, name, ...rest)
+        if (name === 'canvas') window.pages.push(el)
+        return el
+      }
+      window.restoreCanvas = () => {
+        document.createElement = create
+        delete window.pages
+        delete window.restoreCanvas
+      }
+      true
+    }`)
+    const print = (text) => post({ id, bytes: Buffer.from(text), fixture: 'rows' })
+    let color = 0
+    const largest = () => js('Math.max(0, ...window.pages.map((c) => c.width))')
+    const cleared = () => js('window.pages.some((c) => c.width === 0)')
+    while (!(await cleared())) {
+      assert.ok((await largest()) < 4096, 'The glyph atlas must be cleared before it needs a 4096 px page')
+      let text = '\x1b[H'
+      for (let i = 0; i < 1500; i++) {
+        const rgb = (color++ * 40503) & 0xffffff
+        text += `\x1b[38;2;${128 | (rgb >> 16)};${128 | ((rgb >> 8) & 255)};${128 | (rgb & 255)}m${'MW@#'[i % 4]}`
+      }
+      print(text)
+      await js('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))')
+    }
+    await js('window.restoreCanvas()')
+    print('\x1b[0m\x1b[2J\x1b[H')
+    console.log('Cleared the glyph atlas after', color, 'colored glyphs')
+  }
   const testMacRemount = process.platform === 'darwin' && (await js(hasCanvas))
   await require('./windows.cjs')(win, paths, post, capture, true)
   if (testMacRemount) {

@@ -157,6 +157,18 @@ const desktop = esbuild.build({
           // typical terminal sizes. Keep the larger page for zoom and HiDPI.
           const atlasSize = 'this._textureSize=512'
           if (patched.split(atlasSize).length !== 2) throw Error('Review xterm atlas dimensions')
+          // xterm keeps every glyph in every color it has drawn. An agent that
+          // animates truecolor text grows the atlas to several 256 MiB pages.
+          // Start again between frames, and allow more when one screen needs it.
+          const atlas = 'beginFrame(){return this._requestClearModel}'
+          const atlasInit = 'this._requestClearModel=!1'
+          const atlasChanged = 'this._requestClearModel=!0'
+          const atlasFrame = 'beginFrame(){return this._atlas?this._atlas.beginFrame():!0}'
+          const atlasSet = 'setAtlas(t){'
+          for (const marker of [atlas, atlasInit, atlasFrame, atlasSet]) {
+            if (patched.split(marker).length !== 2) throw Error('Review xterm atlas growth')
+          }
+          if (patched.split(atlasChanged).length !== 3) throw Error('Review xterm atlas growth')
           // RectangleRenderer reserves enough capacity for a busy screen. Upload
           // only the active eight-float rectangles. The first background quad
           // covers the entire viewport and can use the GPU's native clear.
@@ -182,6 +194,45 @@ const desktop = esbuild.build({
             .replace(sendRects, sendRects.replace('t.attributes', 'a.subarray(first*8,t.count*8)')
               .replace('t.count)', 't.count-first)'))
             .replace(atlasSize, 'this._textureSize=this._config.deviceCellHeight<=28&&this._config.deviceCellWidth<=16?256:512')
+            .replace(atlasInit, 'this._changes=0,this._limit=2**23,this._cleared=-1/0')
+            .replaceAll(atlasChanged, 'this._changes++')
+            .replace(atlas, `beginFrame(){
+              if(this._pages.reduce((n,p)=>n+p.canvas.width*p.canvas.height,0)>this._limit){
+                const now=performance.now()
+                this._limit=now-this._cleared<5000?Math.min(this._limit*2,2**25):2**23
+                this._cleared=now
+                for(const p of this._pages.splice(0)){
+                  this._onRemoveTextureAtlasCanvas.fire(p.canvas)
+                  p.canvas.width=p.canvas.height=0
+                }
+                this._activePages.length=0
+                this._overflowSizePage=void 0
+                this._cacheMap.clear()
+                this._cacheMapCombined.clear()
+                this._createNewPage()
+                this._changes++
+              }
+              return this._changes
+            }`)
+            // Each terminal that shares the atlas refreshes once after a change
+            // and frees the textures of pages that are gone.
+            .replace(atlasFrame, `beginFrame(){
+              if(!this._atlas)return!0
+              const changes=this._atlas.beginFrame()
+              if(changes===this._changes)return!1
+              this._changes=changes
+              const gl=this._gl
+              this._atlasTextures.forEach((t,i)=>{
+                if(i>=this._atlas.pages.length&&t.version!==-1){
+                  gl.activeTexture(gl.TEXTURE0+i)
+                  gl.bindTexture(gl.TEXTURE_2D,t.texture)
+                  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,null)
+                }
+                t.version=-1
+              })
+              return!0
+            }`)
+            .replace(atlasSet, atlasSet + 'this._changes=void 0;')
             .replace(mipmap, 't.texParameteri(t.TEXTURE_2D,t.TEXTURE_MIN_FILTER,t.LINEAR)')
             .replace(init, init + 'this._frameReady=false;')
             .replace(resize, resize + ',' + repaint)
