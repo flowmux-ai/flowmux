@@ -230,7 +230,7 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
     assert.match(shell.trim(), /(^|\/)-?(?:da)?sh$/)
   }
   const pane = state().spaces[0].focus
-  await js(
+  const chat = await js(
     'window.flowmux.service(' +
       JSON.stringify({ op: 'openChat', agent: 'codex', pane, cwd: profile }) +
       ')',
@@ -243,14 +243,16 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
   })()`),
     ['20px', '36px', 'rgb(171, 18, 5)'],
   )
-  post({ presence: id, process: true, name: 'Codex', status: 'working' })
+  // A late shell title can clear a simulated terminal agent on Windows.
+  post({ chat, name: 'Codex', approval: { key: 'fixture', title: 'Approval required', labels: ['Deny'] } })
   await count('.agents-bar', 1)
-  post({ id, bytes: Buffer.from('\x1b]9;Approval required\x07'), fixture: 'rows' })
+  await count('.agent-entry.attention', 1)
   for (const target of ['both', 'agent_bar', 'workspace', 'both']) {
     await change('agent_notification_target', target)
     await count('.ws-target.attention', target === 'agent_bar' ? 0 : 1)
     await count('.agent-entry.attention', target === 'workspace' ? 0 : 1)
   }
+  post({ chat, approval: null })
   console.log('Unread agent highlighted in both lists and each list independently')
   const send = (m) =>
     js('window.flowmux.send(' + JSON.stringify({ op: 'surface', pane, ...m }) + ')')
