@@ -1213,6 +1213,30 @@ module.exports = async (win, paths, post, state, connection) => {
     await count('.xterm', 1)
     console.log('No WebGL context release extension in this run')
   }
+  if (testMacRemount) {
+    await wait(hasCanvas)
+    // A tab shown again draws with the DOM until it is used. Typing then
+    // moves it to WebGL, which must not change the spacing or the size.
+    const width = "document.querySelector('.xterm-screen').getBoundingClientRect().width"
+    const active = "document.querySelector('.tab.is-active').dataset.surface"
+    const other = "document.querySelector('.tab:not(.is-active) [role=tab]').click()"
+    const fresh = await js(active)
+    const accelerated = await js(width)
+    await js(other)
+    await wait(`${active}!==${JSON.stringify(fresh)}`)
+    await js(other)
+    await wait(`${active}===${JSON.stringify(fresh)}`)
+    await delay(500)
+    assert.equal(await js(hasCanvas), false, 'A quiet terminal shown again uses the DOM')
+    assert.equal(await js(width), accelerated, 'Both renderers must use the same cell width')
+    for (let i = 0; i < 3; i++) {
+      post({ id: fresh, bytes: Buffer.from('\x1b[0m'), fixture: 'rows' })
+      await delay(50)
+    }
+    await wait(hasCanvas)
+    assert.equal(await js(width), accelerated, 'Typing must not change the letter spacing')
+    console.log('Letter spacing stayed the same when typing moved the terminal to WebGL')
+  }
   await js(
     'document.querySelector(".tab.is-active [role=tab]").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))',
   )

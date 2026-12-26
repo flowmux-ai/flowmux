@@ -98,13 +98,22 @@ const desktop = esbuild.build({
         build.onLoad({ filter: /[/\\]xterm\.mjs$/ }, ({ path }) => {
           const source = fs.readFileSync(path, 'utf8')
           const marker = 'this._validateAndSet(e.width,e.fontBoundingBoxAscent'
-          if (source.split(marker).length !== 2)
-            throw Error('Review xterm cell metrics before updating')
+          // Floor device pixels in the DOM renderer too. A terminal can move
+          // from it to WebGL in use, and its text must not shift.
+          const advance = 'this.dimensions.device.char.width=this._charSizeService.width*e'
+          for (const text of [marker, advance])
+            if (source.split(text).length !== 2)
+              throw Error('Review xterm cell metrics before updating')
           return {
-            contents: source.replace(
-              marker,
-              'this._validateAndSet(window.flowmux?.platform==="linux"?Math.round(e.width):e.width,e.fontBoundingBoxAscent',
-            ),
+            contents: source
+              .replace(
+                marker,
+                'this._validateAndSet(window.flowmux?.platform==="linux"?Math.round(e.width):e.width,e.fontBoundingBoxAscent',
+              )
+              .replace(
+                advance,
+                'this.dimensions.device.char.width=Math.floor(this._charSizeService.width*e)',
+              ),
           }
         })
         build.onLoad({ filter: /[/\\]addon-webgl\.mjs$/ }, ({ path }) => {
