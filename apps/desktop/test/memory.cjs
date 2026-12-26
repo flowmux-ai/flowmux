@@ -11,7 +11,9 @@ module.exports = async (win, paths, post, state, connection) => {
     }
     throw Error('Timeout: ' + check)
   }
-  const sample = (name) => measure(name, paths.size, 2600, state)
+  const sample = (name, shells = paths.size) => measure(name, shells, 2600, state)
+  if (process.env.FLOWMUX_BENCH_LAYOUT === 'scale')
+    return require('./scale.cjs')({ win, js, wait, sample, state })
   const split = process.env.FLOWMUX_BENCH_LAYOUT === 'grid'
   const multi = process.env.FLOWMUX_BENCH_LAYOUT === 'multi'
   const tabs = multi ? 13 : 12

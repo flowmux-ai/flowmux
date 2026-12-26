@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Sample the Unix process tree for the same hidden workloads as memory.ps1."""
+"""Sample the desktop process tree during terminal, mixed or scaling workloads."""
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,10 @@ import statistics
 import subprocess
 import tempfile
 import time
+
+
+if os.uname().sysname == "Darwin":
+    rusage = ctypes.CDLL(None).proc_pid_rusage
 
 
 def tree(root, roles):
@@ -23,13 +28,22 @@ def tree(root, roles):
     ids = {root, *map(int, roles)}
     while more := {i for i, row in rows.items() if row["parent"] in ids} - ids:
         ids.update(more)
-    return {i: rows[i] for i in ids if i in rows}
+    result = {i: rows[i] for i in ids if i in rows}
+    if os.uname().sysname == "Darwin":
+        # sys/resource.h: 16-byte UUID and 18 counters in rusage_info_v2.
+        info = (ctypes.c_uint64 * 20)()
+        for pid, row in result.items():
+            if not rusage(pid, 2, ctypes.byref(info)):
+                row["footprint_kib"] = info[9] // 1024
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mixed", action="store_true")
-    parser.add_argument("--endurance", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mixed", action="store_true")
+    mode.add_argument("--endurance", action="store_true")
+    mode.add_argument("--scale", action="store_true")
     parser.add_argument("--disable-gpu", action="store_true")
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parents[1])
@@ -57,9 +71,9 @@ def main():
         env.update(FLOWMUX_BENCH_SOAK="1", FLOWMUX_BENCH_LAYOUT="windows")
         cmd.append("--memory-test")
         last = "settled"
+    if args.scale:
+        env["FLOWMUX_BENCH_LAYOUT"] = "scale"
     if args.endurance:
-        if args.mixed:
-            parser.error("endurance requires the terminal workload")
         env["FLOWMUX_BENCH_ENDURANCE"] = "1"
     seen = set()
     start = time.monotonic()
@@ -76,6 +90,7 @@ def main():
                     meta = json.loads(stage.read_text())
                     assert meta["pid"] == child.pid
                     samples = []
+                    footprints = []
                     for _ in range(5):
                         rows = tree(child.pid, meta["roles"])
                         seen.update(rows)
@@ -84,10 +99,14 @@ def main():
                         for pid in meta["shells"]:
                             assert rows[pid]["parent"] == host and rows[pid]["role"] == "bash", rows
                         samples.append(sum(row["rss_kib"] for row in rows.values()) / 1024)
+                        if all("footprint_kib" in row for row in rows.values()):
+                            footprints.append(sum(row["footprint_kib"] for row in rows.values()) / 1024)
                         print(json.dumps(dict(stage=stage.stem, processes=rows,
                                               seconds=time.monotonic() - start)), file=log, flush=True)
                         time.sleep(0.25)
-                    print(stage.stem, round(statistics.median(samples), 1), "MiB RSS", flush=True)
+                    footprint = (f", {statistics.median(footprints):.1f} MiB footprint"
+                                 if len(footprints) == len(samples) else "")
+                    print(stage.stem, round(statistics.median(samples), 1), "MiB RSS" + footprint, flush=True)
                     ack.touch()
                 time.sleep(0.1)
         assert child.returncode == 0 and (profile / (last + ".ok")).exists()

@@ -298,6 +298,17 @@ Use `FLOWMUX_TEST_FEATURES=1` with `FLOWMUX_TEST_AUTO_ALLOW=1` for the isolated 
 
 The UI test uses synthetic drag and keyboard events, checks real shell output in a detached window and searches for it after reattaching. It injects fixed OSC sequences for agent and notification cases. It never launches an agent. For a layout comparison set `FLOWMUX_CAPTURE=1` and `FLOWMUX_DESKTOP_CWD` to equivalent folders with the same basename on each platform, then run `npm run test:ui`. Compare the two resulting files with `node test/compare-layout.cjs first/bounds.json second/bounds.json`. The test checks positions and sizes rounded to CSS pixels. It does not compare rendered pixels with GTK.
 
+On macOS and Linux, run `python3 test/memory.py --scale` here after building the UI
+and the Rust host. Set `FLOWMUX_TEST_VISIBLE=1` for a visible window. Compare runs
+with the same focus state, since cursor blinking changes GPU memory.
+Use `FLOWMUX_BENCH_MAX_HISTORY=1` to repeat the test at the one-million-line scrollback limit.
+The test keeps 12 terminal tabs alive while opening 11 more workspaces,
+then adds eight chat tabs and starts eight local provider fixtures. Each
+fixture streams 512 pieces of text. The last stage keeps the original shell
+and closes the rest. The log includes opening times, view updates and median
+process tree RSS. On macOS it also reports the sum of physical footprints.
+The printed directory contains the per-process samples in `raw.jsonl`.
+
 For an isolated Windows test with a real window, run the following from this directory after building.
 
 ```powershell
