@@ -9,6 +9,11 @@ tabs cost less with Electron. After 60,000 lines of output, the macOS GTK
 host alone accounted for 122.3 MiB and Electron used less memory overall.
 Ubuntu still favored GTK.
 
+These packages predate the limit on the terminal's GPU glyph cache. Before that
+limit, long output with many colors could fill more than 1 GiB of GPU memory.
+Flowmux now clears the cache at about 8 million pixels, or at up to 32 million
+while output refills it quickly.
+
 ## Whole app and shells
 
 All measurements are in MiB. Compare the two apps within each OS. macOS

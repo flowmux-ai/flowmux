@@ -4,6 +4,7 @@
 
 An SSH workspace uses the local OpenSSH client. Each workspace owns a control
 connection; its terminal tabs use separate channels over that connection.
+On Windows there is no shared connection, so each tab signs in separately.
 The remote host does not need flowmux installed, but its login shell must
 support POSIX shell syntax.
 
@@ -30,7 +31,8 @@ commands are not copied. Loading defaults never overwrites edits already
 made in the dialog.
 
 The defaults persist in the OS credential store: Secret Service on Linux
-(for example GNOME Keyring or KWallet), and Keychain on macOS. Use a
+(for example GNOME Keyring or KWallet), Keychain on macOS, and Credential
+Manager on Windows. Use a
 password-protected persistent keyring for encryption at rest; Flowmux also
 encrypts Secret Service transport. Different Flowmux state directories use
 separate entries. Connection details are stored in the secret payload, not
@@ -96,7 +98,6 @@ To send comments, run Codex (or another supported agent) in a terminal in the
 same SSH workspace, save the comments, and select the agent under **Send**.
 The agent must be idle with an empty prompt. Flowmux sends the feedback through
 that terminal's existing SSH channel; remote Flowmux hooks are not required.
-Disconnecting or replacing the channel invalidates an open Send selection.
 Remote agent detection uses terminal screen/title evidence, so it cannot verify
 the agent's exact process or session identity. If detection is unavailable,
 use **Copy feedback** and paste into the intended agent yourself.

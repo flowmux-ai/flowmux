@@ -41,7 +41,8 @@ Turn off **Automatic focus colors** to use the saved color and opacity.
 Older settings without this field enable automatic colors only when both
 focus settings match the old defaults; custom settings remain manual.
 `default_shell` selects the command for new tabs; a per-tab IPC `shell` takes
-precedence, then `$SHELL` is used. Invalid commands fall back safely.
+precedence, then `$SHELL` is used. On Windows the default is PowerShell.
+Invalid commands fall back safely.
 `agent_bar_mode` switches Agent Activity from the resizable lower side-panel
 area to the compact bottom bar.
 `agent_sort_mode` orders the side panel's Agents list: `attention` (default),
@@ -69,8 +70,9 @@ to choose which Claude/Codex usage windows appear in the footer. The selections
 are saved in `usage_bar_pins`: an omitted or `null` provider keeps the automatic
 selection; an empty array hides that provider's meters.
 
-Desktop uses Chromium. **Options → General → Browser web view** displays `Chromium`. Legacy `default_browser_engine` values are preserved for existing profile
-storage compatibility and do not launch Chrome/Firefox or import their cookies.
+Desktop uses Chromium for every page. **Options → General → Browser profile for new tabs**
+(`default_browser_engine`) chooses a separate Flowmux cookie store: Default, Chrome,
+Firefox or Custom. It does not launch Chrome or Firefox or import their cookies.
 `scrollback_lines` defaults to 5,000 and is
 clamped to `1,000..=1,000,000` for newly created terminal tabs.
 
@@ -193,10 +195,8 @@ preset does not remove the file; select **User theme file** to return to it.
 Custom colors remain in effect when switching sources. The Theme tab shows
 how many are active; each **Reset** button restores that field's inherited
 color, while **Reset theme colors** restores all of them.
-The live preview shows terminal output, an error, selection and cursor colors,
-and a short code sample using the effective colors, including overrides. It
-does not execute commands. Each source is labeled **Light** or **Dark**.
-Both normal and bright ANSI banks are shown in the preview. GitHub Dark offers
+The live preview shows the background, text and the 16 normal and bright ANSI
+colors, including overrides. GitHub Dark offers
 a neutral dark palette; Gruvbox Light uses a warm cream canvas with stronger
 accents. The Flowmux Contrast Dark/Light pair prioritizes colored-log legibility.
 A `theme = ...` line does not load another theme
@@ -235,8 +235,9 @@ See [keyboard shortcuts](keybindings.md) for action names and context behavior.
 
 ## State and environment
 
-`state.json` in the state directory is managed by Flowmux and is not a
-user-editable configuration file. Runtime context variables include
+`layout.json` in the desktop profile is managed by Flowmux and is not a
+user-editable configuration file. `state.json` in the state directory belongs to
+the GTK app and is read only by the importer. Runtime context variables include
 `FLOWMUX_PANE_ID`, `FLOWMUX_SURFACE_ID`, `FLOWMUX_WORKSPACE_ID`,
 `FLOWMUX_TAB_ID`, `FLOWMUX_SOCKET_PATH`, and optional
 `FLOWMUX_BUNDLED_CLI_PATH`. `FLOWMUX_RUNTIME_DIR` can isolate a smoke run;

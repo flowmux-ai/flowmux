@@ -5,8 +5,7 @@
 ## Install
 
 [Download a stable Flowmux release](https://github.com/flowmux-ai/flowmux/releases/latest).
-Electron packages start at 0.17.0. The version workflow creates a tag after a
-workspace version bump reaches main. The website installer follows the latest
+Electron packages start at 0.17.0. The website installers follow the latest
 published release, so check the release number before upgrading.
 
 | Platform | Package | Start Flowmux |
@@ -19,6 +18,45 @@ The Linux amd64 release includes two names for the same Debian package to suppor
 the existing website installer. Install only one. See the [macOS guide](../packaging/macos/README.md)
 for signing details. To verify downloads, compare the SHA-256 digest of the file
 with its adjacent `.sha256` file.
+
+### Windows
+
+None of the three ways needs administrator rights.
+
+| Way | Installs to | Updates |
+|---|---|---|
+| `irm https://flowmux.org/install.ps1 \| iex` | `%LOCALAPPDATA%\Programs\Flowmux` | Run the command again, or use **Options → Update** |
+| `Flowmux-Setup-x64.exe` | `%LOCALAPPDATA%\Programs\Flowmux`, or the folder you choose | Run the newer setup, or use **Options → Update** |
+| Portable `flowmux-desktop_VERSION_amd64.zip` | Any new folder. Extract the whole ZIP | Extract the newer ZIP to a new folder |
+
+The PowerShell command works in Windows PowerShell 5.1 and PowerShell 7. It downloads
+the setup from the latest release, checks its SHA-256 digest and runs it. A release
+without a setup EXE installs the portable ZIP instead. It then offers Git, GitHub CLI
+and the `claude`, `codex` and `agy` commands. Set these variables before running it:
+
+| Variable | Effect |
+|---|---|
+| `FLOWMUX_INSTALL_VERSION` | Install this release, for example `0.17.0` |
+| `FLOWMUX_INSTALL_DIR` | Folder for a first installation |
+| `FLOWMUX_INSTALL_PACKAGE=zip` | Install the portable copy, which has no uninstaller |
+| `FLOWMUX_INSTALL_YES=1` | Install the optional tools without asking |
+| `FLOWMUX_INSTALL_TOOLS=0` | Skip the optional tools |
+
+For example, `$env:FLOWMUX_INSTALL_TOOLS = '0'; irm https://flowmux.org/install.ps1 | iex`.
+
+- **Flowmux is running:** setup stops without changing anything, also when Flowmux is
+  hidden after **Keep running**. Open Flowmux, quit it with **Stop agents** and try again.
+- **SmartScreen warning:** a release without a publisher signature can show
+  **Windows protected your PC**. Compare the checksum, then choose **More info → Run anyway**:
+
+  ```powershell
+  (Get-FileHash .\Flowmux-Setup-x64.exe).Hash
+  ```
+
+  Setup from the PowerShell command reports a missing signature and stops if a signature is invalid.
+- **Remove Flowmux:** quit it, then uninstall **Flowmux** in Windows **Installed apps**.
+  For a portable copy, delete its folder and any Start menu shortcut. Your settings and
+  history stay in `%APPDATA%\flowmux-desktop` until you delete that folder.
 
 ## Upgrade from GTK
 
@@ -70,16 +108,24 @@ snapshot later does not load its executable settings.
 
 ## Update or roll back Electron
 
-Use **Options → Update**. Builds with a pinned release key can verify the matching
-installer and its adjacent `.sig` before opening it. For rollback, keep the older
+Use **Options → Update**. A build with a pinned release key downloads the matching
+installer and verifies its signature first:
+
+- **Windows setup:** Flowmux asks to quit, installs the update and reopens.
+  **Cancel** or **Keep running** postpones it to the next full quit.
+- **Windows portable:** opens the setup EXE, which installs a separate copy.
+- **macOS:** opens the DMG. Quit Flowmux and replace the app.
+- **Ubuntu:** needs the Debian package installed under `/opt/flowmux`.
+- **Built from source on macOS or Ubuntu:** offers **Build and install from source…** instead.
+
+Other copies open the release page. For rollback, keep the older
 installer and signature together with their original names. Without a key or a
 matching signed download, open the release page and install manually. Check the
 publisher and the checksum before installing. A checksum alone cannot establish
 who published a package.
 
-Save work and quit Flowmux before completing installation. Use the same package
-type as the original installation. Portable Windows users should extract a fresh
-ZIP and start the new executable. A setup EXE installs a separate per-user copy.
+When you install by hand, save work and quit Flowmux first. Use the same package
+type as the original installation.
 On macOS replace the app in the folder that holds it now, `/Applications` or
 `~/Applications`. On Ubuntu use apt with the
 desired local package and review any downgrade prompt. If necessary, remove the

@@ -4,7 +4,8 @@
 
 Claude Code, Codex, Gemini CLI and Antigravity CLI (`agy`) can lead a Team
 workspace with this skill. All four providers can also run workers, regardless
-of which agent is leading.
+of which agent is leading. The skill's managed workers require macOS or Linux.
+On Windows, open visible worker splits with `flowmux team-spawn`.
 
 `flowmux-team` defaults to the current agent, including in Team workspaces.
 Workers in visible panes are used for useful independent parallel work, justified

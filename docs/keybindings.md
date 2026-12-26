@@ -4,9 +4,9 @@
 
 Shortcuts are the built-in defaults from `flowmux-config`. Except for copy
 and paste, they can be changed under Options → Keybindings. Action names are the keys used in
-`options.json`. Linux and macOS use the platform-specific accelerators below.
+`options.json`. Windows uses the same defaults as Linux.
 
-| ActionId | Linux | macOS |
+| ActionId | Linux and Windows | macOS |
 |---|---|---|
 | split-right / split-down | Ctrl+Shift+PageUp / PageDown | Cmd+Shift+PageUp / PageDown |
 | focus-left/right/up/down | Alt+Arrow | Alt+Arrow |

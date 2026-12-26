@@ -22,29 +22,50 @@ notifications in one window. Flowmux 0.17 uses the same Electron desktop on **Li
 
 ## Install
 
-Download [the latest stable release](https://github.com/flowmux-ai/flowmux/releases/latest).
-Choose **0.17.0 or later** for Electron.
+| Your computer | One command | Or download |
+|---|---|---|
+| **Windows x64** | `irm https://flowmux.org/install.ps1 \| iex` in PowerShell | [Flowmux-Setup-x64.exe](https://github.com/flowmux-ai/flowmux/releases/latest/download/Flowmux-Setup-x64.exe) |
+| **macOS on Apple Silicon** | `curl -fsSL https://flowmux.org/install.sh \| sh` | DMG from [the latest release](https://github.com/flowmux-ai/flowmux/releases/latest) |
+| **Ubuntu 22.04+**, amd64 or arm64 | `curl -fsSL https://flowmux.org/install.sh \| sh` | `.deb` from [the latest release](https://github.com/flowmux-ai/flowmux/releases/latest) |
 
-- **Windows x64** — download and run [Flowmux-Setup-x64.exe](https://github.com/flowmux-ai/flowmux/releases/latest/download/Flowmux-Setup-x64.exe). It installs for your user account without administrator rights. You can also extract the entire portable ZIP and run `Flowmux.exe`. Choose PowerShell or Command Prompt under **Options → General → Default shell**.
-- **Ubuntu 22.04+** — install the matching amd64 or arm64 `.deb` with `sudo apt install ./FILENAME.deb`, substituting the downloaded filename.
-- **Apple Silicon** — open the DMG and drag **Flowmux.app** into Applications.
+The commands install the latest release and verify its SHA-256 checksum first.
+The Electron desktop starts at **0.17.0**.
 
-The website installers download the latest release and verify its SHA-256 checksum.
-On Ubuntu and Apple Silicon run:
+### Windows
+
+You do not need administrator rights, Git or a source build. Pick one:
+
+- **PowerShell** — open PowerShell and run:
+
+  ```powershell
+  irm https://flowmux.org/install.ps1 | iex
+  ```
+
+  It installs Flowmux for your account, then offers Git, GitHub CLI and the `claude`,
+  `codex` and `agy` commands. You can skip each one.
+- **Setup EXE** — download and run [Flowmux-Setup-x64.exe](https://github.com/flowmux-ai/flowmux/releases/latest/download/Flowmux-Setup-x64.exe).
+- **Portable ZIP** — download `flowmux-desktop_VERSION_amd64.zip` from
+  [the latest release](https://github.com/flowmux-ai/flowmux/releases/latest),
+  extract all of it to a new folder and run `Flowmux.exe`.
+
+Then open **Flowmux** from the Start menu. New tabs use PowerShell. Choose Command
+Prompt under **Options → General → Default shell**. If a release has no publisher
+signature, Windows SmartScreen can ask before it runs: compare the checksum, then choose
+**More info → Run anyway**.
+
+Before you install over a running copy, quit Flowmux and choose **Stop agents**.
+See [Windows options, updates and removal](docs/setup.md#windows).
+
+### macOS and Ubuntu
 
 ```sh
 curl -fsSL https://flowmux.org/install.sh | sh
 ```
 
-On Windows x64 run this in PowerShell. It installs the setup EXE for your account, or the
-portable ZIP when a release has no setup, without Git or a source build. It then offers Git,
-GitHub CLI and the `claude`, `codex` and `agy` commands. Set `FLOWMUX_INSTALL_YES=1` to accept them
-or `FLOWMUX_INSTALL_TOOLS=0` to skip them.
-Quit Flowmux first, choosing **Stop agents**; setup stops without changes while Flowmux runs.
+To install by hand, open the DMG and drag **Flowmux.app** into Applications, or run
+`sudo apt install ./FILENAME.deb` with the downloaded filename.
 
-```powershell
-irm https://flowmux.org/install.ps1 | iex
-```
+### Upgrade and build
 
 Upgrading from GTK? [Check the steps for your installation](docs/setup.md#upgrade-from-gtk).
 On first launch, choose **Import** to copy supported workspaces into the desktop profile.
@@ -55,7 +76,7 @@ Keep the old profile until you have verified the migration. [Read about backups,
 
 ## Features
 
-The following Desktop captures use a sample project and simulated agent events.
+These captures show the current desktop with sample projects and simulated agent output.
 
 ### Agent notifications
 
@@ -76,7 +97,19 @@ session data within each flowmux profile, separately from your host browsers.
 Flowmux also supports opt-in [WebDriver automation](docs/webkit-automation.md)
 for Selenium clients, with native input in separate temporary browser windows.
 
-<img src="resources/screenshot/desktop/browser.png" alt="browser control" width="100%" />
+<img src="resources/screenshot/desktop/browser.png" alt="An agent checks a coupon on a local page in the browser tab beside its terminal" width="100%" />
+
+### Chat
+
+Talk to Claude Code, Codex, OpenCode, Gemini, Cline or Antigravity in a chat tab
+beside your terminals. A chat shows replies, commands and file changes as they
+happen, and asks before a step that needs your approval. Mention files with **@**,
+paste images, queue the next message and return to any saved session. Click
+**Add chat** in a pane or press **Ctrl+Shift+J**.
+
+Scripts and other agents can use the same chats through `flowmux chat`.
+
+<img src="resources/screenshot/desktop/chat.png" alt="A Codex chat shows a code change and asks to run a command" width="100%" />
 
 ### Split panes and overview mode
 
@@ -163,7 +196,8 @@ conversations for corrections. Independent review starts a fresh conversation.
 Install **Flowmux Team** for your agent from **Options → Skills**, then choose
 **New Team Workspace** from the sidebar menu or command palette. Start your lead
 agent there and ask it to delegate research, implementation, or review.
-See the [team guide](docs/agent-teams.md) for setup and example workflows.
+The skill's managed workers need macOS or Linux. On Windows, open workers with
+`flowmux team-spawn`. See the [team guide](docs/agent-teams.md) for setup and example workflows.
 
 <img src="resources/screenshot/desktop/team.png" alt="Team workspace: a lead agent delegates tasks to workers in visible split panes" width="100%" />
 
@@ -186,7 +220,8 @@ keep watching the office.
 
 Try more than one fix without losing the conversation. Right-click a Claude Code,
 Codex, or OpenCode terminal → **Fork session**, and a branch with the same
-history opens in a split on the right. Fork a fork to branch again.
+history opens in a split on the right. Fork a fork to branch again. On Windows, open
+this menu with **Ctrl+right-click**; a plain right-click copies the selection or pastes.
 
 **Session Flow** draws the fork tree for the workspace, so you can see where each
 branch came from and compare their results. Click a node to jump to its pane.

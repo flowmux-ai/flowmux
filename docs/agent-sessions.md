@@ -140,23 +140,25 @@ manual use.
 Right-click an identified, idle Claude Code, Codex, or OpenCode terminal and
 choose **Fork session** to split that pane into left and right halves. The
 original session stays on the left; the new native session opens on the right.
+On Windows, open the menu with Ctrl+right-click or the Menu key; a plain
+right-click copies the selection or pastes.
 Forked sessions start in YOLO mode, using the provider's automatic approval
 option (and disabling Codex's sandbox).
 The action is disabled when the installed tool or current session cannot safely
 fork. A conversation fork shares the project directory; it does not create a Git
 branch or worktree.
 
-When an open terminal tab belongs to a known fork family, its workspace item
-shows a **Session Flow** button. Click it to open the graph above the existing
-panes, initially using about a third of the available height. The graph includes
+Click **Session Flow** at the bottom of the side panel, or press **Ctrl+Alt+B**,
+to open the graph above the existing panes. It initially uses about a third of
+the available height. The graph includes
 known ancestors, siblings, and descendants. Separate families appear together;
 opening several sessions in one family does not duplicate that graph. The
 relationships belong to sessions, so different workspaces can show the same
 family with independent camera positions.
 
 - Scroll or pinch to zoom around the pointer; use **Fit** to see the whole graph.
-- Drag empty space, hold Space while dragging, use the middle mouse button, or
-  enable **Pan** to move the view. Dragging a node moves it and its connected
+- Drag empty space, hold Space while dragging, or use the middle mouse button
+  to move the view. Dragging a node moves it and its connected
   layout without opening a session.
 - Click an available node, or select it with the arrow keys and press Enter, to
   open it. A closed session resumes to the right of the last focused pane below
