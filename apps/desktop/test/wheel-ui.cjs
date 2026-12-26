@@ -28,12 +28,12 @@ module.exports = async ({ win, js, wait, post, id, change }) => {
     post({ id, bytes: Buffer.from(sequence), fixture: 'last' })
     await wait('document.documentElement.dataset.rows !== undefined')
   }
-  const wheel = (deltas) =>
+  const wheel = (deltas, event = (deltaY) => ({ deltaMode: 1, deltaY })) =>
     js(`{
     const el=document.querySelector('.xterm-screen')
     const {x,y}=el.getBoundingClientRect()
-    for(const deltaY of ${JSON.stringify(deltas)}) el.dispatchEvent(new WheelEvent('wheel',{
-      bubbles:true,cancelable:true,deltaMode:1,deltaY,clientX:x+40,clientY:y+40
+    for(const event of ${JSON.stringify(deltas.map(event))}) el.dispatchEvent(new WheelEvent('wheel',{
+      bubbles:true,cancelable:true,...event,clientX:x+40,clientY:y+40
     }))
   }`)
   const listeners = ipcMain.listeners('desktop:command')
@@ -93,24 +93,15 @@ module.exports = async ({ win, js, wait, post, id, change }) => {
     await write('\x1b[?1000h\x1b[?1006h')
     await speed(3.25)
     // A CLI can receive several wheel ticks in one Chromium event or a tick in parts.
-    const [x, y] = await point()
-    await js(`window.wheelSeen=[];addEventListener('wheel',(e)=>e.isTrusted&&
-      window.wheelSeen.push([e.deltaMode,e.deltaY,e.wheelDeltaY,e.clientX,e.clientY]),{capture:true})`)
+    // Dispatch in the page: the debugger only sends whole ticks, and events from
+    // sendInputEvent can arrive seconds later while the test window is hidden.
     for (const ticks of [[1, 1, 1, 1], [-4], [0.25, 0.25, 0.5, 1, 2]]) {
       input = ''
-      await js('window.wheelSeen.length=0')
-      for (const wheelTicksY of ticks) {
-        win.webContents.sendInputEvent({
-          type: 'mouseWheel', x, y, wheelTicksY, deltaX: 0, deltaY: wheelTicksY * 40, canScroll: true,
-        })
-        await delay(70)
-      }
-      // A runner without a GPU can deliver wheel events well after they are sent.
+      await wheel(ticks, (n) => ({ deltaY: n * -40, wheelDeltaY: n * 120 }))
       for (let i = 0; input.split('M').length < 14 && i < 150; i++) await delay(20)
-      const seen = 'SGR wheel ticks ' + ticks + ', events ' + JSON.stringify(await js('window.wheelSeen'))
       const report = input.match(/^\x1b\[<(64|65);\d+;\d+M/)
-      assert.equal(report?.[1], ticks[0] > 0 ? '64' : '65', seen)
-      assert.equal(input, report[0].repeat(13), seen)
+      assert.equal(report?.[1], ticks[0] > 0 ? '64' : '65')
+      assert.equal(input, report[0].repeat(13), 'SGR wheel ticks ' + ticks)
     }
     console.log('CLI received 13 SGR reports at 3.25× for separate, coalesced and fractional ticks')
     await write('\x1b[?1006l\x1b[?1000l')
