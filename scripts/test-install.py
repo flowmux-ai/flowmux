@@ -3,6 +3,7 @@
 """Check installer OS routing without building or changing host packages."""
 import errno
 import os
+import plistlib
 import pty
 import select
 import time
@@ -262,6 +263,7 @@ class MacosDependencyTests(unittest.TestCase):
         for prefix in ("/opt/homebrew", "/usr/local"):
             text = text.replace(f"{prefix}/opt/node@", f"{self.root}/opt/node@")
         self.script.write_text(text)
+        (self.root / "source/Cargo.toml").write_text('rust-version = "1.0"\n')
         for name in ["uname", "xcrun", "brew", "cargo", "xcode-select",
                      "codesign", "ditto", "iconutil", "launchctl", "open", "plutil", "xattr"]:
             path = self.bin / name
@@ -379,6 +381,64 @@ elif name == "cargo": sys.exit(23)  # Stop before any real build or app mutation
         self.assertIn("xcode-select --install", self.calls())
         self.assertIn("rerun ./install.sh", result.stderr)
         self.assertNotIn("cargo build", self.calls())
+
+    def test_check_reports_a_rust_older_than_the_build_needs(self):
+        for tool, output in [("node", "24"), ("npm", "11.0.0"), ("rustc", "rustc 1.80.1 (abc 2024-08-06)")]:
+            (self.bin / tool).write_text(f"#!/bin/sh\necho '{output}'\n")
+            (self.bin / tool).chmod(0o755)
+        self.assertEqual(self.run_installer("--check").returncode, 0)
+        (self.root / "source/Cargo.toml").write_text('rust-version = "1.93"\n')
+        result = self.run_installer("--check")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Rust 1.93 or newer is required; found 1.80.1", result.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin", "replaces a real app bundle")
+    def test_update_keeps_the_previous_app_only_while_it_runs(self):
+        desktop = self.root / "source/apps/desktop"
+        desktop.mkdir(parents=True)
+        (self.bin / "ditto").unlink()
+        (self.bin / "cargo").write_text("#!/bin/sh\nexit 0\n")
+        (self.bin / "node").write_text("#!/bin/sh\necho 24\n")
+        (self.bin / "npm").write_text(f"#!{sys.executable}\n" + '''import os, pathlib, plistlib, sys
+if "package" in sys.argv:
+    contents = pathlib.Path(os.environ["FLOWMUX_PACKAGE_OUT"]) / "Flowmux-darwin-arm64/Flowmux.app/Contents"
+    cli = contents / "Resources/app/bin/cli"
+    cli.mkdir(parents=True)
+    (contents / "MacOS").mkdir()
+    for name in ("flowmux", "flowmuxctl", "flowmux-daemon", "flowmux-md-viewer"):
+        # Bash keeps its script open, as a running binary keeps its file mapped.
+        (cli / name).write_text('#!/bin/bash\\n[ "$1" != wait ] || { echo ready; read -r line; }\\n')
+        (cli / name).chmod(0o755)
+    with (contents / "Info.plist").open("wb") as plist:
+        plistlib.dump({"CFBundleShortVersionString": "1.0.0", "CFBundleDisplayName": "x"}, plist)
+''')
+        apps, links = self.root / "Applications", self.root / "installed-bin"
+        def install():
+            result = self.run_installer()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout, list(apps.glob(".Flowmux.app.*"))
+
+        output, retained = install()
+        self.assertEqual(retained, [])
+        self.assertEqual((apps / "Flowmux.app").stat().st_mode & 0o777, 0o755)
+        for name in ("flowmux", "flowmuxctl", "flowmux-daemon", "flowmux-md-viewer"):
+            self.assertEqual((links / name).resolve(),
+                             (apps / "Flowmux.app/Contents/Resources/app/bin/cli" / name).resolve())
+        with (apps / "Flowmux.app/Contents/Info.plist").open("rb") as plist:
+            self.assertEqual(plistlib.load(plist)["CFBundleDisplayName"], "Flowmux")
+
+        # The Agent Host outlives the windows, so it alone must keep its build.
+        with subprocess.Popen([links / "flowmux-daemon", "wait"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as running:
+            self.assertEqual(running.stdout.readline(), "ready\n")
+            for _ in range(2):
+                output, retained = install()
+                self.assertEqual(len(retained), 1)
+                self.assertIn("Keep running only hides", output)
+            running.stdin.write("\n")
+        output, retained = install()
+        self.assertEqual(retained, [], "unused copies should be removed")
+        self.assertNotIn("Keep running", output)
 
 
 if __name__ == "__main__":

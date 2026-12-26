@@ -185,9 +185,11 @@ fn app_executable(cli: &Path) -> Option<PathBuf> {
 }
 
 /// The Debian package installs its launcher and icons system-wide. A per-user
-/// copy would hide them, including from later package updates.
+/// copy would hide them, including from later package updates. macOS opens the
+/// app bundle and never reads freedesktop entries.
 pub fn installed_by_package() -> bool {
-    std::env::current_exe().is_ok_and(|cli| cli.starts_with("/opt/flowmux"))
+    cfg!(target_os = "macos")
+        || std::env::current_exe().is_ok_and(|cli| cli.starts_with("/opt/flowmux"))
 }
 
 fn desktop_entry_for_executable(executable: Option<&Path>) -> String {

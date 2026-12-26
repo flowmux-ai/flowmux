@@ -37,6 +37,9 @@ async function checkIcons() {
   } else if (mac) {
     const file = path.join(folder, 'Resources', 'Flowmux.icns')
     assert.equal(fs.readFileSync(file).toString('ascii', 0, 4), 'icns')
+    const plist = fs.readFileSync(path.join(folder, 'Info.plist'), 'utf8')
+    for (const name of ['Documents', 'Desktop', 'Downloads'])
+      assert.ok(plist.includes('<key>NS' + name + 'FolderUsageDescription</key>'), name)
   } else if (installed) {
     const desktop = fs.readFileSync('/usr/share/applications/com.flowmux.App.desktop', 'utf8')
     assert.match(desktop, /^Icon=com\.flowmux\.App$/m)

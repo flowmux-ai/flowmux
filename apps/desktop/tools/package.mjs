@@ -125,6 +125,11 @@ try {
     // Open Markdown files, as GTK's flowmux-md-viewer did.
     extendInfo: {
       CFBundleIconFile: 'Flowmux.icns',
+      // Shown when macOS asks whether a terminal or agent may read these folders.
+      ...Object.fromEntries(['Documents', 'Desktop', 'Downloads'].map((name) => [
+        'NS' + name + 'FolderUsageDescription',
+        'Flowmux needs access to ' + name + ' so terminal panes and file tools can use workspace files.',
+      ])),
       CFBundleDocumentTypes: [
         {
           CFBundleTypeName: 'Markdown document',

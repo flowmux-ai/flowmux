@@ -164,6 +164,13 @@ EOF
         echo "error: Node.js $NODE_MAJOR or newer is required" >&2
         exit 1
     fi
+    local msrv rust
+    msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$REPO_ROOT/Cargo.toml")
+    rust=$(cd "$REPO_ROOT" && rustc --version 2>/dev/null | awk '{print $2}')
+    if [ -n "$rust" ] && [ "$(printf '%s\n' "$msrv" "$rust" | sort -V | head -n1)" != "$msrv" ]; then
+        echo "error: Rust $msrv or newer is required; found $rust at $(command -v rustc)" >&2
+        exit 1
+    fi
 }
 
 configure_macos_path
@@ -251,13 +258,10 @@ fi
 
 mkdir -p "$APP_DIR" "$BIN_DIR"
 bundle_pending=$(mktemp -d "$APP_DIR/.Flowmux.app.previous.XXXXXX")
+chmod 755 "$bundle_pending"
 echo "==> installing app to $bundle_dest"
 cp -R "$bundle_work/Contents" "$bundle_pending/Contents"
 codesign --verify --deep --strict "$bundle_pending"
-bundle_dest_existed=false
-if [ -e "$bundle_dest" ]; then
-    bundle_dest_existed=true
-fi
 # Keep the outer app directory for Dock bookmarks and retain old mapped files.
 python3 - "$bundle_pending" "$bundle_dest" <<'PYTHON'
 import ctypes
@@ -273,27 +277,25 @@ if os.path.exists(destination):
     if swap(os.fsencode(pending + "/Contents"),
             os.fsencode(destination + "/Contents"), 0x00000002) != 0:  # RENAME_SWAP
         raise OSError(ctypes.get_errno(), "could not atomically replace app contents")
-    print("==> previous app retained for running sessions: " + pending)
 else:
     os.rename(pending, destination)
 PYTHON
-retained=""
-if [ "$bundle_dest_existed" = true ]; then
-    retained="$bundle_pending"
-fi
 bundle_pending=""
-# Drop retained copies from earlier updates once no process maps them.
+# Drop previous copies, including the one just replaced, once no process maps them.
+still_running=false
 for previous in "$APP_DIR"/.Flowmux.app.previous.*; do
-    [ -d "$previous" ] && [ "$previous" != "$retained" ] || continue
-    users=$(lsof -t -- \
-        "$previous/Contents/MacOS/FlowmuxDesktop" \
-        "$previous/Contents/MacOS/flowmux" \
-        "$previous/Contents/MacOS/flowmuxctl" \
-        "$previous/Contents/MacOS/flowmux-md-viewer" \
-        "$previous/Contents/MacOS/flowmux-daemon" \
-        "$previous/Contents/Resources/app/bin/flowmux-desktop-host" \
+    [ -d "$previous" ] || continue
+    users=$(/usr/sbin/lsof -t -- \
+        "$previous/Contents/MacOS/"* \
+        "$previous/Contents/Resources/app/bin/"flowmux* \
+        "$previous/Contents/Resources/app/bin/cli/"* \
         2>/dev/null || true)
-    [ -n "$users" ] || rm -rf "$previous"
+    if [ -n "$users" ]; then
+        still_running=true
+        echo "==> previous app retained for running sessions: $previous"
+    else
+        rm -rf "$previous"
+    fi
 done
 # Link the CLI from the app so a bare flowmux finds and opens it.
 for binary in flowmux flowmuxctl flowmux-daemon flowmux-md-viewer; do
@@ -309,8 +311,13 @@ echo "    $bundle_dest"
 echo "    $BIN_DIR/flowmux"
 echo "    $BIN_DIR/flowmuxctl"
 echo "    $BIN_DIR/flowmux-daemon"
-echo "==> running sessions keep their current version; the next app launch uses $version"
-echo "==> launch with: open \"$bundle_dest\""
+if [ "$still_running" = true ]; then
+    echo "==> A previous Flowmux build is still running, and launching again reopens it."
+    echo "    Keep running only hides the windows. Save your work and finish active tasks,"
+    echo "    then choose Quit or Stop agents and reopen Flowmux to use this build."
+else
+    echo "==> launch with: open \"$bundle_dest\""
+fi
 
 if [ "$LAUNCH" = true ]; then
     open "$bundle_dest"

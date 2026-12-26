@@ -80,7 +80,8 @@ who published a package.
 Save work and quit Flowmux before completing installation. Use the same package
 type as the original installation. Portable Windows users should extract a fresh
 ZIP and start the new executable. A setup EXE installs a separate per-user copy.
-Replace the application in Applications on macOS. On Ubuntu use apt with the
+On macOS replace the app in the folder that holds it now, `/Applications` or
+`~/Applications`. On Ubuntu use apt with the
 desired local package and review any downgrade prompt. If necessary, remove the
 current app first using Windows **Installed apps**, Finder or `sudo apt remove flowmux`.
 Keep profile backups separate from the application. Reopen the desired version
@@ -109,6 +110,26 @@ For Ubuntu or macOS run these commands from the repository root.
 ```sh
 ./install.sh --check
 ./install.sh
+```
+
+macOS installs `~/Applications/Flowmux.app` and links the CLI into `~/.local/bin`.
+You can run the script while Flowmux is open. The new build starts after you
+choose **Quit** or **Stop agents** and reopen the app. Until then the previous
+app stays in a hidden `.Flowmux.app.previous.*` folder next to it. The next
+install removes that folder when nothing uses it.
+
+macOS ties privacy grants such as Documents access to the app's signature, and
+the default ad hoc signature changes with every build. To keep the grants across
+rebuilds, create a self-signed identity once. The installer finds it by name:
+
+```sh
+d=$(mktemp -d)
+/usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+  -subj "/CN=Flowmux Local Code Signing" -keyout "$d/key.pem" -out "$d/cert.pem" \
+  -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=critical,codeSigning
+/usr/bin/openssl pkcs12 -export -inkey "$d/key.pem" -in "$d/cert.pem" -out "$d/id.p12" -passout pass:flowmux
+security import "$d/id.p12" -k ~/Library/Keychains/login.keychain-db -P flowmux -T /usr/bin/codesign
+rm -rf "$d"
 ```
 
 On Windows x64, run the following from the repository root. You can use a terminal inside Flowmux.

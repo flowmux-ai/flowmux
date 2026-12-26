@@ -963,7 +963,10 @@ app.whenReady().then(async () => {
             message: (rollback ? 'Roll back to' : 'Download') + ' Flowmux Desktop ' + target + '?',
             detail: windowsSetup
               ? 'Save your work and back up the profile. Flowmux will verify the package signature, then close. Quit when asked: terminals end, then setup installs the update and reopens Flowmux. Cancel or Keep running postpone it to the next quit.'
-              : 'Save your work and back up the profile. Flowmux will verify the package signature. Quit all windows before installing. On macOS drag the app to Applications. On Windows, portable copies stay in their original folders.',
+              : 'Save your work and back up the profile. Flowmux will verify the package signature. Quit all windows before installing. ' +
+                (process.platform === 'darwin'
+                  ? 'Drag the app into ' + path.resolve(process.execPath, '../../../..') + ' to replace this copy.'
+                  : 'On Windows, portable copies stay in their original folders.'),
             buttons: ['Cancel', rollback ? 'Verify and open' : 'Download and verify'],
             cancelId: 0,
             defaultId: 0,
