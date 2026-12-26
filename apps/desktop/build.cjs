@@ -104,8 +104,16 @@ const desktop = esbuild.build({
           for (const text of [marker, advance])
             if (source.split(text).length !== 2)
               throw Error('Review xterm cell metrics before updating')
+          // CircularList wraps at _maxLength. An empty tab need not reserve up to a million slots.
+          const initial = 'this._array=new Array(this._maxLength)'
+          const resize = 'let i=new Array(e);for(let r=0;r<Math.min(e,this.length);r++)'
+          for (const text of [initial, resize])
+            if (source.split(text).length !== 2)
+              throw Error('Review xterm scrollback allocation before updating')
           return {
             contents: source
+              .replace(initial, 'this._array=[]')
+              .replace(resize, resize.replace('new Array(e)', 'new Array(Math.min(e,this.length))'))
               .replace(
                 marker,
                 'this._validateAndSet(window.flowmux?.platform==="linux"?Math.round(e.width):e.width,e.fontBoundingBoxAscent',

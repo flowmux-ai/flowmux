@@ -61,7 +61,12 @@ module.exports = async ({ win, js, wait, post, id, change }) => {
   try {
     // Applications can set their own background with OSC 11.
     await write('\x1b]11;#123456\x07')
+    await change('scrollback_lines', 1000000)
+    await write('large history\r\n'.repeat(5600))
+    assert.ok(await js('Number(document.documentElement.dataset.rows) > 5000'))
     await change('scrollback_lines', 1000)
+    await write('\r')
+    assert.equal(await js('document.documentElement.dataset.rows'), '1000')
     await write(Array.from({ length: 1400 }, (_, i) => i + '\r\n').join(''))
     assert.equal(await js('document.documentElement.dataset.rows'), '1000')
     const distances = []
