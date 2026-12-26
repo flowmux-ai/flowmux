@@ -14,6 +14,7 @@ import {
 } from './windows'
 import { createRoot } from 'react-dom/client'
 import { Tree, leaves, activeTab, activate } from './panes'
+import { fileClipboard } from './files'
 import { hostLayout, switchTo } from './switching'
 import {
   syncSessions,
@@ -1979,11 +1980,8 @@ function Keyboard({ ui, actionFor, overview, reset }) {
       if (ui.popup) return
       if (
         e.target.closest?.('.file-row') &&
-        e.ctrlKey &&
-        !e.altKey &&
-        !e.metaKey &&
-        (['c', 'x', 'v'].includes(e.key.toLowerCase()) ||
-          (e.shiftKey && e.key.toLowerCase() === 'k'))
+        (fileClipboard(e) ||
+          (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'k'))
       )
         return
       // Shortcuts keep working in the overview, as in GTK; most leave it first.

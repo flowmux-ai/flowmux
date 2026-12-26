@@ -4,6 +4,12 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Icon } from './icons'
 const { send } = window.flowmux
 export const fileType = 'application/x-flowmux-file'
+// macOS uses Command, and reports Control-click as a secondary click.
+const command = (e) => window.flowmux.platform === 'darwin' && e.metaKey && !e.ctrlKey
+export const fileClipboard = (e) =>
+  (e.ctrlKey ? !e.metaKey : command(e) && !e.shiftKey) &&
+  !e.altKey &&
+  ['c', 'x', 'v'].includes(e.key.toLowerCase())
 
 // Kept while another tab or folder is shown, as in GTK.
 const kept = { clipboard: null, opened: new Map() }
@@ -303,11 +309,12 @@ function Directory({ path, ui, request, depth = 0 }) {
   function navigate(event, file) {
     const row = event.currentTarget
     const { key, ctrlKey, shiftKey, metaKey, altKey } = event
-    if (composing(event) || altKey || metaKey) return
+    const clipboard = fileClipboard(event)
+    if (composing(event) || altKey || (metaKey && !clipboard)) return
     const letter = key.toLowerCase()
     if (ctrlKey && shiftKey && letter === 'k') {
       ui.copied('path', file.path)
-    } else if (ctrlKey && ['c', 'x', 'v'].includes(letter)) {
+    } else if (clipboard) {
       if (letter === 'v') {
         if (!event.repeat) ui.paste(file.path)
       } else ui.remember(file.path, letter === 'c' ? 'copy' : 'cut')
@@ -376,11 +383,11 @@ function Directory({ path, ui, request, depth = 0 }) {
             }}
             onKeyDown={(e) => navigate(e, file)}
             onClick={(e) => {
-              ui.choose(file.path, e.ctrlKey, e.shiftKey)
+              ui.choose(file.path, e.ctrlKey || command(e), e.shiftKey)
               e.currentTarget.focus()
-              if (e.detail === 0 && !e.ctrlKey && !e.shiftKey) activate(file)
+              if (e.detail === 0 && !e.ctrlKey && !command(e) && !e.shiftKey) activate(file)
             }}
-            onDoubleClick={(e) => !e.ctrlKey && !e.shiftKey && activate(file)}
+            onDoubleClick={(e) => !e.ctrlKey && !command(e) && !e.shiftKey && activate(file)}
           >
             <Icon name="down" />
             <Icon name={file.folder ? 'folder' : 'diff'} />

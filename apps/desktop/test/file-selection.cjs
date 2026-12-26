@@ -8,7 +8,8 @@ module.exports = async ({ js, wait, count, key, capture, root, dir }) => {
   const rows = "Array.from(document.querySelectorAll('.file-row'))"
   const selected = '.file-row[aria-pressed=true]'
   const cut = '.file-row[data-cut]'
-  const ctrl = { ctrlKey: true }
+  // windows.cjs covers Control on macOS, where it also works.
+  const ctrl = process.platform === 'darwin' ? { metaKey: true } : { ctrlKey: true }
   const shift = { shiftKey: true }
   const pick = async (name, modifiers = {}) => {
     const button = rows + '.find(x=>x.innerText.trim()===' + JSON.stringify(name) + ')'
