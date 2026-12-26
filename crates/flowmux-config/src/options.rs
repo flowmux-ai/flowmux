@@ -229,7 +229,7 @@ pub struct Options {
     /// [`SCROLLBACK_LINES_DEFAULT`].
     #[serde(default)]
     pub scrollback_lines: Option<u32>,
-    /// Multiplier for mouse-wheel events; precise trackpad scrolling is unchanged.
+    /// Terminal wheel multiplier, including partial ticks in terminal apps.
     #[serde(default = "default_terminal_wheel_scroll_multiplier")]
     pub terminal_wheel_scroll_multiplier: f64,
     /// Show a terminal overview on terminal tabs. A single-screen terminal is

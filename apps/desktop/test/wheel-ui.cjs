@@ -8,11 +8,12 @@ const { setTimeout: delay } = require('node:timers/promises')
 module.exports = async ({ win, js, wait, post, id, change }) => {
   const debuggerApi = win.webContents.debugger
   debuggerApi.attach()
-  const notch = async () => {
-    const [x, y] = await js(`(()=>{
+  const point = () => js(`(()=>{
       const r=document.querySelector('.xterm-screen').getBoundingClientRect()
-      return [r.right-35, r.y+64]
+      return [Math.round(r.right-35), Math.round(r.y+64)]
     })()`)
+  const notch = async () => {
+    const [x, y] = await point()
     await debuggerApi.sendCommand('Input.dispatchMouseEvent', {
       type: 'mouseWheel',
       x,
@@ -89,6 +90,24 @@ module.exports = async ({ win, js, wait, post, id, change }) => {
     await js("window.flowmux.service({op:'version'})")
     assert.equal(input, '\x1b[B')
     console.log('19 alternate screen speeds and direction change passed')
+    await write('\x1b[?1000h\x1b[?1006h')
+    await speed(3.25)
+    // A CLI can receive several wheel ticks in one Chromium event or a tick in parts.
+    const [x, y] = await point()
+    for (const ticks of [[1, 1, 1, 1], [-4], [0.25, 0.25, 0.5, 1, 2]]) {
+      input = ''
+      for (const wheelTicksY of ticks) {
+        win.webContents.sendInputEvent({
+          type: 'mouseWheel', x, y, wheelTicksY, deltaX: 0, deltaY: wheelTicksY * 40, canScroll: true,
+        })
+        await delay(70)
+      }
+      const report = input.match(/^\x1b\[<(64|65);\d+;\d+M/)
+      assert.equal(report?.[1], ticks[0] > 0 ? '64' : '65')
+      assert.equal(input, report[0].repeat(13), 'SGR wheel ticks ' + ticks)
+    }
+    console.log('CLI received 13 SGR reports at 3.25× for separate, coalesced and fractional ticks')
+    await write('\x1b[?1006l\x1b[?1000l')
   } finally {
     ipcMain.off('desktop:command', record)
     for (const listener of listeners) ipcMain.on('desktop:command', listener)

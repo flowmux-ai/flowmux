@@ -171,17 +171,21 @@ const linkButton = (e) =>
   e.button === 0 || (window.flowmux.platform === 'darwin' && e.button === 2 && e.ctrlKey)
 
 function wheelHandler(term) {
+  const notch = 120
   let remainder = 0
   let previous
   return (e) => {
     if (!e.bubbles || !e.deltaY) return
-    // Chromium reports wheel notches in units of 120. Leave precise deltas alone.
-    const wheel = e.deltaMode !== 0 || (e.wheelDeltaY && e.wheelDeltaY % 120 === 0)
-    const speed = wheel ? wheelSpeed() : 1
+    // Chromium can coalesce wheel ticks or split one tick across pixel events.
+    const units = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL
+      ? Math.abs(e.wheelDeltaY)
+      : e.deltaMode === WheelEvent.DOM_DELTA_LINE ? Math.abs(e.deltaY) * notch : notch
+    const speed = wheelSpeed()
     const app = term.buffer.active.type === 'alternate' || term.modes.mouseTrackingMode !== 'none'
-    const sensitivity = app ? 1 : speed
+    const wholeTicks = units && units % notch === 0
+    const sensitivity = !app && wholeTicks ? speed : 1
     if (term.options.scrollSensitivity !== sensitivity) term.options.scrollSensitivity = sensitivity
-    if (!app || speed === 1 || e.shiftKey) {
+    if (!app || !units || e.shiftKey || (speed === 1 && (units === notch || !wholeTicks))) {
       remainder = 0
       return
     }
@@ -192,9 +196,10 @@ function wheelHandler(term) {
     const deltaY = Math.sign(e.deltaY)
     if (speed !== previous || remainder * deltaY < 0) remainder = 0
     previous = speed
-    remainder += deltaY * speed
-    while (Math.abs(remainder) >= 1) {
-      remainder -= deltaY
+    // Bound synchronous PTY writes from a single unusually large event.
+    remainder += deltaY * Math.min(32 * notch, units * speed)
+    while (Math.abs(remainder) >= notch) {
+      remainder -= deltaY * notch
       term.element.dispatchEvent(
         new WheelEvent('wheel', {
           clientX: e.clientX,

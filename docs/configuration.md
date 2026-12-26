@@ -76,11 +76,12 @@ clamped to `1,000..=1,000,000` for newly created terminal tabs.
 
 **Options → General → Terminal mouse wheel speed (×)** adjusts terminal wheel
 scrolling from 0.5× to 5× in 0.25× steps. `terminal_wheel_scroll_multiplier`
-defaults to 1.0, preserving the existing speed. Changes apply immediately to
-open terminals and are saved for new tabs and future launches. xterm.js handles
-scrollback and terminal-app mouse input; fractional wheel input accumulates in
-apps that accept whole wheel events. Precise trackpad scrolling, browser pages,
-and the minimap keep their existing behavior.
+defaults to 1.0. Changes apply immediately to open terminals and are saved for
+new tabs and future launches. In terminal apps such as Codex, combined wheel
+ticks count individually, up to 32 reports per event. At non-default speeds,
+partial ticks accumulate and may also affect precise trackpad input in these
+apps. Normal scrollback keeps its precise scrolling behavior. Browser pages
+and the minimap are unaffected.
 
 **Options → General → Experimental → Allow All Agent Permission Request (Chat
 mode)** is a dangerous option that is off by default. Flowmux takes no
