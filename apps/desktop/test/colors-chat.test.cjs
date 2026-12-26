@@ -123,6 +123,24 @@ test('Provider flags keep model, effort, session and images separate from stdin'
   assert.throws(() => argumentsFor('claude', parentId, { forkFrom: parentId }))
   assert.throws(() => require('../fork.cjs').fork(child))
 })
+test('A burst of text is delivered in order before the final answer with fewer view updates', async (t) => {
+  const end = Promise.withResolvers()
+  const events = []
+  const worker = chat((event) => {
+    events.push(event)
+    if (event.status === 'done' || event.status === 'blocked') end.resolve(event)
+  }, (name, args, options) => require('./chat-fixture.cjs')(name, args, {
+    ...options, env: { ...options.env, FLOWMUX_BENCH_LAYOUT: 'scale' },
+  }))
+  t.after(() => worker.prune(new Set()))
+  worker.start('tab', 'codex', process.cwd(), 'Later message')
+  assert.equal((await end.promise).status, 'done')
+  const streamed = events.filter(e => e.delta)
+  assert.equal(streamed.map(e => e.delta).join(''), 'token '.repeat(512))
+  assert.ok(streamed.length < 512)
+  assert.ok(events.indexOf(streamed.at(-1)) < events.findIndex(e => e.text))
+  assert.equal(events.find(e => e.turn).turn.answer, 'token '.repeat(512) + 'Later response')
+})
 test('Claude CLI transport, session, usage and completed turn', async (t) => {
   const account = Promise.withResolvers()
   t.mock.method(require('../usage.cjs'), 'claudeOwner', () => account.promise)

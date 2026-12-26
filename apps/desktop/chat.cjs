@@ -214,8 +214,27 @@ function killChild(child, shell) {
   if (!shell) return child.kill()
   execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
 }
-function chat(post, spawnChild = spawn, readOptions = () => ({}), profile, onBegin) {
+function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, onBegin) {
   const sessions = new Map()
+  // One stdout read can contain hundreds of tokens. Keep every non-text event in order.
+  let pendingText
+  function flushText() {
+    if (!pendingText) return
+    const event = pendingText
+    pendingText = null
+    deliver(event)
+  }
+  function post(event) {
+    const textOnly = typeof event.delta === 'string' && Object.keys(event).length === 2
+    if (textOnly && pendingText && pendingText.chat === event.chat) {
+      pendingText.delta += event.delta
+      return
+    }
+    flushText()
+    if (!textOnly) return deliver(event)
+    pendingText = event
+    queueMicrotask(flushText)
+  }
   const shims = new WeakSet()
   const groups = new WeakSet()
   const kill = (child) => {

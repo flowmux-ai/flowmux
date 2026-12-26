@@ -10,6 +10,7 @@ if (require.main === module) {
   let threadId = process.env.FLOWMUX_TEST_WORK
     ? '27e52cf3-2a51-4d44-a526-4bf3a30210ae'
     : 'test-session'
+  if (process.env.FLOWMUX_BENCH_LAYOUT === 'scale') threadId = require('node:crypto').randomUUID()
   const branchId = 'bbbbbbbb-aaaa-4444-8888-dddddddddddd',
     turnId = process.env.FLOWMUX_TEST_WORK ? '01a26e6c-13ec-77f3-83cb-156c9a0bd74c' : 'test-turn'
   const event = (method, params, id) =>
@@ -368,8 +369,10 @@ if (require.main === module) {
             modelContextWindow: 200000,
           },
         })
+        const stream = process.env.FLOWMUX_BENCH_LAYOUT === 'scale' ? Array(512).fill('token ') : []
+        for (const delta of stream) event('item/agentMessage/delta', { turnId, delta })
         const text =
-          'Later response' +
+          stream.join('') + 'Later response' +
           (allowed ? ' · Session approval retained' : '') +
           (interrupted ? ' · Interrupted' : '')
         event('item/completed', { turnId, item: { type: 'agentMessage', text } })

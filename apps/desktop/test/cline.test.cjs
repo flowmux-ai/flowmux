@@ -94,10 +94,7 @@ test('Cline streams text and tools, saves the final once, and resumes after proc
     /Invalid chat turn/,
   )
   await until(() => events.some((e) => e.status === 'done'))
-  assert.deepEqual(
-    events.filter((e) => e.delta).map((e) => e.delta),
-    ['Cline fixture ', 'response'],
-  )
+  assert.equal(events.filter((e) => e.delta).map((e) => e.delta).join(''), 'Cline fixture response')
   assert.equal(events.filter((e) => e.text).length, 1)
   assert.equal(events.find((e) => e.turn).turn.answer, 'Cline fixture response')
   assert.deepEqual(events.find((e) => e.turn).stats.usage, {
