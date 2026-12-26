@@ -51,7 +51,7 @@ const style = () => {
   }
 }
 export function configure(value) {
-  const before = JSON.stringify(style())
+  const before = style()
   const changedMap =
     options.terminal_minimap_enabled !== value.terminal_minimap_enabled ||
     options.terminal_minimap_width !== value.terminal_minimap_width
@@ -60,8 +60,13 @@ export function configure(value) {
     ? Math.max(100, Math.min(2000, value.cursor_blink_interval_ms))
     : 530
   const changed = blinkMs !== ms
-  const restyle = JSON.stringify(style()) !== before
+  const updates = style()
+  // Reassigning an unchanged theme resets application colors set via OSC.
+  if (JSON.stringify(updates.theme) === JSON.stringify(before.theme)) delete updates.theme
+  for (const key of Object.keys(updates)) if (updates[key] === before[key]) delete updates[key]
+  const restyle = Object.keys(updates).length > 0
   if (!changed && !restyle && !changedMap) return
+  const resize = 'fontSize' in updates || 'fontFamily' in updates || 'lineHeight' in updates
   blinkMs = ms
   setBlinkInterval(ms)
   for (const s of sessions.values()) {
@@ -75,8 +80,8 @@ export function configure(value) {
     }
     if (changedMap || restyle) s.map?.refresh()
     if (!restyle) continue
-    Object.assign(s.term.options, style())
-    if (s.el.isConnected) s.fit()
+    Object.assign(s.term.options, updates)
+    if (resize && s.el.isConnected) s.fit()
   }
 }
 // The newest rows of a terminal that fit in the limit, for a later terminal to show.

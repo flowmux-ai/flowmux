@@ -59,6 +59,8 @@ module.exports = async ({ win, js, wait, post, id, change }) => {
   for (const listener of listeners) ipcMain.off('desktop:command', listener)
   ipcMain.on('desktop:command', record)
   try {
+    // Applications can set their own background with OSC 11.
+    await write('\x1b]11;#123456\x07')
     await change('scrollback_lines', 1000)
     await write(Array.from({ length: 1400 }, (_, i) => i + '\r\n').join(''))
     assert.equal(await js('document.documentElement.dataset.rows'), '1000')
@@ -75,6 +77,10 @@ module.exports = async ({ win, js, wait, post, id, change }) => {
       String(distances),
     )
     console.log('Normal scrollback distances at 0.5, 1, 5', distances)
+    input = ''
+    await write('\x1b]11;?\x07\x1b]111\x07')
+    for (let i = 0; !input && i < 100; i++) await delay(20)
+    assert.ok(input.includes('11;rgb:1212/3434/5656'), 'Background after scrolling changes ' + input)
     await write('\x1b[?1049h\x1b[?1l')
     for (let ticks = 2; ticks <= 20; ticks++) {
       await speed(ticks / 4)
