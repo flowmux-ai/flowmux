@@ -20,7 +20,7 @@ members = [
 ]
 exclude = ["vendor/alacritty_terminal"]
 [workspace.package]
-version = "0.16.3"
+version = "0.17.0"
 edition = "2021"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"

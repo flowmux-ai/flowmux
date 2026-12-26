@@ -800,7 +800,7 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "flowmux-browser"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "dirs",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-cli"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-config"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-cookies"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "aes",
  "cbc",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-core"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "chrono",
  "quick-xml",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-daemon"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-desktop-host"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-editor"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "globset",
  "ignore",
@@ -966,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-ipc"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-notify"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "base64",
  "block2",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-procmon"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "libc",
  "thiserror 1.0.69",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-session-history"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-state"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "chrono",
  "flowmux-config",
@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-terminal"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "flowmux-core",
  "libc",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "flowmux-vcs"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "flowmux-core",
  "gix",

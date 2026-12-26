@@ -108,10 +108,7 @@ jobs:
             sudo dpkg --unpack "$prior"
             test "$(dpkg-query -W -f='${Version}' flowmux)" = 0.16.3-1
           fi
-          # Until the next version bump, this package sorts below GTK's 0.16.3-1.
-          downgrade=()
-          [[ "$VERSION" != 0.16.3 ]] || downgrade=(--allow-downgrades)
-          sudo apt-get install --fix-broken -y "${downgrade[@]}" "$deb"
+          sudo apt-get install --fix-broken -y "$deb"
           test "$(dpkg-query -W -f='${Version}' flowmux)" = "$VERSION"
           test "$(readlink -f /usr/bin/flowmux)" = /opt/flowmux/resources/app/bin/cli/flowmux
           xvfb-run -a node test/package.cjs --installed
