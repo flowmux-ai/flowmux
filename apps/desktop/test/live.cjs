@@ -54,8 +54,16 @@ module.exports = async (win, paths, post, state, connection) => {
     el.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:r.x+r.width*.65,clientY:r.y+r.height*.55}))
   }`)
   await js("window.addEventListener('error',e=>console.error(e.error?.stack||e.message))")
+  const hasCanvas = "!!document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')"
+  const scrollTerminal = () =>
+    js("document.querySelector('.xterm').dispatchEvent(new WheelEvent('wheel', { bubbles: true }))")
   if (process.env.FLOWMUX_TEST_GPU) {
     await count('.terminal .xterm', 1)
+    if (process.platform === 'darwin') {
+      await delay(500)
+      assert.equal(await js(hasCanvas), false, 'A new shell starts with the DOM renderer')
+      await scrollTerminal()
+    }
     const status = require('electron').app.getGPUFeatureStatus()
     const surface =
       "document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')?.getContext('webgl2')"
@@ -132,10 +140,14 @@ module.exports = async (win, paths, post, state, connection) => {
     await click('Add tab')
     await count('.tab', 2)
     await wait('window.oldContext.isContextLost()')
+    if (process.platform === 'darwin') await scrollTerminal()
     await wait(surface + '?.isContextLost()===false')
     if (visible) {
       for (let i = 0; i < 6; i++) {
-        await js('document.querySelector(".tab:not(.is-active)").click()')
+        await js('window.oldContext=' + surface + ';true')
+        await js('document.querySelector(".tab:not(.is-active) [role=tab]").click()')
+        await wait('window.oldContext.isContextLost()')
+        if (process.platform === 'darwin') await scrollTerminal()
         await wait(surface + '?.isContextLost()===false')
         await js("document.querySelector('.xterm-helper-textarea').focus()")
         await delay(750)
@@ -1133,7 +1145,7 @@ module.exports = async (win, paths, post, state, connection) => {
   await count('.focused .xterm', 1)
   assert.equal(Object.keys(state().pids).length, 1)
   console.log('Close all workspaces and reopen passed')
-  const hasCanvas = "!!document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')"
+  if (process.platform === 'darwin') await scrollTerminal()
   if (process.platform === 'darwin' && (await js(hasCanvas))) {
     // Animated truecolor text must not grow the glyph atlas without limit.
     // Every OS shares this code, but filling the atlas takes over a minute
@@ -1176,13 +1188,14 @@ module.exports = async (win, paths, post, state, connection) => {
   await require('./windows.cjs')(win, paths, post, capture, true)
   if (testMacRemount) {
     // A quiet remount can use the DOM until the first interactive scroll.
-    await js("document.querySelector('.xterm').dispatchEvent(new WheelEvent('wheel', { bubbles: true }))")
+    await scrollTerminal()
     await wait(hasCanvas)
     console.log('Mac terminal accelerated on scroll after a window transfer')
   }
   // A display notification must not shrink the hidden 1280 × 820 reference scene.
   if (!win.isVisible()) require('electron').screen.emit('display-metrics-changed')
   await require('./design.cjs')({ js, post, click, count, capture, wait, context })
+  if (testMacRemount) await scrollTerminal()
   // Hold the previous context so a garbage collection cannot mask a leak.
   const accelerated = await js(`(() => {
     const canvas = document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')
@@ -1205,6 +1218,7 @@ module.exports = async (win, paths, post, state, connection) => {
   if (accelerated) {
     await wait('window.oldContext.isContextLost()')
     await js('delete window.oldContext')
+    if (process.platform === 'darwin') await scrollTerminal()
     await wait(
       "document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')?.getContext('webgl2')?.isContextLost()===false",
     )
@@ -1476,6 +1490,17 @@ module.exports = async (win, paths, post, state, connection) => {
     )
   }
   await checkAgents()
+  if (process.platform === 'darwin') {
+    // Both the visible row and the accessible text must advance together.
+    await count('.agent-entry time', 2)
+    await wait(`[...document.querySelectorAll('.agent-entry time')].every(clock => {
+      const label = clock.innerText
+      const seconds = parseInt(label)
+      const row = getComputedStyle(clock, '::before')
+      return seconds > 0 && clock.dataset.seconds?.split('\\n')[seconds] === label &&
+        row.content !== 'none' && new DOMMatrix(row.transform).m42 === -seconds * clock.offsetHeight
+    })`)
+  }
   const hover = require('./hover.cjs')
   const agentTools = await js("Array.from(document.querySelectorAll('.agents .row .tool'), b=>b.getAttribute('aria-label'))")
   assert.equal(agentTools.length, process.platform === 'win32' ? 3 : 4)

@@ -215,6 +215,8 @@ module.exports = async ({ js, post, click, count, capture, wait, context }) => {
   // Changing a WebGL canvas size discards its pixels. Both panes must paint
   // before Chromium composites the resized frame.
   const resized = await js(`(async () => {
+    for (const terminal of document.querySelectorAll('.xterm'))
+      terminal.dispatchEvent(new WheelEvent('wheel', { bubbles: true }))
     const grids = [...document.querySelectorAll('.xterm-screen > canvas:not(.xterm-link-layer)')]
     if (grids.length !== 2) return null
     const width = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')

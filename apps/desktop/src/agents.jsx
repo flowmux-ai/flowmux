@@ -3,6 +3,18 @@ import React, { useState, useEffect, useRef, useLayoutEffect } from 'react'
 import { Emblem, Icon, Tool } from './icons'
 import { attention, elapsed, nextAgentTick, surfaceTitle } from '../sidebar-details.cjs'
 const lastScroll = { bar: 0, list: 0 }
+// On macOS, repainting text every second keeps a large Metal allocation alive.
+// Move a prepainted column until the clock switches to minutes.
+const seconds = Array.from({ length: 60 }, (_, i) => i + 's').join('\n')
+function agentTime(since, now) {
+  const label = elapsed(since, now)
+  if (window.flowmux.platform !== 'darwin' || !label.endsWith('s')) return <time>{label}</time>
+  return (
+    <time data-seconds={seconds} style={{ '--elapsed': label.slice(0, -1) }}>
+      {label}
+    </time>
+  )
+}
 const modes = ['attention', 'workspace', 'recently_finished', 'oldest_finished']
 const sorts = [
   'Sort: input, failures, results, then activity',
@@ -297,7 +309,7 @@ export function Agents({ ui, bar = false }) {
                   <Emblem name={agent.name} />
                   <strong>{agent.name}</strong>
                   {tokens > 0 && <small>{tokens.toLocaleString()} tokens</small>}
-                  <time>{elapsed(agent.since, now)}</time>
+                  {agentTime(agent.since, now)}
                 </span>
                 <span className="agent-desc" title={agent.detail || undefined}>
                   {stateText(agent)} · {(!agent.retry && agent.detail) || surfaceTitle(t) || w.name}{w.background && ' · Background'}

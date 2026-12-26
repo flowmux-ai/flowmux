@@ -581,7 +581,6 @@ export function mount(id, host, canvas) {
   s.detach?.()
   s.stopCompaction()
   s.stopCompaction = compactHistory(term, true)
-  const remount = s.opened
   const changingWindows = el.ownerDocument !== host.ownerDocument
   host.prepend(el)
   if (!s.opened || changingWindows) {
@@ -647,9 +646,8 @@ export function mount(id, host, canvas) {
       release()
     }
   }
-  // Tearing off a tab also remounts the previously hidden sibling in the
-  // main window. On macOS, wait for actual use before allocating another
-  // Metal-backed canvas for either idle grid. First opens still accelerate.
+  // A shell prompt alone doesn't need a Metal-backed canvas. Promote on
+  // scrolling or sustained output, including on the first mount.
   let writes
   function promote() {
     if (!writes) return
@@ -658,7 +656,7 @@ export function mount(id, host, canvas) {
     host.removeEventListener('wheel', promote)
     accelerate()
   }
-  if (remount && host.ownerDocument === document && window.flowmux.platform === 'darwin') {
+  if (host.ownerDocument === document && window.flowmux.platform === 'darwin') {
     host.addEventListener('wheel', promote, { passive: true })
     let start = -Infinity, count = 0
     writes = term.onWriteParsed(() => {
@@ -667,7 +665,8 @@ export function mount(id, host, canvas) {
         start = now
         count = 0
       }
-      if (++count >= 3) promote()
+      // The initial prompt and resize can arrive as several writes in one frame.
+      if (++count >= 3 && now - start >= 50) promote()
     })
   } else accelerate()
   const view = host.ownerDocument.defaultView
