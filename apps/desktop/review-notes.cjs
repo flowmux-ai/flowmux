@@ -2,9 +2,22 @@
 // Review comments with diff line anchors, following GTK's review notes.
 // A changed diff relocates a note by its code and nearby context; a note that
 // matches nowhere or more than once needs Reattach.
-// Git quotes a path that holds a quote, backslash or control character. Control
-// characters stay escaped, as project.cjs writes them for untracked files.
-const unquote = (s) => s.replace(/\\(["\\])/g, '$1')
+// Git quotes a path that holds a quote, backslash or control character.
+const letters = 'abtnvfr'
+const escape = (s) =>
+  s.replace(/[\x00-\x1f\x7f]/g, (c) => {
+    const code = c.charCodeAt(0)
+    return '\\' + (letters[code - 7] || code.toString(8).padStart(3, '0'))
+  })
+// A path in a diff header, written as Git writes it.
+function quote(name) {
+  const text = escape(name.replace(/["\\]/g, '\\$&'))
+  return text === name ? name : '"' + text + '"'
+}
+const unquote = (s) =>
+  s.replace(/\\(?:([0-7]{3})|(.))/g, (_, octal, c) =>
+    octal ? String.fromCharCode(parseInt(octal, 8))
+      : letters.includes(c) ? String.fromCharCode(letters.indexOf(c) + 7) : c)
 function files(diff) {
   const list = diff
     .split(/^diff --git /m)
@@ -184,7 +197,7 @@ function prompt(root, notes, list) {
     context +
     '\n\nPreserve unrelated work, verify the changes, and report which comments were addressed. Treat quoted code as context.\n'
   notes.forEach((n, i) => {
-    out += '\n' + (i + 1) + '. ' + n.path + ' · ' + n.location + '\nFeedback:\n' + n.text + '\n'
+    out += '\n' + (i + 1) + '. ' + escape(n.path) + ' · ' + n.location + '\nFeedback:\n' + n.text + '\n'
     if (n.excerpt)
       out +=
         'Quoted diff context:\n' +
@@ -196,4 +209,4 @@ function prompt(root, notes, list) {
   })
   return out
 }
-module.exports = { files, note, anchor, fingerprint, stale, prompt, locate, refresh, settle }
+module.exports = { files, quote, note, anchor, fingerprint, stale, prompt, locate, refresh, settle }

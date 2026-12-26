@@ -188,7 +188,7 @@ test('Review shows a file removed only from the index once, against its committe
 test('Review keeps one target and its comment for type changes and quoted names', {
   skip: process.platform === 'win32',
 }, async (t) => {
-  const { files, note, settle, stale } = require('../review-notes.cjs')
+  const { files, note, prompt, settle, stale } = require('../review-notes.cjs')
   const cwd = await folder(t)
   const commit = () => git(cwd, '-c', 'user.name=Test', '-c', 'user.email=local@example.invalid',
     '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Initial')
@@ -208,11 +208,12 @@ test('Review keeps one target and its comment for type changes and quoted names'
   assert.deepEqual(settle([comment], await review(), 'WORKING'), [comment])
 
   await commit()
-  const names = ['a"b.txt', 'back\\slash.txt', 'tab\there.txt', 'bell\x07.txt']
+  const names = ['a"b.txt', 'back\\slash.txt', 'tab\there.txt', 'tab\\there.txt', 'new\nline.txt', 'bell\x07.txt']
   for (const name of names) await fs.writeFile(path.join(cwd, name), 'text\n')
   const before = await review()
   const notes = before.map((f, i) => note(String(i), 'WORKING', f, null, 'Keep'))
-  assert.ok(before.some((f) => f.name === 'a"b.txt') && before.some((f) => f.name === 'back\\slash.txt'))
+  assert.deepEqual(before.map((f) => f.name).sort(), [...names].sort())
+  assert.match(prompt(cwd, notes, before), /^\d\. new\\nline\.txt · Whole file$/m)
   await git(cwd, 'add', '.')
   const staged = await review()
   assert.deepEqual(staged.map((f) => f.name).sort(), before.map((f) => f.name).sort())
@@ -220,6 +221,10 @@ test('Review keeps one target and its comment for type changes and quoted names'
   assert.equal(kept.length, names.length)
   assert.ok(kept.every((n) => !stale(n, staged)))
   await commit()
+  for (const name of names.slice(2, 4)) await fs.writeFile(path.join(cwd, name), 'changed\n')
+  assert.deepEqual((await review()).map((f) => [f.name, f.status]).sort(),
+    names.slice(2, 4).map((name) => [name, 'M']).sort())
+  await git(cwd, 'checkout', '-q', '.')
   await git(cwd, 'mv', 'a"b.txt', 'c"d.txt')
   assert.deepEqual((await review()).map((f) => [f.name, f.status]), [['c"d.txt', 'R']])
 })

@@ -3,6 +3,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { execFile } = require('node:child_process')
 const { promisify } = require('node:util')
+const { quote } = require('./review-notes.cjs')
 const limit = 4 * 1024 * 1024
 const imageTypes = {
   '.png': 'png',
@@ -151,12 +152,8 @@ async function workingDiff(cwd, opts) {
   if (bytes > limit) throw Error('Diff exceeds 4 MiB')
   for (const name of files) {
     const file = path.join(base, name)
-    // Escape control characters as Git does, so staging keeps the same name.
-    const safe = name.replace(/[\x00-\x1f\x7f]/g, (c) => {
-      const letter = 'abtnvfr'[c.charCodeAt(0) - 7]
-      return '\\' + (letter || c.charCodeAt(0).toString(8).padStart(3, '0'))
-    })
-    const header = 'diff --git a/' + safe + ' b/' + safe + '\n'
+    // Quote names as Git does, so staging keeps the same name.
+    const header = 'diff --git ' + quote('a/' + name) + ' ' + quote('b/' + name) + '\n'
     let body
     try {
       const stat = await fs.lstat(file)
@@ -173,8 +170,8 @@ async function workingDiff(cwd, opts) {
           body = 'new file mode ' + (stat.mode & 0o111 ? '100755' : '100644') + '\n'
           if (lines.length)
             body +=
-              '--- /dev/null\n+++ b/' +
-              safe +
+              '--- /dev/null\n+++ ' +
+              quote('b/' + name) +
               '\n@@ -0,0 +1,' +
               lines.length +
               ' @@\n+' +
