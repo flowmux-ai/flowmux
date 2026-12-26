@@ -9,6 +9,8 @@ module.exports = async function hover(wc, js, wait, selector, expected, frame = 
   // A focus or layout change hides the tip until the pointer enters again.
   for (let attempt = 0; attempt < 5 && !(await js(shown)); attempt++) {
     wc.sendInputEvent({ type: 'mouseMove', x: 1, y: 1 })
+    // Chromium merges moves within a frame, which would hide this exit.
+    await wait('!' + target + '.matches(":hover")')
     const [x, y] = await js(`((el) => {
       const r = el.getBoundingClientRect()
       const offset = el.ownerDocument.defaultView.frameElement?.getBoundingClientRect()
