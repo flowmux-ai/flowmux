@@ -101,6 +101,17 @@ class DmgUpdateTests(unittest.TestCase):
         self.assertEqual(len(self.retained()), 1)
         self.assertEqual(version(self.dest), "9.8.7")
 
+    def test_app_used_only_by_its_bundled_cli_is_retained(self):
+        self.cleanup_hosts()
+        cli = self.dest / "Contents/Resources/app/bin/cli/flowmuxctl"
+        cli.parent.mkdir(parents=True)
+        shutil.copy(self.root / "sleep", cli)
+        self.hosts = [subprocess.Popen([str(cli)])]
+        self.assertEqual(self.install().returncode, 0)
+        retained = self.retained()
+        self.assertEqual(self.install().returncode, 0)
+        self.assertIn(retained[0], self.retained(), "a pane's CLI still maps this copy")
+
     def test_incomplete_or_tampered_bundle_is_never_installed(self):
         for damage in ("missing-cli", "signature"):
             with self.subTest(damage=damage):

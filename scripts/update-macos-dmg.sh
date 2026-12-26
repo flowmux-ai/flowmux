@@ -83,10 +83,10 @@ echo "==> previous app retained for running sessions: $retained"
 # Drop retained copies that no process maps any more.
 for previous in "$parent/.$name.previous."*; do
     [ -d "$previous" ] && [ "$previous" != "$retained" ] || continue
-    users=$(lsof -t -- "$previous/Contents/MacOS/FlowmuxDesktop" \
-        "$previous/Contents/MacOS/flowmux" "$previous/Contents/MacOS/flowmuxctl" \
-        "$previous/Contents/MacOS/flowmux-md-viewer" "$previous/Contents/MacOS/flowmux-daemon" \
-        "$previous/Contents/Resources/app/bin/flowmux-desktop-host" \
+    users=$(/usr/sbin/lsof -t -- \
+        "$previous/Contents/MacOS/"* \
+        "$previous/Contents/Resources/app/bin/"flowmux* \
+        "$previous/Contents/Resources/app/bin/cli/"* \
         2>/dev/null || true)
     [ -n "$users" ] || rm -rf "$previous"
 done
