@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { composing } from '../accelerators.cjs'
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
+import React, { useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import {
   acceptDrop,
@@ -155,9 +155,13 @@ function Desktop() {
   const [hosted, setHosted] = useState([])
   const [bar, setBar] = useState(() => localStorage.getItem('agentBar') === 'true')
   const [welcome, setWelcome] = useState(false)
-  const [notices, setNotices] = useState([])
+  const [notices, renderNotices] = useState([])
+  // The CLI can read the inbox before the next render.
   const noticesRef = useRef(notices)
-  noticesRef.current = notices
+  const setNotices = useCallback((next) => {
+    noticesRef.current = typeof next === 'function' ? next(noticesRef.current) : next
+    renderNotices(noticesRef.current)
+  }, [])
   const layoutRef = useRef(layout)
   const viewsRef = useRef([])
   // Like the GTK app, showing a tab acknowledges the notifications it raised.

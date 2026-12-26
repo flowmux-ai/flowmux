@@ -1546,6 +1546,22 @@ module.exports = async (win, paths, post, state, connection) => {
   await pick('Delete read notifications')
   await count('.notice-list .notice-open', 0)
   await cancel()
+  // `flowmux notifications list` right after a notice must include it, also before the next render.
+  const listed = []
+  const reply = (_, m) => m.op === 'noticesResult' && listed.push(m.value.notifications?.unread_count)
+  ipcMain.on('desktop:command', reply)
+  try {
+    for (let i = 1; i <= 8; i++) {
+      post({ notice: ids[1], message: 'Notice ' + i, detail: { title: 'Notice ' + i, body: '', level: 'info' } })
+      post({ notices: { request: 'live-' + i, verb: 'notifications_list', unread_only: true } })
+    }
+    post({ notices: { request: 'live-clear', verb: 'notifications_clear' } })
+    for (let i = 0; listed.length < 9 && i < 100; i++) await new Promise((done) => setTimeout(done, 20))
+    assert.deepEqual(listed.slice(0, 8), [1, 2, 3, 4, 5, 6, 7, 8])
+  } finally {
+    ipcMain.off('desktop:command', reply)
+  }
+  await count('.notice-dot', 0)
   await js(
     "document.dispatchEvent(new KeyboardEvent('keydown',{key:'p',ctrlKey:flowmux.platform!=='darwin',metaKey:flowmux.platform==='darwin',shiftKey:true,bubbles:true}))",
   )
