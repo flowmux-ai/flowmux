@@ -53,6 +53,10 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       TARGET_TRIPLE: aarch64-apple-darwin
+      # Only release.yml passes a ref. Other runs check the same disk image
+      # without the slow whole-program optimization.
+      CARGO_PROFILE_RELEASE_LTO: ${{ inputs.ref && 'thin' || 'off' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.ref && '1' || '16' }}
       UPDATE_PUBLIC_KEY: ${{ vars.FLOWMUX_UPDATE_PUBLIC_KEY }}
     steps:
       - name: Checkout
