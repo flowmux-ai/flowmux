@@ -115,7 +115,7 @@ function inputItems(text, files = []) {
   if (text.trim() || !images.length) images.unshift({ type: 'text', text, text_elements: [] })
   return images
 }
-const { skills, command: slashCommand, goalLine } = require('./codex-commands.cjs')
+const { skills, command: slashCommand, goalLine, objective } = require('./codex-commands.cjs')
 function codex(child, automatic) {
   let paths = new Map(),
     goal
@@ -190,6 +190,7 @@ function codex(child, automatic) {
     const action = !settings.files?.length && slashCommand(thread, input)
     if (action) {
       current.action = action[0]
+      current.newGoal = Boolean(action[1].objective)
       return call(...action)
     }
     const name = input.startsWith('/') && input.slice(1).split(/\s/u, 1)[0]
@@ -322,7 +323,7 @@ function codex(child, automatic) {
       const clear = method === 'thread/goal/clear'
       if (!clear && result?.goal === undefined) return end('Missing Codex goal')
       goal = clear ? null : result.goal
-      current.emit({ text: clear ? 'Goal cleared.' : goalLine(goal) })
+      current.emit({ text: clear ? 'Goal cleared.' : goalLine(goal, current.newGoal) })
       const early = current.early
       end()
       for (const frame of early) receive(frame)
@@ -376,9 +377,7 @@ function codex(child, automatic) {
       return
     }
     if (!current && fresh && goal?.status === 'active' && event.id == null) {
-      const next = automatic?.(
-        'Codex continues toward the goal: ' + String(goal.objective || '').slice(0, 200),
-      )
+      const next = automatic?.('Codex continues toward the goal: ' + objective(goal))
       if (next) {
         begin(next.context, next.emit, next.finish)
         bind(startId)

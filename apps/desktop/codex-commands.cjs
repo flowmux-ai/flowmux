@@ -59,7 +59,11 @@ function command(threadId, input) {
     }
   }
 }
-function goalLine(goal) {
+const objective = ({ objective: value }) => {
+  const text = String(value || '')
+  return text.length > 200 ? text.slice(0, 200) + '…' : text
+}
+function goalLine(goal, isNew) {
   if (!goal) return 'This conversation has no goal.'
   const labels = {
     active: 'Active',
@@ -69,15 +73,13 @@ function goalLine(goal) {
     budgetLimited: 'Stopped at its token budget',
     complete: 'Complete',
   }
-  const parts = [
-    'Goal',
-    labels[goal.status] || goal.status,
-    String(goal.objective || '').slice(0, 200),
-  ]
+  const parts = ['Goal', labels[goal.status] || goal.status]
+  // The message that set the objective is right above this reply.
+  if (!isNew) parts.push(objective(goal))
   if (Number.isSafeInteger(goal.tokensUsed) && goal.tokensUsed > 0)
     parts.push(goal.tokensUsed + ' tokens')
   const s = goal.timeUsedSeconds
   if (Number.isSafeInteger(s) && s > 0) parts.push(Math.floor(s / 60) + 'm ' + (s % 60) + 's')
   return parts.join(' · ')
 }
-module.exports = { skills, command, goalLine }
+module.exports = { skills, command, goalLine, objective }

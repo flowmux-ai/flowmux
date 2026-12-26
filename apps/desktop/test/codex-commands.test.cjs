@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { skills, command, goalLine } = require('../codex-commands.cjs')
+const { skills, command, goalLine, objective } = require('../codex-commands.cjs')
 const { codex } = require('../codex.cjs')
 const { menu } = require('../chat-commands.cjs')
 test('Codex commands require a complete word and expose only the original review and goal actions', () => {
@@ -26,6 +26,9 @@ test('Codex commands require a complete word and expose only the original review
     goalLine({ status: 'paused', objective: '검토', tokensUsed: 24, timeUsedSeconds: 62 }),
     'Goal · Paused · 검토 · 24 tokens · 1m 2s',
   )
+  assert.equal(goalLine({ status: 'active', objective: '검토' }, true), 'Goal · Active')
+  assert.equal(objective({ objective: 'a'.repeat(200) }), 'a'.repeat(200))
+  assert.equal(objective({ objective: 'a'.repeat(201) }), 'a'.repeat(200) + '…')
   assert.equal(menu('/goal ', [], 'Codex').title, '/goal [objective | pause | resume | clear]')
   assert.equal(menu('/goal', [], 'Claude Code').entries.length, 0)
 })

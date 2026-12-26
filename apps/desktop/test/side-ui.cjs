@@ -191,7 +191,7 @@ module.exports = async ({ js, wait, count, capture, click }) => {
   const answers = stored('chat-history')['test-session'].map((m) => m.body)
   assert.deepEqual(answers.slice(-4), [
     '/goal 테스트 확인',
-    'Goal · Active · 테스트 확인',
+    'Goal · Active',
     'Codex continues toward the goal: 테스트 확인',
     'All tests passed.',
   ])
