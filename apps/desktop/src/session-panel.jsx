@@ -11,8 +11,6 @@ const providers = {
   cline: 'Cline',
   gemini: 'Gemini',
 }
-const request = (id, action, params) =>
-  window.flowmux.service({ op: 'sessionHistory', id, action, ...params })
 function date(ms) {
   const d = new Date(ms),
     pad = (n) => String(n).padStart(2, '0')
@@ -115,6 +113,9 @@ function SessionList({ rows, current, select, hosted }) {
 }
 
 export function SessionPanel({ ui, tab, hosted }) {
+  const [panel] = useState(() => crypto.randomUUID())
+  const request = (id, action, params) =>
+    window.flowmux.service({ op: 'sessionHistory', panel, id, action, ...params })
   const [pinned, pin] = useState(''),
     [revision, refresh] = useState(0),
     [list, setList] = useState(null)

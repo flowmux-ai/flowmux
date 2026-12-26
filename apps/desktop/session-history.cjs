@@ -6,12 +6,15 @@ const run = require('node:util').promisify(require('node:child_process').execFil
 
 // A graph refresh is independent of the panel's current provider and selection.
 exports.sessionFlow = function (settings, agentFile, isolated) {
-  const active = new WeakMap()
+  const senders = new WeakMap()
   return async function (sender, q, host) {
-    const previous = active.get(sender)
+    if (!senders.has(sender)) senders.set(sender, new Map())
+    // Every native window shares the sender, so a graph names itself.
+    const active = senders.get(sender)
+    const previous = active.get(q.panel)
     if (q.action === 'close') {
       previous?.controller.abort()
-      active.delete(sender)
+      active.delete(q.panel)
       return
     }
     if (q.action === 'resume' || q.action === 'chat') {
@@ -44,7 +47,7 @@ exports.sessionFlow = function (settings, agentFile, isolated) {
     }
     previous?.controller.abort()
     const graph = { controller: new AbortController(), sessions: new Map() }
-    active.set(sender, graph)
+    active.set(q.panel, graph)
     try {
       const { stdout } = await run(
         binary(),
@@ -124,21 +127,27 @@ exports.codexCopyCandidate = async function (title, cwd, isolated) {
 }
 
 exports.historyPanels = function (settings, isolated) {
-  const panels = new Map()
-  const watching = new WeakSet()
-  function close(sender) {
-    panels.get(sender)?.reader?.stop()
-    panels.delete(sender)
-  }
+  const senders = new WeakMap()
   return async function (sender, q, host) {
-    if (q.action === 'close') return close(sender)
-    if (q.action === 'list') {
-      if (!watching.has(sender)) {
-        watching.add(sender)
-        sender.once('destroyed', () => close(sender))
-        sender.on('render-process-gone', () => close(sender))
+    if (!senders.has(sender)) {
+      const all = new Map()
+      const closeAll = () => {
+        for (const panel of all.values()) panel.reader?.stop()
+        all.clear()
       }
-      close(sender)
+      senders.set(sender, all)
+      sender.once('destroyed', closeAll)
+      sender.on('render-process-gone', closeAll)
+    }
+    // Every native window shares the sender, so a panel names itself.
+    const panels = senders.get(sender)
+    const close = () => {
+      panels.get(q.panel)?.reader?.stop()
+      panels.delete(q.panel)
+    }
+    if (q.action === 'close') return close()
+    if (q.action === 'list') {
+      close()
       const provider = q.provider
       if (
         provider &&
@@ -146,7 +155,7 @@ exports.historyPanels = function (settings, isolated) {
       )
         throw Error('Unknown agent')
       const panel = { rows: [] }
-      panels.set(sender, panel)
+      panels.set(q.panel, panel)
       const saved = settings.chatSummaries(provider === 'antigravity' ? 'agy' : provider)
       const ids = new Set(saved.map((s) => s.sessionId))
       let error
@@ -167,7 +176,7 @@ exports.historyPanels = function (settings, isolated) {
       panel.rows.sort((a, b) => b.updated - a.updated)
       return { rows: panel.rows, error }
     }
-    const panel = panels.get(sender)
+    const panel = panels.get(q.panel)
     const row = panel?.rows.find((s) => s.provider === q.provider && s.sessionId === q.sessionId)
     if (!row) throw Error('Refresh the session list')
     const { provider, sessionId, cwd, index } = row
@@ -201,7 +210,7 @@ exports.historyPanels = function (settings, isolated) {
       throw Error('Cannot launch a saved chat as a terminal')
     }
     const result = await panel.reader.read({ index, action: q.action })
-    if (panels.get(sender) !== panel) throw Error('Session list changed')
+    if (panels.get(q.panel) !== panel) throw Error('Session list changed')
     if (q.action === 'preview') return result
     if (q.action === 'terminal') {
       if (!host) throw Error('Desktop host unavailable')

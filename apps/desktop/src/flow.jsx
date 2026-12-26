@@ -68,6 +68,7 @@ export const SessionFlow = React.forwardRef(function SessionFlow({ ui, tab }, re
 })
 
 function Graph({ ui, tab, view, change, layout }) {
+  const [panel] = useState(() => crypto.randomUUID())
   const closeTitle = useToolTitle('Close Session Flow')
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(true)
@@ -82,7 +83,7 @@ function Graph({ ui, tab, view, change, layout }) {
     Promise.all([
       remote
         ? { rows: [], warnings: [] }
-        : service({ op: 'sessionFlow', action: 'list' }).catch((e) => ({ rows: [], warnings: [e.message] })),
+        : service({ op: 'sessionFlow', panel, action: 'list' }).catch((e) => ({ rows: [], warnings: [e.message] })),
       service({ op: 'sessions' }),
     ])
       .then(([{ rows, warnings }, saved]) => {
@@ -94,7 +95,7 @@ function Graph({ ui, tab, view, change, layout }) {
       .finally(() => alive && setBusy(false))
     return () => {
       alive = false
-      service({ op: 'sessionFlow', action: 'close' }).catch(() => {})
+      service({ op: 'sessionFlow', panel, action: 'close' }).catch(() => {})
     }
   }, [open, remote, revision])
   const hosted = JSON.stringify(ui.managed.map(({ instance, provider, sessionId, local, ready }) => ({ instance, provider, sessionId, local, ready })))
@@ -136,6 +137,7 @@ function Graph({ ui, tab, view, change, layout }) {
       throw Error('Not enough space for a right split. Enlarge this pane before opening the session.')
     const saved = await window.flowmux.service({
       op: 'sessionFlow',
+      panel,
       action,
       pane: ui.p.id,
       provider: node.provider,

@@ -157,6 +157,24 @@ module.exports = async (win, paths, post, capture, onlyTab = false) => {
   await until(() =>
     other("document.querySelector('.xterm-rows')?.textContent.includes('flowmuxDetachedOK')"),
   )
+  // Open file browsers share one clipboard, whichever window copied last.
+  const files = 'document.querySelector(\'[aria-label="File browser"]\').click()'
+  const cut = "document.querySelectorAll('.file-row[data-cut]').length"
+  for (const view of [main, other]) {
+    await view(files)
+    await until(() => view("!!document.querySelector('.file-row')"))
+  }
+  const press = (k) => other(`document.querySelector('.file-row').dispatchEvent(
+    new KeyboardEvent('keydown',{key:'${k}',ctrlKey:true,bubbles:true,cancelable:true}))`)
+  await press('x')
+  await until(async () => (await other(cut)) === 1 && (await main(cut)) === 1)
+  await press('c')
+  await until(async () => (await other(cut)) === 0 && (await main(cut)) === 0)
+  for (const view of [main, other]) {
+    await view(files)
+    await until(() => view("!document.querySelector('.file-row')"))
+  }
+  console.log('Files cut in one window were ready to paste in the other')
   await key(child(), 'p')
   await until(() => other('!!document.querySelector("dialog.palette")'))
   assert.equal(await main('document.querySelectorAll("dialog").length'), 0)

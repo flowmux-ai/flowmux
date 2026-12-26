@@ -1,23 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { composing } from '../accelerators.cjs'
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Icon } from './icons'
 const { send } = window.flowmux
 export const fileType = 'application/x-flowmux-file'
 
 // Kept while another tab or folder is shown, as in GTK.
 const kept = { clipboard: null, opened: new Map() }
+// Every window pastes the latest copy or cut.
+const watchers = new Set()
+function watchClipboard(changed) {
+  watchers.add(changed)
+  return () => watchers.delete(changed)
+}
+function setClipboard(update) {
+  kept.clipboard = typeof update === 'function' ? update(kept.clipboard) : update
+  for (const changed of watchers) changed()
+}
 export function Files({ path, ui, request }) {
   const list = useRef(null)
   const running = useRef(null)
   const pendingFocus = useRef(null)
   const [focused, focus] = useState(null)
   const [selection, select] = useState({ paths: new Set(), anchor: null })
-  const [clipboard, setClipboard] = useState(kept.clipboard)
+  const clipboard = useSyncExternalStore(watchClipboard, () => kept.clipboard)
   const [opened, toggle] = useState(kept.opened.get(path) || new Set())
-  useEffect(() => {
-    kept.clipboard = clipboard
-  }, [clipboard])
   useEffect(() => {
     kept.opened.set(path, opened)
   }, [path, opened])
@@ -141,15 +148,18 @@ export function Files({ path, ui, request }) {
       if (action === 'cut') {
         relocate(result.moved)
         const remaining = paths.filter((file) => !done.has(file))
-        setClipboard(remaining.length ? { action, paths: new Set(remaining) } : null)
+        // Another window may have copied something else meanwhile.
+        setClipboard((old) =>
+          old !== clipboard ? old : remaining.length ? { action, paths: new Set(remaining) } : null,
+        )
       }
       if (deleting && done.size) {
         const kept = (file) => !covered(file, done)
         toggle((old) => new Set([...old].filter(kept)))
-        if (clipboard) {
-          const paths = [...clipboard.paths].filter(kept)
-          setClipboard(paths.length ? { ...clipboard, paths: new Set(paths) } : null)
-        }
+        setClipboard((old) => {
+          const paths = [...(old?.paths || [])].filter(kept)
+          return paths.length ? { ...old, paths: new Set(paths) } : null
+        })
         const usable = (el) => el.isConnected && kept(el.title)
         const index = order.findIndex((el) => done.has(el.title))
         const failed = new Set(paths.filter((file) => !done.has(file)))

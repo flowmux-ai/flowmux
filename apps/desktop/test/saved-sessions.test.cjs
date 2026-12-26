@@ -28,6 +28,22 @@ test('An imported terminal resumes in a terminal using the stored provider and d
   ])
 })
 
+test('Session lists in two windows stay independent', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-two-panels-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
+  const settings = profile(root, true)
+  settings.sessions.ses_one = { provider: 'opencode', sessionId: 'ses_one', cwd: root, terminal: true }
+  const list = historyPanels(settings, root)
+  const sender = new EventEmitter()
+  const q = { action: 'preview', provider: 'opencode', sessionId: 'ses_one' }
+  await list(sender, { action: 'list', panel: 'first' })
+  await list(sender, { action: 'list', panel: 'second' })
+  await list(sender, { action: 'close', panel: 'first' })
+  assert.match((await list(sender, { ...q, panel: 'second' })).preview, /terminal session/)
+  await assert.rejects(list(sender, { ...q, panel: 'first' }), /Refresh/)
+  sender.emit('destroyed')
+  await assert.rejects(list(sender, { ...q, panel: 'second' }), /Refresh/)
+})
 test('Antigravity filter finds a saved agy chat and preserves its resume identity', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-agy-'))
   const settings = profile(root, true)
