@@ -166,7 +166,7 @@ EOF
     fi
     local msrv rust
     msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$REPO_ROOT/Cargo.toml")
-    rust=$(cd "$REPO_ROOT" && rustc --version 2>/dev/null | awk '{print $2}')
+    rust=$(cd "$REPO_ROOT" && rustc --version 2>/dev/null | awk '{print $2}') || true
     if [ -n "$rust" ] && [ "$(printf '%s\n' "$msrv" "$rust" | sort -V | head -n1)" != "$msrv" ]; then
         echo "error: Rust $msrv or newer is required; found $rust at $(command -v rustc)" >&2
         exit 1

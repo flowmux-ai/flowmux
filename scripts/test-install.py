@@ -391,6 +391,9 @@ elif name == "cargo": sys.exit(23)  # Stop before any real build or app mutation
         result = self.run_installer("--check")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Rust 1.93 or newer is required; found 1.80.1", result.stderr)
+        # Cargo reports a missing or broken compiler itself.
+        (self.bin / "rustc").write_text("#!/bin/sh\nexit 127\n")
+        self.assertEqual(self.run_installer("--check").returncode, 0)
 
     @unittest.skipUnless(sys.platform == "darwin", "replaces a real app bundle")
     def test_update_keeps_the_previous_app_only_while_it_runs(self):
