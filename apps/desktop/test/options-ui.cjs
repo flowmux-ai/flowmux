@@ -89,6 +89,24 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
       `Array.from(document.querySelectorAll('.opt-fields input,.opt-fields select,.opt-fields button[name],.opt-fields textarea'), e=>e.name||e.getAttribute('aria-label')).sort()`,
     )
   const reopen = process.env.FLOWMUX_TEST_REOPEN
+  function checkIsolation(tab) {
+    if (process.platform !== 'linux') return
+    const proc = '/proc/' + state().pids[tab]
+    const scope = fs.readFileSync(proc + '/cgroup', 'utf8').split('\n')
+      .find(line => line.startsWith('0::/') && line.includes('-' + tab + '-'))
+    // The host chooses isolation at startup and reads the limits per new shell.
+    if (reopen) assert.equal(scope, undefined, 'Isolation disabled after restart')
+    if (scope) {
+      const dir = path.join('/sys/fs/cgroup', scope.slice(3))
+      const limit = name => Number(fs.readFileSync(path.join(dir, name), 'utf8'))
+      assert.equal(limit('memory.high'), 2 * 1024 ** 3)
+      assert.equal(limit('memory.max'), 4 * 1024 ** 3)
+      console.log('New terminal scope applied memory.high and memory.max')
+    } else {
+      assert.equal(Number(fs.readFileSync(proc + '/oom_score_adj', 'utf8')), values.child_oom_score_adj)
+      console.log(reopen ? 'Reopened' : 'New', 'terminal applied the fallback OOM score')
+    }
+  }
   await click('Options')
   await count('.opt-General', 1)
   assert.deepEqual(
@@ -217,10 +235,12 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
     const other = await js("document.querySelector('.tab.is-active').dataset.surface")
     assert.notEqual(other, id)
     await checkLimit(other, 1500)
+    checkIsolation(other)
     await js('window.flowmux.send(' + JSON.stringify({ op: 'close', id: other }) + ')')
     await count('.tab', 1)
     return
   }
+  checkIsolation(id)
   if (!windows) {
     const shell = require('node:child_process').execFileSync(
       'ps',
