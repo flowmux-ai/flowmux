@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 
-module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
+module.exports = async ({ js, wait, click, count, capture, state, wc, post }) => {
   const root = process.env.FLOWMUX_DESKTOP_PROFILE
   const dir = path.join(root, '.codex', 'sessions', '2026', '12', '13')
   fs.mkdirSync(dir, { recursive: true })
@@ -259,6 +259,11 @@ module.exports = async ({ js, wait, click, count, capture, state, wc }) => {
   // Both sides are open now. Selecting the parent goes to its existing tab.
   await count('.flow-canvas [data-live=true]', 2)
   const opened = await js("document.querySelector('.tab.is-active').dataset.surface")
+  // A chat tab can appear before its conversation is known.
+  post({ chat: opened, sessionId: 'another-conversation' })
+  await count(`.flow-canvas [data-id="${child}"][data-live=false]`, 1)
+  post({ chat: opened, sessionId: child })
+  await count(`.flow-canvas [data-id="${child}"][data-live=true]`, 1)
   const origin = await centre(id)
   mouse('mouseDown', origin)
   mouse('mouseUp', origin)

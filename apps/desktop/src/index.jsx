@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { composing } from '../accelerators.cjs'
-import React, { useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import React, { useState, useCallback, useEffect, useLayoutEffect, useReducer, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import {
   acceptDrop,
@@ -204,6 +204,8 @@ function Desktop() {
     }
   }, [notices])
   const [error, setError] = useState('')
+  // Session Flow lists the conversations of open chats, which live outside React state.
+  const [, sessionChanged] = useReducer((n) => n + 1, 0)
   useEffect(() => {
     let history
     let sequence = 0
@@ -272,7 +274,7 @@ function Desktop() {
       if (error) notice(id, error, undefined, 'error')
       else if (status === 'done')
         notice(id, chatTask(chat, detail), undefined, 'turn_completed')
-    }, (id) => setSignals((old) => presence(old, { presence: id })))
+    }, (id) => setSignals((old) => presence(old, { presence: id })), sessionChanged)
     function revealNotification(id) {
       if (!sources.has(id)) return
       activate(id)

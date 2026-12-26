@@ -908,7 +908,7 @@ module.exports = async (win, paths, post, state, connection) => {
     }
   }
   if (process.env.FLOWMUX_TEST_SESSIONS)
-    return require('./sessions-ui.cjs')({ js, wait, click, count, capture, state, wc })
+    return require('./sessions-ui.cjs')({ js, wait, click, count, capture, state, wc, post })
   if (process.env.FLOWMUX_TEST_FILES)
     return require('./file-menu.cjs')({ js, wait, click, count, context, capture })
   if (process.env.FLOWMUX_TEST_REWIND || process.env.FLOWMUX_TEST_CLINE)

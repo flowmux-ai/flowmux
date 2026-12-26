@@ -238,14 +238,16 @@ function TurnTime({ started, elapsed, status, caption, work }) {
     </>
   )
 }
-let publishStatus, clearStatus
-export function onChatStatus(fn, clear) {
+let publishStatus, clearStatus, sessionChanged
+export function onChatStatus(fn, clear, session) {
   publishStatus = fn
   clearStatus = clear
+  sessionChanged = session
 }
 export function viewEvent(event) {
   if (event.chat) {
     const c = conversation(event.chat)
+    const session = c.sessionId
     if (event.limit) {
       if (!event.limit.reached || event.limit.reset !== c.limit?.reset) {
         c.cancelContinue?.()
@@ -409,6 +411,7 @@ export function viewEvent(event) {
     if (event.status === 'done') sendNext(event.chat, c)
     if (event.status && event.status === c.status)
       publishStatus?.(event.chat, event.name || c.agent, event.status, event.error)
+    if (c.sessionId !== session) sessionChanged?.()
   } else if (event.browser) {
     if (event.command) window.dispatchEvent(new CustomEvent('browser-key', { detail: event }))
     else browserState.set(event.browser, { ...browserState.get(event.browser), ...event })
