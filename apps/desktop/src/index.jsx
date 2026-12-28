@@ -14,7 +14,7 @@ import {
 } from './windows'
 import { createRoot } from 'react-dom/client'
 import { Tree, leaves, activeTab, activate } from './panes'
-import { fileClipboard } from './files'
+import { fileClipboard, rootPaste } from './files'
 import { hostLayout, switchTo } from './switching'
 import {
   syncSessions,
@@ -1978,6 +1978,7 @@ function Keyboard({ ui, actionFor, overview, reset }) {
         return
       }
       if (ui.popup) return
+      if (rootPaste(e)) return
       if (
         e.target.closest?.('.file-row') &&
         (fileClipboard(e) ||

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { shell, ipcMain } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
-module.exports = async ({ js, wait, click, count, context, capture }) => {
+module.exports = async ({ wc, js, wait, click, count, context, capture }) => {
   const root = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'files-demo')
   const dir = path.join(root, '자료')
   fs.mkdirSync(dir, { recursive: true })
@@ -242,4 +242,41 @@ module.exports = async ({ js, wait, click, count, context, capture }) => {
   await cancel()
   await count('dialog', 0)
   console.log('Palette indexed the local workspace, respected .gitignore and opened a nested file')
+
+  const press = (keyCode, modifiers = []) => {
+    for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, keyCode, modifiers })
+  }
+  await js("document.querySelector('.file-row').focus()")
+  press('C', ['control'])
+  const empty = path.join(root, 'empty')
+  fs.mkdirSync(empty)
+  await js('window.flowmux.send(' + JSON.stringify({ op: 'launch', cwd: empty }) + ')')
+  await count('.workspace', 4)
+  if (!(await js("!!document.querySelector('.file-heading')"))) await click('File browser')
+  await wait(folder + '===' + JSON.stringify(empty))
+  const list = "document.querySelector('.project-panel .panel-scroll')"
+  const dest = path.join(empty, '0.txt')
+  for (const method of ['click', 'Tab']) {
+    await count('.file-row', 0)
+    if (method === 'click') {
+      const [x, y] = await js(`(() => {
+        const r = ${list}.getBoundingClientRect()
+        return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]
+      })()`)
+      for (const type of ['mouseDown', 'mouseUp'])
+        wc.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 })
+    } else {
+      await js(`document.querySelector('[aria-label="Close File browser"]').focus()`)
+      press('Tab')
+    }
+    await wait('document.activeElement===' + list)
+    press('V', ['control'])
+    await count('.file-row', 1)
+    await count('.file-status', 0)
+    assert.equal(await js("document.querySelector('.file-row').title"), dest)
+    assert.deepEqual(fs.readdirSync(empty), ['0.txt'])
+    assert.deepEqual(fs.readFileSync(dest), Buffer.from([1, 0, 2]))
+    if (method === 'click') fs.unlinkSync(dest)
+  }
+  console.log('Empty Files root accepted paste after a click and keyboard navigation')
 }

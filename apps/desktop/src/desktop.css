@@ -157,6 +157,7 @@ dialog.alert .keep {
   overflow-wrap: anywhere;
   padding: 4px 0;
 }
+.file-root:focus,
 .file-row[data-focused] {
   outline: 2px solid var(--pane-focus, var(--focus));
   outline-offset: -2px;

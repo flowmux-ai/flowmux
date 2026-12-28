@@ -10,6 +10,8 @@ export const fileClipboard = (e) =>
   (e.ctrlKey ? !e.metaKey : command(e) && !e.shiftKey) &&
   !e.altKey &&
   ['c', 'x', 'v'].includes(e.key.toLowerCase())
+export const rootPaste = (e) =>
+  e.key.toLowerCase() === 'v' && e.target.matches?.('.file-root') && fileClipboard(e)
 
 // Kept while another tab or folder is shown, as in GTK.
 const kept = { clipboard: null, opened: new Map() }
@@ -36,6 +38,10 @@ export function Files({ path, ui, request }) {
   }, [path, opened])
   const [status, setStatus] = useState('')
   const rows = () => [...list.current.querySelectorAll('.file-row')]
+  function clearSelection() {
+    focus(null)
+    select({ paths: new Set(), anchor: null })
+  }
   function choose(file, toggle = false, extend = false) {
     focus(file)
     const order = extend ? rows().map((el) => el.title) : null
@@ -62,7 +68,8 @@ export function Files({ path, ui, request }) {
   }
   function cancelAndFocus() {
     cancel()
-    list.current.querySelector('.file-row[data-focused]')?.focus({ preventScroll: true })
+    const target = list.current.querySelector('.file-row[data-focused]') || list.current
+    target.focus({ preventScroll: true })
   }
   useEffect(
     () => () => {
@@ -178,8 +185,7 @@ export function Files({ path, ui, request }) {
           if (failed.size) select({ paths: failed, anchor: next.title })
           next.focus()
         } else {
-          focus(null)
-          select({ paths: new Set(), anchor: null })
+          clearSelection()
         }
       }
       // A folder that could not be deleted may still have lost some of its files.
@@ -233,7 +239,21 @@ export function Files({ path, ui, request }) {
           {running.current && <button onClick={cancelAndFocus}>Cancel</button>}
         </div>
       )}
-      <div className="panel-scroll" ref={list}>
+      <div
+        className="panel-scroll file-root"
+        ref={list}
+        tabIndex={0}
+        role="group"
+        aria-label={path}
+        onFocus={(e) => {
+          if (e.target === e.currentTarget) clearSelection()
+        }}
+        onKeyDown={(e) => {
+          if (composing(e) || !rootPaste(e)) return
+          e.preventDefault()
+          if (!e.repeat) tree.paste(path)
+        }}
+      >
         <Directory path={path} ui={tree} request={request} />
       </div>
     </>
