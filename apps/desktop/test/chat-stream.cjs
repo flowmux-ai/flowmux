@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Stream a reply in small pieces and check every painted frame.
+// Stream a reply in small pieces and check every change to it.
 const assert = require('node:assert/strict')
+const { setTimeout: delay } = require('node:timers/promises')
 module.exports = async ({ js, post, wait, count, capture }) => {
   await js(
     "window.flowmux.send({op:'surface',kind:'chat',value:'codex',pane:document.querySelector('.focused[data-pane]').dataset.pane})",
@@ -26,44 +27,51 @@ module.exports = async ({ js, post, wait, count, capture }) => {
   await js(`{
     const root = document.querySelector('.transcript')
     window.frames = null
-    const record = () => {
+    const record = painted => {
       const turn = document.querySelector('.chat-turn:last-child')
       const reply = turn?.querySelector('.reply')
       if (window.frames && reply) window.frames.push({
         height: Math.round(reply.offsetHeight),
-        gap: Math.round(root.scrollHeight - root.clientHeight - root.scrollTop),
+        gap: painted ? Math.round(root.scrollHeight - root.clientHeight - root.scrollTop) : 0,
         top: Math.round(root.scrollTop),
         charts: reply.querySelectorAll('.chat-diagram').length,
         images: reply.querySelectorAll('.chat-media img').length,
         tail: reply.innerText.slice(-24),
       })
     }
-    // A new observer runs after the transcript's own, just before the frame is painted.
+    // Hidden windows paint one frame per second on some systems. Record each
+    // change as well, and check the scroll position in painted frames, where a
+    // new observer runs after the transcript's own.
+    new MutationObserver(() => record()).observe(root, { childList: true, characterData: true, subtree: true })
     const sample = () => {
-      const observer = new ResizeObserver(() => { observer.disconnect(); record() })
+      const observer = new ResizeObserver(() => { observer.disconnect(); record(true) })
       observer.observe(root)
       requestAnimationFrame(sample)
     }
     sample()
   }`)
-  // Pace the reply by painted frames, since a CI display can be slow.
   const painted = () => js('new Promise(done => requestAnimationFrame(() => setTimeout(done)))')
   const failures = []
   for (const [name, text] of Object.entries(scenes)) {
     post({ chat: id, status: 'working', automatic: 'Scene ' + name })
     await wait(`document.querySelector('.chat-turn:last-child').innerText.includes('Scene ${name}')`)
     await js('window.frames = []; 0')
-    const deltas = text.match(/[^]{1,3}/g)
-    for (const delta of deltas) {
-      post({ chat: id, delta })
-      await painted()
+    const settled = async () => {
+      await wait("!document.querySelector('.chat-turn:last-child [data-pending]:not([data-open])')")
+      await count('.chat-turn:last-child .chat-media img', text.includes('![') ? 1 : 0)
     }
-    await wait("!document.querySelector('.chat-turn:last-child [data-pending]')")
-    await count('.chat-turn:last-child .chat-media img', text.includes('![') ? 1 : 0)
+    const deltas = text.match(/[^]{1,3}/g)
+    for (const [i, delta] of deltas.entries()) {
+      // Text also has to follow a diagram or image that is already on screen.
+      if (i === deltas.length - 15) await settled()
+      post({ chat: id, delta })
+      await delay(20)
+    }
+    await settled()
     await capture('chat-stream-' + name)
     post({ chat: id, status: 'done', elapsed: 1, text })
     await count('.chat-turn:last-child [data-final]', 1)
-    for (let i = 0; i < 10; i++) await painted()
+    for (let i = 0; i < 2; i++) await painted()
     const frames = await js('window.frames')
     const report = []
     frames.forEach((f, i) => {
@@ -75,8 +83,8 @@ module.exports = async ({ js, post, wait, count, capture }) => {
       if (f.charts < last.charts) report.push(['lost a diagram'])
       if (f.images < last.images) report.push(['lost an image'])
     })
-    assert.ok(frames.length >= deltas.length, `${frames.length} frames for ${deltas.length} deltas in ${name}`)
-    console.log('Streamed', name, 'in', frames.length, 'frames')
+    assert.ok(frames.length > 20, `Only ${frames.length} samples in ${name}`)
+    console.log('Streamed', name, 'with', frames.length, 'samples')
     if (report.length) failures.push({ name, report })
   }
   assert.deepEqual(failures, [], JSON.stringify(failures))
