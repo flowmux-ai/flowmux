@@ -15,12 +15,20 @@ function client(t, ...responses) {
     },
     async fetch(url, opts) {
       state.calls++
-      assert.equal(url, 'https://api.github.com/repos/flowmux-ai/flowmux/releases/latest')
+      assert.equal(url, 'https://github.com/flowmux-ai/flowmux/releases/latest')
+      assert.equal(opts.method, 'HEAD')
       assert.equal(opts.credentials, 'omit')
-      assert.equal(opts.redirect, 'error')
+      assert.equal(opts.redirect, 'manual')
       const next = responses.shift()
       if (next instanceof Error) throw next
-      return { ok: true, json: async () => (typeof next === 'string' ? { tag_name: next } : next) }
+      if (typeof next === 'string')
+        return {
+          ok: true,
+          status: 200,
+          url: 'https://github.com/flowmux-ai/flowmux/releases/tag/' + next,
+          headers: new Headers(),
+        }
+      return next
     },
     notify(event) {
       state.events.push(event)
@@ -75,24 +83,46 @@ test('starts one daily check, shares pending checks and stops on close', async (
   assert.equal(state.calls, 2)
 })
 
-test('failed, draft and malformed responses do not replace a valid release', async (t) => {
+test('failed, foreign, prerelease and malformed redirects do not replace a valid release', async (t) => {
   const { manager, last, state } = client(
     t,
     '0.10.1',
     new Error('offline'),
-    { tag_name: 'v1.0.0', draft: true },
-    { tag_name: 'v1.0.0', prerelease: true },
+    {
+      ok: true,
+      status: 200,
+      url: 'https://evil.example/flowmux-ai/flowmux/releases/tag/v1.0.0',
+      headers: new Headers(),
+    },
+    {
+      ok: true,
+      status: 200,
+      url: 'https://github.com/flowmux-ai/flowmux/releases/tag/v1.0.0-rc.1',
+      headers: new Headers(),
+    },
+    { ok: false, status: 403, headers: new Headers() },
     'bad',
   )
   await manager.check()
-  for (let i = 0; i < 4; i++) {
-    await assert.rejects(manager.check(), /offline|Invalid/)
+  for (let i = 0; i < 5; i++) {
+    await assert.rejects(manager.check(), /offline|Invalid|failed/)
     assert.equal(last().available, '0.10.1')
     assert.ok(!last().checking)
   }
   assert.throws(() => manager.act('open', 'https://example.com/'), /changed/)
   manager.act('open', '0.10.1')
   assert.deepEqual(state.opened, ['https://github.com/flowmux-ai/flowmux/releases/tag/0.10.1'])
+})
+
+test('also accepts a manual 302 Location redirect to the release tag', async (t) => {
+  const { manager, last } = client(t, {
+    ok: false,
+    status: 302,
+    headers: new Headers({ location: 'https://github.com/flowmux-ai/flowmux/releases/tag/v0.17.0' }),
+  })
+  await manager.check()
+  assert.equal(last().available, '0.17.0')
+  assert.equal(last().show, true)
 })
 
 test('skip suppresses the same or older releases and stale clicks never override a newer release', async (t) => {

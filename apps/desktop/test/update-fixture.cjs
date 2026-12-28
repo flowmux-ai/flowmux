@@ -14,7 +14,13 @@ module.exports = () => {
     async fetch() {
       calls++
       if (calls === 2) return { ok: false, status: 503 }
-      return { ok: true, json: async () => ({ tag_name: calls <= 3 ? 'v9.9.9' : 'v9.10.0' }) }
+      const tag = calls <= 3 ? 'v9.9.9' : 'v9.10.0'
+      return {
+        ok: true,
+        status: 200,
+        url: 'https://github.com/flowmux-ai/flowmux/releases/tag/' + tag,
+        headers: new Headers(),
+      }
     },
     open(url) {
       fs.appendFileSync(path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'opened.txt'), url + '\n')

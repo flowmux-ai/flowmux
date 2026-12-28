@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Mirrors update/check.rs and the ReleasePage gate in update/origin.rs.
+// Resolves the stable release directly from GitHub's /releases/latest redirect
+// instead of api.github.com (which enforces a 60 req/hr unauthenticated IP limit).
 // The installer independently checks Desktop asset names and signatures.
-const api = 'https://api.github.com/repos/flowmux-ai/flowmux/releases/latest'
+const latestPage = 'https://github.com/flowmux-ai/flowmux/releases/latest'
 const tags = 'https://github.com/flowmux-ai/flowmux/releases/tag/'
+const downloads = 'https://github.com/flowmux-ai/flowmux/releases/download/'
 const day = 24 * 60 * 60 * 1000
 
 function version(tag) {
@@ -20,18 +22,58 @@ function newer(a, b) {
   return false
 }
 
-async function latest(fetch) {
-  const response = await fetch(api, {
+async function assetSize(fetch, tag, name) {
+  const response = await fetch(downloads + tag + '/' + name, {
+    method: 'HEAD',
     credentials: 'omit',
-    redirect: 'error',
     cache: 'no-store',
     signal: AbortSignal.timeout(10000),
   })
-  if (!response.ok) throw Error('GitHub release check failed (' + response.status + ')')
-  const data = await response.json()
-  const target = version(data?.tag_name)
-  if (!target || data.draft || data.prerelease) throw Error('Invalid stable release tag')
-  return { target, tag: data.tag_name, assets: data.assets }
+  if (!response.ok) return null
+  const raw = response.headers?.get?.('content-length')
+  if (!raw || !/^\d+$/.test(raw)) return null
+  const size = Number(raw)
+  return Number.isSafeInteger(size) && size > 0 ? size : null
+}
+
+async function latest(fetch, packageName) {
+  const response = await fetch(latestPage, {
+    method: 'HEAD',
+    credentials: 'omit',
+    redirect: 'manual',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(10000),
+  })
+  let location = null
+  if (response.status >= 300 && response.status < 400) {
+    location = response.headers?.get?.('location')
+  } else if (response.ok) {
+    location = response.url
+  } else {
+    throw Error('GitHub release check failed (' + response.status + ')')
+  }
+  if (typeof location !== 'string') throw Error('Invalid stable release tag')
+  let resolved
+  try {
+    resolved = new URL(location, latestPage).href
+  } catch {
+    throw Error('Invalid stable release tag')
+  }
+  if (!resolved.startsWith(tags)) throw Error('Invalid stable release tag')
+  const tag = resolved.slice(tags.length)
+  const target = version(tag)
+  if (!target) throw Error('Invalid stable release tag')
+  const assets = []
+  const name = packageName?.(target)
+  if (name) {
+    const [size, sigSize] = await Promise.all([
+      assetSize(fetch, tag, name),
+      assetSize(fetch, tag, name + '.sig'),
+    ])
+    if (size) assets.push({ name, size })
+    if (sigSize) assets.push({ name: name + '.sig', size: sigSize })
+  }
+  return { target, tag, assets }
 }
 
 function updates({ running, fetch, open, settings, notify, installer, sourceRoot, confirmBuild }) {
@@ -91,7 +133,9 @@ function updates({ running, fetch, open, settings, notify, installer, sourceRoot
   function check() {
     if (!current || !fetch || stopped) return Promise.reject(Error('Release check unavailable'))
     if (!pending) {
-      pending = latest(fetch)
+      const packageName = (target) =>
+        installer?.packageName && newer(target, current) ? installer.packageName(target) : null
+      pending = latest(fetch, packageName)
         .then((result) => {
           release = result
           stale = false

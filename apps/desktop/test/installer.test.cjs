@@ -27,21 +27,31 @@ test('verify a pinned Desktop package, reject replay or tampering and recheck th
     source = old,
     state,
     requests = 0
-  const data = {
-    tag_name: 'v1.1.0',
-    assets: [
-      { name, size: contents.length },
-      { name: name + '.sig', size: 64 },
-    ],
-  }
+  let hasPackage = true
   let offline = false
   const fetch = async (url, options) => {
     assert.equal(options.credentials, 'omit')
-    if (url.endsWith('releases/latest'))
-      return offline ? new Response(null, { status: 503 }) : Response.json(data)
-    requests++
+    if (url === 'https://github.com/flowmux-ai/flowmux/releases/latest') {
+      assert.equal(options.method, 'HEAD')
+      assert.equal(options.redirect, 'manual')
+      return offline
+        ? new Response(null, { status: 503 })
+        : {
+            ok: false,
+            status: 302,
+            headers: new Headers({
+              location: 'https://github.com/flowmux-ai/flowmux/releases/tag/v1.1.0',
+            }),
+          }
+    }
     const base = 'https://github.com/flowmux-ai/flowmux/releases/download/v1.1.0/' + name
     assert.ok([base, base + '.sig'].includes(url))
+    if (options.method === 'HEAD') {
+      if (url === base && !hasPackage) return new Response(null, { status: 404 })
+      const length = url === base ? contents.length : 64
+      return new Response(null, { status: 200, headers: { 'content-length': String(length) } })
+    }
+    requests++
     return new Response(url === base ? payload : fs.readFileSync(file + '.sig'))
   }
   const running = '1.0.0'
@@ -97,7 +107,7 @@ test('verify a pinned Desktop package, reject replay or tampering and recheck th
   source = file
   await assert.rejects(manager.act('rollback'), /older/)
   assert.equal(opened.length, 2)
-  data.assets[0].name = 'flowmux_1.1.0_amd64.deb'
+  hasPackage = false
   await manager.check()
   assert.equal(state.canInstall, false)
   await assert.rejects(manager.act('install', '1.1.0'), /No signed/)

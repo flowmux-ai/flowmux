@@ -91,6 +91,13 @@ function installer({ publicKey, running, fetch, directory, confirm, choose, open
   }
   let busy = false
   return {
+    packageName: (target) => {
+      try {
+        return filename(target)
+      } catch {
+        return null
+      }
+    },
     available: (release) => !!assets(release),
     async run(release) {
       if (busy) throw Error('An installer is already in progress')

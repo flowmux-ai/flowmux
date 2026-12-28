@@ -916,7 +916,59 @@ app.whenReady().then(async () => {
   const trusted = (e) => e.sender === wc && e.senderFrame === wc.mainFrame
   const fixture =
     test && process.env.FLOWMUX_TEST_UPDATES ? require('./test/update-fixture.cjs')() : null
-  const fetchRelease = test ? fixture?.fetch : (...args) => net.fetch(...args)
+  // Electron's net.fetch cancels redirect: 'manual' and leaves response.url empty on follow.
+  const fetchManual = (url, opts) =>
+    new Promise((resolve, reject) => {
+      const req = net.request({
+        url,
+        method: opts?.method || 'GET',
+        redirect: 'manual',
+        credentials: opts?.credentials || 'omit',
+        cache: opts?.cache || 'no-store',
+      })
+      const signal = opts?.signal
+      let settled = false
+      const done = (fn, value) => {
+        if (settled) return
+        settled = true
+        signal?.removeEventListener('abort', onAbort)
+        fn(value)
+      }
+      const onAbort = () => {
+        done(reject, signal.reason || Error('Request aborted'))
+        req.abort()
+      }
+      if (signal?.aborted) return onAbort()
+      signal?.addEventListener('abort', onAbort, { once: true })
+      req.on('redirect', (status, _method, location) => {
+        done(resolve, {
+          ok: false,
+          status,
+          url,
+          headers: new Headers(location ? { location } : {}),
+        })
+        req.abort()
+      })
+      req.on('response', (res) => {
+        const headers = new Headers()
+        for (const [key, value] of Object.entries(res.headers || {}))
+          headers.set(key, Array.isArray(value) ? value.join(', ') : String(value))
+        res.on('data', () => {})
+        res.on('end', () =>
+          done(resolve, {
+            ok: res.statusCode >= 200 && res.statusCode < 300,
+            status: res.statusCode,
+            url,
+            headers,
+          }),
+        )
+      })
+      req.on('error', (error) => done(reject, error))
+      req.end()
+    })
+  const fetchRelease = test
+    ? fixture?.fetch
+    : (url, opts) => (opts?.redirect === 'manual' ? fetchManual(url, opts) : net.fetch(url, opts))
   const flatpak = process.platform === 'linux' && process.env.FLATPAK_ID === 'com.flowmux.App'
   // Only the deb installs here. Copies unpacked by the GTK updater cannot use it.
   const portable = process.platform === 'linux' && !process.execPath.startsWith('/opt/flowmux/')
