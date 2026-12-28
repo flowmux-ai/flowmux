@@ -5,8 +5,46 @@ const net = require('node:net')
 const fs = require('node:fs')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
-const { spawn } = require('node:child_process')
+const { spawn, execFile } = require('node:child_process')
 const { once } = require('node:events')
+
+async function agentExit(unit, signal) {
+  const run = require('node:util').promisify(execFile)
+  // Failed scopes retain their Result after the last PID and memory.events disappear.
+  if (signal === 'SIGKILL') {
+    try {
+      const { stdout } = await run('systemctl', ['--user', 'show', '-p', 'Result', '--value', unit], { timeout: 2000 })
+      if (stdout.trim() === 'oom-kill') {
+        execFile('systemctl', ['--user', 'reset-failed', unit], { timeout: 2000 }, () => {})
+        return true
+      }
+    } catch { /* No user manager or the scope was already collected. */ }
+  }
+  // A terminated provider can leave MCP children holding the pipes open.
+  execFile('systemctl', ['--user', '--no-block', 'stop', unit], { timeout: 2000 }, () => {})
+  return false
+}
+
+function scopedSpawn(dir, key, program, args, options) {
+  if (process.platform !== 'linux') return spawn(program, args, options)
+  const binary = require('./transport.cjs').binary()
+  if (!binary) throw Error('Build flowmux-desktop-host first. See apps/desktop/README.md.')
+  const child = spawn(path.resolve(binary), ['--chat-scope', key, program, ...args], {
+    ...options,
+    env: { ...options.env, FLOWMUX_DESKTOP_OPTIONS: path.join(dir, 'options.json') },
+  })
+  if (key !== 'host') child.once('exit', (code, signal) => {
+    if (signal || code) child.oomKilled = agentExit('flowmux-chat-' + key + '.scope', signal)
+  })
+  return child
+}
+
+function agentLauncher(profile, fixture) {
+  const launch = (program, args, opts) => scopedSpawn(profile, randomUUID(), program, args, opts)
+  return fixture
+    ? (program, args, opts) => require('./test/chat-fixture.cjs')(program, args, opts, launch)
+    : launch
+}
 
 function listen(socket, receive) {
   let buffer = ''
@@ -28,6 +66,7 @@ function send(socket, value) {
 }
 function serve(file, fixture) {
   delete process.env.ELECTRON_RUN_AS_NODE
+  require('./transport.cjs').avoidManagedOOM('flowmux-chat-host-')
   const dir = fs.mkdtempSync('/tmp/flowmux-chat-')
   const endpoint = path.join(dir, 'host')
   const secret = randomUUID()
@@ -74,8 +113,9 @@ function serve(file, fixture) {
       pending: [], previous: previous?.finished ? previous : undefined })
     if (!client) expire()
   }
-  const runtime = require('./chat.cjs').chat(post, fixture ? require('./test/chat-fixture.cjs') : undefined,
-    () => client ? options : {}, path.dirname(file), begin)
+  const profile = path.dirname(file)
+  const runtime = require('./chat.cjs').chat(post, agentLauncher(profile, fixture),
+    () => client ? options : {}, profile, begin)
   async function dispatch(socket, { method, args, id, preferences }) {
     try {
       if (socket !== client) return
@@ -179,7 +219,7 @@ function chatHost(dir, post, preferences, fixture) {
         }
       }
       if (!create) return
-      const child = spawn(process.execPath, [__filename, file, fixture ? 'test' : 'live'], {
+      const child = scopedSpawn(dir, 'host', process.execPath, [__filename, file, fixture ? 'test' : 'live'], {
         detached: true, stdio: ['ignore', 'pipe', 'ignore'],
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       })
@@ -265,4 +305,4 @@ function chatHost(dir, post, preferences, fixture) {
     },
   }
 }
-module.exports = { chatHost }
+module.exports = { chatHost, agentLauncher }

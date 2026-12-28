@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! GTK's Linux terminal isolation: each terminal runs in its own systemd user
-//! scope with the configured memory limits. std's spawn waits for exec, so the
-//! GTK pre-exec gate cannot be used here. systemd-run instead registers itself
-//! in the new scope and then execs the shell, keeping the PID and the PTY.
+//! Each Linux terminal or chat agent runs in its own systemd user scope.
+//! std's spawn waits for exec, so the GTK pre-exec gate cannot be used here.
+//! systemd-run enters the scope and execs the program, preserving PID and stdio.
 //! Without a usable user manager the child gets GTK's fallback OOM score.
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -21,7 +20,7 @@ pub(crate) struct Policy {
 }
 
 impl Policy {
-    /// Read for each terminal, so limit edits apply to the next terminal as in GTK.
+    /// Read for each launch so limit edits apply to the next shell or agent.
     fn load() -> Self {
         std::env::var_os("FLOWMUX_DESKTOP_OPTIONS")
             .and_then(|path| std::fs::read(path).ok())
@@ -49,12 +48,27 @@ impl Policy {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Scope {
+    Standard,
+    KillOnOom,
+}
+
+const OOM_KILL: &str = "--property=OOMPolicy=kill";
+
 /// systemd-run arguments that place `program` in `unit`.
-fn wrapper_args(unit: &str, description: &str, policy: &Policy) -> Vec<OsString> {
-    let mut args: Vec<OsString> = ["--user", "--scope", "--quiet", "--collect"]
+fn wrapper_args(unit: &str, description: &str, policy: &Policy, scope: Scope) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["--user", "--scope", "--quiet"]
         .into_iter()
         .map(OsString::from)
         .collect();
+    if matches!(scope, Scope::KillOnOom) {
+        // Keep a failed unit until the chat host reads its Result. An MCP OOM
+        // must also end the provider, even when it ignores SIGTERM.
+        args.push(OOM_KILL.into());
+    } else {
+        args.push("--collect".into());
+    }
     args.push(format!("--unit={unit}").into());
     args.push(format!("--description={description}").into());
     let limits = policy.limits();
@@ -72,34 +86,102 @@ fn wrapper_args(unit: &str, description: &str, policy: &Policy) -> Vec<OsString>
     args
 }
 
-/// Decided once per host, like GTK's startup probe. Scope creation needs a
-/// unified cgroup v2 hierarchy, a user manager and no Flatpak sandbox.
+fn detect(policy: &Policy, agent: bool) -> Result<Scope, &'static str> {
+    if !cfg!(target_os = "linux") {
+        return Err("not Linux");
+    }
+    if !policy.enabled() {
+        return Err("disabled by process_isolation = off");
+    }
+    if flowmux_config::paths::is_flatpak_sandbox() {
+        return Err("Flatpak sandbox");
+    }
+    if !Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
+        return Err("pane isolation requires a unified cgroup v2 hierarchy");
+    }
+    // Ubuntu 22.04 rejects OOMPolicy on scopes. Probe before launching a
+    // provider so the fallback can keep its limits without replaying a turn.
+    if agent && probe(&[OOM_KILL]) {
+        return Ok(Scope::KillOnOom);
+    }
+    probe(&[])
+        .then_some(Scope::Standard)
+        .ok_or("systemd-run --user --scope failed")
+}
+
+/// Decided once per terminal host, like GTK's startup probe.
 pub(super) fn available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        let reason = if !cfg!(target_os = "linux") {
-            Some("not Linux")
-        } else if !Policy::load().enabled() {
-            Some("disabled by process_isolation = off")
-        } else if flowmux_config::paths::is_flatpak_sandbox() {
-            Some("Flatpak sandbox")
-        } else if !std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
-            Some("pane isolation requires a unified cgroup v2 hierarchy")
-        } else if !probe() {
-            Some("systemd-run --user --scope failed")
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            eprintln!("Terminal process isolation unavailable: {reason}");
-        }
-        reason.is_none()
+        detect(&Policy::load(), false)
+            .inspect_err(|reason| eprintln!("Terminal process isolation unavailable: {reason}"))
+            .is_ok()
     })
 }
 
-fn probe() -> bool {
+/// Enter the scope before the provider can fork. exec preserves the host's
+/// stdio protocol, child PID and (for Cline) the existing process group.
+#[cfg(target_os = "linux")]
+pub(crate) fn exec_chat() -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::os::unix::process::CommandExt;
+
+    let mut args = std::env::args_os().skip(2);
+    let key = args.next().context("missing chat scope")?;
+    let program = args.next().context("missing chat program")?;
+    let launch = if key == "host" {
+        None
+    } else {
+        Some(
+            key.to_str()
+                .context("invalid chat scope")?
+                .parse::<uuid::Uuid>()?,
+        )
+    };
+    let policy = Policy::load();
+    let mut cmd = if let Ok(scope) = detect(&policy, launch.is_some()) {
+        let mut cmd = Command::new("systemd-run");
+        // Since systemd 254, scope arguments can expand variables. Prompts
+        // and file paths must always reach the provider literally.
+        if Command::new("systemd-run")
+            .arg("--help")
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("--expand-environment"))
+        {
+            cmd.arg("--expand-environment=no");
+        }
+        if let Some(launch) = launch {
+            let unit = format!("flowmux-chat-{launch}.scope");
+            cmd.args(wrapper_args(&unit, "Flowmux chat agent", &policy, scope));
+        } else {
+            let unit = format!("flowmux-chat-host-{}.scope", std::process::id());
+            cmd.args(wrapper_args(
+                &unit,
+                "Flowmux chat host",
+                &Policy::default(),
+                scope,
+            ));
+        }
+        cmd.arg(program);
+        cmd
+    } else {
+        if let Some(score) = launch.and_then(|_| policy.oom_score()) {
+            let _ = std::fs::write("/proc/self/oom_score_adj", score.to_string());
+        }
+        Command::new(program)
+    };
+    Err(cmd
+        .env_remove("FLOWMUX_DESKTOP_OPTIONS")
+        .args(args)
+        .exec()
+        .into())
+}
+
+fn probe(properties: &[&str]) -> bool {
     let Ok(mut child) = Command::new("systemd-run")
-        .args(["--user", "--scope", "--quiet", "--collect", "--", "true"])
+        .args(["--user", "--scope", "--quiet", "--collect"])
+        .args(properties)
+        .args(["--", "true"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -184,6 +266,7 @@ pub(crate) fn command(surface: flowmux_core::SurfaceId, program: &OsStr) -> (Com
         &unit,
         &format!("Flowmux terminal {surface}"),
         &policy,
+        Scope::Standard,
     ))
     .arg(program);
     (cmd, None)
@@ -222,7 +305,12 @@ mod tests {
             "zoom_percent": 100,
         }))
         .unwrap();
-        let args = wrapper_args("flowmux-desktop-1-x-0.scope", "Flowmux terminal x", &policy);
+        let args = wrapper_args(
+            "flowmux-desktop-1-x-0.scope",
+            "Flowmux terminal x",
+            &policy,
+            Scope::Standard,
+        );
         let args: Vec<_> = args.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
             args,
@@ -244,8 +332,17 @@ mod tests {
         );
         assert_eq!(policy.oom_score(), Some(1000));
         assert!(policy.enabled());
+        let chat = wrapper_args(
+            "chat.scope",
+            "Flowmux chat agent",
+            &policy,
+            Scope::KillOnOom,
+        );
+        assert!(chat.iter().any(|a| a == "--property=OOMPolicy=kill"));
+        assert!(!chat.iter().any(|a| a == "--collect"));
+        assert!(chat.iter().any(|a| a == "MemoryMax=1073741824"));
         let plain = Policy::default();
-        assert!(!wrapper_args("u", "d", &plain)
+        assert!(!wrapper_args("u", "d", &plain, Scope::Standard)
             .iter()
             .any(|a| a == "--property"));
         assert_eq!(plain.oom_score(), Some(500));

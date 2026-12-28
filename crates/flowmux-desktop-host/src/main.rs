@@ -1893,6 +1893,10 @@ fn local_osc_host(host: &str) -> bool {
 }
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--chat-scope")) {
+        return unix::scope::exec_chat();
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--process-identity")) {
         let pid = std::env::args().nth(2).context("Missing PID")?.parse()?;
         let birth = activity::birth(pid).context("Cannot identify process")?;

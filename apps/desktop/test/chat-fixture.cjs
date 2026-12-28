@@ -11,6 +11,13 @@ if (require.main === module) {
     ? '27e52cf3-2a51-4d44-a526-4bf3a30210ae'
     : 'test-session'
   if (process.env.FLOWMUX_BENCH_LAYOUT === 'scale') threadId = require('node:crypto').randomUUID()
+  if (process.env.FLOWMUX_TEST_CHAT_ISOLATION && process.env.FLOWMUX_SURFACE_ID) {
+    threadId = process.env.FLOWMUX_SURFACE_ID
+    require('node:fs').writeFileSync(
+      require('node:path').join(process.env.FLOWMUX_DESKTOP_PROFILE, threadId + '.pid'),
+      JSON.stringify({ agent: process.pid, host: process.ppid }),
+    )
+  }
   const branchId = 'bbbbbbbb-aaaa-4444-8888-dddddddddddd',
     turnId = process.env.FLOWMUX_TEST_WORK ? '01a26e6c-13ec-77f3-83cb-156c9a0bd74c' : 'test-turn'
   const event = (method, params, id) =>
@@ -352,6 +359,13 @@ if (require.main === module) {
           },
         })
         event('turn/completed', { turnId, turn: { id: turnId, status: 'completed' } })
+      } else if (process.env.FLOWMUX_TEST_CHAT_ISOLATION && method === 'turn/start' && params.input[0].text === 'Exceed memory') {
+        send({ id, result: { turn: { id: turnId } } })
+        // A bounded MCP stand-in. The UI test verifies the scope limit first.
+        require('node:child_process').execFileSync('/usr/bin/python3',
+          ['-I', '-c', 'import signal; signal.alarm(2); bytearray(144 * 1024**2)'],
+          { timeout: 3000, killSignal: 'SIGKILL' })
+        process.exit(8)
       } else if (method === 'turn/start' && params.input[0].text?.endsWith('Later message')) {
         if (process.env.FLOWMUX_TEST_CHAT_CLI) await require('./chat-cli-ui.cjs').probe(threadId)
         const turnId = 'later'
@@ -473,20 +487,20 @@ if (require.main === module) {
       } else if (method !== 'initialized') process.exit(3)
     })
 } else
-  module.exports = (provider, args, options) => {
+  module.exports = (provider, args, options, launch = require('node:child_process').spawn) => {
     if (
       options?.env?.CLINE_TOOL_APPROVAL_DIR ||
       /(?:^|[\\/])cline(?:\.exe)?$/i.test(provider) ||
       (args[0]?.includes('node_modules') && ['--help', '--acp'].includes(args[1]))
     ) {
       const start = args[0]?.includes('node_modules') ? 1 : 0
-      return require('./cline-fixture.cjs')(provider, args.slice(start), options)
+      return require('./cline-fixture.cjs')(provider, args.slice(start), options, launch)
     }
     const base = require('node:path')
       .basename(String(provider).replace(/^"+|"+$/g, ''))
       .replace(/\.(?:exe|cmd|bat)$/i, '')
       .toLowerCase()
-    return require('node:child_process').spawn(
+    return launch(
       process.execPath,
       [
         base === 'claude'

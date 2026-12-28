@@ -2,6 +2,18 @@
 const { spawn } = require('node:child_process')
 const { dirname, join, resolve } = require('node:path')
 const { existsSync } = require('node:fs')
+// User-wide memory pressure can make systemd-oomd select an unrelated scope.
+// As in GTK, deprioritize only our own UI and broker, never the launching shell.
+function avoidManagedOOM(prefix) {
+  if (process.platform !== 'linux') return
+  const unit = prefix + process.pid + '.scope'
+  try {
+    if (!require('node:fs').readFileSync('/proc/self/cgroup', 'utf8').trim().endsWith('/' + unit)) return
+  } catch { return }
+  require('node:child_process').execFile('systemctl',
+    ['--user', 'set-property', '--runtime', unit, 'ManagedOOMPreference=avoid'],
+    { timeout: 2000 }, () => {})
+}
 function binary() {
   const file = 'flowmux-desktop-host' + (process.platform === 'win32' ? '.exe' : '')
   const target = process.env.CARGO_TARGET_DIR || resolve(__dirname, '../../target')
@@ -122,4 +134,4 @@ function connect(cwd, onMessage, onExit, env = process.env) {
     },
   }
 }
-module.exports = { connect, decode, launch, binary, cliDirectory, bundledCli }
+module.exports = { connect, decode, launch, binary, cliDirectory, bundledCli, avoidManagedOOM }

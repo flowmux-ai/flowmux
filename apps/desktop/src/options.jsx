@@ -713,9 +713,9 @@ function BrowserProfile({ draft, field }) {
 function Isolation({ draft, field }) {
   return (
     <>
-      <h4>Terminal process isolation</h4>
+      <h4>Terminal and chat process isolation</h4>
       <label>
-        Isolate terminal processes
+        Isolate terminal and chat processes
         <select
           name="process_isolation"
           value={draft.process_isolation === 'off' ? 'off' : 'auto'}
@@ -738,7 +738,7 @@ function Isolation({ draft, field }) {
       </label>
       {['pane_memory_high', 'pane_memory_max'].map((k) => (
         <label key={k}>
-          {k === 'pane_memory_high' ? 'Terminal memory high' : 'Terminal memory max'}
+          {k === 'pane_memory_high' ? 'Tab memory high' : 'Tab memory max'}
           <Entry
             name={k}
             placeholder="No limit, e.g. 2G"
@@ -748,8 +748,8 @@ function Isolation({ draft, field }) {
         </label>
       ))}
       <p className="isolation-note">
-        Changing isolation takes effect after Flowmux restarts its terminal host. Memory limits need
-        a unified cgroup v2 hierarchy.
+        Limits apply separately to each new terminal and chat connection, including its child
+        processes. Restart Flowmux after changing isolation. Requires systemd and cgroup v2.
       </p>
     </>
   )

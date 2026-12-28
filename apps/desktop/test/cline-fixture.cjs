@@ -4,8 +4,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 if (require.main !== module) {
-  module.exports = (_file, args, options = {}) =>
-    spawn(process.execPath, [__filename, ...args], {
+  module.exports = (_file, args, options = {}, launch = spawn) =>
+    launch(process.execPath, [__filename, ...args], {
       ...options,
       env: { ...options.env, ELECTRON_RUN_AS_NODE: '1' },
     })

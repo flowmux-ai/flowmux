@@ -39,6 +39,16 @@ FLOWMUX_TEST_UPDATES=1 node test/run-ui.cjs
 
 새 필드나 단축키를 추가할 때 목록 대조만 갱신하면 실제 효과는 빠질 수 있다. 기존 대상과 새 대상에 각각 적용되는 시점, 재실행과 초기화 후 상태를 확인한다. 결함 수정 시 같은 입력으로 수정 전 실패와 수정 후 통과를 남긴다.
 
+## Linux 채팅 메모리 격리
+
+빌드 후 apps/desktop에서 별도 창과 임시 프로필로 [채팅 격리 검사](test/chat-isolation.cjs)를 실행한다.
+
+```sh
+FLOWMUX_TEST_CHAT_HOST=1 FLOWMUX_TEST_CHAT_ISOLATION=1 FLOWMUX_TEST_VISIBLE=1 xvfb-run -a node test/run-ui.cjs
+```
+
+GUI, 채팅 호스트, 두 채팅과 셸의 cgroup을 비교한다. 첫 채팅에서 `memory.high` 설정만 읽는다. 둘째 채팅에서 속도 제한이 없고 `memory.max`가 128 MiB인지 확인한 뒤에만 MCP 대역이 144 MiB 할당을 시도한다. 메모리 부족 안내, 설정 초기화 후 재연결, 두 채팅의 후속 응답과 셸 생존을 확인한다. 사용자 전체의 메모리 압력을 높일 수 있으므로 부하 검사와 `memory.high`를 결합하지 않는다. systemd 사용자 세션이나 cgroup v2가 없으면 대체 OOM 점수만 검사한다.
+
 ## 전체 기능 대조
 
 검사 이름은 test 디렉터리의 파일 또는 FLOWMUX_TEST_ 환경 변수의 뒷부분이다. 운영체제별 실행 목록은 로컬 검사와 CI가 함께 쓰는 [scenarios.sh](test/scenarios.sh)를 따른다.

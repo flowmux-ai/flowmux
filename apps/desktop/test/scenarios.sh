@@ -104,6 +104,7 @@ workspace() {
 
 chat() {
   ui CHAT_HOST CHAT_CLI
+  [[ $os != linux ]] || ui CHAT_HOST CHAT_ISOLATION
   ui ACP
   ui ACP ORCHESTRATOR
   ui REWIND

@@ -279,7 +279,7 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
     turn.pending?.('unknown')
     session.turn = null
     const update = (data) => post({ chat: id, ...data })
-    const dead = !child.stdin.writable || child.exitCode != null
+    const dead = !child.stdin.writable || child.exitCode != null || child.signalCode != null
     // A failed answer does not end the work Claude runs in the background.
     if ((reason && !session.rpc?.running?.()) || !session.persistent || dead)
       close(id, !!reason, (!!reason && !turn.stopped) || (session.persistent && dead))
@@ -434,6 +434,12 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
       }
     })
     child.on('close', async (code, signal) => {
+      if (child.oomKilled && await child.oomKilled) {
+        if (sessions.get(id) !== session) return
+        const reason = 'This chat ran out of memory. Reconnect to continue.'
+        if (!session.turn) post({ chat: id, status: 'blocked', error: reason })
+        return fail(reason)
+      }
       if (session.approvalDir) return session.rpc?.exited(code, signal, session.turn?.error)
       const turn = session.turn
       if (!turn?.finished) return fail(turn?.error || provider + ' connection closed')

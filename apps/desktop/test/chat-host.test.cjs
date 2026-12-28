@@ -5,7 +5,52 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
-const { chatHost } = require('../chat-host.cjs')
+const { chatHost, agentLauncher } = require('../chat-host.cjs')
+
+test('Chat launches preserve literal arguments and use the configured fallback when disabled', {
+  skip: process.platform !== 'linux', timeout: 10000,
+}, async t => {
+  const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-chat-scope-'))
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
+  const launch = agentLauncher(cwd, false)
+  const prompt = 'literal $HOME ${USER} $$ with spaces'
+  for (const isolation of ['auto', 'off']) {
+    fs.writeFileSync(path.join(cwd, 'options.json'), JSON.stringify({
+      process_isolation: isolation, child_oom_score_adj: 423,
+    }))
+    const child = launch('/bin/sh', ['-c', 'echo "$1"; cat /proc/self/oom_score_adj /proc/self/cgroup', 'sh', prompt],
+      { cwd, env: process.env })
+    const output = await require('node:stream/consumers').text(child.stdout)
+    const [argument, score, group] = output.trimEnd().split('\n')
+    assert.equal(argument, prompt)
+    if (isolation === 'off') {
+      assert.equal(score, '423')
+      assert.equal(group, fs.readFileSync('/proc/self/cgroup', 'utf8').split('\n')[0])
+    }
+  }
+})
+
+test('A killed provider releases its scoped children without reporting a memory failure', {
+  skip: process.platform !== 'linux', timeout: 5000,
+}, async t => {
+  const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'flowmux-chat-exit-'))
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
+  const child = agentLauncher(cwd, false)('/bin/sh', ['-c', `
+    grep -q '/flowmux-chat-' /proc/self/cgroup || exit 77
+    sleep 8 &
+    echo "$!"
+    kill -KILL $$
+  `], { cwd, env: process.env })
+  const closed = require('node:events').once(child, 'close')
+  const pid = (await require('node:stream/consumers').text(child.stdout)).trim()
+  const [code, signal] = await closed
+  if (code === 77) return t.skip('No systemd user scope')
+  assert.equal(signal, 'SIGKILL')
+  assert.equal(await child.oomKilled, false)
+  assert.match(pid, /^\d+$/)
+  for (let i = 0; i < 30 && fs.existsSync('/proc/' + pid); i++) await delay(50)
+  assert.equal(fs.existsSync('/proc/' + pid), false)
+})
 
 test('Reconnect keeps a pending automatic Codex goal turn', {
   skip: process.platform === 'win32', timeout: 15000,

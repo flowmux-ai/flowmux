@@ -630,17 +630,19 @@ app.whenReady().then(async () => {
   // A terminal-only session needs neither provider adapters nor the model cache.
   let catalogs, chat, rendererLost = false, attachingChat
   const hostedChat = process.platform !== 'win32' && (!test || process.env.FLOWMUX_TEST_CHAT_HOST === '1')
+  const spawnAgent = hostedChat
+    ? require('./chat-host.cjs').agentLauncher(app.getPath('userData'), test)
+    : test ? require('./test/chat-fixture.cjs') : undefined
   function conversations() {
     if (!chat && hostedChat)
       chat = require('./chat-host.cjs').chatHost(app.getPath('userData'), post, () => settings.options, test)
     return chat ??= require('./chat.cjs').chat(
-      post, test ? require('./test/chat-fixture.cjs') : undefined, () => settings.options, app.getPath('userData'))
+      post, spawnAgent, () => settings.options, app.getPath('userData'))
   }
   function chatCatalogs() {
     if (!catalogs) {
       const { catalogCache, chatCatalog } = require('./chat-catalog.cjs')
-      const fixture = test ? require('./test/chat-fixture.cjs') : undefined
-      catalogs = catalogCache((provider, cwd) => chatCatalog(provider, cwd, fixture))
+      catalogs = catalogCache((provider, cwd) => chatCatalog(provider, cwd, spawnAgent))
     }
     return catalogs
   }
@@ -1703,7 +1705,7 @@ app.whenReady().then(async () => {
               ? null
               : await require('./fork.cjs').fork(
                   parent,
-                  test ? require('./test/chat-fixture.cjs') : undefined,
+                  spawnAgent,
                   rewind ? rewind.at : q.checkpoint,
                 )
           if (!valid()) throw Error('The original conversation changed.')
@@ -1729,7 +1731,7 @@ app.whenReady().then(async () => {
                 })
                 return answer.response === 1 && valid()
               },
-              test ? require('./test/chat-fixture.cjs') : undefined,
+              spawnAgent,
             )
             if (!restored) return { cancelled: true }
             if (!valid()) throw Error('Files restored, but the original conversation changed.')
@@ -2005,6 +2007,7 @@ app.whenReady().then(async () => {
     wc.once('did-finish-load', showInitialWindow)
   else win.once('ready-to-show', showInitialWindow)
   await win.loadFile(path.join(__dirname, 'index.html'))
+  require('./transport.cjs').avoidManagedOOM('app-' + appId + '-')
   if (test)
     require(
       bench

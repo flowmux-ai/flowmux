@@ -4,6 +4,17 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'flowmux-test-')))
+if (process.env.FLOWMUX_TEST_CHAT_ISOLATION) {
+  // Keep the systemd user bus reachable while isolating the window and its shell.
+  const env = process.env
+  if (env.XDG_RUNTIME_DIR) env.DBUS_SESSION_BUS_ADDRESS ||= 'unix:path=' + path.join(env.XDG_RUNTIME_DIR, 'bus')
+  env.HOME = env.FLOWMUX_DESKTOP_CWD = profile
+  env.SHELL = '/bin/sh'
+  env.XDG_RUNTIME_DIR = path.join(profile, 'run')
+  fs.mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 })
+  for (const name of ['CONFIG', 'STATE', 'DATA', 'CACHE'])
+    env['XDG_' + name + '_HOME'] = path.join(profile, name.toLowerCase())
+}
 if (process.env.FLOWMUX_TEST_WORK || process.env.FLOWMUX_TEST_NAVIGATION || process.env.FLOWMUX_TEST_OPTIONS)
   process.env.FLOWMUX_DESKTOP_CWD = profile
 if (process.env.FLOWMUX_TEST_RICH) process.env.FLOWMUX_DESKTOP_CWD = path.resolve(__dirname, '..')

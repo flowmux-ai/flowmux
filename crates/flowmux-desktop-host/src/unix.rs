@@ -3,7 +3,7 @@ use super::*;
 use nix::pty::{openpty, Winsize};
 use std::os::unix::{io::AsRawFd, process::CommandExt};
 #[path = "scope.rs"]
-mod scope;
+pub(super) mod scope;
 
 // Bash 3.2 on macOS sign-extends non-ASCII bytes. Keep the low two hex digits.
 pub(crate) const BASH_PROMPT: &str = r#"if [ -n "${FLOWMUX_PTY_PATH_PREFIX:-}" ]; then case "$PATH" in "$FLOWMUX_PTY_PATH_PREFIX":*) ;; *) export PATH="$FLOWMUX_PTY_PATH_PREFIX:$PATH" ;; esac; fi; ( LC_ALL=C; p=; for ((i=0;i<${#PWD};i++)); do c=${PWD:i:1}; case "$c" in [a-zA-Z0-9/._~-]) p+=$c;; *) printf -v h '%02X' "'$c"; p+=%${h: -2};; esac; done; printf '\033]7;file://%s\007\033]133;A\007' "$p" )"#;
