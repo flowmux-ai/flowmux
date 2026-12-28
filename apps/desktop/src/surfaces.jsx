@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { inlineDiagram, MarkdownFrame, Preview } from './preview'
+import { hasDiagram, inlineDiagram, MarkdownFrame, Preview } from './preview'
 import { markdownTags } from './markdown-tags'
 import { composing } from '../accelerators.cjs'
 import { roleSettings } from './orchestrator'
@@ -891,6 +891,11 @@ function renderAnswer(text) {
     markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
     install(markdown)
     markdown.inline.ruler.before('html_inline', 'chat_tags', markdownTags)
+    // Mark a code block at the end that is still arriving.
+    markdown.core.ruler.push('open_fence', ({ src, tokens }) => {
+      const last = tokens.findLast(token => token.nesting >= 0)
+      if (last?.type === 'fence' && !src.trimEnd().endsWith(last.markup)) last.attrSet('data-open', '')
+    })
     markdown.options.highlight = (text, language) => {
       if (!/^(diff|patch)$/i.test(language)) {
         if (!language || text.length > 128 * 1024) return ''
@@ -1038,15 +1043,15 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
       }
     })
     nodes.forEach(node => observer.observe(node))
-    // A streaming reply replaces its Markdown on each delta. Wait for a pause.
-    const observeDiagrams = () => diagrams.forEach(block => observer.observe(block))
-    let timer
-    if (diagrams.length && !ref.current.closest('.chat-message'))
-      timer = setTimeout(observeDiagrams, 350)
-    else observeDiagrams()
+    const streaming = !ref.current.closest('.chat-message')
+    for (const block of diagrams) {
+      if (streaming && block.hasAttribute('data-open')) continue
+      // The next delta can replace this block before the observer reports it.
+      if (streaming || hasDiagram(block)) diagramsInFlight.push(inlineDiagram(block))
+      else observer.observe(block)
+    }
     return () => {
       disposed = true
-      clearTimeout(timer)
       observer.disconnect()
       diagramsInFlight.forEach(stop => stop())
       buttons.forEach(button => button.remove())

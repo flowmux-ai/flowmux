@@ -28,41 +28,80 @@ export function MarkdownFrame({ source, id, openFile, fragment, at, onRead, onEr
     sandbox="allow-scripts" src="flowmux-doc://preview/markdown.html" onLoad={load} />
 }
 
+// Diagrams by source. A streaming reply replaces its Markdown on each delta.
+const drawings = new Map()
 // Render in the opaque document sandbox. Only an inert image enters the chat DOM.
-export function inlineDiagram(block) {
-  const frame = block.ownerDocument.createElement('iframe')
+function draw(source, document) {
+  const drawing = {}
+  const frame = document.createElement('iframe')
   frame.className = 'diagram-renderer'
   frame.inert = true
   frame.sandbox = 'allow-scripts'
   frame.src = 'flowmux-doc://preview/markdown.html'
   const { port1, port2 } = new MessageChannel()
-  const stop = () => {
-    clearTimeout(timer)
-    port1.close()
-    frame.remove()
+  drawing.ready = new Promise(resolve => {
+    const finish = image => {
+      clearTimeout(timer)
+      port1.close()
+      frame.remove()
+      drawing.done = true
+      drawing.image = image
+      resolve()
+    }
+    // The renderer did not answer, so the source may still be valid.
+    const abandon = () => {
+      if (drawings.get(source) === drawing) drawings.delete(source)
+      finish()
+    }
+    const timer = setTimeout(abandon, 15000)
+    frame.onload = () => {
+      // Chromium can fire load before the sandbox has a nonzero viewport.
+      if (!frame.offsetWidth) return abandon()
+      frame.contentWindow.postMessage(source, '*', [port2])
+    }
+    port1.onmessage = ({ data }) => {
+      if (!data) return finish()
+      const image = document.createElement('img')
+      image.alt = 'Mermaid diagram'
+      image.className = 'chat-diagram'
+      image.onerror = () => finish()
+      image.onload = () => finish(image)
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(data)
+    }
+  })
+  document.body.append(frame)
+  return drawing
+}
+export const hasDiagram = block => drawings.has(block.textContent)
+export function inlineDiagram(block) {
+  const source = block.textContent
+  let drawing = drawings.get(source)
+  if (!drawing) {
+    if (drawings.size >= 100) drawings.delete(drawings.keys().next().value)
+    drawings.set(source, drawing = draw(source, block.ownerDocument))
   }
-  const fallback = () => {
-    stop()
-    block.title = 'Could not render this Mermaid diagram. Showing the source instead.'
+  let shown, stopped
+  const place = image => {
+    drawing.image = image
+    if (!stopped) block.after(shown = image)
   }
-  const timer = setTimeout(fallback, 15000)
-  frame.onload = () => {
-    // Chromium can fire load before the sandbox has a nonzero viewport.
-    if (!frame.offsetWidth) return fallback()
-    frame.contentWindow.postMessage(block.textContent, '*', [port2])
+  const show = () => {
+    const { image } = drawing
+    if (stopped) return
+    if (!image) block.title = 'Could not render this Mermaid diagram. Showing the source instead.'
+    // Moving a loaded image shows it in the same frame. A copy has to load first.
+    else if (!image.isConnected && image.ownerDocument === block.ownerDocument) place(image)
+    else {
+      const copy = image.cloneNode()
+      copy.onload = () => place(copy)
+    }
   }
-  port1.onmessage = ({ data }) => {
-    if (!data) return fallback()
-    stop()
-    const image = block.ownerDocument.createElement('img')
-    image.alt = 'Mermaid diagram'
-    image.className = 'chat-diagram'
-    image.onerror = fallback
-    image.onload = () => block.after(image)
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(data)
+  if (drawing.done) show()
+  else drawing.ready.then(show)
+  return () => {
+    stopped = true
+    shown?.remove()
   }
-  block.ownerDocument.body.append(frame)
-  return stop
 }
 
 // Parse in an inert template. The sandbox also excludes scripts, navigation of

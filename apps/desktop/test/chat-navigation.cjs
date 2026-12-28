@@ -62,6 +62,43 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     assert.ok(await js("document.querySelector('.chat-diagram').height > 50"))
     assert.equal(await js("document.querySelector('code.language-mermaid').offsetHeight"), 0)
     await capture('chat-mermaid')
+    // A finished diagram appears while the reply is still arriving, and later text keeps it.
+    post({ chat: id, status: 'working', automatic: 'Live diagram' })
+    const live = '.chat-turn:last-child > .reply'
+    const type = async (text, step) => {
+      for (const delta of text.match(/[^]{1,4}/g)) {
+        post({ chat: id, delta })
+        await delay(step)
+      }
+    }
+    await type('Before\n\n```mermaid\ngraph LR\nLive --> Chart\n', 20)
+    await delay(500)
+    assert.equal(await js(`document.querySelectorAll('${live} .chat-diagram').length`), 0)
+    assert.match(await js(`document.querySelector('${live} code.language-mermaid').innerText`), /Live --> Chart/)
+    let drawn
+    const appear = count(live + ' .chat-diagram', 1).then(() => { drawn = true }, () => {})
+    await type('```\n\n', 20)
+    for (let i = 0; !drawn && i < 100; i++) await type('more', 100)
+    assert.ok(drawn, 'A finished diagram should not wait for a pause in the reply')
+    await appear
+    await js(`{
+      window.missingFrames = 0
+      const check = () => {
+        if (window.missingFrames == null) return
+        if (!(document.querySelector('.chat-turn:last-child .reply .chat-diagram')?.height > 50)) window.missingFrames++
+        requestAnimationFrame(check)
+      }
+      check()
+    }`)
+    const shown = await js(`document.querySelector('${live}').innerText.length`)
+    await type(' after the diagram'.repeat(8), 20)
+    await wait(`document.querySelector('${live}').innerText.length > ${shown} + 100`)
+    await capture('chat-mermaid-live')
+    post({ chat: id, status: 'done', elapsed: 1, text: 'Before\n\n```mermaid\ngraph LR\nLive --> Chart\n```\n\nafter' })
+    await count('.chat-turn:last-child .chat-message.reply .chat-diagram', 1)
+    assert.equal(await js('{ const missing = window.missingFrames; window.missingFrames = null; missing }'), 0,
+      'The diagram should stay on screen while the reply continues')
+    await count('.diagram-renderer', 0)
     await js("Array.from(document.querySelectorAll('.code-copy')).find(b => b.textContent === 'View text').click()")
     await count('.chat-preview[open] pre code', 1)
     assert.equal(await js("document.querySelector('.chat-preview code').textContent"), source)
