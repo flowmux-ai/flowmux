@@ -116,6 +116,7 @@ chat() {
   ui OFFICE=motion
   ui CHAT_HOST WORK
   ui RAIL
+  ui STREAM
   [[ $os != linux ]] || ui RAIL RICH
   ui SESSIONS
   check node test/run-native.cjs

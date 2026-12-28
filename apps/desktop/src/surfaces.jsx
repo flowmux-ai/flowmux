@@ -342,7 +342,7 @@ export function viewEvent(event) {
       if (event.status === 'working') {
         c.cancelContinue?.()
         c.cancelContinue = null
-        if (!wasRunning) c.turnUsage = undefined
+        if (!wasRunning) c.turnUsage = c.replyMedia = undefined
         c.started ??= performance.now()
       } else if (c.started != null) {
         c.elapsed = event.elapsed ?? Math.floor((performance.now() - c.started) / 1000)
@@ -868,11 +868,12 @@ function fileLink(name, html) {
   const link = '<span class="chat-link" role="link" tabindex="0" data-file="' + target + '" title="' + target + '">'
   return html ? link + html + '</span>' : link
 }
-function renderAnswer(text) {
+function renderAnswer(text, streaming) {
   if (!markdown) {
     const MarkdownIt = require('markdown-it')
     markdown = new MarkdownIt({ html: false, breaks: true, linkify: true })
     require('../chat-math.cjs').install(markdown)
+    require('../chat-partial.cjs').install(markdown)
     const { install, filePath, possibleFile, spacedCode } = require('../chat-links.cjs')
     markdown.renderer.rules.image = (tokens, i) => {
       const escape = markdown.utils.escapeHtml
@@ -891,11 +892,6 @@ function renderAnswer(text) {
     markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
     install(markdown)
     markdown.inline.ruler.before('html_inline', 'chat_tags', markdownTags)
-    // Mark a code block at the end that is still arriving.
-    markdown.core.ruler.push('open_fence', ({ src, tokens }) => {
-      const last = tokens.findLast(token => token.nesting >= 0)
-      if (last?.type === 'fence' && !src.trimEnd().endsWith(last.markup)) last.attrSet('data-open', '')
-    })
     markdown.options.highlight = (text, language) => {
       if (!/^(diff|patch)$/i.test(language)) {
         if (!language || text.length > 128 * 1024) return ''
@@ -933,7 +929,7 @@ function renderAnswer(text) {
     }
     markdown.renderer.rules.link_close = () => '</span>'
   }
-  return markdown.render(text)
+  return markdown.render(streaming ? require('../chat-partial.cjs').settled(text) : text, { streaming })
 }
 function PullItem({ url, tab }) {
   const ref = reference(url)
@@ -979,11 +975,11 @@ function linkFiles(root, tab) {
 }
 // Updating turn controls must not replace the Markdown subtree and its
 // per-block copy buttons when a streaming reply becomes the final answer.
-const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
+const ReplyBody = React.memo(function ReplyBody({ body, tab, streaming }) {
   const ref = useRef()
   const [preview, show] = useState(null)
   const [media, enlarge] = useState(null)
-  const html = React.useMemo(() => renderAnswer(body), [body])
+  const html = React.useMemo(() => renderAnswer(body, streaming), [body, streaming])
   useLayoutEffect(() => {
     const buttons = []
     const diagrams = []
@@ -1008,47 +1004,62 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
         view.onclick = () => show({ language, source: block.textContent })
         block.before(view)
         buttons.push(view)
-        if (language === 'mermaid') diagrams.push(block)
+        if (language === 'mermaid') {
+          block.dataset.pending = ''
+          diagrams.push(block)
+        }
       }
     }
     linkFiles(ref.current, tab)
     const nodes = Array.from(ref.current.querySelectorAll('[data-media]'))
     const diagramsInFlight = []
     let disposed = false
+    // Images of the reply in progress. Each delta, and then the finished reply, replaces its Markdown.
+    const loaded = (conversation(tab).replyMedia ??= new Map())
+    const showMedia = (node, el) => {
+      if (el.tagName === 'IMG') {
+        node.tabIndex = 0
+        node.setAttribute('role', 'button')
+        node.onclick = () => enlarge({ images: nodes.filter(n => n.querySelector('img')), node })
+        node.onkeydown = e => { if (e.key === 'Enter') node.click() }
+      }
+      node.replaceChildren(el)
+    }
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue
         const node = entry.target
         observer.unobserve(node)
-        if (node.tagName === 'CODE') {
-          diagramsInFlight.push(inlineDiagram(node))
+        if (node.tagName === 'PRE') {
+          diagramsInFlight.push(inlineDiagram(node.querySelector('code')))
           continue
         }
         const path = node.dataset.media
-        service({ op: 'chatMedia', id: tab, path }).then(src => {
-          if (disposed) return
+        service({ op: 'chatMedia', id: tab, path }).then(async src => {
+          if (disposed && !streaming) return
           const video = src.startsWith('data:video/')
           const el = node.ownerDocument.createElement(video ? 'video' : 'img')
           el.src = src
           el.alt = node.textContent
           if (video) el.controls = true
-          else {
-            node.tabIndex = 0
-            node.setAttribute('role', 'button')
-            node.onclick = () => enlarge({ images: nodes.filter(n => n.querySelector('img')), node })
-            node.onkeydown = e => { if (e.key === 'Enter') node.click() }
-          }
-          node.replaceChildren(el)
+          else await el.decode()
+          if (streaming) loaded.set(path, el)
+          if (!disposed) showMedia(node, el)
         }).catch(e => { node.title = e.message })
       }
     })
-    nodes.forEach(node => observer.observe(node))
-    const streaming = !ref.current.closest('.chat-message')
+    for (const node of nodes) {
+      const el = loaded.get(node.dataset.media)
+      if (el && !el.isConnected) showMedia(node, el)
+      else observer.observe(node)
+      if (!streaming) loaded.delete(node.dataset.media)
+    }
     for (const block of diagrams) {
       if (streaming && block.hasAttribute('data-open')) continue
       // The next delta can replace this block before the observer reports it.
       if (streaming || hasDiagram(block)) diagramsInFlight.push(inlineDiagram(block))
-      else observer.observe(block)
+      // The code itself is hidden until the diagram is drawn.
+      else observer.observe(block.parentElement)
     }
     return () => {
       disposed = true
@@ -1056,7 +1067,7 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
       diagramsInFlight.forEach(stop => stop())
       buttons.forEach(button => button.remove())
     }
-  }, [html, tab])
+  }, [html, tab, streaming])
   const content = React.useMemo(() => ({ __html: html }), [html])
   return <>
     <div ref={ref} className="chat-md" dangerouslySetInnerHTML={content} />
@@ -1068,10 +1079,10 @@ const ReplyBody = React.memo(function ReplyBody({ body, tab }) {
     {preview && <Preview {...preview} id={tab} close={() => show(null)} />}
   </>
 })
-function answerBody(body, tab) {
+function answerBody(body, tab, streaming) {
   // Bound each parser pass, preserving whole paragraphs when possible.
   if (!body) return body
-  if (body.length <= 1024 * 1024) return <ReplyBody tab={tab} body={body} />
+  if (body.length <= 1024 * 1024) return <ReplyBody tab={tab} body={body} streaming={streaming} />
   const parts = []
   for (let i = 0; i < body.length;) {
     let end = Math.min(body.length, i + 1024 * 1024)
@@ -1080,7 +1091,7 @@ function answerBody(body, tab) {
       if (paragraph > i + 512 * 1024) end = paragraph + 2
       if (/[\uD800-\uDBFF]/.test(body[end - 1])) end--
     }
-    parts.push(<ReplyBody tab={tab} key={i} body={body.slice(i, end)} />)
+    parts.push(<ReplyBody tab={tab} key={i} body={body.slice(i, end)} streaming={streaming} />)
     i = end
   }
   return parts
@@ -1278,7 +1289,7 @@ export function Chat({ tab, pane, ui }) {
   const { id, kind } = tab
   useView(id)
   const c = conversation(id)
-  const partial = React.useMemo(() => answerBody(c.partial, id), [c.partial, id])
+  const partial = React.useMemo(() => answerBody(c.partial, id, true), [c.partial, id])
   const busy = c.status === 'working'
   const stop = () => service({ op: 'stopChat', id })
   const warning = c.queue.find((entry) => entry.warning)?.warning || accessNotice(c)

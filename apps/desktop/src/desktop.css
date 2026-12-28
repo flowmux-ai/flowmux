@@ -822,7 +822,8 @@ dialog.bookmarks > button {
   max-width: min(92%, calc(100% - 32px));
   margin-block: 12px;
 }
-.chat-message.reply {
+.chat-message.reply,
+.chat-turn > .reply {
   padding: 10px 12px;
   border-color: var(--chat-rule);
   background: var(--chat-fill);
@@ -899,8 +900,13 @@ dialog.bookmarks > button {
   border: 0;
   inset: 0;
 }
-.chat-md pre:has(> .chat-diagram) > :is(code, .code-wrap) {
+.chat-md pre:has(> :is(.chat-diagram, [data-pending])) > :is(code, .code-wrap) {
   display: none;
+}
+.chat-md pre:has(> [data-pending])::after {
+  /* One line, so that neither the diagram nor its source is shorter. */
+  content: 'Drawing diagram…';
+  color: var(--dim);
 }
 .chat-diagram {
   display: block;

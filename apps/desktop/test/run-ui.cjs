@@ -17,7 +17,7 @@ if (process.env.FLOWMUX_TEST_CHAT_ISOLATION) {
 }
 if (process.env.FLOWMUX_TEST_WORK || process.env.FLOWMUX_TEST_NAVIGATION || process.env.FLOWMUX_TEST_OPTIONS)
   process.env.FLOWMUX_DESKTOP_CWD = profile
-if (process.env.FLOWMUX_TEST_RICH) process.env.FLOWMUX_DESKTOP_CWD = path.resolve(__dirname, '..')
+if (process.env.FLOWMUX_TEST_RICH || process.env.FLOWMUX_TEST_STREAM) process.env.FLOWMUX_DESKTOP_CWD = path.resolve(__dirname, '..')
 if (process.env.FLOWMUX_TEST_FEATURES || process.env.FLOWMUX_TEST_SHORTCUTS) {
   process.env.FLOWMUX_DESKTOP_CWD = require('./review-fixture.cjs')(profile)
 }

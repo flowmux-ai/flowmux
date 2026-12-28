@@ -83,12 +83,17 @@ export function inlineDiagram(block) {
   let shown, stopped
   const place = image => {
     drawing.image = image
-    if (!stopped) block.after(shown = image)
+    if (stopped) return
+    delete block.dataset.pending
+    block.after(shown = image)
   }
   const show = () => {
     const { image } = drawing
     if (stopped) return
-    if (!image) block.title = 'Could not render this Mermaid diagram. Showing the source instead.'
+    if (!image) {
+      delete block.dataset.pending
+      block.title = 'Could not render this Mermaid diagram. Showing the source instead.'
+    }
     // Moving a loaded image shows it in the same frame. A copy has to load first.
     else if (!image.isConnected && image.ownerDocument === block.ownerDocument) place(image)
     else {

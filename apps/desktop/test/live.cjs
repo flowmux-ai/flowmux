@@ -688,13 +688,15 @@ module.exports = async (win, paths, post, state, connection) => {
     await wait("!document.querySelectorAll('dialog input[type=checkbox]')[1].checked")
     return
   }
-  if (process.env.FLOWMUX_TEST_OFFICE || process.env.FLOWMUX_TEST_RAIL) {
+  if (process.env.FLOWMUX_TEST_OFFICE || process.env.FLOWMUX_TEST_RAIL || process.env.FLOWMUX_TEST_STREAM) {
     // A hidden BrowserWindow updates activeElement but Chromium suppresses
     // focusin/out. Exercise keyboard focus without stealing the user's focus.
     wc.debugger.attach('1.3')
     try {
       await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
       assert.ok(await js('document.hasFocus()'))
+      if (process.env.FLOWMUX_TEST_STREAM)
+        return await require('./chat-stream.cjs')({ js, post, count, capture })
       if (process.env.FLOWMUX_TEST_RAIL)
         return await require('./chat-navigation.cjs')({
           js,
