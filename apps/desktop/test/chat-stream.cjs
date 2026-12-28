@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Stream a reply in small pieces and check every painted frame.
 const assert = require('node:assert/strict')
-const { setTimeout: delay } = require('node:timers/promises')
-module.exports = async ({ js, post, count, capture }) => {
+module.exports = async ({ js, post, wait, count, capture }) => {
   await js(
     "window.flowmux.send({op:'surface',kind:'chat',value:'codex',pane:document.querySelector('.focused[data-pane]').dataset.pane})",
   )
@@ -47,19 +46,24 @@ module.exports = async ({ js, post, count, capture }) => {
     }
     sample()
   }`)
+  // Pace the reply by painted frames, since a CI display can be slow.
+  const painted = () => js('new Promise(done => requestAnimationFrame(() => setTimeout(done)))')
   const failures = []
   for (const [name, text] of Object.entries(scenes)) {
     post({ chat: id, status: 'working', automatic: 'Scene ' + name })
+    await wait(`document.querySelector('.chat-turn:last-child').innerText.includes('Scene ${name}')`)
     await js('window.frames = []; 0')
-    for (const delta of text.match(/[^]{1,3}/g)) {
+    const deltas = text.match(/[^]{1,3}/g)
+    for (const delta of deltas) {
       post({ chat: id, delta })
-      await delay(20)
+      await painted()
     }
-    await delay(500)
+    await wait("!document.querySelector('.chat-turn:last-child [data-pending]')")
+    await count('.chat-turn:last-child .chat-media img', text.includes('![') ? 1 : 0)
     await capture('chat-stream-' + name)
     post({ chat: id, status: 'done', elapsed: 1, text })
     await count('.chat-turn:last-child [data-final]', 1)
-    await delay(700)
+    for (let i = 0; i < 10; i++) await painted()
     const frames = await js('window.frames')
     const report = []
     frames.forEach((f, i) => {
@@ -71,7 +75,7 @@ module.exports = async ({ js, post, count, capture }) => {
       if (f.charts < last.charts) report.push(['lost a diagram'])
       if (f.images < last.images) report.push(['lost an image'])
     })
-    assert.ok(frames.length > 50, 'Too few frames for ' + name)
+    assert.ok(frames.length >= deltas.length, `${frames.length} frames for ${deltas.length} deltas in ${name}`)
     console.log('Streamed', name, 'in', frames.length, 'frames')
     if (report.length) failures.push({ name, report })
   }

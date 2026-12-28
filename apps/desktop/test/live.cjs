@@ -696,7 +696,7 @@ module.exports = async (win, paths, post, state, connection) => {
       await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
       assert.ok(await js('document.hasFocus()'))
       if (process.env.FLOWMUX_TEST_STREAM)
-        return await require('./chat-stream.cjs')({ js, post, count, capture })
+        return await require('./chat-stream.cjs')({ js, post, wait, count, capture })
       if (process.env.FLOWMUX_TEST_RAIL)
         return await require('./chat-navigation.cjs')({
           js,

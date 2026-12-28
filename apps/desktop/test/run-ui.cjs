@@ -87,7 +87,7 @@ const run = (env) =>
         ? 420000
         : process.env.FLOWMUX_TEST_FEATURES || process.env.FLOWMUX_TEST_BROWSER
           ? windows ? 360000 : 120000
-          : process.env.FLOWMUX_TEST_ACP && windows
+          : process.env.FLOWMUX_TEST_STREAM || process.env.FLOWMUX_TEST_ACP && windows
             ? 180000
             : 60000,
     env: { ...baseEnv, FLOWMUX_DESKTOP_PROFILE: profile, ...env },
