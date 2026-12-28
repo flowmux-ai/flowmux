@@ -162,15 +162,19 @@ right away without a restart.
 
 ### Image and Markdown viewers
 
-Ctrl+click an image path to open it, or double-click it in the file browser.
-SVG stays sharp at any size and Lottie animations play right away. In the terminal,
+Hover over a readable file path in a local terminal to underline it, even when it
+wraps onto another line. Ctrl+click opens source and text files (including HTML,
+Markdown and JSON) in the editor and images in the built-in viewer.
+Ctrl+Shift+click opens the file with your system's default app. On macOS, Command
+also works in place of Ctrl. Relative paths use the terminal's current directory.
+Use quotes around paths with spaces.
+
+You can also double-click an image in the file browser. SVG stays sharp at any
+size and Lottie animations play right away. In the terminal,
 Ctrl+click a web URL to open a browser tab on the right,
 splitting vertically if needed. Further links add tabs to the same right browser pane.
 The browser address bar opens web addresses; local pages need a local web server.
-Ctrl+click a source or text file path (including HTML, Markdown and JSON) to open a new
-editor tab. On macOS, Command+click works too. Ctrl+Shift+click a Markdown path to open its formatted preview.
-Only existing, readable files show a hover underline; relative paths resolve
-against the terminal's current directory, and absolute paths work too.
+
 The Markdown preview refreshes every time you save, so you can
 write in the built-in editor and watch the result side by side. Fenced `mermaid`
 blocks render as diagrams offline, including in `flowmux-md-viewer --render-png`

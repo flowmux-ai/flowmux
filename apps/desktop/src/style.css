@@ -556,6 +556,13 @@ aside nav svg,
 .xterm {
   height: 100%;
 }
+.terminal-file-underline {
+  position: absolute;
+  pointer-events: none;
+  z-index: 3;
+  height: 1px;
+  background: var(--term-fg);
+}
 .terminal .xterm-cursor-blink {
   /* xterm injects the animation shorthand on a more specific selector. */
   animation-duration: var(--cursor-cycle) !important;

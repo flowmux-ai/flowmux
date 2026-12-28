@@ -9,10 +9,9 @@ import { terminalFont, terminalPixels } from '../display.cjs'
 import { osc99 } from '../notifications.cjs'
 import { oscDirectory, oscStatus } from '../osc-directory.cjs'
 import { shortcut } from './options'
-import { readerFiles } from './surfaces'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { terminalLinks, terminalPaths } from '../terminal-links.cjs'
+import { terminalLinks, terminalPaths, pathCandidates } from '../terminal-links.cjs'
 import { WebglAddon, setBlinkInterval } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 
@@ -220,21 +219,33 @@ function wheelHandler(term) {
   }
 }
 
+// A single xterm range also underlines and activates the padding between TUI lines.
+function underlineSegments(term, segments) {
+  const screen = term.element.querySelector('.xterm-screen')
+  const marks = []
+  for (const { start, end } of segments) {
+    for (let y = start.y; y <= end.y; y++) {
+      const row = y - term.buffer.active.viewportY
+      if (row < 1 || row > term.rows) continue
+      const mark = screen.ownerDocument.createElement('span')
+      const left = y === start.y ? start.x - 1 : 0
+      const right = y === end.y ? end.x : term.cols
+      mark.className = 'terminal-file-underline'
+      mark.style.left = (100 * left / term.cols) + '%'
+      mark.style.width = (100 * (right - left) / term.cols) + '%'
+      mark.style.bottom = (100 * (term.rows - row) / term.rows) + '%'
+      screen.append(mark)
+      marks.push(mark)
+    }
+  }
+  return marks
+}
+
 function make(id) {
   function activate(event, url) {
     if (!linkButton(event) || state.linkExternal == null) return
     send({ op: 'terminalLink', id, url, external: state.linkExternal })
     state.linkExternal = null
-  }
-  async function openFile(event, text) {
-    if (!linkButton(event) || state.linkExternal == null) return
-    const preview = state.linkExternal
-    state.linkExternal = null
-    const { pane } = el.closest('[data-pane]').dataset
-    const [file] = await service({ op: 'terminalFiles', id, paths: [text] })
-    if (!file) return
-    if (preview && /\.(md|markdown|mdown)$/i.test(file)) readerFiles.set(file, '')
-    send({ op: 'surface', pane, kind: 'editor', value: file })
   }
   const term = new Terminal({
     cols: 100,
@@ -245,20 +256,67 @@ function make(id) {
   term.registerLinkProvider({
     provideLinks: (y, done) => done(terminalLinks(term.buffer.active, y, activate)),
   })
-  let hovered = 0
+  // xterm caches the row and calls hover only for the token under the pointer.
+  // Web links stay synchronous and a mouse sweep never stats an entire listing.
+  function fileLink(path) {
+    let timer, target, repaint, marks
+    function current({ text, range }) {
+      const { x, y } = path.range.start
+      const buffer = term.buffer.active
+      const word = terminalPaths(buffer, y).find(p => p.range.start.x === x && p.range.start.y === y)
+      return word && pathCandidates(buffer, word).some(p => p.text === text &&
+        p.range.start.y === range.start.y && p.range.end.y === range.end.y &&
+        p.range.start.x === range.start.x && p.range.end.x === range.end.x)
+    }
+    const link = {
+      text: path.text,
+      range: path.fragmentRange || path.range,
+      decorations: { underline: false, pointerCursor: false },
+      hover() {
+        const request = setTimeout(async () => {
+          const choices = pathCandidates(term.buffer.active, path)
+          const paths = choices.map(p => p.text)
+          const files = await service({ op: 'terminalFiles', id, paths }).catch(() => [])
+          const index = files.findIndex(Boolean)
+          if (timer !== request || index < 0 || sessions.get(id) !== state || !current(choices[index])) return
+          target = { ...choices[index], file: files[index] }
+          if (target.segments) marks = underlineSegments(term, target.segments)
+          else {
+            link.range = target.range
+            link.decorations.underline = true
+          }
+          link.decorations.pointerCursor = true
+          // xterm 6 only invalidates a link when a repaint covers its entire range.
+          const { start, end } = target.range
+          if (start.y !== end.y) repaint = term.onRender(rows => {
+            const top = term.buffer.active.viewportY + 1
+            if (rows.end + top < start.y || rows.start + top > end.y || current(target)) return
+            link.decorations.underline = false
+            link.decorations.pointerCursor = false
+            link.leave()
+          })
+        }, 25)
+        timer = request
+      },
+      leave() {
+        clearTimeout(timer)
+        repaint?.dispose()
+        marks?.forEach(mark => mark.remove())
+        timer = undefined
+        target = undefined
+        link.range = path.fragmentRange || path.range
+        link.decorations = { underline: false, pointerCursor: false }
+      },
+      activate(event) {
+        if (!target || !linkButton(event) || state.linkExternal == null || !current(target)) return
+        send({ op: 'terminalFile', id, text: target.text, file: target.file, external: state.linkExternal })
+        state.linkExternal = null
+      },
+    }
+    return link
+  }
   term.registerLinkProvider({
-    async provideLinks(y, done) {
-      const request = ++hovered
-      // xterm shows no link until every provider answers. Web links must not wait.
-      done([])
-      const paths = terminalPaths(term.buffer.active, y)
-      const files = paths.length
-        ? await service({ op: 'terminalFiles', id, paths: paths.map((p) => p.text) }).catch(() => [])
-        : []
-      // A slow reply must not replace the links of the row now under the pointer.
-      if (request === hovered)
-        done(paths.filter((_, i) => files[i]).map((link) => ({ ...link, activate: openFile })))
-    },
+    provideLinks: (y, done) => done(terminalPaths(term.buffer.active, y).map(fileLink)),
   })
   const fit = new FitAddon()
   term.loadAddon(fit)

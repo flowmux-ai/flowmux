@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const { ipcMain } = require('electron')
+const { ipcMain, shell } = require('electron')
 const { setTimeout: delay } = require('node:timers/promises')
 
 module.exports = async ({ win, js, post, wait, count, state, capture }) => {
@@ -27,6 +27,9 @@ module.exports = async ({ win, js, post, wait, count, state, capture }) => {
   }
   const copied = []
   const copy = ipcMain.listeners('desktop:copy')
+  const { openPath } = shell
+  const lookup = require('../terminal-files.cjs')
+  const { terminalFiles } = lookup
   ipcMain.removeAllListeners('desktop:copy').on('desktop:copy', (_, value) => copied.push(value))
   ipcMain.on('desktop:command', record)
   const until = async (check) => {
@@ -44,12 +47,16 @@ module.exports = async ({ win, js, post, wait, count, state, capture }) => {
   try {
     const dir = path.join(process.env.FLOWMUX_DESKTOP_PROFILE, 'linked files')
     fs.mkdirSync(dir)
-    for (const name of ['notes.md', 'main.rs']) fs.writeFileSync(path.join(dir, name), '# Linked\n')
+    const long = 'wrapped'.repeat(28) + '.txt'
+    fs.mkdirSync(path.join(dir, 'docs'))
+    for (const name of ['notes.md', 'main.rs', 'docs/한글.txt', long])
+      fs.writeFileSync(path.join(dir, name), '# Linked\n')
+    fs.writeFileSync(path.join(dir, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"/>')
     await js('window.flowmux.send(' + JSON.stringify({ op: 'directory', id, cwd: dir }) + ')')
     const tabs = () => state().spaces[0].root.content.surfaces
     await until(() => tabs()[0].kind.cwd === dir)
-    show('\x1b[2J\x1b[Hnotes.md missing.md\r\n--> main.rs:1:2\r\n')
-    await shown(/main.rs:1:2/)
+    show('\x1b[2J\x1b[Hnotes.md missing.md\r\n--> main.rs:1:2\r\ndocs/한\r\n  글.txt\r\nicon.svg\r\n' + long + '\r\n')
+    await shown(/icon.svg/)
     const cell = await js(`(() => {
       const r = document.querySelector('.xterm-screen').getBoundingClientRect()
       return { x: r.x, y: r.y, height: document.querySelector('.xterm-helper-textarea').offsetHeight || 18 }
@@ -57,37 +64,94 @@ module.exports = async ({ win, js, post, wait, count, state, capture }) => {
     const mouse = (type, x, y, modifiers = []) =>
       win.webContents.sendInputEvent({ type, x: Math.round(cell.x + x), y: Math.round(cell.y + (y + 0.5) * cell.height),
         modifiers, button: 'left', clickCount: 1 })
-    const open = async (x, y, modifiers, name) => {
-      const before = tabs().length
-      mouse('mouseMove', x, 6)
+    const hover = async (x, y, rows = 1) => {
+      mouse('mouseMove', x, 12)
       await count('.xterm-cursor-pointer', 0)
       mouse('mouseMove', x, y)
       await count('.xterm-cursor-pointer', 1)
-      for (const type of ['mouseDown', 'mouseUp']) mouse(type, x, y, modifiers)
-      await until(() => tabs().length === before + 1)
-      const tab = tabs().at(-1)
-      assert.equal(tab.kind.session.active_file, path.join(dir, name))
-      return tab
+      if (y === 2 || y === 3) {
+        await count('.terminal-file-underline', 2)
+        await wait("[...document.querySelectorAll('.terminal-file-underline')].every(el => el.offsetWidth > 0 && el.offsetWidth < 100)")
+      } else if (await js("!!document.querySelector('.xterm-rows')"))
+        await wait("document.querySelectorAll('.xterm-rows > div:has(span[style*=underline])').length >= " + rows)
     }
+    const press = (x, y, modifiers) => {
+      for (const type of ['mouseDown', 'mouseUp']) mouse(type, x, y, modifiers)
+    }
+    // A slow file check must not decorate a different word on the cached row.
+    let release
+    const queries = []
+    lookup.terminalFiles = async (cwd, names) => {
+      queries.push(names)
+      if (names.includes('notes.md')) await new Promise(resolve => { release = resolve })
+      return terminalFiles(cwd, names)
+    }
+    mouse('mouseMove', 20, 0)
+    await until(() => release)
     mouse('mouseMove', 120, 0)
-    await delay(400)
+    await until(() => queries.some(names => names.includes('missing.md')))
+    assert.ok(queries.every(names => names.length === 1))
+    lookup.terminalFiles = terminalFiles
+    release()
+    await delay(200)
     await count('.xterm-cursor-pointer', 0)
     mouse('mouseMove', 20, 0)
     await count('.xterm-cursor-pointer', 1)
     await capture('terminal-file-link')
-    for (const type of ['mouseDown', 'mouseUp']) mouse(type, 20, 0)
+    press(20, 0)
     await delay(300)
     assert.equal(tabs().length, 1)
-    const close = async (tab) => {
+    const open = async (x, y, name, rows) => {
+      await hover(x, y, rows)
+      press(x, y, [mac ? 'meta' : 'control'])
+      await until(() => tabs().length === 2)
+      const tab = tabs().at(-1)
+      assert.equal(tab.kind.session.active_file, path.join(dir, name))
+      if (name === 'icon.svg') await wait("document.querySelector('.image-view img')?.naturalWidth === 24")
+      else await wait("document.querySelector('iframe.editor')?.contentDocument?.querySelector('.view-lines')" +
+        "?.textContent.includes('Linked')")
       await js('window.flowmux.send(' + JSON.stringify({ op: 'close', id: tab.id }) + ')')
       await until(() => tabs().length === 1)
       await count('.xterm-screen', 1)
     }
-    await close(await open(50, 1, [mac ? 'meta' : 'control'], 'main.rs'))
-    const preview = await open(20, 0, ['control', 'shift'], 'notes.md')
-    await count('iframe.markdown', 1)
-    await close(preview)
-    console.log('Existing files open from the terminal, and Shift previews Markdown')
+    await open(50, 1, 'main.rs')
+    await open(20, 0, 'notes.md')
+    await open(20, 4, 'icon.svg')
+    await open(20, 6, long, 2)
+    await hover(20, 2)
+    mouse('mouseMove', 180, 2)
+    await count('.xterm-cursor-pointer', 0)
+    await count('.terminal-file-underline', 0)
+    await open(30, 3, 'docs/한글.txt', 2)
+    const opened = []
+    shell.openPath = async file => {
+      opened.push(file)
+      return ''
+    }
+    for (const [x, y, name] of [
+      [20, 0, 'notes.md'], [50, 1, 'main.rs'], [20, 2, 'docs/한글.txt'], [20, 4, 'icon.svg'], [20, 5, long],
+    ]) {
+      const before = opened.length
+      await hover(x, y)
+      press(x, y, ['control', 'shift'])
+      await until(() => opened.length === before + 1)
+      assert.equal(opened.at(-1), path.join(dir, name))
+      assert.equal(tabs().length, 1)
+    }
+    // Repaint only the continuation while the pointer stays on the first row.
+    await hover(20, 2, 2)
+    show('\x1b[4;1H  gone.txt')
+    await shown(/gone.txt/)
+    await count('.xterm-cursor-pointer', 0)
+    await count('.terminal-file-underline', 0)
+    press(20, 2, ['control', 'shift'])
+    await hover(20, 0)
+    fs.unlinkSync(path.join(dir, 'notes.md'))
+    press(20, 0, ['control', 'shift'])
+    await delay(200)
+    assert.equal(opened.length, 5, 'Recheck the file after hover')
+    assert.equal(tabs().length, 1)
+    console.log('Underlined file paths open in the editor, image viewer or system app across soft and hard wraps')
 
     // The shell must not draw the typed text over the rows below.
     await js('window.flowmux.send(' +
@@ -190,6 +254,8 @@ module.exports = async ({ win, js, post, wait, count, state, capture }) => {
     win.webContents.send('desktop:event', state())
     console.log('A reconnected SSH tab keeps its earlier output')
   } finally {
+    lookup.terminalFiles = terminalFiles
+    shell.openPath = openPath
     ipcMain.off('desktop:command', record)
     ipcMain.removeAllListeners('desktop:copy')
     for (const listener of copy) ipcMain.on('desktop:copy', listener)

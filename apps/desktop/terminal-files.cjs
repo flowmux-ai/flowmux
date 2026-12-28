@@ -7,8 +7,8 @@ const path = require('node:path')
 // The existing, readable file that `text` names, or null.
 async function terminalFile(cwd, text) {
   // Looking up a network share could send the user's credentials to it.
-  if (typeof text !== 'string' || /^[\\/]{2}/.test(text)) return null
-  const name = text.replace(/(?::\d+){1,2}$/, '').replace(/^~(?=[\\/])/, () => os.homedir())
+  if (typeof text !== 'string' || !text || text.length > 8192 || /^[\\/]{2}|[\x00-\x1f]/.test(text)) return null
+  const name = text.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '').replace(/^~(?=[\\/])/, () => os.homedir())
   const file = path.resolve(cwd, name)
   try {
     if (!(await fs.stat(file)).isFile()) return null
@@ -22,5 +22,5 @@ async function terminalFile(cwd, text) {
   }
 }
 const terminalFiles = (cwd, names) =>
-  Promise.all(names.slice(0, 200).map((name) => terminalFile(cwd, name)))
-module.exports = { terminalFiles }
+  Promise.all(names.slice(0, 16).map((name) => terminalFile(cwd, name)))
+module.exports = { terminalFile, terminalFiles }

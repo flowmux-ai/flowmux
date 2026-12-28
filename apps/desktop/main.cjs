@@ -611,6 +611,17 @@ app.whenReady().then(async () => {
     })
     if (result.error) throw Error(result.error.message)
   }
+  async function openTerminalFile({ id, text, file, external }) {
+    if (tabs.get(id)?.kind.type !== 'terminal' || latest.ssh?.[id]) return
+    // The foreground shell can change directory or replace a file after hover.
+    const cwd = paths.get(id)
+    const target = await require('./terminal-files.cjs').terminalFile(cwd, text)
+    const pane = paneOf(id)
+    if (!target || target !== file || cwd !== paths.get(id) || latest.ssh?.[id] || pane?.content.active !== id) return
+    if (external !== true) return openTab({ op: 'surface', pane: pane.id, kind: 'editor', value: target })
+    const failure = await shell.openPath(target)
+    if (failure) throw Error(failure)
+  }
   async function sshPorts(q) {
     const w = latest?.spaces.find((w) => w.id === q.workspace && w.ssh)
     if (!w) throw Error('Unknown SSH workspace')
@@ -1128,6 +1139,8 @@ app.whenReady().then(async () => {
     if (!trusted(e) || !m) return
     if (m.op === 'terminalLink')
       return openTerminalLink(m).catch((err) => post({ error: err.message }))
+    if (m.op === 'terminalFile')
+      return openTerminalFile(m).catch((err) => post({ error: err.message }))
     if (m.op === 'historyApplied') {
       if (!firstLayout) {
         try {

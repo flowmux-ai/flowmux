@@ -88,39 +88,96 @@ function terminalLinks(buffer, y, activate) {
 const letter = String.raw`[^\s<>"'():[\]{},;!?` + '`]'
 const inner = String.raw`[^\s<>"'():` + '`]'
 const files = new RegExp(
-  String.raw`(?<![^\s<>"'(` + '`' + String.raw`])(?:[a-z]:(?=[\\/]))?` +
+  // Keep quoted names together, including spaces across a soft wrap.
+  /("[^"]+"|'[^']+'|`[^`]+`)/.source + '|' +
+    String.raw`(?<![^\s<>"'(` + '`' + String.raw`])(?:[a-z]:(?=[\\/]))?` +
     String.raw`(?:${letter}|\((?:${inner}|\(${inner}*\))*\)(?=${letter}|[(]))+(?::\d+){0,2}`,
   'gi',
 )
-// Words of the wrapped line at row y that could be file names. The main process
-// finds out which of them exist.
 function terminalPaths(buffer, y) {
   const wraps = (n) => buffer.getLine(n)?.isWrapped
   let first = y - 1
-  while (wraps(first) && y - first < 64) first--
+  while (first > 0 && wraps(first) && y - first < 64) first--
   const rows = []
   let content = ''
   for (let n = first; n < y + 64 && (n === first || wraps(n)); n++) {
     const line = buffer.getLine(n)
     if (!line) break
-    let text = line.translateToString(!wraps(n + 1))
-    // xterm leaves an empty cell when a wide glyph cannot fit in the last column.
-    if (wraps(n + 1) && !line.getCell(line.length - 1).getChars() && buffer.getLine(n + 1).getCell(0).getWidth() === 2)
+    const wrapped = wraps(n + 1)
+    let text = line.translateToString(!wrapped)
+    // Drop a wide glyph's padding cell, but keep the second cell of a glyph that fit.
+    if (wrapped && text.endsWith(' ') && !line.getCell(line.length - 1).getChars() &&
+        buffer.getLine(n + 1).getCell(0).getWidth() === 2)
       text = text.slice(0, -1)
     rows.push({ line, y: n + 1, start: content.length, end: (content += text).length })
   }
   const paths = []
-  const add = (name, index) => {
-    const text = name.replace(/\.+$/, '')
-    const range = text && cells(rows, index, text.length, y)
-    if (range) paths.push({ text, range })
-  }
-  for (const { 0: name, index } of content.matchAll(files)) {
-    add(name, index)
+  const start = content.length - content.trimStart().length
+  const end = content.trimEnd().length
+  for (const { 0: name, 1: quoted, index } of content.matchAll(files)) {
+    if (name.length > 8192) continue
+    const text = quoted ? name.slice(1, -1) : name.replace(/\.+$/, '')
+    if (!text) continue
+    const range = cells(rows, index + (quoted ? 1 : 0), text.length, y)
+    if (!range) continue
+    const path = { text, range }
+    if (!quoted && index === start) path.first = true
+    if (!quoted && index + name.length === end) {
+      path.fragment = name
+      // In "main.\nrs" the period belongs to the link, unlike trailing punctuation.
+      if (name !== text) path.fragmentRange = cells(rows, index, name.length, y)
+    }
     // Prose can wrap a name and continue without a space, as in (README.md)를.
     const wrapped = name.match(/^\(((?:[^()]|\([^()]*\))+)\)/)?.[1]
-    if (wrapped) add(wrapped, index + 1)
+    if (wrapped) {
+      const inner = cells(rows, index + 1, wrapped.length, y)
+      if (inner) path.inner = { text: wrapped, range: inner }
+    }
+    paths.push(path)
   }
   return paths
 }
-module.exports = { terminalLinks, terminalPaths }
+
+// Only join tokens at the edges of consecutive TUI lines. Don't cross a
+// prompt, a diagnostic location or two complete names in a file listing.
+function canJoin(left, right) {
+  if (!left?.fragment || !right?.first) return false
+  if (/^[#$>|=]|^--$|=$|:\d+$/.test(left.fragment)) return false
+  if (/^(?:[#$>|=]|--$|[a-z]:|~[\\/]|[\\/]{2}|\.\.?[\\/])/i.test(right.text)) return false
+  return !(/[^\\/]\.\w+$/.test(left.fragment) && /[.\\/]/.test(right.text))
+}
+
+// Five logical lines give at most 15 possible spans containing the pointer.
+// Try the full path before a basename that may also exist in the shell's cwd.
+function pathCandidates(buffer, path) {
+  const parts = [path]
+  while (parts.length < 5 && parts[0].first && parts[0].range.start.y > 1) {
+    const prev = terminalPaths(buffer, parts[0].range.start.y - 1).at(-1)
+    if (!canJoin(prev, parts[0])) break
+    parts.unshift(prev)
+  }
+  const at = parts.length - 1
+  while (parts.length < at + 5 && parts.at(-1).fragment && parts.at(-1).range.end.y < buffer.length) {
+    const last = parts.at(-1)
+    const next = terminalPaths(buffer, last.range.end.y + 1)[0]
+    if (!canJoin(last, next)) break
+    parts.push(next)
+  }
+  const choices = []
+  for (let size = Math.min(parts.length, 5); size > 1; size--) {
+    for (let i = Math.max(0, at - size + 1); i <= at && i + size <= parts.length; i++) {
+      const span = parts.slice(i, i + size)
+      const last = span.at(-1)
+      const text = span.slice(0, -1).map(p => p.fragment).join('') + last.text
+      if (text.length > 8192 || !/[.\\/]/.test(text) || /[\\/]$/.test(text)) continue
+      const range = { start: span[0].range.start, end: last.range.end }
+      const segments = span.map(p => p === last ? p.range : p.fragmentRange || p.range)
+      choices.push({ text, range, segments })
+    }
+  }
+  choices.push(path)
+  if (path.inner) choices.push(path.inner)
+  return choices
+}
+
+module.exports = { terminalLinks, terminalPaths, pathCandidates }

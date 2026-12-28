@@ -23,6 +23,7 @@ npm run build
 FLOWMUX_TEST_OPTIONS=1 node test/run-ui.cjs
 FLOWMUX_TEST_SHORTCUTS=1 node test/run-ui.cjs
 FLOWMUX_TEST_SHORTCUTS=remap node test/run-ui.cjs
+FLOWMUX_TEST_TERMINAL=1 node test/run-ui.cjs
 FLOWMUX_TEST_FEATURES=1 node test/run-ui.cjs
 FLOWMUX_TEST_FONTS=1 node test/run-ui.cjs
 FLOWMUX_TEST_UPDATES=1 node test/run-ui.cjs
@@ -32,6 +33,7 @@ FLOWMUX_TEST_UPDATES=1 node test/run-ui.cjs
 |---|---|---|
 | [일반과 테마](test/options-ui.cjs) | 5개 섹션, 사용자 지정 프로필과 채팅 허용 목록 등 조건부 필드를 펼친 상태에서 입력 목록을 대조한다. 기존 탭, 새 탭, 재시작 후 터미널 기록의 보관 줄 수와 초기화 결과를 검사한다. 읽지 않은 응답을 두 목록에 함께 또는 따로 표시하고, 포커스 투명도 슬라이더의 미리보기와 0% 저장을 확인한다. 테마별 미리보기와 터미널 배경, 6개 색상, 포커스 색과 불투명도, 미니맵 폭·투명도, 채팅 글자 크기·줄 높이, Monaco 미니맵을 대조한다. | 유휴 시간은 비활성 표시만 확인한다. Linux에서는 새 셸의 cgroup 메모리 한도 또는 OOM 점수를 읽고, 격리를 끄고 재시작한 뒤 OOM 점수를 확인한다. 메모리 한도 검증에는 systemd 사용자 세션과 cgroup v2가 필요하다. |
 | [휠](test/wheel-ui.cjs) | 기록 한도를 100만 줄로 올려 5천 줄 이상을 남긴 뒤 1천 줄로 줄이고, 스크롤 설정을 바꿔도 프로그램이 지정한 배경색이 유지되는지 확인한다. 일반 화면은 Chromium 휠 입력으로 0.5·1·5배에서 이동한 행 수를 비교한다. 대체 화면은 0.5~5배를 0.25씩 바꾸며 양방향 4회 입력과 방향 전환을 검사한다. 3.25배에서는 휠 네 칸을 개별·병합·분할 입력했을 때 각각 SGR 마우스 보고 13개가 전달되는지 확인한다. Unix에서는 1.25배에서 실제 PTY로 받은 구형 마우스 보고의 개수와 상위 비트도 대조한다. | 대체 화면은 렌더러 출력까지 확인한다. Windows ConPTY 원시 바이트, 물리 휠과 트랙패드의 정밀 입력은 별도다. |
+| [터미널 파일 경로](test/terminal-ui.cjs) | 자동 줄바꿈된 긴 경로와 개행이 삽입된 한글 경로의 양쪽에 마우스를 올려 포인터와 DOM 밑줄을 확인한다. 일반 클릭은 탭을 열지 않고 Ctrl+클릭은 편집기 내용 또는 SVG 크기까지 검사한다. Ctrl+Shift+클릭은 새 탭 없이 기본 앱에 전달한 절대 경로를 대조한다. 늦게 도착한 응답과 클릭 직전 삭제도 검사한다. | Linux에서 터미널 출력과 마우스 입력을 주입하고 shell.openPath는 대역을 쓴다. 실제 파일 연결과 WebGL 밑줄은 별도다. |
 | 브라우저와 셸 | 일시 프로필의 저장 경로, 기본·Chrome·Firefox·사용자 지정 Chromium 세션 분리, 새 페이지 배율을 확인한다. Unix는 재시작한 셸의 프로세스 이름, Windows는 FEATURES에서 새 cmd 탭과 기존 PowerShell PID를 확인한다. | 실제 로그인 유지와 외부 브라우저 데이터 가져오기는 별도다. |
 | [단축키](test/shortcuts-ui.cjs) | 기본값과 편집 가능한 모든 키를 바꾼 뒤의 재시작 상태에서 Electron 키 이벤트를 보낸다. 실행한 ID 집합을 목록과 대조한다. 활성 탭·패널·창, 분할 포커스, 8개 워크스페이스 이동과 토글 복귀를 확인한다. | 복사·붙여넣기와 tig는 요청 수신까지, 닫기와 종료는 확인창과 취소까지다. OS 예약 키, 키보드 배열과 편집기·웹페이지 포커스는 별도 확인한다. |
 | [기능 통합](test/features.cjs) | 잘못된 값 거부, 커서 점멸 주기, SGR·구형 마우스 보고, 단축키 충돌·해제·복수 지정·초기화, 스킬별 미리보기·설치·제거, 수정한 스킬의 상태 갱신·업데이트·백업, 진단과 Team 설정을 확인한다. | 채팅 권한·사용량은 대역을 쓴다. 실제 계정과 사용자 훅 신뢰는 바꾸지 않는다. |
