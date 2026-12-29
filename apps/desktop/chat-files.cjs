@@ -25,7 +25,7 @@ async function localFile(cwd, name, missing = false) {
 function fileAndLine(name) {
   name = name.replace(/^~(?=[\\/])/, () => os.homedir())
   const match = /(?:#L(\d+)(?:-?[LC]?\d+)?|:(\d+)(?::\d+)?|(?<=\.(?:md|markdown|mdown))(#[^\\/]*))$/i.exec(name)
-  return { file: match ? name.slice(0, match.index) : name, line: Number(match?.[1] || match?.[2]) || 1, heading: match?.[3] || '' }
+  return { file: match ? name.slice(0, match.index) : name, line: Number(match?.[1] || match?.[2]) || null, heading: match?.[3] || '' }
 }
 async function linkedFile(cwd, name) {
   const found = fileAndLine(name)

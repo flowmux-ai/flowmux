@@ -2155,8 +2155,8 @@ export function Chat({ tab, pane, ui }) {
   async function openProjectFile(path) {
     try {
       const { file, line, heading } = await service({ op: 'chatFile', id, path })
-      if (line > 1) revealLines.set(file, line - 1)
-      if (heading) readerFiles.set(file, heading)
+      if (line) revealLines.set(file, line - 1)
+      else if (markdownFile.test(file)) readerFiles.set(file, heading)
       send({ op: 'surface', pane: pane.id, kind: 'editor', value: file })
     } catch (e) { ui.toast(e.message) }
   }
@@ -3407,7 +3407,8 @@ export function editorEvent(event) {
   view.deliver?.(event)
   if (event.request) closing.get(event.request)?.(event)
 }
-// Markdown files opened from the system, as GTK's flowmux-md-viewer, start in preview.
+const markdownFile = /\.(md|markdown|mdown)$/i
+// Open in preview even when the link has no heading.
 export const readerFiles = new Map()
 export function Editor({ tab, ui, hidden }) {
   const { id } = tab
@@ -3495,7 +3496,7 @@ export function Editor({ tab, ui, hidden }) {
         name: doc.name,
         version: doc.version,
         externalChange: doc.externalChange,
-        content: /\.(md|markdown|mdown)$/i.test(doc.name) ? doc.content : undefined,
+        content: markdownFile.test(doc.name) ? doc.content : undefined,
       })
     }
     const pending = new Map()
@@ -3650,13 +3651,13 @@ export function Editor({ tab, ui, hidden }) {
     const child = frame.current?.contentWindow
     if (child?.flowmuxEditorHost) appearance(child, ui.options, id)
   }, [ui.options])
-  const markdown = /\.(md|markdown|mdown)$/i.test(name)
+  const markdown = markdownFile.test(name)
   async function openMarkdownFile(href, pane) {
     const [target, fragment] = href.split(/(?=#)/, 2)
     const path = decodeURIComponent(target.split('?')[0])
     const file = await service({ op: 'markdownFile', id, path })
     if (!frame.current?.isConnected || frame.current.hidden) return
-    if (/\.(md|markdown|mdown)$/i.test(file)) readerFiles.set(file, fragment)
+    if (markdownFile.test(file)) readerFiles.set(file, fragment)
     else if (/^#L[1-9]\d*/.test(fragment)) revealLines.set(file, parseInt(fragment.slice(2), 10) - 1)
     send({ op: 'surface', pane, kind: 'editor', value: file })
   }

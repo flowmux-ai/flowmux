@@ -78,19 +78,35 @@ module.exports = async ({ wc, js, wait, count, click, state, post }) => {
   const filler = 'filler paragraph\n\n'.repeat(120)
   fs.writeFileSync(path.join(root, 'b.md'), '# Top\n\n' + filler + '## 두번째 절\n\n[c](c.md?x=1#section-two)\n\n' + filler)
   fs.writeFileSync(path.join(root, 'c.md'), '# Top\n\n' + filler + '## Section two\n\n' + filler)
-  const chat = async (text) => {
+  const chat = async (text, keyboard = false) => {
     await send({ op: 'surface', kind: 'chat', value: 'codex', pane: space().root.id })
     await count('.conversation', 1)
     const id = space().root.content.active
     post({ chat: id, status: 'working', automatic: 'link' })
     post({ chat: id, status: 'done', elapsed: 1, text })
     await count('.chat-link[data-file]', 1)
-    await js("document.querySelector('.chat-link[data-file]').click()")
+    if (keyboard) {
+      await js("document.querySelector('.chat-link[data-file]').focus()")
+      press('Enter')
+    } else pointer(await point('.chat-link[data-file]'))
   }
   // A frame that is replaced while it handles a request may never reply. Read
   // again or check the result instead of waiting for that reply.
   const answer = (reply) => Promise.race([reply.catch(() => null), delay(2000, null)])
   const readers = () => wc.mainFrame.frames.filter((f) => f.url.endsWith('/markdown.html'))
+  const reader = () => readers().at(-1)
+  await chat('[문서](b.md)')
+  await until(() => reader() && answer(reader().executeJavaScript("document.querySelector('main h1')?.innerText")),
+    text => text === 'Top', 'Markdown preview from chat')
+  assert.equal(await js("document.querySelector('.md-actions .highlight').innerText"), 'Edit')
+  pointer(await point('.md-actions .highlight'))
+  const lines = "document.querySelector('iframe.editor:not([hidden])')?.contentDocument?.querySelector('.view-lines')"
+  await wait(lines + "?.textContent.includes('Top')")
+  await count('iframe.markdown', 0)
+  await chat('`b.md:243`', true)
+  await wait(lines + "?.textContent.includes('두번째')")
+  await count('iframe.markdown', 0)
+
   const heading = (name) => until(
     async () => {
       const tops = await Promise.all(readers().map((f) => answer(f.executeJavaScript(
@@ -126,7 +142,6 @@ module.exports = async ({ wc, js, wait, count, click, state, post }) => {
   const reading = () => reader() && answer(reader().executeJavaScript(
     `[Array.from(document.querySelectorAll('h2'))[0]?.getBoundingClientRect().top, innerHeight, document.body.innerText.includes('added line')]`,
   ))
-  const reader = () => readers().at(-1)
   await reader().executeJavaScript('scrollBy(0, -300)')
   await delay(300)
   const [before] = await reading()
@@ -134,5 +149,5 @@ module.exports = async ({ wc, js, wait, count, click, state, post }) => {
   const [after] = await until(reading, (value) => value?.[1] && value[2], 'The reader did not reload')
   await delay(300)
   assert.ok(before > 200 && Math.abs((await reading())[0] - before) < 5, `Reload moved the heading from ${before} to ${after}`)
-  console.log('Navigation: keys follow the switch and links open at their heading, and reloads keep it')
+  console.log('Keys followed tab switches. Chat links opened Markdown previews, source lines and headings. Reload kept the reading position.')
 }

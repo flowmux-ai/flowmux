@@ -162,6 +162,7 @@ module.exports = async ({ js, post, wait, click, count, capture, wc, win }) => {
     await capture('chat-file-links')
     await js(`document.querySelector('.reply .chat-link[data-file="${readme}"]').click()`)
     await wait("document.querySelector('.tab.is-active')?.innerText.includes('README.md')")
+    await count('iframe.editor.markdown:not([hidden])', 1)
     return
   }
   const rows = []
