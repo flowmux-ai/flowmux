@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const assert = require('node:assert/strict')
-const { shell, ipcMain } = require('electron')
+const { BrowserWindow, shell, ipcMain } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
 module.exports = async ({ wc, js, wait, click, count, context, capture }) => {
@@ -13,8 +13,70 @@ module.exports = async ({ wc, js, wait, click, count, context, capture }) => {
   await js('window.flowmux.send(' + JSON.stringify({ op: 'launch', cwd: root }) + ')')
   await count('.workspace', 2)
   await wait("document.querySelector('.workspace.active')?.innerText.includes('files-demo')")
+  const press = (keyCode, modifiers = []) => {
+    for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, keyCode, modifiers })
+  }
+  press('F', ['control', 'alt'])
+  await count('.file-row', 2)
+  const panel = "document.querySelector('.files-panel')"
+  const width = panel + '.offsetWidth'
+  const original = await js(width)
+  const stage = "document.querySelector('.stage').offsetWidth"
+  const before = await js(stage)
+  const sidebar = "document.querySelector('aside').offsetWidth"
+  const side = await js(sidebar)
+  const drag = async (dx) => {
+    const { left, top, height } = await js(panel + '.getBoundingClientRect().toJSON()')
+    const x = Math.round(left) + 2
+    const y = Math.round(top + height / 2)
+    const expected = (await js(width)) - dx
+    const mouse = (type, x, modifiers = []) =>
+      wc.sendInputEvent({ type, x, y, modifiers, button: 'left', clickCount: 1 })
+    mouse('mouseMove', x)
+    mouse('mouseDown', x)
+    mouse('mouseMove', x + dx, ['leftButtonDown'])
+    mouse('mouseUp', x + dx)
+    await wait(width + ' === ' + expected)
+  }
+  await drag(-80)
+  assert.equal(await js(stage), before - 80)
+  await drag(32)
+  const saved = await js(width)
+  press('F', ['control', 'alt'])
+  await count('.file-heading', 0)
   await click('File browser')
   await count('.file-row', 2)
+  assert.equal(await js(width), saved)
+  await js(`${panel}.querySelector('[role=separator]').focus()`)
+  press('Left')
+  await wait(width + ' === ' + (saved + 16))
+  press('Right')
+  await wait(width + ' === ' + saved)
+  assert.equal(await js(sidebar), side)
+  await js("document.querySelector('aside [role=separator]').focus()")
+  press('Right')
+  await wait(sidebar + ' === ' + (side + 16))
+  assert.equal(await js(width), saved)
+  press('Left')
+  await wait(sidebar + ' === ' + side)
+  const win = BrowserWindow.fromWebContents(wc)
+  const size = win.getSize()
+  win.setSize(660, 610)
+  await wait('innerWidth <= 660')
+  await click('Agent sessions')
+  await count('.project-panel', 2)
+  assert.ok(await js(stage + ' > 0'))
+  assert.ok(await js(panel + '.getBoundingClientRect().right <= innerWidth + 1'))
+  const narrow = await js(width)
+  assert.ok(narrow < saved)
+  await drag(16)
+  await drag(-16)
+  await click('Close Agent sessions')
+  win.setSize(...size)
+  await wait('innerWidth > 660')
+  assert.equal(await js(width), narrow)
+  await drag(narrow - original)
+  console.log('Ctrl+Alt+F opened Files, drag and arrow keys resized it, and reopening kept the width')
   const row = '.file-row[data-depth="1"]'
   const key = async (key, extras = {}) =>
     js(
@@ -243,9 +305,6 @@ module.exports = async ({ wc, js, wait, click, count, context, capture }) => {
   await count('dialog', 0)
   console.log('Palette indexed the local workspace, respected .gitignore and opened a nested file')
 
-  const press = (keyCode, modifiers = []) => {
-    for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, keyCode, modifiers })
-  }
   await js("document.querySelector('.file-row').focus()")
   press('C', ['control'])
   const empty = path.join(root, 'empty')

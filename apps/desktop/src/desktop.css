@@ -111,6 +111,28 @@ dialog.alert .keep {
   padding: 10px;
   overflow: hidden;
 }
+.files-panel {
+  position: relative;
+  flex-shrink: 0;
+  min-width: 160px;
+  max-width: 70%;
+  border-left: none;
+}
+.files-panel > .sidebar-grip {
+  left: 0;
+  right: auto;
+  border-left: 1px solid var(--line);
+}
+/* Keep room for the terminal when other tools share the right edge. */
+.stage:has(~ .files-panel) {
+  flex-basis: min(25%, 200px);
+}
+.project-panel + .files-panel {
+  max-width: 50%;
+}
+.session-panel:has(+ .files-panel) {
+  min-width: 0;
+}
 .panel-scroll {
   flex: 1;
   overflow: auto;
@@ -210,6 +232,9 @@ dialog.alert .keep {
 .editor {
   width: 100%;
   border: 0;
+}
+.pane[data-dragging] > iframe.editor {
+  pointer-events: none;
 }
 .web-pane {
   container: browser / inline-size;

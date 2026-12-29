@@ -915,8 +915,48 @@ module.exports = async ({
   await sample('editor')
   const editorId = await id()
   if (!process.env.FLOWMUX_MIXED_BENCH) {
+    // Hit-test the visible frame. Dispatching directly on the pane bypasses iframe interception.
+    const splitEditor = async (frame, direction) => {
+      const pane = await js("document.querySelector('.focused').dataset.pane")
+      const { left, top, width, height } = await js(
+        `document.querySelector('${frame}').getBoundingClientRect().toJSON()`,
+      )
+      const x = Math.round(left + width * 0.75)
+      const y = Math.round(top + height * (direction === 'horizontal' ? 0.8 : 0.2))
+      const target = `document.elementFromPoint(${x}, ${y})`
+      assert.ok(await js(`${target}.matches('${frame}')`))
+      await js(`{
+        window.dragTransfer = new DataTransfer()
+        document.querySelector('.tab.is-active').dispatchEvent(
+          new DragEvent('dragstart', {bubbles:true, dataTransfer:window.dragTransfer}))
+      }`)
+      await wait(target + ".matches('.pane')")
+      const drag = (type) => js(`${target}.dispatchEvent(new DragEvent('${type}', {
+        bubbles:true, cancelable:true, dataTransfer:window.dragTransfer, clientX:${x}, clientY:${y}
+      }))`)
+      await drag('dragover')
+      await count(`[data-drop=${direction}] > .drop-zone`, 1)
+      await drag('drop')
+      await js('delete window.dragTransfer')
+      await count(`.split.${direction} > .pane.focused > ${frame}`, 1)
+      await count('.drop-zone', 0)
+      assert.equal(await js("document.querySelector('.focused .tab.is-active').dataset.surface"), editorId)
+      await command({ op: 'move', id: editorId, pane, index: 1 })
+      await count('.pane', 1)
+      await wait(`${target}?.matches('${frame}')`)
+    }
+    await splitEditor('iframe.editor', 'vertical')
+    await wait(`!!document.querySelector('.md-actions [aria-label="Word wrap"]')`)
+    const wrap = `document.querySelector('.md-actions [aria-label="Word wrap"]')`
+    assert.equal(await js(wrap + '.nextElementSibling.ariaLabel'), 'Refresh document')
+    assert.equal(await js(wrap + '.ariaPressed'), 'false')
+    await click('Word wrap')
+    await wait(wrap + ".ariaPressed === 'true'")
     await button('Markdown Preview')
     await count('iframe.markdown', 1)
+    assert.ok(await js('!' + wrap))
+    await splitEditor('iframe.markdown', 'horizontal')
+    console.log('Dragging across the editor and Markdown preview split right and below, preserving the tab')
     // Leave via another tab, then another workspace. Both remount the editor.
     for (const other of [terminal, initial]) {
       await command({ op: 'activate', id: other })
@@ -986,10 +1026,25 @@ module.exports = async ({
     ))
     await button('Edit')
     await count('iframe.markdown', 0)
-    await refresh('# Editor refresh')
+    const longLine = '# Editor refresh ' + '한글 and English '.repeat(24)
+    await refresh(longLine)
     await wait(
       "document.querySelector('iframe.editor').contentDocument?.querySelector('.view-lines')?.textContent.includes('refresh')",
     )
+    const rows = "document.querySelector('iframe.editor').contentDocument.querySelectorAll('.view-lines .view-line').length"
+    await wait(rows + ' > 1')
+    assert.equal(await js(wrap + '.ariaPressed'), 'true')
+    await click('Word wrap')
+    await wait(rows + ' === 1')
+    assert.equal(await js(wrap + '.ariaPressed'), 'false')
+    for (const type of ['keyDown', 'keyUp'])
+      win.webContents.sendInputEvent({ type, keyCode: 'Z', modifiers: ['alt'] })
+    await wait(wrap + ".ariaPressed === 'true'")
+    await wait(rows + ' > 1')
+    await click('Word wrap')
+    await wait(rows + ' === 1')
+    assert.equal(fs.readFileSync(path.join(root, 'hello.md'), 'utf8'), longLine)
+    console.log('Word wrap survived preview and tab changes, followed Alt+Z and kept the file intact')
   }
   await require('./editor-ui.cjs')({ win, root, js, wait, capture })
   await click('Close File browser')

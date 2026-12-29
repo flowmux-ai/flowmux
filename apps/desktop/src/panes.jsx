@@ -769,7 +769,7 @@ function Pane({ pane: p, ui }) {
       document.removeEventListener('drop', reset, true)
     }
   }, [preview !== null])
-  // A native page takes drag events itself, so cover it as soon as a tab is dragged.
+  // Native pages and editor frames take drag events before they reach the pane.
   const [dragging, setDragging] = useState(false)
   useEffect(() => {
     const doc = root.current.ownerDocument
@@ -790,6 +790,7 @@ function Pane({ pane: p, ui }) {
       className={'pane' + (selected ? ' focused' : '')}
       ref={root}
       data-pane={p.id}
+      data-dragging={dragging || undefined}
       data-drop={typeof preview === 'string' ? preview : undefined}
       onDragOver={(e) => drag(e, zone(e))}
       onDragLeave={(e) => {

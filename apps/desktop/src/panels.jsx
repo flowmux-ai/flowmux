@@ -4,6 +4,7 @@ import { roleSettings } from './orchestrator'
 import { Emblem, Tool } from './icons'
 import { AgentLabel, hostedAgent, stateText } from './agents'
 import { Files } from './files'
+import { PanelGrip } from './sidebar'
 import { SessionPanel } from './session-panel'
 import { terminalFont, terminalPixels } from '../display.cjs'
 const { service } = window.flowmux
@@ -484,7 +485,8 @@ export function Panel({ name, ui, tab }) {
   const files = name === 'File browser'
   const folder = tab.kind.fileBrowserRoot || tab.kind.cwd
   return (
-    <section className="project-panel">
+    <section className={files ? 'project-panel files-panel' : 'project-panel'}>
+      {files && <PanelGrip files />}
       <div className="row">
         {files ? (
           <div className="grow file-heading">

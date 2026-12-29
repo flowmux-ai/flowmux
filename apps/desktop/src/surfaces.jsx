@@ -3414,6 +3414,7 @@ export function Editor({ tab, ui }) {
     current = useRef(ui)
   current.current = ui
   const [preview, showPreview] = useState(null)
+  const [wordWrap, setWordWrap] = useState(() => docs.get(id)?.wordWrap ?? false)
   const [image, setImage] = useState()
   const [name, setName] = useState('')
   const [error, fail] = useState('')
@@ -3484,7 +3485,14 @@ export function Editor({ tab, ui }) {
     }
     const pending = new Map()
     let flushId = 2
-    const view = { epoch, dirty: dirty(id) || false, previewId: docs.get(id)?.previewId, reading: docs.get(id)?.reading }
+    const previous = docs.get(id)
+    const view = {
+      epoch,
+      dirty: previous?.dirty || false,
+      previewId: previous?.previewId,
+      reading: previous?.reading,
+      wordWrap,
+    }
     view.visibleLines = () =>
       Array.from(child.document?.querySelectorAll('.view-line') || [])
         .slice(0, 32)
@@ -3588,6 +3596,10 @@ export function Editor({ tab, ui }) {
       if (view.initialized && !current.current.suspended) request('poll')
     }, 1600)
     mount.current = {
+      toggleWordWrap: child.flowmuxEditorHost.bindWordWrap(wordWrap, (enabled) => {
+        view.wordWrap = enabled
+        setWordWrap(enabled)
+      }),
       async refresh() {
         try {
           await view.flush()
@@ -3658,6 +3670,14 @@ export function Editor({ tab, ui }) {
           {name && (
             <div className="row md-actions">
               {preview?.externalChange && <span>File changed on disk. Select Edit to review.</span>}
+              {!preview && (
+                <Tool
+                  name="wrap"
+                  label="Word wrap"
+                  pressed={wordWrap}
+                  run={stopped ? null : () => mount.current.toggleWordWrap()}
+                />
+              )}
               <Tool
                 name="refresh"
                 label="Refresh document"

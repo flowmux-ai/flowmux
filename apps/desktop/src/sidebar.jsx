@@ -18,37 +18,6 @@ export default function Sidebar({ ui }) {
   useLayoutEffect(() => {
     current.current?.scrollIntoView({ block: 'nearest' })
   }, [ui.w?.id])
-  const least = (grip) =>
-    parseFloat(document.defaultView.getComputedStyle(grip.parentElement).minWidth)
-  function resize(e) {
-    const target = e.currentTarget
-    const min = least(target)
-    target.setPointerCapture(e.pointerId)
-    target.onpointermove = (event) => {
-      const width = Math.max(min, Math.min(document.defaultView.innerWidth - 285, event.clientX))
-      document.documentElement.style.setProperty('--side', width + 'px')
-    }
-    target.onlostpointercapture = () => {
-      target.onpointermove = null
-      localStorage.setItem('sidebar', document.documentElement.style.getPropertyValue('--side'))
-    }
-  }
-  // Report the width to assistive technology, and move a focused grip with the arrow keys.
-  function value(grip, width = grip.parentElement.offsetWidth) {
-    grip.setAttribute('aria-valuemin', Math.round(least(grip)))
-    grip.setAttribute('aria-valuemax', document.defaultView.innerWidth - 285)
-    grip.setAttribute('aria-valuenow', width)
-  }
-  function key(e) {
-    const step = { ArrowLeft: -16, ArrowRight: 16, Home: -Infinity, End: Infinity }[e.key]
-    if (!step || e.altKey || e.ctrlKey || e.metaKey) return
-    e.preventDefault()
-    const max = document.defaultView.innerWidth - 285
-    const width = Math.max(least(e.currentTarget), Math.min(max, e.currentTarget.parentElement.offsetWidth + step))
-    document.documentElement.style.setProperty('--side', width + 'px')
-    localStorage.setItem('sidebar', width + 'px')
-    value(e.currentTarget, width)
-  }
   return (
     <aside>
       <header>
@@ -227,17 +196,82 @@ export default function Sidebar({ ui }) {
           <Tool label="Agent sessions" name="reset" run={() => ui.toggle('Agent sessions')} />
         </div>
       </nav>
-      <div
-        className="sidebar-grip"
-        role="separator"
-        tabIndex={0}
-        aria-label="Resize side panel"
-        aria-orientation="vertical"
-        onFocus={(e) => value(e.currentTarget)}
-        onKeyDown={key}
-        onPointerDown={resize}
-      />
+      <PanelGrip />
     </aside>
+  )
+}
+
+export function PanelGrip({ files = false }) {
+  const handle = useRef(null)
+  const direction = files ? -1 : 1
+  const storage = files ? 'filesWidth' : 'sidebar'
+  useLayoutEffect(() => {
+    const grip = handle.current
+    if (files) grip.parentElement.style.flexBasis = localStorage.getItem(storage) || ''
+    measure(grip)
+  }, [files, storage])
+  function measure(grip) {
+    const panel = grip.parentElement
+    const view = grip.ownerDocument.defaultView
+    const style = view.getComputedStyle(panel)
+    const min = Math.round(parseFloat(style.minWidth))
+    // Files has a percentage limit within the work area, which excludes the sidebar.
+    const max = files
+      ? Math.max(min, Math.round(panel.parentElement.clientWidth * parseFloat(style.maxWidth) / 100))
+      : view.innerWidth - 285
+    const width = panel.offsetWidth
+    grip.setAttribute('aria-valuemin', min)
+    grip.setAttribute('aria-valuemax', max)
+    grip.setAttribute('aria-valuenow', width)
+    return { min, max, width }
+  }
+  function adjust(grip, { min, max, width }, delta) {
+    const next = Math.round(Math.max(min, Math.min(max, width + delta)))
+    if (files) grip.parentElement.style.flexBasis = next + 'px'
+    else grip.ownerDocument.documentElement.style.setProperty('--side', next + 'px')
+    grip.setAttribute('aria-valuenow', next)
+    return next + 'px'
+  }
+  function resize(e) {
+    if (e.button !== 0) return
+    const grip = e.currentTarget
+    const initial = measure(grip)
+    const start = e.clientX
+    let width
+    grip.setPointerCapture(e.pointerId)
+    grip.onpointermove = (event) => {
+      width = adjust(grip, initial, direction * (event.clientX - start))
+    }
+    grip.onlostpointercapture = () => {
+      grip.onpointermove = null
+      if (width) localStorage.setItem(storage, width)
+    }
+  }
+  function key(e) {
+    const step = {
+      ArrowLeft: -16 * direction,
+      ArrowRight: 16 * direction,
+      Home: -Infinity,
+      End: Infinity,
+    }[e.key]
+    if (!step || e.altKey || e.ctrlKey || e.metaKey) return
+    e.preventDefault()
+    const grip = e.currentTarget
+    const width = adjust(grip, measure(grip), step)
+    localStorage.setItem(storage, width)
+  }
+  return (
+    <div
+      ref={handle}
+      className="sidebar-grip"
+      role="separator"
+      tabIndex={0}
+      aria-label={files ? 'Resize file browser' : 'Resize side panel'}
+      aria-orientation="vertical"
+      onFocus={(e) => measure(e.currentTarget)}
+      onKeyDown={key}
+      onPointerDown={resize}
+    />
   )
 }
 
