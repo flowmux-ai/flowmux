@@ -82,6 +82,9 @@ const { savedBrowserUrl, read, save } = require('./profile.cjs')
 const { maxPromptLength } = require('./steer.cjs')
 const contextMenu = require('./context-menu.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
+// Reduce the heap retained after bursts of terminal output. Honor explicit V8 flags.
+if (!app.commandLine.hasSwitch('js-flags'))
+  app.commandLine.appendSwitch('js-flags', '--memory-saver-mode')
 const bench = !app.isPackaged && process.argv.includes('--memory-test')
 const test = (!app.isPackaged && process.argv.includes('--integration-test')) || bench
 const showWindows = !test || process.env.FLOWMUX_TEST_VISIBLE === '1'

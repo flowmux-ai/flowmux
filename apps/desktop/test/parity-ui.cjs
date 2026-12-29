@@ -269,13 +269,18 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
   console.log('Editor uses point conversion with one page zoom')
   console.log('SVG, .lottie and Lottie JSON previewed; other JSON opened in the editor')
   const active = "document.querySelector('iframe.editor:not([hidden])')?.contentDocument"
-  for (const name of ['second', 'third']) {
-    const file = path.join(profile, name + '.txt')
-    fs.writeFileSync(file, name)
+  for (const [name, ext] of [['second', 'rs'], ['third', 'ts']]) {
+    const file = path.join(profile, name + '.' + ext)
+    const type = ext === 'rs' ? 'u32' : 'string'
+    fs.writeFileSync(file, `const ${name}: ${type} = 42;`)
     await open(file)
     await wait(active + "?.querySelector('.view-lines')?.textContent.includes('" + name + "')")
+    // A loaded shell with a failed dynamic language import still displays plain text.
+    await wait(`[...${active}.querySelectorAll('.view-line span span')].some(t => t.innerText.trim() === 'const')`)
+    if (ext === 'ts') await wait(active + ".querySelector('.squiggly-error')")
     await count('iframe.editor[hidden]', 1)
   }
+  console.log('Rust and TypeScript highlighted keywords and the TypeScript worker flagged the invalid assignment')
   await js("document.dispatchEvent(new KeyboardEvent('keydown', { key:'f', ctrlKey:true, shiftKey:true, bubbles:true }))")
   await wait(active + ".querySelector('#search-dialog')?.open")
   assert.ok(!await js("document.querySelector('iframe.editor[hidden]').contentDocument.querySelector('#search-dialog').open"))

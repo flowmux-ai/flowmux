@@ -266,14 +266,23 @@ function compactHistory(term, visible = false) {
   // Leave recent output ready for wheel scrolling. The active terminal must
   // never pack rows during parsing or while the user is looking at history.
   const keep = visible ? 256 : 0
-  let idle
+  let idle, quiet
   let pending = term.buffer.normal.baseY
+  let previous = pending
   const schedule = () => requestIdleCallback(compact, { timeout: 1000 })
   function compact(deadline) {
+    idle = null
     const until = performance.now() + 4
     const { baseY, viewportY } = term.buffer.normal
-    if (visible && viewportY !== baseY) {
-      idle = null
+    if (visible && viewportY !== baseY) return
+    // xterm immediately reuses old rows during a burst. Wait for a quiet
+    // interval before packing them, but defer at most 12 MiB of cell data.
+    if (visible && pending !== previous && Math.min(pending, baseY) * term.cols <= 1024 * 1024) {
+      previous = pending
+      quiet = setTimeout(() => {
+        quiet = null
+        idle = schedule()
+      }, 200)
       return
     }
     const end = baseY - keep
@@ -284,11 +293,12 @@ function compactHistory(term, visible = false) {
       if (performance.now() >= until || (!deadline.didTimeout && deadline.timeRemaining() <= 1)) break
     }
     pending = baseY - row
-    idle = row < end ? schedule() : null
+    previous = pending
+    if (row < end) idle = schedule()
   }
   if (pending >= keep + 128) idle = schedule()
   const listener = term.onScroll(() => {
-    if (++pending < keep + 128 || idle != null) return
+    if (++pending < keep + 128 || idle != null || quiet != null) return
     if (visible) {
       const { baseY, viewportY } = term.buffer.normal
       if (viewportY === baseY) idle = schedule()
@@ -301,6 +311,7 @@ function compactHistory(term, visible = false) {
   })
   return () => {
     listener.dispose()
+    clearTimeout(quiet)
     if (idle != null) cancelIdleCallback(idle)
   }
 }

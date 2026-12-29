@@ -6,6 +6,29 @@ const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 const { profileHost } = require('../daemon.cjs')
 const windows = process.platform === 'win32'
+test('Preload starts the host once and delivers early and live output in order', () => {
+  const ipcRenderer = new (require('node:events').EventEmitter)()
+  const sent = []
+  const post = value => ipcRenderer.emit('desktop:event', {}, value)
+  ipcRenderer.send = channel => {
+    sent.push(channel)
+    post({ settings: { font_size: 12 } })
+  }
+  let api
+  const contextBridge = { exposeInMainWorld: (_, value) => { api = value } }
+  require('node:vm').runInNewContext(fs.readFileSync(require.resolve('../preload.cjs'), 'utf8'), {
+    process, require: () => ({ ipcRenderer, contextBridge }),
+  })
+  assert.deepEqual(sent, ['desktop:start'])
+  const events = [{ spaces: [] }, { bytes: Buffer.from('first') }, { bytes: Buffer.from('last') }]
+  post(events[0])
+  post(events[1])
+  const received = []
+  api.start(event => received.push(event))
+  post(events[2])
+  assert.deepEqual(received, [{ settings: { font_size: 12 } }, ...events])
+  assert.equal(sent.length, 1)
+})
 test(
   'Detached host drains PTY output, reattaches once and exits on explicit shutdown',
   { timeout: 45000 },

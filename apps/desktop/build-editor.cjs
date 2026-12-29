@@ -15,9 +15,13 @@ module.exports = async function buildEditor() {
     throw Error('Keep Monaco versions aligned with flowmux-editor-web')
   let applied = false
   let highlights = false
+  // Keep Monaco's dynamic language imports off the first document's load path.
+  fs.rmSync('dist/editor/chunks', { recursive: true, force: true })
   await esbuild.build({
-    entryPoints: ['src/editor.js'],
-    outfile: 'dist/editor/main.js',
+    entryPoints: { main: 'src/editor.js' },
+    outdir: 'dist/editor',
+    splitting: true,
+    chunkNames: 'chunks/[name]-[hash]',
     bundle: true,
     format: 'esm',
     platform: 'browser',

@@ -203,6 +203,14 @@ test('visible history compacts only while idle at the bottom and keeps recent li
     idle = undefined
     fn({ timeRemaining: () => 0 })
   }
+  const waitForQuiet = () => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    slice()
+    assert.equal(idle, undefined)
+    t.mock.timers.tick(500)
+    t.mock.timers.reset()
+    assert.ok(idle)
+  }
   const text = Array.from({ length: 540 }, (_, i) => '한글 ' + i + '\r\n').join('')
   await write(term, text)
   const lines = term._core.buffers.normal.lines
@@ -214,20 +222,43 @@ test('visible history compacts only while idle at the bottom and keeps recent li
   assert.equal(packed(0), false)
   assert.equal(idle, undefined)
   term.scrollToBottom()
+  waitForQuiet()
+  assert.equal(packed(0), false)
   slice()
   slice()
   assert.equal(idle, undefined)
   assert.equal(packed(255), true)
   assert.equal(packed(256), false)
   await write(term, 'more\r\n'.repeat(128))
+  waitForQuiet()
   slice()
   assert.equal(packed(255), true)
   assert.equal(packed(256), false)
   assert.equal(term.buffer.normal.getLine(0).translateToString(true), '한글 152')
   await write(term, text)
-  assert.ok(idle)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  slice()
   stop()
+  t.mock.timers.tick(500)
   assert.equal(idle, undefined)
+})
+
+test('A large visible backlog keeps compacting even when new output arrives', async (t) => {
+  const term = new Terminal({ cols: 256, rows: 5, scrollback: 5000 })
+  let idle
+  global.requestIdleCallback = fn => (idle = fn)
+  global.cancelIdleCallback = () => { idle = undefined }
+  const stop = compactHistory(term, true)
+  t.after(() => {
+    stop()
+    term.dispose()
+    delete global.requestIdleCallback
+    delete global.cancelIdleCallback
+  })
+  await write(term, 'row\r\n'.repeat(4200))
+  idle({ timeRemaining: () => 0 })
+  assert.equal(compactRows(term, 0, 128), 0)
+  assert.ok(compactRows(term, 128, 256) > 0)
 })
 
 test('mixed-width records stay independent through scans, edits, repacking and reflow', async (t) => {

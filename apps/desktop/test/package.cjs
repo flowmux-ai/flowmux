@@ -62,6 +62,7 @@ async function smoke() {
     'dist/office-worker.js',
     'dist/editor/main.js',
     'dist/editor/editor.worker.js',
+    'dist/editor/ts.worker.js',
     'dist/fonts/inter-LICENSE.txt',
     'dist/skills/flowmux-team/scripts/team.py',
     'licenses/@xterm/xterm/LICENSE',
@@ -71,6 +72,9 @@ async function smoke() {
       : []),
   ])
     assert.ok(fs.statSync(path.join(app, file)).size > 0, file)
+  const chunks = fs.readdirSync(path.join(app, 'dist/editor/chunks'))
+  for (const lang of ['rust', 'tsMode'])
+    assert.ok(chunks.some(file => file.startsWith(lang + '-') && file.endsWith('.js')), lang)
   for (const file of ['test', 'node_modules', '.git', 'dist/office'])
     assert.ok(!fs.existsSync(path.join(app, file)))
   const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fm-candidate-')))

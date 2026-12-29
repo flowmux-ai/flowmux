@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
+// Start the PTY while Chromium loads the UI and fonts. Replay settings,
+// layout and early shell output in arrival order once React attaches.
+const pending = []
+let receive = value => pending.push(value)
+ipcRenderer.on('desktop:event', (_, value) => receive(value))
+ipcRenderer.send('desktop:start')
+
 contextBridge.exposeInMainWorld('flowmux', {
   platform: process.platform,
   commandPrompt: process.platform === 'win32'
@@ -12,8 +19,9 @@ contextBridge.exposeInMainWorld('flowmux', {
     return ipcRenderer.invoke('desktop:service', request)
   },
   start(fn) {
-    ipcRenderer.on('desktop:event', (_, value) => fn(value))
-    ipcRenderer.send('desktop:start')
+    receive = fn
+    for (const event of pending) fn(event)
+    pending.length = 0
   },
   send(message) {
     ipcRenderer.send('desktop:command', message)

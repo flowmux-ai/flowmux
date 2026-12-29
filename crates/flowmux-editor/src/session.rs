@@ -875,7 +875,8 @@ impl EditorSession {
 
         DocumentPayload {
             id: protocol_id(snapshot.id),
-            uri: format!("flowmux-document://{}", protocol_id(snapshot.id)),
+            // Put the ID in the path so Monaco's TypeScript worker can resolve it.
+            uri: format!("flowmux-document:///{}", protocol_id(snapshot.id)),
             relative_path,
             name,
             content: snapshot.text,
