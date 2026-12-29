@@ -79,6 +79,8 @@ def compare(electron, points):
         # Compare the same point size even when the apps ship different defaults.
         options = json.dumps({"default_shell": str(shell), "cursor_blink": False, "font_size": points})
         (config / "options.json").write_text(options)
+        # GTK's update banner widens the side panel when a newer release is available.
+        h.state_path.with_name("ignored-update-version").write_text("9999.0.0")
         h.start_display()
         connection = display.Display(h.env["DISPLAY"])
         gtk, sock = h.window("gtk")
