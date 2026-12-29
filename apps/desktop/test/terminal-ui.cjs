@@ -133,6 +133,11 @@ module.exports = async ({ win, js, post, wait, count, state, capture }) => {
     ]) {
       const before = opened.length
       await hover(x, y)
+      // Keep the pointer still across the delayed WebGL promotion on return.
+      if (!before && await js("!!document.querySelector('.xterm-rows')")) {
+        await delay(400)
+        assert.ok(await js("!!document.querySelector('.xterm-cursor-pointer .xterm-rows')"))
+      }
       press(x, y, ['control', 'shift'])
       await until(() => opened.length === before + 1)
       assert.equal(opened.at(-1), path.join(dir, name))
@@ -234,6 +239,15 @@ module.exports = async ({ win, js, post, wait, count, state, capture }) => {
     })()`), ['replaced', 0, 8, 'true'])
     await js("document.querySelector('.find-bar [aria-label=\"Close search (Esc)\"]').click()")
     console.log('The find bar keeps the last search of its terminal')
+
+    // Split both UTF-8 and SGR sequences across the host's 16 KiB reads.
+    const burst = Buffer.from(Array.from({ length: 5000 }, (_, i) =>
+      '\x1b[32m' + i + ' 개발 한글 빌드 작업 한글test\x1b[0m\r\n').join(''))
+    for (let i = 0; i < burst.length; i += 16384)
+      post({ id, bytes: burst.subarray(i, i + 16384), fixture: 'rows' })
+    await shown(/4998 개발 한글 빌드 작업 한글test\s+4999 개발 한글 빌드 작업 한글test/)
+    assert.ok(!screen.includes('\ufffd'))
+    console.log('Kept Korean text and row order across 5,000 colored lines')
 
     // Only the renderer sees these layouts. The host keeps its local shell.
     show('\x1b[2J\x1b[Hbefore the connection was lost\r\n')

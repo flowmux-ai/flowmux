@@ -42,6 +42,7 @@ export function pruneViews(ids) {
     for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id)
 }
 export const dirty = (id) => docs.get(id)?.dirty
+export const editorMounted = (id) => !!docs.get(id)?.deliver
 export function editorPreview(id) {
   const view = docs.get(id)
   return view?.visibleLines?.() || view?.lastLines
@@ -3408,7 +3409,7 @@ export function editorEvent(event) {
 }
 // Markdown files opened from the system, as GTK's flowmux-md-viewer, start in preview.
 export const readerFiles = new Map()
-export function Editor({ tab, ui }) {
+export function Editor({ tab, ui, hidden }) {
   const { id } = tab
   const frame = useRef(),
     current = useRef(ui)
@@ -3435,12 +3436,26 @@ export function Editor({ tab, ui }) {
     reload()
   }
   useEffect(() => {
-    if (!picture) return
+    if (!picture || hidden) return
     service({ op: 'image', id })
       .then(setImage)
       .catch((e) => (/\.json$/i.test(file) ? setPlain(true) : fail(e.message)))
-  }, [id, picture])
+  }, [id, picture, hidden])
   useLayoutEffect(() => () => mount.current?.dispose(), [id])
+  useLayoutEffect(() => {
+    if (hidden) {
+      mount.current?.sync()
+      return
+    }
+    mount.current?.poll()
+    if (!preview && frame.current)
+      frame.current.contentWindow.flowmuxEditorHost?.resume(frame.current.closest('.focused') && !ui.popup)
+  }, [hidden])
+  useEffect(() => {
+    if (hidden || picture || ui.suspended) return
+    const timer = setInterval(() => mount.current?.poll(), 1600)
+    return () => clearInterval(timer)
+  }, [hidden, picture, ui.suspended])
   const attach = () => {
     mount.current?.dispose()
     const epoch = ++editorEpoch
@@ -3592,10 +3607,13 @@ export function Editor({ tab, ui }) {
         pending.set(requestId, done)
         emit({ type: 'flush_changes', requestId })
       })
-    const timer = setInterval(() => {
-      if (view.initialized && !current.current.suspended) request('poll')
-    }, 1600)
     mount.current = {
+      poll() {
+        if (view.initialized && !current.current.suspended) request('poll')
+      },
+      sync() {
+        if (child.flowmuxEditorHost) emit({ type: 'flush_changes', requestId: 2 })
+      },
       toggleWordWrap: child.flowmuxEditorHost.bindWordWrap(wordWrap, (enabled) => {
         view.wordWrap = enabled
         setWordWrap(enabled)
@@ -3617,10 +3635,9 @@ export function Editor({ tab, ui }) {
         select(active)
       },
       dispose() {
-        clearInterval(timer)
         view.lastLines = view.visibleLines?.()
         delete view.visibleLines
-        if (child.flowmuxEditorHost) emit({ type: 'flush_changes', requestId: 2 })
+        this.sync()
         for (const done of pending.values()) done('Editor closed during synchronization.')
         delete view.flush
         delete view.deliver
@@ -3638,19 +3655,21 @@ export function Editor({ tab, ui }) {
     const [target, fragment] = href.split(/(?=#)/, 2)
     const path = decodeURIComponent(target.split('?')[0])
     const file = await service({ op: 'markdownFile', id, path })
-    if (!frame.current?.isConnected) return
+    if (!frame.current?.isConnected || frame.current.hidden) return
     if (/\.(md|markdown|mdown)$/i.test(file)) readerFiles.set(file, fragment)
     else if (/^#L[1-9]\d*/.test(fragment)) revealLines.set(file, parseInt(fragment.slice(2), 10) - 1)
     send({ op: 'surface', pane, kind: 'editor', value: file })
   }
+  // Never start an inactive editor when the pane is rebuilt or moved.
+  if (hidden && (picture || !mount.current)) return null
   return (
     <>
-      {error && (
+      {!hidden && error && (
         <button className="warning" onClick={() => fail('')}>
           {error}
         </button>
       )}
-      {stopped && (
+      {!hidden && stopped && (
         <div className="row md-actions">
           <button type="button" onClick={retry}>
             Retry Editor
@@ -3667,7 +3686,7 @@ export function Editor({ tab, ui }) {
         </div>
       ) : (
         <>
-          {name && (
+          {!hidden && name && (
             <div className="row md-actions">
               {preview?.externalChange && <span>File changed on disk. Select Edit to review.</span>}
               {!preview && (
@@ -3699,6 +3718,7 @@ export function Editor({ tab, ui }) {
             <MarkdownFrame
               key={preview.id + ':' + preview.version}
               className="editor markdown"
+              hidden={hidden}
               id={id}
               source={preview.content}
               fragment={preview.fragment}
@@ -3712,6 +3732,7 @@ export function Editor({ tab, ui }) {
             />
           )}
           <iframe
+            hidden={hidden}
             style={{ display: markdown && preview ? 'none' : undefined }}
             ref={frame}
             className="editor"

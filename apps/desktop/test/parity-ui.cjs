@@ -268,6 +268,18 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
   assert.ok(Math.abs(win.webContents.getZoomFactor() - 1.2) < 0.01)
   console.log('Editor uses point conversion with one page zoom')
   console.log('SVG, .lottie and Lottie JSON previewed; other JSON opened in the editor')
+  const active = "document.querySelector('iframe.editor:not([hidden])')?.contentDocument"
+  for (const name of ['second', 'third']) {
+    const file = path.join(profile, name + '.txt')
+    fs.writeFileSync(file, name)
+    await open(file)
+    await wait(active + "?.querySelector('.view-lines')?.textContent.includes('" + name + "')")
+    await count('iframe.editor[hidden]', 1)
+  }
+  await js("document.dispatchEvent(new KeyboardEvent('keydown', { key:'f', ctrlKey:true, shiftKey:true, bubbles:true }))")
+  await wait(active + ".querySelector('#search-dialog')?.open")
+  assert.ok(!await js("document.querySelector('iframe.editor[hidden]').contentDocument.querySelector('#search-dialog').open"))
+  console.log('Only the previous editor stayed mounted and workspace search opened in the visible editor')
 }
 // One deflated entry, as .lottie archives store their animation.
 function zip(name, text) {

@@ -4,7 +4,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen, cliClose }) => {
-  const frame = "document.querySelector('iframe.editor')?.contentDocument"
+  const frame = "document.querySelector('iframe.editor:not(.markdown):not([hidden])')?.contentDocument"
   const inside = (s) => js('((d)=>{' + s + '})(' + frame + ')')
   const until = (s) => wait('((d)=>!!d&&(' + s + '))(' + frame + ')')
   const press = (keyCode, shift = false, ctrl = true) => {
@@ -26,13 +26,12 @@ module.exports = async ({ win, root, js, wait, capture, snippet, unsaved, reopen
     await until("d.querySelector('.view-lines')?.textContent.includes('Saved')")
     await focus()
     press('A')
-    await delay(100)
-    const point = await js(`(()=>{
-       const el=document.querySelector('iframe.editor')
-       const box=el.getBoundingClientRect()
-       const row=el.contentDocument.querySelector('.view-line span span').getBoundingClientRect()
+    await until("d.querySelector('.selected-text')?.offsetWidth > 0")
+    const point = await inside(`
+       const box=d.defaultView.frameElement.getBoundingClientRect()
+       const row=d.querySelector('.view-line span span').getBoundingClientRect()
        return {x:Math.round(box.left+row.left+3),y:Math.round(box.top+row.top+row.height/2)}
-    })()`)
+    `)
     const nativeMenu = require('../context-menu.cjs').last()
     for (const type of ['mouseDown', 'mouseUp'])
       win.webContents.sendInputEvent({ type, button: 'right', clickCount: 1, ...point })

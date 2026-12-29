@@ -62,6 +62,7 @@ import {
   onChatStatus,
   thread,
   editorPreview,
+  editorMounted,
   pruneViews,
   reviewDrafts,
   finishEditors,
@@ -98,7 +99,7 @@ function focusDirection(document, w, p, direction) {
     const next = tools[inside + (direction === 'left' ? -1 : 1)]
     if (next) enter(next)
     else if (direction === 'left')
-      element(p.id).querySelector('.xterm-helper-textarea, textarea, iframe, input')?.focus()
+      element(p.id).querySelector('.xterm-helper-textarea, textarea, iframe:not([hidden]), input')?.focus()
     return
   }
   const target = leaves(w.root)
@@ -757,6 +758,19 @@ function App({
   const panes = w ? leaves(w.root) : [],
     p = panes.find((x) => x.id === w?.focus),
     tab = p && activeTab(p)
+  // Keep at most one inactive editor in this window, including when switching
+  // directly between two documents. The pane owns and releases the frames.
+  const editorId = tab?.kind.type === 'editor' ? tab.id : null
+  const [editors, setEditors] = useState({ active: editorId })
+  if (editors.active !== editorId) {
+    const last = editors.active || editors.previous
+    setEditors({ active: editorId, previous: last !== editorId && editorMounted(last) ? last : null })
+  }
+  useEffect(() => {
+    if (!editors.previous) return
+    const timer = setTimeout(() => setEditors({ active: editorId }), 60000)
+    return () => clearTimeout(timer)
+  }, [editors])
   const windowTitle = tab?.title?.trim() ? 'flowmux - ' + tab.title.trim() : 'Flowmux'
   // A hidden tab must never cover another workspace. Keep this dialog
   // queued while another popup, review, or application close sheet is open.
@@ -1379,7 +1393,7 @@ function App({
       )
     if (tab.kind.type === 'editor')
       return document
-        .querySelector(`[data-surface="${tab.id}"] iframe.editor:not(.markdown)`)
+        .querySelector(`[data-pane="${p.id}"] iframe.editor:not(.markdown):not([hidden])`)
         ?.contentWindow?.flowmuxEditorHost?.receive({
           protocolVersion: 1,
           surfaceId: tab.id,
@@ -1531,6 +1545,7 @@ function App({
   const available = hosted.filter((row) => !row.local || layout.pids[row.local])
   const managed = available.filter((row) => !row.shell)
   const ui = {
+    recentEditor: editors.previous,
     tabLabel(t) {
       const agent = signals[t.id]
       return agent ? t.title + ' · ' + agentSummary(agent) : t.title

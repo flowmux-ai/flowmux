@@ -82,10 +82,6 @@ const { savedBrowserUrl, read, save } = require('./profile.cjs')
 const { maxPromptLength } = require('./steer.cjs')
 const contextMenu = require('./context-menu.cjs')
 const root = path.resolve(process.env.FLOWMUX_DESKTOP_CWD || process.env.INIT_CWD || process.cwd())
-// Prefer smaller V8 heaps for the long-lived UI and its Chromium views.
-// Preserve explicit switches used by developers and profiling tools.
-if (!app.commandLine.hasSwitch('js-flags'))
-  app.commandLine.appendSwitch('js-flags', '--optimize-for-size')
 const bench = !app.isPackaged && process.argv.includes('--memory-test')
 const test = (!app.isPackaged && process.argv.includes('--integration-test')) || bench
 const showWindows = !test || process.env.FLOWMUX_TEST_VISIBLE === '1'

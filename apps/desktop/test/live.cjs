@@ -63,7 +63,8 @@ module.exports = async (win, paths, post, state, connection) => {
       await delay(500)
       assert.equal(await js(hasCanvas), false, 'A new shell starts with the DOM renderer')
       await scrollTerminal()
-    }
+    } else if (win.isVisible()) await wait(hasCanvas)
+    else await scrollTerminal()
     const status = require('electron').app.getGPUFeatureStatus()
     const surface =
       "document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')?.getContext('webgl2')"
@@ -137,17 +138,30 @@ module.exports = async (win, paths, post, state, connection) => {
       await js('window.draws = 0')
       await wait('window.draws > 0')
     }
+    // Inspect the replacement grid at insertion, before a slow test driver
+    // could miss the DOM frame and see only the later WebGL canvas.
+    await js(`{
+      const old = document.querySelector('.xterm-screen')
+      const observer = new MutationObserver(() => {
+        const grid = document.querySelector('.xterm-screen')
+        if (!grid || grid === old) return
+        window.firstGridWasDOM = !grid.querySelector('canvas:not(.xterm-link-layer)')
+        observer.disconnect()
+      })
+      observer.observe(document.querySelector('.pane'), { childList: true, subtree: true })
+    }`)
     await click('Add tab')
     await count('.tab', 2)
     await wait('window.oldContext.isContextLost()')
-    if (process.platform === 'darwin') await scrollTerminal()
+    assert.equal(await js('window.firstGridWasDOM'), true)
+    await scrollTerminal()
     await wait(surface + '?.isContextLost()===false')
     if (visible) {
       for (let i = 0; i < 6; i++) {
         await js('window.oldContext=' + surface + ';true')
         await js('document.querySelector(".tab:not(.is-active) [role=tab]").click()')
         await wait('window.oldContext.isContextLost()')
-        if (process.platform === 'darwin') await scrollTerminal()
+        await scrollTerminal()
         await wait(surface + '?.isContextLost()===false')
         await js("document.querySelector('.xterm-helper-textarea').focus()")
         await delay(750)
@@ -1149,7 +1163,7 @@ module.exports = async (win, paths, post, state, connection) => {
   await count('.focused .xterm', 1)
   assert.equal(Object.keys(state().pids).length, 1)
   console.log('Close all workspaces and reopen passed')
-  if (process.platform === 'darwin') await scrollTerminal()
+  await scrollTerminal()
   if (process.platform === 'darwin' && (await js(hasCanvas))) {
     // Animated truecolor text must not grow the glyph atlas without limit.
     // Every OS shares this code, but filling the atlas takes over a minute
@@ -1188,18 +1202,18 @@ module.exports = async (win, paths, post, state, connection) => {
     print('\x1b[0m\x1b[2J\x1b[H')
     console.log('Cleared the glyph atlas after', color, 'colored glyphs')
   }
-  const testMacRemount = process.platform === 'darwin' && (await js(hasCanvas))
+  const testRemount = await js(hasCanvas)
   await require('./windows.cjs')(win, paths, post, capture, true)
-  if (testMacRemount) {
+  if (testRemount) {
     // A quiet remount can use the DOM until the first interactive scroll.
     await scrollTerminal()
     await wait(hasCanvas)
-    console.log('Mac terminal accelerated on scroll after a window transfer')
+    console.log('Terminal accelerated on scroll after a window transfer')
   }
   // A display notification must not shrink the hidden 1280 × 820 reference scene.
   if (!win.isVisible()) require('electron').screen.emit('display-metrics-changed')
   await require('./design.cjs')({ js, post, click, count, capture, wait, context })
-  if (testMacRemount) await scrollTerminal()
+  if (testRemount) await scrollTerminal()
   // Hold the previous context so a garbage collection cannot mask a leak.
   const accelerated = await js(`(() => {
     const canvas = document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')
@@ -1222,7 +1236,7 @@ module.exports = async (win, paths, post, state, connection) => {
   if (accelerated) {
     await wait('window.oldContext.isContextLost()')
     await js('delete window.oldContext')
-    if (process.platform === 'darwin') await scrollTerminal()
+    await scrollTerminal()
     await wait(
       "document.querySelector('.xterm-screen > canvas:not(.xterm-link-layer)')?.getContext('webgl2')?.isContextLost()===false",
     )
@@ -1231,7 +1245,7 @@ module.exports = async (win, paths, post, state, connection) => {
     await count('.xterm', 1)
     console.log('No WebGL context release extension in this run')
   }
-  if (testMacRemount) {
+  if (testRemount && process.platform === 'darwin') {
     await wait(hasCanvas)
     // A tab shown again draws with the DOM until it is used. Typing then
     // moves it to WebGL, which must not change the spacing or the size.

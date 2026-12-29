@@ -709,30 +709,49 @@ export function mount(id, host, canvas) {
       release()
     }
   }
-  // A shell prompt alone doesn't need a Metal-backed canvas. Promote on
-  // scrolling or sustained output, including on the first mount.
-  let writes
-  function promote() {
-    if (!writes) return
-    writes.dispose()
-    writes = null
+  const view = host.ownerDocument.defaultView
+  let writes, promotion, hover
+  function schedulePromotion() {
+    promotion = view.setTimeout(() => {
+      // Replacing the renderer invalidates xterm's link between hover and click.
+      const link = el.querySelector('.xterm-cursor-pointer')
+      if (!link) return promote()
+      hover = new MutationObserver(() => {
+        if (!link.classList.contains('xterm-cursor-pointer')) promote()
+      })
+      hover.observe(link, { attributes: true, attributeFilter: ['class'] })
+    }, 250)
+  }
+  function stopPromotion() {
     host.removeEventListener('wheel', promote)
+    writes?.dispose()
+    hover?.disconnect()
+    view.removeEventListener('focus', schedulePromotion)
+    view.clearTimeout(promotion)
+  }
+  function promote() {
+    stopPromotion()
     accelerate()
   }
-  if (host.ownerDocument === document && window.flowmux.platform === 'darwin') {
+  if (host.ownerDocument === document && webglAvailable) {
     host.addEventListener('wheel', promote, { passive: true })
-    let start = -Infinity, count = 0
-    writes = term.onWriteParsed(() => {
-      const now = performance.now()
-      if (now - start > 500) {
-        start = now
-        count = 0
-      }
-      // The initial prompt and resize can arrive as several writes in one frame.
-      if (++count >= 3 && now - start >= 50) promote()
-    })
-  } else accelerate()
-  const view = host.ownerDocument.defaultView
+    if (window.flowmux.platform === 'darwin') {
+      // A shell prompt alone doesn't need a Metal-backed canvas.
+      let start = -Infinity, count = 0
+      writes = term.onWriteParsed(() => {
+        const now = performance.now()
+        if (now - start > 500) {
+          start = now
+          count = 0
+        }
+        // The initial prompt and resize can arrive as several writes in one frame.
+        if (++count >= 3 && now - start >= 50) promote()
+      })
+    } else if (document.hasFocus()) schedulePromotion()
+    // The first paint of Electron's hidden startup window can precede show()
+    // by seconds. Wait for focus, then skip tabs that are only in transit.
+    else view.addEventListener('focus', schedulePromotion, { once: true })
+  }
   let frame
   const map = minimap(term, host, canvas, () => options.terminal_minimap_enabled !== false)
   s.map = map
@@ -758,8 +777,7 @@ export function mount(id, host, canvas) {
   const detach = () => {
     if (s.detach !== detach) return
     s.detach = null
-    if (writes) host.removeEventListener('wheel', promote)
-    writes?.dispose()
+    stopPromotion()
     observer.disconnect()
     view.cancelAnimationFrame(frame)
     map.dispose()

@@ -88,4 +88,22 @@ module.exports = async ({ js, post, wait, count, capture }) => {
     if (report.length) failures.push({ name, report })
   }
   assert.deepEqual(failures, [], JSON.stringify(failures))
+  await js('window.frames = null')
+  const code = 'const value = a < b && b > c\n'.repeat(700)
+  const text = '~~~js\n' + code + '~~~\n\n'
+  const reply = '.chat-turn:last-child .reply'
+  const block = reply + ' code.language-js'
+  post({ chat: id, status: 'working', automatic: 'Long code' })
+  post({ chat: id, delta: text + 'More' })
+  await count(block, 1)
+  post({ chat: id, delta: ' text' })
+  await wait(`document.querySelector('${reply}')?.textContent.includes('More text')`)
+  assert.equal(await js(`document.querySelector('${block}').textContent`), code)
+  assert.equal(await js(`document.querySelectorAll('${block} span').length`), 0)
+  await count(reply + ' .code-copy', 1)
+  post({ chat: id, status: 'done', text: text + 'More text', elapsed: 1 })
+  await count('.chat-turn:last-child [data-final]', 1)
+  await count(block + ' .hljs-keyword', 700)
+  assert.equal(await js(`document.querySelector('${block}').textContent`), code)
+  console.log('Long code stayed readable while streaming and received highlighting on completion')
 }

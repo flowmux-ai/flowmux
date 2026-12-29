@@ -10,6 +10,15 @@ function settled(text) {
     .replace(/(?<=^|\n)[ \t>]*(?:[`~]{1,2}|[-=+*_#|:][-=+*_#|: \t]*|\d{1,3}[.)]?)[ \t]*$/, '')
 }
 function install(md) {
+  // Each delta renders the whole reply. Avoid rebuilding thousands of syntax
+  // spans until completion. Diff colors convey additions and deletions.
+  const fence = md.renderer.rules.fence
+  md.renderer.rules.fence = (tokens, i, options, env, renderer) => {
+    const block = tokens[i]
+    if (env.streaming && block.content.length > 4096 && !/^(diff|patch)(\s|$)/i.test(block.info.trim()))
+      options = { ...options, highlight: null }
+    return fence(tokens, i, options, env, renderer)
+  }
   md.core.ruler.after('block', 'partial_end', ({ src, tokens, env }) => {
     if (!env.streaming) return
     const at = tokens.findLastIndex(token => token.nesting >= 0)

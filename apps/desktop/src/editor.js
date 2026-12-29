@@ -3,6 +3,18 @@ import '../../../editor/flowmux-editor-web/src/main.ts'
 import { editor } from 'monaco-editor/esm/vs/editor/editor.api.js'
 import { installTooltips } from './tooltip'
 
+function activeEditor() {
+  const [diff] = editor.getDiffEditors()
+  return diff?.getModel() ? diff : editor.getEditors()[0]
+}
+
+window.flowmuxEditorHost.resume = (focus) => {
+  // A hidden iframe can keep a zero-sized Monaco view until the next resize.
+  const active = activeEditor()
+  active.layout()
+  if (focus && !document.querySelector('dialog[open]')) active.focus()
+}
+
 // The toolbar and Alt+Z share the action that updates both the editor and the diff.
 window.flowmuxEditorHost.bindWordWrap = (enabled, changed) => {
   const [main] = editor.getEditors()
@@ -13,9 +25,7 @@ window.flowmuxEditorHost.bindWordWrap = (enabled, changed) => {
     if (event.hasChanged(option)) changed(main.getOption(option) === 'on')
   })
   return () => {
-    const [diff] = editor.getDiffEditors()
-    const active = diff?.getModel() ? diff : main
-    active.focus()
+    activeEditor().focus()
     action.run()
   }
 }

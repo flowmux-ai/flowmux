@@ -957,13 +957,22 @@ module.exports = async ({
     assert.ok(await js('!' + wrap))
     await splitEditor('iframe.markdown', 'horizontal')
     console.log('Dragging across the editor and Markdown preview split right and below, preserving the tab')
-    // Leave via another tab, then another workspace. Both remount the editor.
-    for (const other of [terminal, initial]) {
-      await command({ op: 'activate', id: other })
-      await count('iframe.editor', 0)
-      await command({ op: 'activate', id: editorId })
-      await count('iframe.markdown', 1)
-    }
+    // A short detour in the pane should preserve both live documents.
+    const frames = "Array.from(document.querySelectorAll('iframe.editor'), f => f.contentWindow)"
+    await js(`window.editorFrames = ${frames}; 0`)
+    await command({ op: 'activate', id: terminal })
+    await count('.xterm', 1)
+    assert.ok(await js("document.querySelectorAll('iframe.editor[hidden]').length === 2"))
+    assert.ok(await js("!document.querySelector('.md-actions')"))
+    await command({ op: 'activate', id: editorId })
+    await count('iframe.markdown:not([hidden])', 1)
+    assert.ok(await js(`${frames}.every((f, i) => f === window.editorFrames[i])`))
+    await js('delete window.editorFrames')
+    // Leaving the workspace releases both frames. Restore the same preview.
+    await command({ op: 'activate', id: initial })
+    await count('iframe.editor', 0)
+    await command({ op: 'activate', id: editorId })
+    await count('iframe.markdown', 1)
     const preview = () =>
       win.webContents.mainFrame.frames.find((f) => f.url.endsWith('/markdown.html'))
     const waitForPreview = async (selector, previous) => {
@@ -1045,6 +1054,19 @@ module.exports = async ({
     await wait(rows + ' === 1')
     assert.equal(fs.readFileSync(path.join(root, 'hello.md'), 'utf8'), longLine)
     console.log('Word wrap survived preview and tab changes, followed Alt+Z and kept the file intact')
+    const doc = "document.querySelector('iframe.editor').contentDocument"
+    await js(`window.editDoc = ${doc}; 0`)
+    await command({ op: 'activate', id: terminal })
+    await count('iframe.editor[hidden]', 1)
+    fs.writeFileSync(path.join(root, 'hello.md'), '# Changed while hidden')
+    await delay(1800)
+    const changed = "window.editDoc.querySelector('.view-lines')?.textContent.includes('Changed')"
+    assert.ok(!await js(changed))
+    await command({ op: 'activate', id: editorId })
+    await wait(changed)
+    assert.ok(await js(`${doc} === window.editDoc && document.activeElement === document.querySelector('iframe.editor')`))
+    await js('delete window.editDoc')
+    console.log('The returning editor reused Monaco, restored focus and detected an external edit')
   }
   await require('./editor-ui.cjs')({ win, root, js, wait, capture })
   await click('Close File browser')

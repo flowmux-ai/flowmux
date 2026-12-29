@@ -694,6 +694,12 @@ function Pane({ pane: p, ui }) {
   const selected = ui.w.focus === p.id
   const tools = ui.tools(p)
   const review = ui.reviews.has(tab.id)
+  // Moving a live iframe in the DOM reloads it. Keep the pair in stable
+  // order even when the user reorders the tab strip.
+  const editors = !review && (tab.kind.type === 'editor' || ui.recentEditor)
+    ? p.content.surfaces.filter(t => t.kind.type === 'editor' && (t === tab || t.id === ui.recentEditor))
+      .sort((a, b) => a.id.localeCompare(b.id))
+    : []
   function more(e) {
     const compact = root.current.clientWidth <= 245
     ui.menu(e, [
@@ -899,9 +905,7 @@ function Pane({ pane: p, ui }) {
         <Review ui={ui} key={tab.id} id={tab.id} pane={p.id} back={() => ui.leaveReview(p)} />
       ) : tab.kind.type === 'browser' ? (
         <Browser key={tab.id} ui={ui} tab={tab} pane={p} covered={ui.covered || dragging || preview !== null} />
-      ) : tab.kind.type === 'editor' ? (
-        <Editor key={tab.id} tab={tab} ui={ui} />
-      ) : tab.kind.type === 'chat' ? (
+      ) : tab.kind.type === 'editor' ? null : tab.kind.type === 'chat' ? (
         <Chat key={tab.id} tab={tab} pane={p} ui={ui} />
       ) : ui.offlineSsh(tab.id) ? (
         <>
@@ -916,6 +920,7 @@ function Pane({ pane: p, ui }) {
       ) : (
         <Terminal suspended={ui.suspended} id={tab.id} menu={(e) => ui.terminalMenu(e, p)} />
       )}
+      {editors.map(t => <Editor key={t.id} tab={t} ui={ui} hidden={t !== tab} />)}
     </div>
   )
 }

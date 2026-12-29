@@ -24,7 +24,9 @@ FLOWMUX_TEST_OPTIONS=1 node test/run-ui.cjs
 FLOWMUX_TEST_SHORTCUTS=1 node test/run-ui.cjs
 FLOWMUX_TEST_SHORTCUTS=remap node test/run-ui.cjs
 FLOWMUX_TEST_TERMINAL=1 node test/run-ui.cjs
+FLOWMUX_TEST_STREAM=1 node test/run-ui.cjs
 FLOWMUX_TEST_FEATURES=1 node test/run-ui.cjs
+FLOWMUX_TEST_PARITY=1 node test/run-ui.cjs
 FLOWMUX_TEST_FONTS=1 node test/run-ui.cjs
 FLOWMUX_TEST_UPDATES=1 node test/run-ui.cjs
 ```
@@ -37,6 +39,9 @@ FLOWMUX_TEST_UPDATES=1 node test/run-ui.cjs
 | 브라우저와 셸 | 일시 프로필의 저장 경로, 기본·Chrome·Firefox·사용자 지정 Chromium 세션 분리, 새 페이지 배율을 확인한다. Unix는 재시작한 셸의 프로세스 이름, Windows는 FEATURES에서 새 cmd 탭과 기존 PowerShell PID를 확인한다. | 실제 로그인 유지와 외부 브라우저 데이터 가져오기는 별도다. |
 | [단축키](test/shortcuts-ui.cjs) | 기본값과 편집 가능한 모든 키를 바꾼 뒤의 재시작 상태에서 Electron 키 이벤트를 보낸다. 실행한 ID 집합을 목록과 대조한다. 활성 탭·패널·창, 분할 포커스, 8개 워크스페이스 이동과 토글 복귀를 확인한다. | 복사·붙여넣기와 tig는 요청 수신까지, 닫기와 종료는 확인창과 취소까지다. OS 예약 키, 키보드 배열과 편집기·웹페이지 포커스는 별도 확인한다. |
 | [편집기 줄 바꿈](test/features.cjs) | 새로고침 왼쪽의 Word wrap 버튼과 Alt+Z로 긴 한글·영문 한 줄을 접고 펼친다. Monaco의 화면 행 수와 버튼 상태, 탭·미리보기 전환 후 복원, 원본 파일 내용을 대조한다. | 실제 키보드 입력과 OS 예약 키는 별도로 확인한다. |
+| [편집기 탭 복귀](test/features.cjs)와 [문서 전환](test/parity-ui.cjs) | 터미널을 경유해 돌아왔을 때 Monaco와 Markdown 미리보기 프레임이 유지되는지, 편집기에 포커스가 돌아오고 외부 변경이 반영되는지 확인한다. 문서 3개를 열어 숨은 편집기가 하나만 남고 검색이 현재 문서에서 열리는지 확인한다. | 터미널에서 1분 이상 기다린 뒤 편집기로 돌아와 미저장 내용이 남아 있는지 확인한다. |
+| [긴 코드 응답](test/chat-stream.cjs) | JavaScript 코드 700줄 뒤에 문장을 추가한다. 수신 중에는 코드 원문과 복사 버튼을 확인하고, 완료 후에는 강조된 키워드 수와 원문을 대조한다. | 제공자 응답은 대역이다. |
+| [터미널 출력](test/terminal-ui.cjs)과 [가속](test/live.cjs) | 색상과 한글이 섞인 5천 줄을 16KiB씩 주입해 마지막 행과 순서를 확인한다. 가속 장비에서는 FLOWMUX_TEST_VISIBLE=1 FLOWMUX_TEST_GPU=1로 탭 전환 전후의 WebGL 컨텍스트와 화면 갱신을 확인한다. | 표시 지연 비교에는 같은 GPU와 디스플레이 설정을 사용한다. |
 | [기능 통합](test/features.cjs) | 잘못된 값 거부, 커서 점멸 주기, SGR·구형 마우스 보고, 단축키 충돌·해제·복수 지정·초기화, 스킬별 미리보기·설치·제거, 수정한 스킬의 상태 갱신·업데이트·백업, 진단과 Team 설정을 확인한다. | 채팅 권한·사용량은 대역을 쓴다. 실제 계정과 사용자 훅 신뢰는 바꾸지 않는다. |
 | [글꼴](test/font-ui.cjs)과 [업데이트](test/updates-ui.cjs) | 설치된 글꼴 검색·선택·측정·초기화, 버전 확인·무시·오류·재시도와 설치·롤백 요청을 확인한다. | 글꼴 전용 PR 검사는 Linux에서 실행한다. 설치와 롤백은 대역이다. |
 

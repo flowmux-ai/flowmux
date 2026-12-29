@@ -33,3 +33,17 @@ test('A finished reply is unchanged', () => {
   for (const text of ['A **bold', 'See [1]', '```js', '```\na', '| A |', 'Text\n-'])
     assert.equal(md.render(text), plain.render(text))
 })
+test('Streaming skips expensive highlighting without changing escaping, diffs or final output', () => {
+  const highlighted = []
+  const chat = new MarkdownIt({ highlight: (_, lang) => { highlighted.push(lang); return '' } })
+  install(chat)
+  const code = '<script>&'.repeat(500)
+  const source = ['js', 'diff', 'patch'].map(lang => '~~~' + lang + '\n' + code + '\n~~~\n').join('')
+    + '~~~js\nshort\n~~~\n'
+  const partial = chat.render(source, { streaming: true })
+  assert.deepEqual(highlighted, ['diff', 'patch', 'js'])
+  assert.match(partial, /&lt;script&gt;&amp;/)
+  highlighted.length = 0
+  assert.equal(chat.render(source), partial)
+  assert.deepEqual(highlighted, ['js', 'diff', 'patch', 'js'])
+})
