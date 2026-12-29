@@ -95,6 +95,12 @@ module.exports = async ({ wc, js, wait, count, click, state, post }) => {
   const answer = (reply) => Promise.race([reply.catch(() => null), delay(2000, null)])
   const readers = () => wc.mainFrame.frames.filter((f) => f.url.endsWith('/markdown.html'))
   const reader = () => readers().at(-1)
+  const preview = path.join(root, 'preview.png')
+  fs.writeFileSync(preview, require('./local-image.cjs').png)
+  await chat('[변경된 갤러리 미리보기](\u200c' + preview + ')')
+  await wait("document.querySelector('.image-view img')?.naturalWidth === 64")
+  const { active, surfaces } = space().root.content
+  assert.equal(surfaces.find(t => t.id === active).kind.session.active_file, preview)
   await chat('[문서](b.md)')
   await until(() => reader() && answer(reader().executeJavaScript("document.querySelector('main h1')?.innerText")),
     text => text === 'Top', 'Markdown preview from chat')
@@ -149,5 +155,30 @@ module.exports = async ({ wc, js, wait, count, click, state, post }) => {
   const [after] = await until(reading, (value) => value?.[1] && value[2], 'The reader did not reload')
   await delay(300)
   assert.ok(before > 200 && Math.abs((await reading())[0] - before) < 5, `Reload moved the heading from ${before} to ${after}`)
-  console.log('Keys followed tab switches. Chat links opened Markdown previews, source lines and headings. Reload kept the reading position.')
+
+  const binary = path.join(root, 'clip.mp4')
+  fs.writeFileSync(binary, Buffer.alloc(3))
+  const { shell } = require('electron')
+  const { openPath } = shell
+  const opened = []
+  shell.openPath = async file => {
+    opened.push(file)
+    return ''
+  }
+  try {
+    await chat('[clip](\u200cclip.mp4)', true)
+    await wait("document.querySelector('dialog.alert')?.innerText.includes('clip.mp4')")
+    pointer(await point('dialog.alert button[type=button]'))
+    await count('dialog', 0)
+    pointer(await point('.chat-link[data-file]'))
+    await count('dialog.alert button.danger', 1)
+    assert.deepEqual(opened, [])
+    pointer(await point('dialog.alert button.danger'))
+    await until(() => opened.length, Boolean, 'Open externally')
+    assert.deepEqual(opened, [binary])
+    await count('.conversation', 1)
+  } finally {
+    shell.openPath = openPath
+  }
+  console.log('Keys followed tab switches. Chat links opened images, Markdown previews, source lines and headings. Binary links required confirmation. Reload kept the reading position.')
 }

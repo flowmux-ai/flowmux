@@ -22,6 +22,19 @@ function links(text) {
   return found
 }
 
+test('Chat links ignore leading zero-width markers before validation, preserving the destination', () => {
+  const file = '/project/ui_gallery/preview.png'
+  assert.deepEqual(links('[변경된 갤러리 미리보기](\u200c' + file + ')'), [['변경된 갤러리 미리보기', file]])
+  assert.deepEqual(links('[source](\u200b\u200csrc/main.rs#L9)'), [['source', 'src/main.rs#L9']])
+  assert.deepEqual(links('[문서](\u200cfile:///a/한글 문서.md#절)'), [['문서', '/a/한글 문서.md#절']])
+  assert.deepEqual(links('[win](\u200cfile:///C:/a b.png)'), [['win', 'C:/a b.png']])
+  assert.deepEqual(links('[avatar](%E2%80%8C/a/👩‍💻.png)'), [['avatar', '/a/👩‍💻.png']])
+  assert.match(md.renderInline('[web](\u200chttps://example.org/a%2Fb)'), /href="https:\/\/example.org\/a%2Fb"/)
+  assert.match(md.renderInline('![preview](\u200c/preview.png)'), /src="\/preview.png"/)
+  for (const url of ['javascript:alert(1)', 'file://host/share/a.png', 'file://host/share/a b.md'])
+    assert.deepEqual(links('[blocked](\u200c' + url + ')'), [])
+})
+
 test('Local Markdown links render from URLs, spaced paths and bare paths', () => {
   for (const [text, ...expected] of [
     ['[보고서](file:///home/u/a%20b.md)', ['보고서', '/home/u/a b.md']],

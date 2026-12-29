@@ -13,9 +13,13 @@ const bare = new RegExp(
     String.raw`${document})(?![\w-]|\.\w)(?=\2)`,
   'iy',
 )
+// Agents sometimes prefix destinations with a zero-width character (notably U+200C).
+const marker = String.raw`(?:[\u200b-\u200d\u2060\ufeff]|%e2%80%8[b-d]|%e2%81%a0|%ef%bb%bf)`
+const leadingMarkers = new RegExp('^' + marker + '+', 'i')
 // An explicit link can name any file type if its destination looks like a path.
+const filePrefix = String.raw`(?:file:\/\/(?:localhost)?\/(?:[a-z]:[\\/])?|[a-z]:[\\/])`
 const spaced = new RegExp(
-  String.raw`^\[([^\[\]\n]+)\]\(((?:file:\/\/|[a-z]:[\\/])?(?:[^()<>"\n:]|\([^()<>"\n:]*\))*` +
+  String.raw`^\[([^\[\]\n]+)\]\(((?:${marker}*${filePrefix})?(?:[^()<>"\n:]|\([^()<>"\n:]*\))*` +
     String.raw`(?:${document}(?:#[^()\s]*)?|(?<=[\\/](?:[^()<>"\n:\\/]|\([^()<>"\n:\\/]*\))*)\.[\w-]+(?:#L\d+|:\d+)?))\)`,
   'i',
 )
@@ -28,15 +32,18 @@ function filePath(href) {
 }
 
 function install(md) {
-  const { validateLink } = md
+  const { normalizeLink, validateLink } = md
+  md.normalizeLink = (url) => normalizeLink(url.replace(leadingMarkers, ''))
   md.validateLink = (url) => /^file:\/\/(?:localhost)?\//i.test(url) || validateLink(url)
   md.inline.ruler.before('link', 'spaced_file', (state, silent) => {
     if (state.src[state.pos] !== '[' || state.linkLevel) return false
     const match = spaced.exec(state.src.slice(state.pos, Math.min(state.posMax, state.pos + 4096)))
     if (!match || !/\s/.test(match[2].trim())) return false
+    const href = md.normalizeLink(match[2].trim())
+    if (!md.validateLink(href)) return false
     const { pos, posMax } = state
     if (!silent) {
-      state.push('link_open', 'a', 1).attrSet('href', md.normalizeLink(match[2].trim()))
+      state.push('link_open', 'a', 1).attrSet('href', href)
       state.pos = pos + 1
       state.posMax = state.pos + match[1].length
       state.linkLevel++

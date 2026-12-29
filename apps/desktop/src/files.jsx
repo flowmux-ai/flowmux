@@ -13,6 +13,15 @@ export const fileClipboard = (e) =>
 export const rootPaste = (e) =>
   e.key.toLowerCase() === 'v' && e.target.matches?.('.file-root') && fileClipboard(e)
 
+export async function openLocalFile(path, request, ui, openEditor, fail = ui.toast) {
+  try {
+    if (await request('fileKind', { path }) !== 'binary') return openEditor()
+    ui.confirm('Open binary file externally?',
+      path + '\nThe system application may execute this file. Only open trusted files.',
+      () => request('openExternally', { path }).catch(e => fail(e.message)), 'Open externally')
+  } catch (e) { fail(e.message) }
+}
+
 // Kept while another tab or folder is shown, as in GTK.
 const kept = { clipboard: null, opened: new Map() }
 // Every window pastes the latest copy or cut.
@@ -319,12 +328,8 @@ function Directory({ path, ui, request, depth = 0 }) {
         activate(target)
       }).catch(e => fail(e.message))
     if (file.folder) return expand(file, !opened.has(file.path))
-    request('fileKind', { path: file.path }).then(kind => {
-      if (kind === 'binary') return ui.confirm('Open binary file externally?',
-        file.path + '\nThe system application may execute this file. Only open trusted files.',
-        () => request('openExternally', { path: file.path }).catch(e => fail(e.message)), 'Open externally')
-      send({ op: 'surface', kind: 'editor', pane: ui.p.id, value: file.path })
-    }).catch(e => fail(e.message))
+    openLocalFile(file.path, request, ui,
+      () => send({ op: 'surface', kind: 'editor', pane: ui.p.id, value: file.path }), fail)
   }
   function navigate(event, file) {
     const row = event.currentTarget

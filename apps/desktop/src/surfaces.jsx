@@ -8,6 +8,7 @@ import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import { lightTheme, palette, zoomSteps, validColor } from './themes'
 import { menu as commandMenu, sideQuestion } from '../chat-commands.cjs'
 import { ImageDialog, Thumbnail, isImage, encode } from './chat-images'
+import { openLocalFile } from './files'
 import { showUnderlay } from './underlay'
 import { CookieImport, ElementFeedback } from './browser-tools'
 import { compatible, maxPromptLength } from '../steer.cjs'
@@ -2153,11 +2154,14 @@ export function Chat({ tab, pane, ui }) {
       })
   }
   async function openProjectFile(path) {
+    const request = (op, args) => service({ op, id, ...args })
     try {
-      const { file, line, heading } = await service({ op: 'chatFile', id, path })
-      if (line) revealLines.set(file, line - 1)
-      else if (markdownFile.test(file)) readerFiles.set(file, heading)
-      send({ op: 'surface', pane: pane.id, kind: 'editor', value: file })
+      const { file, line, heading } = await request('chatFile', { path })
+      return openLocalFile(file, request, ui, () => {
+        if (line) revealLines.set(file, line - 1)
+        else if (markdownFile.test(file)) readerFiles.set(file, heading)
+        send({ op: 'surface', pane: pane.id, kind: 'editor', value: file })
+      })
     } catch (e) { ui.toast(e.message) }
   }
   function openLink(e) {

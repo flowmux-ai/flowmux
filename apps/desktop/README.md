@@ -130,7 +130,9 @@ The sidebar shows the current branch's pull number under the workspace paths for
 
 Hover over or focus a GitHub issue or pull link in a chat reply to request its summary. Successful Codex command and Claude Bash results for `gh pr create` add a collapsible list of up to 20 distinct pull URLs per turn. The app saves canonical links with the reply and requests summaries on display. Click a web link to open an in-app browser tab in that pane. Ctrl-click or Command-click opens the system browser.
 
-Click a file link in chat or focus it and press Enter to open an editor tab in the same pane. Files must be inside the chat project. Markdown files open in Preview at the linked heading, or at the top if no heading is specified. Select **Edit** to see the source. Links to a line such as `README.md:12` or `README.md#L12` open the source at that line.
+Click a file link in chat or focus it and press Enter. Files must be inside the chat project. Text and supported images open in an editor tab in the same pane. For other binary files, Flowmux asks before opening the system application. Only approve files you trust.
+
+Markdown files open in Preview at the linked heading, or at the top if no heading is specified. Select **Edit** to see the source. Links to a line such as `README.md:12` or `README.md#L12` open the source at that line.
 
 ## In-app browser commands
 
