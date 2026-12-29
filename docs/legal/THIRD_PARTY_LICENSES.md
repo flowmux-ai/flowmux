@@ -1196,16 +1196,22 @@ Used by: sha1-checked 0.10.0
 Copyright (c) 2024 The RustCrypto Project Developers
 ~~~~
 
-Used by: zbus 6.0.0, zbus_macros 6.0.0, zbus_utils 6.0.0
+Used by: zbus 6.9.0, zbus_macros 6.9.0, zbus_utils 6.2.0
 
 ~~~~text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 ~~~~
 
-Used by: zcheapstr 1.1.0
+Used by: zcheapstr 1.4.0
 
 ~~~~text
 Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
+~~~~
+
+Used by: zocket 0.2.3
+
+~~~~text
+Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
 ~~~~
 
 Used by: anstream 1.0.0, anstyle 1.0.14, anstyle-parse 1.0.0, anstyle-query 1.1.5, anstyle-wincon 3.0.11, clap 4.6.1, clap_builder 4.6.0, clap_derive 4.6.1, clap_lex 1.1.0, colorchoice 1.0.5, is_terminal_polyfill 1.70.2, once_cell_polyfill 1.70.2, toml_datetime 0.6.11, toml_edit 0.22.27, toml_write 0.1.2
@@ -1226,7 +1232,7 @@ Used by: time 0.3.47, time-core 0.1.8
 Copyright (c) Jacob Pratt et al.
 ~~~~
 
-Used by: libc 0.2.186
+Used by: libc 0.2.192
 
 ~~~~text
 Copyright (c) The Rust Project Developers
@@ -1313,7 +1319,7 @@ MIT License
 Copyright (c) 2024 Spxg
 ~~~~
 
-Used by: block2 0.6.2, chrono 0.4.44, dispatch2 0.3.1, objc2 0.6.4, objc2-app-kit 0.3.2, objc2-core-foundation 0.3.2, objc2-encode 4.1.0, objc2-foundation 0.3.2, objc2-user-notifications 0.3.2, r-efi 6.0.0, rsqlite-vfs 0.1.1, wasip3 0.4.0+wasi-0.3.0-rc-2026-01-06, winapi-i686-pc-windows-gnu 0.4.0, winapi-x86_64-pc-windows-gnu 0.4.0, windows-core 0.62.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.48.0, windows-sys 0.59.0, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.48.5, windows-targets 0.52.6, windows-targets 0.53.5, windows_aarch64_gnullvm 0.48.5, windows_aarch64_gnullvm 0.52.6, windows_aarch64_gnullvm 0.53.1, windows_aarch64_msvc 0.48.5, windows_aarch64_msvc 0.52.6, windows_aarch64_msvc 0.53.1, windows_i686_gnu 0.48.5, windows_i686_gnu 0.52.6, windows_i686_gnu 0.53.1, windows_i686_gnullvm 0.52.6, windows_i686_gnullvm 0.53.1, windows_i686_msvc 0.48.5, windows_i686_msvc 0.52.6, windows_i686_msvc 0.53.1, windows_x86_64_gnu 0.48.5, windows_x86_64_gnu 0.52.6, windows_x86_64_gnu 0.53.1, windows_x86_64_gnullvm 0.48.5, windows_x86_64_gnullvm 0.52.6, windows_x86_64_gnullvm 0.53.1, windows_x86_64_msvc 0.48.5, windows_x86_64_msvc 0.52.6, windows_x86_64_msvc 0.53.1
+Used by: block2 0.6.2, chrono 0.4.44, dispatch2 0.3.1, objc2 0.6.4, objc2-app-kit 0.3.2, objc2-core-foundation 0.3.2, objc2-encode 4.1.0, objc2-foundation 0.3.2, objc2-user-notifications 0.3.2, r-efi 6.0.0, rsqlite-vfs 0.1.1, wasip3 0.4.0+wasi-0.3.0-rc-2026-01-06, winapi-i686-pc-windows-gnu 0.4.0, winapi-x86_64-pc-windows-gnu 0.4.0, windows-core 0.62.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.48.0, windows-sys 0.52.0, windows-sys 0.59.0, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.48.5, windows-targets 0.52.6, windows-targets 0.53.5, windows_aarch64_gnullvm 0.48.5, windows_aarch64_gnullvm 0.52.6, windows_aarch64_gnullvm 0.53.1, windows_aarch64_msvc 0.48.5, windows_aarch64_msvc 0.52.6, windows_aarch64_msvc 0.53.1, windows_i686_gnu 0.48.5, windows_i686_gnu 0.52.6, windows_i686_gnu 0.53.1, windows_i686_gnullvm 0.52.6, windows_i686_gnullvm 0.53.1, windows_i686_msvc 0.48.5, windows_i686_msvc 0.52.6, windows_i686_msvc 0.53.1, windows_x86_64_gnu 0.48.5, windows_x86_64_gnu 0.52.6, windows_x86_64_gnu 0.53.1, windows_x86_64_gnullvm 0.48.5, windows_x86_64_gnullvm 0.52.6, windows_x86_64_gnullvm 0.53.1, windows_x86_64_msvc 0.48.5, windows_x86_64_msvc 0.52.6, windows_x86_64_msvc 0.53.1
 
 ~~~~text
 MIT License
@@ -1504,7 +1510,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Used by: zruntime 0.2.0
+Used by: zruntime 0.2.5
 
 ~~~~text
 Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
