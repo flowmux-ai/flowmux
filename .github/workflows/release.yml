@@ -40,8 +40,35 @@ jobs:
       sign: ${{ !inputs.build_only }}
     secrets: inherit
 
+  # macOS runners are scarce. A rehearsal uses one only for a version that has no
+  # published release yet. This job always runs: skipping it would also skip the
+  # jobs that need it, including the publishing job.
+  macos-needed:
+    name: Check whether the release needs macOS
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.check.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - id: check
+        env:
+          BUILD_ONLY: ${{ inputs.build_only }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(bash scripts/check-release-version.sh)
+          needed=true
+          if [[ "$BUILD_ONLY" == true ]] && gh release view "v$version" >/dev/null; then
+            needed=false
+            echo "::notice::v$version is already published. Bump the version to rehearse macOS."
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
   macos:
-    if: inputs.build_only || (startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && (github.event_name == 'push' || inputs.tag == github.ref_name))
+    needs: macos-needed
+    if: needs.macos-needed.outputs.needed == 'true' && (inputs.build_only || (startsWith(github.ref, 'refs/tags/v') && !inputs.build_only && (github.event_name == 'push' || inputs.tag == github.ref_name)))
     uses: ./.github/workflows/macos.yml
     with:
       ref: ${{ inputs.tag || github.ref }}

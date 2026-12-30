@@ -11,9 +11,11 @@ as the tag.
 
 macOS runners are scarce, so only the release workflow uses one. Other changes
 get a Clippy pass over the macOS code on Linux. The macOS tests, native UI
-scenarios and disk image first run in a rehearsal or at the tag. Rehearse before
-merging a version bump, because the bump creates the tag. If GitHub cannot
-assign a macOS runner, restart that job with `gh run rerun RUN_ID --failed`.
+scenarios and disk image first run in a rehearsal or at the tag. A rehearsal
+includes macOS only while its workspace version has no published release, so
+rehearse the branch with the version bump before merging it. The merged bump
+creates the tag. If GitHub cannot assign a macOS runner, restart that job with
+`gh run rerun RUN_ID --failed`.
 
 Check the workspace and desktop versions before merging a bump. Only run the
 publishing workflow on a reviewed release tag. Do not add signing credentials to
