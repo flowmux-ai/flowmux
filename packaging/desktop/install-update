@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Flowmux runs this through pkexec to install a release that it downloaded.
+# deb-update.cjs verifies the package again before apt installs it.
+set -eu
+[ "$#" -eq 1 ] || { echo 'expected a Flowmux package' >&2; exit 1; }
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C.UTF-8
+export DEBIAN_FRONTEND=noninteractive ELECTRON_RUN_AS_NODE=1
+unset NODE_OPTIONS
+cd /
+exec /opt/flowmux/flowmux-desktop /opt/flowmux/resources/app/deb-update.cjs "$1"

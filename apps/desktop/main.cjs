@@ -136,7 +136,7 @@ if (!primary) {
 }
 const userCopies = require('./user-copy.cjs')
 const userCopy =
-  process.platform === 'linux' && app.isPackaged && process.env.FLATPAK_ID !== 'com.flowmux.App'
+  process.platform !== 'win32' && app.isPackaged && process.env.FLATPAK_ID !== 'com.flowmux.App'
     ? userCopies.userCopy(process.execPath)
     : undefined
 function applyUpdate() {
@@ -1001,7 +1001,10 @@ app.whenReady().then(async () => {
     ? fixture?.fetch
     : (url, opts) => (opts?.redirect === 'manual' ? fetchManual(url, opts) : net.fetch(url, opts))
   const flatpak = process.platform === 'linux' && process.env.FLATPAK_ID === 'com.flowmux.App'
-  // The deb goes to the system installer. Per-user copies replace themselves.
+  // Copies that the user owns replace themselves when Flowmux quits. The deb is
+  // installed right away with the user's password. Both fall back to the system installer.
+  const debUpdate = require('./deb-update.cjs')
+  const deb = app.isPackaged && debUpdate.available(process.execPath)
   const portable =
     process.platform === 'linux' && !userCopy && !process.execPath.startsWith('/opt/flowmux/')
   const sourceRoot = app.isPackaged ? require('./package.json').sourceRoot : fixture?.sourceRoot
@@ -1026,10 +1029,19 @@ app.whenReady().then(async () => {
     ? require('./installer.cjs').installer({
         publicKey,
         running: app.getVersion(),
-        directory: userCopy ? path.dirname(userCopy.app) : require('./downloads.cjs').folder(app),
+        directory:
+          userCopy && !userCopy.bundle
+            ? path.dirname(userCopy.app)
+            : require('./downloads.cjs').folder(app),
         fetch: fetchRelease,
         open: (file) => (windowsSetup ? updateWindows(file) : shell.openPath(file)),
-        install: userCopy && ((file, target) => userCopies.stage(userCopy, file, target)),
+        install: userCopy
+          ? (file, target) => userCopies.stage(userCopy, file, target)
+          : deb &&
+            (async (file) => {
+              if (!(await debUpdate.install(file))) return false
+              userCopies.refreshShims('/usr/bin/flowmuxctl')
+            }),
         async choose() {
           const result = await dialog.showOpenDialog(win, {
             title: 'Choose a previous Flowmux Desktop installer with its .sig file alongside',
@@ -1044,22 +1056,23 @@ app.whenReady().then(async () => {
           return result.filePaths[0]
         },
         async confirm(target, rollback) {
-          // Nothing changes until Flowmux quits, so ask only before going back
-          // to an older version or replacing a copy built from source.
-          if (userCopy && !rollback && !sourceRoot) return true
+          // This version stays open until the user quits, so ask only before going
+          // back to an older version or replacing a copy built from source.
+          const inApp = userCopy || deb
+          if (inApp && !rollback && !sourceRoot) return true
           const result = await dialog.showMessageBox(win, {
             type: 'question',
             message: (rollback ? 'Roll back to' : 'Download') + ' Flowmux Desktop ' + target + '?',
             detail: windowsSetup
               ? 'Save your work and back up the profile. Flowmux will verify the package signature, then close. Quit when asked: terminals end, then setup installs the update and reopens Flowmux. Cancel or Keep running postpone it to the next quit.'
-              : userCopy
+              : inApp
               ? 'Flowmux will verify the package signature. This version stays open until you quit, and the next launch uses ' + target + '.' +
                 (sourceRoot && !rollback ? ' The release replaces this copy built from ' + sourceRoot + '. Your checkout is not changed.' : '')
               : 'Save your work and back up the profile. Flowmux will verify the package signature. Quit all windows before installing. ' +
                 (process.platform === 'darwin'
                   ? 'Drag the app into ' + path.resolve(process.execPath, '../../../..') + ' to replace this copy.'
                   : 'On Windows, portable copies stay in their original folders.'),
-            buttons: ['Cancel', rollback ? (userCopy ? 'Verify and install' : 'Verify and open') : userCopy ? 'Update' : 'Download and verify'],
+            buttons: ['Cancel', rollback ? (inApp ? 'Verify and install' : 'Verify and open') : inApp ? 'Update' : 'Download and verify'],
             cancelId: 0,
             defaultId: 0,
           })

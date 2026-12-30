@@ -23,7 +23,7 @@ const require = createRequire(import.meta.url)
 const info = require('../package.json')
 const win = process.platform === 'win32'
 const mac = process.platform === 'darwin'
-// The public half of the release signing key. A Linux source install uses it to
+// The public half of the release signing key. A source install uses it to
 // update itself from the signed release. Rotate it with FLOWMUX_UPDATE_PUBLIC_KEY.
 const releaseKey = `-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEARJB+2dfO2SU3ALBAwkd5YWSt/K4KIm9rOF7El/HDFsY=
@@ -54,7 +54,7 @@ try {
     process.env.UPDATE_PUBLIC_KEY ||
     (process.env.FLOWMUX_UPDATE_PUBLIC_KEY
       ? readFileSync(process.env.FLOWMUX_UPDATE_PUBLIC_KEY, 'utf8')
-      : sourceRoot && !mac && releaseKey)
+      : sourceRoot && releaseKey)
   if (pem) {
     if (!pem.trimStart().startsWith('-----BEGIN PUBLIC KEY-----'))
       throw Error('Expected a public update key')
@@ -78,6 +78,7 @@ try {
     'tools/desktop-import.cjs',
   ])
     copy(file, file)
+  if (mac) copy(join(root, 'scripts/update-macos-dmg.sh'), 'update-macos-dmg.sh')
   copy('dist', 'dist')
   for (const file of [
     'LICENSE',

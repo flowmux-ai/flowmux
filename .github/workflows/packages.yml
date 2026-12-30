@@ -10,6 +10,8 @@ on:
       - 'apps/desktop/tools/package*'
       - 'apps/desktop/tools/release-signatures.cjs'
       - 'apps/desktop/installer.cjs'
+      - 'apps/desktop/deb-update.cjs'
+      - 'apps/desktop/test/deb-update.sh'
       - 'scripts/check-release-version.sh'
       - 'scripts/package-windows.ps1'
       - 'packaging/windows/**'
@@ -113,6 +115,8 @@ jobs:
           test "$(readlink -f /usr/bin/flowmux)" = /opt/flowmux/resources/app/bin/cli/flowmux
           xvfb-run -a node test/package.cjs --installed
           test "$(flowmuxctl --version)" = "flowmux $VERSION"
+          bash test/deb-update.sh "$deb"
+          xvfb-run -a node test/package.cjs --installed
           sudo dpkg --remove flowmux
           mkdir -p ../../dist
           cd ../../dist

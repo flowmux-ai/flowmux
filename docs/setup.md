@@ -115,15 +115,19 @@ signature first:
 - **Windows setup:** Flowmux asks to quit, installs the update and reopens.
   **Cancel** or **Keep running** postpones it to the next full quit.
 - **Windows portable:** opens the setup EXE, which installs a separate copy.
-- **macOS:** opens the DMG. Quit Flowmux and replace the app.
-- **Ubuntu, Debian package:** opens the package in the system installer.
+- **macOS:** prepares the new app beside the old one. The open version keeps running
+  until you quit. The next launch uses the new one.
+- **Ubuntu, Debian package:** asks for an administrator password and installs the
+  package. Quit and reopen Flowmux to use it.
 - **Ubuntu, copy in your data directory:** installs the release in place. This covers
   `./install.sh` and copies from the GTK updater. The open version keeps running until
   you choose **Quit** or **Stop agents**. The next launch uses the new one.
 - **Built from source on macOS or Ubuntu:** also offers **Build and install from source…**.
-  On Ubuntu, **Update** asks before the signed release replaces your build.
+  **Update** asks before the signed release replaces your build.
 
-Other copies open the release page. For rollback, keep the older
+If Flowmux cannot install the package itself, it opens the DMG or the system
+installer instead. This happens when macOS or a missing polkit agent does not allow
+it. Other copies open the release page. For rollback, keep the older
 installer and signature together with their original names. Without a key or a
 matching signed download, open the release page and install manually. Check the
 publisher and the checksum before installing. A checksum alone cannot establish
@@ -144,10 +148,13 @@ replace any profile. A package downgrade cannot undo data changes.
 The notice in these versions only opens the release page. Update once as described
 here. Later updates then work as listed above.
 
+On Windows and macOS, choose **Options → Update → Download and install…**. Windows
+installs when you quit. On macOS quit Flowmux and replace the app from the DMG.
+
 On Ubuntu, `readlink -f "$(command -v flowmux)"` shows which copy you use:
 
-- **`/opt/flowmux/…`, and on Windows and macOS:** choose
-  **Options → Update → Download and install…**.
+- **`/opt/flowmux/…`:** run `curl -fsSL https://flowmux.org/install.sh | sh`, then quit
+  and reopen Flowmux.
 - **`~/.local/share/flowmux/app/…`:** update your source checkout, run
   `./install.sh` in it, then quit and reopen Flowmux.
 - **`~/.local/bin/flowmux`:** this copy came from the GTK updater. Quit Flowmux, set

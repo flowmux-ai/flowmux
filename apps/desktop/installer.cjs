@@ -35,7 +35,8 @@ async function payload(file) {
   for await (const bytes of fs.createReadStream(file)) hash.update(bytes)
   return Buffer.from(name + '\n' + hash.digest('hex') + '\n')
 }
-// `open` hands the package to the system installer. `install` applies it here instead.
+// `open` hands the package to the system installer. `install` applies it here instead
+// and returns false to fall back to `open`.
 function installer({ publicKey, running, fetch, directory, confirm, choose, open, install }) {
   const key = crypto.createPublicKey(publicKey)
   if (key.asymmetricKeyType !== 'ed25519') throw Error('Expected an Ed25519 update key')
@@ -138,10 +139,7 @@ function installer({ publicKey, running, fetch, directory, confirm, choose, open
         }
         if (!crypto.verify(null, await payload(file), key, await fsp.readFile(file + '.sig')))
           throw Error('Flowmux Desktop installer signature verification failed')
-        if (install) {
-          await install(file, target)
-          return { installed: target }
-        }
+        if (install && (await install(file, target)) !== false) return { installed: target }
         const error = await open(file)
         if (error) throw Error(error)
         // The native installer reads the package asynchronously. Keep it with
@@ -155,4 +153,4 @@ function installer({ publicKey, running, fetch, directory, confirm, choose, open
     },
   }
 }
-module.exports = { filename, payload, installer }
+module.exports = { filename, payload, packageVersion, max, installer }

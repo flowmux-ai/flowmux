@@ -102,7 +102,7 @@ jobs:
           NOTARY_KEY: ${{ secrets.FLOWMUX_NOTARY_KEY }}
         run: bash scripts/macos-signing.sh notarize "dist/flowmux-${{ steps.ver.outputs.version }}-${TARGET_TRIPLE}.dmg"
 
-      - name: Mount the final disk image and exercise the GTK updater
+      - name: Mount the final disk image and exercise both updaters
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
@@ -135,6 +135,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/Flowmux.app/Contents/MacOS"
           /bin/sh -x scripts/update-macos-dmg.sh "$PWD/$image" "$RUNNER_TEMP/Flowmux.app" "$VERSION"
           test -x "$RUNNER_TEMP/Flowmux.app/Contents/MacOS/FlowmuxDesktop"
+          # Update the app installed above from inside, then launch the result.
+          node apps/desktop/test/mac-update.cjs "$PWD/$image" "$app" "$VERSION"
+          TMPDIR=/tmp node apps/desktop/test/package.cjs
 
       - name: Verify the update package with a disposable key
         run: node apps/desktop/tools/release-signatures.cjs --check

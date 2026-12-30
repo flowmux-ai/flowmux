@@ -35,6 +35,9 @@ for size in 16 24 32 48 64 96 128 256 512; do
   install -Dm644 "../../resources/icons/flowmux-$size.png" "$stage/usr/share/icons/hicolor/${size}x${size}/apps/com.flowmux.App.png"
 done
 install -Dm644 "$assets/flowmux-desktop.apparmor" "$stage/usr/share/flowmux/flowmux-desktop.apparmor"
+# The app installs its own updates through this polkit action.
+install -Dm755 "$assets/install-update" "$stage/usr/lib/flowmux/install-update"
+install -Dm644 "$assets/com.flowmux.App.policy" "$stage/usr/share/polkit-1/actions/com.flowmux.App.policy"
 install -m755 "$assets/postinst" "$assets/prerm" "$stage/DEBIAN/"
 # Use the highest glibc symbol version required by the shipped binaries.
 glibc=$(readelf --version-info "$source/flowmux-desktop" "$source"/*.so* \
@@ -48,7 +51,7 @@ Maintainer: The Flowmux Authors <noreply@flowmux.invalid>
 Section: utils
 Priority: optional
 Depends: libc6 (>= $glibc), libgtk-3-0, libnss3, libnspr4, libasound2, libgbm1, libdbus-1-3, libcups2, libxkbcommon0, libudev1, libatk-bridge2.0-0, libxrandr2, libxcomposite1, libxdamage1, libxfixes3
-Recommends: git, openssh-client, xdg-utils
+Recommends: git, openssh-client, pkexec, xdg-utils
 Conflicts: flowmux-desktop
 Replaces: flowmux-desktop
 Description: Terminal workspaces for AI coding agents

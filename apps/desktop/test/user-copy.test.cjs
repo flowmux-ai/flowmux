@@ -105,6 +105,19 @@ test('the last app to quit moves the staged version in', { skip }, async (t) => 
   assert.equal(copyVersion(app), '1.1.0')
 })
 
+test('a chat host that outlives the app does not delay the update', { skip }, async (t) => {
+  const { dir, app, copy, make } = fixture(t)
+  fs.copyFileSync(fs.realpathSync('/bin/sh'), path.join(app, 'flowmux-desktop'))
+  const script = path.join(dir, 'chat-host.cjs')
+  fs.writeFileSync(script, 'read line\n')
+  const host = spawn(copy.executable, [script, 'chat-host.json', 'live'])
+  t.after(() => host.kill())
+  await new Promise((resolve) => host.once('spawn', resolve))
+  await stage(copy, make('1.1.0'), '1.1.0')
+  assert.equal(apply(copy), true)
+  assert.equal(copyVersion(app), '1.1.0')
+})
+
 test('an update never overwrites a copy installed in the meantime', { skip }, async (t) => {
   const { root, app, copy, make } = fixture(t)
   await stage(copy, make('1.1.0'), '1.1.0')
