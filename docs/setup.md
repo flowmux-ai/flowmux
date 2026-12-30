@@ -68,7 +68,8 @@ and state directories listed in [Configuration](configuration.md).
 - The GTK Linux x86_64 local updater downloads the release tarball and its
   checksum. Its three launchers include a compressed copy of the desktop.
   On the next launch it extracts once under the user's data directory.
-  A restrictive AppArmor user namespace policy may require the Debian package.
+  Ubuntu 24.04 and later do not let this copy start. Run
+  `curl -fsSL https://flowmux.org/install.sh | sh` to replace it with the Debian package.
   Keep the Chromium sandbox enabled.
 - The GTK Debian package's Update action opens the release page. Install the
   matching new `.deb` with apt, quit GTK and reopen Flowmux. The package name
@@ -145,30 +146,33 @@ replace any profile. A package downgrade cannot undo data changes.
 
 ### Update from 0.17.0 or 0.17.1
 
-The notice in these versions only opens the release page. Update once as described
-here. Later updates then work as listed above.
+The notice in these versions only opens the release page. Run the install command once.
+It replaces the version you have and keeps your settings and history. Later updates then
+work as listed above.
 
-On Windows and macOS, choose **Options → Update → Download and install…**. Windows
-installs when you quit. On macOS quit Flowmux and replace the app from the DMG.
+On macOS and Ubuntu, run this, then quit and reopen Flowmux:
 
-On Ubuntu, `readlink -f "$(command -v flowmux)"` shows which copy you use:
+```sh
+curl -fsSL https://flowmux.org/install.sh | sh
+```
 
-- **`/opt/flowmux/…`:** run `curl -fsSL https://flowmux.org/install.sh | sh`, then quit
-  and reopen Flowmux.
-- **`~/.local/share/flowmux/app/…`:** update your source checkout, run
-  `./install.sh` in it, then quit and reopen Flowmux.
-- **`~/.local/bin/flowmux`:** this copy came from the GTK updater. Quit Flowmux, set
-  `VERSION` to the new version and run:
+On Windows, quit Flowmux with **Stop agents**, then run this in PowerShell:
 
-  ```sh
-  VERSION=0.17.2
-  curl -fL "https://github.com/flowmux-ai/flowmux/releases/download/v$VERSION/flowmux-$VERSION-x86_64-unknown-linux-gnu.tar.gz" |
-    tar -xz -C ~/.local/bin --strip-components=1
-  ```
+```powershell
+irm https://flowmux.org/install.ps1 | iex
+```
 
-Do not update a copy in your home directory with the Debian package or the
-`flowmux.org/install.sh` command. They install a second copy in `/opt/flowmux`, while
-the `flowmux` command and the app menu keep opening the old one.
+- **macOS:** the command replaces `Flowmux.app` in `~/Applications`, or in `/Applications`
+  if that is the only copy.
+- **Ubuntu:** the command installs the Debian package. Copies in your home directory from
+  `./install.sh` or the GTK updater become links to it. To keep using a source build,
+  update your checkout and run `./install.sh` instead.
+- **Windows portable ZIP:** the command installs Flowmux for your account. Delete the old
+  folder afterwards.
+
+Do not unpack the release tarball by hand. Ubuntu 24.04 and later stop an app in the
+home directory from using the Chromium sandbox without an AppArmor profile, so Flowmux
+does not start. `./install.sh` and the Debian package install that profile.
 
 ## Terminal lifecycle
 
