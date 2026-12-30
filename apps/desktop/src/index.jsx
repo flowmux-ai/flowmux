@@ -99,7 +99,7 @@ function focusDirection(document, w, p, direction) {
     const next = tools[inside + (direction === 'left' ? -1 : 1)]
     if (next) enter(next)
     else if (direction === 'left')
-      element(p.id).querySelector('.xterm-helper-textarea, textarea, iframe:not([hidden]), input')?.focus()
+      element(p.id).querySelector('.xterm-helper-textarea, textarea, iframe:not([hidden]), input:not(.file-path)')?.focus()
     return
   }
   const target = leaves(w.root)

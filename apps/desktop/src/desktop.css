@@ -227,7 +227,18 @@ dialog.alert .keep {
   border-bottom: 1px solid var(--line);
 }
 .md-actions button {
+  flex: none;
   padding: 4px 8px;
+}
+.file-path {
+  flex: 1;
+  padding: 0;
+  background: none;
+  color: var(--dim);
+}
+/* The selected text shows the focus: Tab selects the whole path. */
+.file-path:focus-visible {
+  outline: none;
 }
 .editor {
   width: 100%;

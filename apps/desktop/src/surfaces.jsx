@@ -3693,6 +3693,7 @@ export function Editor({ tab, ui, hidden }) {
         <>
           {!hidden && name && (
             <div className="row md-actions">
+              <FilePath file={file} />
               {preview?.externalChange && <span>File changed on disk. Select Edit to review.</span>}
               {!preview && (
                 <Tool
@@ -3748,6 +3749,27 @@ export function Editor({ tab, ui, hidden }) {
         </>
       )}
     </>
+  )
+}
+// An input keeps its selection when a drag leaves it, and scrolls a long path.
+function FilePath({ file }) {
+  const field = useRef()
+  // Show the end when the pane is narrow: that is where the file name is.
+  const showName = () => (field.current.scrollLeft = field.current.scrollWidth)
+  useLayoutEffect(() => {
+    const resize = new ResizeObserver(showName)
+    resize.observe(field.current)
+    return () => resize.disconnect()
+  }, [file])
+  return (
+    <input
+      ref={field}
+      className="file-path"
+      aria-label="File path"
+      readOnly
+      value={file}
+      onBlur={showName}
+    />
   )
 }
 // GTK's image viewer plays a .lottie animation in a loop.
