@@ -2,14 +2,22 @@
 
 # Desktop release checklist
 
-Pull requests build and launch the packages in
-[Packages](../.github/workflows/packages.yml) (Linux and Windows) and
-[macOS](../.github/workflows/macos.yml). The
-[release workflow](../.github/workflows/release.yml) runs both for a tag, signs
-the results and publishes them. To rehearse it on a branch, run it with
-`build_only` and the branch name as the tag. Check the workspace and desktop
-versions before merging a bump. Only run the publishing workflow on a reviewed
-release tag. Do not add signing credentials to a PR or to the repository.
+Pull requests that change packaging build and launch the Linux and Windows
+packages in [Packages](../.github/workflows/packages.yml). The
+[release workflow](../.github/workflows/release.yml) runs it for a tag together
+with [macOS](../.github/workflows/macos.yml), signs the results and publishes
+them. To rehearse it on a branch, run it with `build_only` and the branch name
+as the tag.
+
+macOS runners are scarce, so only the release workflow uses one. Other changes
+get a Clippy pass over the macOS code on Linux. The macOS tests, native UI
+scenarios and disk image first run in a rehearsal or at the tag. Rehearse before
+merging a version bump, because the bump creates the tag. If GitHub cannot
+assign a macOS runner, restart that job with `gh run rerun RUN_ID --failed`.
+
+Check the workspace and desktop versions before merging a bump. Only run the
+publishing workflow on a reviewed release tag. Do not add signing credentials to
+a PR or to the repository.
 
 See the [GTK and Electron memory comparison](desktop-memory.md) for packaged
 app measurements, including per-tab costs and memory after closing tabs.
@@ -51,7 +59,7 @@ version without a leading v.
 - `flowmux-VERSION-aarch64-apple-darwin.dmg`
 
 Keep the portable ZIP and legacy upgrade assets available. A disposable-key
-test checks all four installer digests and signatures on PRs. It cannot
+test checks the installer digests and signatures in each package build. It cannot
 establish the publisher identity or verify production credentials.
 
 ## Before switching the download site

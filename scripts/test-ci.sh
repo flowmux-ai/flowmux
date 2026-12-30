@@ -24,6 +24,14 @@ if [[ $group != desktop ]]; then
         phase clippy 900 cargo clippy --workspace --all-targets --locked -- -D warnings
         phase team 120 python3 scripts/test-agent-team.py
     fi
+    if [[ $platform == linux ]]; then
+        # CI starts a macOS runner only for a release, so lint the macOS code here.
+        # ponytail: Clippy needs no C objects, so `true` stands in for Apple's
+        # compiler. Linking and running macOS tests still needs a Mac.
+        rustup target add aarch64-apple-darwin
+        phase darwin 900 env CC_aarch64_apple_darwin=true AR_aarch64_apple_darwin=true \
+            cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+    fi
     phase runner 120 python3 scripts/test-agent-unit-runner.py
     if [[ $platform == macos ]]; then
         phase dmg 300 python3 scripts/test-update-macos-dmg.py

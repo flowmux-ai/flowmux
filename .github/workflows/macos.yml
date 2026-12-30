@@ -1,32 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: macOS
-# macOS runners are scarce. Everything a change needs from one runs in this
-# single job: Rust tests, the installers, native UI behavior and the disk image.
-# Linux and Windows cover behavior that does not depend on the platform.
+# macOS runners are scarce, so only release.yml starts this job. It runs the Rust
+# tests, the installers, native UI behavior and the disk image together. For other
+# changes the Test workflow lints the macOS code on Linux (scripts/test-ci.sh).
 on:
-  pull_request:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/macos.yml'
-      - 'apps/desktop/**'
-      - 'shared/**'
-      - 'scripts/**'
-      - 'packaging/**'
-      - 'resources/**'
-      - 'crates/**'
-      - 'vendor/**'
-      - 'editor/flowmux-editor-web/**'
-      - 'install.sh'
-      - 'Cargo.*'
-      - 'rust-toolchain.toml'
-  workflow_dispatch:
-    inputs:
-      scenarios:
-        description: Run the native UI scenarios or every scenario
-        type: choice
-        options: [native, all]
-        default: native
   workflow_call:
     inputs:
       ref:
@@ -53,10 +30,6 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       TARGET_TRIPLE: aarch64-apple-darwin
-      # Only release.yml passes a ref. Other runs check the same disk image
-      # without the slow whole-program optimization.
-      CARGO_PROFILE_RELEASE_LTO: ${{ inputs.ref && 'thin' || 'off' }}
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.ref && '1' || '16' }}
       UPDATE_PUBLIC_KEY: ${{ vars.FLOWMUX_UPDATE_PUBLIC_KEY }}
     steps:
       - name: Checkout
@@ -83,7 +56,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Test the workspace, installers and native desktop behavior
-        run: bash scripts/test-ci.sh macos "${{ inputs.scenarios == 'all' && 'extended' || 'regression' }}"
+        run: bash scripts/test-ci.sh macos
 
       - name: Import Developer ID on tagged releases
         if: inputs.sign

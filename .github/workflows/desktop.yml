@@ -9,7 +9,7 @@ on:
       suite:
         description: Run regression, two-hour recovery, measurements, or all extended checks
         type: choice
-        options: [regression, recovery, measurements, mac-endurance, extended]
+        options: [regression, recovery, measurements, extended]
         default: regression
   push:
     branches: [main]
@@ -33,15 +33,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # macos.yml covers macOS regression, so a pull request needs one macOS runner.
+  # Only a release uses a macOS runner. See macos.yml.
   desktop:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-22.04"]' || inputs.suite == 'mac-endurance' && '["macos-15"]' || (inputs.suite || 'regression') == 'regression' && '["ubuntu-22.04","windows-2025"]' || '["ubuntu-22.04","windows-2025","macos-15"]') }}
-        probe: ${{ fromJSON((github.event_name == 'schedule' || inputs.suite == 'extended') && '["team","reconnect","memory"]' || inputs.suite == 'recovery' && '["team","reconnect"]' || (inputs.suite == 'measurements' || inputs.suite == 'mac-endurance') && '["memory"]' || '["workspace","chat","browser"]') }}
+        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-22.04"]' || '["ubuntu-22.04","windows-2025"]') }}
+        probe: ${{ fromJSON((github.event_name == 'schedule' || inputs.suite == 'extended') && '["team","reconnect","memory"]' || inputs.suite == 'recovery' && '["team","reconnect"]' || inputs.suite == 'measurements' && '["memory"]' || '["workspace","chat","browser"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ (matrix.probe == 'team' || matrix.probe == 'reconnect') && 160 || inputs.suite == 'mac-endurance' && 60 || 30 }}
+    timeout-minutes: ${{ (matrix.probe == 'team' || matrix.probe == 'reconnect') && 160 || 30 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
@@ -74,13 +74,6 @@ jobs:
           echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
           echo "FLOWMUX_TEST_SSHD=/usr/sbin/sshd" >> "$GITHUB_ENV"
           echo "FLOWMUX_TEST_SSH_TMPDIR=$(mktemp -d "$HOME/fms.XXXXXX")" >> "$GITHUB_ENV"
-      - name: Build native macOS host and CLI
-        if: runner.os == 'macOS'
-        run: |
-          cargo build --locked -p flowmux-desktop-host -p flowmux-cli
-          echo "FLOWMUX_TEST_CLI=$PWD/target/debug/flowmuxctl" >> "$GITHUB_ENV"
-          echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
-          echo "SHELL=/bin/bash" >> "$GITHUB_ENV"
       - name: Build host and stage Windows CLI
         if: runner.os == 'Windows'
         run: |
@@ -105,9 +98,7 @@ jobs:
         working-directory: apps/desktop
         shell: bash
         run: |
-          if [[ "${{ inputs.suite }}" = mac-endurance ]]; then
-            python3 test/memory.py --endurance
-          elif [[ "$RUNNER_OS" = Windows ]]; then
+          if [[ "$RUNNER_OS" = Windows ]]; then
             export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
             pwsh -File test/process-tree.test.ps1
             pwsh -File test/memory.ps1 -Soak
@@ -115,12 +106,10 @@ jobs:
             pwsh -File test/memory.ps1 -Soak -DisableGpu
             pwsh -File test/memory.ps1 -Mixed -DisableGpu
           else
-            run=()
-            if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
-            "${run[@]}" python3 test/memory.py
-            "${run[@]}" python3 test/memory.py --mixed
-            "${run[@]}" python3 test/memory.py --disable-gpu
-            "${run[@]}" python3 test/memory.py --mixed --disable-gpu
+            xvfb-run -a python3 test/memory.py
+            xvfb-run -a python3 test/memory.py --mixed
+            xvfb-run -a python3 test/memory.py --disable-gpu
+            xvfb-run -a python3 test/memory.py --mixed --disable-gpu
           fi
       - uses: actions/upload-artifact@v4
         if: always() && matrix.probe == 'memory'

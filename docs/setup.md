@@ -252,8 +252,11 @@ bash scripts/test-ci.sh linux
 
 The gate builds and tests the workspace, then runs the UI scenarios that depend
 on the operating system. Add `extended` to run every scenario. CI uses the same
-lists from `apps/desktop/test/scenarios.sh`: Linux and Windows run all of them,
-and macOS runs the native ones in one job with the disk image. On Linux, install Xvfb, xauth, Chromium runtime libraries,
+lists from `apps/desktop/test/scenarios.sh`: Linux and Windows run all of them.
+macOS runs the native ones in one job with the disk image, only for a release.
+The Linux gate also runs Clippy on the macOS code. It adds the
+`aarch64-apple-darwin` Rust target and does not need a Mac.
+On Linux, install Xvfb, xauth, Chromium runtime libraries,
 pkg-config, libdbus-1-dev and tmux. For editor changes run
 `bash scripts/build-editor-assets.sh` and commit the regenerated files.
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Packages
 # Build, install and launch the Linux and Windows packages. macos.yml does the
-# same for macOS in its single job.
+# same for macOS, only for a release.
 on:
   pull_request:
     paths:
