@@ -139,6 +139,30 @@ Keep profile backups separate from the application. Reopen the desired version
 with a **copy** of its matching backup via `FLOWMUX_DESKTOP_PROFILE` before you
 replace any profile. A package downgrade cannot undo data changes.
 
+### Update from 0.17.0 or 0.17.1
+
+The notice in these versions only opens the release page. Update once as described
+here. Later updates then work as listed above.
+
+On Ubuntu, `readlink -f "$(command -v flowmux)"` shows which copy you use:
+
+- **`/opt/flowmux/…`, and on Windows and macOS:** choose
+  **Options → Update → Download and install…**.
+- **`~/.local/share/flowmux/app/…`:** update your source checkout, run
+  `./install.sh` in it, then quit and reopen Flowmux.
+- **`~/.local/bin/flowmux`:** this copy came from the GTK updater. Quit Flowmux, set
+  `VERSION` to the new version and run:
+
+  ```sh
+  VERSION=0.17.2
+  curl -fL "https://github.com/flowmux-ai/flowmux/releases/download/v$VERSION/flowmux-$VERSION-x86_64-unknown-linux-gnu.tar.gz" |
+    tar -xz -C ~/.local/bin --strip-components=1
+  ```
+
+Do not update a copy in your home directory with the Debian package or the
+`flowmux.org/install.sh` command. They install a second copy in `/opt/flowmux`, while
+the `flowmux` command and the app menu keep opening the old one.
+
 ## Terminal lifecycle
 
 **Stop agents** ends local terminal sessions across all windows. The next launch
