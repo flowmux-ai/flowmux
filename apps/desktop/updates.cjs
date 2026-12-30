@@ -78,6 +78,7 @@ async function latest(fetch, packageName) {
 
 function updates({ running, fetch, open, settings, notify, installer, sourceRoot, confirmBuild }) {
   let building = false, progress = ''
+  let percent = null, installed = null
   async function rebuild() {
     if (!sourceRoot || !require('node:path').isAbsolute(sourceRoot) || building || stopped)
       throw Error('Source build unavailable')
@@ -110,6 +111,20 @@ function updates({ running, fetch, open, settings, notify, installer, sourceRoot
       if (!stopped) publish()
     }
   }
+  async function install(candidate) {
+    try {
+      const result = await installer.run(candidate, (n) => {
+        if (n === percent || stopped) return
+        percent = n
+        publish()
+      })
+      if (result?.installed) installed = result.installed
+      return result
+    } finally {
+      percent = null
+      if (!stopped) publish()
+    }
+  }
   const current = version(running)
   let ignored = version(settings.ignoredRelease())
   let release,
@@ -118,13 +133,18 @@ function updates({ running, fetch, open, settings, notify, installer, sourceRoot
     timer,
     stopped = false
   function publish() {
-    const available = release && newer(release.target, current) ? release.target : null
+    // An installed release waits for a restart. Only a newer one is news.
+    const available =
+      release && newer(release.target, current) && release.target !== installed ? release.target : null
     notify({
       running,
       ...(sourceRoot && { sourceRoot, building, progress }),
       checked: !!release,
       canInstall: !!(!stale && available && installer?.available(release)),
       canRollback: !!installer,
+      inApp: !!installer?.inApp,
+      installing: percent,
+      installed,
       checking: !!pending,
       available,
       show: !!available && (!ignored || newer(available, ignored)),
@@ -171,12 +191,12 @@ function updates({ running, fetch, open, settings, notify, installer, sourceRoot
     check,
     act(action, target) {
       if (action === 'rebuild') return rebuild()
-      if (!pending && !stopped && installer && action === 'rollback') return installer.run()
+      if (!pending && !stopped && installer && action === 'rollback') return install()
       if (pending || stopped || !release || target !== release.target || !newer(target, current))
         throw Error('Release changed. Check for updates again.')
       if (action === 'install' && installer) {
         if (stale) throw Error('Check for updates again before installing.')
-        return installer.run(release)
+        return install(release)
       }
       if (action === 'open') return open(tags + release.tag)
       if (action !== 'ignore') throw Error('Unknown update action')

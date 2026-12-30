@@ -23,6 +23,12 @@ const require = createRequire(import.meta.url)
 const info = require('../package.json')
 const win = process.platform === 'win32'
 const mac = process.platform === 'darwin'
+// The public half of the release signing key. A Linux source install uses it to
+// update itself from the signed release. Rotate it with FLOWMUX_UPDATE_PUBLIC_KEY.
+const releaseKey = `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEARJB+2dfO2SU3ALBAwkd5YWSt/K4KIm9rOF7El/HDFsY=
+-----END PUBLIC KEY-----
+`
 const identity = mac && process.env.FLOWMUX_MAC_SIGN_IDENTITY
 const thumbprint = win && process.env.FLOWMUX_WINDOWS_SIGN_THUMBPRINT
 if (identity && !identity.startsWith('Developer ID Application: '))
@@ -44,8 +50,12 @@ try {
   const { name, version, main, license } = info
   const sourceRoot = process.env.FLOWMUX_SOURCE_INSTALL === '1' && !win && !identity ? root : undefined
   let updateKey
-  if (process.env.FLOWMUX_UPDATE_PUBLIC_KEY || process.env.UPDATE_PUBLIC_KEY) {
-    const pem = process.env.UPDATE_PUBLIC_KEY || readFileSync(process.env.FLOWMUX_UPDATE_PUBLIC_KEY, 'utf8')
+  const pem =
+    process.env.UPDATE_PUBLIC_KEY ||
+    (process.env.FLOWMUX_UPDATE_PUBLIC_KEY
+      ? readFileSync(process.env.FLOWMUX_UPDATE_PUBLIC_KEY, 'utf8')
+      : sourceRoot && !mac && releaseKey)
+  if (pem) {
     if (!pem.trimStart().startsWith('-----BEGIN PUBLIC KEY-----'))
       throw Error('Expected a public update key')
     const key = createPublicKey(pem)

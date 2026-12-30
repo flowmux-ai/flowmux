@@ -170,7 +170,9 @@ export default function Sidebar({ ui }) {
         })}
       </div>
       {!ui.bar && ui.agents.length + ui.managed.length > 0 && <Agents ui={ui} />}
-      {ui.release.show && <ReleaseBanner release={ui.release} toast={ui.toast} />}
+      {(ui.release.show || ui.release.installed) && (
+        <ReleaseBanner release={ui.release} toast={ui.toast} />
+      )}
       <nav aria-label="Workspace actions">
         <Tool label="Options" name="gear" run={() => ui.show('Options')} />
         <div className="nav-items" onWheel={(e) => (e.currentTarget.scrollLeft += e.deltaY)}>
@@ -275,22 +277,59 @@ export function PanelGrip({ files = false }) {
   )
 }
 
+export const installing = (release) =>
+  release.installing < 100 ? 'Downloading update… ' + release.installing + '%' : 'Installing update…'
+export const installed = (release) =>
+  'Flowmux ' + release.installed + ' is installed. Quit and reopen Flowmux to use it.'
+
 function ReleaseBanner({ release, toast }) {
+  const [dismissed, dismiss] = React.useState(null)
   const act = (action) =>
     window.flowmux
       .service({ op: 'release', action, target: release.available })
+      .then((file) => typeof file === 'string' && file && toast('Opened the verified installer at ' + file))
       .catch((e) => toast(e.message))
+  if (release.installing != null)
+    return (
+      <div className="release-banner">
+        <strong role="status">{installing(release)}</strong>
+        <progress aria-label="Update progress" max="100" value={release.installing} />
+      </div>
+    )
+  if (!release.show)
+    return dismissed === release.installed ? null : (
+      <div className="release-banner">
+        <strong role="status">{installed(release)}</strong>
+        <div className="row">
+          <button onClick={() => dismiss(release.installed)}>Dismiss</button>
+        </div>
+      </div>
+    )
   return (
     <div className="release-banner">
       <strong role="status">Flowmux {release.available} is available</strong>
       <div className="row">
-        <button
-          disabled={release.checking}
-          title="View release notes and downloads"
-          onClick={() => act('open')}
-        >
-          Open release page
-        </button>
+        {release.canInstall ? (
+          <button
+            disabled={release.checking}
+            title={
+              release.inApp
+                ? 'Download the signed release. The next launch uses it.'
+                : 'Download the signed release and open its installer'
+            }
+            onClick={() => act('install')}
+          >
+            Update
+          </button>
+        ) : (
+          <button
+            disabled={release.checking}
+            title="View release notes and downloads"
+            onClick={() => act('open')}
+          >
+            Open release page
+          </button>
+        )}
         <button disabled={release.checking} title="Skip this version" onClick={() => act('ignore')}>
           Not now
         </button>

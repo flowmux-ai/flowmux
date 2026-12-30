@@ -7,8 +7,14 @@ module.exports = () => {
     sourceRoot: process.env.FLOWMUX_TEST_SOURCE_BUILD ? process.env.FLOWMUX_DESKTOP_PROFILE : undefined,
     installer: {
       available: ({target}) => target === '9.9.9',
-      run(release) {
-        return release ? 'fixture-new.deb' : 'fixture-old.deb'
+      inApp: !!process.env.FLOWMUX_TEST_USER_COPY,
+      async run(release, progress) {
+        if (!process.env.FLOWMUX_TEST_USER_COPY) return release ? 'fixture-new.deb' : 'fixture-old.deb'
+        for (const percent of [42, 100]) {
+          progress(percent)
+          await new Promise((resolve) => setTimeout(resolve, 700))
+        }
+        return { installed: release.target }
       },
     },
     async fetch() {

@@ -108,15 +108,20 @@ snapshot later does not load its executable settings.
 
 ## Update or roll back Electron
 
-Use **Options → Update**. A build with a pinned release key downloads the matching
-installer and verifies its signature first:
+Choose **Update** on the notice in the side panel or use **Options → Update**.
+A build with a pinned release key downloads the matching package and verifies its
+signature first:
 
 - **Windows setup:** Flowmux asks to quit, installs the update and reopens.
   **Cancel** or **Keep running** postpones it to the next full quit.
 - **Windows portable:** opens the setup EXE, which installs a separate copy.
 - **macOS:** opens the DMG. Quit Flowmux and replace the app.
-- **Ubuntu:** needs the Debian package installed under `/opt/flowmux`.
-- **Built from source on macOS or Ubuntu:** offers **Build and install from source…** instead.
+- **Ubuntu, Debian package:** opens the package in the system installer.
+- **Ubuntu, copy in your data directory:** installs the release in place. This covers
+  `./install.sh` and copies from the GTK updater. The open version keeps running until
+  you choose **Quit** or **Stop agents**. The next launch uses the new one.
+- **Built from source on macOS or Ubuntu:** also offers **Build and install from source…**.
+  On Ubuntu, **Update** asks before the signed release replaces your build.
 
 Other copies open the release page. For rollback, keep the older
 installer and signature together with their original names. Without a key or a

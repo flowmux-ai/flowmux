@@ -91,6 +91,7 @@ workspace() {
     ui AGENT_PICKER
     ui EXIT_DIALOG
     ui UPDATES SOURCE_BUILD
+    ui UPDATES USER_COPY
     ui NAVIGATION
     [[ -z ${FLOWMUX_TEST_SSHD:-} ]] || ui SSH_PORTS
   fi

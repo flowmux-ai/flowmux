@@ -99,7 +99,7 @@ if (
   (process.env.FLOWMUX_TEST_FONTS ||
     process.env.FLOWMUX_TEST_SHORTCUTS === 'remap' ||
     process.env.FLOWMUX_TEST_OPTIONS ||
-    process.env.FLOWMUX_TEST_UPDATES ||
+    (process.env.FLOWMUX_TEST_UPDATES && !process.env.FLOWMUX_TEST_USER_COPY) ||
     process.env.FLOWMUX_TEST_WORK)
 )
   result = run({ FLOWMUX_TEST_REOPEN: '1' })

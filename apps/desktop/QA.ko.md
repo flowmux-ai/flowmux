@@ -30,6 +30,7 @@ FLOWMUX_TEST_FEATURES=1 node test/run-ui.cjs
 FLOWMUX_TEST_PARITY=1 node test/run-ui.cjs
 FLOWMUX_TEST_FONTS=1 node test/run-ui.cjs
 FLOWMUX_TEST_UPDATES=1 node test/run-ui.cjs
+FLOWMUX_TEST_UPDATES=1 FLOWMUX_TEST_USER_COPY=1 node test/run-ui.cjs
 ```
 
 | 대상 | 실제 판정 기준 | 별도 확인할 부분 |
@@ -78,7 +79,7 @@ GUI, 채팅 호스트, 두 채팅과 셸의 cgroup을 비교한다. 첫 채팅�
 | 41–44 | 설정·테마·글꼴·단축키 | 위의 설정 및 입력 검사 | 물리 입력 장치와 OS별 글꼴 대체 |
 | 45–46 | 알림·클립보드·IME | PARITY, notification-bus.py, COMPOSITION에서 강조 위치, 격리한 Linux 알림 클릭과 Chromium 조합 이벤트 | OS 배너 권한, 실제 클립보드, 한영 전환과 후보 선택 |
 | 47–48 | 스킬·자동 승인 | FEATURES, AUTO_ALLOW, ACP에서 임시 설치와 대역 제공자 승인 경계 | 사용자별 신뢰와 실서비스 승인. AUTO_ALLOW는 별도 실행한다. |
-| 49–50 | 설치·업데이트·GTK 이관 | UPDATES, import-gtk.cjs, import-large.cjs와 패키지 검사에서 오류 처리, 임시 복사본과 첨부 복원 | 배포 서명, 실제 설치·업그레이드와 이전 버전 복귀 |
+| 49–50 | 설치·업데이트·GTK 이관 | UPDATES, import-gtk.cjs, import-large.cjs와 패키지 검사에서 오류 처리, 임시 복사본과 첨부 복원. USER_COPY는 대역 설치기로 알림의 다운로드 진행률과 재시작 안내를, user-copy.test.cjs는 시험용 deb로 서명 확인과 종료 시 교체를 확인한다 | 배포 서명, 실제 설치·업그레이드와 이전 버전 복귀 |
 
 ## 실행 시점
 

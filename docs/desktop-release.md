@@ -50,6 +50,8 @@ Windows builds are unsigned and macOS builds use ad hoc signatures. Without the
 update key pair users install manually from Releases. Pin the public key in
 the **first** build that should receive verified updates. Clients containing
 an older key need a trusted transition build before switching signing keys.
+Linux source installs embed the public key written in
+`apps/desktop/tools/package.mjs`. Change it together with the variable.
 
 After native signing and stapling, publish these filenames with adjacent
 `.sha256` and, when configured, binary `.sig` files. Substitute the numeric

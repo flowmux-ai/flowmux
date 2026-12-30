@@ -134,10 +134,29 @@ if (!primary) {
   passed = true
   app.quit()
 }
+const userCopies = require('./user-copy.cjs')
+const userCopy =
+  process.platform === 'linux' && app.isPackaged && process.env.FLATPAK_ID !== 'com.flowmux.App'
+    ? userCopies.userCopy(process.execPath)
+    : undefined
+function applyUpdate() {
+  try {
+    return userCopies.apply(userCopy)
+  } catch (err) {
+    console.error('Could not apply the downloaded update', err.message)
+    return false
+  }
+}
+// An update that a crash or a forced logout kept from moving in applies now.
+if (primary && !reader && userCopy && applyUpdate()) {
+  app.relaunch()
+  app.exit(0)
+}
 // A verified Windows setup that runs once Flowmux really quits, never on Keep running.
 let pendingSetup
 app.on('will-quit', () => {
   if (!passed) app.exit(1)
+  if (primary && !reader && userCopy) applyUpdate()
   if (pendingSetup) {
     const { file, args } = pendingSetup
     pendingSetup = null
@@ -982,8 +1001,10 @@ app.whenReady().then(async () => {
     ? fixture?.fetch
     : (url, opts) => (opts?.redirect === 'manual' ? fetchManual(url, opts) : net.fetch(url, opts))
   const flatpak = process.platform === 'linux' && process.env.FLATPAK_ID === 'com.flowmux.App'
-  // Only the deb installs here. Copies unpacked by the GTK updater cannot use it.
-  const portable = process.platform === 'linux' && !process.execPath.startsWith('/opt/flowmux/')
+  // The deb goes to the system installer. Per-user copies replace themselves.
+  const portable =
+    process.platform === 'linux' && !userCopy && !process.execPath.startsWith('/opt/flowmux/')
+  const sourceRoot = app.isPackaged ? require('./package.json').sourceRoot : fixture?.sourceRoot
   const publicKey = app.isPackaged && !flatpak && !portable && require('./package.json').updateKey
   // A per-user setup leaves its uninstaller beside the executable. A portable copy has none,
   // so it keeps opening the setup interactively and stays in its own folder.
@@ -1005,9 +1026,10 @@ app.whenReady().then(async () => {
     ? require('./installer.cjs').installer({
         publicKey,
         running: app.getVersion(),
-        directory: require('./downloads.cjs').folder(app),
+        directory: userCopy ? path.dirname(userCopy.app) : require('./downloads.cjs').folder(app),
         fetch: fetchRelease,
         open: (file) => (windowsSetup ? updateWindows(file) : shell.openPath(file)),
+        install: userCopy && ((file, target) => userCopies.stage(userCopy, file, target)),
         async choose() {
           const result = await dialog.showOpenDialog(win, {
             title: 'Choose a previous Flowmux Desktop installer with its .sig file alongside',
@@ -1022,16 +1044,22 @@ app.whenReady().then(async () => {
           return result.filePaths[0]
         },
         async confirm(target, rollback) {
+          // Nothing changes until Flowmux quits, so ask only before going back
+          // to an older version or replacing a copy built from source.
+          if (userCopy && !rollback && !sourceRoot) return true
           const result = await dialog.showMessageBox(win, {
             type: 'question',
             message: (rollback ? 'Roll back to' : 'Download') + ' Flowmux Desktop ' + target + '?',
             detail: windowsSetup
               ? 'Save your work and back up the profile. Flowmux will verify the package signature, then close. Quit when asked: terminals end, then setup installs the update and reopens Flowmux. Cancel or Keep running postpone it to the next quit.'
+              : userCopy
+              ? 'Flowmux will verify the package signature. This version stays open until you quit, and the next launch uses ' + target + '.' +
+                (sourceRoot && !rollback ? ' The release replaces this copy built from ' + sourceRoot + '. Your checkout is not changed.' : '')
               : 'Save your work and back up the profile. Flowmux will verify the package signature. Quit all windows before installing. ' +
                 (process.platform === 'darwin'
                   ? 'Drag the app into ' + path.resolve(process.execPath, '../../../..') + ' to replace this copy.'
                   : 'On Windows, portable copies stay in their original folders.'),
-            buttons: ['Cancel', rollback ? 'Verify and open' : 'Download and verify'],
+            buttons: ['Cancel', rollback ? (userCopy ? 'Verify and install' : 'Verify and open') : userCopy ? 'Update' : 'Download and verify'],
             cancelId: 0,
             defaultId: 0,
           })
@@ -1043,7 +1071,7 @@ app.whenReady().then(async () => {
     running: app.getVersion(),
     fetch: fetchRelease,
     installer,
-    sourceRoot: app.isPackaged ? require('./package.json').sourceRoot : fixture?.sourceRoot,
+    sourceRoot,
     async confirmBuild(dir) {
       const result = await dialog.showMessageBox(win, {
         type: 'warning', message: 'Run ./install.sh from this checkout?',
@@ -1056,6 +1084,11 @@ app.whenReady().then(async () => {
     settings,
     notify: (release) => post({ release: { ...release, flatpak } }),
   })
+  if (userCopy)
+    setTimeout(
+      () => userCopies.tidy(userCopy).catch((e) => console.error('Update cleanup', e.message)),
+      30000,
+    ).unref()
   win.once('closed', () => {
     clearInterval(teamTimer)
     updates.stop()

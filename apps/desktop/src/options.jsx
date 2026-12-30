@@ -14,6 +14,7 @@ import {
 } from '../accelerators.cjs'
 import { Icon } from './icons'
 import { FontPicker } from './font-picker'
+import { installing, installed } from './sidebar'
 const mac = window.flowmux.platform === 'darwin'
 export const shortcuts = FLOWMUX_SHORTCUTS
 const editable = (id) => id !== 'copy' && id !== 'paste'
@@ -383,7 +384,10 @@ function SystemSettings({ section, release }) {
             {release.flatpak
               ? 'Flatpak installation. Install a newer Flowmux.flatpak bundle or update from your configured Flatpak remote.'
               : release.sourceRoot
-              ? 'Source installation. Update the checkout to the desired revision first. Rebuilding runs ./install.sh from that folder.'
+              ? (release.canInstall ? 'Source installation. Download and install replaces it with the signed release. ' : 'Source installation. ') +
+                'To rebuild instead, update the checkout to the desired revision first. Rebuilding runs ./install.sh from that folder.'
+              : release.canInstall && release.inApp
+              ? 'Download the signed release here. The next launch uses it.'
               : release.canInstall
               ? 'Download a signed Desktop installer and complete installation in your system installer.'
               : 'Use the release page for manual updates. Save your work and quit Flowmux before replacing the app.'}
@@ -406,6 +410,10 @@ function SystemSettings({ section, release }) {
                 <small role="status">
                   {release.checking
                     ? 'Checking for updates…'
+                    : release.installing != null
+                    ? installing(release)
+                    : release.installed
+                    ? installed(release)
                     : release.available
                       ? 'Flowmux v' + release.available + ' is available.'
                       : release.checked
@@ -443,12 +451,13 @@ function SystemSettings({ section, release }) {
                   <button
                     key={action}
                     type="button"
-                    disabled={busy || release.checking}
+                    disabled={busy || release.checking || release.installing != null}
                     onClick={() => {
                       setNotice('')
                       query(
                         'release',
-                        (file) => file && setNotice('Opened the verified installer at ' + file),
+                        (file) =>
+                          typeof file === 'string' && file && setNotice('Opened the verified installer at ' + file),
                         { action, target: release.available },
                       )
                     }}

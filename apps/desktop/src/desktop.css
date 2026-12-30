@@ -1401,6 +1401,11 @@ dialog.feature:has(> .options) {
 .release-banner button:first-child {
   background: var(--hover);
 }
+.release-banner progress {
+  display: block;
+  width: calc(100% - 24px);
+  margin: 8px auto 2px;
+}
 .update-rows {
   background: var(--popup);
   border-radius: 10px;

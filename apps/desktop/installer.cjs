@@ -35,11 +35,12 @@ async function payload(file) {
   for await (const bytes of fs.createReadStream(file)) hash.update(bytes)
   return Buffer.from(name + '\n' + hash.digest('hex') + '\n')
 }
-function installer({ publicKey, running, fetch, directory, confirm, choose, open }) {
+// `open` hands the package to the system installer. `install` applies it here instead.
+function installer({ publicKey, running, fetch, directory, confirm, choose, open, install }) {
   const key = crypto.createPublicKey(publicKey)
   if (key.asymmetricKeyType !== 'ed25519') throw Error('Expected an Ed25519 update key')
   const current = version(running)
-  async function download(tag, name, size, file) {
+  async function download(tag, name, size, file, progress) {
     const url = 'https://github.com/flowmux-ai/flowmux/releases/download/' + tag + '/' + name
     // Limit the time without data, so a slow connection can still finish.
     const stalled = new AbortController()
@@ -59,6 +60,7 @@ function installer({ publicKey, running, fetch, directory, confirm, choose, open
             idle.refresh()
             received += bytes.length
             if (received > size) return done(Error('Installer download exceeds expected size'))
+            progress?.(Math.floor((received * 100) / size))
             done(null, bytes)
           },
         }),
@@ -99,7 +101,8 @@ function installer({ publicKey, running, fetch, directory, confirm, choose, open
       }
     },
     available: (release) => !!assets(release),
-    async run(release) {
+    inApp: !!install,
+    async run(release, progress) {
       if (busy) throw Error('An installer is already in progress')
       busy = true
       let temp
@@ -131,10 +134,14 @@ function installer({ publicKey, running, fetch, directory, confirm, choose, open
           }
         } else {
           await download(release.tag, name + '.sig', 64, file + '.sig')
-          await download(release.tag, name, size, file)
+          await download(release.tag, name, size, file, progress)
         }
         if (!crypto.verify(null, await payload(file), key, await fsp.readFile(file + '.sig')))
           throw Error('Flowmux Desktop installer signature verification failed')
+        if (install) {
+          await install(file, target)
+          return { installed: target }
+        }
         const error = await open(file)
         if (error) throw Error(error)
         // The native installer reads the package asynchronously. Keep it with

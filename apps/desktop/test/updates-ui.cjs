@@ -19,8 +19,31 @@ module.exports = async ({ js, wait, click, count, capture }) => {
     await count(banner, 1)
     await wait("document.querySelector('.release-banner').innerText.includes('9.9.9')")
     await capture('update-banner')
-    await js("document.querySelector('.release-banner button:first-child').click()")
-    await js("document.querySelector('.release-banner button:last-child').click()")
+    const press = (label) =>
+      js(
+        "[...document.querySelectorAll('.release-banner button')].find(b=>b.innerText===" +
+          JSON.stringify(label) +
+          ').click()',
+      )
+    if (process.env.FLOWMUX_TEST_USER_COPY) {
+      await press('Update')
+      await wait("document.querySelector('.release-banner').innerText.includes('42%')")
+      await wait("document.querySelector('.release-banner progress')?.value === 42")
+      await capture('update-downloading')
+      await wait("document.querySelector('.release-banner').innerText.includes('Installing update')")
+      await wait("document.querySelector('.release-banner').innerText.includes('9.9.9 is installed')")
+      await capture('update-installed')
+      await openOptions()
+      await capture('update-installed-options')
+      assert.match(await js("document.querySelector('.opt-Update').innerText"), /Quit and reopen Flowmux/)
+      await press('Dismiss')
+      await count(banner, 0)
+      console.log('In-app download, progress and restart notice passed')
+      return
+    }
+    await press('Update')
+    await wait("document.body.innerText.includes('Opened the verified installer at fixture-new.deb')")
+    await press('Not now')
     await count(banner, 0)
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile, 'ignored-update.json'))), {
       version: '9.9.9',
@@ -56,7 +79,7 @@ module.exports = async ({ js, wait, click, count, capture }) => {
     await js("document.querySelector('.update-rows button+button').click()")
     await wait("!document.querySelector('.update-rows button').disabled")
     const url = 'https://github.com/flowmux-ai/flowmux/releases/tag/v9.9.9\n'
-    assert.equal(fs.readFileSync(path.join(profile, 'opened.txt'), 'utf8'), url + url)
+    assert.equal(fs.readFileSync(path.join(profile, 'opened.txt'), 'utf8'), url)
     console.log('Startup, both release actions and skip passed')
   } else {
     await openOptions()
@@ -74,6 +97,11 @@ module.exports = async ({ js, wait, click, count, capture }) => {
     await click('Refresh available updates')
     await wait("document.querySelector('.update-rows [role=status]')?.innerText.includes('9.10.0')")
     await wait("document.querySelector('.release-banner')?.innerText.includes('9.10.0')")
+    // No signed package for this one, so the banner falls back to the release page.
+    await js(
+      "[...document.querySelectorAll('.release-banner button')].find(b=>b.innerText==='Open release page').click()",
+    )
+    await wait("!document.querySelector('.update-rows button').disabled")
     await count('.opt-Update .warning', 0)
     assert.equal(
       await js("document.querySelector('.opt-Update').innerText.includes('Download and install')"),
