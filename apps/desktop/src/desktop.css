@@ -517,7 +517,10 @@ dialog.bookmarks > button {
   justify-content: center;
   overflow: auto;
 }
-.image-view .lottie {
+.vector-preview,
+.vector-preview canvas {
+  display: block;
+  object-fit: contain;
   width: 100%;
   height: 100%;
 }

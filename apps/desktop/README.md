@@ -143,7 +143,7 @@ Markdown files open in Preview at the linked heading, or at the top if no headin
 
 In Markdown Preview, click a web link or focus it and press Enter to open a Flowmux browser tab. Ctrl+click or ⌘+click opens the system browser. Heading links jump within the document. Relative file links in the editor resolve from the current document and stay inside the editor workspace. Linked Markdown files open in Preview.
 
-**Images.** Editor tabs preview PNG, JPEG, GIF, WebP, BMP and SVG files, and play `.lottie` animations. SVG is shown as an image, so its scripts do not run.
+**Images.** Double-click a file in Files to preview it in a tab in the current pane. PNG, JPEG, GIF, WebP and BMP use Chromium. SVG and Lottie use the bundled ThorVG WebAssembly renderer and Nanum Gothic font offline. The viewer fits the picture to the pane and redraws it on resize. SVG scripts do not run. Lottie JSON and `.lottie` animations loop while the tab is visible. Other JSON opens in the text editor. The viewer reads one animation per archive and does not load separate asset files.
 
 **Import cookies for this site**, beside the address field, lists available source profiles. Choose a profile and confirm access for the displayed host. Matching cookies can replace existing logins in other tabs of the same browser partition. Choose **Reload this page** after import. A site can require a fresh sign-in even when cookies were imported. Place `flowmux-desktop-cookies` beside the desktop host when staging binaries. Windows discovery currently supports Firefox. The renderer only receives profile labels and counts.
 

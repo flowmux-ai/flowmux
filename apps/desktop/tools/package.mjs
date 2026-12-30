@@ -89,6 +89,11 @@ try {
     copy(join(root, file), file)
   for (const [path, pkg] of Object.entries(require('../package-lock.json').packages)) {
     if (!path || pkg.dev) continue
+    // The WebCanvas tarball omits the licenses for the JS bindings and WASM engine.
+    if (path === 'node_modules/@thorvg/webcanvas') {
+      copy('licenses/ThorVG.txt', 'licenses/@thorvg/webcanvas/LICENSE')
+      continue
+    }
     const file = readdirSync(path).find((name) => /^license\b/i.test(name))
     if (!file) throw Error('Missing license for ' + path)
     copy(join(path, file), join('licenses', path.slice('node_modules/'.length), file))

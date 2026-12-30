@@ -3869,8 +3869,8 @@ export function Editor({ tab, ui, hidden }) {
       )}
       {picture ? (
         <div className="image-view">
-          {image?.startsWith('data:application/json') ? (
-            <Lottie data={image} title={tab.title} fail={fail} />
+          {image?.startsWith('data:application/json') || image?.startsWith('data:image/svg+xml') ? (
+            <VectorPreview data={image} title={tab.title} fail={fail} />
           ) : (
             image && <img src={image} alt={tab.title} />
           )}
@@ -3958,33 +3958,32 @@ function FilePath({ file }) {
     />
   )
 }
-// GTK's image viewer plays a .lottie animation in a loop.
-function Lottie({ data, title, fail }) {
+function VectorPreview({ data, title, fail }) {
   const box = useRef()
   useEffect(() => {
-    let player
-    let disposed = false
-    async function play() {
-      const { default: lottie } = await import('./lottie-player.js')
-      if (disposed) return
-      const json = decodeURIComponent(escape(atob(data.slice(data.indexOf(',') + 1))))
-      player = lottie.loadAnimation({
-        container: box.current,
-        renderer: 'svg',
-        loop: true,
-        autoplay: true,
-        animationData: JSON.parse(json),
-      })
-    }
-    play().catch((e) => {
-      if (!disposed) fail('Could not play the Lottie animation: ' + e.message)
+    const host = box.current
+    const canvas = host.ownerDocument.createElement('canvas')
+    host.appendChild(canvas)
+    const target = canvas.transferControlToOffscreen()
+    const worker = new Worker('dist/vector-worker.js', { type: 'module', name: 'ThorVG' })
+    const observer = new ResizeObserver(([entry]) => {
+      const { inlineSize: width, blockSize: height } = entry.devicePixelContentBoxSize[0]
+      if (width && height) worker.postMessage({ width, height })
     })
-    return () => {
-      disposed = true
-      player?.destroy()
+    const dispose = () => {
+      observer.disconnect()
+      worker.terminate()
+      canvas.remove()
     }
+    worker.onmessage = worker.onerror = (event) => {
+      dispose()
+      fail('Could not render preview: ' + (event.message || event.data))
+    }
+    worker.postMessage({ target, data }, [target])
+    observer.observe(host, { box: 'device-pixel-content-box' })
+    return dispose
   }, [data])
-  return <div className="lottie" ref={box} role="img" aria-label={title} />
+  return <div className="vector-preview" ref={box} role="img" aria-label={title} />
 }
 // GTK's editor_appearance: the terminal theme's colors.
 function appearance(child, opt, id) {

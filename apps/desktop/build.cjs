@@ -87,7 +87,6 @@ for (const [id, , other, apple] of shortcuts)
 // declarations and rendering paths before accepting an addon upgrade.
 const desktop = esbuild.build({
   entryPoints: ['src/index.jsx'],
-  external: ['./lottie-player.js'],
   plugins: [
     {
       name: 'terminal-cursor-interval',
@@ -286,15 +285,18 @@ const desktop = esbuild.build({
   },
   outfile: 'dist/desktop.js',
 })
-// The light player has no expression support, so it needs no eval under the CSP.
 esbuild.buildSync({
-  entryPoints: ['lottie-web/build/player/lottie_light.js'],
+  entryPoints: ['src/vector-worker.js'],
   bundle: true,
   minify: true,
   format: 'esm',
   legalComments: 'linked',
-  outfile: 'dist/lottie-player.js',
+  outfile: 'dist/vector-worker.js',
 })
+fs.copyFileSync('node_modules/@thorvg/webcanvas/dist/thorvg.wasm', 'dist/thorvg.wasm')
+const nanum = 'node_modules/@expo-google-fonts/nanum-gothic/'
+fs.copyFileSync(nanum + '400Regular/NanumGothic_400Regular.ttf', 'dist/NanumGothic.ttf')
+fs.copyFileSync(nanum + 'LICENSE_FONT', 'dist/NanumGothic-LICENSE.txt')
 esbuild.buildSync({
   entryPoints: ['src/markdown.js'],
   bundle: true,

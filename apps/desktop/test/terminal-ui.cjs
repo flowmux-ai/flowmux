@@ -51,7 +51,8 @@ module.exports = async ({ win, js, post, wait, count, state, capture }) => {
     fs.mkdirSync(path.join(dir, 'docs'))
     for (const name of ['notes.md', 'main.rs', 'docs/한글.txt', long])
       fs.writeFileSync(path.join(dir, name), '# Linked\n')
-    fs.writeFileSync(path.join(dir, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"/>')
+    fs.writeFileSync(path.join(dir, 'icon.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12"/></svg>')
     await js('window.flowmux.send(' + JSON.stringify({ op: 'directory', id, cwd: dir }) + ')')
     const tabs = () => state().spaces[0].root.content.surfaces
     await until(() => tabs()[0].kind.cwd === dir)
@@ -101,13 +102,17 @@ module.exports = async ({ win, js, post, wait, count, state, capture }) => {
     press(20, 0)
     await delay(300)
     assert.equal(tabs().length, 1)
+    const modifier = mac ? 'meta' : 'control'
     const open = async (x, y, name, rows) => {
       await hover(x, y, rows)
-      press(x, y, [mac ? 'meta' : 'control'])
+      press(x, y, [modifier])
       await until(() => tabs().length === 2)
       const tab = tabs().at(-1)
       assert.equal(tab.kind.session.active_file, path.join(dir, name))
-      if (name === 'icon.svg') await wait("document.querySelector('.image-view img')?.naturalWidth === 24")
+      if (name === 'icon.svg') await wait(`(() => {
+        const c = document.querySelector('.image-view canvas')
+        return c?.width > 24 && Math.abs(c.width - 2 * c.height) <= 1
+      })()`)
       else await wait("document.querySelector('iframe.editor')?.contentDocument?.querySelector('.view-lines')" +
         "?.textContent.includes('Linked')")
       await js('window.flowmux.send(' + JSON.stringify({ op: 'close', id: tab.id }) + ')')
@@ -138,7 +143,7 @@ module.exports = async ({ win, js, post, wait, count, state, capture }) => {
         await delay(400)
         assert.ok(await js("!!document.querySelector('.xterm-cursor-pointer .xterm-rows')"))
       }
-      press(x, y, ['control', 'shift'])
+      press(x, y, [modifier, 'shift'])
       await until(() => opened.length === before + 1)
       assert.equal(opened.at(-1), path.join(dir, name))
       assert.equal(tabs().length, 1)
@@ -149,10 +154,10 @@ module.exports = async ({ win, js, post, wait, count, state, capture }) => {
     await shown(/gone.txt/)
     await count('.xterm-cursor-pointer', 0)
     await count('.terminal-file-underline', 0)
-    press(20, 2, ['control', 'shift'])
+    press(20, 2, [modifier, 'shift'])
     await hover(20, 0)
     fs.unlinkSync(path.join(dir, 'notes.md'))
-    press(20, 0, ['control', 'shift'])
+    press(20, 0, [modifier, 'shift'])
     await delay(200)
     assert.equal(opened.length, 5, 'Recheck the file after hover')
     assert.equal(tabs().length, 1)

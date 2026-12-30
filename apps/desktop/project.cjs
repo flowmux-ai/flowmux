@@ -12,7 +12,6 @@ const imageTypes = {
   '.gif': 'gif',
   '.webp': 'webp',
   '.bmp': 'bmp',
-  // An SVG in <img> runs no scripts and loads nothing external.
   '.svg': 'svg+xml',
 }
 // GTK's image viewer reads at most 16 MiB of Lottie JSON.

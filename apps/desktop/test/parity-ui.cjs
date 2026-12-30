@@ -202,14 +202,37 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
     js(
       `window.flowmux.send(${JSON.stringify({ op: 'surface', kind: 'editor', pane, value: file })})`,
     )
+  // Copy the worker's displayed pixels because the canvas itself was transferred.
+  const preview = (check) => `(() => {
+    const c = document.querySelector('.image-view canvas')
+    if (!c) return false
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+    ctx.drawImage(c, 0, 0, 80, 40)
+    return ${check}
+  })()`
   const svg = path.join(profile, 'icon.svg')
   fs.writeFileSync(
     svg,
-    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">' +
+      '<rect width="20" height="20" fill="red"/><text x="21" y="16" font-size="16">한</text></svg>',
   )
   await open(svg)
   await wait("document.querySelector('.tab.is-active')?.innerText.includes('icon.svg')")
-  await wait("document.querySelector('.image-view img')?.naturalWidth === 40")
+  const painted = preview(`Math.abs(c.width - 2 * c.height) <= 1 &&
+    ctx.getImageData(20, 20, 1, 1).data.join() === '255,0,0,255' &&
+    ctx.getImageData(42, 0, 38, 40).data.some(value => value > 0)`)
+  await wait(painted)
+  await capture('thorvg-svg')
+  const width = await js("document.querySelector('.image-view canvas').width")
+  win.setContentSize(740, 480)
+  await wait(preview('c.width < ' + width))
+  await wait(painted)
+  win.setContentSize(...size)
+  const invalid = path.join(profile, 'invalid.svg')
+  fs.writeFileSync(invalid, 'invalid')
+  await open(invalid)
+  await wait("document.body.innerText.includes('Could not render preview')")
+  await count('.image-view canvas', 0)
   const animation = JSON.stringify({
     v: '5.7.0',
     fr: 30,
@@ -217,40 +240,41 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
     op: 30,
     w: 80,
     h: 80,
-    layers: [
-      {
-        ty: 4,
-        ip: 0,
-        op: 30,
-        st: 0,
-        ks: {
-          o: { a: 0, k: 100 },
-          r: { a: 0, k: 0 },
-          p: { a: 0, k: [40, 40, 0] },
-          a: { a: 0, k: [0, 0, 0] },
-          s: { a: 0, k: [100, 100, 100] },
-        },
-        shapes: [
-          { ty: 'rc', p: { a: 0, k: [0, 0] }, s: { a: 0, k: [40, 40] }, r: { a: 0, k: 0 } },
-          { ty: 'fl', c: { a: 0, k: [1, 0, 0, 1] }, o: { a: 0, k: 100 } },
-        ],
+    layers: [0, 15].map((ip) => ({
+      ty: 4,
+      ip,
+      op: ip + 15,
+      st: 0,
+      ks: {
+        o: { a: 0, k: 100 },
+        r: { a: 0, k: 0 },
+        p: { a: 0, k: [40, 40, 0] },
+        a: { a: 0, k: [0, 0, 0] },
+        s: { a: 0, k: [100, 100, 100] },
       },
-    ],
+      shapes: [
+        { ty: 'rc', p: { a: 0, k: [0, 0] }, s: { a: 0, k: [40, 40] }, r: { a: 0, k: 0 } },
+        { ty: 'fl', c: { a: 0, k: ip ? [0, 0, 1, 1] : [1, 0, 0, 1] }, o: { a: 0, k: 100 } },
+      ],
+    })),
   })
   const broken = zip('animations/a.json', animation)
   broken.writeUInt32LE(animation.length + 1, broken.readUInt32LE(broken.length - 6) + 24)
   fs.writeFileSync(path.join(profile, 'broken.lottie'), broken)
   await open(path.join(profile, 'broken.lottie'))
   await wait("document.body.innerText.includes('Damaged .lottie archive')")
-  await count('.image-view .lottie svg', 0)
-  fs.writeFileSync(path.join(profile, 'spin.lottie'), zip('animations/a.json', animation))
-  await open(path.join(profile, 'spin.lottie'))
-  await wait("document.querySelector('.tab.is-active')?.innerText.includes('spin.lottie')")
-  await wait("!!document.querySelector('.image-view .lottie svg')")
-  fs.writeFileSync(path.join(profile, 'spin.json'), animation)
-  await open(path.join(profile, 'spin.json'))
-  await wait("document.querySelector('.tab.is-active')?.innerText.includes('spin.json')")
-  await wait("!!document.querySelector('.image-view .lottie svg')")
+  await count('.image-view canvas', 0)
+  for (const name of ['spin.lottie', 'spin.json']) {
+    const file = path.join(profile, name)
+    fs.writeFileSync(file, name.endsWith('.json') ? animation : zip('animations/a.json', animation))
+    await open(file)
+    await wait(`document.querySelector('.tab.is-active')?.innerText.includes('${name}')`)
+    for (const color of ['255,0,0,255', '0,0,255,255', '255,0,0,255'])
+      await wait(preview(`ctx.getImageData(40, 20, 1, 1).data.join() === '${color}'`))
+    console.log('ThorVG looped', name)
+  }
+  await js(`[...document.querySelectorAll('[role=tab]')].find(t => t.innerText.includes('icon.svg')).click()`)
+  await wait(painted)
   fs.writeFileSync(path.join(profile, 'plain.json'), '{"name":"plain"}')
   await open(path.join(profile, 'plain.json'))
   await wait("document.querySelector('.tab.is-active')?.innerText.includes('plain.json')")
